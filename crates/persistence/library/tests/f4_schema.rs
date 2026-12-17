@@ -27,10 +27,10 @@ mod support;
 
 use std::path::Path;
 
-use persistence_library::{Catalog, InputQuery, SessionFilter, SessionQuery};
+use persistence_library::{Catalog, InputQuery, SessionBrowseQuery, SessionFilter, SessionQuery};
 use platevault_model::{
-    counts_as_confirmed, AdmissionBasis, AdmissionBlocker, ApplyPhase, AssociationState,
-    EvidenceItem, ExpectedAsset, InputKind, LocationRole, PinHealth, PinState, ProjectLifecycle,
+    AdmissionBasis, AdmissionBlocker, ApplyPhase, AssociationState, Availability, EvidenceItem,
+    ExpectedAsset, InputKind, LocationRole, PinHealth, PinState, ProjectLifecycle,
     ProjectOperationKind, Quality, SessionReadiness,
 };
 use project_state_support::{ha_frames, world, World};
@@ -275,6 +275,26 @@ impl F4 {
         .await
     }
 
+    /// Points every frame of the session at NGC 7000's centre and gives the
+    /// Target a 30' footprint, so a recompute finds it the sole container.
+    async fn contain(&mut self) {
+        ok(
+            &mut self.conn,
+            "UPDATE assets SET effective = json_set(effective, '$.raDeg', 314.75, \
+             '$.decDeg', 44.33) WHERE id IN \
+             (SELECT asset_id FROM session_members WHERE session_id = ?1)",
+            &[&self.session],
+        )
+        .await;
+        ok(
+            &mut self.conn,
+            "UPDATE targets SET frame = 'icrs', ra_deg = 314.75, dec_deg = 44.33, \
+             size_major_arcmin = 30.0, size_minor_arcmin = 30.0 WHERE id = ?1",
+            &[&self.world.ngc.candidate.id.to_string()],
+        )
+        .await;
+    }
+
     async fn first_asset(&mut self) -> String {
         sqlx::query_scalar(
             "SELECT asset_id FROM session_members WHERE session_id = ?1 ORDER BY asset_id",
@@ -321,8 +341,8 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(version, 32);
-    assert_eq!(persistence_library::SCHEMA_VERSION, 32);
+    assert_eq!(version, 37);
+    assert_eq!(persistence_library::SCHEMA_VERSION, 37);
     let tables: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             .fetch_all(&mut conn)
@@ -337,6 +357,13 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
         .unwrap();
     for column in ["lifecycle", "closed_at", "view_mode", "group_keyword", "panel_keyword"] {
         assert!(columns.iter().any(|name| name == column), "projects.{column}");
+    }
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('cameras')")
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    for column in ["color_kind", "pixel_size_um", "sensor_width_px", "sensor_height_px"] {
+        assert!(columns.iter().any(|name| name == column), "cameras.{column}");
     }
     // PRJ-FR-03, D-W90: each goal carries its own quality bars; the
     // per-subject quality-bar goal kind is gone.
@@ -454,6 +481,66 @@ async fn pin_scanned_flat(f4: &F4) -> (platevault_model::Location, std::path::Pa
     (flats, root)
 }
 
+/// A pinned flat on an unplugged drive reads intact for health and is named
+/// offline beside it, so the diagram can show Offline instead of Pinned.
+#[tokio::test]
+async fn a_pinned_flat_on_an_offline_drive_is_named_offline() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let session: Uuid = f4.session.parse().unwrap();
+    let catalog = &f4.world.catalog;
+    let (flats, _root) = pin_scanned_flat(&f4).await;
+    let before = catalog.session_admission(session).await.unwrap();
+    assert!(before.offline.is_empty(), "an online pin is not offline");
+    catalog.mark_location_unavailable(flats.id, Availability::Offline, "unplugged").await.unwrap();
+    let admission = catalog.session_admission(session).await.unwrap();
+    assert!(matches!(admission.calibration.flat, PinState::Pinned { .. }), "the pin stays");
+    assert_eq!(admission.health.flat, PinHealth::Intact);
+    assert_eq!(admission.offline, vec![InputKind::Flat]);
+}
+
+/// Health and offline come from one observation of each pin: while a scan
+/// flips the pinned flat between offline and missing, admission reads either
+/// Offline or Missing, never an intact pin that is not offline (Pinned).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn health_and_offline_are_one_observation_of_the_pin() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let session: Uuid = f4.session.parse().unwrap();
+    let (flats, _root) = pin_scanned_flat(&f4).await;
+    let mut writer = raw(&f4.world.fx.db).await;
+    let location = flats.id.to_string();
+    ok(
+        &mut writer,
+        "UPDATE assets SET availability = 'offline' WHERE location_id = ?1",
+        &[&location],
+    )
+    .await;
+    let flips = tokio::spawn(async move {
+        for _ in 0..400 {
+            ok(
+                &mut writer,
+                "UPDATE assets SET availability = CASE availability \
+                 WHEN 'offline' THEN 'missing' ELSE 'offline' END WHERE location_id = ?1",
+                &[&location],
+            )
+            .await;
+            tokio::task::yield_now().await;
+        }
+    });
+    let catalog = &f4.world.catalog;
+    while !flips.is_finished() {
+        let admission = catalog.session_admission(session).await.unwrap();
+        assert!(
+            admission.health.flat != PinHealth::Intact || admission.offline == [InputKind::Flat],
+            "an intact flat that is not offline reads Pinned: {:?} {:?}",
+            admission.health.flat,
+            admission.offline
+        );
+    }
+    flips.await.unwrap();
+}
+
 /// D-W113, LIB-FR-23: a settled session whose pinned flat changed or went
 /// missing still joins, through the contract function and in SQL; Apply,
 /// not admission, waits for the pin.
@@ -483,6 +570,19 @@ async fn a_settled_session_whose_pinned_flat_drifted_still_joins() {
     }
 }
 
+/// Whether the Sessions browse lists `session` under Needs calibration, and
+/// that facet's count.
+async fn browse_calibration(catalog: &Catalog, session: Uuid) -> (bool, u64) {
+    let query = SessionBrowseQuery {
+        status: Some(SessionFilter::NeedsCalibration),
+        limit: 100,
+        ..Default::default()
+    };
+    let browse = catalog.sessions_browse_hashed(&query, DiskProbe).await.unwrap();
+    let rowed = browse.rows.iter().any(|row| row.session.id == session);
+    (rowed, browse.facets.status.needs_calibration)
+}
+
 /// LIB-AC-33, LIB-FR-17: a session waits in Needs calibration, in the queue,
 /// its rows and its count, while its pinned flat is changed or missing, with
 /// the pin kept, and leaves all three once the recorded bytes return and a
@@ -491,9 +591,12 @@ async fn a_settled_session_whose_pinned_flat_drifted_still_joins() {
 async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
     // Which read loads first after the restore: each must resolve the pin
     // itself, without another read warming the digest.
-    for (drift, lead) in
-        [(PinHealth::Changed, "queue"), (PinHealth::Missing, "count"), (PinHealth::Changed, "rows")]
-    {
+    for (drift, lead) in [
+        (PinHealth::Changed, "queue"),
+        (PinHealth::Missing, "count"),
+        (PinHealth::Changed, "rows"),
+        (PinHealth::Changed, "browse"),
+    ] {
         let mut f4 = F4::new().await;
         f4.admissible().await;
         let session: Uuid = f4.session.parse().unwrap();
@@ -556,6 +659,8 @@ async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
             let rows = catalog.list_sessions_hashed(&query, DiskProbe).await.unwrap();
             rows.iter().any(|row| row.session.id == session)
         };
+        let browsed =
+            if lead == "browse" { Some(browse_calibration(catalog, session).await) } else { None };
         let (listed, counted, rowed) = match lead {
             "queue" => {
                 let listed = in_queue().await;
@@ -570,6 +675,12 @@ async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
                 (in_queue().await, count().await, rowed)
             }
         };
+        let (browse_rowed, browse_count) = match browsed {
+            Some(first) => first,
+            None => browse_calibration(catalog, session).await,
+        };
+        assert!(!browse_rowed, "{drift:?}, {lead} first: the session leaves the browse rows");
+        assert_eq!(browse_count, settled_count, "{drift:?}, {lead} first: and its browse count");
         assert!(!rowed, "{drift:?}, {lead} first: the session leaves the rows");
         assert!(!listed, "{drift:?}, {lead} first: the session leaves the queue");
         assert_eq!(counted, settled_count, "{drift:?}, {lead} first: and its count");
@@ -869,49 +980,33 @@ async fn sql_admits_only_ready_settled_sessions_at_their_current_basis_once() {
     assert!(error.contains("UNIQUE"), "a session joins a Project once: {error}");
 }
 
-/// D-W124, LIB-FR-05, LIB-FR-20: a Target associated by agreeing evidence
-/// counts as confirmed. Every evidence combination gets one answer from the
-/// Rust rule, from the admission contract's readiness and from the SQL
-/// trigger that restates the rule: confirmed; Suggested with an agreeing
-/// alias, qualified geometry and no conflict; and each condition missing.
+/// D-W124, LIB-FR-05, LIB-FR-20: a stored inferred Target row never gates.
+/// Whatever its state or evidence, the session is Ready while the one
+/// current Target's footprint holds its pointing, and needs a Target once
+/// none does; only the user's confirmation stands without geometry. The SQL
+/// trigger leaves the Target to that rule and admits each case.
 #[tokio::test]
-async fn an_associated_target_counts_as_confirmed_alike_in_rust_and_sql() {
+async fn a_stored_inferred_target_row_never_gates_admission() {
     let mut f4 = F4::new().await;
     f4.admissible().await;
+    f4.contain().await;
     let session: Uuid = f4.session.parse().unwrap();
     let alias = EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true };
-    let other_alias = EvidenceItem::Alias { normalized: "ic 5070".into(), agrees: false };
     let pointing = EvidenceItem::Coordinates { ra_deg: 314.7, dec_deg: 44.3, qualified: true };
-    let wide = EvidenceItem::Coordinates { ra_deg: 300.0, dec_deg: 10.0, qualified: false };
     let footprint = EvidenceItem::Footprint { overlap: 1.0, qualified: true };
     let conflict =
         EvidenceItem::Conflict { field: "object".into(), values: vec!["NGC 7000".into()] };
     let cases = [
-        ("confirmed", AssociationState::Confirmed, vec![], true),
-        ("agreeing", AssociationState::Suggested, vec![alias.clone(), pointing.clone()], true),
-        ("by footprint", AssociationState::Suggested, vec![alias.clone(), footprint], true),
-        ("no alias", AssociationState::Suggested, vec![pointing.clone()], false),
-        ("other alias", AssociationState::Suggested, vec![other_alias, pointing.clone()], false),
-        ("no geometry", AssociationState::Suggested, vec![alias.clone()], false),
-        ("unqualified", AssociationState::Suggested, vec![alias.clone(), wide], false),
-        (
-            "conflict",
-            AssociationState::Suggested,
-            vec![alias.clone(), pointing.clone(), conflict],
-            false,
-        ),
-        (
-            "needs review",
-            AssociationState::NeedsReview,
-            vec![alias.clone(), pointing.clone()],
-            false,
-        ),
-        ("unresolved", AssociationState::Unresolved, vec![alias, pointing], false),
+        ("confirmed", AssociationState::Confirmed, vec![]),
+        ("by footprint", AssociationState::Suggested, vec![alias.clone(), footprint.clone()]),
+        ("centre in field", AssociationState::Suggested, vec![alias.clone(), pointing]),
+        ("conflict", AssociationState::Suggested, vec![footprint.clone(), conflict]),
+        ("needs review", AssociationState::NeedsReview, vec![alias.clone()]),
+        ("unresolved", AssociationState::Unresolved, vec![alias, footprint]),
     ];
-    for (case, state, evidence, counts) in cases {
-        assert_eq!(counts_as_confirmed(&state, &evidence), counts, "{case}: the Rust rule");
-        let state_text = serde_json::to_value(&state).unwrap();
-        let evidence_text = serde_json::to_string(&evidence).unwrap();
+    for (case, state, evidence) in &cases {
+        let state_text = serde_json::to_value(state).unwrap();
+        let evidence_text = serde_json::to_string(evidence).unwrap();
         ok(
             &mut f4.conn,
             "UPDATE associations SET state = ?2, evidence = ?3 \
@@ -919,29 +1014,113 @@ async fn an_associated_target_counts_as_confirmed_alike_in_rust_and_sql() {
             &[&f4.session, state_text.as_str().unwrap(), &evidence_text],
         )
         .await;
-        let readiness =
-            f4.world.catalog.session_admission(session).await.unwrap().intake.readiness();
-        let expected = if counts { SessionReadiness::Ready } else { SessionReadiness::NeedsTarget };
-        assert_eq!(readiness, expected, "{case}: the admission contract");
-        let added = f4.add_session().await;
-        if counts {
-            assert_eq!(added, Ok(()), "{case}: the trigger admits it");
-            ok(
-                &mut f4.conn,
-                "DELETE FROM project_sessions WHERE project_id = ?1 AND session_id = ?2",
-                &[&f4.project, &f4.session],
-            )
-            .await;
+        assert_eq!(
+            f4.world.catalog.session_admission(session).await.unwrap().intake.readiness(),
+            SessionReadiness::Ready,
+            "{case}: the pointing decides"
+        );
+        assert_eq!(f4.add_session().await, Ok(()), "{case}: the trigger leaves it to Rust");
+        ok(
+            &mut f4.conn,
+            "DELETE FROM project_sessions WHERE project_id = ?1 AND session_id = ?2",
+            &[&f4.project, &f4.session],
+        )
+        .await;
+    }
+    // Move the Target off the pointing: only the confirmation still stands.
+    ok(&mut f4.conn, "UPDATE targets SET ra_deg = 10.0, dec_deg = 41.0", &[]).await;
+    for (case, state, evidence) in &cases {
+        let state_text = serde_json::to_value(state).unwrap();
+        let evidence_text = serde_json::to_string(evidence).unwrap();
+        ok(
+            &mut f4.conn,
+            "UPDATE associations SET state = ?2, evidence = ?3 \
+             WHERE session_id = ?1 AND kind = 'target'",
+            &[&f4.session, state_text.as_str().unwrap(), &evidence_text],
+        )
+        .await;
+        let expected = if *state == AssociationState::Confirmed {
+            SessionReadiness::Ready
         } else {
-            let error = added.unwrap_err();
-            assert!(error.contains("only a Ready session"), "{case}: the trigger refuses: {error}");
-        }
+            SessionReadiness::NeedsTarget
+        };
+        assert_eq!(
+            f4.world.catalog.session_admission(session).await.unwrap().intake.readiness(),
+            expected,
+            "{case}: no Target holds the pointing"
+        );
     }
 }
 
 // ── Duplicate guards ─────────────────────────────────────────────────────────
 
 /// One allocation per capture and copy per Project, one name per group.
+/// D-W124: a version 32 catalog keeps its Suggested rows. Once upgraded, one
+/// whose only geometry is the camera field holding the Target's centre
+/// (qualified `Coordinates`, no footprint) no longer admits, though the
+/// version 32 trigger took it; the user's confirmation still does.
+#[tokio::test]
+async fn an_upgraded_version_32_suggestion_without_a_footprint_never_admits() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let mut old =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true)).await.unwrap();
+    sqlx::raw_sql(include_str!("fixtures/catalog_v32.sql")).execute(&mut old).await.unwrap();
+    let v32_trigger: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type = 'trigger' \
+         AND name = 'project_sessions_admit_ready'",
+    )
+    .fetch_one(&mut old)
+    .await
+    .unwrap();
+    old.close().await.unwrap();
+    let evidence = serde_json::to_string(&[
+        EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
+        EvidenceItem::Coordinates { ra_deg: 314.7, dec_deg: 44.3, qualified: true },
+    ])
+    .unwrap();
+    ok(
+        &mut f4.conn,
+        "UPDATE associations SET state = 'suggested', evidence = ?2 \
+         WHERE session_id = ?1 AND kind = 'target'",
+        &[&f4.session, &evidence],
+    )
+    .await;
+    // Roll the catalog back to version 32, with its trigger and columns.
+    sqlx::raw_sql(
+        "DROP TRIGGER project_sessions_admit_ready; \
+         ALTER TABLE targets DROP COLUMN size_major_arcmin; \
+         ALTER TABLE targets DROP COLUMN size_minor_arcmin; \
+         ALTER TABLE targets DROP COLUMN size_pa_deg; \
+         ALTER TABLE associations DROP COLUMN recorded; \
+         ALTER TABLE sessions DROP COLUMN name; \
+         ALTER TABLE sessions DROP COLUMN notes; \
+         ALTER TABLE cameras DROP COLUMN color_kind; \
+         ALTER TABLE cameras DROP COLUMN pixel_size_um; \
+         ALTER TABLE cameras DROP COLUMN sensor_width_px; \
+         ALTER TABLE cameras DROP COLUMN sensor_height_px; \
+         ALTER TABLE project_subjects DROP COLUMN deadline; \
+         ALTER TABLE goal_templates DROP COLUMN deadline; \
+         UPDATE catalog_meta SET value = 32 WHERE key = 'schema_version'",
+    )
+    .execute(&mut f4.conn)
+    .await
+    .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(v32_trigger)).execute(&mut f4.conn).await.unwrap();
+
+    Catalog::open(&f4.world.fx.db).await.unwrap().close().await.unwrap();
+    let session: Uuid = f4.session.parse().unwrap();
+    let readiness = f4.world.catalog.session_admission(session).await.unwrap().intake.readiness();
+    assert_eq!(readiness, SessionReadiness::NeedsTarget, "the centre in the field never admits");
+    ok(
+        &mut f4.conn,
+        "UPDATE associations SET state = 'confirmed' WHERE session_id = ?1 AND kind = 'target'",
+        &[&f4.session],
+    )
+    .await;
+    assert_eq!(f4.add_session().await, Ok(()), "a confirmation is kept and admits");
+}
+
 #[tokio::test]
 async fn captures_copies_and_group_names_are_held_once_per_project() {
     let mut f4 = F4::new().await;

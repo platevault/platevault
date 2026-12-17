@@ -21,6 +21,7 @@
  * keeps it.
  */
 import { useQueryClient } from "@tanstack/react-query"
+import { FolderPlus } from "lucide-react"
 import { useState } from "react"
 import { type ImportDestination, type ImportItem, type ImportMode, type ImportOperation_Serialize, type ImportSession_Serialize, library, type NamingFrameType } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
@@ -37,7 +38,7 @@ import { fileName, formatBytes, formatCount, formatExposure, formatNight } from 
 import type { Messages } from "@/lib/i18n"
 import { importWrite } from "./queries"
 import { SplitLimitsFields, useSplitDraft } from "./import-split-limits"
-import { blockText, duplicateText, frameTypeText, itemType, leftOutText, phaseText } from "./words"
+import { blockText, duplicateText, folderName, frameTypeText, itemType, leftOutText, phaseText } from "./words"
 
 const TYPES: NamingFrameType[] = ["light", "flat", "dark", "bias", "master_flat", "master_dark", "master_bias"]
 
@@ -68,6 +69,22 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
   const write = (call: () => ReturnType<typeof library.importRecheck>) => importWrite(client, op.id, call)
   const locationName = (id: string) => op.destinations.find((d) => d.locationId === id)?.name ?? "–"
   const s = op.summary
+  // STO-IMP-FR-02: a missing Calibration location blocks only the calibration items; register one here and the preview rechecks.
+  const needsCalibration = op.items.some((i) => i.block?.kind === "missing_role" && i.block.role === "calibration")
+  const addCalibration: Action = {
+    id: "add-calibration-location",
+    label: m.location_role_calibration_add(),
+    icon: FolderPlus,
+    opensDialog: true,
+    run: async () => {
+      const picked = await library.libraryPickFolder()
+      if (!picked.ok || !picked.data) return picked
+      const registered = await library.libraryRegisterLocation(picked.data, folderName(picked.data), "calibration")
+      if (!registered.ok) return registered
+      await client.invalidateQueries({ queryKey: ["library"] })
+      return write(() => library.importRecheck(op.id, op.revision))
+    },
+  }
   return (
     <>
       {op.sourceAvailability !== "available" ? <Notice tone="offline" title={m.import_source_disconnected({ name: op.sourcePath.display })} /> : null}
@@ -87,7 +104,7 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
           ]}
         />
       </Section>
-      <Section title={m.import_destinations()}>
+      <Section title={m.import_destinations()} actions={editable && needsCalibration ? <ActionBar actions={[addCalibration]} /> : undefined}>
         <Destinations op={op} editable={editable} write={write} />
       </Section>
       <Section title={m.import_review_sessions()}>
@@ -214,6 +231,7 @@ function NamedPath({ m, path, omitted }: { m: Messages; path: string | undefined
 
 function Items({ op, editable, write, locationName }: { op: ImportOperation_Serialize; editable: boolean; write: Write; locationName: (id: string) => string }) {
   const m = useMessages()
+  const [selected, setSelected] = useState<string[]>([])
   const state = (item: ImportItem) => (item.block ? blockText(m, item.block, locationName) : item.duplicate ? duplicateText(m, item.duplicate) : phaseText(m, item.phase))
   const columns: Column<ImportItem>[] = [
     { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (i) => i.relativePath.display, cell: (i) => fileName(i.relativePath.display) },
@@ -238,7 +256,30 @@ function Items({ op, editable, write, locationName }: { op: ImportOperation_Seri
         : { id: "exclude", label: m.import_leave_out(), run: () => write(() => library.importSetExcluded(op.id, op.revision, item.seq, true)) },
     ]
   }
+  // One Type as for the selection: each write names the revision the last one returned, so the chain is not refused as stale.
+  const typeAll = async (ids: string[], type: NamingFrameType) => {
+    let revision = op.revision
+    let result: Awaited<ReturnType<Write>> | undefined
+    for (const id of ids) {
+      result = await write(() => library.importSetType(op.id, revision, Number(id), type))
+      if (!result.ok) return result
+      revision = (result.data as ImportOperation_Serialize).revision
+    }
+    setSelected([])
+    return result
+  }
   return (
-<DataTable label={m.import_column_files()} rows={op.items} columns={columns} getRowId={(i) => String(i.seq)} rowLabel={(i) => fileName(i.relativePath.display)} rowActions={rowActions} scroll="frame" empty={m.import_nothing_to_import()} />
+    <DataTable
+      label={m.import_column_files()}
+      rows={op.items}
+      columns={columns}
+      getRowId={(i) => String(i.seq)}
+      rowLabel={(i) => fileName(i.relativePath.display)}
+      rowActions={rowActions}
+      selection={editable ? { selected, onChange: setSelected, rowLabel: (i) => fileName(i.relativePath.display) } : undefined}
+      batchActions={(ids) => [{ submenu: m.import_type_as(), items: TYPES.map((t) => ({ id: `batch-type-${t}`, label: frameTypeText(m, t), run: () => typeAll(ids, t) })) }]}
+      scroll="frame"
+      empty={m.import_nothing_to_import()}
+    />
   )
 }
