@@ -44,8 +44,11 @@ async fn add_to(
     sessions: &[Uuid],
 ) -> Result<ProjectDesired, LibraryError> {
     let revision = world.catalog().project_desired(project).await.unwrap().revision;
-    let adds: Vec<SessionToAdd> =
-        sessions.iter().map(|id| SessionToAdd { session_id: *id, expected: None }).collect();
+    let mut adds = Vec::new();
+    for id in sessions {
+        let target_id = world.library.catalog().session_current_target(*id).await.unwrap().unwrap();
+        adds.push(SessionToAdd { session_id: *id, expected: None, target_id });
+    }
     world.library.add_project_sessions(project, revision, &adds, None).await
 }
 
@@ -252,23 +255,41 @@ async fn a_session_rows_add_and_create_hold_the_session_through_admission() {
     let before = desired(&world).await;
     let oiii = world.admissible(OIII[0]).await;
     world.pin(oiii.id, "flat", &PinState::Unresolved).await;
+    let preview = world.catalog().preview_project_addition(oiii.id, world.project).await.unwrap();
     let error = world
         .library
-        .add_session_to_project(&row(&oiii), world.project, before.revision)
+        .add_session_to_project(
+            &row(&oiii),
+            world.project,
+            before.revision,
+            preview.target_id,
+            preview.adds_subject,
+        )
         .await
         .unwrap_err();
     assert!(refusal(&error).contains("calibration is not settled: choose its flat"), "{error}");
     let mut input = world.catalog().project_prefill(oiii.id).await.unwrap();
     input.name = "NGC 7000 OIII".into();
-    let error = world.library.create_project_from_session(&input, &row(&oiii)).await.unwrap_err();
+    let target = input.subjects[0].target_id;
+    let error =
+        world.library.create_project_from_session(&input, target, &row(&oiii)).await.unwrap_err();
     assert!(refusal(&error).contains("calibration is not settled: choose its flat"), "{error}");
     assert_eq!(desired(&world).await, before, "no refusal wrote anything");
     let projects = world.catalog().list_projects(&ProjectQuery::default()).await.unwrap();
     assert_eq!(projects.len(), 1, "no Project was created");
 
     let ha = world.admissible(HA[0]).await;
-    let added =
-        world.library.add_session_to_project(&row(&ha), world.project, before.revision).await;
+    let preview = world.catalog().preview_project_addition(ha.id, world.project).await.unwrap();
+    let added = world
+        .library
+        .add_session_to_project(
+            &row(&ha),
+            world.project,
+            before.revision,
+            preview.target_id,
+            preview.adds_subject,
+        )
+        .await;
     assert_eq!(added.unwrap().project.revision, before.revision + 1, "one Project revision");
     let after = desired(&world).await;
     let ([member], [group]) = (after.sessions.as_slice(), after.groups.as_slice()) else {
@@ -280,7 +301,9 @@ async fn a_session_rows_add_and_create_hold_the_session_through_admission() {
     let gain = world.admissible(HA_GAIN_0).await;
     let mut input = world.catalog().project_prefill(gain.id).await.unwrap();
     input.name = "NGC 7000 gain 0".into();
-    let project = world.library.create_project_from_session(&input, &row(&gain)).await.unwrap();
+    let target = input.subjects[0].target_id;
+    let project =
+        world.library.create_project_from_session(&input, target, &row(&gain)).await.unwrap();
     assert_eq!(project.revision, 1, "created holding the session");
     let created = world.catalog().project_desired(project.id).await.unwrap();
     let ([member], [group]) = (created.sessions.as_slice(), created.groups.as_slice()) else {
@@ -302,11 +325,31 @@ async fn a_stale_basis_or_revision_is_a_conflict() {
         grouping_revision: admission.intake.grouping_revision,
         calibration_generation: admission.calibration.generation - 1,
     };
-    let adds = [SessionToAdd { session_id: session.id, expected: Some(stale) }];
+    let adds = [SessionToAdd {
+        session_id: session.id,
+        expected: Some(stale),
+        target_id: world
+            .library
+            .catalog()
+            .session_current_target(session.id)
+            .await
+            .unwrap()
+            .unwrap(),
+    }];
     let error =
         world.library.add_project_sessions(world.project, before.revision, &adds, None).await;
     assert!(matches!(error, Err(LibraryError::Conflict { .. })), "{error:?}");
-    let adds = [SessionToAdd { session_id: session.id, expected: None }];
+    let adds = [SessionToAdd {
+        session_id: session.id,
+        expected: None,
+        target_id: world
+            .library
+            .catalog()
+            .session_current_target(session.id)
+            .await
+            .unwrap()
+            .unwrap(),
+    }];
     let error =
         world.library.add_project_sessions(world.project, before.revision - 1, &adds, None).await;
     assert!(matches!(error, Err(LibraryError::Conflict { .. })), "{error:?}");
@@ -411,6 +454,7 @@ fn to_place(
         optics,
         framing,
         expected: None,
+        target_id: Uuid::nil(),
     }
 }
 
@@ -659,6 +703,51 @@ async fn a_relative_processing_location_is_refused_and_an_absolute_one_saves() {
         .unwrap();
     assert_eq!(saved.revision, before.revision + 1);
     assert_eq!(desired(&world).await.settings, settings, "the absolute location is stored");
+}
+
+/// STO-IMP-FR-09, STO-IMP-AC-12 (astro_plan-fwlbz): a Project's own keywords
+/// are refused at save, naming the field and WBPP, when WBPP would read one
+/// in the other; MOSAIC-PANEL saves.
+#[tokio::test]
+async fn project_keywords_wbpp_would_misread_are_refused_naming_the_field() {
+    let world = world().await;
+    let before = desired(&world).await;
+    let mut settings = before.settings.clone();
+    settings.keywords = Some(
+        serde_json::from_str(r#"{"group":"MOSAIC-PANEL","panel":"SET-MOSAIC-PANEL"}"#).unwrap(),
+    );
+    let error = world
+        .library
+        .set_project_view_settings(world.project, before.revision, &settings)
+        .await
+        .unwrap_err();
+    assert_eq!(error.field().map(FieldPath::as_str), Some("keywords.panel"), "{error:?}");
+    assert!(error.to_string().contains("WBPP"), "{error}");
+    assert_eq!(desired(&world).await.revision, before.revision, "nothing is stored");
+
+    // STO-IMP-AC-12: an underscore reaches the save and is named there.
+    for (json, field) in [
+        (r#"{"group":"GROUP","panel":"MOSAIC_PANEL"}"#, "keywords.panel"),
+        (r#"{"group":"MOSAIC_PANEL","panel":"PANEL"}"#, "keywords.group"),
+    ] {
+        settings.keywords = Some(serde_json::from_str(json).unwrap());
+        let error = world
+            .library
+            .set_project_view_settings(world.project, before.revision, &settings)
+            .await
+            .unwrap_err();
+        assert_eq!(error.field().map(FieldPath::as_str), Some(field), "{error:?}");
+        let message = error.to_string();
+        assert!(message.contains("MOSAIC_PANEL") && message.contains("WBPP"), "{message}");
+        assert_eq!(desired(&world).await.revision, before.revision, "nothing is stored");
+    }
+
+    settings.keywords = Some(GroupKeywords::new("GROUP", "MOSAIC-PANEL").unwrap());
+    world
+        .library
+        .set_project_view_settings(world.project, before.revision, &settings)
+        .await
+        .unwrap();
 }
 
 // ── Goals and counts ─────────────────────────────────────────────────────────
@@ -1204,6 +1293,10 @@ async fn a_group_the_view_recorded_keeps_its_rig_and_camera_in_use() {
         alias: None,
         no_darks: false,
         no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
         revision: 0,
     };
     let camera = catalog.save_cameras(&[camera]).await.unwrap().remove(0);

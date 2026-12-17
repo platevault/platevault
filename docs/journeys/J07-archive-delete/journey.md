@@ -106,7 +106,7 @@ actually been applied; and no permanent deletion exists.
 - **Expect:** The Project header reads Archived and its menu has no Wrap up… and **Edit…** is unavailable, saying "Project closed · Duplicate ▸". Storage custody requires Activity to list the archive transfer as its own entries, each with its per-item phases (copied, written, verified, references updated, retired).
 - **Expect (negative):** The Project page holds no transfer journal of its own, and Activity shows no entry for a transfer that never ran.
 - **Gap:** Today Activity builds rows from scans, measurements and adoptions only (`apps/desktop-ui/src/features/activity/activity-page.tsx:40-47,62-72`), so archive entries and per-file phases cannot be read there yet. See G7.
-- **Trace:** `065 PRJ-FR-25`; `071 STO-FR-06,07`; `apps/desktop-ui/src/features/projects/project-page.tsx:5-8`; `apps/desktop-ui/src/routes.tsx:153`; J28 S5, S6.
+- **Trace:** `065 PRJ-FR-25 (primary)`; `071 STO-FR-06,07`; `apps/desktop-ui/src/features/projects/project-page.tsx:5-8`; `apps/desktop-ui/src/routes.tsx:153`; J28 S5, S6.
 
 ### S5a — A closed Project cannot be restored {#S5a}
 - **Do:** Open the archived Project's menu.
@@ -119,13 +119,13 @@ actually been applied; and no permanent deletion exists.
 - **Expect:** The step lists each file it moves, and each refused file with its reason, such as "Linked by {project} ▸". Approved files go to the OS Trash once they pass the custody rules. The step shows per-item outcomes and an exact complete or partial summary,.
 - **Expect:** Trash comes before Archive. Proceeding with nothing selected records the step Skipped.
 - **Expect (negative):** A volume with no Trash refuses the item and offers Keep files or Reveal location. No file is deleted permanently.
-- **Trace:** `065 PRJ-FR-14,15`; `071 STO-FR-05`; `apps/desktop-ui/src/features/projects/wrap-up.tsx:12-14`.
+- **Trace:** `065 PRJ-FR-14 (primary), 15`; `071 STO-FR-05`; `apps/desktop-ui/src/features/projects/wrap-up.tsx:12-14`.
 
 ### S7 — No permanent deletion exists {#S7}
 - **Do:** Look in the Project menu, every Wrap up step and Finish for a permanent-delete command.
 - **Expect:** None exists. Trash is the only removal, and recovery relies on the OS Trash, with no guarantee once it is emptied.
 - **Expect (negative):** No typed-confirmation delete and no setting that adds one. Do not add a destructive command to satisfy this step.
-- **Trace:** `071 STO-FR-05` ("No permanent-delete fallback exists"); `065 PRJ-FR-15`; `docs/journeys/REBUILD-MAPPING.json:36-38` (permanent delete has no successor).
+- **Trace:** `071 STO-FR-05 (primary)` ("No permanent-delete fallback exists"); `065 PRJ-FR-15`; `docs/journeys/REBUILD-MAPPING.json:36-38` (permanent delete has no successor).
 
 ### S8 — Reveal archived files {#S8}
 - **Do:** Choose the platform-native reveal control ("Show in File

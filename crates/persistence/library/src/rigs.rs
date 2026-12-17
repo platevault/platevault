@@ -60,8 +60,7 @@ impl Catalog {
     /// `NotFound` for unknown equipment.
     pub async fn rig_filters(&self, equipment_id: Uuid) -> Result<RigFilters> {
         let mut conn = self.reader().await?;
-        load_equipment(&mut conn, equipment_id).await?;
-        load_rig_filters(&mut conn, equipment_id).await
+        read_rig_filters(&mut conn, equipment_id, || async {}).await
     }
 
     /// Replace a rig's filter list. The list is replaced whole or not at all, so
@@ -354,15 +353,53 @@ async fn check_removals(
     Ok(())
 }
 
+// The rig's existence check, list revision and filter rows in one read
+// transaction, so a save that commits between the reads cannot show a revision
+// with another save's filters. `between` runs after the revision is read;
+// production passes a no-op.
+async fn read_rig_filters<F, Fut>(
+    conn: &mut SqliteConnection,
+    equipment_id: Uuid,
+    between: F,
+) -> Result<RigFilters>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    load_equipment(&mut tx, equipment_id).await?;
+    let current = load_filter_list_revision(&mut tx, equipment_id).await?;
+    between().await;
+    let filters = load_filter_rows(&mut tx, equipment_id).await?;
+    tx.commit().await?;
+    Ok(RigFilters { equipment_id, revision: current, filters })
+}
+
 pub async fn load_rig_filters(
     conn: &mut SqliteConnection,
     equipment_id: Uuid,
 ) -> Result<RigFilters> {
+    let revision = load_filter_list_revision(conn, equipment_id).await?;
+    let filters = load_filter_rows(conn, equipment_id).await?;
+    Ok(RigFilters { equipment_id, revision, filters })
+}
+
+async fn load_filter_list_revision(
+    conn: &mut SqliteConnection,
+    equipment_id: Uuid,
+) -> Result<Revision> {
     let current: Option<i64> =
         sqlx::query_scalar("SELECT revision FROM rig_filter_lists WHERE equipment_id = ?1")
             .bind(equipment_id.to_string())
             .fetch_optional(&mut *conn)
             .await?;
+    Ok(current.map(revision).transpose()?.unwrap_or(0))
+}
+
+async fn load_filter_rows(
+    conn: &mut SqliteConnection,
+    equipment_id: Uuid,
+) -> Result<Vec<RigFilter>> {
     let rows = sqlx::query(
         "SELECT f.id, f.name, f.match_values, f.bands FROM rig_filters r \
          JOIN filters f ON f.id = r.filter_id WHERE r.equipment_id = ?1 ORDER BY r.position",
@@ -370,8 +407,7 @@ pub async fn load_rig_filters(
     .bind(equipment_id.to_string())
     .fetch_all(&mut *conn)
     .await?;
-    let filters = rows
-        .iter()
+    rows.iter()
         .map(|row| {
             Ok(RigFilter {
                 id: parse_uuid(&row.try_get::<String, _>("id")?)?,
@@ -380,12 +416,7 @@ pub async fn load_rig_filters(
                 bands: from_json(&row.try_get::<String, _>("bands")?)?,
             })
         })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(RigFilters {
-        equipment_id,
-        revision: current.map(revision).transpose()?.unwrap_or(0),
-        filters,
-    })
+        .collect()
 }
 
 async fn replace_rig_filters(
@@ -447,4 +478,60 @@ async fn select_filters(
         }
     }
     Ok((selected, new_records))
+}
+
+#[cfg(test)]
+mod tests {
+    use platevault_model::{AssociationState, Band, Equipment, Provenance};
+
+    use super::*;
+
+    fn rig(id: Uuid) -> Equipment {
+        Equipment {
+            id,
+            name: "RedCat".into(),
+            camera: None,
+            telescope: None,
+            focal_length_mm: None,
+            pixel_size_um: None,
+            sensor_width_px: None,
+            sensor_height_px: None,
+            color_kind: None,
+            decision_revision: 0,
+            state: AssociationState::Confirmed,
+            provenance: Provenance::User,
+        }
+    }
+
+    fn named(name: &str) -> RigFilter {
+        RigFilter {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            match_values: vec![name.into()],
+            bands: vec![Band::Ha],
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rig_reads_its_revision_and_filters_from_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let rig = catalog.save_equipment(&rig(Uuid::new_v4()), None).await.unwrap();
+        catalog.save_rig_filters(rig.id, &[named("Ha")], 0).await.unwrap();
+
+        let mut conn = catalog.reader().await.unwrap();
+        let read = read_rig_filters(&mut conn, rig.id, || async {
+            catalog.save_rig_filters(rig.id, &[named("OIII"), named("SII")], 1).await.unwrap();
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        let names: Vec<_> = read.filters.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!((read.revision, names), (1, vec!["Ha"]), "the snapshot before the second save");
+
+        let after = catalog.rig_filters(rig.id).await.unwrap();
+        let names: Vec<_> = after.filters.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!((after.revision, names), (2, vec!["OIII", "SII"]));
+        catalog.close().await.unwrap();
+    }
 }

@@ -53,7 +53,7 @@ The user opens PlateVault and decides what to do next from Home. Home shows pend
 - **Do:** Launch PlateVault.
 - **Expect:** Home is the first surface shown. At 1280 px it has two columns: Pending ingestions, Pending work and Open work on the left; Status, Tonight and Calendar on the right. The order is fixed. Pending work's Needs calibration lists 2 sessions, `1 Oct Ha` and `2 Oct OIII`, and Pending work includes `1 Oct Ha`'s suggestion to `IC 1396 Ha`. Open work lists the four open Projects and their Next actions. Status reads `Nothing running`.
 - **Expect (negative):** Home has no alerts list or Issues hub. It has no header buttons or Getting started checklist. The Targets page is not the first surface, and no Inbox exists.
-- **Trace:** PRJ-FR-17, PRJ-FR-19 · PRJ-AC-18, PRJ-AC-20, PRJ-AC-23 · LIB-FR-17, LIB-FR-23 · D-W89, D-W92, D-W94, D-W105
+- **Trace:** PRJ-FR-17 (primary), PRJ-FR-19 · PRJ-AC-18, PRJ-AC-20, PRJ-AC-23 · LIB-FR-17, LIB-FR-23 · D-W89, D-W92, D-W94, D-W105
 
 ### S2 — Read Open work {#S2}
 
@@ -78,14 +78,14 @@ The user opens PlateVault and decides what to do next from Home. Home shows pend
 - **Do:** On the `NGC 7000 HOO` Open work row, click **1 session needs review**. Open `2 Oct OIII` from the filtered Sessions list and return without marking a frame.
 - **Expect:** Sessions opens filtered to Needs review and lists `2 Oct OIII` with its 48 Unreviewed frames. The session has not been added to the Project.
 - **Expect (negative):** Opening and leaving the review changes no frame's quality.
-- **Trace:** PRJ-FR-18, PRJ-AC-19 · LIB-FR-17, LIB-FR-20 · D-W78, D-W94
+- **Trace:** PRJ-FR-18 (primary), PRJ-AC-19 · LIB-FR-17, LIB-FR-20 · D-W78, D-W94
 
 ### S4 — Finish the session's review and watch Next move {#S4}
 
 - **Do:** Open `2 Oct OIII` from Sessions filtered to Needs review. Select all 48 frames with **⌘A** (Ctrl+A off macOS) and press **P**, read the confirmation and confirm it, then choose **Finish review**. Return to Home and follow `NGC 7000 HOO`'s Next action.
 - **Expect:** The session's Review step lists the 48 frames. **P** on the ⌘A selection opens the bulk confirmation `Mark 48 frames Usable?`. After confirming and finishing review, all 48 read Usable and the session becomes Ready. Its calibration is unsettled, so it stays in Needs calibration, appears as a suggestion to `NGC 7000 HOO` on Home, and the Project's Next reads **Choose its flats first**.
 - **Expect (negative):** No frame changes before the confirmation is accepted. Review changes no Project membership or goal until the user adds the session, and the unsettled session cannot be added. No file changes before Apply.
-- **Trace:** PRJ-FR-08, PRJ-FR-09, PRJ-FR-18 · PRJ-AC-23 · LIB-FR-20, LIB-FR-23 · PIX-FR-14 · PIX-AC-21 · D-W94, D-W96, D-W100, D-W105, D-W118
+- **Trace:** PRJ-FR-08 (primary), PRJ-FR-09, PRJ-FR-18 · PRJ-AC-23 · LIB-FR-20, LIB-FR-23 · PIX-FR-14 · PIX-AC-21 · D-W94, D-W96, D-W100, D-W105, D-W118
 
 ### S5 — Follow the other Next actions {#S5}
 
@@ -95,7 +95,7 @@ The user opens PlateVault and decides what to do next from Home. Home shows pend
   - **Plan tonight** on `Veil Mosaic HOO` opens the Targets page with its night set to tonight and scoped to that Project (`?project=`). It lists `Veil Mosaic` with its panels and unmet goals, and its best window and altitude are computed for the mosaic's centre at Backyard.
   - The `IC 1396 Ha` row opens its Project page, and **Wrap up…** opens one dialog on its first step not yet recorded, with the steps Clean up, Move to Trash and Finish at the top. There is no Wrap up ▾ dropdown.
 - **Expect (negative):** Following these actions moves, trashes or archives nothing and Applies no changes. `IC 1396 Ha` remains Open, and its View and Output are unchanged. No Open work row offers Wrap up as its Next, and Home has no header **Plan tonight** button. No action opens a separate Plan page: `/plan` redirects to the Targets page.
-- **Trace:** PRJ-FR-14, PRJ-FR-17, PRJ-FR-18 · PRJ-AC-19 · PLAN-FR-11 · D-W89, D-W94, D-W97
+- **Trace:** PRJ-FR-14 (primary), PRJ-FR-17, PRJ-FR-18 · PRJ-AC-19 · PLAN-FR-11 · D-W89, D-W94, D-W97
 
 ### S6 — Act on sessions needing work {#S6}
 
@@ -108,7 +108,7 @@ The user opens PlateVault and decides what to do next from Home. Home shows pend
 
   The New Project sheet opens prefilled with subject M 33 and rig `RedCat`. Creating it opens the `M 33` Project page but does not add the session. Back on Home, the two Needs a Target sessions remain, `4 Oct M 33` remains outside the Project, and `M 33`'s Next is **Add sessions**. Its Sessions step lists `4 Oct M 33` as a suggestion; it cannot be added until the user chooses it.
 - **Expect (negative):** OBJECT `Cygnus field` is shown only as a label: no Target is suggested or preselected from it, so the `3 Oct` row offers no **Confirm** action. Creating a Project adds no session automatically, and cancelling the Add sessions sheet leaves `4 Oct M 33` outside the Project.
-- **Trace:** PRJ-FR-08, PRJ-FR-09, PRJ-FR-17, PRJ-FR-18, PRJ-FR-19 · PRJ-AC-18, PRJ-AC-20 · LIB-FR-17, LIB-FR-23 · D-W89, D-W94, D-W96, D-W105
+- **Trace:** PRJ-FR-08 (primary), PRJ-FR-09, PRJ-FR-17, PRJ-FR-18, PRJ-FR-19 · PRJ-AC-18, PRJ-AC-20 · LIB-FR-17, LIB-FR-23 · D-W89, D-W94, D-W96, D-W105
 
 ### S7 — Read Tonight {#S7}
 
@@ -122,7 +122,7 @@ The user opens PlateVault and decides what to do next from Home. Home shows pend
 - **Do:** Read Home's Calendar. Hover over the night of 7 Oct, then keyboard-focus it. Read its card, then choose the night.
 - **Expect:** The Calendar shows five weeks of nights, starting with the week of 6 Oct. Each night shows its Moon phase, its hours of darkness, the number of unfinished goals it suits and the number of Targets planned for it. The night of 7 Oct counts 1 planned Target, and every other night counts 0. The card for 7 Oct lists its dark window, the Moon's illumination, rise and set, the goals it suits best first, the goals the Moon rules out, and NGC 7000 as its planned Target. Choosing the night opens Targets set to 7 Oct.
 - **Expect (negative):** Hovering, focusing or choosing a night creates no plan or reminder and changes no Project.
-- **Trace:** PRJ-FR-17 · PLAN-FR-12 · PLAN-AC-14 · D-W89 · HARNESS-V5-FEEDBACK-R1.md Round 9 C8
+- **Trace:** PRJ-FR-17 (primary) · PLAN-FR-12 · PLAN-AC-14 · D-W89 · HARNESS-V5-FEEDBACK-R1.md Round 9 C8
 
 ### S7b — Rearrange Home's sections {#S7b}
 
@@ -153,7 +153,7 @@ The user opens PlateVault and decides what to do next from Home. Home shows pend
 - **Do:** In Settings › Locations, click **Rescan** on `Astro-T7 captures`. Read Home's Status section until it reads `Nothing running` again. Open Activity.
 - **Expect:** While the rescan runs, Status lists it with its progress and a Cancel control. When it finishes, it leaves Status, and the automatic duplicate scan that follows is listed with its progress until it finishes. Activity records both outcomes, the duplicate scan with no duplicate copies (P6).
 - **Expect (negative):** Status never reports an operation finished before Activity records a durable outcome. The duplicate scan moves or trashes no file and raises no duplicate issue.
-- **Trace:** PRJ-FR-17 · LIB-FR-03, LIB-FR-10 · root FR-012 · D-W89
+- **Trace:** PRJ-FR-17 (primary) · LIB-FR-03, LIB-FR-10 · root FR-012 · D-W89
 
 ### S11 — Confirm Home changed nothing on disk {#S11}
 

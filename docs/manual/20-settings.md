@@ -39,7 +39,7 @@ This resets the theme to PlateVault Dark, the language to English (UK), and turn
 
 1. Open **Settings** > **Help**.
 2. Under **Guide**, select **Restart walk** to replay the orientation walk from its first stop.
-3. Or select **Restart setup…**, then **Restart setup**, to open first-run setup at its Choose locations step.
+3. Or select **Restart setup…**, then **Restart setup**, to open first-run setup.
 
 See [First-run setup](02-first-run-setup.md).
 

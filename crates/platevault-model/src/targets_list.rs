@@ -131,13 +131,14 @@ impl BuiltinPreset {
     }
 }
 
-/// A sortable column; ★ is not sortable.
+/// A sortable column.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum TargetsColumn {
     #[default]
     Designation,
+    Favourite,
     Type,
     MaxAlt,
     Lunar,
@@ -306,8 +307,6 @@ impl MyTargetMarks {
 pub enum PlanningUnknownReason {
     /// "Add an observing site in Settings".
     NoSite,
-    /// Home's criteria are not set yet; the planning values wait for them.
-    NoCriteria,
     /// "This target has no catalogued coordinates, so visibility can't be computed."
     TargetCoordinatesUnknown,
     UnsupportedCoordinateFrame,
