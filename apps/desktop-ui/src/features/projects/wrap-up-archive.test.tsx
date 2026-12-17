@@ -338,12 +338,13 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     expect(sent("project_close")).toHaveLength(0)
   })
 
-  it("explains a missing archive location and links to add one", async () => {
+  it("shows the empty archive location state and links to add one", async () => {
     host({ archive_destinations: () => [] })
     renderAt(`/projects/${P}`)
     const dialog = await openArchive()
-    expect(await within(dialog).findByText("Archive needs a place to put the files. Add an archive location, or close without archiving.")).toBeInTheDocument()
-    expect(within(dialog).getByRole("link", { name: "Add a location" })).toHaveAttribute("href", "/settings/locations")
+    expect(await within(dialog).findByRole("link", { name: m.wrapup_add_location() })).toHaveAttribute("href", "/settings/locations")
+    expect(within(dialog).getByRole("combobox", { name: m.wrapup_destination() })).toBeDisabled()
+    expect(within(dialog).getByText(m.wrapup_no_archive_location())).toBeInTheDocument()
   })
 
   it("hides the volume rows while the destination is offline and unchecked", async () => {

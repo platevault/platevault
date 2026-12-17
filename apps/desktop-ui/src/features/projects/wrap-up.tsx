@@ -705,15 +705,9 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
         onChange={(value) => setOriginals(value === "keep" ? "keep" : "trash")}
       />
       {destinations.length === 0 && locations.data ? (
-        <Notice
-          tone="warning"
-          title={m.wrapup_no_location_explain()}
-          actions={
-            <Link to="/settings/locations" className="text-sm underline underline-offset-2">
-              {m.wrapup_add_location()}
-            </Link>
-          }
-        />
+        <Link to="/settings/locations" className="text-sm underline underline-offset-2">
+          {m.wrapup_add_location()}
+        </Link>
       ) : null}
       {review && !offline && review.destinationCheck.identityMatches !== null ? <KeyValueList items={destinationFacts(m, review.destinationCheck, moves.reduce((t, f) => t + f.sizeBytes, 0))} /> : null}
       {refusal ? <Notice tone="warning" title={refusal} /> : null}
