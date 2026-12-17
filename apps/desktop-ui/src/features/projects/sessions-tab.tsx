@@ -121,9 +121,9 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
   ) : (
     (progress.data?.warnings ?? []).map((w) => (
       <Notice
-        key={`${w.subjectId}/${w.rigId}/${w.channel ?? ""}`}
+        key={`${w.targetId}/${w.rigId}/${w.channel ?? ""}`}
         tone="warning"
-        title={m.project_warning_exposure_mismatch({ subject: subjectName(w.subjectId), rig: rigName(w.rigId), channel: w.channel ?? "–", lights: w.lightExposures.join(", "), darks: w.darkExposures.join(", ") })}
+        title={m.project_warning_exposure_mismatch({ subject: w.subjectId === null ? m.project_unknown_subject() : subjectName(w.subjectId), rig: rigName(w.rigId), channel: w.channel ?? "–", lights: w.lightExposures.join(", "), darks: w.darkExposures.join(", ") })}
       />
     ))
   )
