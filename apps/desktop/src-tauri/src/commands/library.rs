@@ -203,8 +203,9 @@ pub async fn library_list_sessions(
         .map_err(fail(location_id))
 }
 
-/// The Sessions "Trashed" filter's frames, newest trash first: each kept record
-/// with its last-observed metadata and the operation that trashed it (LIB-FR-18).
+/// One session's Trashed frames, newest trash first, all from one snapshot:
+/// each kept record with its last-observed metadata and the operation that
+/// trashed it (LIB-FR-18, LIB-AC-19).
 ///
 /// # Errors
 /// `PersistenceFailure` when the catalog cannot be read.
@@ -212,12 +213,11 @@ pub async fn library_list_sessions(
 #[specta::specta]
 pub async fn library_trashed_assets(
     library: State<'_, Arc<Library>>,
-    session_id: Option<Uuid>,
-    offset: u32,
-    limit: u32,
+    session_id: Uuid,
 ) -> Reply<Vec<TrashedAsset>> {
-    let query = TrashedQuery { session_id, offset, limit };
-    library.catalog().trashed_assets(&query).await.map_err(fail(session_id))
+    let query =
+        TrashedQuery { session_id: Some(session_id), every: true, ..TrashedQuery::default() };
+    library.catalog().trashed_assets(&query).await.map_err(fail(Some(session_id)))
 }
 
 /// Session assets, observed/effective metadata, associations, lineage and

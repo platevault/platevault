@@ -395,6 +395,9 @@ async fn sessions_trashed_filter_lists_last_observed_metadata_and_operation() {
     assert!(catalog.trashed_assets(&other).await.unwrap().is_empty());
     let paged = TrashedQuery { offset: 1, limit: 1, ..TrashedQuery::default() };
     assert_eq!(catalog.trashed_assets(&paged).await.unwrap().len(), 1);
+    // `every` ignores the page: the whole set from one read.
+    let every = TrashedQuery { every: true, ..paged };
+    assert_eq!(catalog.trashed_assets(&every).await.unwrap().len(), 2);
 
     let live = sessions(&catalog, &SessionQuery::default()).await;
     assert_eq!(live[0].asset_count, 1);

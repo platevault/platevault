@@ -84,13 +84,14 @@ export const commands = {
  */
 "needs_calibration" | null, offset: number, limit: number) => typedError<SessionSummary[], ErrorResponse>(__TAURI_INVOKE("library_list_sessions", { locationId, includeSuperseded, filter, offset, limit })),
 	/**
-	 *  The Sessions "Trashed" filter's frames, newest trash first: each kept record
-	 *  with its last-observed metadata and the operation that trashed it (LIB-FR-18).
+	 *  One session's Trashed frames, newest trash first, all from one snapshot:
+	 *  each kept record with its last-observed metadata and the operation that
+	 *  trashed it (LIB-FR-18, LIB-AC-19).
 	 * 
 	 *  # Errors
 	 *  `PersistenceFailure` when the catalog cannot be read.
 	 */
-	libraryTrashedAssets: (sessionId: string | null, offset: number, limit: number) => typedError<TrashedAsset_Serialize[], ErrorResponse>(__TAURI_INVOKE("library_trashed_assets", { sessionId, offset, limit })),
+	libraryTrashedAssets: (sessionId: string) => typedError<TrashedAsset_Serialize[], ErrorResponse>(__TAURI_INVOKE("library_trashed_assets", { sessionId })),
 	/**
 	 *  Session assets, observed/effective metadata, associations, lineage and
 	 *  offline target assessments.
@@ -11268,6 +11269,13 @@ export type SessionBrowseQuery = {
 	search?: string | null,
 	sort?: SessionSort,
 	group?: SessionGroup,
+	/**
+	 *  Every match, in order, from this one snapshot: `offset` and `limit`
+	 *  are ignored. A reader that needs the whole set (Pending work, the rows'
+	 *  Library membership) asks for it here, because pages read in separate
+	 *  transactions can skip a match that a write moves across a page edge.
+	 */
+	every?: boolean,
 	offset: number,
 	limit: number,
 };

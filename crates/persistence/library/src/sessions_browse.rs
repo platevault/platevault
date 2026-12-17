@@ -135,6 +135,12 @@ pub struct SessionBrowseQuery {
     pub sort: SessionSort,
     #[serde(default)]
     pub group: SessionGroup,
+    /// Every match, in order, from this one snapshot: `offset` and `limit`
+    /// are ignored. A reader that needs the whole set (Pending work, the rows'
+    /// Library membership) asks for it here, because pages read in separate
+    /// transactions can skip a match that a write moves across a page edge.
+    #[serde(default)]
+    pub every: bool,
     pub offset: u32,
     pub limit: u32,
 }
@@ -315,11 +321,15 @@ where
     let groups = group_totals(&facts, query.group, &matched);
     let total = u64::try_from(matched.len()).unwrap_or(u64::MAX);
     let limit = if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) };
-    let page: Vec<Uuid> = matched
-        .into_iter()
-        .skip(usize::try_from(query.offset).unwrap_or(usize::MAX))
-        .take(usize::try_from(limit).unwrap_or(usize::MAX))
-        .collect();
+    let page: Vec<Uuid> = if query.every {
+        matched
+    } else {
+        matched
+            .into_iter()
+            .skip(usize::try_from(query.offset).unwrap_or(usize::MAX))
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .collect()
+    };
     let rows = if sort_by_summary {
         page.iter().filter_map(|id| summaries.remove(id)).collect()
     } else {
@@ -954,6 +964,42 @@ mod tests {
             "UPDATE assets SET quality = 'unreviewed' WHERE session_id = ?1 AND ?2 IS NOT NULL",
         )
         .await;
+    }
+
+    /// An `every` read returns past the page cap from one snapshot: 1,001
+    /// sessions in the capped pages' order, and a session trashed while the
+    /// read runs is still there, the set as it stood when the read began.
+    #[tokio::test]
+    async fn an_every_read_holds_the_whole_set_from_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 1001).await;
+        let ids = |rows: &[SessionSummary]| rows.iter().map(|s| s.session.id).collect::<Vec<_>>();
+        let mut paged = Vec::new();
+        for offset in [0, 1000] {
+            let page = SessionBrowseQuery { offset, limit: 1000, ..Default::default() };
+            paged.extend(catalog.sessions_browse(&page).await.unwrap().rows);
+        }
+        assert_eq!(paged.len(), 1001);
+        let moved = paged[0].session.id;
+        let every = SessionBrowseQuery { every: true, ..Default::default() };
+        let mut conn = catalog.reader().await.unwrap();
+        let read = read_browse(&mut conn, &every, || async {
+            let mut writer = catalog.writer().await.unwrap();
+            sqlx::query("UPDATE assets SET availability = 'trashed' WHERE session_id = ?1")
+                .bind(moved.to_string())
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            drop(writer);
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!((read.rows.len(), read.total), (1001, 1001));
+        assert_eq!(ids(&read.rows), ids(&paged));
+        let after = catalog.sessions_browse(&every).await.unwrap();
+        assert_eq!(after.total, 1000);
+        assert!(!ids(&after.rows).contains(&moved));
     }
 
     #[tokio::test]

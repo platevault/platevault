@@ -11,8 +11,8 @@
  * never from the reply to the write, so a start or a Retry settles from the
  * durable status.
  */
-import { queryOptions, type QueryClient, type QueryKey } from "@tanstack/react-query"
-import { type ActionResult, data, type ImportListState, type LibraryCommand, library, type SessionBrowseQuery, type SessionBrowse as SessionBrowseRead, type TrashedAsset_Serialize } from "@/api/ipc"
+import { type QueryClient, type QueryKey } from "@tanstack/react-query"
+import { type ActionResult, type ImportListState, type LibraryCommand, type SessionBrowseQuery } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 
 /** How many sessions one Sessions read lists; the page names the rest it does not show. */
@@ -30,54 +30,13 @@ export const filterCountsQuery = () => libraryQuery("librarySessionFilterCounts"
 export const sessionsPageQuery = (filter: SessionFilter | null, offset: number) => libraryQuery("libraryListSessions", null, false, filter, offset, SESSION_PAGE)
 export const sessionsQuery = (filter: SessionFilter | null) => sessionsPageQuery(filter, 0)
 /** What one Sessions browse read narrows, sorts and groups by: everything but the page (EQB-FR-03). */
-export type SessionsBrowse = Omit<SessionBrowseQuery, "offset" | "limit">
+export type SessionsBrowse = Omit<SessionBrowseQuery, "offset" | "limit" | "every">
 /** The Sessions page's one read (EQB-FR-16): its first page, the matched-set total, group totals and every facet count. */
 export const sessionsBrowseQuery = (browse: SessionsBrowse) => libraryQuery("librarySessionsBrowse", { ...browse, offset: 0, limit: SESSION_PAGE })
-/** Every page of `browse`, read until a short one: Pending work lists all of them. The total, groups and facets are the first page's, the same on every page. */
-export const allSessionsBrowseQuery = (browse: SessionsBrowse) =>
-  queryOptions({
-    // A limit of MAX_SAFE_INTEGER keys "every page" apart from the first-page read.
-    queryKey: libraryKey("librarySessionsBrowse", { ...browse, offset: 0, limit: Number.MAX_SAFE_INTEGER }),
-    queryFn: async (): Promise<SessionBrowseRead> => {
-      const first = await data(library.librarySessionsBrowse({ ...browse, offset: 0, limit: SESSION_PAGE }))
-      const rows = [...first.rows]
-      let last = first.rows.length
-      while (last === SESSION_PAGE && rows.length < first.total) {
-        const page = await data(library.librarySessionsBrowse({ ...browse, offset: rows.length, limit: SESSION_PAGE }))
-        rows.push(...page.rows)
-        last = page.rows.length
-      }
-      return { ...first, rows }
-    },
-  })
-/** Every Trashed frame of one session (LIB-AC-19): the IPC pages by offset, so pages are read until one comes back short. */
-export const trashedAssetsQuery = (sessionId: string) =>
-  queryOptions({
-    queryKey: libraryKey("libraryTrashedAssets", sessionId, 0, Number.MAX_SAFE_INTEGER),
-    queryFn: async () => {
-      const all: TrashedAsset_Serialize[] = []
-      for (;;) {
-        const page = await data(library.libraryTrashedAssets(sessionId, all.length, SESSION_PAGE))
-        all.push(...page)
-        if (page.length < SESSION_PAGE) return all
-      }
-    },
-  })
-/** Every session of `filter`, read page by page until a short page: Pending work counts all of them, so its list must hold all of them. */
-export const allSessionsQuery = (filter: SessionFilter | null) =>
-  queryOptions({
-    // A limit of MAX_SAFE_INTEGER keys "every page" apart from the first-page read.
-    queryKey: libraryKey("libraryListSessions", null, false, filter, 0, Number.MAX_SAFE_INTEGER),
-    queryFn: async () => {
-      const all: Awaited<ReturnType<typeof listPage>> = []
-      for (;;) {
-        const page = await listPage(filter, all.length)
-        all.push(...page)
-        if (page.length < SESSION_PAGE) return all
-      }
-    },
-  })
-const listPage = (filter: SessionFilter | null, offset: number) => data(library.libraryListSessions(null, false, filter, offset, SESSION_PAGE))
+/** Every match of `browse`, from one library read (one catalogue snapshot): Pending work and the rows' Library membership hold the whole set, its total, groups and facets agreeing. Pages read one by one could skip a match a write moves across a page edge. */
+export const allSessionsBrowseQuery = (browse: SessionsBrowse) => libraryQuery("librarySessionsBrowse", { ...browse, every: true, offset: 0, limit: 0 })
+/** Every Trashed frame of one session (LIB-AC-19), from one library read. */
+export const trashedAssetsQuery = (sessionId: string) => libraryQuery("libraryTrashedAssets", sessionId)
 export const sessionQuery = (sessionId: string) => libraryQuery("librarySession", sessionId)
 export const admissionQuery = (sessionId: string) => libraryQuery("pixSessionIntake", sessionId)
 export const rigQuery = (equipmentId: string) => libraryQuery("rigFiltersGet", equipmentId)

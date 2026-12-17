@@ -91,7 +91,7 @@ function browseOf(fixtures: Fixture[], query: SessionBrowseQuery): SessionBrowse
   const inScope = (f: Fixture) => found(f) && listed(f) && issued(f)
   const rigCount = (rig: SessionRig | null) => selected.filter((f) => inScope(f) && (rig ? f.rig?.equipmentId === rig.equipmentId : f.rig === null)).length
   return {
-    rows: ordered.slice(query.offset, query.offset + query.limit).map(summary),
+    rows: (query.every ? ordered : ordered.slice(query.offset, query.offset + query.limit)).map(summary),
     total: ordered.length,
     groups,
     facets: {
@@ -535,14 +535,16 @@ describe("Sessions › nothing is cut at 500 or lost from Trashed (r3)", () => {
     expect(await screen.findByRole("menuitem", { name: /^Restore issue/ })).toBeInTheDocument()
   })
 
-  it("lists all 501 Pending work matches, reading past the first page", async () => {
+  it("lists all 501 Pending work matches from one whole-set read", async () => {
     const all = Array.from({ length: 501 }, (_, i) => fx(uuid(i + 1), RED))
     const pending = (f: Fixture) => ({ session: summary(f), actions: [] })
     library(all, undefined, (command) => (command === "home_dashboard" ? { topLine: { needsTarget: 501, notInAnyProject: 0, needsCalibration: 0 }, newSessions: { needsTarget: all.map(pending), notInProject: [], unreviewed: [], readyToAdd: [] } } : undefined))
     renderAt("/sessions?pending=1")
     expect(await screen.findByText(new RegExp(m.sessions_light_count({ count: 501 })))).toBeInTheDocument()
-    // The table is virtualised: the summary and the second page read prove all 501 were read.
-    expect(sent.some((q) => q.sort !== undefined && q.offset === 500)).toBe(true)
+    // The table is virtualised: the summary and the one whole-set read prove all 501 were read.
+    const table = sent.filter((q) => q.sort !== undefined)
+    expect(table.some((q) => q.every === true)).toBe(true)
+    expect(table.some((q) => q.offset > 0)).toBe(false)
   })
 
   it("shows a Trashed session's frames with their last-observed metadata and trashing operations, and no other rig's", async () => {
@@ -554,8 +556,8 @@ describe("Sessions › nothing is cut at 500 or lost from Trashed (r3)", () => {
     const frames = [frame("f1", "t", "op-clean-1"), frame("f2", "t", "op-clean-2"), frame("fe", "te", "op-esprit")]
     library([fx("t", RED, { trashedOnly: true }), fx("te", ESP, { trashedOnly: true })], undefined, (command, args) => {
       if (command !== "library_trashed_assets") return undefined
-      const { sessionId } = args as { sessionId: string | null }
-      return frames.filter((f) => sessionId === null || f.sessionId === sessionId)
+      const { sessionId } = args as { sessionId: string }
+      return frames.filter((f) => f.sessionId === sessionId)
     })
     const { user } = renderAt(`/sessions?filter=trashed&rig=${RED.equipmentId}`)
     await waitFor(() => expect(dataRows()).toHaveLength(1))

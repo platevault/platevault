@@ -58,12 +58,17 @@ pub struct TrashedAsset {
 }
 
 /// A page of Trashed frames, newest trash first, optionally of one session.
+/// `every` reads every frame from the one snapshot instead, ignoring
+/// `offset` and `limit`: pages read in separate transactions can skip a frame
+/// that stayed in Trash when another is put back between them.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrashedQuery {
     pub session_id: Option<Uuid>,
     pub offset: u32,
     pub limit: u32,
+    #[serde(default)]
+    pub every: bool,
 }
 
 impl Catalog {
@@ -163,7 +168,13 @@ where
     .fetch_all(&mut *snapshot)
     .await?;
     between().await;
-    let limit = if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) };
+    let limit = if query.every {
+        usize::MAX
+    } else {
+        usize::try_from(if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) })
+            .unwrap_or(usize::MAX)
+    };
+    let offset = if query.every { 0 } else { query.offset };
     let mut page = Vec::new();
     let mut skipped = 0_u32;
     for row in &rows {
@@ -172,14 +183,14 @@ where
         if !session_id.is_some_and(|id| listed.contains(&id)) {
             continue;
         }
-        if skipped < query.offset {
+        if skipped < offset {
             skipped += 1;
             continue;
         }
         let episode = episode_from_row(row)?;
         let asset = load_asset(&mut snapshot, episode.asset_id).await?;
         page.push(TrashedAsset { asset, session_id, episode });
-        if page.len() >= usize::try_from(limit).unwrap_or(usize::MAX) {
+        if page.len() >= limit {
             break;
         }
     }

@@ -36,6 +36,7 @@ The browse read derives session-owned issues in its own transaction (EQB-FR-16).
 | `sort` | `SessionSort` | Column and direction. Default: `night`, descending, today's order. |
 | `group` | `SessionGroup` | `none`, `night` or `rig`. |
 | `offset`, `limit` | `u32` | Cut after every narrowing, the group order and the sort (EQB-FR-03). `limit` is capped at `MAX_PAGE` (`lib.rs:146`). |
+| `every` | `bool` (default `false`) | Every match, in order, from the one read transaction; `offset` and `limit` are ignored. Pending work and the rows' Library membership read this way, so a write between two page reads cannot skip a match. |
 
 ### `RigFacet` (new)
 

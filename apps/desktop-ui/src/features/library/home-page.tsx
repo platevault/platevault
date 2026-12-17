@@ -50,7 +50,7 @@ import { jobId, workTitle } from "@/components/domain/running-work"
 import { useHomeArrangement } from "./home-order"
 import { readError } from "./parts"
 import { PENDING_KINDS, type PendingKind, pendingWithCalibration, pendingWork, type WorkRow } from "./pending-work"
-import { allSessionsQuery, dashboardQuery, homeWrite, locationsQuery } from "./queries"
+import { allSessionsBrowseQuery, dashboardQuery, homeWrite, locationsQuery } from "./queries"
 import { sessionLabel, useSessionObjects, useSessionSummaries } from "@/components/domain/session-label"
 import type { Messages } from "@/lib/i18n"
 
@@ -78,9 +78,9 @@ export function HomePage() {
 
   const dashboardBody = (body: (data: HomeDashboard_Serialize) => ReactNode) =>
     dashboard.error ? <ActionError message={readError(m, dashboard.error)} onRetry={() => void dashboard.refetch()} /> : data ? body(data) : null
-  const calibration = useQuery({ ...allSessionsQuery("needs_calibration"), enabled: (data?.topLine.needsCalibration ?? 0) > 0 })
+  const calibration = useQuery({ ...allSessionsBrowseQuery({ status: "needs_calibration" }), enabled: (data?.topLine.needsCalibration ?? 0) > 0 })
   const work = data ? pendingWork(data) : []
-  const pendingRows = pendingWithCalibration(work, calibration.data ?? [])
+  const pendingRows = pendingWithCalibration(work, calibration.data?.rows ?? [])
   const jobs = data ? data.runningWork.filter((w) => w.kind !== "import") : []
   const activeLocations = (locations.data ?? []).filter((s) => s.location.lifecycle === "active")
   const shownJobs = Math.min(jobs.length, activeLocations.length > 0 ? ROWS - 1 : ROWS)

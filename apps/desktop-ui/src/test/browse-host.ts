@@ -41,7 +41,16 @@ export function browseFrom(answer: Answer, query: SessionBrowseQuery): SessionBr
     }
     const matched = all.filter(keep)
     total = matched.length
-    rows = matched.slice(query.offset, query.offset + query.limit)
+    rows = query.every === true ? matched : matched.slice(query.offset, query.offset + query.limit)
+  } else if (query.every === true) {
+    // One whole-set read: every row the list holds.
+    rows = []
+    for (;;) {
+      const page = listed(answer, query, rows.length, PAGE)
+      rows.push(...page)
+      if (page.length < PAGE) break
+    }
+    total = rows.length
   } else {
     rows = listed(answer, query, query.offset, query.limit)
     // A full page may have more behind it: say so, so a paging reader asks for the next one.
