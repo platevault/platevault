@@ -604,6 +604,9 @@ enum Prior {
     Available,
     /// Owed by an interrupted verify that never reached it.
     Unverified,
+    /// Read by an interrupted verify, which left the other frames owed: the run's
+    /// keep stands only for these bytes (review round 5).
+    ReadByRun,
     Missing,
     /// Denied to an ordinary scan's walker.
     Unreadable,
@@ -633,7 +636,10 @@ enum DiskChange {
     None,
     /// Other bytes of the same length, with the original mtime.
     SameLength,
-    ChangedLength,
+    /// Longer bytes.
+    Grew,
+    /// Shorter bytes.
+    Shrank,
     Deleted,
     /// Rewritten with the same stats, and denied to every walk of the event.
     Unreadable,
@@ -667,6 +673,10 @@ struct Step {
 }
 
 const OTHERS: [&str; 2] = ["Ha_002.fits", "Ha_003.fits"];
+
+/// The target's bytes after a change of length: 30 and 7 bytes against 16.
+const GREW: &[u8] = b"rewritten, and longer: bytes A";
+const SHRANK: &[u8] = b"short A";
 
 // shortcut: 8 matrix cases at a time keeps each test's open catalogs (and their
 // file handles) bounded while other test binaries run; raise it if hosts allow.
@@ -750,6 +760,9 @@ async fn set_prior(catalog: &Catalog, fx: &Fixture, location: &Location, prior: 
         Prior::Unverified => {
             interrupted_verify(catalog, fx, location, &OTHERS).await;
         }
+        Prior::ReadByRun => {
+            interrupted_verify(catalog, fx, location, &[TARGET]).await;
+        }
         Prior::Missing => {
             go_missing(catalog, fx, location, TARGET).await;
             std::fs::rename(fx.temp.path().join("aside").join(TARGET), fx.root.join(TARGET))
@@ -773,7 +786,7 @@ async fn set_prior(catalog: &Catalog, fx: &Fixture, location: &Location, prior: 
     }
     let set = asset_named(catalog, location, TARGET).await;
     let expected = match prior {
-        Prior::Available | Prior::Unverified => Availability::Available,
+        Prior::Available | Prior::Unverified | Prior::ReadByRun => Availability::Available,
         Prior::Missing => Availability::Missing,
         Prior::Unreadable | Prior::UnreadableAfterRead => Availability::Unreadable,
         Prior::IdentityConflict => Availability::IdentityConflict,
@@ -790,7 +803,8 @@ fn apply_change(fx: &Fixture, change: DiskChange) {
         DiskChange::SameLength | DiskChange::Unreadable => {
             rewrite_same_stat(&path, b"rewritten bytesA");
         }
-        DiskChange::ChangedLength => fx.write(TARGET, b"rewritten, and longer: bytes A"),
+        DiskChange::Grew => fx.write(TARGET, GREW),
+        DiskChange::Shrank => fx.write(TARGET, SHRANK),
         DiskChange::Deleted => {
             let gone = fx.temp.path().join("gone");
             std::fs::create_dir_all(&gone).unwrap();
@@ -1037,13 +1051,14 @@ async fn no_scan_restores_a_held_frame_of_a_location_that_lost_its_root_without_
     matrix(Mount::LostRoot).await;
 }
 
-/// 6 prior states x 5 events x 5 on-disk changes for one mount: 150 cases, with
+/// 7 prior states x 5 events x 6 on-disk changes for one mount: 210 cases, with
 /// the invariant and the counts checked after every scan of every case. Each
 /// case has its own catalog and folder, so they run concurrently.
 async fn matrix(mount: Mount) {
     let priors = [
         Prior::Available,
         Prior::Unverified,
+        Prior::ReadByRun,
         Prior::Missing,
         Prior::Unreadable,
         Prior::UnreadableAfterRead,
@@ -1053,7 +1068,8 @@ async fn matrix(mount: Mount) {
     let changes = [
         DiskChange::None,
         DiskChange::SameLength,
-        DiskChange::ChangedLength,
+        DiskChange::Grew,
+        DiskChange::Shrank,
         DiskChange::Deleted,
         DiskChange::Unreadable,
     ];
@@ -1074,7 +1090,7 @@ async fn matrix(mount: Mount) {
     while let Some(case) = running.join_next().await {
         breaches.extend(case.unwrap());
     }
-    assert_eq!(cases, 150);
+    assert_eq!(cases, 210);
     breaches.sort();
     assert!(breaches.is_empty(), "{} breaches:\n{}", breaches.len(), breaches.join("\n"));
 }
@@ -1120,4 +1136,72 @@ async fn a_resumed_verify_never_counts_a_frame_it_reads_as_kept() {
     let progress = finished.progress;
     assert_eq!((progress.rehash_total, progress.rehashed, progress.rehash_kept), (3, 3, 0));
     assert_all_match_disk(&catalog, &fx, &location).await;
+}
+
+/// Review round 5: an interrupted verify read the target, the location went
+/// Offline and the target grew. The resumed verify reads it again, so the run
+/// keeps no hash of it: `(3, 3, 0)`, not `(2, 2, 1)`.
+#[tokio::test]
+async fn a_resumed_verify_reads_a_kept_frame_whose_length_grew_while_offline() {
+    let counts = resumed_verify_counts(Prior::ReadByRun, Mount::MarkedOffline, Some(GREW)).await;
+    assert_eq!(counts, (3, 3, 0));
+}
+
+/// One interrupted verify (`prior`), the location unmounted as `mount`, the
+/// target rewritten while away (`None` leaves it alone), then a verify that
+/// finishes. Returns its `(rehash_total, rehashed, rehash_kept)`.
+async fn resumed_verify_counts(
+    prior: Prior,
+    mount: Mount,
+    bytes: Option<&[u8]>,
+) -> (u64, u64, u64) {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    set_prior(&catalog, &fx, &location, prior).await;
+    unmount(&catalog, &location, mount).await;
+    if let Some(bytes) = bytes {
+        fx.write(TARGET, bytes);
+    }
+    let finished = scan_whole(&catalog, &fx, &location, &NAMES, true).await;
+    assert_all_match_disk(&catalog, &fx, &location).await;
+    let target = asset_named(&catalog, &location, TARGET).await;
+    assert_eq!(target.availability, Availability::Available);
+    assert!(!target.verification_pending);
+    let progress = finished.progress;
+    (progress.rehash_total, progress.rehashed, progress.rehash_kept)
+}
+
+/// The resumed verify's counts for every cell of what the run held for the
+/// target x how its length changed while away x how the location went away.
+/// A hash the run completed is kept only for unchanged bytes; a frame whose
+/// length changed is one of the remaining files, owed and read once (LIB-FR-19,
+/// LIB-AC-20). Unchanged bytes keep their hash across the remount (LIB-FR-19).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_verify_counts_every_length_change_while_away() {
+    let lengths: [(&str, Option<&[u8]>); 3] =
+        [("Same", None), ("Grew", Some(GREW)), ("Shrank", Some(SHRANK))];
+    let mounts = [Mount::Mounted, Mount::MarkedOffline, Mount::LostRoot];
+    let mut cells = 0;
+    let mut wrong = Vec::new();
+    for prior in [Prior::ReadByRun, Prior::Unverified] {
+        for (length, bytes) in lengths {
+            for mount in mounts {
+                let expected = match (prior, bytes) {
+                    // The target's completed hash stands; the two others are read.
+                    (Prior::ReadByRun, None) => (2, 2, 1),
+                    // Its bytes changed: all three are owed and read.
+                    (Prior::ReadByRun, Some(_)) => (3, 3, 0),
+                    // The target was never read: it is owed, the others kept.
+                    (_, _) => (1, 1, 2),
+                };
+                let got = resumed_verify_counts(prior, mount, bytes).await;
+                if got != expected {
+                    wrong.push(format!("{prior:?}/{length}/{mount:?}: {got:?} != {expected:?}"));
+                }
+                cells += 1;
+            }
+        }
+    }
+    assert_eq!(cells, 18);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
