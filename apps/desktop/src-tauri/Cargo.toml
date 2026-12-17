@@ -121,6 +121,10 @@ winreg = "0.56.0"
 # helpers). Only dev-dependencies pull it in so release builds stay clean.
 tauri = { workspace = true, features = ["test"] }
 tempfile = { workspace = true }
+# `tests/library_updates.rs` runs a real check against a feed it serves on
+# the loopback address (`Updater::for_local_feed`). Dev-only, so no shipping
+# build reads a plain-HTTP feed.
+desktop_services = { path = "../../../crates/desktop/services", features = ["wire", "local-feed"] }
 # `tests/backend_journeys.rs` diverts OS trash through the executor's
 # headless double (`FakeTrashGuard`): the Shell trash blocks forever on a CI
 # runner with no interactive desktop. Dev-only, so no shipping build can reach
@@ -130,7 +134,7 @@ fs_executor = { path = "../../../crates/fs/executor", features = ["e2e-trash-fak
 # in View would (`platevault_core::apply::pacing`), and builds its world with
 # the core's own test support, which hashes with sha2 and hex. Dev-only, so
 # no shipping build can stall an Apply.
-platevault_core = { path = "../../../crates/platevault-core", features = ["test-pacing"] }
+platevault_core = { path = "../../../crates/platevault-core", features = ["test-pacing", "test-volume-uuid"] }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # The workspace's FITS fixture builder: `tests/library_restart.rs` scans real

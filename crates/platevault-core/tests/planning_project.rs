@@ -147,11 +147,9 @@ async fn project_planning_lists_only_its_subjects() {
         bands: vec![Band::Ha],
     };
     library.save_rig_filters(esprit, &[ha], 0).await.unwrap();
-    let mut settings = library.workflow_settings().await.unwrap().settings;
-    settings
-        .moon_avoidance
-        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 120.0, width_days: 10.0 });
-    library.save_workflow_settings(0, &settings).await.unwrap();
+    let mut saved = library.catalog().library_plan_criteria().await.unwrap();
+    saved.criteria.moon.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 120.0, width_days: 10.0 });
+    library.catalog().save_library_plan_criteria(saved.revision, &saved.criteria).await.unwrap();
     let planning =
         library.project_planning(&planning_query(summer.id, Some(backyard))).await.unwrap();
     assert_eq!((planning.project_id, planning.revision), (summer.id, summer.revision));
@@ -183,6 +181,77 @@ async fn project_planning_lists_only_its_subjects() {
     library.set_default_site(Some(backyard), settings).await.unwrap();
     let by_default = library.project_planning(&planning_query(summer.id, None)).await.unwrap();
     assert_eq!(by_default, planning, "the default site when none is chosen");
+}
+
+/// PLAN-FR-02 under a Project override (plan-criteria-ipc, Changed reads):
+/// a Project's windows use its own curve for an overridden band and the
+/// library's for an inherited one, not the library's for every band.
+#[tokio::test]
+async fn project_windows_use_the_projects_moon_override() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    let ngc7000 = seed(&library, "NGC 7000").await;
+    let catalog = library.catalog();
+    let esprit = catalog.save_equipment(&rig("Esprit 100"), None).await.unwrap().id;
+    let filter = |name: &str, band| RigFilter {
+        id: Uuid::new_v4(),
+        name: name.into(),
+        match_values: vec![name.into()],
+        bands: vec![band],
+    };
+    library
+        .save_rig_filters(esprit, &[filter("Ha", Band::Ha), filter("OIII", Band::Oiii)], 0)
+        .await
+        .unwrap();
+    let project = catalog
+        .create_project(&ProjectInput {
+            name: "Summer nebulae".into(),
+            notes: None,
+            subjects: vec![subject(ngc7000.id)],
+            rig_ids: vec![esprit],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let backyard = site(&library, "Backyard").await;
+
+    // Library: Ha ignores the Moon, OIII keeps 150 degrees near full.
+    let loose = MoonAvoidanceCurve { distance_deg: 0.0, width_days: 0.5 };
+    let oiii = MoonAvoidanceCurve { distance_deg: 150.0, width_days: 20.0 };
+    let mut saved = catalog.library_plan_criteria().await.unwrap();
+    saved.criteria.moon.set(Band::Ha, loose);
+    saved.criteria.moon.set(Band::Oiii, oiii);
+    catalog.save_library_plan_criteria(saved.revision, &saved.criteria).await.unwrap();
+    // The Project overrides Ha only: below the horizon.
+    let strict = MoonAvoidanceCurve { distance_deg: 180.0, width_days: 30.0 };
+    let mut override_ = PlanCriteriaOverride::default();
+    override_.moon.set(Band::Ha, Some(strict));
+    catalog.save_project_plan_criteria(project.id, 0, &override_).await.unwrap();
+
+    let query = ProjectPlanningQuery {
+        first_night: date!(2026 - 10 - 25),
+        ..planning_query(project.id, Some(backyard))
+    };
+    let planning = library.project_planning(&query).await.unwrap();
+    let windows = planning.subjects[0].windows.clone().expect("windows at a site");
+
+    let target = catalog.target(ngc7000.id).await.unwrap();
+    let site_record = catalog.site(backyard).await.unwrap();
+    let window_query = WindowQuery {
+        target_id: ngc7000.id,
+        site_id: backyard,
+        first_night: query.first_night,
+        nights: query.nights,
+        criteria: criteria(),
+        moon_curves: None,
+    };
+    let under = |curves: &[(Band, MoonAvoidanceCurve)]| {
+        planning::compute_windows_under(&target, &site_record, &window_query, curves).unwrap().0
+    };
+    let effective = under(&[(Band::Ha, strict), (Band::Oiii, oiii)]);
+    let library_only = under(&[(Band::Ha, loose), (Band::Oiii, oiii)]);
+    assert_ne!(effective.nights, library_only.nights, "the override must change a window");
+    assert_eq!(windows.nights, effective.nights, "Ha from the Project, OIII from the library");
 }
 
 // ---------------------------------------------------------------------------

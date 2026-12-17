@@ -1723,6 +1723,8 @@ async fn the_sole_current_match_is_the_target_after_a_shrink_or_a_first_add() {
     assert_eq!(stored_target(&stored), (AssociationState::Suggested, Some(m31.id)), "no rescan");
     let intake = library.catalog().session_admission(session).await.unwrap().intake;
     assert!(intake.target_confirmed, "M 32 alone holds the lights");
+    let read = library.session(session).await.unwrap();
+    assert_eq!(read.current_target, Some(m32.id), "the session read names the resolved Target");
     let prefill = library.catalog().project_prefill(session).await.unwrap();
     assert_eq!(prefill.subjects[0].target_id, m32.id, "the joined Target is M 32");
     assert_eq!(prefill.name, "M 32");
@@ -1739,10 +1741,12 @@ async fn the_sole_current_match_is_the_target_after_a_shrink_or_a_first_add() {
     let (_temp, library, session) = scanned_at_m32(false).await;
     let stored = library.catalog().session(session).await.unwrap();
     assert_eq!(stored_target(&stored).1, None, "nothing was saved at the scan");
+    assert_eq!(library.session(session).await.unwrap().current_target, None);
     let m32 = seed_target(&library, "M32").await;
     library.catalog().act_on_target_search_result(&m32, true).await.unwrap();
     let intake = library.catalog().session_admission(session).await.unwrap().intake;
     assert!(intake.target_confirmed, "the first matching Target is the session's");
+    assert_eq!(library.session(session).await.unwrap().current_target, Some(m32.id));
     let prefill = library.catalog().project_prefill(session).await.unwrap();
     assert_eq!(prefill.subjects[0].target_id, m32.id);
 }

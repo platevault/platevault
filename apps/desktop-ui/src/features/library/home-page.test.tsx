@@ -23,7 +23,7 @@ function renderHome() {
   const root = createRootRoute()
   const tree = root.addChildren([
     createRoute({ getParentRoute: () => root, path: "/", component: HomePage, validateSearch: loose }),
-    createRoute({ getParentRoute: () => root, path: "/sessions", component: SessionsPage, validateSearch: loose }),
+    createRoute({ getParentRoute: () => root, path: "/sessions", component: () => <SessionsPage newProject={() => null} />, validateSearch: loose }),
     createRoute({ getParentRoute: () => root, path: "/activity", component: () => <h1>activity page</h1>, validateSearch: loose }),
   ])
   const router = createRouter({ routeTree: tree, history: createMemoryHistory({ initialEntries: ["/"] }) })
@@ -135,10 +135,12 @@ describe("Home unread pending work (J18 S7)", () => {
     expect(screen.queryByText(m.home_import_to_start())).toBeNull()
   })
 
-  it("still guides a library with nothing pending to Import", async () => {
+  it("still guides a library with nothing pending to Import, without the deadlines notice", async () => {
     host((command) => (command === "home_dashboard" ? dashboard() : undefined))
     renderHome()
     expect(await screen.findByText(m.home_import_to_start())).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Import…" })).toBeInTheDocument()
+    expect(screen.queryByText("Goal deadlines and calibration processes isn't available yet.")).toBeNull()
   })
 })
 

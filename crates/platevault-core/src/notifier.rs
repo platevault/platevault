@@ -19,12 +19,24 @@ use crate::{PermissionState, WindowKey};
 /// What [`Notifier`] and [`Clock`] methods return, boxed as [`crate::library::AssetReferences`] does.
 pub type NotifierFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// One reminder notification for one window identity.
+/// One reminder notification: one window identity, or at start-up one notice
+/// for every open window, identified by its first window (PLAN-FR-06).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReminderNotice {
     pub window: WindowKey,
     pub title: String,
     pub body: String,
+    /// What activating the notice opens.
+    pub opens: NoticeOpens,
+}
+
+/// What a reminder notice opens when activated.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NoticeOpens {
+    /// The notice's own window.
+    Window,
+    /// The Targets page for tonight.
+    TargetsTonight,
 }
 
 /// The adapter's answer to one submission.
