@@ -24,12 +24,12 @@ export const VIEW_ONE_GROUP: ViewFolderNode = root([
   folder("", "NIGHT_2026-09-18", 0, 0, (night) => [folder(night, "Flats", 0, 0, (flats) => [folder(flats, "L", 1, MASTER)]), folder(night, "Lights", 0, 0, (lights) => [folder(lights, "L", 40, FRAME)])]),
 ])
 
-const nightWith = (group: string, date: string, filter: string, lights: number) =>
-  folder(group, `NIGHT_${date}`, 0, 0, (night) => [folder(night, "Flats", 0, 0, (flats) => [folder(flats, `${filter}_GAIN_100`, 1, 0)]), folder(night, "Lights", 0, 0, (sets) => [folder(sets, `${filter}_GAIN_100_300s`, lights, 0)])])
+const nightWith = (group: string, date: string, filter: string, lights: number, gain = 100) =>
+  folder(group, `NIGHT_${date}`, 0, 0, (night) => [folder(night, "Flats", 0, 0, (flats) => [folder(flats, `${filter}_GAIN_${gain}`, 1, 0)]), folder(night, "Lights", 0, 0, (sets) => [folder(sets, `${filter}_GAIN_${gain}_300s`, lights, 0)])])
 
 /** Cygnus HOO: two groups in GROUP_ folders, NIGHT_ folders, Lights and Flats per filter, Darks and Bias per group; symlinks. */
 export const VIEW_GROUPS: ViewFolderNode = root([
-  folder("", "GROUP_Esprit-100-ASI533MC", 0, 0, (group) => [folder(group, "Bias", 0, 0, (bias) => [folder(bias, "GAIN_101", 1, 0)]), folder(group, "Darks", 0, 0, (darks) => [folder(darks, "GAIN_101_300s", 1, 0)]), nightWith(group, "2026-09-20", "OIII", 36)]),
+  folder("", "GROUP_Esprit-100-ASI533MC", 0, 0, (group) => [folder(group, "Bias", 0, 0, (bias) => [folder(bias, "GAIN_101", 1, 0)]), folder(group, "Darks", 0, 0, (darks) => [folder(darks, "GAIN_101_300s", 1, 0)]), nightWith(group, "2026-09-20", "OIII", 36, 101)]),
   folder("", "GROUP_RedCat-51-ASI2600MM", 0, 0, (group) => [
     folder(group, "Bias", 0, 0, (bias) => [folder(bias, "GAIN_100", 1, 0)]),
     folder(group, "Darks", 0, 0, (darks) => [folder(darks, "GAIN_100_300s", 1, 0)]),

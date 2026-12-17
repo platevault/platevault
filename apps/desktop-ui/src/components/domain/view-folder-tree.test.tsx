@@ -16,6 +16,8 @@ describe("ViewFolderTree", () => {
     expect(within(tree).getAllByRole("treeitem", { name: /^View/ })[0]).toHaveAttribute("aria-level", "1")
     expect(names()).toContain("GROUP_RedCat-51-ASI2600MM/NIGHT_2026-09-18/Lights/Ha_GAIN_100_300s")
     expect(names()).toContain("GROUP_Esprit-100-ASI533MC/Darks/GAIN_101_300s")
+    expect(names()).toContain("GROUP_Esprit-100-ASI533MC/NIGHT_2026-09-20/Lights/OIII_GAIN_101_300s")
+    expect(names()).toContain("GROUP_Esprit-100-ASI533MC/NIGHT_2026-09-20/Flats/OIII_GAIN_101")
     expect(names()).toContain("GROUP_RedCat-51-ASI2600MM/Darks/GAIN_100_300s")
     expect(item("GROUP_RedCat-51-ASI2600MM")).toHaveAttribute("aria-level", "2")
     expect(item("Ha_GAIN_100_300s")).toHaveTextContent(m.view_tree_links({ count: 52 }))
