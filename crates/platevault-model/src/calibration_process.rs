@@ -13,7 +13,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{InputKind, NativePath, ObservationFingerprint, Revision};
+use crate::{FileIdentity, InputKind, NativePath, ObservationFingerprint, Revision};
 
 /// The five steps, in order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -190,6 +190,19 @@ pub enum RawsOutcome {
     PendingReview,
 }
 
+/// The journal of an Import installed by a copy (astro_plan-ih7r5).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCopy {
+    /// The final permission bits (`st_mode & 0o7777`), read through the
+    /// proven stage handle when the copy is marked.
+    pub mode: u32,
+    /// The claim file's identity, read through the handle that created it
+    /// and saved in the transaction that created it, before any byte is
+    /// written. `None` until then.
+    pub claimed: Option<FileIdentity>,
+}
+
 /// One raw calibration session's process, as stored. IPC sends
 /// [`CalibrationProcessView`], so the journal fields below never leave
 /// storage.
@@ -254,6 +267,12 @@ pub struct CalibrationProcess {
     /// 2113-3).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub import_linking: bool,
+    /// Set, and saved, before Import installs the stage by a copy, on a
+    /// volume with neither a no-replace rename nor hard links
+    /// (astro_plan-ih7r5). A resumed Import decides from this, and from the
+    /// claim it journals, never from the names it finds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_copy: Option<ImportCopy>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -377,6 +396,7 @@ impl CalibrationProcess {
             import_staged: None,
             import_installed: None,
             import_linking: false,
+            import_copy: None,
             created_at: now.to_owned(),
             updated_at: now.to_owned(),
         }

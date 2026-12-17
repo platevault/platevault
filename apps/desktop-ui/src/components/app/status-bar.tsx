@@ -334,6 +334,11 @@ export function ListOperationRow({ children }: { children: ReactElement }) {
   return <li className="flex min-h-(--row-h) items-center px-3">{children}</li>
 }
 
+/** The row of an empty list popover: "No notifications". */
+export function ListEmptyRow({ children }: { children: ReactNode }) {
+  return <li className="px-3 py-2 text-sm text-muted-foreground">{children}</li>
+}
+
 const NOTICE_GLYPH: Record<"success" | "warning" | "danger" | "neutral", { icon: LucideIcon; tone: ListTone }> = {
   success: { icon: CircleCheck, tone: "success" },
   warning: { icon: TriangleAlert, tone: "warning" },

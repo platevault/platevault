@@ -118,6 +118,51 @@ afterEach(() => {
 })
 
 describe("Target page", () => {
+  it(
+    "shows the Target's Fit on each saved rig, whichever rig the list selected (PLAN-TGT-FR-11)",
+    async () => {
+      const rig = (id: string, name: string) => ({ id, name, camera: null, telescope: null, focalLengthMm: null, pixelSizeUm: null, sensorWidthPx: null, sensorHeightPx: null, colorKind: "mono", decisionRevision: 1, state: "confirmed", provenance: { source: "user" } })
+      host({
+        targets_get: (args) => {
+          const id = (args.context as { rigs: { equipmentId?: string } }).rigs.equipmentId
+          return targetDetail(row(M31, { fit: id ? [{ equipmentId: id, rigName: id === "rig-a" ? "RedCat" : "Esprit", fit: id === "rig-a" ? { state: "fits", coverage: 0.6 } : { state: "panels", coverage: 0.2, panels: 4 } }] : [] }))
+        },
+        library_list_equipment: () => [rig("rig-a", "RedCat"), rig("rig-b", "Esprit")],
+      })
+      renderTarget()
+      const a = await screen.findByText(m.targets_fit_rig({ rig: "RedCat" }))
+      const b = await screen.findByText(m.targets_fit_rig({ rig: "Esprit" }))
+      await waitFor(() => expect(a.nextElementSibling?.textContent ?? a.parentElement?.textContent).toContain("60"))
+      await waitFor(() => expect(b.parentElement?.textContent).toContain(m.targets_fit_panels({ count: 4 })))
+    },
+    TEST_MS,
+  )
+
+  it.each([
+    ["en-GB", "size_unknown"],
+    ["en-GB", "field_of_view_unknown"],
+    ["pt-BR", "size_unknown"],
+    ["pt-BR", "field_of_view_unknown"],
+  ] as const)(
+    "says which input is missing when the Fit is unknown, in %s for %s (PLAN-TGT-FR-11)",
+    async (locale, reason) => {
+      setLocale(locale)
+      const rig = (id: string, name: string) => ({ id, name, camera: null, telescope: null, focalLengthMm: null, pixelSizeUm: null, sensorWidthPx: null, sensorHeightPx: null, colorKind: "mono", decisionRevision: 1, state: "confirmed", provenance: { source: "user" } })
+      host({
+        targets_get: (args) => {
+          const id = (args.context as { rigs: { equipmentId?: string } }).rigs.equipmentId
+          return targetDetail(row(M31, { fit: id ? [{ equipmentId: id, rigName: id, fit: { state: "unknown", reason } }] : [] }))
+        },
+        library_list_equipment: () => [rig("rig-a", "RedCat"), rig("rig-b", "Esprit")],
+      })
+      renderTarget()
+      const label = await screen.findByText(m.targets_fit_rig({ rig: "RedCat" }))
+      const want = reason === "size_unknown" ? m.target_size_unknown() : m.domain_fov_unknown()
+      await waitFor(() => expect(label.parentElement?.textContent).toContain(`- · ${want}`))
+    },
+    TEST_MS,
+  )
+
   it.each(["en-GB", "pt-BR"] as const)(
     "shows each night's windows and why a night has none, at the site and zone the library planned for, in %s",
     async (locale) => {
@@ -151,6 +196,26 @@ describe("Target page", () => {
       const toggle = await screen.findByRole("button", { name: m.targets_favourite(), pressed: true })
       await user.click(toggle)
       await waitFor(() => expect(lib.sent("targets_set_favourite")[0]?.args).toEqual({ targetId: "t-m31", favourite: false }))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "turns Favourite off at once, without a confirm, and Undo turns it back on (063 FR-029)",
+    async () => {
+      const user = userEvent.setup()
+      // `targets_set_favourite` answers whether the ★ changed.
+      const lib = host({ targets_get: detail, targets_set_favourite: () => true })
+      renderTarget()
+      await user.click(await screen.findByRole("button", { name: m.targets_favourite(), pressed: true }))
+      expect(screen.queryByRole("alertdialog")).toBeNull()
+      await waitFor(() => expect(lib.sent("targets_set_favourite")).toHaveLength(1))
+      expect(await screen.findByText(m.store_saved_removed_from_favourites({ name: "M 31" }))).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: m.wrapup_undo() }))
+      await waitFor(() => expect(lib.sent("targets_set_favourite").map((c) => c.args)).toEqual([
+        { targetId: "t-m31", favourite: false },
+        { targetId: "t-m31", favourite: true },
+      ]))
     },
     TEST_MS,
   )
@@ -323,7 +388,7 @@ describe("Target page", () => {
       })
       renderTarget("/targets/t-m31?site=site-1&night=2026-10-29&rig=r1&fav=yes")
       await user.click(await screen.findByRole("button", { name: m.targets_favourite(), pressed: true }))
-      expect(lib.sent("targets_get")[0]?.args).toEqual({ targetId: "t-m31", context: { siteId: "site-1", night: "2026-10-29", rigs: { kind: "rig", equipmentId: "r1" } } })
+      expect(lib.sent("targets_get")[0]?.args).toEqual({ targetId: "t-m31", context: { siteId: "site-1", night: "2026-10-29", rigs: { kind: "rig", equipmentId: "r1" }, projectId: null } })
       await waitFor(() => expect(lib.sent("targets_get").length).toBeGreaterThan(1))
       expect(await screen.findByRole("button", { name: m.targets_favourite(), pressed: false })).toBeInTheDocument()
       expect(screen.getByRole("heading", { name: "M 31" })).toBeInTheDocument()
@@ -376,11 +441,11 @@ describe("Target page", () => {
         planning_target_gaps: () => refuse("persistence_failure"),
       })
       renderTarget()
-      expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(await screen.findByText("PlateVault couldn't read this from the library.")).toBeInTheDocument()
       await user.click(screen.getByRole("button", { name: m.verb_retry() }))
       expect(await screen.findByRole("heading", { name: "M 31" })).toBeInTheDocument()
       // The Target came back; the goal gaps did not, and say so with their own Retry.
-      expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(await screen.findByText("PlateVault couldn't read this from the library.")).toBeInTheDocument()
       expect(screen.getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
     },
     TEST_MS,
@@ -533,8 +598,42 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       host({ targets_get: () => targetDetail(row(M31, { projects: [{ projectId: "p1", name: "NGC 7000 HOO" }] })) })
       renderTarget()
       const box = await screen.findByRole("region", { name: m.nav_projects() })
-      expect(within(box).getByText("NGC 7000 HOO")).toBeInTheDocument()
+      expect(within(box).getByRole("link", { name: "NGC 7000 HOO" })).toHaveAttribute("href", "/projects/p1")
       expect(within(box).queryByText(m.sessions_no_project())).not.toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it.each([
+    { locale: "en-GB", separator: " and " },
+    { locale: "pt-BR", separator: " e " },
+  ] as const)(
+    "links each Project of a Target and joins them in the locale's words, in $locale",
+    async ({ locale, separator }) => {
+      setLocale(locale)
+      host({ targets_get: () => targetDetail(row(M31, { projects: [{ projectId: "p1", name: "NGC 7000 HOO" }, { projectId: "p2", name: "Veil" }] })) })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_projects() })
+      expect(within(box).getByRole("link", { name: "NGC 7000 HOO" })).toHaveAttribute("href", "/projects/p1")
+      expect(within(box).getByRole("link", { name: "Veil" })).toHaveAttribute("href", "/projects/p2")
+      expect(box).toHaveTextContent(`NGC 7000 HOO${separator}Veil`)
+    },
+    TEST_MS,
+  )
+
+  it.each([
+    { locale: "en-GB", separator: " and " },
+    { locale: "pt-BR", separator: " e " },
+  ] as const)(
+    "links each Project of a Target and joins them in the locale's words, in $locale",
+    async ({ locale, separator }) => {
+      setLocale(locale)
+      host({ targets_get: () => targetDetail(row(M31, { projects: [{ projectId: "p1", name: "NGC 7000 HOO" }, { projectId: "p2", name: "Veil" }] })) })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_projects() })
+      expect(within(box).getByRole("link", { name: "NGC 7000 HOO" })).toHaveAttribute("href", "/projects/p1")
+      expect(within(box).getByRole("link", { name: "Veil" })).toHaveAttribute("href", "/projects/p2")
+      expect(box).toHaveTextContent(`NGC 7000 HOO${separator}Veil`)
     },
     TEST_MS,
   )
@@ -639,6 +738,31 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
   )
 
   it(
+    "keeps the session rows a step below the channel lines and names the coordinate frame in capitals",
+    async () => {
+      host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }),
+        library_session: librarySession,
+      })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_library() })
+      const table = await within(box).findByRole("table", { name: m.nav_sessions() })
+      // The box body spaces its direct children, so the channel list and the session table must be two adjacent ones.
+      const body = table.closest("[data-box-body]") as HTMLElement
+      expect(body).toHaveClass("space-y-3")
+      const child = (node: Element) => [...body.children].find((c) => c.contains(node))
+      const list = child(within(box).getByText(m.coverage_captured()))
+      expect(list).toBeDefined()
+      expect(list?.nextElementSibling).toBe(child(table))
+      const identity = screen.getByRole("region", { name: m.target_identity() })
+      expect(within(identity).getByText(/ · ICRS$/)).toBeInTheDocument()
+      expect(within(identity).queryByText(/icrs/)).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
     "names each session by its night, channel and exposure, and adds the picked one at the revisions the preview read",
     async () => {
       const user = userEvent.setup()
@@ -720,6 +844,8 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       renderTarget()
       const dialog = await openAdd(user)
       await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(3))
+      // No session starts picked: pick the one whose preview resolves to another Target.
+      await user.click(sessionBoxes(dialog)[1]!)
       await waitFor(() => expect(lib.sent("project_preview_session_addition")).not.toHaveLength(0))
       const add = within(dialog).getByRole("button", { name: m.session_add_session() })
       await waitFor(() => expect(add).toHaveAccessibleDescription(expect.stringContaining(m.target_session_moved())))
@@ -762,8 +888,9 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       await user.keyboard("{ArrowDown}")
       await user.click(await screen.findByRole("option", { name: "Other Project" }))
       await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
-      // The sessions are already read, so the first is picked at once: wait for that, then pick the other two.
-      await waitFor(() => expect(sessionBoxes(dialog)[1]).toBeChecked())
+      // A new project starts with nothing picked (the saved list is cleared): pick all three.
+      expect(sessionBoxes(dialog)[1]).not.toBeChecked()
+      await user.click(sessionBoxes(dialog)[1]!)
       await user.click(sessionBoxes(dialog)[2]!)
       await user.click(sessionBoxes(dialog)[3]!)
       const before = lib.sent("project_add_session").length
@@ -1005,7 +1132,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       expect(await within(box).findByRole("alert")).toBeInTheDocument()
       const dialog = await openAdd(user)
       const alert = await within(dialog).findByRole("alert")
-      expect(alert).toHaveTextContent(m.action_failure_persistence_failure())
+      expect(alert).toHaveTextContent("PlateVault couldn't read this from the library.")
       expect(within(dialog).queryByText(m.target_no_sessions())).not.toBeInTheDocument()
       fail = false
       const before = lib.sent("library_target_coverage").length
@@ -1049,7 +1176,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       const dialog = await openAdd(user)
       const alert = await within(dialog).findByRole("alert")
       // The alert names the read that Retry repeats, not the Add action's own reason.
-      expect(alert).toHaveTextContent(m.action_failure_persistence_failure())
+      expect(alert).toHaveTextContent("PlateVault couldn't read this from the library.")
       expect(alert).not.toHaveTextContent(m.home_reading())
       fail = false
       await user.click(within(alert).getByRole("button", { name: m.verb_retry() }))

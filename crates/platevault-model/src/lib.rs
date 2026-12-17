@@ -100,6 +100,8 @@ mod session_framing;
 pub use session_framing::*;
 mod project_inputs;
 pub use project_inputs::*;
+mod project_picker;
+pub use project_picker::*;
 mod project_view;
 pub use project_view::*;
 mod project_lifecycle;
@@ -188,6 +190,11 @@ pub enum LibraryError {
     NotFound(String),
     #[error("revision conflict for {id}; current revision {current}")]
     Conflict { id: Uuid, current: Revision, successors: Vec<Uuid> },
+    /// A request whose approved items were refused as a whole: each is gone
+    /// or changed since its review, and nothing was done. The wire code is
+    /// `conflict`; the response names every refused item.
+    #[error("revision conflict for {id}; current revision {current}; {} approved item(s) refused", .refused.len())]
+    ApprovalRefused { id: Uuid, current: Revision, refused: Box<[TrashRefusal]> },
     /// A selected window `key` is not among the windows recomputed at `site`;
     /// `current` is its Target's revision. The wire code is `conflict`.
     #[error(
@@ -401,6 +408,9 @@ pub struct ErrorResponse {
     /// since Apply; boxed so the response stays below the workspace's
     /// `large-error-threshold`.
     pub drift: Option<Box<ViewDrift>>,
+    // Every approved item a Trash conflict turned back: its id and path,
+    // and why (gone or changed since its review).
+    pub refused: Box<[TrashRefusal]>,
 }
 
 /// The View entries that differ from their Apply snapshot: the first few by
@@ -522,6 +532,7 @@ impl LibraryError {
             }
             error @ (Self::Context { .. }
             | Self::Conflict { .. }
+            | Self::ApprovalRefused { .. }
             | Self::WindowConflict { .. }
             | Self::StalePrefill { .. }
             | Self::CorrectionUndeliverable { .. }) => error,
@@ -538,9 +549,10 @@ impl LibraryError {
         match self {
             Self::InvalidInput(_) | Self::InvalidField { .. } => LibraryErrorCode::InvalidInput,
             Self::NotFound(_) => LibraryErrorCode::NotFound,
-            Self::Conflict { .. } | Self::WindowConflict { .. } | Self::StalePrefill { .. } => {
-                LibraryErrorCode::Conflict
-            }
+            Self::Conflict { .. }
+            | Self::WindowConflict { .. }
+            | Self::ApprovalRefused { .. }
+            | Self::StalePrefill { .. } => LibraryErrorCode::Conflict,
             Self::IdentityConflict(_) | Self::ViewDrift { .. } => {
                 LibraryErrorCode::IdentityConflict
             }
@@ -582,12 +594,18 @@ impl LibraryError {
             correction: None,
             field: None,
             drift: None,
+            refused: Box::default(),
         };
         match self {
             Self::Conflict { id, current, successors } => {
                 response.identity = Some(*id);
                 response.current_revision = Some(*current);
                 response.successors.clone_from(successors);
+            }
+            Self::ApprovalRefused { id, current, refused } => {
+                response.identity = Some(*id);
+                response.current_revision = Some(*current);
+                response.refused.clone_from(refused);
             }
             Self::StalePrefill { session_id, .. } => response.identity = Some(*session_id),
             Self::WindowConflict { key, current, .. } => {
@@ -1432,32 +1450,6 @@ pub enum EvidenceItem {
     Conflict { field: String, values: Vec<String> },
 }
 
-/// Whether an association in `state` with `evidence` counts as confirmed for
-/// Needs a Target, Not in any Project, Ready and coverage (LIB-FR-05,
-/// LIB-FR-17, LIB-FR-20, D-W124): confirmed by the user, or associated by
-/// agreeing pointing evidence, a Suggested row whose qualified `Footprint`
-/// shows every frame's pointing inside the Target and no conflict. Qualified
-/// `Coordinates` mean only that the camera field holds the Target's centre,
-/// which never associates; an `OBJECT` alias never assigns either: both are
-/// labels (PRJ-FR-09, VSEL-FR-03). Admission decides this in Rust
-/// (`admission::current_target_association`); the `project_sessions_admit_ready`
-/// trigger does not read the Target association.
-#[must_use]
-pub fn counts_as_confirmed(state: &AssociationState, evidence: &[EvidenceItem]) -> bool {
-    match state {
-        AssociationState::Confirmed => true,
-        AssociationState::Suggested => {
-            let geometry = evidence
-                .iter()
-                .any(|item| matches!(item, EvidenceItem::Footprint { qualified: true, .. }));
-            let conflicting =
-                evidence.iter().any(|item| matches!(item, EvidenceItem::Conflict { .. }));
-            geometry && !conflicting
-        }
-        AssociationState::Unresolved | AssociationState::NeedsReview => false,
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -1470,6 +1462,26 @@ pub struct Association {
     pub provenance: Provenance,
     pub observation_basis: BTreeMap<Uuid, ObservationFingerprint>,
     pub decision_revision: Revision,
+    /// What the library had recorded before the user's confirmation replaced
+    /// it: the automatic subject and state, or Unresolved with no subject when
+    /// nothing was recorded. `None` while the row is still the automatic
+    /// record, and for a confirmation made before this was kept. The first
+    /// confirmation's snapshot stays through later ones. A regrouped session
+    /// inherits it only when every predecessor recorded the same one; mixed
+    /// history leaves it `None`.
+    #[serde(default)]
+    pub recorded: Option<RecordedAssociation>,
+}
+
+/// An association as it was recorded before the user confirmed one (LIB-FR-20).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct RecordedAssociation {
+    pub subject_id: Option<Uuid>,
+    pub state: AssociationState,
+    pub evidence: Vec<EvidenceItem>,
+    pub provenance: Provenance,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

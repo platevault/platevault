@@ -32,8 +32,9 @@ import { goalTemplatesQuery, settingsWrite } from "./queries"
 function specText(m: Messages, spec: GoalSpec): string {
   const fwhm = (spec.qualityBars ?? []).find((c) => c.criterion === "max_fwhm_median")
   const limit = fwhm?.criterion === "max_fwhm_median" && fwhm.maxArcsec !== null ? m.domain_quality_max_fwhm({ arcsec: numberText(fwhm.maxArcsec) }) : null
+  const usable = (spec.qualityBars ?? []).some((c) => c.criterion === "usable_only") ? m.status_usable() : null
   const amount = spec.kind === "integration" ? formatHours(spec.goalSeconds) : m.target_goal_frames({ count: formatCount(spec.goalFrames) })
-  return m.domain_goal_line({ channel: spec.channel ?? "–", amounts: [amount, limit].filter((part): part is string => part !== null).join(" · ") })
+  return m.domain_goal_line({ channel: spec.channel ?? m.domain_template_osc_broadband_channel(), amounts: [amount, usable, limit].filter((part): part is string => part !== null).join(" · ") })
 }
 
 function columns(m: Messages): Column<GoalTemplate>[] {
@@ -44,7 +45,7 @@ function columns(m: Messages): Column<GoalTemplate>[] {
 }
 
 /** What the editor opens with; an edit keeps only the template id and reads the template from the current read. */
-type Editing = { templateId: string | null; name: string; goals: GoalSpec[] } | null
+type Editing = { templateId: string | null; duplicateOf?: string; name: string; goals: GoalSpec[] } | null
 
 export function GoalTemplatesPage() {
   const m = useMessages()
@@ -52,7 +53,7 @@ export function GoalTemplatesPage() {
   const templates = useQuery(goalTemplatesQuery())
   const [editing, setEditing] = useState<Editing>(null)
   const edited = editing?.templateId ? templates.data?.find((t) => t.id === editing.templateId) : undefined
-  const duplicate = (t: GoalTemplate): MenuItem => ({ id: "duplicate-template", label: m.template_duplicate(), opensDialog: true, run: () => setEditing({ templateId: null, name: m.template_copy_name({ name: t.name }), goals: t.goals }) })
+  const duplicate = (t: GoalTemplate): MenuItem => ({ id: "duplicate-template", label: m.template_duplicate(), opensDialog: true, run: () => setEditing({ templateId: null, duplicateOf: t.name, name: m.template_copy_name({ name: t.name }), goals: t.goals }) })
   const builtinActions = (t: GoalTemplate): MenuItem[] => [duplicate(t)]
   const ownActions = (t: GoalTemplate): MenuItem[] => [
     { id: "edit-template", label: m.settings_edit(), opensDialog: true, run: () => setEditing({ templateId: t.id, name: t.name, goals: t.goals }) },
@@ -113,7 +114,7 @@ function TemplateDialog({ editing, template, taken, open, onOpenChange }: { edit
       open={open}
       onOpenChange={onOpenChange}
       size="lg"
-      title={template ? m.settings_edit_title({ name: template.name }) : m.template_new()}
+      title={template ? m.settings_edit_title({ name: template.name }) : editing.duplicateOf ? m.common_duplicate_title({ name: editing.duplicateOf }) : m.template_new()}
       confirm={{
         id: "save-goal-template",
         label,
@@ -123,7 +124,7 @@ function TemplateDialog({ editing, template, taken, open, onOpenChange }: { edit
       }}
     >
       <TextField label={m.site_name()} value={values.name} onChange={(next) => set({ name: next })} error={shown(errors, "name")} autoFocus />
-      <GoalValuesEditor values={values.goals} channels={[]} onChange={(goals) => set({ goals })} />
+      <GoalValuesEditor values={values.goals} channels={[]} noFilterLabel={m.domain_template_osc_broadband_channel()} onChange={(goals) => set({ goals })} />
     </FormDialog>
   )
 }
