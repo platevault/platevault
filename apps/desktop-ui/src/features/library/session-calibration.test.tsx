@@ -76,7 +76,7 @@ function admission(): SessionAdmission_Serialize {
   } as unknown as SessionAdmission_Serialize
 }
 
-function renderSession(flats: { current: unknown[] } = { current: [TWIN_A, TWIN_B] }) {
+function renderSession(flats: { current: unknown[] } = { current: [TWIN_A, TWIN_B] }, darks?: { current: "offers" | "none" | "fails" }) {
   const calls: string[] = []
   const writes: { command: string; args: unknown }[] = []
   mockIPC((command, args) => {
@@ -86,6 +86,8 @@ function renderSession(flats: { current: unknown[] } = { current: [TWIN_A, TWIN_
     if (command === "pix_session_intake") return admission()
     if (command === "calibration_candidates") {
       const kind = (args as { kind: string }).kind
+      if (kind === "dark" && darks?.current === "fails") throw { code: "persistence_failure", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null }
+      if (kind === "dark" && darks?.current === "none") return []
       if (kind === "dark") return [{ target: DARK.target, cautions: [] }, { target: CLOSER_DARK, cautions: [] }]
       if (kind === "flat") return flats.current
       return []
@@ -386,5 +388,43 @@ describe("Session › Calibration evidence and choices (CAL-FR-03, CAL-FR-05, CA
     const table = await screen.findByRole("table", { name: m.nav_calibration() })
     expect(within(table).queryByRole("button", { name: m.verb_confirm() })).toBeNull()
     expect(calls.filter((c) => c.startsWith("calibration_"))).toEqual([])
+  })
+
+  it("tells a failed candidate read from an empty one: only the failure shows an alert and Retry, other kinds keep their offers", async () => {
+    const chooseIn = async (user: ReturnType<typeof userEvent.setup>, table: HTMLElement, name: string) => {
+      rowOf(table, name).focus()
+      await user.keyboard("{Shift>}{F10}{/Shift}")
+      const menu = await screen.findByRole("menu", { name })
+      const choose = within(menu).queryByRole("menuitem", { name: m.verb_choose() })
+      await user.keyboard("{Escape}")
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
+      return choose
+    }
+    const dark = say(m, KIND_NAME.dark)
+    const flat = say(m, KIND_NAME.flat)
+    // An empty successful reply: no Choose for dark, and nothing to report.
+    const none = { current: "none" as const }
+    const empty = renderSession(undefined, none)
+    const emptyTable = await screen.findByRole("table", { name: m.nav_calibration() })
+    await waitFor(() => expect(empty.calls.filter((c) => c === "calibration_candidates")).toHaveLength(3))
+    expect(await chooseIn(empty.user, emptyTable, dark)).toBeNull()
+    expect(screen.queryByRole("alert")).toBeNull()
+    cleanup()
+    clearMocks()
+
+    // The same reply as an IPC error: the alert and Retry appear; dark still has no Choose, flat keeps its own.
+    const darks = { current: "fails" as "offers" | "none" | "fails" }
+    const failed = renderSession(undefined, darks)
+    const table = await screen.findByRole("table", { name: m.nav_calibration() })
+    const alert = await screen.findByRole("alert")
+    expect(within(alert).getByText(m.action_failure_read_persistence_failure())).toBeInTheDocument()
+    expect(await chooseIn(failed.user, table, dark)).toBeNull()
+    expect(await chooseIn(failed.user, table, flat)).not.toBeNull()
+
+    // Retry reads the failed kind again; once it answers, the alert goes and Choose returns.
+    darks.current = "offers"
+    await failed.user.click(within(alert).getByRole("button", { name: m.verb_retry() }))
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
+    await waitFor(async () => expect(await chooseIn(failed.user, table, dark)).not.toBeNull())
   })
 })

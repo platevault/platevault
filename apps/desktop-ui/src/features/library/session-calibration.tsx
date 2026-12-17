@@ -18,13 +18,14 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { type ActionResult, type BetterMatch_Serialize, type ErrorResponse, type InputRef, library, type LibrarySession_Serialize, type MatchOffer_Serialize, type SessionAdmission_Serialize, type SessionCalibration_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
-import { Notice } from "@/components/app/feedback"
+import { ActionError, Notice } from "@/components/app/feedback"
 import { CalibrationChoices, type CalibrationChoiceRow, type CalibrationOffer, calibrationSourceLink } from "@/components/domain/calibration-choices"
 import { HEALTH, cautionKey, cautionRefs, evidenceOf, sourceName, sourceOf } from "@/components/domain/calibration-from-library"
 import { type CalibrationChoice, type CalibrationSource, PIN_KINDS, type PinKind, type SessionKind } from "@/components/domain/calibration-model"
 import { keyParts, sessionLabel, useSessionSummaries } from "@/components/domain/session-label"
 import { type MessageRef, type Messages, joinRefs, msg, verbatim } from "@/lib/i18n"
 import { homeWrite } from "./queries"
+import { readError } from "./parts"
 
 /** What matching offers each kind of this session, and the inputs ranked above its pins. */
 export interface SessionCalibrationOffers {
@@ -126,6 +127,8 @@ export function SessionCalibration({ session, admission, label }: { session: Lib
   const changeable = !admission.intake.superseded && session.detail.summary.availability !== "trashed" && admission.calibration.generation > 0
   const candidates = useQueries({ queries: PIN_KINDS.map((kind) => ({ ...libraryQuery("calibrationCandidates", sessionId, kind), enabled: changeable })) })
   const better = useQuery({ ...libraryQuery("calibrationBetterMatches"), enabled: changeable })
+  // A failed read of one kind's offers leaves that kind with none to show, never the other kinds: the failure is shown with its retry beside the box.
+  const failedReads = candidates.filter((read) => read.isError)
   const offers: SessionCalibrationOffers = {
     candidates: Object.fromEntries(PIN_KINDS.map((kind, i) => [kind, candidates[i]?.data ?? []])),
     better: better.data ?? [],
@@ -162,6 +165,7 @@ export function SessionCalibration({ session, admission, label }: { session: Lib
         onNo={(picks) => eachPick(picks, generation, no)}
         boxed
       />
+      {failedReads.length > 0 ? <ActionError message={readError(m, failedReads[0]?.error)} onRetry={() => failedReads.forEach((read) => void read.refetch())} /> : null}
       {admission.calibration.matchingPending ? <Notice tone="info" title={m.session_matching_pending()} /> : null}
     </>
   )
