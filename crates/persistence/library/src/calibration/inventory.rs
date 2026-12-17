@@ -35,6 +35,69 @@ const CURRENT_ASSETS: &str = "SELECT a.id, a.session_id FROM live_assets a \
     JOIN locations l ON l.id = a.location_id JOIN sessions s ON s.id = a.session_id \
     WHERE s.superseded_by IS NULL AND l.lifecycle = 'active' ORDER BY a.session_id, a.id";
 
+/// Adopted masters whose library copy holds other bytes than the adoption
+/// digest: an Available copy at the master's location and path records
+/// another digest (CAL-FR-08). A copy with no recorded digest is not drifted.
+const DRIFTED_MASTERS: &str = "SELECT m.id FROM adopted_masters m WHERE EXISTS \
+    (SELECT 1 FROM assets a WHERE a.location_id = m.location_id AND a.path_key = m.path_key \
+    AND a.availability = 'available' AND a.content_sha256 <> m.content_sha256)";
+
+/// Adopted masters whose indexed library copy a scan recorded as Missing.
+const MISSING_MASTERS: &str = "SELECT m.id FROM adopted_masters m WHERE EXISTS \
+    (SELECT 1 FROM assets a WHERE a.location_id = m.location_id AND a.path_key = m.path_key \
+    AND a.availability = 'missing')";
+
+/// Why an adopted master's library copy can't be used (CAL-FR-08): it is
+/// gone from a live location, or it holds other bytes than the adoption
+/// digest. `Verified` records a rehash that read the adopted bytes from a
+/// regular file: it clears what a scan recorded before, and only a
+/// verified copy is newly pinned.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CopyCheck {
+    Missing,
+    Drifted,
+    Verified,
+}
+
+/// The copy checks of adopted masters, by master id.
+pub type MasterChecks = BTreeMap<Uuid, CopyCheck>;
+
+/// The last rehash of the adopted masters' copies with its revision, which
+/// grows each time a rehash changes a check. A match computed from one
+/// revision is written only while that revision is still current, so an
+/// older match never consumes the requeue of a newer check (CAL-AC-10).
+#[derive(Debug, Default)]
+pub struct MasterChecksState {
+    /// `None` until the first rehash since the catalog opened.
+    pub checks: Option<MasterChecks>,
+    pub revision: u64,
+}
+
+/// Every adopted master whose copy can't be used: the copies a scan recorded
+/// drifted, then `checked` (the last rehash of the copies, indexed or not),
+/// then the copies a scan recorded Missing. A copy the last rehash verified
+/// is usable whatever a scan recorded before it.
+pub async fn copy_states(
+    conn: &mut SqliteConnection,
+    checked: &MasterChecks,
+) -> Result<MasterChecks> {
+    let mut states = MasterChecks::new();
+    let drifted: Vec<String> = sqlx::query_scalar(DRIFTED_MASTERS).fetch_all(&mut *conn).await?;
+    for id in drifted {
+        states.insert(parse_uuid(&id)?, CopyCheck::Drifted);
+    }
+    states.extend(checked.iter().map(|(id, check)| (*id, *check)));
+    let missing: Vec<String> = sqlx::query_scalar(MISSING_MASTERS).fetch_all(&mut *conn).await?;
+    for id in missing {
+        let id = parse_uuid(&id)?;
+        if checked.get(&id) != Some(&CopyCheck::Verified) {
+            states.insert(id, CopyCheck::Missing);
+        }
+    }
+    states.retain(|_, check| *check != CopyCheck::Verified);
+    Ok(states)
+}
+
 /// One listed input with the members it binds.
 pub struct Listed {
     pub summary: CalibrationInputSummary,
@@ -58,10 +121,12 @@ fn listing_order(left: &Listed, right: &Listed) -> Ordering {
         .then_with(|| left.input.id().cmp(&right.input.id()))
 }
 
-/// Every listed input in group order.
+/// Every listed input in group order. `checked` holds the last rehash of
+/// the adopted masters' copies ([`copy_states`]).
 pub async fn list_inputs<R: CalibrationRules + ?Sized>(
     conn: &mut SqliteConnection,
     rules: &R,
+    checked: &MasterChecks,
 ) -> Result<Vec<Listed>> {
     let today = time::OffsetDateTime::now_utc().date();
     let old_after_days = crate::workflow_settings::read_workflow_settings(conn)
@@ -76,14 +141,16 @@ pub async fn list_inputs<R: CalibrationRules + ?Sized>(
         masters.iter().map(|m| (m.location_id, path_key(&m.relative_path))).collect();
     let sources: BTreeSet<Uuid> =
         masters.iter().filter_map(|m| m.provenance.source.asset_id).collect();
+    let states = copy_states(conn, checked).await?;
     let newest = newest_capture_by_record(&masters);
     let mut listed = Vec::new();
     for master in masters {
         let location = cached_location(conn, &mut locations, master.location_id).await?;
         if location.lifecycle == LocationLifecycle::Active {
+            let state = states.get(&master.id).copied();
             let record = master.version_of.unwrap_or(master.id);
             let captured = newest.get(&record).copied();
-            listed.push(master_listed(master, &location, captured, today, old_after_days));
+            listed.push(master_listed(master, &location, state, captured, today, old_after_days));
         }
     }
 
@@ -391,10 +458,13 @@ async fn candidate(
     Ok(Listed { summary, members, excluded: Vec::new() })
 }
 
-/// An adopted master: header evidence of the copied bytes only (R8, R16).
+/// An adopted master: header evidence of the copied bytes only (R8, R16);
+/// Missing while its copy is gone from a live location and `drifted` while
+/// it holds other bytes (CAL-FR-08).
 fn master_listed(
     master: AdoptedMaster,
     location: &Location,
+    state: Option<CopyCheck>,
     captured: Option<time::Date>,
     today: time::Date,
     old_after_days: u32,
@@ -402,7 +472,11 @@ fn master_listed(
     let evidence = CaptureEvidence::from_metadata(&master.observed, &BTreeSet::new(), None, None);
     let kind = master.kind;
     let age = master_age(kind, captured, today, old_after_days);
-    let available = location.availability == Availability::Available;
+    let availability = match (location.availability, state) {
+        (Availability::Available, Some(CopyCheck::Missing)) => Availability::Missing,
+        (availability, _) => availability,
+    };
+    let available = availability == Availability::Available;
     let summary = CalibrationInputSummary {
         input: CandidateRef::Master { master_id: master.id, revision: master.revision },
         kind,
@@ -410,12 +484,12 @@ fn master_listed(
         group: group(kind, &evidence),
         missing: missing(kind, &evidence),
         state: InputState {
-            availability: location.availability,
+            availability,
             members: 1,
             available_members: u64::from(available),
             excluded_members: 0,
             superseded: false,
-            drifted: false,
+            drifted: state == Some(CopyCheck::Drifted),
             hidden: master.hidden,
         },
         evidence,

@@ -177,7 +177,7 @@ fn restoring_a_hidden_master_over_ipc_matches_the_waiting_and_keeps_each_pin() {
             .generation;
         world
             .catalog()
-            .confirm_calibration(ha, InputKind::Dark, generation)
+            .confirm_calibration(ha, InputKind::Dark, generation, InventoryProbe::default())
             .await
             .expect("confirm the raw darks");
         let pin = dark_of(&world, ha).await;

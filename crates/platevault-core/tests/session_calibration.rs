@@ -238,6 +238,10 @@ async fn world(no_darks: bool) -> World {
         alias: None,
         no_darks,
         no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
         revision: 0,
     };
     let camera = catalog.save_cameras(&[camera]).await.unwrap().remove(0);
@@ -540,10 +544,14 @@ async fn confirm_no_and_reassign_check_the_generation_the_user_saw() {
     let seen = world.status().await.calibration;
     assert!(suggested(&seen.flat).is_some());
     let catalog = world.catalog();
-    let stale = catalog.confirm_calibration(light, InputKind::Flat, seen.generation - 1).await;
+    let stale = catalog
+        .confirm_calibration(light, InputKind::Flat, seen.generation - 1, InventoryProbe::default())
+        .await;
     assert!(matches!(stale, Err(LibraryError::Conflict { .. })), "{stale:?}");
-    let confirmed =
-        catalog.confirm_calibration(light, InputKind::Flat, seen.generation).await.unwrap();
+    let confirmed = catalog
+        .confirm_calibration(light, InputKind::Flat, seen.generation, InventoryProbe::default())
+        .await
+        .unwrap();
     assert_eq!(
         pinned(&confirmed.flat),
         Some((world.raw_set(FLATS[0]).await, PinOrigin::Confirmed))
@@ -1224,8 +1232,10 @@ async fn confirming_a_suggestion_changes_neither_the_flats_evidence_nor_another_
     };
     let before = evidence().await;
 
-    let confirmed =
-        catalog.confirm_calibration(a, InputKind::Flat, seen_a.generation).await.unwrap();
+    let confirmed = catalog
+        .confirm_calibration(a, InputKind::Flat, seen_a.generation, InventoryProbe::default())
+        .await
+        .unwrap();
     assert_eq!(pinned(&confirmed.flat), Some((flats, PinOrigin::Confirmed)));
     assert_eq!(evidence().await, before, "the flats' evidence is unchanged");
     let after_b =
@@ -1763,6 +1773,10 @@ async fn a_version_needs_known_settings_and_one_camera() {
         alias: Some("Second rig".into()),
         no_darks: false,
         no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
         revision: 0,
     };
     let mut first = world.catalog().cameras().await.unwrap().remove(0);

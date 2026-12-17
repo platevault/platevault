@@ -444,6 +444,8 @@ describe("Apply", { timeout: TEST_MS }, () => {
     const before = sent("project_inputs").length
     act(() => startApply(client, { projectId: P, desiredRevision: 4, basisDigest: "stale", ticked: [] }))
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(screen.getByText("Apply didn't start")).toBeInTheDocument()
+    expect(screen.queryByText(/Apply blocked/)).toBeNull()
     expect(screen.getAllByRole("button", { name: new RegExp(m.view_apply_review_again()) })).toHaveLength(1)
     expect(screen.queryByText(m.view_apply_applied())).toBeNull()
     await waitFor(() => expect(sent("project_inputs").length).toBeGreaterThan(before))
@@ -690,7 +692,7 @@ describe("Edit…", { timeout: TEST_MS }, () => {
 describe("Subjects and rigs…", { timeout: TEST_MS }, () => {
   const rig = (id: string, name: string) => ({ id, name, camera: null, telescope: null, focalLengthMm: null, pixelSizeUm: null, sensorWidthPx: null, sensorHeightPx: null, colorKind: null, decisionRevision: 1, state: "confirmed", provenance: { source: "user" } })
   const RIGS = [rig("rig-redcat", "RedCat"), rig("rig-esprit", "Esprit")]
-  const subject = (id: string, targetId: string, designation: string) => ({ id, targetId, designation, name: null })
+  const subject = (id: string, targetId: string, designation: string) => ({ id, targetId, designation, name: null, deadline: null })
   const record: Project = {
     id: P,
     name: "Cygnus HOO",
@@ -812,7 +814,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     revision: 4,
     createdAt: "2026-10-01T00:00:00Z",
     updatedAt: "2026-10-01T00:00:00Z",
-    subjects: [{ id: "s1", targetId: "t-ngc7000", designation: "NGC 7000", name: null }],
+    subjects: [{ id: "s1", targetId: "t-ngc7000", designation: "NGC 7000", name: null, deadline: null }],
     rigIds: ["rig-redcat"],
     goals: [{ id: "g1", subjectId: "s1", kind: "integration", channel: "Ha", goalSeconds: 36_000 }],
   }

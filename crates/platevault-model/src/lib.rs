@@ -55,6 +55,8 @@ mod calibration_process;
 pub use calibration_process::*;
 mod project;
 pub use project::*;
+mod subject_deadline;
+pub use subject_deadline::*;
 mod frame_review;
 pub use frame_review::*;
 pub mod storage;

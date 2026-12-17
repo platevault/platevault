@@ -30,13 +30,3 @@ export function DeletedElsewhere({ name }: { name: string }) {
   const m = useMessages()
   return <Notice tone="warning" title={m.equipment_deleted_elsewhere({ name })} />
 }
-
-/** A section the library cannot back yet: what is missing, said plainly; nothing on it pretends to work. */
-export function Gap({ what, detail }: { what: string; detail: string }) {
-  const m = useMessages()
-  return (
-    <Notice tone="info" title={m.home_unavailable({ what })}>
-      {detail}
-    </Notice>
-  )
-}

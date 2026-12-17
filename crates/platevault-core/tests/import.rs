@@ -1614,6 +1614,10 @@ fn camera(model: &str, alias: Option<&str>) -> Camera {
         alias: alias.map(str::to_owned),
         no_darks: false,
         no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
         revision: 0,
     }
 }

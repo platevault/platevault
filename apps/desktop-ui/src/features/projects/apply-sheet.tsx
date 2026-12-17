@@ -30,13 +30,13 @@ import { ActionError, Notice, TableSkeleton } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
 import { useFollowLink } from "@/components/app/links"
 import { Section } from "@/components/app/page"
-import { readFailureMessage } from "@/components/app/run-result"
+import { failureMessage, failureRoute, readFailureMessage } from "@/components/app/run-result"
 import { type ViewFolderNode, ViewFolderTree } from "@/components/domain/view-folder-tree"
 import { failureOf } from "@/api/ipc"
 import type { ProjectPageProps } from "@/app/shell-contract"
 import { formatBytes, formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { startApply } from "./apply-run"
+import { beginApply } from "./apply-run"
 import { gateReducer, type Gate, openGate } from "./apply-gate"
 import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeText, pendingGroupName, sourceText } from "./apply-words"
 import { applyPreviewQuery, inputsQuery, missingInputs, type ProjectHeader, projectWrite } from "./queries"
@@ -110,6 +110,8 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   const preview = useQuery({ ...applyPreviewQuery(header.id), staleTime: 0, refetchOnMount: "always" })
   const [reviewed, setReviewed] = useState<ApplyPreview_Serialize | null>(null)
   const [ticked, setTicked] = useState<string[]>([])
+  const [startFailure, setStartFailure] = useState<string | null>(null)
+  const keepOpen = useRef(false)
   // The reviewed basis is the first read that finished after the sheet opened; a cached one never stands in for it.
   // A failed read keeps the last good data, so only a successful read counts.
   if (!reviewed && preview.status === "success" && !preview.isFetching) setReviewed(preview.data)
@@ -141,10 +143,12 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
               : blockers.length > 0
                 ? { action: m.actions_blocked({ action: label }), reason: m.refusal_blockers({ count: blockers.length }), blockers }
                 : undefined,
-    run: () => {
+    // A start that failed in a way a second try may fix keeps the sheet open on what was reviewed; any other outcome closes it.
+    run: async () => {
       if (!reviewed) return
+      setStartFailure(null)
       const chosen = reviewed.foreign.filter((f) => ticked.includes(pathText(f.path)))
-      startApply(
+      const result = await beginApply(
         client,
         {
           projectId: reviewed.projectId,
@@ -154,6 +158,10 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
         },
         chosen,
       )
+      if (!result.ok && failureRoute(result.failure) === "retry") {
+        keepOpen.current = true
+        setStartFailure(failureMessage(m, result.failure))
+      }
     },
   }
   // A read again becomes the reviewed basis only when it succeeded: a failed refetch still
@@ -167,9 +175,27 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
     const [next] = await Promise.all([preview.refetch(), readChanges()])
     adopt(next)
   }
+  // Retry takes Apply's own path: the dialog's commit settles a run and closes the sheet unless the start failed retryably again.
+  const retrying = useRef(false)
+  const retry = async () => {
+    if (retrying.current) return
+    retrying.current = true
+    try {
+      await apply.run()
+    } finally {
+      retrying.current = false
+    }
+    if (keepOpen.current) keepOpen.current = false
+    else onClose()
+  }
   const error = preview.error ? failureOf(preview.error) : null
   return (
-    <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.common_apply_named({ name: header.name })} size="lg" confirm={apply}>
+    <FormDialog open onOpenChange={(next) => {
+      if (next) return
+      // The run that failed to start settles right after it set this: the dialog's own close is skipped once.
+      if (keepOpen.current) keepOpen.current = false
+      else onClose()
+    }} title={m.common_apply_named({ name: header.name })} size="lg" confirm={apply}>
       {stale ? (
         <Notice tone="warning" title={m.view_sheet_stale()}>
           <ActionButton
@@ -186,6 +212,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
           />
         </Notice>
       ) : null}
+      {startFailure ? <ActionError message={m.view_apply_not_started_reason({ reason: startFailure })} onRetry={() => void retry()} /> : null}
       {error ? <ActionError message={readFailureMessage(m, error)} onRetry={() => void preview.refetch()} /> : null}
       {shown?.blockers.some((b) => b.blocker === "symlinks_unavailable") ? (
         <DeveloperModeNotice
