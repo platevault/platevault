@@ -10,19 +10,22 @@
  * page names that gap instead of listing any.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useSearch } from "@tanstack/react-router"
 import { useEffect, useRef } from "react"
 import { useRefreshOnEvent } from "@/api/events"
-import { type ActivityOperation, type AdoptionOperation_Serialize, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
+import { type ActivityOperation, type AdoptionOperation_Serialize, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type ReminderDelivery_Serialize, library, SCAN_PROGRESS_EVENT, type NativePathWire, type ScanOperation } from "@/api/ipc"
 import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
-import type { Column } from "@/components/app/contracts"
+import type { Action, Column, StepLink } from "@/components/app/contracts"
 import { DateText } from "@/components/app/data"
+import { useFollowLink } from "@/components/app/links"
 import { StatusBadge, type StatusValue } from "@/components/app/status"
 import { ListPage } from "@/components/templates/list-page"
 import { formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { jobId, workTitle } from "@/components/domain/running-work"
 import { readError } from "./parts"
-import { ACTIVITY_PAGE, activityFeedQuery, adoptionsQuery, locationsQuery, measurementRunsQuery, reminderStatusQuery, runningActivityQuery, scansQuery } from "./queries"
+import { ACTIVITY_PAGE, activityFeedQuery, adoptionsQuery, dashboardQuery, locationsQuery, measurementRunsQuery, reminderStatusQuery, runningActivityQuery, scansQuery } from "./queries"
 
 type Outcome = StatusValue<"operation">
 
@@ -34,8 +37,12 @@ interface Entry {
   outcomeText?: string
   /** Per-item counts of an archive or transfer, empty for the rest. */
   detail?: string
-  startedAt: string
+  startedAt: string | null
   finishedAt: string | null
+  /** A scan a restart stopped: Retry rescans its stopped scope, which holds every incomplete one (FR-039). */
+  retry?: { locationId: string; scope: NativePathWire }
+  /** Where the operation's subject opens (J13 S3, FR-026); absent when the record names none. */
+  open?: StepLink
 }
 
 const SCAN_OUTCOME: Record<ScanOperation["state"], Outcome> = { running: "running", completed: "succeeded", partial: "partial", failed: "failed", canceled: "canceled" }
@@ -50,7 +57,7 @@ function archiveEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
       const count = (outcome: string) => op.itemOutcomes.filter((i) => i.outcome === outcome).length
       const detail = op.itemOutcomes.length === 0 ? undefined : m.activity_item_counts({ done: formatCount(count("succeeded")), failed: formatCount(count("failed")), skipped: formatCount(count("skipped")) })
       const what = op.kind === "transfer" ? m.activity_transfer() : m.op_archive_title({ name: op.subject?.label ?? "–" })
-      return { id: `${op.kind}:${op.id}`, what, outcome: op.status, startedAt: op.startedAt, finishedAt: op.settledAt, detail }
+      return { id: `${op.kind}:${op.id}`, what, outcome: op.status, startedAt: op.startedAt, finishedAt: op.settledAt, detail, open: op.subject?.kind === "project" && op.subject.id ? { to: "/projects/$projectId", params: { projectId: op.subject.id } } : undefined }
     })
 }
 
@@ -60,6 +67,7 @@ const REMINDER_STATE: Record<ReminderDelivery_Serialize["state"], (m: Messages) 
   submitted: (m) => m.activity_reminder_submitted(),
   failed: (m) => m.status_failed(),
   uncertain: (m) => m.status_uncertain(),
+  missed: (m) => m.activity_reminder_missed(),
 }
 
 function reminderEntries(m: Messages, deliveries: ReminderDelivery_Serialize[]): Entry[] {
@@ -86,11 +94,18 @@ export function activityEntries(
   const entries: Entry[] = [
     ...archiveEntries(m, feed),
     ...reminderEntries(m, deliveries),
-    ...scans.map((s) => ({ id: `scan:${s.id}`, what: m.op_index_title_one({ name: names.get(s.locationId) ?? "–" }), outcome: SCAN_OUTCOME[s.state], startedAt: s.startedAt, finishedAt: s.finishedAt })),
+    ...scans.map((s): Entry => {
+      const what = m.op_index_title_one({ name: names.get(s.locationId) ?? "–" })
+      const open: StepLink = { to: "/settings/locations", search: { locationId: s.locationId } }
+      if (s.interruptedScope) {
+        return { id: `scan:${s.id}`, what, outcome: "interrupted", detail: m.home_scan_interrupted(), startedAt: s.startedAt, finishedAt: s.finishedAt, retry: { locationId: s.locationId, scope: s.interruptedScope }, open }
+      }
+      return { id: `scan:${s.id}`, what, outcome: SCAN_OUTCOME[s.state], startedAt: s.startedAt, finishedAt: s.finishedAt, open }
+    }),
     ...runs.map((r) => ({ id: `measure:${r.operationId}`, what: m.op_measure_title(), outcome: RUN_OUTCOME[r.state], startedAt: r.startedAt, finishedAt: r.finishedAt })),
     ...adoptions.map((a) => ({ id: `adopt:${a.id}`, what: m.activity_adopt_master(), outcome: ADOPTION_OUTCOME[a.state], startedAt: a.startedAt, finishedAt: a.finishedAt })),
   ]
-  return entries.sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+  return entries.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""))
 }
 
 function columns(m: Messages): Column<Entry>[] {
@@ -98,13 +113,14 @@ function columns(m: Messages): Column<Entry>[] {
     { id: "what", header: m.activity_what(), rowHeader: true, truncate: true, sortValue: (e) => e.what, cell: (e) => e.what },
     { id: "outcome", header: m.activity_outcome(), sortValue: (e) => e.outcome ?? e.outcomeText ?? null, cell: (e) => (e.outcome ? <StatusBadge kind="operation" value={e.outcome} /> : e.outcomeText) },
     { id: "detail", header: m.activity_detail(), truncate: true, sortValue: (e) => e.detail ?? null, cell: (e) => e.detail ?? "–" },
-    { id: "when", header: m.activity_when(), truncateMin: "date", sortValue: (e) => e.startedAt, cell: (e) => <DateText at={e.startedAt} /> },
+    { id: "when", header: m.activity_when(), truncateMin: "date", sortValue: (e) => e.startedAt, cell: (e) => (e.startedAt ? <DateText at={e.startedAt} /> : "–") },
     { id: "finished", header: m.status_finished(), truncateMin: "date", sortValue: (e) => e.finishedAt, cell: (e) => (e.finishedAt ? <DateText at={e.finishedAt} /> : "–") },
   ]
 }
 
 export function ActivityPage() {
   const m = useMessages()
+  const follow = useFollowLink()
   const scans = useQuery(scansQuery())
   const runs = useQuery(measurementRunsQuery())
   const adoptions = useQuery(adoptionsQuery())
@@ -121,24 +137,44 @@ export function ActivityPage() {
     void client.invalidateQueries({ queryKey: activityFeedQuery().queryKey })
   }, [client, runningIds])
   const reminders = useQuery(reminderStatusQuery())
+  const retry = (e: Entry): Action | null => {
+    if (!e.retry) return null
+    const { locationId, scope } = e.retry
+    return {
+      id: "retry",
+      label: m.verb_retry(),
+      run: async () => {
+        const result = await library.libraryRetryScope(locationId, scope)
+        if (result.ok) await client.invalidateQueries({ queryKey: libraryKey("libraryListOperations") })
+        return result
+      },
+    }
+  }
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListOperations"))
   useRefreshOnEvent(MEASUREMENT_PROGRESS_EVENT, libraryKey("pixListMeasurementRuns"))
-  const reads = [scans, runs, adoptions, locations, feed, running, reminders]
+  // `?running=1` (Home's "All N jobs"): the jobs Home counts, every kind, none finished.
+  const runningOnly = String((useSearch({ strict: false }) as { running?: unknown }).running) === "1"
+  const dashboard = useQuery({ ...dashboardQuery(), enabled: runningOnly })
+  const reads = runningOnly ? [dashboard] : [scans, runs, adoptions, locations, feed, running, reminders]
   const failed = reads.find((read) => read.isError)
   const names = new Map((locations.data ?? []).map((l) => [l.location.id, l.location.name]))
-  const rows = scans.data && runs.data && adoptions.data ? activityEntries(m, scans.data, runs.data, adoptions.data, names, feed.data, reminders.data?.deliveries) : []
+  const rows: Entry[] = runningOnly
+    ? (dashboard.data?.runningWork ?? []).filter((w) => w.kind !== "import").map((w) => ({ id: jobId(w), what: workTitle(m, w), outcome: "running" as const, startedAt: ("startedAt" in w ? w.startedAt : null) ?? null, finishedAt: null }))
+    : scans.data && runs.data && adoptions.data ? activityEntries(m, scans.data, runs.data, adoptions.data, names, feed.data, reminders.data?.deliveries) : []
   const full = [scans.data, runs.data, adoptions.data].some((list) => (list?.length ?? 0) >= ACTIVITY_PAGE)
-  // astro-plan-wre19.24: the library records no refusals or failed saves yet.
   return (
     <ListPage
       title={m.nav_activity()}
       summary={m.activity_entry_count({ count: rows.length, n: formatCount(rows.length) })}
-      notice={{ tone: "info", title: m.home_unavailable({ what: m.activity_filter_refusals() }), detail: full ? m.settings_gap_refusals_paged({ n: formatCount(ACTIVITY_PAGE) }) : undefined }}
+      notice={full ? { tone: "info", title: m.settings_gap_refusals_paged({ n: formatCount(ACTIVITY_PAGE) }) } : undefined}
       table={{
         label: m.activity_caption(),
         rows,
         columns: columns(m),
         getRowId: (e) => e.id,
+        rowLabel: (e) => e.what,
+        primaryRowAction: retry,
+        rowActions: (e) => (e.open ? [{ id: "open", label: m.verb_open(), run: () => follow(e.open as StepLink) }] : []),
         toolbar: {},
         loading: !failed && rows.length === 0 && reads.some((read) => read.isPending),
         error: failed ? { message: readError(m, failed.error), onRetry: () => reads.forEach((read) => void read.refetch()) } : undefined,

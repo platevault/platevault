@@ -118,6 +118,51 @@ afterEach(() => {
 })
 
 describe("Target page", () => {
+  it(
+    "shows the Target's Fit on each saved rig, whichever rig the list selected (PLAN-TGT-FR-11)",
+    async () => {
+      const rig = (id: string, name: string) => ({ id, name, camera: null, telescope: null, focalLengthMm: null, pixelSizeUm: null, sensorWidthPx: null, sensorHeightPx: null, colorKind: "mono", decisionRevision: 1, state: "confirmed", provenance: { source: "user" } })
+      host({
+        targets_get: (args) => {
+          const id = (args.context as { rigs: { equipmentId?: string } }).rigs.equipmentId
+          return targetDetail(row(M31, { fit: id ? [{ equipmentId: id, rigName: id === "rig-a" ? "RedCat" : "Esprit", fit: id === "rig-a" ? { state: "fits", coverage: 0.6 } : { state: "panels", coverage: 0.2, panels: 4 } }] : [] }))
+        },
+        library_list_equipment: () => [rig("rig-a", "RedCat"), rig("rig-b", "Esprit")],
+      })
+      renderTarget()
+      const a = await screen.findByText(m.targets_fit_rig({ rig: "RedCat" }))
+      const b = await screen.findByText(m.targets_fit_rig({ rig: "Esprit" }))
+      await waitFor(() => expect(a.nextElementSibling?.textContent ?? a.parentElement?.textContent).toContain("60"))
+      await waitFor(() => expect(b.parentElement?.textContent).toContain(m.targets_fit_panels({ count: 4 })))
+    },
+    TEST_MS,
+  )
+
+  it.each([
+    ["en-GB", "size_unknown"],
+    ["en-GB", "field_of_view_unknown"],
+    ["pt-BR", "size_unknown"],
+    ["pt-BR", "field_of_view_unknown"],
+  ] as const)(
+    "says which input is missing when the Fit is unknown, in %s for %s (PLAN-TGT-FR-11)",
+    async (locale, reason) => {
+      setLocale(locale)
+      const rig = (id: string, name: string) => ({ id, name, camera: null, telescope: null, focalLengthMm: null, pixelSizeUm: null, sensorWidthPx: null, sensorHeightPx: null, colorKind: "mono", decisionRevision: 1, state: "confirmed", provenance: { source: "user" } })
+      host({
+        targets_get: (args) => {
+          const id = (args.context as { rigs: { equipmentId?: string } }).rigs.equipmentId
+          return targetDetail(row(M31, { fit: id ? [{ equipmentId: id, rigName: id, fit: { state: "unknown", reason } }] : [] }))
+        },
+        library_list_equipment: () => [rig("rig-a", "RedCat"), rig("rig-b", "Esprit")],
+      })
+      renderTarget()
+      const label = await screen.findByText(m.targets_fit_rig({ rig: "RedCat" }))
+      const want = reason === "size_unknown" ? m.target_size_unknown() : m.domain_fov_unknown()
+      await waitFor(() => expect(label.parentElement?.textContent).toContain(`- · ${want}`))
+    },
+    TEST_MS,
+  )
+
   it.each(["en-GB", "pt-BR"] as const)(
     "shows each night's windows and why a night has none, at the site and zone the library planned for, in %s",
     async (locale) => {
@@ -143,6 +188,18 @@ describe("Target page", () => {
   )
 
   it(
+    "offers no Add to plan action while a night's plan cannot be written",
+    async () => {
+      host({ targets_get: detail })
+      renderTarget()
+      await screen.findByRole("button", { name: m.targets_favourite(), pressed: true })
+      expect(screen.queryByRole("button", { name: "Add to plan" })).toBeNull()
+      expect(screen.queryByText(/available yet/i)).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
     "turns Favourite off from the toggle beside the title",
     async () => {
       const user = userEvent.setup()
@@ -151,6 +208,26 @@ describe("Target page", () => {
       const toggle = await screen.findByRole("button", { name: m.targets_favourite(), pressed: true })
       await user.click(toggle)
       await waitFor(() => expect(lib.sent("targets_set_favourite")[0]?.args).toEqual({ targetId: "t-m31", favourite: false }))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "turns Favourite off at once, without a confirm, and Undo turns it back on (063 FR-029)",
+    async () => {
+      const user = userEvent.setup()
+      // `targets_set_favourite` answers whether the ★ changed.
+      const lib = host({ targets_get: detail, targets_set_favourite: () => true })
+      renderTarget()
+      await user.click(await screen.findByRole("button", { name: m.targets_favourite(), pressed: true }))
+      expect(screen.queryByRole("alertdialog")).toBeNull()
+      await waitFor(() => expect(lib.sent("targets_set_favourite")).toHaveLength(1))
+      expect(await screen.findByText(m.store_saved_removed_from_favourites({ name: "M 31" }))).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: m.wrapup_undo() }))
+      await waitFor(() => expect(lib.sent("targets_set_favourite").map((c) => c.args)).toEqual([
+        { targetId: "t-m31", favourite: false },
+        { targetId: "t-m31", favourite: true },
+      ]))
     },
     TEST_MS,
   )
@@ -185,9 +262,9 @@ describe("Target page", () => {
       const curve = (distanceDeg: number, widthDays: number) => ({ distanceDeg, widthDays })
       host({
         targets_get: detail,
-        workflow_settings_get: () => ({
+        planning_library_criteria: () => ({
           revision: 1,
-          settings: { moonAvoidance: { L: curve(120, 14), R: curve(120, 14), G: curve(120, 14), B: curve(120, 14), Ha: curve(60, 7), SII: curve(60, 7), OIII: curve(50, 7) } },
+          criteria: { minAltitudeDeg: 30, darkness: "astronomical", minDurationMinutes: 60, moon: { L: curve(120, 14), R: curve(120, 14), G: curve(120, 14), B: curve(120, 14), Ha: curve(60, 7), SII: curve(60, 7), OIII: curve(50, 7) } },
         }),
       })
       renderTarget()
@@ -369,7 +446,7 @@ describe("Target page", () => {
       })
       renderTarget("/targets/t-m31?site=site-1&night=2026-10-29&rig=r1&fav=yes")
       await user.click(await screen.findByRole("button", { name: m.targets_favourite(), pressed: true }))
-      expect(lib.sent("targets_get")[0]?.args).toEqual({ targetId: "t-m31", context: { siteId: "site-1", night: "2026-10-29", rigs: { kind: "rig", equipmentId: "r1" } } })
+      expect(lib.sent("targets_get")[0]?.args).toEqual({ targetId: "t-m31", context: { siteId: "site-1", night: "2026-10-29", rigs: { kind: "rig", equipmentId: "r1" }, projectId: null } })
       await waitFor(() => expect(lib.sent("targets_get").length).toBeGreaterThan(1))
       expect(await screen.findByRole("button", { name: m.targets_favourite(), pressed: false })).toBeInTheDocument()
       expect(screen.getByRole("heading", { name: "M 31" })).toBeInTheDocument()
@@ -422,11 +499,11 @@ describe("Target page", () => {
         planning_target_gaps: () => refuse("persistence_failure"),
       })
       renderTarget()
-      expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(await screen.findByText("PlateVault couldn't read this from the library.")).toBeInTheDocument()
       await user.click(screen.getByRole("button", { name: m.verb_retry() }))
       expect(await screen.findByRole("heading", { name: "M 31" })).toBeInTheDocument()
       // The Target came back; the goal gaps did not, and say so with their own Retry.
-      expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(await screen.findByText("PlateVault couldn't read this from the library.")).toBeInTheDocument()
       expect(screen.getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
     },
     TEST_MS,
@@ -579,8 +656,42 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       host({ targets_get: () => targetDetail(row(M31, { projects: [{ projectId: "p1", name: "NGC 7000 HOO" }] })) })
       renderTarget()
       const box = await screen.findByRole("region", { name: m.nav_projects() })
-      expect(within(box).getByText("NGC 7000 HOO")).toBeInTheDocument()
+      expect(within(box).getByRole("link", { name: "NGC 7000 HOO" })).toHaveAttribute("href", "/projects/p1")
       expect(within(box).queryByText(m.sessions_no_project())).not.toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it.each([
+    { locale: "en-GB", separator: " and " },
+    { locale: "pt-BR", separator: " e " },
+  ] as const)(
+    "links each Project of a Target and joins them in the locale's words, in $locale",
+    async ({ locale, separator }) => {
+      setLocale(locale)
+      host({ targets_get: () => targetDetail(row(M31, { projects: [{ projectId: "p1", name: "NGC 7000 HOO" }, { projectId: "p2", name: "Veil" }] })) })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_projects() })
+      expect(within(box).getByRole("link", { name: "NGC 7000 HOO" })).toHaveAttribute("href", "/projects/p1")
+      expect(within(box).getByRole("link", { name: "Veil" })).toHaveAttribute("href", "/projects/p2")
+      expect(box).toHaveTextContent(`NGC 7000 HOO${separator}Veil`)
+    },
+    TEST_MS,
+  )
+
+  it.each([
+    { locale: "en-GB", separator: " and " },
+    { locale: "pt-BR", separator: " e " },
+  ] as const)(
+    "links each Project of a Target and joins them in the locale's words, in $locale",
+    async ({ locale, separator }) => {
+      setLocale(locale)
+      host({ targets_get: () => targetDetail(row(M31, { projects: [{ projectId: "p1", name: "NGC 7000 HOO" }, { projectId: "p2", name: "Veil" }] })) })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_projects() })
+      expect(within(box).getByRole("link", { name: "NGC 7000 HOO" })).toHaveAttribute("href", "/projects/p1")
+      expect(within(box).getByRole("link", { name: "Veil" })).toHaveAttribute("href", "/projects/p2")
+      expect(box).toHaveTextContent(`NGC 7000 HOO${separator}Veil`)
     },
     TEST_MS,
   )
@@ -665,21 +776,111 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       const equipment = ["rig-red", "rig-esp"].map((id) => ({ id, name: id === "rig-red" ? "RedCat" : "Esprit", state: "confirmed" }))
       host({
         targets_get: detail,
-        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }, { sessionId: "s-mix", channel: "SII", availability: "offline" }),
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }, { sessionId: "s-mix", channel: "SII", availability: "offline", locationId: "loc-2" }),
         library_session: withRig,
         library_list_equipment: () => equipment,
+        library_list_locations: () => [{ location: { id: "loc-1", name: "Backyard NAS" } }, { location: { id: "loc-2", name: "Cold-1" } }],
       })
       renderTarget()
       const box = await screen.findByRole("region", { name: m.nav_library() })
       const table = await within(box).findByRole("table", { name: m.nav_sessions() })
       const rowOf = (date: string) => within(table).getByText(formatNight(date, true)).closest("tr") as HTMLElement
       const cells = (date: string) => within(rowOf(date)).getAllByRole("cell").map((c) => c.textContent)
-      await waitFor(() => expect(cells("2026-09-12")).toEqual(["Ha", "RedCat", "6"]))
-      expect(cells("2026-09-18")).toEqual(["Ha", "Esprit", "7"])
-      // A suggested rig is not a confirmed one: left unnamed.
-      expect(cells("2026-09-20")).toEqual([`SII · ${m.status_offline()}`, "–", "9"])
+      await waitFor(() => expect(cells("2026-09-12")).toEqual(["Ha", "Backyard NAS", "–", "RedCat", "6"]))
+      expect(cells("2026-09-18")).toEqual(["Ha", "Backyard NAS", "–", "Esprit", "7"])
+      // A suggested rig is not a confirmed one: left unnamed. The offline copy names its location and last observation.
+      expect(cells("2026-09-20")).toEqual([`SII · ${m.status_offline()}`, "Cold-1", "13 Sep 2026, 08:00", "–", "9"])
       expect(within(table).getAllByRole("cell").filter((c) => c.textContent?.includes(m.status_offline()))).toHaveLength(1)
       expect(within(table).getAllByRole("row")).toHaveLength(4)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps each channel of one session and location as its own row with its own status and time",
+    async () => {
+      host({
+        targets_get: detail,
+        library_session: librarySession,
+        library_target_coverage: withContributions(
+          {},
+          { channel: "OIII", availability: "offline", lastObservedAt: "2026-09-14T09:30:00Z" },
+          { sessionId: "s-mix", channel: "SII", availability: "offline", locationId: "loc-2", lastObservedAt: "2026-09-15T10:00:00Z" },
+          { sessionId: "s-mix", channel: "OIII", availability: "offline", locationId: "loc-2", lastObservedAt: "2026-09-16T11:15:00Z" },
+        ),
+        library_list_locations: () => [{ location: { id: "loc-1", name: "Backyard NAS" } }, { location: { id: "loc-2", name: "Cold-1" } }],
+      })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_library() })
+      const table = await within(box).findByRole("table", { name: m.nav_sessions() })
+      await waitFor(() => expect(within(table).getAllByText(formatNight("2026-09-20", true))).toHaveLength(2), { timeout: 10_000 })
+      const rowsOf = (date: string) =>
+        within(table)
+          .getAllByText(formatNight(date, true))
+          .map((n) => within(n.closest("tr") as HTMLElement).getAllByRole("cell").map((c) => c.textContent).slice(0, 3))
+      expect(rowsOf("2026-09-12")).toEqual(
+        expect.arrayContaining([
+          ["Ha", "Backyard NAS", "–"],
+          ["OIII · Offline", "Backyard NAS", "14 Sep 2026, 09:30"],
+        ]),
+      )
+      expect(rowsOf("2026-09-20")).toEqual(
+        expect.arrayContaining([
+          ["SII · Offline", "Cold-1", "15 Sep 2026, 10:00"],
+          ["OIII · Offline", "Cold-1", "16 Sep 2026, 11:15"],
+        ]),
+      )
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps an offline and an available contribution of the same session, location and channel as two rows",
+    async () => {
+      host({
+        targets_get: detail,
+        library_session: librarySession,
+        library_target_coverage: withContributions({}, { availability: "offline", lastObservedAt: "2026-09-14T09:30:00Z" }),
+        library_list_locations: () => [{ location: { id: "loc-1", name: "Backyard NAS" } }],
+      })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_library() })
+      const table = await within(box).findByRole("table", { name: m.nav_sessions() })
+      await waitFor(() => expect(within(table).getAllByText(formatNight("2026-09-12", true))).toHaveLength(2), { timeout: 10_000 })
+      const rows = within(table)
+        .getAllByText(formatNight("2026-09-12", true))
+        .map((n) => within(n.closest("tr") as HTMLElement).getAllByRole("cell").map((c) => c.textContent).slice(0, 3))
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          ["Ha", "Backyard NAS", "–"],
+          ["Ha · Offline", "Backyard NAS", "14 Sep 2026, 09:30"],
+        ]),
+      )
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps the session rows a step below the channel lines and names the coordinate frame in capitals",
+    async () => {
+      host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }),
+        library_session: librarySession,
+      })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_library() })
+      const table = await within(box).findByRole("table", { name: m.nav_sessions() })
+      // The box body spaces its direct children, so the channel list and the session table must be two adjacent ones.
+      const body = table.closest("[data-box-body]") as HTMLElement
+      expect(body).toHaveClass("space-y-3")
+      const child = (node: Element) => [...body.children].find((c) => c.contains(node))
+      const list = child(within(box).getByText(m.coverage_captured()))
+      expect(list).toBeDefined()
+      expect(list?.nextElementSibling).toBe(child(table))
+      const identity = screen.getByRole("region", { name: m.target_identity() })
+      expect(within(identity).getByText(/ · ICRS$/)).toBeInTheDocument()
+      expect(within(identity).queryByText(/icrs/)).toBeNull()
     },
     TEST_MS,
   )
@@ -711,7 +912,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
       await user.click(add)
       await waitFor(() => expect(lib.sent("project_add_session")).toHaveLength(1))
-      expect(lib.sent("project_add_session")[0]?.args).toEqual({ session: { sessionId: "s-ha-3", groupingRevision: 2, decisionRevision: 9 }, projectId: "p1", expectedRevision: 4 })
+      expect(lib.sent("project_add_session")[0]?.args).toEqual({ session: { sessionId: "s-ha-3", groupingRevision: 2, decisionRevision: 9 }, projectId: "p1", expectedRevision: 4, targetId: "t-m31", addsSubject: false })
     },
     TEST_MS,
   )
@@ -746,6 +947,34 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
         [{ sessionId: "s-ha-2", groupingRevision: 2, decisionRevision: 9 }, 5],
         [{ sessionId: "s-ha-3", groupingRevision: 2, decisionRevision: 9 }, 6],
       ])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "review-7 probe 2: blocks Add and sends nothing when a picked session's preview is on another Target",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }),
+        library_session: librarySession,
+        project_list: () => [OPEN],
+        // The coverage still lists s-ha on M 31; the session now resolves to NGC 7000.
+        project_preview_session_addition: (args: Record<string, unknown>) => ({ ...preview(args), targetId: "t-ngc7000", addsSubject: true }),
+        project_add_session: added(),
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(3))
+      // No session starts picked: pick the one whose preview resolves to another Target.
+      await user.click(sessionBoxes(dialog)[1]!)
+      await waitFor(() => expect(lib.sent("project_preview_session_addition")).not.toHaveLength(0))
+      const add = within(dialog).getByRole("button", { name: m.session_add_session() })
+      await waitFor(() => expect(add).toHaveAccessibleDescription(expect.stringContaining(m.target_session_moved())))
+      expect(add).toHaveAttribute("aria-disabled", "true")
+      await user.click(add)
+      expect(lib.sent("project_add_session")).toEqual([])
     },
     TEST_MS,
   )
@@ -1026,7 +1255,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       expect(await within(box).findByRole("alert")).toBeInTheDocument()
       const dialog = await openAdd(user)
       const alert = await within(dialog).findByRole("alert")
-      expect(alert).toHaveTextContent(m.action_failure_persistence_failure())
+      expect(alert).toHaveTextContent("PlateVault couldn't read this from the library.")
       expect(within(dialog).queryByText(m.target_no_sessions())).not.toBeInTheDocument()
       fail = false
       const before = lib.sent("library_target_coverage").length
@@ -1070,7 +1299,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       const dialog = await openAdd(user)
       const alert = await within(dialog).findByRole("alert")
       // The alert names the read that Retry repeats, not the Add action's own reason.
-      expect(alert).toHaveTextContent(m.action_failure_persistence_failure())
+      expect(alert).toHaveTextContent("PlateVault couldn't read this from the library.")
       expect(alert).not.toHaveTextContent(m.home_reading())
       fail = false
       await user.click(within(alert).getByRole("button", { name: m.verb_retry() }))

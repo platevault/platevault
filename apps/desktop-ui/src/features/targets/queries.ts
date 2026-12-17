@@ -76,7 +76,7 @@ const TARGET_READS: readonly LibraryCommand[] = [
   "planningReviewReminders",
   "planningReviewPlanCalendarExport",
   "planningReviewCalendarExport",
-  "workflowSettingsGet",
+  "planningLibraryCriteria",
   "homeDashboard",
   "projectRows",
 ]

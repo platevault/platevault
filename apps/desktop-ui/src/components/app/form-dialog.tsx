@@ -369,7 +369,17 @@ function DialogFrame({ trigger, title, size = "md", confirm, cancel, strip, skip
   const initialFocus = strip ? () => form.current?.querySelector<HTMLElement>(FOCUSABLE) ?? true : undefined
 
   return (
-    <Dialog open={isOpen} onOpenChange={setOpen}>
+    <Dialog
+      open={isOpen}
+      onOpenChange={(next, details) => {
+        // The second click of a double-click on the opener lands on the backdrop once the dialog is up; it is no dismissal.
+        if (!next && details.reason === "outside-press" && details.event instanceof MouseEvent && details.event.detail > 1) {
+          details.cancel()
+          return
+        }
+        setOpen(next)
+      }}
+    >
       {trigger ? <DialogTrigger render={trigger} /> : null}
       <DialogContent size={size} showCloseButton={false} initialFocus={initialFocus} finalFocus={finalFocus}>
         <DialogTitle className="text-balance">{title}</DialogTitle>

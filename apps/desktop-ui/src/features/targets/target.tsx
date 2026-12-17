@@ -3,8 +3,7 @@
  * area on a DetailPage, every planning value as the library computed it.
  *
  * - Header: the path back to Targets (keeping its view, night and site),
- *   the Favourite toggle beside the title, Add to Plan
- *   (a night's plan waits for astro-plan-wre19.14), Add to Project… (one of
+ *   the Favourite toggle beside the title, Add to Project… (one of
  *   the Target's sessions into an open Project, unavailable with none open)
  *   and New Project…, which opens New Project with this Target as its subject.
  *   The Target menu holds Export calendar…: a header takes three standard
@@ -31,15 +30,15 @@
  * values read unknown with that reason; an unsaved Target reads as missing.
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { CalendarArrowDown, Crosshair, FolderInput, FolderPlus, Star } from "lucide-react"
-import { useState } from "react"
+import { Fragment, useState } from "react"
 import {
   failureOf,
   type AngularSize,
   type DarknessWindow_Serialize,
   type GoalGap,
-  type MoonAvoidance,
+  type PlanMoonAvoidance,
   type NightMoon_Serialize,
   type NightPlan_Serialize,
   type NoWindowReason,
@@ -48,6 +47,7 @@ import {
   type SessionSummary,
   type SkyCoordinates,
   type TargetRow_Serialize,
+  type TargetsQuery_Deserialize,
   type TargetsBasis_Serialize,
   type WindowSet_Serialize,
 } from "@/api/ipc"
@@ -57,7 +57,7 @@ import { ActionToggle } from "@/components/app/action-toggle"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Column } from "@/components/app/contracts"
 import { KeyValueList, type KeyValueItem } from "@/components/app/data"
-import { ActionError, DetailSkeleton, EmptyState, TableSkeleton } from "@/components/app/feedback"
+import { ActionError, DetailSkeleton, EmptyState, TableSkeleton, UnknownValue } from "@/components/app/feedback"
 import { usePlanningSite } from "@/components/domain/planning-site"
 import { DarkLine, MoonLine } from "@/components/domain/sky-lines"
 import { type GradeBadge, GradeBadges } from "@/components/domain/grade-badges"
@@ -65,17 +65,17 @@ import type { PathItem } from "@/components/app/page"
 import { type DetailSection, DetailPage } from "@/components/templates/detail-page"
 import { libraryQuery } from "@/api/query"
 import { keyParts, useSessionSummaries } from "@/components/domain/session-label"
-import { formatCount, formatDec, formatDegrees, formatHours, formatList, formatNight, formatRa, numberText } from "@/lib/format"
+import { formatCount, formatDateTime, formatDec, formatDegrees, formatHours, formatList, formatListParts, formatNight, formatRa, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { WhyGuidance } from "@/components/domain/why-guidance"
 import { AddToProjectDialog, openProjects, openProjectsQuery } from "./add-to-project"
-import { channelCoverageText, coverageByChannel, coverageSessions } from "./coverage"
+import { channelCoverageText, coverageByChannel, coverageCopies } from "./coverage"
 import { goalGradesFor } from "./good-tonight"
 import { favouriteAction, planAction as planActionFor, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
 import { ExportCalendarDialog, NotificationsPanel, RemindersDialog } from "./planned-tools"
 import { equipmentQuery, gapsQuery, libraryQueryWhen, PLAN_NIGHTS } from "./queries"
 import { darknessTonight, moonTonight } from "./sky-tonight"
-import { bandGrades, capturedText, imgTimeText, parseRigs, type SearchParams, targetContext } from "./targets-model"
+import { bandGrades, capturedText, fitText, imgTimeText, parseRigs, type SearchParams, targetContext } from "./targets-model"
 
 export function TargetPage() {
   const m = useMessages()
@@ -111,7 +111,7 @@ export function TargetPage() {
     )
   }
   if (!detail) return <DetailSkeleton label={m.common_loading()} />
-  return <TargetBody row={detail.row} basis={detail.basis} moon={detail.moon} darkness={detail.darkness} rigs={parseRigs(search)} path={path} />
+  return <TargetBody row={detail.row} basis={detail.basis} moon={detail.moon} darkness={detail.darkness} rigs={parseRigs(search)} context={targetContext(search)} path={path} />
 }
 
 function TargetBody({
@@ -120,6 +120,7 @@ function TargetBody({
   moon,
   darkness,
   rigs,
+  context,
   path,
 }: {
   row: TargetRow_Serialize
@@ -128,6 +129,8 @@ function TargetBody({
   darkness: DarknessWindow_Serialize | null
   /** The page's rig selection: the Plan area windows take its bands' curves, as Img time does (PLAN-FR-02). */
   rigs: RigSelection
+  /** The list's planning context: Fit is read under it for each saved rig. */
+  context: TargetsQuery_Deserialize
   path: PathItem[]
 }) {
   const m = useMessages()
@@ -139,6 +142,10 @@ function TargetBody({
   const windowQuery = basis ? { targetId: target.id, siteId: basis.site.id, firstNight: basis.night, nights: PLAN_NIGHTS, criteria: basis.criteria, moonCurves: rigs } : null
   const windows = useQuery(libraryQueryWhen("planningComputeWindows", windowQuery ? [windowQuery] : null))
   const gaps = useQuery(gapsQuery(target.id))
+  // One read per saved rig: the Target's Fit on every rig, whichever rig the list selected (PLAN-TGT-FR-11).
+  const savedRigs = useQuery(equipmentQuery()).data ?? []
+  const rigReads = useQueries({ queries: savedRigs.map((rig) => libraryQueryWhen("targetsGet", [target.id, { ...context, rigs: { kind: "rig", equipmentId: rig.id } }])) })
+  const fits: RigFitRead[] = savedRigs.map((rig, i) => ({ rig, read: rigReads[i]! }))
   const tonight = useQuery(libraryQueryWhen("planningTonight", basis ? [{ night: basis.night }] : null))
   const coverage = useQuery(libraryQueryWhen("libraryTargetCoverage", [target.id]))
   const projects = useQuery(openProjectsQuery())
@@ -158,7 +165,7 @@ function TargetBody({
   }
   const plan = useQuery(libraryQueryWhen("planningPlan", basis ? [basis.night] : null))
   const planAction = planActionFor(m, client, target.id, basis?.night ?? null, plan)
-  const settings = useQuery(libraryQueryWhen("workflowSettingsGet", []))
+  const criteria = useQuery(libraryQueryWhen("planningLibraryCriteria", []))
   // New Project… (J20 S1/S2): Projects opens New Project with this Target as its subject.
   const newProjectAction: Action = {
     id: "new-project",
@@ -176,12 +183,12 @@ function TargetBody({
     run: () => setDialog("project"),
     unavailable: open.length === 0 ? { action: m.actions_blocked({ action: m.session_add_to_project() }), reason: projects.error ? readFailure(m, projects.error) : projects.isSuccess ? m.target_no_open_project() : m.home_reading(), blockers: [] } : undefined,
   }
-  const fav = favouriteAction(m, client, target.id, row.favourite)
+  const fav = favouriteAction(m, client, target.id, row.favourite, target.designation)
   // Grades come from Home's Tonight, which is at the default site: shown only when the page plans there too.
   const grades = tonight.data && basis && tonight.data.site?.id === basis.site.id ? goalGradesFor(tonight.data, target.id) : null
 
   const sections: DetailSection[] = [
-    { id: "tonight", title: m.target_tonight(), content: <KeyValueList items={tonightItems(m, row, basis, moon, darkness, grades, settings.data?.settings.moonAvoidance ?? null)} /> },
+    { id: "tonight", title: m.target_tonight(), content: <KeyValueList items={tonightItems(m, row, basis, moon, darkness, grades, fits, criteria.data?.criteria.moon ?? null)} /> },
     { id: "windows", title: m.tonight_window(), content: windowsContent(m, basis, windows) },
     goalsSection(m, newProjectAction, gaps),
     { id: "notifications", title: m.plan_reminders(), content: <NotificationsPanel targetId={target.id} onEnable={() => setDialog("reminders")} /> },
@@ -214,7 +221,7 @@ function TargetBody({
       title: m.nav_projects(),
       content: (
         <>
-          <KeyValueList items={[{ label: m.nav_projects(), value: row.projects.length > 0 ? formatList(row.projects.map((p) => p.name)) : m.sessions_no_project() }]} />
+          <KeyValueList items={[{ label: m.nav_projects(), value: row.projects.length > 0 ? <ProjectLinks projects={row.projects} /> : m.sessions_no_project() }]} />
           {projects.error ? <ActionError message={readFailure(m, projects.error)} onRetry={() => void projects.refetch()} /> : null}
         </>
       ),
@@ -241,6 +248,21 @@ function TargetBody({
   )
 }
 
+/** The Target's open Projects as links, joined in the locale's words ("A and B" en-GB, "A e B" pt-BR). */
+function ProjectLinks({ projects }: { projects: readonly { projectId: string; name: string }[] }) {
+  let next = 0
+  return formatListParts(projects.map((p) => p.name)).map((part, k) => {
+    if (part.type !== "element") return <Fragment key={k}>{part.value}</Fragment>
+    const project = projects[next++]
+    if (!project) return null
+    return (
+      <Link key={k} to="/projects/$projectId" params={{ projectId: project.projectId }} className="underline underline-offset-2">
+        {project.name}
+      </Link>
+    )
+  })
+}
+
 function tonightItems(
   m: Messages,
   row: TargetRow_Serialize,
@@ -248,7 +270,8 @@ function tonightItems(
   moon: NightMoon_Serialize | null,
   darkness: DarknessWindow_Serialize | null,
   grades: ReturnType<typeof goalGradesFor> | null,
-  curves: MoonAvoidance | null,
+  fits: RigFitRead[],
+  curves: PlanMoonAvoidance | null,
 ): KeyValueItem[] {
   const unknown = <Unknown reason={row.unknownReason} />
   const items: KeyValueItem[] = [
@@ -269,6 +292,7 @@ function tonightItems(
           </>
         ),
     },
+    ...fits.map(({ rig, read }) => ({ label: fits.length > 1 ? m.targets_fit_rig({ rig: rig.name }) : m.targets_fit(), value: fitValue(m, rig.id, read) })),
     { label: m.tonight_lunar(), value: row.lunarSeparationDeg === null ? unknown : formatDegrees(row.lunarSeparationDeg, 0) },
   ]
   const moonLine = moon ? moonTonight(moon) : null
@@ -279,6 +303,20 @@ function tonightItems(
     items.push({ label: m.targets_goal_grades(), value: <GradeBadges grades={badges.length > 0 ? badges : null} wrap /> })
   }
   return items
+}
+
+interface RigFitRead {
+  rig: { id: string; name: string }
+  read: { data?: { row: TargetRow_Serialize }; error: unknown }
+}
+
+function fitValue(m: Messages, rigId: string, read: RigFitRead["read"]) {
+  if (read.error) return "–"
+  if (!read.data) return m.common_loading()
+  const fit = read.data.row.fit.find((f) => f.equipmentId === rigId)?.fit
+  if (!fit) return "–"
+  const words = fitText(m, fit)
+  return words.unknown ? <UnknownValue label="-" reason={words.text} /> : words.text
 }
 
 function noWindowText(m: Messages, reason: NoWindowReason): string {
@@ -392,8 +430,9 @@ function identityItems(m: Messages, row: TargetRow_Serialize): KeyValueItem[] {
   ]
 }
 
+/** "0h 42m 43s +41° 16′ 12″ · ICRS": the frame is an acronym, so it reads in capitals. */
 function coordinatesText(c: SkyCoordinates): string {
-  return c.raDeg !== null && c.decDeg !== null ? `${formatRa(c.raDeg)} ${formatDec(c.decDeg)} · ${c.frame}` : "–"
+  return c.raDeg !== null && c.decDeg !== null ? `${formatRa(c.raDeg)} ${formatDec(c.decDeg)} · ${c.frame.toUpperCase()}` : "–"
 }
 
 /** "178′ × 140′", or the major axis alone. */
@@ -403,20 +442,24 @@ function angularText(size: AngularSize): string | null {
 }
 
 interface SessionRow {
+  rowId: string
   sessionId: string
-  channels: string[]
+  locationId: string
+  channel: string
   available: boolean
+  lastObservedAt: string
 }
 
-/** Each session the coverage names, once, with the channels it contributed to. */
-function sessionRowsOf(coverage: Parameters<typeof coverageSessions>[0]): SessionRow[] {
-  const channels = coverageByChannel(coverage)
-  return coverageSessions(coverage).map((s) => ({ ...s, channels: channels.filter((c) => c.sessionIds.includes(s.sessionId)).map((c) => c.channel ?? "–") }))
+/** Each session, location and channel the coverage names, once. */
+function sessionRowsOf(coverage: Parameters<typeof coverageCopies>[0]): SessionRow[] {
+  return coverageCopies(coverage).map((c) => ({ ...c, rowId: JSON.stringify([c.sessionId, c.locationId, c.available, c.channel]) }))
 }
 
 /** The Target's sessions by night, filter, rig and frames; a session or rig not read yet shows a dash. */
 function SessionRowsTable({ m, rows, summaries }: { m: Messages; rows: SessionRow[]; summaries: ReadonlyMap<string, SessionSummary> }) {
   const equipment = useQuery(equipmentQuery())
+  const locations = useQuery(libraryQuery("libraryListLocations"))
+  const locationName = (r: SessionRow) => locations.data?.find((l) => l.location.id === r.locationId)?.location.name ?? "–"
   // Same keys as useSessionSummaries, so these read the cache; only the confirmed rig association is kept.
   const ids = [...new Set(rows.map((r) => r.sessionId))]
   const reads = useQueries({ queries: ids.map((id) => libraryQuery("librarySession", id)) })
@@ -433,9 +476,16 @@ function SessionRowsTable({ m, rows, summaries }: { m: Messages; rows: SessionRo
   }
   const columns: Column<SessionRow>[] = [
     { id: "night", header: m.session_observing_night(), rowHeader: true, sortValue: night, cell: (r) => (night(r) ? formatNight(night(r)!, true) : "–") },
-    { id: "channel", header: m.run_field_filter(), sortValue: (r) => r.channels.join(", "), cell: (r) => [formatList(r.channels), ...(r.available ? [] : [m.status_offline()])].join(" · ") },
+    { id: "channel", header: m.run_field_filter(), sortValue: (r) => r.channel, cell: (r) => [r.channel, ...(r.available ? [] : [m.status_offline()])].join(" · ") },
+    { id: "location", header: m.home_column_location(), sortValue: locationName, cell: locationName },
+    {
+      id: "observed",
+      header: m.sessions_trashed_observed(),
+      sortValue: (r) => (r.available ? "" : r.lastObservedAt),
+      cell: (r) => (r.available ? "–" : formatDateTime(r.lastObservedAt)),
+    },
     { id: "rig", header: m.sessions_column_rig(), sortValue: (r) => rigName(r) ?? "", cell: (r) => rigName(r) ?? "–" },
     { id: "frames", header: m.sessions_column_frames(), align: "right", sortValue: (r) => summaries.get(r.sessionId)?.captureCount ?? null, cell: (r) => (summaries.has(r.sessionId) ? formatCount(summaries.get(r.sessionId)!.captureCount) : "–") },
   ]
-  return <BoxTable label={m.nav_sessions()} rows={rows} columns={columns} getRowId={(r) => r.sessionId} empty={m.target_no_sessions()} />
+  return <BoxTable label={m.nav_sessions()} rows={rows} columns={columns} getRowId={(r) => r.rowId} empty={m.target_no_sessions()} />
 }

@@ -299,20 +299,24 @@ pub async fn pix_confirm_import(
     review.confirm_import(review_id, &resolutions).await.map_err(fail(Some(review_id)))
 }
 
-/// One thumbnail state per asset in request order. Thumbnails cached for the
-/// frame's current bytes come from the catalog without reading the source;
-/// others read `pending` while they decode, so clients request again. Starts
-/// no measurement and changes no library record.
+/// One thumbnail state per asset in request order, rendered under `stretch`
+/// (the view's display stretch; Auto when absent). Thumbnails cached for the
+/// frame's current bytes under that stretch come from the catalog without
+/// reading the source; others read `pending` while they decode, so clients
+/// request again. Starts no measurement and changes no library record.
 ///
 /// # Errors
-/// `NotFound` for an unknown asset; `InvalidInput` for an asset listed twice.
+/// `NotFound` for an unknown asset; `InvalidInput` for an asset listed twice;
+/// `InvalidField` naming the stretch field for an invalid stretch.
 #[tauri::command]
 #[specta::specta]
 pub async fn pix_thumbnails(
     library: State<'_, Arc<Library>>,
     assets: Vec<Uuid>,
+    stretch: Option<Stretch>,
 ) -> Reply<Vec<ThumbnailEntry>> {
-    library.frame_review().thumbnails(&assets).await.map_err(fail(None))
+    let stretch = stretch.unwrap_or(Stretch::Auto);
+    library.frame_review().thumbnails(&assets, &stretch).await.map_err(fail(None))
 }
 
 /// Review frames over a Project's candidate sessions (PIX-FR-17, PIX-FR-18):
