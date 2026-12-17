@@ -1573,6 +1573,23 @@ export const commands = {
 	 */
 	projectViewOpen: (projectId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("project_view_open", { projectId })),
 	/**
+	 *  Whether the Project's applied View is verified, or unverified after a
+	 *  refused Open until its bytes return or a new Apply replaces it
+	 *  (PREP-FR-10).
+	 * 
+	 *  # Errors
+	 *  `NotFound` without an applied View.
+	 */
+	projectViewStatus: (projectId: string) => typedError<ViewStatus, ErrorResponse>(__TAURI_INVOKE("project_view_status", { projectId })),
+	/**
+	 *  The Project's latest Apply, read without its operation id so Apply details
+	 *  survives Close and a reload; `None` when it was never applied (PREP-FR-10).
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	projectApplyLatest: (projectId: string) => typedError<ApplyStatus_Serialize | null, ErrorResponse>(__TAURI_INVOKE("project_apply_latest", { projectId })),
+	/**
 	 *  Show the Project's `View/` in the file manager (PREP-FR-10).
 	 * 
 	 *  # Errors
@@ -13131,6 +13148,21 @@ export type ViewPlanEntry = {
 	placement: EntryPlacement,
 	sizeBytes: number,
 };
+
+/**
+ *  Whether the installed View still holds what Apply placed (PREP-FR-10):
+ *  `Unverified` from a refused Open until a later Open finds the bytes back,
+ *  or a new Apply replaces the View. `drift` names the first changed entries
+ *  the refusal named.
+ */
+export type ViewStatus = 
+/**
+ *  No refused Open has recorded a change since Apply, or a later Open
+ *  found the bytes back.
+ */
+({ state: "verified" }) & { drift?: never } | 
+/**  The last Open was refused for the changed entries `drift` names. */
+({ state: "unverified"; drift: ViewDrift });
 
 export type VolumeIdentity = {
 	filesystem: string,

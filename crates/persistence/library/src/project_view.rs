@@ -24,7 +24,8 @@ use platevault_model::{
     GroupKeywords, GroupName, ImageFormat, InputKind, InputRef, LibraryError, Location,
     ManifestEntry, ManifestState, NativePath, PreviousItem, PreviousItemReason, PreviousItemReview,
     Profile, ProjectBasis, ProjectLifecycle, ProjectOperation, ProjectOperationKind, Revision,
-    SessionPlacement, SessionReadiness, SettledPin, ViewManifest, ViewMode, WorkflowSettings,
+    SessionPlacement, SessionReadiness, SettledPin, ViewDrift, ViewManifest, ViewMode, ViewStatus,
+    WorkflowSettings,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -583,6 +584,77 @@ impl Catalog {
         };
         snapshot.rollback().await?;
         Ok(journal)
+    }
+
+    /// Record that Open found `drift` in the installed View of generation
+    /// `generation`, replacing an earlier record (PREP-FR-10). Nothing is
+    /// recorded when that generation is no longer the installed one.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be written.
+    pub async fn record_view_drift(
+        &self,
+        project_id: Uuid,
+        generation: Revision,
+        drift: &ViewDrift,
+    ) -> Result<()> {
+        let at = now()?;
+        write_txn!(self, |conn| {
+            sqlx::query(
+                "INSERT INTO view_drift (project_id, generation, drift, recorded_at) \
+                 SELECT project_id, generation, ?3, ?4 FROM view_manifests \
+                 WHERE project_id = ?1 AND generation = ?2 AND state = 'installed' \
+                 ON CONFLICT (project_id, generation) DO UPDATE SET \
+                 drift = excluded.drift, recorded_at = excluded.recorded_at",
+            )
+            .bind(project_id.to_string())
+            .bind(generation_value(generation)?)
+            .bind(to_json(drift)?)
+            .bind(&at)
+            .execute(&mut *conn)
+            .await?;
+            Ok(())
+        })
+    }
+
+    /// Forget the drift recorded for generation `generation`: an Open found
+    /// its bytes back.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be written.
+    pub async fn clear_view_drift(&self, project_id: Uuid, generation: Revision) -> Result<()> {
+        write_txn!(self, |conn| {
+            sqlx::query("DELETE FROM view_drift WHERE project_id = ?1 AND generation = ?2")
+                .bind(project_id.to_string())
+                .bind(generation_value(generation)?)
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        })
+    }
+
+    /// Whether the Project's installed View is unverified, with what the last
+    /// refused Open named (PREP-FR-10).
+    ///
+    /// # Errors
+    /// `NotFound` without an installed View; `PersistenceFailure` for a
+    /// corrupt record.
+    pub async fn view_status(&self, project_id: Uuid) -> Result<ViewStatus> {
+        let mut conn = self.reader().await?;
+        let row: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT d.drift FROM view_manifests m LEFT JOIN view_drift d \
+             ON d.project_id = m.project_id AND d.generation = m.generation \
+             WHERE m.project_id = ?1 AND m.state = 'installed'",
+        )
+        .bind(project_id.to_string())
+        .fetch_optional(&mut *conn)
+        .await?;
+        match row {
+            None => Err(LibraryError::NotFound("the Project has no applied View".into())
+                .concerning(project_id)),
+            Some(None) => Ok(ViewStatus::Verified),
+            Some(Some(drift)) => Ok(ViewStatus::Unverified { drift: from_json(&drift)? }),
+        }
     }
 
     /// One manifest with its entries.

@@ -38,6 +38,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS view_manifests_one_installed
 CREATE UNIQUE INDEX IF NOT EXISTS view_manifests_one_previous
     ON view_manifests (project_id) WHERE state = 'previous';
 
+-- What Open found changed in a generation's View since Apply (`ViewDrift`
+-- JSON), until a later Open finds the bytes back and deletes it (PREP-FR-10).
+-- A new Apply installs a new generation, which has no row, and a removed
+-- generation takes its row with it.
+CREATE TABLE IF NOT EXISTS view_drift (
+    project_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    drift TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, generation),
+    FOREIGN KEY (project_id, generation)
+        REFERENCES view_manifests (project_id, generation) ON DELETE CASCADE
+) STRICT;
+
 CREATE TRIGGER IF NOT EXISTS view_manifests_built_by_apply
 BEFORE INSERT ON view_manifests
 WHEN NEW.state <> 'building' OR NOT EXISTS (
