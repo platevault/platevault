@@ -7215,10 +7215,12 @@
       }
     }
   ],
-  "project_add_focal_length": "Effective focal length",
+  "project_add_adds_rig": "Adds rig {rig}",
+  "project_add_adds_target": "Adds Target {target}",
+  "project_add_col_joins": "Joins",
+  "project_add_joins_new": "{name} (new)",
   "project_add_fov_equipment": "FOV from confirmed equipment",
   "project_add_fov_header": "FOV from headers",
-  "project_add_image_size": "Image size",
   "project_add_last_observed": [
     {
       "declarations": [
