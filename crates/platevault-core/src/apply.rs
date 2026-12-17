@@ -978,18 +978,7 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
         .map(|location| location.id)
         .collect();
     let mut unresolved: Vec<crate::UnresolvedInput> = Vec::new();
-    // A held capture whose every copy is Trashed or retired reads as not
-    // placed; naming it and refusing keeps it from vanishing (VSEL-FR-15).
-    for gone in &inputs.unresolved {
-        unresolved.push(gone.clone());
-        blockers.push(ApplyBlocker::OriginalChanged {
-            path: gone.path.clone(),
-            detail: match gone.reason {
-                crate::UnresolvedReason::Trashed => "is in the Trash".into(),
-                _ => "is retired".into(),
-            },
-        });
-    }
+    unresolved_gone(inputs, &mut unresolved, &mut blockers);
     let chosen = choose_copies(inputs, &online, &mut blockers, &mut unresolved);
     pin_health(inputs, &online, &mut blockers);
     let mut plan = match plan::plan(&PlanInput {
@@ -1224,6 +1213,25 @@ fn kept_missing(inputs: &ApplyInputs, folder: &Path) -> Vec<NativePath> {
         })
         .map(|item| item.path.clone())
         .collect()
+}
+
+/// A held capture whose every copy is Trashed or retired reads as not
+/// placed; naming it and refusing keeps it from vanishing (VSEL-FR-15).
+fn unresolved_gone(
+    inputs: &ApplyInputs,
+    unresolved: &mut Vec<crate::UnresolvedInput>,
+    blockers: &mut Vec<ApplyBlocker>,
+) {
+    for gone in &inputs.unresolved {
+        unresolved.push(gone.clone());
+        blockers.push(ApplyBlocker::OriginalChanged {
+            path: gone.path.clone(),
+            detail: match gone.reason {
+                crate::UnresolvedReason::Trashed => "is in the Trash".into(),
+                _ => "is retired".into(),
+            },
+        });
+    }
 }
 
 /// The copy each included capture places: its first copy on an online
