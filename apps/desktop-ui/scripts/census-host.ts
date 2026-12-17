@@ -41,6 +41,7 @@ const LIBRARY_SESSION: LibrarySession_Serialize = {
     lineage: [],
   },
   targetAssessments: [{ candidate: M31, state: "suggested", evidence: [{ kind: "alias", normalized: "m31", agrees: true }], provenance: { source: "user" } }],
+  currentTarget: null,
 }
 
 const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", executable: path("/Applications/PixInsight.app"), args: ["{view}"], correctionRoute: "patched_copies", capabilityEvidence: {}, revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" }
@@ -98,7 +99,7 @@ const TONIGHT: Tonight_Serialize = {
   unavailableReason: null,
 }
 const DASHBOARD: HomeDashboard_Serialize = {
-  topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 },
+  topLine: { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 },
   actions: ["import", "new_project", "plan_tonight"],
   projects: [],
   newSessions: { needsTarget: [], notInProject: [], unreviewed: [], readyToAdd: [] },
@@ -148,7 +149,7 @@ const ADMISSION: SessionAdmission_Serialize = {
 }
 
 const PREFERENCES: PreferencesView = {
-  preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true },
+  preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true, automaticUpdateChecks: true, releaseCandidates: false },
   fallbacks: [],
 }
 
@@ -167,7 +168,7 @@ const ANSWERS: LibraryAnswers = {
   import_list: () => [],
   library_new_captures: () => ({ locations: [] }),
   library_list_sessions: () => [LIBRARY_SESSION.detail.summary],
-  library_session_filter_counts: () => ({ needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }),
+  library_session_filter_counts: () => ({ needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 }),
   library_session: () => LIBRARY_SESSION,
   project_list: () => [PROJECT],
   project_get: () => ({ id: PROJECT_ID, name: PROJECT.name, notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [] }) satisfies Project,
@@ -182,7 +183,9 @@ const ANSWERS: LibraryAnswers = {
       projectId: PROJECT_ID,
       desiredRevision: 4,
       generation: 1,
-      entries: [{ path: path("/Astro/Projects/Cygnus HOO/View/L_001.fit"), kind: { kind: "placed", seq: 1, placement: { kind: "copy" } }, sizeBytes: 48_000_000, preselected: true, otherProjects: [], retainedOriginal: { evidence: "missing" } }],
+      digest: "c",
+      locations: [{ folder: path("View"), support: { support: "supported" }, movable: 1, blocked: 0 }],
+      entries: [{ path: path("/Astro/Projects/Cygnus HOO/View/L_001.fit"), kind: { kind: "placed", seq: 1, placement: { kind: "copy" } }, sizeBytes: 48_000_000, preselected: true, otherProjects: [], retainedOriginal: { evidence: "missing" }, evidence: { identity: null, sha256: null, linkTarget: null }, action: { action: "trash" } }],
     }) satisfies CleanUpReview,
   project_previous_items: () => [],
   archive_destinations: () => [],
@@ -257,6 +260,8 @@ export function handle(command: string, args?: unknown): unknown {
   const fields = (args ?? {}) as Record<string, unknown>
   if (command === "plugin:event|listen") return fields.handler ?? 1
   if (command === "plugin:event|unlisten") return null
+  // The library window's boot-ready and the splash's replay request (spec 057) need no answer.
+  if (command === "plugin:event|emit") return null
   const own = (ANSWERS as Record<string, ((args: Record<string, unknown>) => unknown) | undefined>)[command] ?? SHELL_ANSWERS[command]
   if (own) return own(fields)
   if (command.startsWith("pix_")) {

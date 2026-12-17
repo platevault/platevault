@@ -114,8 +114,10 @@ pub struct Notifier {
 }
 
 impl Notifier {
+    /// A notifier posting under `identity`, worded in `locale`.
+    #[must_use]
     #[cfg_attr(not(any(target_os = "macos", windows)), allow(unused_variables))]
-    pub(crate) fn new(identity: &AppIdentity, locale: locale::ActiveLocale) -> Self {
+    pub fn new(identity: &AppIdentity, locale: locale::ActiveLocale) -> Self {
         Self {
             locale,
             #[cfg(target_os = "macos")]

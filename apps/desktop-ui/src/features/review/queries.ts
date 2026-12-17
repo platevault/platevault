@@ -139,6 +139,10 @@ const queues = new Map<string, Promise<unknown>>()
 /** What a mark did: how many frames it marked before it finished or was refused. */
 export interface MarkOutcome {
   marked: number
+  /** The frame the library refused, when it refused one. */
+  failed?: ReviewFrame_Serialize
+  /** On a refusal: the frames the library holds marked, read again after the refusal. */
+  saved?: number
   result: ActionResult<number>
 }
 
@@ -183,7 +187,8 @@ export function useReviewWrites(sessionId: string) {
         if (!result.ok) {
           // A refusal (often a stale revision) waits for the re-read, so the next mark names what the library holds now.
           await refresh()
-          return { marked, result }
+          const list = lists().find(([, l]) => l)?.[1]
+          return { marked, failed: frame, saved: list?.frames.filter((f) => f.label !== "unreviewed").length, result }
         }
         // A re-read still in flight began before this mark: drop it, so it cannot put back the revision this mark replaced.
         await client.cancelQueries({ queryKey: listsKey })
@@ -203,10 +208,15 @@ export function useReviewWrites(sessionId: string) {
         queues.set(sessionId, run.catch(() => undefined))
         return run
       },
-      async finish(groupingRevision: number): Promise<ActionResult<number>> {
+      /** Finishes at the grouping revision the cached list holds when the call goes out, after any list read still under way answers; `shown` is the one the caller's render held. */
+      async finish(shown: number): Promise<ActionResult<number>> {
         await queues.get(sessionId)
+        // A read that began before a mark may be the one that carries the revision the mark moved: a retry must not send the old one.
+        if (client.isFetching({ queryKey: listsKey }) > 0) await client.refetchQueries({ queryKey: listsKey }, { cancelRefetch: false })
+        const groupingRevision = Math.max(shown, ...lists().flatMap(([, list]) => (list ? [list.groupingRevision] : [])))
         const result = await library.pixFinishReview(sessionId, groupingRevision)
-        if (result.ok) await refresh()
+        // A conflict means the list or grouping moved: re-read both before the action settles, so a retry names the new revision.
+        if (result.ok || (result.failure.source === "library" && result.failure.error.code === "conflict")) await refresh()
         return result
       },
       /** Confirms a reviewed import once; the list re-reads so imported values show beside the built-in ones. */

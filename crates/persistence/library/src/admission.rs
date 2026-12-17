@@ -333,6 +333,78 @@ pub async fn session_target(
     lights_target(conn, session_id, &assets, targets).await
 }
 
+/// [`session_target`] for many sessions at once, in the caller's snapshot:
+/// one query for the confirmed Targets and, for the sessions without one, one
+/// for their members and one for those members' records, instead of three
+/// reads per session. Every id of `ids` has an entry.
+///
+/// # Errors
+/// `PersistenceFailure` for a corrupt record; `NotFound` when a member has no
+/// record.
+pub async fn session_targets(
+    conn: &mut SqliteConnection,
+    ids: &[Uuid],
+    targets: &CurrentTargets,
+) -> Result<HashMap<Uuid, TargetMatch>> {
+    let wanted: HashSet<Uuid> = ids.iter().copied().collect();
+    let rows = sqlx::query(
+        "SELECT session_id, target_id FROM associations \
+         WHERE kind = 'target' AND state = 'confirmed' AND target_id IS NOT NULL",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut confirmed: HashMap<Uuid, Uuid> = HashMap::new();
+    for row in &rows {
+        let session = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        if wanted.contains(&session) {
+            confirmed.insert(session, parse_uuid(&row.try_get::<String, _>("target_id")?)?);
+        }
+    }
+    let mut resolved: HashMap<Uuid, TargetMatch> = HashMap::with_capacity(wanted.len());
+    let mut open: HashSet<Uuid> = HashSet::new();
+    for &id in &wanted {
+        match confirmed.get(&id) {
+            Some(&target) => {
+                resolved.insert(id, TargetMatch::Confirmed(target));
+            }
+            None => {
+                open.insert(id);
+            }
+        }
+    }
+    if open.is_empty() {
+        return Ok(resolved);
+    }
+    let rows = sqlx::query("SELECT session_id, asset_id FROM session_members")
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut members_of: HashMap<Uuid, BTreeSet<Uuid>> = HashMap::new();
+    for row in &rows {
+        let session = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        if open.contains(&session) {
+            let asset = parse_uuid(&row.try_get::<String, _>("asset_id")?)?;
+            members_of.entry(session).or_default().insert(asset);
+        }
+    }
+    let asset_ids: BTreeSet<Uuid> = members_of.values().flatten().copied().collect();
+    let assets: HashMap<Uuid, Asset> = load_assets(conn, &asset_ids)
+        .await?
+        .into_iter()
+        .filter(|asset| Members::Live.holds(asset))
+        .map(|asset| (asset.id, asset))
+        .collect();
+    for id in open {
+        let lights: Vec<CaptureMetadata> = members_of
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter_map(|asset| assets.get(asset).map(|asset| asset.effective.clone()))
+            .collect();
+        resolved.insert(id, current_target_association(None, &lights, targets));
+    }
+    Ok(resolved)
+}
+
 /// The current Target of every current session that has one
 /// ([`current_target_association`]), in the caller's snapshot. Coverage,
 /// Target activity and marks read sessions by Target through this, never
@@ -351,14 +423,12 @@ pub async fn current_session_targets(
         sqlx::query_scalar("SELECT id FROM sessions WHERE superseded_by IS NULL ORDER BY id")
             .fetch_all(&mut *conn)
             .await?;
-    let mut resolved = BTreeMap::new();
-    for id in ids {
-        let id = parse_uuid(&id)?;
-        if let Some(target) = session_target(conn, id, targets).await?.target() {
-            resolved.insert(id, target);
-        }
-    }
-    Ok(resolved)
+    let ids: Vec<Uuid> = ids.iter().map(|id| parse_uuid(id)).collect::<Result<_>>()?;
+    let matches = session_targets(conn, &ids, targets).await?;
+    Ok(matches
+        .into_iter()
+        .filter_map(|(id, found)| found.target().map(|target| (id, target)))
+        .collect())
 }
 
 async fn lights_target(
