@@ -37,6 +37,8 @@ use platevault_model::{
     SessionLineage, SessionPlacement, SessionReadiness, ViewMode,
 };
 
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
 use uuid::Uuid;
@@ -1101,9 +1103,76 @@ pub async fn insert_capture(
 /// A held session's place in the Project, which its successors take.
 struct HeldPlace {
     session_id: Uuid,
+    project_name: String,
     group_id: Uuid,
+    group_name: String,
+    panel: bool,
     placement: SessionPlacement,
     target_id: Uuid,
+}
+
+/// What a regroup does to a Project's hold on one session it replaced.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ProjectOutcome {
+    /// An open Project: the successors that took the session's frames now
+    /// hold its place in the same group (D-W100).
+    Carried,
+    /// An open Project that held the session with no frames: it leaves the
+    /// Project and no successor takes its place.
+    Released,
+    /// A Closing, Closed or Archived Project: it keeps the replaced session.
+    Kept,
+}
+
+/// One Project's hold on a session a regroup replaced, and what becomes of it
+/// (LIB-FR-12, D-W100). Read from the regroup's own carry, so a preview and
+/// the confirmed correction cannot disagree.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ProjectConsequence {
+    pub project_id: Uuid,
+    pub project_name: String,
+    pub lifecycle: ProjectLifecycle,
+    pub group_id: Uuid,
+    pub group_name: String,
+    /// The group is a panel of a mosaic Project.
+    pub panel: bool,
+    /// Why the replaced session sits in that group; a user move survives
+    /// recomputation.
+    pub placement: SessionPlacement,
+    /// The replaced session the Project held.
+    pub predecessor_session_id: Uuid,
+    pub outcome: ProjectOutcome,
+    /// Sessions that take the predecessor's place; empty unless carried.
+    pub successor_session_ids: Vec<Uuid>,
+    /// Digest of each successor's member frames and of the group, placement and
+    /// Target it takes in the Project, sorted. It names the reviewed result:
+    /// session ids are new on every run, the frames and placements are not.
+    pub successor_keys: Vec<String>,
+    /// The Project reads the replaced session as Needs review until it is Ready
+    /// again, and Apply waits (D-W100): true for a carried session.
+    pub needs_review: bool,
+}
+
+/// Digest of the frames a session holds and the place it takes in the Project,
+/// stable across runs.
+async fn successor_key(
+    conn: &mut SqliteConnection,
+    session: Uuid,
+    place: &HeldPlace,
+) -> Result<String> {
+    let members = super::current_members(conn, session).await?;
+    let mut digest = Sha256::new();
+    for asset in members {
+        digest.update(asset.as_bytes());
+    }
+    digest.update(place.group_id.as_bytes());
+    digest.update(to_text(&place.placement)?.as_bytes());
+    digest.update(place.target_id.as_bytes());
+    Ok(hex::encode(digest.finalize()))
 }
 
 /// A regroup that replaced sessions an open Project holds keeps their frames
@@ -1119,11 +1188,16 @@ struct HeldPlace {
 /// # Errors
 /// `PersistenceFailure` for a held capture none of whose copies went to a
 /// successor.
-pub async fn carry_regrouped(conn: &mut SqliteConnection, lineage: &SessionLineage) -> Result<()> {
+pub async fn carry_regrouped(
+    conn: &mut SqliteConnection,
+    lineage: &SessionLineage,
+) -> Result<Vec<ProjectConsequence>> {
     let predecessors: BTreeSet<Uuid> = lineage.predecessors.iter().copied().collect();
     let rows = sqlx::query(
-        "SELECT ps.project_id, ps.session_id, ps.group_id, ps.placement, ps.target_id \
+        "SELECT ps.project_id, p.name AS project_name, ps.session_id, ps.group_id, \
+         pg.name AS group_name, pg.panel, ps.placement, ps.target_id \
          FROM project_sessions ps JOIN projects p ON p.id = ps.project_id \
+         JOIN project_groups pg ON pg.id = ps.group_id AND pg.project_id = ps.project_id \
          WHERE p.lifecycle = 'open' AND ps.session_id IN (SELECT value FROM json_each(?1)) \
          ORDER BY ps.project_id, ps.added_at, ps.session_id",
     )
@@ -1135,16 +1209,99 @@ pub async fn carry_regrouped(conn: &mut SqliteConnection, lineage: &SessionLinea
         held.entry(parse_uuid(&row.try_get::<String, _>("project_id")?)?).or_default().push(
             HeldPlace {
                 session_id: parse_uuid(&row.try_get::<String, _>("session_id")?)?,
+                project_name: row.try_get("project_name")?,
                 group_id: parse_uuid(&row.try_get::<String, _>("group_id")?)?,
+                group_name: row.try_get("group_name")?,
+                panel: row.try_get::<i64, _>("panel")? == 1,
                 placement: from_text(&row.try_get::<String, _>("placement")?)?,
                 target_id: parse_uuid(&row.try_get::<String, _>("target_id")?)?,
             },
         );
     }
+    let mut consequences = Vec::new();
     for (project, places) in held {
-        carry_into(conn, project, &places, lineage).await?;
+        consequences.extend(carry_into(conn, project, &places, lineage).await?);
     }
-    Ok(())
+    consequences.extend(kept_by_frozen(conn, &predecessors).await?);
+    consequences.sort_by_key(|item| (item.project_id, item.predecessor_session_id));
+    Ok(consequences)
+}
+
+/// The Closing, Closed and Archived Projects that keep a replaced session.
+async fn kept_by_frozen(
+    conn: &mut SqliteConnection,
+    predecessors: &BTreeSet<Uuid>,
+) -> Result<Vec<ProjectConsequence>> {
+    let rows = sqlx::query(
+        "SELECT ps.project_id, p.name AS project_name, p.lifecycle, ps.session_id, \
+         ps.group_id, ps.placement, pg.name AS group_name, pg.panel \
+         FROM project_sessions ps JOIN projects p ON p.id = ps.project_id \
+         JOIN project_groups pg ON pg.id = ps.group_id AND pg.project_id = ps.project_id \
+         WHERE p.lifecycle <> 'open' AND ps.session_id IN (SELECT value FROM json_each(?1)) \
+         ORDER BY ps.project_id, ps.added_at, ps.session_id",
+    )
+    .bind(super::json_ids(predecessors)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(ProjectConsequence {
+                project_id: parse_uuid(&row.try_get::<String, _>("project_id")?)?,
+                project_name: row.try_get("project_name")?,
+                lifecycle: from_text(&row.try_get::<String, _>("lifecycle")?)?,
+                group_id: parse_uuid(&row.try_get::<String, _>("group_id")?)?,
+                group_name: row.try_get("group_name")?,
+                panel: row.try_get::<i64, _>("panel")? == 1,
+                placement: from_text(&row.try_get::<String, _>("placement")?)?,
+                predecessor_session_id: parse_uuid(&row.try_get::<String, _>("session_id")?)?,
+                outcome: ProjectOutcome::Kept,
+                successor_session_ids: Vec::new(),
+                successor_keys: Vec::new(),
+                needs_review: false,
+            })
+        })
+        .collect()
+}
+
+/// The open Project's consequences, one per held predecessor: carried into the
+/// successors that took frames from it, or released when none did.
+fn carried_consequences(
+    project: Uuid,
+    places: &[HeldPlace],
+    contributions: &BTreeMap<Uuid, BTreeSet<Uuid>>,
+    keys: &BTreeMap<Uuid, String>,
+) -> Vec<ProjectConsequence> {
+    places
+        .iter()
+        .map(|place| {
+            let successors: Vec<Uuid> = contributions
+                .get(&place.session_id)
+                .map(|taken| taken.iter().copied().collect())
+                .unwrap_or_default();
+            let mut successor_keys: Vec<String> =
+                successors.iter().map(|successor| keys[successor].clone()).collect();
+            successor_keys.sort();
+            let outcome = if successors.is_empty() {
+                ProjectOutcome::Released
+            } else {
+                ProjectOutcome::Carried
+            };
+            ProjectConsequence {
+                project_id: project,
+                project_name: place.project_name.clone(),
+                lifecycle: ProjectLifecycle::Open,
+                group_id: place.group_id,
+                group_name: place.group_name.clone(),
+                panel: place.panel,
+                placement: place.placement,
+                predecessor_session_id: place.session_id,
+                outcome,
+                successor_session_ids: successors,
+                successor_keys,
+                needs_review: outcome == ProjectOutcome::Carried,
+            }
+        })
+        .collect()
 }
 
 /// [`carry_regrouped`] for one Project: the successors join first, while
@@ -1155,7 +1312,7 @@ async fn carry_into(
     project: Uuid,
     places: &[HeldPlace],
     lineage: &SessionLineage,
-) -> Result<()> {
+) -> Result<Vec<ProjectConsequence>> {
     let mut held = read_captures(conn, project).await?;
     let mut moving = Vec::new();
     for place in places {
@@ -1169,6 +1326,9 @@ async fn carry_into(
         .collect();
     let session_of = super::current_session_of(conn, &copies).await?;
     let mut joins: BTreeMap<Uuid, &HeldPlace> = BTreeMap::new();
+    // Which successors took frames from each predecessor, whichever placement
+    // the successor ends up with.
+    let mut contributions: BTreeMap<Uuid, BTreeSet<Uuid>> = BTreeMap::new();
     let mut carried = Vec::with_capacity(moving.len());
     for (place, capture) in moving {
         let successor = capture
@@ -1184,8 +1344,14 @@ async fn carry_into(
                 ))
             })?;
         joins.entry(successor).or_insert(place);
+        contributions.entry(place.session_id).or_default().insert(successor);
         carried.push((successor, capture));
     }
+    let mut keys: BTreeMap<Uuid, String> = BTreeMap::new();
+    for (successor, place) in &joins {
+        keys.insert(*successor, successor_key(conn, *successor, place).await?);
+    }
+    let consequences = carried_consequences(project, places, &contributions, &keys);
     for (successor, place) in joins {
         let basis = AdmissionBasis {
             grouping_revision: lineage.grouping_revision,
@@ -1218,7 +1384,8 @@ async fn carry_into(
         .await?;
     }
     let next = require_project(conn, project).await? + 1;
-    commit_revision(conn, project, next).await
+    commit_revision(conn, project, next).await?;
+    Ok(consequences)
 }
 
 // ── Reads ────────────────────────────────────────────────────────────────────
