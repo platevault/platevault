@@ -4289,9 +4289,11 @@ async fn accepted_suggestions_record_their_source_and_confidence() {
         field: "filter".into(),
         value: serde_json::json!(value),
     };
+    let session = catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.id;
 
     let missing = catalog
         .apply_suggested_corrections(
+            session,
             &[expected(first), expected(second)],
             &[correct(first, "L"), correct(second, "L")],
             &BTreeMap::from([(first.id, 0.9)]),
@@ -4300,10 +4302,15 @@ async fn accepted_suggestions_record_their_source_and_confidence() {
         .await
         .unwrap_err();
     assert_eq!(kind(&missing), "invalid_input");
-    assert!(provenance_of(&fx.db, first.id).await.is_empty(), "a refused batch writes nothing");
+    assert_eq!(
+        provenance_of(&fx.db, first.id).await,
+        Vec::<(String, Option<f64>)>::new(),
+        "a refused batch writes nothing"
+    );
 
     catalog
         .apply_suggested_corrections(
+            session,
             &[expected(first), expected(second)],
             &[correct(first, "L"), correct(second, "L")],
             &BTreeMap::from([(first.id, 0.9), (second.id, 0.3)]),
@@ -4357,6 +4364,7 @@ async fn an_accept_that_splits_a_held_session_is_refused() {
 
     let error = catalog
         .apply_suggested_corrections(
+            held.id,
             &[expected(&corrected)],
             &correction,
             &BTreeMap::from([(corrected.id, 0.9)]),
@@ -4365,8 +4373,85 @@ async fn an_accept_that_splits_a_held_session_is_refused() {
         .await
         .unwrap_err();
     assert_eq!(kind(&error), "invalid_input");
-    assert!(provenance_of(&fx.db, corrected.id).await.is_empty());
+    assert_eq!(provenance_of(&fx.db, corrected.id).await, Vec::<(String, Option<f64>)>::new());
     assert_eq!(catalog.asset(corrected.id).await.unwrap().effective.filter.as_deref(), Some("Ha"));
     assert_eq!(held_sessions(&catalog, reference.id).await, BTreeSet::from([held.id]));
     assert_eq!(catalog.project_desired(reference.id).await.unwrap().revision, revision);
+}
+
+/// The write checks the named session still holds the frames: a session a
+/// regroup replaced, or a current one without the frame, is a conflict and
+/// writes nothing.
+#[tokio::test]
+async fn an_accept_through_a_superseded_or_foreign_session_is_a_conflict() {
+    let (fx, catalog, held, _reference, corrected, correction) = held_split().await;
+    let split = catalog
+        .apply_correction_and_regroup(&[expected(&corrected)], &correction, group)
+        .await
+        .unwrap();
+    let moved = split.sessions[0].id;
+    let stayed = catalog
+        .asset(*held.asset_ids.iter().find(|id| **id != corrected.id).unwrap())
+        .await
+        .unwrap();
+    let relabel = vec![CorrectionInput {
+        asset_id: stayed.id,
+        field: "filter".into(),
+        value: serde_json::json!("L"),
+    }];
+    for session in [held.id, moved] {
+        let error = catalog
+            .apply_suggested_corrections(
+                session,
+                &[expected(&stayed)],
+                &relabel,
+                &BTreeMap::from([(stayed.id, 0.9)]),
+                group,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(kind(&error), "conflict", "{session}");
+        assert_eq!(provenance_of(&fx.db, stayed.id).await, Vec::<(String, Option<f64>)>::new());
+    }
+    let error = catalog
+        .apply_suggested_corrections(
+            held.id,
+            &[expected(&stayed)],
+            &relabel,
+            &BTreeMap::from([(stayed.id, 0.9)]),
+            group,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, LibraryError::Conflict { ref successors, .. } if successors.len() == 2),
+        "{error:?}"
+    );
+}
+
+/// A closed Project keeps the session it held, so it does not block an accept
+/// the way an open Project's carry does.
+#[tokio::test]
+async fn an_accept_is_not_blocked_by_a_project_that_only_keeps_the_session() {
+    let (fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let catalog = freeze_project(&fx, catalog, reference.id, false).await;
+
+    let outcome = catalog
+        .apply_suggested_corrections(
+            held.id,
+            &[expected(&corrected)],
+            &correction,
+            &BTreeMap::from([(corrected.id, 0.9)]),
+            group,
+        )
+        .await
+        .unwrap();
+    assert!(outcome
+        .project_consequences
+        .iter()
+        .all(|item| item.outcome == persistence_library::ProjectOutcome::Kept));
+    assert_eq!(
+        provenance_of(&fx.db, corrected.id).await,
+        [("heuristic_suggestion".to_owned(), Some(0.9))]
+    );
 }

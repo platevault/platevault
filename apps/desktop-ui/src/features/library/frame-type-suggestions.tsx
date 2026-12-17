@@ -68,20 +68,19 @@ export function suggestedText(m: Messages, candidates: SuggestedFrameType[], mas
   return masterOrProcessed ? m.frame_suggest_master() : "–"
 }
 
-/** The type a frame records now, header and corrections together; null when it records none. */
-function recordedType(asset: Asset_Serialize | undefined): string | null {
-  const text = asset?.effective.imageType?.trim()
-  return text ? text : null
+/** A type the catalog records now: a recognised one, or text it does not recognise. A blank or missing value records none. */
+function hasRecordedType(row: FrameSuggestionRow): boolean {
+  return row.recorded.kind === "known" || row.recorded.kind === "unrecognised"
 }
 
-/** The types the user can accept for a row: its candidates, less the one the frame already records. */
-function acceptable(row: FrameSuggestionRow, asset: Asset_Serialize | undefined): SuggestedFrameType[] {
+/** The types the user can accept for a row: its candidates, less the normalised one the frame already records. */
+function acceptable(row: FrameSuggestionRow): SuggestedFrameType[] {
   if (row.suggestion.kind !== "suggested") return []
-  const recorded = recordedType(asset)?.toLowerCase()
+  const recorded = row.recorded.kind === "known" ? row.recorded.frameType : null
   return row.suggestion.candidates.filter((c) => c !== recorded)
 }
 
-export function FrameTypeSuggestions({ sessionId, assets, onApplied }: { sessionId: string; assets: Asset_Serialize[]; onApplied?: (successorId: string) => void }) {
+export function FrameTypeSuggestions({ sessionId, assets, readOnly = false, onApplied }: { sessionId: string; assets: Asset_Serialize[]; readOnly?: boolean; onApplied?: (successorId: string) => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const [requested, setRequested] = useState(false)
@@ -90,7 +89,6 @@ export function FrameTypeSuggestions({ sessionId, assets, onApplied }: { session
   const names = new Map(assets.map((a) => [a.id, fileName(a.relativePath.display)]))
   const rows = result.data?.frames ?? []
   const nameOf = (row: FrameSuggestionRow) => names.get(row.assetId) ?? row.assetId
-  const byId = new Map(assets.map((a) => [a.id, a]))
   // The explicit write: the library measures the chosen frames again and records what it finds, with this confidence.
   const apply = (choices: FrameTypeChoice[]) =>
     homeWrite(client, async () => {
@@ -101,12 +99,13 @@ export function FrameTypeSuggestions({ sessionId, assets, onApplied }: { session
       }
       return result
     })
-  const choiceFor = (row: FrameSuggestionRow, frameType: SuggestedFrameType): FrameTypeChoice => ({ assetId: row.assetId, frameType, replaceRecorded: recordedType(byId.get(row.assetId)) !== null })
-  const acceptTypes = (row: FrameSuggestionRow) => acceptable(row, byId.get(row.assetId))
+  const choiceFor = (row: FrameSuggestionRow, frameType: SuggestedFrameType): FrameTypeChoice => ({ assetId: row.assetId, frameType, replaceRecorded: hasRecordedType(row) })
+  // A read-only Review step offers Suggest only: no row or batch Accept.
+  const acceptTypes = (row: FrameSuggestionRow) => (readOnly ? [] : acceptable(row))
   // Batch (FR-009): only a high-confidence single type on a frame that records none, and not declined.
   const preselected = rows.flatMap((r) => {
     const [only, ...more] = acceptTypes(r)
-    const eligible = r.suggestion.kind === "suggested" && r.suggestion.preselect && !declined.has(r.assetId) && recordedType(byId.get(r.assetId)) === null
+    const eligible = r.suggestion.kind === "suggested" && r.suggestion.preselect && !declined.has(r.assetId) && !hasRecordedType(r)
     return only && more.length === 0 && eligible ? [choiceFor(r, only)] : []
   })
   const acceptPreselected: Action = { id: "accept-preselected-frame-types", label: m.frame_suggest_accept_preselected(), run: () => apply(preselected) }
@@ -144,6 +143,12 @@ export function FrameTypeSuggestions({ sessionId, assets, onApplied }: { session
           {r.suggestion.kind === "suggested" && r.suggestion.disagreesWithImagetyp ? <StatusBadge kind="association" value="needs-review" label={m.frame_suggest_disagrees()} /> : null}
         </>
       ),
+    },
+    {
+      id: "recorded",
+      header: m.frame_suggest_recorded(),
+      sortValue: (r) => recordedText(m, r.recorded),
+      cell: (r) => recordedText(m, r.recorded),
     },
     {
       id: "suggested",

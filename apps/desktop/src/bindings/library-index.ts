@@ -5857,7 +5857,13 @@ disagreesWithImagetyp: boolean } |
 /**  One frame of a session with its recorded `IMAGETYP` and its suggestion. */
 export type FrameSuggestionRow = {
 	assetId: string,
+	/**  The header's `IMAGETYP`, as the file records it. */
 	imagetyp: RecordedImageType,
+	/**
+	 *  The type the catalog records now, a correction overlaid on the header:
+	 *  what an Accept replaces.
+	 */
+	recorded: RecordedImageType,
 	suggestion: FrameSuggestion,
 };
 
@@ -10265,9 +10271,10 @@ export type RecordedAssociation = {
 };
 
 /**
- *  The `IMAGETYP` a frame's header records, as the shared normalization table
- *  reads it: what the user would call unknown, unmapped or labeled (FR-001).
- *  A catalog correction never changes it.
+ *  The `IMAGETYP` a frame records, as the shared normalization table reads
+ *  it: what the user would call unknown, unmapped or labeled (FR-001). On
+ *  `FrameSuggestionRow::imagetyp` it is the header's, which a catalog
+ *  correction never changes.
  */
 export type RecordedImageType = { kind: "absent" } | { kind: "blank" } | 
 /**  A normalized type: `light`, `dark`, `bias` or `flat`. */

@@ -948,6 +948,7 @@
   "frame_suggest_title": "Frame types",
   "frame_suggest_action": "Suggest frame types",
   "frame_suggest_imagetyp": "IMAGETYP",
+  "frame_suggest_recorded": "Recorded",
   "frame_suggest_confidence": "Confidence",
   "frame_suggest_confidence_low": "Low",
   "frame_suggest_confidence_medium": "Medium",

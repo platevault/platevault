@@ -385,9 +385,10 @@ fn measure(
     sample_level(container, &mut file, grid, canceled)
 }
 
-/// The `IMAGETYP` a frame's header records, as the shared normalization table
-/// reads it: what the user would call unknown, unmapped or labeled (FR-001).
-/// A catalog correction never changes it.
+/// The `IMAGETYP` a frame records, as the shared normalization table reads
+/// it: what the user would call unknown, unmapped or labeled (FR-001). On
+/// `FrameSuggestionRow::imagetyp` it is the header's, which a catalog
+/// correction never changes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -435,7 +436,11 @@ pub enum FrameSuggestion {
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct FrameSuggestionRow {
     pub asset_id: Uuid,
+    /// The header's `IMAGETYP`, as the file records it.
     pub imagetyp: RecordedImageType,
+    /// The type the catalog records now, a correction overlaid on the header:
+    /// what an Accept replaces.
+    pub recorded: RecordedImageType,
     pub suggestion: FrameSuggestion,
 }
 
@@ -617,7 +622,13 @@ pub async fn apply_for_session(
     let margins = library.framing_margins().await?;
     let outcome = library
         .catalog()
-        .apply_suggested_corrections(expected, &corrections, &confidence, Intake(&margins))
+        .apply_suggested_corrections(
+            session_id,
+            expected,
+            &corrections,
+            &confidence,
+            Intake(&margins),
+        )
         .await?;
     let association_refresh = match library.refresh_sessions(&outcome).await {
         Ok(()) => None,
@@ -646,16 +657,9 @@ fn row(asset: &Asset, outcome: FrameOutcome) -> FrameSuggestionRow {
         | ImageTypeEvidence::Blank
         | ImageTypeEvidence::Unclassified(_) => None,
     };
-    let imagetyp = match evidence {
-        ImageTypeEvidence::Absent => RecordedImageType::Absent,
-        ImageTypeEvidence::Blank => RecordedImageType::Blank,
-        ImageTypeEvidence::Known(frame) => {
-            RecordedImageType::Known { frame_type: frame.as_str().to_owned() }
-        }
-        ImageTypeEvidence::Unclassified(text) => {
-            RecordedImageType::Unrecognised { text: text.into_owned() }
-        }
-    };
+    let imagetyp = recorded_image_type(evidence);
+    // What the catalog records now, normalised as the apply path reads it.
+    let recorded = recorded_image_type(asset.effective.image_type_evidence());
     let suggestion = match outcome {
         FrameOutcome::Suggested(suggestion) => FrameSuggestion::Suggested {
             candidates: suggestion.candidates(),
@@ -672,7 +676,20 @@ fn row(asset: &Asset, outcome: FrameOutcome) -> FrameSuggestionRow {
             FrameSuggestion::CouldNotMeasure { reason: "the pass was canceled".to_owned() }
         }
     };
-    FrameSuggestionRow { asset_id: asset.id, imagetyp, suggestion }
+    FrameSuggestionRow { asset_id: asset.id, imagetyp, recorded, suggestion }
+}
+
+fn recorded_image_type(evidence: ImageTypeEvidence<'_>) -> RecordedImageType {
+    match evidence {
+        ImageTypeEvidence::Absent => RecordedImageType::Absent,
+        ImageTypeEvidence::Blank => RecordedImageType::Blank,
+        ImageTypeEvidence::Known(frame) => {
+            RecordedImageType::Known { frame_type: frame.as_str().to_owned() }
+        }
+        ImageTypeEvidence::Unclassified(text) => {
+            RecordedImageType::Unrecognised { text: text.into_owned() }
+        }
+    }
 }
 
 #[cfg(test)]

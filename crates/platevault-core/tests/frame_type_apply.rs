@@ -18,7 +18,7 @@ use std::fs;
 
 use apply_support::{catalogued, meta, World};
 use platevault_core::frame_type_suggestion::{
-    apply_for_session, FrameTypeChoice, SuggestedFrameType,
+    apply_for_session, suggest_for_session, FrameTypeChoice, RecordedImageType, SuggestedFrameType,
 };
 use platevault_core::*;
 use platevault_pixels::fixtures::{quantize, write_fits, FitsImage};
@@ -103,9 +103,16 @@ fn choice(
     FrameTypeChoice { asset_id, frame_type, replace_recorded }
 }
 
+/// A correction row: field, value, source, confidence.
+type CorrectionRow = (String, String, String, Option<f64>);
+
+fn none() -> Vec<CorrectionRow> {
+    Vec::new()
+}
+
 /// Every correction row of the frame at `path`, oldest first:
 /// field, value, source, confidence.
-async fn corrections_of(world: &World, path: &str) -> Vec<(String, String, String, Option<f64>)> {
+async fn corrections_of(world: &World, path: &str) -> Vec<CorrectionRow> {
     let asset = asset_id(world, path).await;
     let mut conn = world.conn().await;
     sqlx::query_as(
@@ -131,7 +138,7 @@ fn is_refusal(error: &LibraryError) -> bool {
 #[tokio::test]
 async fn accepting_a_suggestion_records_heuristic_provenance_and_confidence() {
     let world = world_with_frames().await;
-    assert!(corrections_of(&world, UNLABELED_FLAT).await.is_empty());
+    assert_eq!(corrections_of(&world, UNLABELED_FLAT).await, none());
     let session = session_id(&world, UNLABELED_FLAT).await;
     let asset = asset_id(&world, UNLABELED_FLAT).await;
     let bytes = fs::read(world.light(UNLABELED_FLAT)).expect("the frame");
@@ -178,7 +185,7 @@ async fn a_recorded_type_is_replaced_only_by_an_explicit_choice() {
     .err()
     .expect("refused");
     assert!(is_refusal(&refused), "{refused:?}");
-    assert!(corrections_of(&world, FLAT_LABELED_LIGHT).await.is_empty());
+    assert_eq!(corrections_of(&world, FLAT_LABELED_LIGHT).await, none());
     assert_eq!(effective_type(&world, FLAT_LABELED_LIGHT).await.as_deref(), Some("LIGHT"));
 
     apply_for_session(
@@ -222,7 +229,7 @@ async fn a_batch_records_each_confidence_and_a_bad_choice_writes_nothing() {
     .expect("refused");
     assert!(is_refusal(&refused), "{refused:?}");
     for path in [BATCH_A, BATCH_B, BATCH_LOW] {
-        assert!(corrections_of(&world, path).await.is_empty(), "{path}");
+        assert_eq!(corrections_of(&world, path).await, none(), "{path}");
     }
 
     apply_for_session(
@@ -289,11 +296,60 @@ async fn an_empty_stray_or_repeated_choice_is_refused() {
         assert!(is_refusal(&refused), "{choices:?}: {refused:?}");
     }
     for path in [BATCH_A, UNLABELED_FLAT] {
-        assert!(corrections_of(&world, path).await.is_empty(), "{path}");
+        assert_eq!(corrections_of(&world, path).await, none(), "{path}");
     }
     let unknown = apply_for_session(&world.library, Uuid::new_v4(), &[], &[flat(a)])
         .await
         .err()
         .expect("refused");
     assert!(matches!(unknown, LibraryError::NotFound(_)), "{unknown:?}");
+}
+
+/// An accept through a session a regroup replaced is a conflict naming its
+/// successors, even when the chosen frames now sit in different ones; nothing
+/// is written.
+#[tokio::test]
+async fn an_accept_through_a_superseded_session_is_a_conflict() {
+    let world = world_with_frames().await;
+    let predecessor = session_id(&world, BATCH_A).await;
+    world.correct(BATCH_B, &[("filter", serde_json::json!("OIII"))]).await;
+    assert_ne!(session_id(&world, BATCH_A).await, predecessor, "the session was replaced");
+    assert_ne!(session_id(&world, BATCH_B).await, session_id(&world, BATCH_A).await);
+    let (a, b) = (asset_id(&world, BATCH_A).await, asset_id(&world, BATCH_B).await);
+
+    let refused = apply_for_session(
+        &world.library,
+        predecessor,
+        &expected_of(&world, &[BATCH_A, BATCH_B]).await,
+        &[choice(a, SuggestedFrameType::Flat, false), choice(b, SuggestedFrameType::Flat, false)],
+    )
+    .await
+    .err()
+    .expect("refused");
+    assert!(
+        matches!(refused, LibraryError::Conflict { ref successors, .. } if successors.len() == 2),
+        "{refused:?}"
+    );
+    for path in [BATCH_A, BATCH_B] {
+        assert_eq!(
+            corrections_of(&world, path).await.len(),
+            usize::from(path == BATCH_B),
+            "{path}"
+        );
+    }
+}
+
+/// The row names the type the catalog records now, normalised as the write
+/// path reads it, apart from the header's own `IMAGETYP`.
+#[tokio::test]
+async fn a_row_reports_the_normalised_effective_type_apart_from_the_header() {
+    let world = world_with_frames().await;
+    world.correct(UNLABELED_FLAT, &[("imageType", serde_json::json!("Flat Frame"))]).await;
+    let session = session_id(&world, UNLABELED_FLAT).await;
+    let asset = asset_id(&world, UNLABELED_FLAT).await;
+
+    let report = suggest_for_session(&world.library, session).await.expect("suggested");
+    let row = report.frames.iter().find(|row| row.asset_id == asset).expect("the frame");
+    assert_eq!(row.imagetyp, RecordedImageType::Absent);
+    assert_eq!(row.recorded, RecordedImageType::Known { frame_type: "flat".to_owned() });
 }

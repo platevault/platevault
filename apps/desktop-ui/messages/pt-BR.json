@@ -1002,6 +1002,7 @@
   "frame_suggest_title": "Tipos de frame",
   "frame_suggest_action": "Sugerir tipos de frame",
   "frame_suggest_imagetyp": "IMAGETYP",
+  "frame_suggest_recorded": "Registado",
   "frame_suggest_confidence": "Confiança",
   "frame_suggest_confidence_low": "Baixa",
   "frame_suggest_confidence_medium": "Média",

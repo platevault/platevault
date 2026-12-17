@@ -1814,13 +1814,20 @@ impl Catalog {
     ///
     /// A regroup that would replace a session an open Project holds is refused
     /// with `InvalidInput` and nothing changes: that consequence is reviewed in
-    /// the correction preview, not accepted in passing.
+    /// the correction preview, not accepted in passing. A closing, closed or
+    /// archived Project keeps its session and does not block.
+    ///
+    /// `session_id` is the session the user reviewed: it must still be current
+    /// and still hold every corrected frame when the write runs.
     ///
     /// # Errors
-    /// `Conflict` for stale input; `InvalidInput` for an invalid correction, a
-    /// frame without a confidence, or the Project consequence above.
+    /// `Conflict` for stale input, a superseded `session_id` (with its
+    /// successors) or a frame no longer in it; `InvalidInput` for an invalid
+    /// correction, a frame without a confidence, or the Project consequence
+    /// above.
     pub async fn apply_suggested_corrections<G>(
         &self,
+        session_id: Uuid,
         expected: &[ExpectedAsset],
         corrections: &[CorrectionInput],
         confidence: &BTreeMap<Uuid, f64>,
@@ -1840,6 +1847,22 @@ impl Catalog {
         }
         let correction_id = Uuid::new_v4();
         let outcome = write_txn!(self, |conn| {
+            let row = load_session_row(conn, session_id).await?;
+            if let Some(lineage) = row.superseded_by {
+                return Err(LibraryError::Conflict {
+                    id: session_id,
+                    current: row.session.grouping_revision,
+                    successors: lineage_successors(conn, lineage).await?,
+                });
+            }
+            let members: BTreeSet<Uuid> = current_member_assets(conn, session_id)
+                .await?
+                .into_iter()
+                .map(|asset| asset.id)
+                .collect();
+            if corrections.iter().any(|item| !members.contains(&item.asset_id)) {
+                return Err(conflict(session_id, row.session.decision_revision));
+            }
             let outcome = correct_in_txn(
                 conn,
                 expected,
@@ -1849,7 +1872,11 @@ impl Catalog {
                 correction_id,
             )
             .await?;
-            if !outcome.project_consequences.is_empty() {
+            if outcome
+                .project_consequences
+                .iter()
+                .any(|consequence| consequence.outcome != ProjectOutcome::Kept)
+            {
                 return Err(LibraryError::InvalidInput(
                     "accepting these frame types would replace a session an open Project holds; \
                      review it with Correct metadata"
