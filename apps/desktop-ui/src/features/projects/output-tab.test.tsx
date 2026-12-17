@@ -292,6 +292,17 @@ describe("Output Kind and channel", { timeout: TEST_MS }, () => {
 })
 
 describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS }, () => {
+  it("keeps the File column at a floor and the Kind and Channel selects narrow", async () => {
+    host()
+    renderOutput()
+    const r = await row("b.fit")
+    const name = within(r).getByText("b.fit")
+    expect(name.parentElement?.className).toContain("min-w-31")
+    for (const label of [m.output_label_kind({ name: "b.fit" }), m.output_label_channel({ name: "b.fit" })]) {
+      expect(within(r).getByRole("combobox", { name: label }).closest("td")?.className).toContain("max-w-32")
+    }
+  })
+
   it("edits Kind and Channel in the row's own cells without a dialog", async () => {
     const user = userEvent.setup()
     const { sent } = host({ project_output_set_details: (args) => file("b.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }) })
