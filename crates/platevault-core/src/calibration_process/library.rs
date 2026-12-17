@@ -27,7 +27,8 @@ use crate::{Availability, CaptureEvidence, CaptureMetadata, EvidenceField};
 use crate::{
     CalibrationProcess, CalibrationRules, CandidateRef, DetectedMaster, FrozenRaw, ImportCopy,
     InputForm, InputKind, LibraryError, LocationLifecycle, LocationRole, MasterBasis,
-    NamingFrameType, NativePath, OpenCalibrationProcess, ProcessReason, StepState, ToolOutput,
+    NamingFrameType, NativePath, OpenCalibrationProcess, ProcessReason, RawsRetirement,
+    RetirementBlock, RetirementBlocker, StepState, ToolOutput,
 };
 
 /// A master's last write must be this old before Detect takes it as done.
@@ -209,6 +210,18 @@ impl Library {
                 process.open_work(projects.remove(&process.session_id).unwrap_or_default())
             })
             .collect())
+    }
+
+    /// Whether process `id`'s raw frames may go to the OS Trash, and what
+    /// stands in the way (CAL-FR-27; astro_plan-pq6ad). A read: nothing moves.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown process; a persistence failure.
+    pub async fn calibration_raws_retirement(
+        &self,
+        id: Uuid,
+    ) -> Result<RawsRetirement, LibraryError> {
+        Ok(retirement(&self.catalog().calibration_process(id).await?))
     }
 
     /// Stack: hand the raws to profile `profile_id` with `output_folder`,
@@ -1646,6 +1659,56 @@ fn identity(kind: InputKind, metadata: &CaptureMetadata) -> BTreeMap<String, Str
         .collect()
 }
 
+/// The calibration kind `metadata`'s IMAGETYP names, master token
+/// stripped; never the file name (astro_plan-pq6ad, finding 2).
+fn header_kind(metadata: &CaptureMetadata) -> Option<InputKind> {
+    let image_type = metadata.image_type.as_deref().map(str::trim).filter(|t| !t.is_empty())?;
+    InputKind::from_frame_type(calibration_master_detect::parse_frame_type(image_type)?)
+}
+
+/// What stands between `process`'s raw frames and the OS Trash: a master
+/// registered for them, a header kind, a stack count equal to the frames
+/// handed over and every matching value known (astro_plan-pq6ad, findings
+/// 1, 2 and 4). A count or unknown value the user may confirm; the rest
+/// hold until a new Stack.
+fn retirement(process: &CalibrationProcess) -> RawsRetirement {
+    let block = |block, field, confirmable| RetirementBlocker { block, field, confirmable };
+    let handed = u32::try_from(process.raws_frozen.len()).unwrap_or(u32::MAX);
+    let detected = process.detected.as_ref();
+    let stack_count = detected.and_then(|master| master.stack_count);
+    let mut blockers = Vec::new();
+    if process.steps.raws.state != StepState::Done || process.master_id.is_none() {
+        blockers.push(block(RetirementBlock::NotRegistered, None, false));
+    }
+    if handed == 0 {
+        blockers.push(block(RetirementBlock::NoHandedRaws, None, false));
+    }
+    if detected.and_then(|master| master.header_kind) != Some(process.kind) {
+        blockers.push(block(RetirementBlock::KindNotInHeader, None, false));
+    }
+    match stack_count {
+        None => blockers.push(block(RetirementBlock::CountUnknown, None, true)),
+        Some(count) if count != handed => {
+            blockers.push(block(RetirementBlock::CountDiffers, None, true));
+        }
+        Some(_) => {}
+    }
+    // Detect takes only a master that records the set's values, so a value
+    // the set leaves unrecorded is unrecorded on the master too.
+    for field in identity_fields(process.kind) {
+        if process.set_evidence.get(&key(*field)).is_none_or(|value| value == ABSENT) {
+            blockers.push(block(RetirementBlock::ValueUnknown, Some(*field), true));
+        }
+    }
+    RawsRetirement {
+        process_id: process.id,
+        revision: process.revision,
+        handed,
+        stack_count,
+        blockers,
+    }
+}
+
 /// The one finished master of `kind` directly in `folder`: settled, its
 /// image complete (every pixel byte its header declares is there), and
 /// recording every value of the set's frozen `set` evidence (a value it
@@ -1724,6 +1787,7 @@ fn settled_master(
             stack_count: master.stack_count,
             sha256: Some(sha256),
             fingerprint: Some(crate::ObservationFingerprint { content_sha256: None, ..after }),
+            header_kind: header_kind(&header),
         });
     }
     if found.len() > 1 {

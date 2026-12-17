@@ -1506,6 +1506,14 @@ export const commands = {
 	 */
 	calibrationRetry: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_retry", { processId })),
 	/**
+	 *  Whether a process's raw frames may go to the OS Trash, and what stands
+	 *  in the way. A read: nothing moves.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown process.
+	 */
+	calibrationRawsRetirement: (processId: string) => typedError<RawsRetirement, ErrorResponse>(__TAURI_INVOKE("calibration_raws_retirement", { processId })),
+	/**
 	 *  Suggest a type for each frame of `session_id` from a sampled read of its
 	 *  pixels and its exposure, with the frame's recorded `IMAGETYP` and a flag
 	 *  when a strong measurement contradicts it. Never re-types a frame.
@@ -10169,6 +10177,20 @@ export type RawsOutcome =
 "pending_review";
 
 /**
+ *  Whether a process's raw frames may go to the OS Trash: the frames Stack
+ *  handed over, the master's stack count, and what stands in the way.
+ */
+export type RawsRetirement = {
+	processId: string,
+	revision: number,
+	/**  The raw frames Stack handed over. */
+	handed: number,
+	stackCount: number | null,
+	/**  Empty when nothing stands in the way. */
+	blockers: RetirementBlocker[],
+};
+
+/**
  *  A session an open Project suggests and doesn't hold (PRJ-FR-09,
  *  PRJ-FR-19), with what keeps it out for now, such as calibration that
  *  isn't settled ("Choose its flats first").
@@ -10597,6 +10619,42 @@ export type RetireSession = {
 	groupingRevision: number,
 	/**  The location's copies among the session's members. */
 	assetIds: string[],
+};
+
+/**
+ *  Why a process's raw frames cannot go to the OS Trash as they stand
+ *  (CAL-FR-27; astro_plan-pq6ad). A code, worded by the client.
+ */
+export type RetirementBlock = 
+/**  Raws has not run: no master is registered for the set. */
+"not_registered" | 
+/**  Stack froze no raw frames, so none is known to be in the master. */
+"no_handed_raws" | 
+/**
+ *  The master's IMAGETYP does not name the set's kind; a file name is
+ *  never evidence.
+ */
+"kind_not_in_header" | 
+/**  The master records no stack count (NCOMBINE or STACKCNT). */
+"count_unknown" | 
+/**  The master's stack count differs from the raw frames handed over. */
+"count_differs" | 
+/**
+ *  A matching value the set and its master both leave unrecorded:
+ *  unknown, never a match.
+ */
+"value_unknown";
+
+/**  One reason the raws cannot go to the OS Trash as they stand. */
+export type RetirementBlocker = {
+	block: RetirementBlock,
+	/**  The value, for `ValueUnknown`. */
+	field: EvidenceField | null,
+	/**
+	 *  Whether the user's explicit confirmation clears it; any other
+	 *  blocker holds until a new Stack.
+	 */
+	confirmable: boolean,
 };
 
 export type RetryAction = "retry" | "review" | "none";

@@ -1843,3 +1843,92 @@ async fn a_dropped_recovery_keeps_its_worker_fenced() {
     assert_eq!(mode_of(&target), 0o644);
     pacing::set_volume_lacks(&fx.world.calibration.path.to_path_buf().unwrap(), 0);
 }
+
+// ── Raw retirement gates (astro_plan-pq6ad) ─────────────────────────────────
+
+/// What the retirement read of `process` reports, as (block, field,
+/// confirmable) rows.
+async fn blockers_of(
+    fx: &Fixture,
+    id: Uuid,
+) -> (RawsRetirement, Vec<(RetirementBlock, Option<EvidenceField>, bool)>) {
+    let read = fx.library().calibration_raws_retirement(id).await.unwrap();
+    let rows = read.blockers.iter().map(|b| (b.block, b.field, b.confirmable)).collect();
+    (read, rows)
+}
+
+/// Stack the dark set, write `keywords` as its master named `name` and
+/// watch it through Register.
+async fn registered_dark(fx: &Fixture, name: &str, keywords: &[(&str, &str)]) -> Uuid {
+    let id = fx.stack().await.id;
+    let folder = fx.dark_process().await.output_folder.unwrap().to_path_buf().unwrap();
+    settled_fits(&folder.join(name), keywords);
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let done = fx.dark_process().await;
+    assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.steps);
+    id
+}
+
+/// Finding 1 and 4: NCOMBINE 20 for 2 handed darks and no set temperature
+/// on either side are both reported, each for the user to confirm; the read
+/// moves nothing.
+#[tokio::test]
+async fn a_count_off_the_hand_off_and_an_unknown_value_need_confirmation() {
+    let fx = fixture().await;
+    let id = registered_dark(&fx, "master_dark_300s.fits", &DARK_MASTER).await;
+    let (read, rows) = blockers_of(&fx, id).await;
+    assert_eq!((read.handed, read.stack_count), (2, Some(20)));
+    assert_eq!(
+        rows,
+        vec![
+            (RetirementBlock::CountDiffers, None, true),
+            (RetirementBlock::ValueUnknown, Some(EvidenceField::SetTemperature), true),
+        ]
+    );
+    assert!(fx.raws_untouched(), "the read moves no raw");
+}
+
+/// The control: a master whose count is the hand-off and whose every
+/// matching value is recorded leaves nothing in the way.
+#[tokio::test]
+async fn a_matching_count_and_known_values_leave_nothing_in_the_way() {
+    let fx = fixture().await;
+    fx.world
+        .sql(
+            "UPDATE assets SET effective = json_set(effective, '$.setTemperatureC', -10.0) \
+             WHERE json_extract(effective, '$.imageType') = 'DARK'",
+            &[],
+        )
+        .await;
+    let keywords = dark_master_with(&[], &[("NCOMBINE", "2"), ("SET-TEMP", "-10.0")]);
+    let id = registered_dark(&fx, "master_dark_300s.fits", &keywords).await;
+    let (read, rows) = blockers_of(&fx, id).await;
+    assert_eq!((read.handed, read.stack_count), (2, Some(2)));
+    assert_eq!(rows, vec![]);
+}
+
+/// Finding 2: a master with no IMAGETYP, named as a dark master, is a
+/// master by its count, but its kind came from the name: it blocks
+/// retirement outright, and no count stands in for a missing one.
+#[tokio::test]
+async fn a_kind_read_from_the_name_blocks_retirement() {
+    let fx = fixture().await;
+    let keywords = dark_master_with(&["IMAGETYP"], &[("NCOMBINE", "2")]);
+    let id = registered_dark(&fx, "masterDark_300s.fits", &keywords).await;
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert!(rows.contains(&(RetirementBlock::KindNotInHeader, None, false)), "{rows:?}");
+    assert!(!rows.iter().any(|row| row.0 == RetirementBlock::CountDiffers), "{rows:?}");
+}
+
+/// A process still stacking has no registered master, no header kind and
+/// no stack count.
+#[tokio::test]
+async fn an_unregistered_process_is_not_retirable() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    let (read, rows) = blockers_of(&fx, id).await;
+    assert_eq!((read.handed, read.stack_count), (2, None));
+    assert!(rows.contains(&(RetirementBlock::NotRegistered, None, false)), "{rows:?}");
+    assert!(rows.contains(&(RetirementBlock::KindNotInHeader, None, false)), "{rows:?}");
+    assert!(rows.contains(&(RetirementBlock::CountUnknown, None, true)), "{rows:?}");
+}
