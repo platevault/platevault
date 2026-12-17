@@ -287,7 +287,7 @@ jobs:
   #   changes -+- rust-guards       fmt, grep ratchets, dev-surface guard
   #            +- clippy            both clippy runs
   #            +- release-check     release-only code + context-menu guard
-  #            +- rust-build-tests -- rust-tests (x4)   one compile, four hash shards
+  #            +- rust-tests (x6)   hash shards, each building its own slice
   #            +- rust-doctests
   #            +- catalog-xvfb      catalog owner tests under Xvfb
   #            +- mcp-bridge        MCP bridge tests under Xvfb (e2e + dev-tools)
@@ -296,6 +296,7 @@ jobs:
   #            +- frontend-lint
   #            +- frontend-typecheck  typecheck + build + bundle size
   #            +- frontend-tests (x4) vitest shards
+  #            +- frontend-workspace-tests  packages and desktop-ui
   #            +- ...
   #   all of the above -- integration  the required aggregate, see below
   #
@@ -426,9 +427,8 @@ jobs:
         with:
           shared-key: ci-release-check-v1
           system-deps: 'true'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
+      # The guard probe loads jsdom from node_modules.
+      - uses: ./.github/actions/js-setup
       - name: Release desktop_shell check (release-only code)
         run: cargo check -p desktop_shell --release --locked
       - name: Release context-menu guard probe (header + row)
@@ -436,23 +436,36 @@ jobs:
 
   # --- L1 (isolated units) + L2 (real-backend integration) ---
   #
-  # One job compiles every test binary into a nextest archive; four shard jobs
-  # run a quarter of the tests each from it. Compiling took ~6.5 min of the old
-  # 13 min step and running ~6.4 min, so sharding the run alone shortens the
-  # critical path without paying for four compiles.
+  # Six hash shards, each building and running its slice. Measured on this PR's
+  # first run: compiling every test binary took 13 min cold, and a nextest
+  # archive of them was 4.9 GB, so sharing it cost each shard about 5 min to
+  # download and extract before it ran a test. Building in the shard instead
+  # needs only the shared rust-cache (key ci-rust-tests-v1, filled by main's
+  # push run): a warm shard recompiles just the changed crates, a cold one
+  # recompiles everything, in parallel with the other five.
   #
-  # Scope the archive to the changed workspace members plus their
+  # Scope the run to the changed workspace members plus their
   # reverse-dependency closure (see scripts/ci-affected-crates.sh). Any
   # force_full trigger (Cargo.lock, workflows, ...) or a rust-relevant file
   # outside every member yields the full-workspace fallback.
-  rust-build-tests:
-    name: Rust test build (nextest archive)
+  #
+  # nextest --profile ci: fail-fast off (report every failing leg), JUnit output,
+  # and retries=2 scoped to the real-SQLite integration binaries only (see
+  # .config/nextest.toml). Unit tests are not retried.
+  #
+  # `hash:N/M` partitions by a hash of binary id and test name, so the tests
+  # spread evenly whatever their binary. `count:` round-robins inside each
+  # binary and would put every single-test binary in shard 1 (see e2e.yml).
+  rust-tests:
+    name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/6)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    outputs:
-      has_tests: ${{ steps.archive.outputs.has_tests }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/rust-setup
@@ -460,90 +473,48 @@ jobs:
           shared-key: ci-rust-tests-v1
           system-deps: 'true'
           tools: nextest
-      - name: Build the test archive
-        id: archive
+      # Some tests shell out to node for cross-language contract parity
+      # (coverage.yml explains why), so the shards need the JS deps too.
+      - uses: ./.github/actions/js-setup
+      - name: Rust tests, shard ${{ matrix.shard }}/6
         shell: bash
         # CHANGED_FILES is passed via env (never interpolated into the script
         # body) so an attacker-crafted filename cannot inject shell commands.
         env:
           CHANGED_FILES: ${{ needs.changes.outputs.all_files }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: '6'
         run: |
           set -euo pipefail
           args=$(printf '%s' "$CHANGED_FILES" | tr ',' '\n' | bash scripts/ci-affected-crates.sh)
           if [ "$(printf '%s' "$args" | tr -d '[:space:]')" = "ALL" ] || [ -z "$(printf '%s' "$args" | tr -d '[:space:]')" ]; then
-            echo "Archiving the full workspace test suite."
+            echo "Running the full workspace test suite."
             args="--workspace"
           else
-            echo "Archiving scoped tests for: $args"
+            echo "Running scoped tests for: $args"
           fi
           # A scoped crate set can legitimately contain zero runnable tests (for
           # example an e2e_tests-only change: all its tests are #[ignore]d for
-          # the Layer-2 e2e.yml job), so an empty selection is an announced
-          # exemption rather than a failure. A bare --no-tests=pass in the shards
-          # would also swallow a broken scripts/ci-affected-crates.sh, so the
-          # count is taken here, once, before the shards exist. `nextest list`
-          # exits 0 on an empty selection, so the count is safe under pipefail.
+          # the Layer-2 e2e.yml job), so nextest's default exit 4 is wrong
+          # here. A bare --no-tests=pass is wrong too: it also swallows a broken
+          # scripts/ci-affected-crates.sh output, and the job goes green having
+          # run nothing. Count the selection first, so the zero case is an
+          # announced exemption rather than a silent one. `nextest list` exits
+          # 0 on an empty selection, so the count is safe under pipefail.
           #
           # $args is a word list of `-p <crate>` flags and has to split, so the
           # SC2086 quote would collapse it into one bad argument.
           # shellcheck disable=SC2086
-          selected=$(cargo nextest list $args --message-format oneline | wc -l | tr -d '[:space:]')
+          selected=$(cargo nextest list $args --profile ci --message-format oneline | wc -l | tr -d '[:space:]')
           echo "Selection: ${selected} test(s)."
           if [ "$selected" -eq 0 ]; then
-            echo "::notice::Exemption: the scoped crate set contains zero runnable tests; no shard runs."
-            echo "has_tests=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Exemption: the scoped crate set contains zero runnable tests; nextest is not invoked."
             exit 0
           fi
+          # An empty partition is legal for a small scoped selection: the count
+          # above already proved the selection holds tests.
           # shellcheck disable=SC2086
-          cargo nextest archive $args --archive-file rust-tests.tar.zst
-          echo "has_tests=true" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
-        if: steps.archive.outputs.has_tests == 'true'
-        with:
-          name: rust-tests-archive
-          path: rust-tests.tar.zst
-          retention-days: 1
-          # Already zstd-compressed.
-          compression-level: 0
-
-  # nextest --profile ci: fail-fast off (report every failing leg), JUnit output,
-  # and retries=2 scoped to the real-SQLite integration binaries only (see
-  # .config/nextest.toml). Unit tests are not retried.
-  #
-  # `hash:N/M` partitions by a hash of binary id and test name, so the 4236
-  # tests spread evenly whatever their binary. `count:` round-robins inside each
-  # binary and would put every single-test binary in shard 1 (see e2e.yml).
-  rust-tests:
-    name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/4)
-    needs: [changes, rust-build-tests]
-    if: needs.rust-build-tests.outputs.has_tests == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      # The test binaries link the webkit/GTK libs, and some tests shell out to
-      # node for cross-language contract parity (coverage.yml explains why), so
-      # the shards need the system libs and the JS deps the single job had.
-      - uses: ./.github/actions/rust-setup
-        with:
-          shared-key: unused
-          cache: 'false'
-          system-deps: 'true'
-          tools: nextest
-      - uses: ./.github/actions/js-setup
-      - uses: actions/download-artifact@v4
-        with:
-          name: rust-tests-archive
-      - name: Run shard ${{ matrix.shard }}/4
-        # An empty partition is legal for a small scoped selection: has_tests
-        # already proved the archive holds tests.
-        run: >-
-          cargo nextest run --archive-file rust-tests.tar.zst --workspace-remap .
-          --profile ci --no-tests=pass --partition hash:${{ matrix.shard }}/4
+          cargo nextest run $args --profile ci --no-tests=pass --partition "hash:${SHARD}/${SHARDS}"
 
   # nextest does not run doctests; keep them in a dedicated job.
   rust-doctests:
@@ -770,17 +741,6 @@ jobs:
           SHARDS: '4'
         run: |
           set -euo pipefail
-          # Non-desktop workspaces run plain node scripts; they are cheap and
-          # have no vitest graph, so they always run in full, once, on shard 1.
-          #
-          # The `!.` filter is load-bearing: `pnpm -r` excludes the workspace
-          # root by default, but adding ANY --filter re-includes it. The root's
-          # `test` script is `cargo test --workspace && pnpm -r --if-present
-          # test`, so omitting `!.` makes this step run the entire Rust suite.
-          if [ "$SHARD" = 1 ]; then
-            pnpm --filter='!./apps/desktop' --filter='!.' -r --if-present test
-          fi
-
           cd apps/desktop
 
           # `apps/desktop` declares `"pretest": "pnpm i18n:compile"`, and
@@ -840,6 +800,25 @@ jobs:
             exit "$rc"
           fi
 
+  # Non-desktop workspaces (packages/*, apps/desktop-ui) have no vitest
+  # related-graph, so they always run in full, in their own job: on shard 1 they
+  # cost 7 min and made it the critical path.
+  #
+  # The `!.` filter is load-bearing: `pnpm -r` excludes the workspace root by
+  # default, but adding ANY --filter re-includes it. The root's `test` script is
+  # `cargo test --workspace && pnpm -r --if-present test`, so omitting `!.` makes
+  # this step run the entire Rust suite.
+  frontend-workspace-tests:
+    name: Frontend workspace tests (packages + desktop-ui)
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/js-setup
+      - run: pnpm --filter='!./apps/desktop' --filter='!.' -r --if-present test
+
   # The one required context for every Linux gate above. Branch protection and
   # the merge queue require "Unit + integration (L1+L2) — ubuntu-latest", and
   # that name is published here and nowhere else, so the set of jobs behind it
@@ -858,7 +837,6 @@ jobs:
       - rust-guards
       - clippy
       - release-check
-      - rust-build-tests
       - rust-tests
       - rust-doctests
       - catalog-xvfb
@@ -868,6 +846,7 @@ jobs:
       - frontend-lint
       - frontend-typecheck
       - frontend-tests
+      - frontend-workspace-tests
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
