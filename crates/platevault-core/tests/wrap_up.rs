@@ -3173,7 +3173,9 @@ async fn archive_moves_suggested_and_archived_held_sessions_and_leaves_the_open_
         let library = Arc::clone(&world.library);
         async move {
             let expected = library.catalog().project_desired(project).await.unwrap().revision;
-            let adds = [SessionToAdd { session_id: session, expected: None }];
+            let target_id =
+                library.catalog().session_current_target(session).await.unwrap().unwrap();
+            let adds = [SessionToAdd { session_id: session, expected: None, target_id }];
             library.add_project_sessions(project, expected, &adds, None).await.unwrap();
         }
     };
