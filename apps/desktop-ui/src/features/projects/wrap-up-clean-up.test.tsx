@@ -316,7 +316,7 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
           viewRemoved: true,
           results: [
             { path: path("View/Ha/Light_002.fits"), outcome: { outcome: "trashed" } },
-            { path: path("View (previous)/notes.txt"), outcome: { outcome: "kept", reason: { code: "trash_unsupported", detail: "" } } },
+            { path: path("View (previous)/notes.txt"), outcome: { outcome: "kept", reason: { code: "trash_unsupported", detail: "", nowAt: null } } },
           ],
         }
       },
@@ -332,6 +332,51 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     await waitFor(() => expect(sent("library_reveal")).toHaveLength(1))
     expect(sent("library_reveal")[0]!.args.path).toEqual(path("/Astro/Processing/NGC 7000/View (previous)"))
     expect(sent("project_view_reveal")).toHaveLength(0)
+  })
+
+  it("counts an entry whose place was not proven apart, names where it was last known, and offers no Reveal for it", async () => {
+    const user = userEvent.setup()
+    const lastKnown = "/Astro/Processing/NGC 7000/View/Ha/Light_002.fits.platevault-trash-7-0/Light_002.fits"
+    let current: WrapUpStatus = status
+    const { sent } = host({
+      project_wrap_up_status: () => current,
+      project_trash_review: () => ({ projectId: P, desiredRevision: 4, digest: "t", groups: [], protectedMasters: [] }),
+      project_apply_preview: () => ({ projectFolder: path("/Astro/Processing/NGC 7000") }),
+      project_clean_up_review: () => review([free, { ...leftover, preselected: true }]),
+      project_clean_up: () => {
+        current = { ...status, current: "trash", records: [{ step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" }] }
+        return {
+          record: { step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" },
+          viewRemoved: false,
+          results: [
+            {
+              path: path("View/Ha/Light_001.fits"),
+              outcome: { outcome: "uncertain", reason: { code: "trash_failed", detail: "what entered the Trash is not known", nowAt: null } },
+            },
+            {
+              path: path("View/Ha/Light_002.fits"),
+              outcome: { outcome: "uncertain", reason: { code: "put_back_failed", detail: `it could not be returned; last known at ${lastKnown}`, nowAt: null } },
+            },
+            { path: path("View (previous)/notes.txt"), outcome: { outcome: "kept", reason: { code: "stopped", detail: "", nowAt: null } } },
+          ],
+        }
+      },
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_002.fits")
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    const result = await within(dialog).findByRole("table", { name: m.wrapup_cleanup_done_unproven({ deleted: 0, trashed: 0, kept: 1, unproven: 2 }) })
+    const row = within(result).getByText("View/Ha/Light_002.fits").closest("tr")!.textContent
+    expect(row).toContain(m.library_cleanup_uncertain())
+    expect(row).toContain(m.reason_put_back_failed())
+    expect(row).toContain(`last known at ${lastKnown}`)
+    // An uncertain `trash_failed` is not a refusal: it reads as not confirmed, with its detail.
+    const unconfirmed = within(result).getByText("View/Ha/Light_001.fits").closest("tr")!.textContent
+    expect(unconfirmed).toContain("Location not proven · Trash outcome not confirmed · what entered the Trash is not known")
+    expect(unconfirmed).not.toContain(m.reason_trash_failed())
+    expect(within(dialog).queryByRole("button", { name: m.ds_reveal_location() })).toBeNull()
+    expect(sent("library_reveal")).toHaveLength(0)
   })
 
   it("never offers a link with no original on record: it stays, with why, and is not sent", async () => {

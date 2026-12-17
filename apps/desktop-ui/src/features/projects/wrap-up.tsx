@@ -274,8 +274,10 @@ function entryLabel(m: Messages, entry: CleanUpEntry): string {
 }
 
 function cleanUpSummary(m: Messages, report: CleanUpReport): string {
-  const count = (outcome: "deleted" | "trashed" | "kept") => report.results.filter((r) => r.outcome.outcome === outcome).length
-  return m.wrapup_cleanup_done({ deleted: count("deleted"), trashed: count("trashed"), kept: count("kept") })
+  const count = (outcome: CleanUpReport["results"][number]["outcome"]["outcome"]) => report.results.filter((r) => r.outcome.outcome === outcome).length
+  const done = { deleted: count("deleted"), trashed: count("trashed"), kept: count("kept") }
+  const unproven = count("uncertain")
+  return unproven > 0 ? m.wrapup_cleanup_done_unproven({ ...done, unproven }) : m.wrapup_cleanup_done(done)
 }
 
 /** Where an entry sits: the installed View, or `View (previous)/`; the selection groups by it. */
@@ -325,11 +327,19 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
   const noTrash = report?.results.find((r) => r.outcome.outcome === "kept" && r.outcome.reason.code === "trash_unsupported")
   const folder = useQuery({ ...applyPreviewQuery(projectId), enabled: noTrash !== undefined }).data?.projectFolder ?? null
   if (!report || report.results.length === 0) return null
-  const kept = noTrash && folder ? keptFolder(folder, noTrash.path) : null
-  const reveal: Action | null = kept ? { id: "reveal-kept", label: m.ds_reveal_location(), run: () => library.libraryReveal(kept) } : null
+  const reveal: Action | null = noTrash && folder ? { id: "reveal-kept", label: m.ds_reveal_location(), run: () => library.libraryReveal(keptFolder(folder, noTrash.path)) } : null
+  // An entry whose place was not proven names where it was last known, in its reason's detail; nothing is revealed for it.
+  // An uncertain `trash_failed` is not a refusal: the move may have completed, so it reads as not confirmed.
   const rows = report.results.map((r) => ({
     path: pathText(r.path),
-    outcome: r.outcome.outcome === "deleted" ? m.wrapup_cleanup_outcome_deleted() : r.outcome.outcome === "trashed" ? m.wrapup_cleanup_outcome_trashed() : reasonText(m, r.outcome.reason.code),
+    outcome:
+      r.outcome.outcome === "deleted"
+        ? m.wrapup_cleanup_outcome_deleted()
+        : r.outcome.outcome === "trashed"
+          ? m.wrapup_cleanup_outcome_trashed()
+          : r.outcome.outcome === "uncertain"
+            ? `${m.library_cleanup_uncertain()} · ${r.outcome.reason.code === "trash_failed" ? m.reason_trash_unconfirmed() : reasonText(m, r.outcome.reason.code)} · ${r.outcome.reason.detail}`
+            : reasonText(m, r.outcome.reason.code),
   }))
   const columns: Column<(typeof rows)[number]>[] = [
     { id: "file", header: m.dialog_col_file(), cell: (r) => r.path, sortValue: (r) => r.path, rowHeader: true, truncate: true },
@@ -337,7 +347,7 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
   ]
   const title = cleanUpSummary(m, report)
   return (
-    <Notice tone={report.results.some((r) => r.outcome.outcome === "kept") ? "warning" : "info"} title={title} actions={reveal ? <ActionButton action={reveal} /> : undefined}>
+    <Notice tone={report.results.some((r) => r.outcome.outcome === "kept" || r.outcome.outcome === "uncertain") ? "warning" : "info"} title={title} actions={reveal ? <ActionButton action={reveal} /> : undefined}>
       <BoxTable label={title} rows={rows} columns={columns} getRowId={(r) => r.path} />
     </Notice>
   )

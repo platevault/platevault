@@ -4951,7 +4951,6 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
- "trash",
  "unicode-normalization",
  "uuid",
  "winapi-util",

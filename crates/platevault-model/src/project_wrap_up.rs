@@ -221,6 +221,9 @@ pub enum CleanUpOutcome {
     Trashed,
     /// Left in place, naming why.
     Kept { reason: ItemReason },
+    /// Where the entry is was not proven: the reason names where it was last
+    /// known and claims no current place.
+    Uncertain { reason: ItemReason },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -621,7 +624,9 @@ pub struct LibraryCleanupReport {
     /// Trash takes one file at a time, so a frame is never moved atomically.
     pub partial: Vec<TrashRefusal>,
     /// Items whose recorded state cannot prove where the file is: it may be
-    /// in place or already in the OS Trash.
+    /// in place or already in the OS Trash, or it could not be put back, and
+    /// the reason's detail names where it was last known. The clean-up
+    /// stopped at the first put-back that failed.
     pub uncertain: Vec<TrashRefusal>,
     /// Copies that reached the OS Trash but whose reviewed record the
     /// catalog refused to mark Trashed, with its reason; a rescan settles them.

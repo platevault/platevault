@@ -579,9 +579,16 @@ fn archive_reason(stop: ArchiveStop) -> String {
         (ReasonCode::SourceUnavailable, _) => "the original could not be read",
         (ReasonCode::Interrupted, _) => "an interruption left the step unproven",
         (ReasonCode::CameraMismatch, _) => "its calibration set is held for another camera",
-        (ReasonCode::TrashUnsupported | ReasonCode::TrashFailed | ReasonCode::Protected, _) => {
-            "the file could not be moved"
-        }
+        (
+            ReasonCode::TrashUnsupported
+            | ReasonCode::TrashFailed
+            | ReasonCode::Protected
+            | ReasonCode::PinnedByCalibration
+            | ReasonCode::InProjectView
+            | ReasonCode::PutBackFailed
+            | ReasonCode::Stopped,
+            _,
+        ) => "the file could not be moved",
     };
     match refused {
         Some(File) => format!("The archive stopped at a file: {why}"),

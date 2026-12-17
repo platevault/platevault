@@ -180,6 +180,17 @@ pub enum ReasonCode {
     /// A library frame, an original source, a file in `Output/` or a master
     /// `Processing/` offered: Clean up, Trash and Close never touch it.
     Protected,
+    /// A session's calibration pin names the copy (STO-FR-18).
+    PinnedByCalibration,
+    /// The View of an open Project links or copies the copy (STO-FR-18).
+    InProjectView,
+    /// Another entry took the source path before the move and could not be
+    /// put back: `detail` is the path where that entry now is, for the user
+    /// to recover by hand. The operation stopped at this item.
+    PutBackFailed,
+    /// An earlier item could not put an entry back, so the operation stopped
+    /// before this one; nothing of it moved.
+    Stopped,
     /// Import only: the raw set this calibration frame joins reads another
     /// camera than the one Start saved for it. Found before the transfer,
     /// nothing moved; found after indexing, the frame is in the library but
@@ -209,12 +220,22 @@ pub struct ItemReason {
     pub code: ReasonCode,
     /// Diagnostic text, not user-facing: the client words `code`.
     pub detail: String,
+    /// Where an entry that left its path now is, when it could not be put
+    /// back: native bytes, so the client can name and reveal it exactly.
+    /// A record written before this field reads as `None`.
+    pub now_at: Option<NativePath>,
 }
 
 impl ItemReason {
     #[must_use]
     pub fn new(code: ReasonCode, detail: impl Into<String>) -> Self {
-        Self { code, detail: detail.into() }
+        Self { code, detail: detail.into(), now_at: None }
+    }
+
+    /// `self`, naming where the entry it is about now is.
+    #[must_use]
+    pub fn now_at(self, path: NativePath) -> Self {
+        Self { now_at: Some(path), ..self }
     }
 }
 

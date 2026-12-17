@@ -90,9 +90,14 @@ impl OsTrash for HeadlessTrash {
         TrashSupport::Supported
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
-        std::fs::remove_file(entry)
-            .map_err(|error| format!("the e2e Trash double kept {}: {error}", entry.display()))
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+    ) -> Result<(), platevault_core::custody::trash::MoveRefused> {
+        std::fs::remove_file(entry).map_err(|error| {
+            format!("the e2e Trash double kept {}: {error}", entry.display()).into()
+        })
     }
 }
 

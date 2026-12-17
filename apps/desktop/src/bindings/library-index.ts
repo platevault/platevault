@@ -4568,7 +4568,12 @@ export type CleanUpOutcome =
 /**  A copy or leftover that went to the OS Trash. */
 { outcome: "trashed" } | 
 /**  Left in place, naming why. */
-{ outcome: "kept"; reason: ItemReason };
+{ outcome: "kept"; reason: ItemReason } | 
+/**
+ *  Where the entry is was not proven: the reason names where it was last
+ *  known and claims no current place.
+ */
+{ outcome: "uncertain"; reason: ItemReason };
 
 /**
  *  Another open Project that still references an entry's original: it
@@ -7466,6 +7471,12 @@ export type ItemReason = {
 	code: ReasonCode,
 	/**  Diagnostic text, not user-facing: the client words `code`. */
 	detail: string,
+	/**
+	 *  Where an entry that left its path now is, when it could not be put
+	 *  back: native bytes, so the client can name and reveal it exactly.
+	 *  A record written before this field reads as `None`.
+	 */
+	nowAt: NativePathWire | null,
 };
 
 /**
@@ -7570,7 +7581,9 @@ export type LibraryCleanupReport = {
 	partial: TrashRefusal[],
 	/**
 	 *  Items whose recorded state cannot prove where the file is: it may be
-	 *  in place or already in the OS Trash.
+	 *  in place or already in the OS Trash, or it could not be put back, and
+	 *  the reason's detail names where it was last known. The clean-up
+	 *  stopped at the first put-back that failed.
 	 */
 	uncertain: TrashRefusal[],
 	/**
@@ -10129,6 +10142,21 @@ export type ReasonCode =
  *  `Processing/` offered: Clean up, Trash and Close never touch it.
  */
 "protected" | 
+/**  A session's calibration pin names the copy (STO-FR-18). */
+"pinned_by_calibration" | 
+/**  The View of an open Project links or copies the copy (STO-FR-18). */
+"in_project_view" | 
+/**
+ *  Another entry took the source path before the move and could not be
+ *  put back: `detail` is the path where that entry now is, for the user
+ *  to recover by hand. The operation stopped at this item.
+ */
+"put_back_failed" | 
+/**
+ *  An earlier item could not put an entry back, so the operation stopped
+ *  before this one; nothing of it moved.
+ */
+"stopped" | 
 /**
  *  Import only: the raw set this calibration frame joins reads another
  *  camera than the one Start saved for it. Found before the transfer,
