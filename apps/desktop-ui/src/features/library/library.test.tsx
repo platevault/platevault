@@ -139,7 +139,7 @@ function renderAt(path: string) {
     createRoute({ getParentRoute: () => root, path: "/", component: HomePage, validateSearch: loose }),
     createRoute({ getParentRoute: () => root, path: "/behind", component: Behind, validateSearch: loose }),
     importRoute(root, () => behind()),
-    createRoute({ getParentRoute: () => root, path: "/sessions", component: SessionsPage, validateSearch: loose }),
+    createRoute({ getParentRoute: () => root, path: "/sessions", component: () => <SessionsPage newProject={() => null} />, validateSearch: loose }),
     createRoute({ getParentRoute: () => root, path: "/sessions/$sessionId", component: () => <SessionPage review={StandInReview} />, validateSearch: loose }),
   ])
   // An import test starts on an empty page, so Home's own reads stay out of its host.
@@ -611,6 +611,44 @@ describe("Import", () => {
   })
 })
 
+describe("Session detail last observed vs verified (J19 S12, LIB-FR-07/09)", () => {
+  const withSummary = (over: object) => {
+    const base = librarySession()
+    return { ...base, detail: { ...base.detail, summary: { ...base.detail.summary, ...over } } } as LibrarySession_Serialize
+  }
+
+  it("labels an offline session's values as last observed, not verified", async () => {
+    mockIPC((command) => (command === "library_session" ? withSummary({ availability: "offline", lastObservedAt: "2026-09-18T21:00:00Z" }) : command === "pix_session_intake" ? admission() : null))
+    renderAt(`/sessions/${SESSION_ID}`)
+    expect(await screen.findByText("Showing last-observed values")).toBeInTheDocument()
+    expect(screen.getByText(/^Last observed .*2026.*, not verified$/)).toBeInTheDocument()
+    expect(screen.queryByText("The folder is readable now")).toBeNull()
+  })
+
+  it("labels a readable session's values as verified", async () => {
+    mockIPC((command) => (command === "library_session" ? librarySession() : command === "pix_session_intake" ? admission() : null))
+    renderAt(`/sessions/${SESSION_ID}`)
+    expect(await screen.findByText("The folder is readable now")).toBeInTheDocument()
+    expect(screen.queryByText("Showing last-observed values")).toBeNull()
+  })
+
+  it("never calls a Trashed session's folder readable now", async () => {
+    mockIPC((command) => (command === "library_session" ? withSummary({ availability: "trashed", lastObservedAt: "2026-09-18T21:00:00Z" }) : command === "pix_session_intake" ? admission() : null))
+    renderAt(`/sessions/${SESSION_ID}`)
+    expect(await screen.findByText(/^Last observed .*2026.*, not verified$/)).toBeInTheDocument()
+    expect(screen.queryByText("The folder is readable now")).toBeNull()
+  })
+
+  it("labels folder access, not quality, for an Available session with changed content", async () => {
+    mockIPC((command) => (command === "library_session" ? withSummary({ availability: "available" }) : command === "pix_session_intake" ? admission({ changedFrames: 2 }) : null))
+    renderAt(`/sessions/${SESSION_ID}`)
+    expect(await screen.findByText("Folder access")).toBeInTheDocument()
+    expect(screen.getByText("The folder is readable now")).toBeInTheDocument()
+    expect(screen.queryByText("Metadata and quality")).toBeNull()
+    expect(screen.queryByText(/Verified/)).toBeNull()
+  })
+})
+
 describe("Session intake", () => {
   it("confirms the chosen Target at the session's revisions; a stale one is refused and the choice stays", async () => {
     const associated: unknown[] = []
@@ -899,7 +937,7 @@ function tonight(): Tonight_Serialize {
 
 function dashboard(tonight: Tonight_Serialize): HomeDashboard_Serialize {
   return {
-    topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 },
+    topLine: { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 },
     actions: ["import", "new_project", "plan_tonight"],
     projects: [],
     newSessions: { needsTarget: [], notInProject: [], unreviewed: [], readyToAdd: [] },
@@ -1504,7 +1542,7 @@ describe("Sessions grouping by night (J19 S8)", () => {
   it("groups the same sessions by night and back, changing only the display", async () => {
     mockIPC((command) => {
       if (command === "library_list_sessions") return SESSIONS
-      if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+      if (command === "library_session_filter_counts") return { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 }
       return null
     })
     const { user, router } = renderAt("/sessions")
@@ -1538,7 +1576,7 @@ describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
   const SESSIONS = [listed("s-30", "2026-09-30"), listed("s-26", "2026-09-26"), listed("s-24", "2026-09-24")]
   const readiness = (ready: Record<string, string>) => (command: string, args?: unknown) => {
     if (command === "library_list_sessions") return SESSIONS
-    if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+    if (command === "library_session_filter_counts") return { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 }
     if (command === "pix_session_intake") {
       const state = ready[String((args as { sessionId?: string } | undefined)?.sessionId)] ?? "ready"
       const base = admission({ targetConfirmed: true })
@@ -1643,6 +1681,63 @@ describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
     renderAt("/sessions?filter=needs-review")
     expect(await screen.findByRole("alert")).toBeInTheDocument()
     expect(screen.queryByText(m.sessions_empty_needs_review())).not.toBeInTheDocument()
+  })
+})
+
+describe("Sessions › Add to Project reads each session's current Target", () => {
+  const T_CONTAINED = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+  const T_CONFIRMED = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+  const ids = ["44444444-4444-4444-4444-444444444444", "55555555-5555-5555-5555-555555555555"] as const
+  const [S4, S5] = ids
+
+  /** Two listed sessions: `current` names each one's resolved Target; only S5 has a stored confirmed association. */
+  function host(current: Record<string, string | null>) {
+    const base = librarySession().detail
+    const summaries = ids.map((id, i) => ({ ...base.summary, session: { ...base.summary.session, id, key: base.summary.session.key.replace("Ha", ["Ha", "OIII"][i] ?? "Ha") } }))
+    const added: Record<string, unknown>[] = []
+    eventHost((command, args) => {
+      if (command === "library_list_sessions") return summaries
+      if (command === "library_session") {
+        const id = (args as { sessionId: string }).sessionId
+        const summary = summaries.find((s) => s.session.id === id)
+        const associations = id === S5 ? [{ sessionId: id, kind: "target", subjectId: T_CONFIRMED, state: "confirmed" }] : []
+        return summary ? { ...librarySession(), detail: { ...base, summary, associations }, currentTarget: current[id] ?? null } : null
+      }
+      if (command === "project_list") return [{ id: "p-1", name: "Cygnus", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }]
+      if (command === "project_add_sessions") {
+        added.push(args)
+        return {}
+      }
+      return emptyHome(command)
+    })
+    return added
+  }
+
+  async function openAdd() {
+    const { user } = renderAt("/sessions")
+    const rows = (await screen.findAllByRole("rowheader")).map((cell) => cell.closest("tr") as HTMLElement)
+    expect(rows).toHaveLength(2)
+    for (const row of rows) await user.click(within(row).getByRole("checkbox"))
+    await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.session_add_to_project()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    return { user, add: await within(dialog).findByRole("button", { name: m.sessions_add_count({ count: 2 }) }) }
+  }
+
+  it("adds a session whose Target only the pointing resolves, on that Target", async () => {
+    const added = host({ [S4]: T_CONTAINED, [S5]: T_CONFIRMED })
+    const { user, add } = await openAdd()
+    await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(add)
+    await waitFor(() => expect(added).toHaveLength(1))
+    expect(added[0]).toMatchObject({ projectId: "p-1", expectedRevision: 3, sessions: [{ sessionId: S4, targetId: T_CONTAINED }, { sessionId: S5, targetId: T_CONFIRMED }] })
+  })
+
+  it("keeps Add unavailable while a selected session has no Target at all", async () => {
+    const added = host({ [S4]: null, [S5]: T_CONFIRMED })
+    const { user, add } = await openAdd()
+    await waitFor(() => expect(add).toHaveAttribute("aria-disabled", "true"))
+    await user.click(add)
+    expect(added).toHaveLength(0)
   })
 })
 
