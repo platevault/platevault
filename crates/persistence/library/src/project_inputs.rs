@@ -31,10 +31,10 @@ use platevault_model::{
     logical_quality, AdmissionBasis, ApplicableQuality, Asset, Availability, BasisCapture,
     BasisGroup, BasisSession, CaptureInclusion, CopyBasis, ExclusionBasis, FrameChoice,
     FramingEvidence, GroupKeywords, GroupName, GroupOrigin, InclusionBasis, LibraryError,
-    NativePath, OpticsSignature, PendingChange, ProjectBasis, ProjectCandidate, ProjectCapture,
-    ProjectDesired, ProjectGroup, ProjectLifecycle, ProjectSessionMember, ProjectSuggestion,
-    ProjectViewSettings, Revision, SessionAdmission, SessionIntake, SessionLineage,
-    SessionPlacement, SessionReadiness, ViewMode,
+    NativePath, OpticsSignature, PendingChange, PickerCandidate, ProjectBasis, ProjectCandidate,
+    ProjectCapture, ProjectDesired, ProjectGroup, ProjectLifecycle, ProjectSessionMember,
+    ProjectSuggestion, ProjectViewSettings, Revision, SessionAdmission, SessionIntake,
+    SessionLineage, SessionPlacement, SessionReadiness, ViewMode,
 };
 
 use serde::{Deserialize, Serialize};
@@ -526,6 +526,78 @@ impl Catalog {
         snapshot.rollback().await?;
         Ok(suggestions)
     }
+}
+
+impl Catalog {
+    /// The sessions the Add sessions… picker lists for Project `id`
+    /// (VSEL-FR-03): current Ready sessions with a confirmed Target and rig
+    /// and a live frame, that the Project doesn't hold. A suggestion is one
+    /// whose Target is a subject and whose rig is on the Project's list. An
+    /// open Project only. Read-only.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown Project; `PersistenceFailure` for a corrupt
+    /// record.
+    pub async fn project_picker_candidates(&self, id: Uuid) -> Result<Vec<PickerCandidate>> {
+        let mut conn = self.reader().await?;
+        let mut snapshot = conn.begin().await?;
+        let found = picker_candidates(&mut snapshot, id).await?;
+        snapshot.rollback().await?;
+        Ok(found)
+    }
+}
+
+async fn picker_candidates(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<PickerCandidate>> {
+    if !read_lifecycle(conn, id).await?.is_open() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        "SELECT s.id AS session_id, s.date_basis, ea.equipment_id AS rig_id, \
+         EXISTS (SELECT 1 FROM project_rigs pr WHERE pr.project_id = ?1 \
+         AND pr.equipment_id = ea.equipment_id) AS is_rig \
+         FROM sessions s \
+         JOIN associations ea ON ea.session_id = s.id AND ea.kind = 'equipment' \
+         AND ea.state = 'confirmed' \
+         WHERE s.superseded_by IS NULL \
+         AND EXISTS (SELECT 1 FROM live_assets a WHERE a.session_id = s.id) \
+         AND NOT EXISTS (SELECT 1 FROM project_sessions held WHERE held.project_id = ?1 \
+         AND held.session_id = s.id) \
+         ORDER BY s.date_basis, s.id",
+    )
+    .bind(id.to_string())
+    .fetch_all(&mut *conn)
+    .await?;
+    let subjects: BTreeSet<Uuid> =
+        sqlx::query("SELECT target_id FROM project_subjects WHERE project_id = ?1")
+            .bind(id.to_string())
+            .fetch_all(&mut *conn)
+            .await?
+            .iter()
+            .map(|row| parse_uuid(&row.try_get::<String, _>("target_id")?))
+            .collect::<Result<_>>()?;
+    let targets = crate::admission::CurrentTargets::read(conn).await?;
+    let mut found = Vec::new();
+    for row in &rows {
+        let session_id = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        let Some(target_id) =
+            crate::admission::session_target(conn, session_id, &targets).await?.target()
+        else {
+            continue;
+        };
+        let admission = admission::read_admission(conn, session_id).await?;
+        if admission.intake.superseded || admission.intake.readiness() != SessionReadiness::Ready {
+            continue;
+        }
+        found.push(PickerCandidate {
+            session_id,
+            target_id,
+            rig_id: parse_uuid(&row.try_get::<String, _>("rig_id")?)?,
+            date_basis: row.try_get("date_basis")?,
+            suggested: subjects.contains(&target_id) && row.try_get::<i64, _>("is_rig")? != 0,
+            admission,
+        });
+    }
+    Ok(found)
 }
 
 // ── Shared rules ─────────────────────────────────────────────────────────────
@@ -1569,7 +1641,79 @@ pub async fn pending_changes(conn: &mut SqliteConnection, id: Uuid) -> Result<Ve
         return Ok(Vec::new());
     }
     let Some(applied) = installed_basis(conn, id).await? else { return Ok(Vec::new()) };
-    changes_against(conn, &desired, &applied).await
+    let mut changes = changes_against(conn, &desired, &applied).await?;
+    changes.extend(corrected_since_build(conn, &desired).await?);
+    Ok(changes)
+}
+
+/// Each correction recorded on a held copy after the installed View's
+/// build read the catalog, the latest per held frame and field, one per distinct value in a session
+/// (PREP-FR-03): the Library's change, which the View carries only after
+/// the next Apply. The build reads the catalog in the transaction that
+/// records its manifest, so a correction recorded after `created_at` is one
+/// the View doesn't carry.
+/// shortcut: compares RFC 3339 wall-clock stamps; a clock set back between
+/// the build and a correction hides that correction until the next Apply.
+async fn corrected_since_build(
+    conn: &mut SqliteConnection,
+    desired: &ProjectDesired,
+) -> Result<Vec<PendingChange>> {
+    let built: Option<String> = sqlx::query_scalar(
+        "SELECT created_at FROM view_manifests WHERE project_id = ?1 AND state = 'installed'",
+    )
+    .bind(desired.project_id.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(built) = built else { return Ok(Vec::new()) };
+    let built = stamp(&built)?;
+    let session_of: BTreeMap<Uuid, Uuid> = desired
+        .captures
+        .iter()
+        .flat_map(|capture| capture.copies.iter().map(|copy| (copy.asset_id, capture.session_id)))
+        .collect();
+    let ids: Vec<String> = session_of.keys().map(Uuid::to_string).collect();
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT asset_id, field, value, created_at FROM corrections \
+         WHERE asset_id IN (SELECT value FROM json_each(?1)) ORDER BY id",
+    )
+    .bind(to_json(&ids)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut latest: BTreeMap<(Uuid, String), Option<String>> = BTreeMap::new();
+    let mut session_for: BTreeMap<Uuid, Uuid> = BTreeMap::new();
+    for (asset, field, value, created_at) in rows {
+        if stamp(&created_at)? <= built {
+            continue;
+        }
+        let Some(session) = session_of.get(&parse_uuid(&asset)?) else { continue };
+        let value = match from_json::<serde_json::Value>(&value)? {
+            serde_json::Value::Null => None,
+            serde_json::Value::String(text) => Some(text),
+            other => Some(other.to_string()),
+        };
+        let asset = parse_uuid(&asset)?;
+        session_for.insert(asset, *session);
+        latest.insert((asset, field), value);
+    }
+    // One change per distinct corrected value in a session and field, so
+    // two frames corrected to different values both show.
+    let distinct: std::collections::BTreeSet<(Uuid, String, Option<String>)> = latest
+        .into_iter()
+        .map(|((asset, field), value)| (session_for[&asset], field, value))
+        .collect();
+    Ok(distinct
+        .into_iter()
+        .map(|(session_id, field, value)| PendingChange::ValueCorrected {
+            session_id,
+            field,
+            value,
+        })
+        .collect())
+}
+
+fn stamp(text: &str) -> Result<time::OffsetDateTime> {
+    time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
+        .map_err(|error| LibraryError::PersistenceFailure(format!("stamp {text}: {error}")))
 }
 
 /// The basis of the Project's installed View; `None` before its first Apply.
@@ -2184,7 +2328,8 @@ async fn discard_one(
         | PendingChange::LibraryRestored { .. }
         | PendingChange::CalibrationChanged { .. }
         | PendingChange::SessionNotReady { .. }
-        | PendingChange::SessionRegrouped { .. } => Err(LibraryError::InvalidInput(
+        | PendingChange::SessionRegrouped { .. }
+        | PendingChange::ValueCorrected { .. } => Err(LibraryError::InvalidInput(
             "a Library or calibration change is fixed at its source, not discarded on the Project"
                 .into(),
         )),
