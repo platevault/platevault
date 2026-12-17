@@ -20,11 +20,10 @@
 #
 # Required contexts, and the job that publishes each:
 #   Detect changes (CI)                          ci.yml `changes`
-#   Unit + integration (L1+L2) — ubuntu-latest   ci.yml `integration` (or
-#   Unit + integration (L1+L2) — windows-latest  `integration-idle` when the
-#                                                Rust, frontend and
-#                                                spec_contracts lanes are
-#                                                all idle)
+#   Unit + integration (L1+L2) — ubuntu-latest   ci.yml `integration`, which
+#                                                needs every Linux gate job
+#                                                and always runs, so it is
+#                                                published for idle lanes too
 #   UI mock-mode (Playwright)                    ci.yml `ui-e2e-gate`
 #   Real-UI smoke (L3) — ubuntu-latest           e2e.yml `e2e-smoke-gate-ubuntu`
 #   Supply chain (cargo-deny)                    ci.yml `supply-chain`
@@ -55,23 +54,18 @@
 #                                          see issue #489 (tauri-plugin-webdriver).
 #   Real-UI smoke (L3) — windows-latest    no windows smoke job exists; windows
 #                                          L3 runs only in the release suite.
-#   Unit + integration (L1+L2) — macos-latest
-#                                          Held out only while the frontend
-#                                          suite still runs on Rust-only PRs.
-#                                          NOTE: issue #489 is about the E2E
-#                                          macOS leg, NOT this one — the two
-#                                          were previously conflated. Recent
-#                                          history is 3 success / 3 cancelled /
-#                                          2 failure, and both failures were
-#                                          attributable (a frontend flake
-#                                          dragged in by force_full, and a
-#                                          paraglide bug). Reconsider including
-#                                          it once those have landed.
+#   Unit + integration (L1+L2) — windows-latest / macos-latest
+#                                          Windows and macOS run before a
+#                                          release only, in platform-tests.yml,
+#                                          which release-candidate.yml calls
+#                                          (owner ruling 2026-12-17). They were
+#                                          required here until then, and
+#                                          queue entries waited on a 33 min
+#                                          Windows leg and a 61 min macOS leg.
 #
 # Every required context has to be published under its exact name on every PR.
-# A matrix job skipped by its job-level `if:` never expands, so it publishes
-# only the literal `— ${{ matrix.os }}` name and the per-OS contexts never
-# arrive; ci.yml's `integration-idle` shim covers that case. The other gates do
+# The Linux aggregate is a plain job under `always()`, so it never depends on a
+# matrix expanding. The other gates do
 # not rely on a `skipped` conclusion either: `ui-e2e-gate` (ci.yml) and
 # `e2e-smoke-gate-ubuntu` (e2e.yml) run under `always()` and decide inside
 # their step whether there was work, so they always publish a definitive
