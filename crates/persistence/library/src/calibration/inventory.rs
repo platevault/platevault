@@ -142,12 +142,15 @@ pub async fn list_inputs<R: CalibrationRules + ?Sized>(
     let sources: BTreeSet<Uuid> =
         masters.iter().filter_map(|m| m.provenance.source.asset_id).collect();
     let states = copy_states(conn, checked).await?;
+    let newest = newest_capture_by_record(&masters);
     let mut listed = Vec::new();
     for master in masters {
         let location = cached_location(conn, &mut locations, master.location_id).await?;
         if location.lifecycle == LocationLifecycle::Active {
             let state = states.get(&master.id).copied();
-            listed.push(master_listed(master, &location, state, today, old_after_days));
+            let record = master.version_of.unwrap_or(master.id);
+            let captured = newest.get(&record).copied();
+            listed.push(master_listed(master, &location, state, captured, today, old_after_days));
         }
     }
 
@@ -368,17 +371,34 @@ async fn raw_set(
     Ok(Listed { summary, members, excluded })
 }
 
+fn capture_date(observed: &CaptureMetadata) -> Option<time::Date> {
+    super::sessions::header_date(observed.date_obs.as_deref())
+        .or_else(|| super::sessions::header_date(observed.date_local.as_deref()))
+}
+
+/// The newest version's capture date of each master record, keyed by the
+/// record's id (CAL-FR-15): a record is as old as its newest version.
+fn newest_capture_by_record(masters: &[AdoptedMaster]) -> HashMap<Uuid, time::Date> {
+    let mut newest = HashMap::new();
+    for master in masters {
+        if let Some(date) = capture_date(&master.observed) {
+            let record = master.version_of.unwrap_or(master.id);
+            newest.entry(record).and_modify(|d| *d = date.max(*d)).or_insert(date);
+        }
+    }
+    newest
+}
+
 fn master_age(
     kind: InputKind,
-    observed: &CaptureMetadata,
+    captured: Option<time::Date>,
     today: time::Date,
     old_after_days: u32,
 ) -> Option<CalibrationMasterAge> {
     if !matches!(kind, InputKind::Dark | InputKind::Bias) {
         return None;
     }
-    let captured = super::sessions::header_date(observed.date_obs.as_deref())
-        .or_else(|| super::sessions::header_date(observed.date_local.as_deref()))?;
+    let captured = captured?;
     Some(CalibrationMasterAge::from_capture_date(captured, today, old_after_days))
 }
 
@@ -399,7 +419,7 @@ async fn candidate(
         None,
     );
     let kind = classification.kind;
-    let age = master_age(kind, &asset.effective, today, old_after_days);
+    let age = master_age(kind, capture_date(&asset.effective), today, old_after_days);
     let available = asset.availability == Availability::Available;
     let summary = CalibrationInputSummary {
         input: CandidateRef::Candidate { asset_id: asset.id },
@@ -445,12 +465,13 @@ fn master_listed(
     master: AdoptedMaster,
     location: &Location,
     state: Option<CopyCheck>,
+    captured: Option<time::Date>,
     today: time::Date,
     old_after_days: u32,
 ) -> Listed {
     let evidence = CaptureEvidence::from_metadata(&master.observed, &BTreeSet::new(), None, None);
     let kind = master.kind;
-    let age = master_age(kind, &master.observed, today, old_after_days);
+    let age = master_age(kind, captured, today, old_after_days);
     let availability = match (location.availability, state) {
         (Availability::Available, Some(CopyCheck::Missing)) => Availability::Missing,
         (availability, _) => availability,
