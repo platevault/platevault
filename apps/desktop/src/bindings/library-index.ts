@@ -2516,6 +2516,8 @@ export const ACTIVITY_RECORDED_EVENT = "activity_recorded" as const;
 
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 
+export const BOOT_READY_EVENT = "library_boot_ready" as const;
+
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
 
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
@@ -2525,6 +2527,10 @@ export const NATIVE_QUIT_CONFIRM_EVENT = "native_quit_confirm" as const;
 export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
+
+export const STARTUP_STATUS_EVENT = "library_startup_status" as const;
+
+export const STARTUP_STATUS_REQUEST_EVENT = "library_startup_status_request" as const;
 
 /* Types */
 /**  A committed settings edit's value before and after, each as JSON text. */
@@ -7024,11 +7030,23 @@ export type LibrarySession = LibrarySession_Serialize | LibrarySession_Deseriali
 export type LibrarySession_Deserialize = {
 	detail: SessionDetail_Deserialize,
 	targetAssessments: TargetAssessment[],
+	/**
+	 *  The Target the session resolves to now: the one a membership add must
+	 *  name (a confirmation, else the one Target holding every pointing).
+	 *  `None` where it has none or several candidates.
+	 */
+	currentTarget: string | null,
 };
 
 export type LibrarySession_Serialize = {
 	detail: SessionDetail_Serialize,
 	targetAssessments: TargetAssessment[],
+	/**
+	 *  The Target the session resolves to now: the one a membership add must
+	 *  name (a confirmation, else the one Target holding every pointing).
+	 *  `None` where it has none or several candidates.
+	 */
+	currentTarget: string | null,
 };
 
 /**  One lifecycle move from a Project's current state. */
@@ -10894,6 +10912,15 @@ export type StarState = "fitted" | "failed" | "not_fitted";
 
 /**  Fit warnings (R8). */
 export type StarWarning = "saturated" | "masked_samples_excluded" | "near_edge" | "blended" | "saturation_unknown";
+
+/**  A real startup stage, in the order they happen. */
+export type StartupStage = 
+/**  The library is open; its window is being created. */
+"opening_window" | 
+/**  The library window is loading the interface. */
+"loading_interface" | 
+/**  The interface has loaded and is drawing its first page. */
+"starting_interface";
 
 /**  The Status facet's six options' counts. */
 export type StatusCounts = {
