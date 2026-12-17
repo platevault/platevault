@@ -335,7 +335,12 @@ impl Library {
                         if reviewed == Some(target.input.id()) =>
                     {
                         self.catalog()
-                            .confirm_calibration(session.session_id, choice.kind, generation)
+                            .confirm_calibration(
+                                session.session_id,
+                                choice.kind,
+                                generation,
+                                InventoryProbe::default(),
+                            )
                             .await
                             .map(drop)
                     }

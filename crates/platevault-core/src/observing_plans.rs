@@ -18,13 +18,13 @@ use crate::library::{blocking, Library};
 use crate::notifier::{Clock, Notifier, SystemClock};
 use crate::reminders::{self, ReminderScheduler};
 use crate::{
-    calendar, planning, AppClosedDelivery, CalendarExportOutcome, CalendarExportReview,
+    calendar, planning, AppClosedDelivery, BandNight, CalendarExportOutcome, CalendarExportReview,
     CalendarFile, CalendarSnapshot, Darkness, DefaultSiteSaved, EnableReminders, ExportSelection,
     HomeCriteria, LibraryError, NativePath, NightMoonLimit, NightSky, ObservingSite,
     ObservingWindow, PermissionState, PlanCalendarQuery, PlanCalendarReview, PlanCriteria,
-    PlanNight, PlannedTarget, PlanningSites, ReminderInput, ReminderLeadTime, ReminderReview,
-    ReminderStatus, ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved,
-    SubscriptionState, UnavailableReason, WindowMoonSeparation, WindowQuery, WindowSet,
+    PlanNight, PlannedBands, PlannedTarget, PlanningSites, ReminderInput, ReminderLeadTime,
+    ReminderReview, ReminderStatus, ReminderSubscription, Revision, SiteInput, SiteRemoved,
+    SiteSaved, SubscriptionState, UnavailableReason, WindowMoonSeparation, WindowQuery, WindowSet,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -64,8 +64,21 @@ impl PlanningRuntime {
     }
 
     fn start(&mut self) {
+        self.launch(ReminderScheduler::spawn);
+    }
+
+    /// [`start`](Self::start) at start-up, which reconciles missed and open
+    /// windows once before the first pass (PLAN-FR-06).
+    fn start_up(&mut self) {
+        self.launch(ReminderScheduler::start_up);
+    }
+
+    fn launch(
+        &mut self,
+        spawn: fn(Arc<Catalog>, Arc<dyn Notifier>, Arc<dyn Clock>) -> ReminderScheduler,
+    ) {
         if let Some(notifier) = &self.notifier {
-            self.scheduler = Some(ReminderScheduler::spawn(
+            self.scheduler = Some(spawn(
                 Arc::clone(&self.catalog),
                 Arc::clone(notifier),
                 Arc::clone(&self.clock),
@@ -97,7 +110,9 @@ impl PreparedCalendar {
 impl Library {
     /// Attach the OS notification adapter and the wall clock, replacing any
     /// earlier ones, and start the scheduler only when a persisted
-    /// subscription is enabled.
+    /// subscription is enabled. Attaching is `PlateVault`'s start-up: the
+    /// scheduler first reconciles windows missed while it was closed and the
+    /// windows open now (PLAN-FR-06).
     ///
     /// # Errors
     /// `PersistenceFailure` when the subscriptions cannot be read; the
@@ -115,7 +130,9 @@ impl Library {
         runtime.notifier = Some(notifier);
         runtime.clock = clock;
         let enabled = self.any_enabled().await?;
-        runtime.sync(enabled).await;
+        if enabled {
+            runtime.start_up();
+        }
         drop(runtime);
         Ok(())
     }
@@ -242,11 +259,12 @@ impl Library {
     }
 
     /// [`Self::compute_windows`] with the Moon limit each night was planned
-    /// under, one per night with `moon_curves`, none without.
+    /// under, one per night with `moon_curves`, none without, and each
+    /// band's own windows per night.
     async fn compute_windows_limited(
         &self,
         query: &WindowQuery,
-    ) -> Result<(WindowSet, Vec<NightMoonLimit>), LibraryError> {
+    ) -> Result<(WindowSet, Vec<NightMoonLimit>, Vec<BandNight>), LibraryError> {
         query.validate()?;
         let target = self.catalog().target(query.target_id).await?;
         let site = self.catalog().site(query.site_id).await?;
@@ -426,7 +444,7 @@ impl Library {
         selection: &ExportSelection,
     ) -> Result<CalendarExportReview, LibraryError> {
         selection.validate()?;
-        let (set, limits) = self.compute_windows_limited(&selection.query).await?;
+        let (set, limits, _) = self.compute_windows_limited(&selection.query).await?;
         let basis = &set.basis;
         let mut windows: Vec<ObservingWindow> = Vec::with_capacity(selection.window_keys.len());
         for key in &selection.window_keys {
@@ -527,15 +545,15 @@ impl Library {
         }
         let mut snapshots: Vec<CalendarSnapshot> = Vec::new();
         let mut planned = Vec::new();
+        let mut bands = Vec::new();
         for (target, nights) in &members {
             let designation = self.catalog().target(*target).await?.candidate.designation;
             planned.push(PlannedTarget { target_id: *target, designation });
             let windows = query.for_target(*target);
             // shortcut: computes each Target's windows twice (here and in the
             // review); share the computation if a long plan makes it slow.
-            let keys: Vec<_> = self
-                .compute_windows(&windows)
-                .await?
+            let (set, _, banded) = self.compute_windows_limited(&windows).await?;
+            let keys: Vec<_> = set
                 .nights
                 .iter()
                 .filter(|night| nights.contains(&night.night))
@@ -543,6 +561,11 @@ impl Library {
                 .collect();
             if keys.is_empty() {
                 continue;
+            }
+            let banded: Vec<_> =
+                banded.into_iter().filter(|band| nights.contains(&band.night)).collect();
+            if !banded.is_empty() {
+                bands.push(PlannedBands { target_id: *target, nights: banded });
             }
             let selection = ExportSelection { query: windows, window_keys: keys };
             snapshots.push(self.review_calendar_export(&selection).await?.snapshot);
@@ -593,6 +616,7 @@ impl Library {
             suggested_file_name,
             nights,
             moon_separations,
+            bands,
         })
     }
 

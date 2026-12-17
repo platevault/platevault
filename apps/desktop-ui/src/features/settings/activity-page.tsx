@@ -16,8 +16,9 @@ import { useRefreshOnEvent } from "@/api/events"
 import { type ActivityOperation, type AdoptionOperation_Serialize, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
 import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
-import type { Column } from "@/components/app/contracts"
+import type { Column, StepLink } from "@/components/app/contracts"
 import { DateText } from "@/components/app/data"
+import { useFollowLink } from "@/components/app/links"
 import { StatusBadge, type StatusValue } from "@/components/app/status"
 import { ListPage } from "@/components/templates/list-page"
 import { formatCount, formatNight } from "@/lib/format"
@@ -38,6 +39,8 @@ interface Entry {
   detail?: string
   startedAt: string | null
   finishedAt: string | null
+  /** Where the operation's subject opens (J13 S3, FR-026); absent when the record names none. */
+  open?: StepLink
 }
 
 const SCAN_OUTCOME: Record<ScanOperation["state"], Outcome> = { running: "running", completed: "succeeded", partial: "partial", failed: "failed", canceled: "canceled" }
@@ -52,7 +55,7 @@ function archiveEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
       const count = (outcome: string) => op.itemOutcomes.filter((i) => i.outcome === outcome).length
       const detail = op.itemOutcomes.length === 0 ? undefined : m.activity_item_counts({ done: formatCount(count("succeeded")), failed: formatCount(count("failed")), skipped: formatCount(count("skipped")) })
       const what = op.kind === "transfer" ? m.activity_transfer() : m.op_archive_title({ name: op.subject?.label ?? "–" })
-      return { id: `${op.kind}:${op.id}`, what, outcome: op.status, startedAt: op.startedAt, finishedAt: op.settledAt, detail }
+      return { id: `${op.kind}:${op.id}`, what, outcome: op.status, startedAt: op.startedAt, finishedAt: op.settledAt, detail, open: op.subject?.kind === "project" && op.subject.id ? { to: "/projects/$projectId", params: { projectId: op.subject.id } } : undefined }
     })
 }
 
@@ -62,6 +65,7 @@ const REMINDER_STATE: Record<ReminderDelivery_Serialize["state"], (m: Messages) 
   submitted: (m) => m.activity_reminder_submitted(),
   failed: (m) => m.status_failed(),
   uncertain: (m) => m.status_uncertain(),
+  missed: (m) => m.activity_reminder_missed(),
 }
 
 function reminderEntries(m: Messages, deliveries: ReminderDelivery_Serialize[]): Entry[] {
@@ -88,7 +92,7 @@ export function activityEntries(
   const entries: Entry[] = [
     ...archiveEntries(m, feed),
     ...reminderEntries(m, deliveries),
-    ...scans.map((s) => ({ id: `scan:${s.id}`, what: m.op_index_title_one({ name: names.get(s.locationId) ?? "–" }), outcome: SCAN_OUTCOME[s.state], startedAt: s.startedAt, finishedAt: s.finishedAt })),
+    ...scans.map((s) => ({ id: `scan:${s.id}`, what: m.op_index_title_one({ name: names.get(s.locationId) ?? "–" }), outcome: SCAN_OUTCOME[s.state], startedAt: s.startedAt, finishedAt: s.finishedAt, open: { to: "/settings/locations", search: { locationId: s.locationId } } })),
     ...runs.map((r) => ({ id: `measure:${r.operationId}`, what: m.op_measure_title(), outcome: RUN_OUTCOME[r.state], startedAt: r.startedAt, finishedAt: r.finishedAt })),
     ...adoptions.map((a) => ({ id: `adopt:${a.id}`, what: m.activity_adopt_master(), outcome: ADOPTION_OUTCOME[a.state], startedAt: a.startedAt, finishedAt: a.finishedAt })),
   ]
@@ -107,6 +111,7 @@ function columns(m: Messages): Column<Entry>[] {
 
 export function ActivityPage() {
   const m = useMessages()
+  const follow = useFollowLink()
   const scans = useQuery(scansQuery())
   const runs = useQuery(measurementRunsQuery())
   const adoptions = useQuery(adoptionsQuery())
@@ -135,17 +140,18 @@ export function ActivityPage() {
     ? (dashboard.data?.runningWork ?? []).filter((w) => w.kind !== "import").map((w) => ({ id: jobId(w), what: workTitle(m, w), outcome: "running" as const, startedAt: ("startedAt" in w ? w.startedAt : null) ?? null, finishedAt: null }))
     : scans.data && runs.data && adoptions.data ? activityEntries(m, scans.data, runs.data, adoptions.data, names, feed.data, reminders.data?.deliveries) : []
   const full = [scans.data, runs.data, adoptions.data].some((list) => (list?.length ?? 0) >= ACTIVITY_PAGE)
-  // astro-plan-wre19.24: the library records no refusals or failed saves yet.
   return (
     <ListPage
       title={m.nav_activity()}
       summary={m.activity_entry_count({ count: rows.length, n: formatCount(rows.length) })}
-      notice={{ tone: "info", title: m.home_unavailable({ what: m.activity_filter_refusals() }), detail: full ? m.settings_gap_refusals_paged({ n: formatCount(ACTIVITY_PAGE) }) : undefined }}
+      notice={full ? { tone: "info", title: m.settings_gap_refusals_paged({ n: formatCount(ACTIVITY_PAGE) }) } : undefined}
       table={{
         label: m.activity_caption(),
         rows,
         columns: columns(m),
         getRowId: (e) => e.id,
+        rowLabel: (e) => e.what,
+        rowActions: (e) => (e.open ? [{ id: "open", label: m.verb_open(), run: () => follow(e.open as StepLink) }] : []),
         toolbar: {},
         loading: !failed && rows.length === 0 && reads.some((read) => read.isPending),
         error: failed ? { message: readError(m, failed.error), onRetry: () => reads.forEach((read) => void read.refetch()) } : undefined,

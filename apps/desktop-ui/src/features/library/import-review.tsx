@@ -21,6 +21,7 @@
  * keeps it.
  */
 import { useQueryClient } from "@tanstack/react-query"
+import { FolderPlus } from "lucide-react"
 import { useState } from "react"
 import { type ImportDestination, type ImportItem, type ImportMode, type ImportOperation_Serialize, type ImportSession_Serialize, library, type NamingFrameType } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
@@ -37,7 +38,7 @@ import { fileName, formatBytes, formatCount, formatExposure, formatNight } from 
 import type { Messages } from "@/lib/i18n"
 import { importWrite } from "./queries"
 import { SplitLimitsFields, useSplitDraft } from "./import-split-limits"
-import { blockText, duplicateText, frameTypeText, itemType, leftOutText, phaseText } from "./words"
+import { blockText, duplicateText, folderName, frameTypeText, itemType, leftOutText, phaseText } from "./words"
 
 const TYPES: NamingFrameType[] = ["light", "flat", "dark", "bias", "master_flat", "master_dark", "master_bias"]
 
@@ -68,6 +69,22 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
   const write = (call: () => ReturnType<typeof library.importRecheck>) => importWrite(client, op.id, call)
   const locationName = (id: string) => op.destinations.find((d) => d.locationId === id)?.name ?? "–"
   const s = op.summary
+  // STO-IMP-FR-02: a missing Calibration location blocks only the calibration items; register one here and the preview rechecks.
+  const needsCalibration = op.items.some((i) => i.block?.kind === "missing_role" && i.block.role === "calibration")
+  const addCalibration: Action = {
+    id: "add-calibration-location",
+    label: m.location_role_calibration_add(),
+    icon: FolderPlus,
+    opensDialog: true,
+    run: async () => {
+      const picked = await library.libraryPickFolder()
+      if (!picked.ok || !picked.data) return picked
+      const registered = await library.libraryRegisterLocation(picked.data, folderName(picked.data), "calibration")
+      if (!registered.ok) return registered
+      await client.invalidateQueries({ queryKey: ["library"] })
+      return write(() => library.importRecheck(op.id, op.revision))
+    },
+  }
   return (
     <>
       {op.sourceAvailability !== "available" ? <Notice tone="offline" title={m.import_source_disconnected({ name: op.sourcePath.display })} /> : null}
@@ -87,7 +104,7 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
           ]}
         />
       </Section>
-      <Section title={m.import_destinations()}>
+      <Section title={m.import_destinations()} actions={editable && needsCalibration ? <ActionBar actions={[addCalibration]} /> : undefined}>
         <Destinations op={op} editable={editable} write={write} />
       </Section>
       <Section title={m.import_review_sessions()}>

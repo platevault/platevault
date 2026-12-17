@@ -101,7 +101,8 @@ impl Catalog {
     ) -> Result<CalibrationPreview> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        let facts = Facts::read(&mut snapshot, rules, &Digests::new()).await?;
+        let facts =
+            Facts::read(&mut snapshot, rules, &Digests::new(), &self.master_checks()).await?;
         let incoming: Vec<SessionInput> = incoming
             .iter()
             .map(|draft| {
@@ -237,7 +238,8 @@ impl Catalog {
     ) -> Result<Option<(platevault_model::InputRef, InputKind)>> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        let facts = Facts::read(&mut snapshot, rules, &Digests::new()).await?;
+        let facts =
+            Facts::read(&mut snapshot, rules, &Digests::new(), &self.master_checks()).await?;
         snapshot.rollback().await?;
         Ok(facts
             .inputs

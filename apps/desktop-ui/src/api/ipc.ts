@@ -37,16 +37,32 @@
 import { recordFailure } from "@/components/app/run-result"
 import { isTauri } from "@tauri-apps/api/core"
 import * as generated from "../../../desktop/src/bindings/library-index"
-import type { ErrorResponse, RetryAction } from "../../../desktop/src/bindings/library-index"
+import type {
+  ErrorResponse as GeneratedErrorResponse,
+  RetryAction,
+  TrashRefusal,
+} from "../../../desktop/src/bindings/library-index"
 
 export type * from "../../../desktop/src/bindings/library-index"
+
+/**
+ * The library's structured refusal, as Rust's `ErrorResponse` sends it:
+ * `refused` names every approved Trash item a conflict turned back.
+ */
+// shortcut: the committed bindings predate `refused`; drop this once
+// library-index.ts is regenerated with it.
+export type ErrorResponse = GeneratedErrorResponse & { refused: TrashRefusal[] }
 export {
   APPLY_WAITING_EVENT,
+  BOOT_READY_EVENT,
   IMPORT_DEVICES_EVENT,
   MEASUREMENT_PROGRESS_EVENT,
   NATIVE_QUIT_CONFIRM_EVENT,
   NEW_CAPTURES_EVENT,
+  REMINDER_OPEN_EVENT,
   SCAN_PROGRESS_EVENT,
+  STARTUP_STATUS_EVENT,
+  STARTUP_STATUS_REQUEST_EVENT,
 } from "../../../desktop/src/bindings/library-index"
 
 type Commands = typeof generated.commands

@@ -818,19 +818,24 @@ describe("Targets list", () => {
   )
 
   it(
-    "saves Moon limits over the settings revision, and a stale revision keeps the dialog and reads them again",
+    "saves Moon limits as the library criteria at their revision, and a stale revision keeps the dialog and reads them again",
     async () => {
       const user = userEvent.setup()
       const curve = { distanceDeg: 120, widthDays: 7 }
-      const record = { settings: { framing: {}, flats: {}, darkBias: {}, keywords: {}, viewMode: "symlinks", calibration: {}, moonAvoidance: { L: curve, R: curve, G: curve, B: curve, Ha: curve, SII: curve, OIII: curve } }, revision: 7 }
+      let record = { criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { L: curve, R: curve, G: curve, B: curve, Ha: curve, SII: curve, OIII: curve }, minDurationMinutes: 60 }, revision: 7 }
+      // Another writer saved OIII before the first save, which is refused as stale.
+      const theirs = { distanceDeg: 45, widthDays: 3 }
       let saves = 0
       const lib = host({
         planning_target_rows: () => targetsPage([row(M31)]),
-        workflow_settings_get: () => record,
-        workflow_settings_save: (args) => {
+        planning_library_criteria: () => record,
+        planning_save_library_criteria: (args) => {
           saves += 1
-          if (saves === 1) refuse("conflict", "review")
-          return { settings: args.settings, revision: 8 }
+          if (saves === 1) {
+            record = { criteria: { ...record.criteria, moon: { ...record.criteria.moon, OIII: theirs } }, revision: 8 }
+            refuse("conflict", "review")
+          }
+          return { criteria: args.criteria, revision: 9 }
         },
       })
       renderAt("/targets")
@@ -841,12 +846,59 @@ describe("Targets list", () => {
       await user.type(separation, "90")
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
       expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
-      const sent = lib.sent("workflow_settings_save")[0]?.args as { settings: { moonAvoidance: { L: unknown } }; expectedRevision: number }
+      const sent = lib.sent("planning_save_library_criteria")[0]?.args as { criteria: { moon: { L: unknown }; minAltitudeDeg: number }; expectedRevision: number }
       expect(sent.expectedRevision).toBe(7)
-      expect(sent.settings.moonAvoidance.L).toEqual({ distanceDeg: 90, widthDays: 7 })
-      await waitFor(() => expect(lib.sent("workflow_settings_get").length).toBeGreaterThan(1))
+      expect(sent.criteria.moon.L).toEqual({ distanceDeg: 90, widthDays: 7 })
+      expect(sent.criteria.minAltitudeDeg).toBe(30)
+      expect(lib.sent("workflow_settings_save")).toEqual([])
+      await waitFor(() => expect(lib.sent("planning_library_criteria").length).toBeGreaterThan(1))
       await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
       await waitFor(() => expect(saves).toBe(2))
+      const retried = lib.sent("planning_save_library_criteria")[1]?.args as { criteria: { moon: Record<string, unknown> }; expectedRevision: number }
+      expect(retried.expectedRevision).toBe(8)
+      expect(retried.criteria.moon.L).toEqual({ distanceDeg: 90, widthDays: 7 })
+      expect(retried.criteria.moon.OIII).toEqual(theirs)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "asks the user to resolve an edited Moon band another writer changed too, and saves the user's value on the next Save",
+    async () => {
+      const user = userEvent.setup()
+      const curve = { distanceDeg: 120, widthDays: 7 }
+      let record = { criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { L: curve, R: curve, G: curve, B: curve, Ha: curve, SII: curve, OIII: curve }, minDurationMinutes: 60 }, revision: 7 }
+      const theirs = { distanceDeg: 45, widthDays: 3 }
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        planning_library_criteria: () => record,
+        planning_save_library_criteria: (args) => {
+          if (args.expectedRevision !== record.revision) refuse("conflict", "review")
+          record = { criteria: args.criteria as typeof record.criteria, revision: record.revision + 1 }
+          return record
+        },
+      })
+      renderAt("/targets")
+      await user.click(await screen.findByRole("button", { name: `${m.tonight_moon_limits()}…` }))
+      const dialog = await screen.findByRole("dialog")
+      const separation = within(dialog).getByRole("spinbutton", { name: m.moon_limits_cell({ band: "L", field: m.tonight_curve_separation() }) })
+      await user.clear(separation)
+      await user.type(separation, "90")
+      // Another writer saves L before this Save.
+      record = { criteria: { ...record.criteria, moon: { ...record.criteria.moon, L: theirs } }, revision: 8 }
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      await waitFor(() => expect(lib.sent("planning_library_criteria").length).toBeGreaterThan(1))
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(lib.sent("planning_save_library_criteria")).toHaveLength(1)
+      expect(separation).toHaveAttribute("aria-invalid", "true")
+      expect(separation).toHaveValue(90)
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(lib.sent("planning_save_library_criteria")).toHaveLength(2))
+      const saved = lib.sent("planning_save_library_criteria")[1]?.args as { criteria: { moon: Record<string, unknown> }; expectedRevision: number }
+      expect(saved.expectedRevision).toBe(8)
+      expect(saved.criteria.moon.L).toEqual({ distanceDeg: 90, widthDays: 7 })
     },
     TEST_MS,
   )
@@ -856,11 +908,11 @@ describe("Targets list", () => {
     async () => {
       const user = userEvent.setup()
       const curve = { distanceDeg: 120, widthDays: 7 }
-      const record = { settings: { framing: {}, flats: {}, darkBias: {}, keywords: {}, viewMode: "symlinks", calibration: {}, moonAvoidance: { L: curve, R: curve, G: curve, B: curve, Ha: curve, SII: curve, OIII: curve } }, revision: 7 }
+      const record = { criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { L: curve, R: curve, G: curve, B: curve, Ha: curve, SII: curve, OIII: curve }, minDurationMinutes: 60 }, revision: 7 }
       const lib = host({
         planning_target_rows: () => targetsPage([row(M31)]),
-        workflow_settings_get: () => record,
-        workflow_settings_save: (args) => ({ settings: args.settings, revision: 8 }),
+        planning_library_criteria: () => record,
+        planning_save_library_criteria: (args) => ({ criteria: args.criteria, revision: 8 }),
       })
       renderAt("/targets")
       await user.click(await screen.findByRole("button", { name: `${m.tonight_moon_limits()}…` }))
@@ -880,16 +932,16 @@ describe("Targets list", () => {
       expect(within(dialog).getByRole("button", { name: m.settings_save() })).not.toHaveAttribute("aria-disabled", "true")
       expect(cell("L", m.tonight_curve_separation())).not.toHaveAttribute("aria-invalid")
       await waitFor(() => expect(oiii).toHaveFocus())
-      expect(lib.sent("workflow_settings_save")).toEqual([])
+      expect(lib.sent("planning_save_library_criteria")).toEqual([])
       // Valid: the edited band saves, the others are unchanged.
       await user.clear(oiii)
       await user.type(oiii, "60")
       expect(oiii).not.toHaveAttribute("aria-invalid")
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
-      await waitFor(() => expect(lib.sent("workflow_settings_save")).toHaveLength(1))
-      const sent = lib.sent("workflow_settings_save")[0]?.args as { settings: { moonAvoidance: Record<string, unknown> } }
-      expect(sent.settings.moonAvoidance.OIII).toEqual({ distanceDeg: 60, widthDays: 7 })
-      expect(sent.settings.moonAvoidance.L).toEqual(curve)
+      await waitFor(() => expect(lib.sent("planning_save_library_criteria")).toHaveLength(1))
+      const sent = lib.sent("planning_save_library_criteria")[0]?.args as { criteria: { moon: Record<string, unknown> } }
+      expect(sent.criteria.moon.OIII).toEqual({ distanceDeg: 60, widthDays: 7 })
+      expect(sent.criteria.moon.L).toEqual(curve)
     },
     TEST_MS,
   )
@@ -1141,16 +1193,90 @@ describe("Targets filter bar", () => {
   )
 
   it(
-    "keeps the same filters in the Planned view, and Clear Project in the bar, not the table toolbar",
+    "keeps the same filters in the Planned view, but no Favourite filter, and Clear Project in the bar, not the table toolbar",
     async () => {
       host({ planning_target_rows: () => three(), planning_review_plan_calendar_export: () => planReview([], []) })
       renderAt("/targets?view=planned&project=prj_cygnus")
       const row_ = await bar()
       await within(row_).findByRole("button", { name: new RegExp(`^${m.filter_bar_presets()}`) })
-      for (const name of [m.targets_catalogues(), m.domain_suitable_filters(), m.targets_favourite(), m.filter_bar_presets()])
+      for (const name of [m.targets_catalogues(), m.domain_suitable_filters(), m.filter_bar_presets()])
         expect(within(row_).getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument()
+      // PLAN-TGT-FR-18: the Planned view has no Favourite filter.
+      expect(within(row_).queryByRole("button", { name: /^Favourite/ })).toBeNull()
       expect(screen.getAllByRole("button", { name: m.targets_clear_project() })).toHaveLength(1)
       expect(within(row_).getByRole("button", { name: m.targets_clear_project() })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+  it(
+    "scopes the Planned week to the Project with each Target's goal gaps, and Clear Project lists the whole plan again",
+    async () => {
+      const user = userEvent.setup()
+      const review = planReview(
+        [
+          { targetId: M31.id, designation: "M 31" },
+          { targetId: NGC7000.id, designation: "NGC 7000" },
+        ],
+        [
+          snapshot(M31.id, "M 31", [planWindow(M31.id, NIGHT, "2026-10-29T20:00:00Z", "2026-10-30T01:00:00Z")]),
+          snapshot(NGC7000.id, "NGC 7000", [planWindow(NGC7000.id, NIGHT, "2026-10-29T19:00:00Z", "2026-10-29T23:00:00Z")]),
+        ],
+      )
+      const unmet = { goal: { id: "g" }, inProject: null, captured: null, remaining: null, met: false }
+      const lib = host({
+        // The library scopes the rows to the Project's subjects.
+        planning_target_rows: (args) => ((args.query as { projectId?: string | null }).projectId ? targetsPage([row(NGC7000)]) : three()),
+        planning_review_plan_calendar_export: () => review,
+        planning_project_windows: () => ({
+          projectId: "prj_cygnus",
+          projectName: "NGC 7000 HOO",
+          revision: 1,
+          site: SITE,
+          timeZone: "Europe/Amsterdam",
+          unavailableReason: null,
+          subjects: [{ subjectId: "s-1", targetId: NGC7000.id, designation: "NGC 7000", name: null, mosaic: false, gaps: [unmet, { ...unmet, goal: { id: "g2" } }], panels: [], windows: null }],
+          planner: null,
+        }),
+      })
+      renderAt("/targets?view=planned&project=prj_cygnus")
+      expect(await screen.findByText("NGC 7000 HOO subjects")).toBeInTheDocument()
+      const calendar = await screen.findByRole("table", { name: "Planned windows" })
+      expect(await within(calendar).findByText("NGC 7000")).toBeInTheDocument()
+      expect(within(calendar).getByText("2 short")).toBeInTheDocument()
+      expect(within(calendar).queryByText("M 31")).toBeNull()
+      expect(within(await bar()).getByText("1 match")).toBeInTheDocument()
+      expect(lib.sent("planning_project_windows")[0]?.args.query).toMatchObject({ projectId: "prj_cygnus", siteId: SITE.id, firstNight: NIGHT })
+      await user.click(within(await bar()).getByRole("button", { name: "Clear Project" }))
+      const whole = await screen.findByRole("table", { name: "Planned windows" })
+      expect(await within(whole).findByText("M 31")).toBeInTheDocument()
+      expect(within(whole).getByText("NGC 7000")).toBeInTheDocument()
+      expect(within(whole).queryByText("2 short")).toBeNull()
+    },
+    TEST_MS,
+  )
+  it(
+    "says no Project subject has a planned window, rather than nothing planned, when only other Targets have one",
+    async () => {
+      const review = planReview([{ targetId: M31.id, designation: "M 31" }], [snapshot(M31.id, "M 31", [planWindow(M31.id, NIGHT, "2026-10-29T20:00:00Z", "2026-10-30T01:00:00Z")])])
+      host({
+        planning_target_rows: () => targetsPage([row(NGC7000)]),
+        planning_review_plan_calendar_export: () => review,
+        planning_project_windows: () => ({ projectId: "prj_cygnus", projectName: "NGC 7000 HOO", revision: 1, site: SITE, timeZone: "Europe/Amsterdam", unavailableReason: null, subjects: [], planner: null }),
+      })
+      renderAt("/targets?view=planned&project=prj_cygnus")
+      expect(await screen.findByText("No NGC 7000 HOO subject has a planned window this week")).toBeInTheDocument()
+      expect(screen.queryByText("Nothing planned")).toBeNull()
+      expect(screen.queryByText("M 31")).toBeNull()
+    },
+    TEST_MS,
+  )
+  it(
+    "says Loading while the plan is read, not that nothing is planned",
+    async () => {
+      host({ planning_target_rows: () => three(), planning_review_plan_calendar_export: () => new Promise(() => {}) })
+      renderAt("/targets?view=planned")
+      expect(await screen.findByText("Loading")).toBeInTheDocument()
+      expect(screen.queryByText("Nothing planned")).toBeNull()
     },
     TEST_MS,
   )

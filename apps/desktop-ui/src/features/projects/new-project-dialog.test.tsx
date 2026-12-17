@@ -33,10 +33,10 @@ const rig = (id: string, name: string): Equipment => ({
 const RIGS = [rig("rig-esprit", "Esprit 100"), rig("rig-redcat", "RedCat 51")]
 
 /** The dialog at `/`, with `/settings/equipment` registered only when `withEquipmentSettings`. */
-function renderDialog({ withEquipmentSettings = false } = {}) {
+function renderDialog({ withEquipmentSettings = false, onCreated }: { withEquipmentSettings?: boolean; onCreated?: (id: string, revision: number, name: string) => void } = {}) {
   const root = createRootRoute()
   const routes = [
-    createRoute({ getParentRoute: () => root, path: "/", component: () => <NewProjectDialog open onOpenChange={() => undefined} /> }),
+    createRoute({ getParentRoute: () => root, path: "/", component: () => <NewProjectDialog open onOpenChange={() => undefined} onCreated={onCreated} /> }),
     createRoute({ getParentRoute: () => root, path: "/projects/$projectId", component: () => <h1>project page</h1> }),
     ...(withEquipmentSettings ? [createRoute({ getParentRoute: () => root, path: "/settings/equipment", component: () => <h1>equipment</h1> })] : []),
   ]
@@ -69,7 +69,7 @@ afterEach(() => {
 const NGC7000 = { id: "t-ngc7000", designation: "NGC 7000", aliases: [], commonName: "North America Nebula", objectType: "HII", coordinates: null, provenance: { source: "user" as const }, providerId: null }
 const SEARCH: TargetsSearchResults = { results: [{ target: NGC7000 as TargetsSearchResult["target"], source: "my_targets", favourite: false, inMyTargets: true, matchedAlias: null }], simbad: { state: "searched" } }
 // The built-in shapes of crates/platevault-model/src/project.rs (`builtin_goal_templates`): HOO kept bare here, OSC broadband on the no-filter channel and OSC dual-band on Dual-band, both with the Usable bar.
-const builtin = (id: string, name: string, goals: GoalTemplate["goals"]): GoalTemplate => ({ id, name, builtin: true, revision: 1, goals })
+const builtin = (id: string, name: string, goals: GoalTemplate["goals"]): GoalTemplate => ({ id, name, builtin: true, revision: 1, goals, deadline: null })
 const HOO = builtin("hoo", "HOO", [
   { kind: "integration", channel: "Ha", goalSeconds: 36_000 },
   { kind: "integration", channel: "OIII", goalSeconds: 36_000 },
@@ -82,7 +82,7 @@ const UNSAVED = { code: "persistence_failure", identity: null, scope: null, retr
 const ONLINE: LookupSettingsRecord = { settings: { online: true, provider: "sesame" }, revision: 0 }
 
 /** The library's answers: `rigs` from `library_list_equipment`, `search` for any search (one My targets hit), the `lookup` setting, and `project_create` recorded. */
-function host(rigs: () => Equipment[] = () => RIGS, templates: () => GoalTemplate[] = () => TEMPLATES, { search = SEARCH, lookup = ONLINE }: { search?: TargetsSearchResults; lookup?: LookupSettingsRecord } = {}) {
+function host(rigs: () => Equipment[] = () => RIGS, templates: () => GoalTemplate[] = () => TEMPLATES, { search = SEARCH, lookup = ONLINE, createFails = false }: { search?: TargetsSearchResults; lookup?: LookupSettingsRecord; createFails?: boolean } = {}) {
   const created: unknown[] = []
   mockIPC((command, args) => {
     if (command === "library_list_equipment") return rigs()
@@ -91,7 +91,8 @@ function host(rigs: () => Equipment[] = () => RIGS, templates: () => GoalTemplat
     if (command === "lookup_provider_get") return lookup
     if (command === "project_create") {
       created.push(args)
-      return { id: "p-new" }
+      if (createFails) throw UNSAVED
+      return { id: "p-new", name: "Cygnus HOO", revision: 4 }
     }
     return null
   })
@@ -132,6 +133,30 @@ const createdGoals = async (created: unknown[]) => {
 }
 
 describe("New Project", () => {
+  it("hands the created Project's id, revision and name to onCreated and stays where it is", async () => {
+    const created = host()
+    const handed: unknown[] = []
+    const { user, router } = renderDialog({ onCreated: (...args) => handed.push(args) })
+    await readySheet(user)
+    await user.click(createButton())
+    await waitFor(() => expect(handed).toEqual([["p-new", 4, "Cygnus HOO"]]))
+    expect(created).toHaveLength(1)
+    expect(router.state.location.pathname).toBe("/")
+  })
+
+  it("a failed create leaves the sheet open and hands nothing to onCreated", async () => {
+    const created = host(undefined, undefined, { createFails: true })
+    const handed: unknown[] = []
+    const { user, router } = renderDialog({ onCreated: (...args) => handed.push(args) })
+    await readySheet(user)
+    await user.click(createButton())
+    await waitFor(() => expect(created).toHaveLength(1))
+    expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+    expect(screen.getByRole("textbox", { name: new RegExp(m.newproject_field_name()) })).toBeInTheDocument()
+    expect(handed).toEqual([])
+    expect(router.state.location.pathname).toBe("/")
+  })
+
   it("creates the Project with its picked subject and rigs", async () => {
     const created = host()
     const { user, router } = renderDialog()
@@ -197,12 +222,12 @@ describe("New Project", () => {
       return RIGS
     })
     const { user } = renderDialog()
-    expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+    expect(await screen.findByText("PlateVault couldn't read this from the library.")).toBeInTheDocument()
     expect(screen.queryByRole("checkbox")).toBeNull()
     await user.click(screen.getByRole("button", { name: m.verb_retry() }))
     expect(await screen.findByRole("checkbox", { name: "Esprit 100" })).toBeInTheDocument()
     expect(screen.getByRole("checkbox", { name: "RedCat 51" })).toBeInTheDocument()
-    expect(screen.queryByText(m.action_failure_persistence_failure())).toBeNull()
+    expect(screen.queryByText("PlateVault couldn't read this from the library.")).toBeNull()
   })
 
   it("copies HOO's two goals into the sheet and creates the Project with those two only, adding no quality bar", async () => {
@@ -261,12 +286,12 @@ describe("New Project", () => {
       return TEMPLATES
     })
     const { user } = renderDialog()
-    expect(await screen.findByText(m.newproject_templates_failed({ reason: m.action_failure_persistence_failure() }))).toBeInTheDocument()
+    expect(await screen.findByText(m.newproject_templates_failed({ reason: "PlateVault couldn't read this from the library." }))).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: m.goal_add() }))
     await user.click(await screen.findByRole("menuitem", { name: "Ha" }))
     expect(await screen.findByRole("group", { name: m.goal_channel_goal({ channel: "Ha" }) })).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: m.verb_retry() }))
-    await waitFor(() => expect(screen.queryByText(m.newproject_templates_failed({ reason: m.action_failure_persistence_failure() }))).toBeNull())
+    await waitFor(() => expect(screen.queryByText(m.newproject_templates_failed({ reason: "PlateVault couldn't read this from the library." }))).toBeNull())
     expect(screen.getByRole("group", { name: m.goal_channel_goal({ channel: "Ha" }) })).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: m.goal_add() }))
     expect(await screen.findByRole("menuitem", { name: m.goal_from_template() })).toBeInTheDocument()
