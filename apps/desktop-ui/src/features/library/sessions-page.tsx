@@ -25,12 +25,13 @@ import { useNavigate, useSearch } from "@tanstack/react-router"
 import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { Layers } from "lucide-react"
-import type { ArchiveProgress, ExpectedSession, IssueSeverity, LibraryCleanupReport, SessionBrowseQuery, SessionSortColumn, SessionSummary } from "@/api/ipc"
+import type { ArchiveProgress, ExpectedSession, IssueSeverity, LibraryCleanupReport, SessionBrowseQuery, SessionSortColumn, SessionSummary, TrashedAsset_Serialize } from "@/api/ipc"
 import type { IssueKind } from "@/components/app/issue-copy"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Column, Facet } from "@/components/app/contracts"
 import type { TableSort } from "@/components/app/data-table"
+import { DataTable } from "@/components/app/data-table"
 import { EmptyState } from "@/components/app/feedback"
 import { useFollowLink } from "@/components/app/links"
 import { StatusBadge } from "@/components/app/status"
@@ -38,14 +39,14 @@ import { parseIssueFilter, withIssueItems } from "@/components/app/issue-actions
 import { issueCopy } from "@/components/app/issue-copy"
 import { useRowIssues } from "@/app/row-issues"
 import { ListPage } from "@/components/templates/list-page"
-import { formatCount, formatExposure, formatNight } from "@/lib/format"
+import { formatCount, formatDateTime, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { AddSessionsToProjectDialog, AddToProjectDialog, type NewProjectSheet } from "./add-to-project"
 import { readError } from "./parts"
 import { LibraryCleanupDialog, useCleanupReport } from "./library-cleanup"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { pendingSessionIds } from "./pending-work"
-import { allSessionsBrowseQuery, dashboardQuery, lastScanQuery, locationsQuery, type SessionsBrowse, sessionsBrowseQuery, sessionQuery } from "./queries"
+import { allSessionsBrowseQuery, dashboardQuery, lastScanQuery, locationsQuery, type SessionsBrowse, sessionsBrowseQuery, sessionQuery, trashedAssetsQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 
 /** The Status facet's values, as `?filter=` carries them, and the library filter each reads. */
@@ -102,6 +103,31 @@ const SORT_COLUMNS: readonly SessionSortColumn[] = ["session", "night", "filter"
 /** Newest night first: the library's own default order. */
 const DEFAULT_SORT: TableSort = { columnId: "night", direction: "desc" }
 
+/** One session's Trashed frames (LIB-AC-19): the file, its last-observed metadata and the operation that trashed it. */
+function TrashedFrames({ sessionId, label }: { sessionId: string; label: string }) {
+  const m = useMessages()
+  const read = useQuery(trashedAssetsQuery(sessionId))
+  const columns: Column<TrashedAsset_Serialize>[] = [
+    { id: "file", header: m.sessions_trashed_file(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (t) => t.asset.relativePath.display, cell: (t) => t.asset.relativePath.display },
+    { id: "filter", header: m.run_field_filter(), sortValue: (t) => t.asset.observed.filter ?? "", cell: (t) => t.asset.observed.filter ?? "–" },
+    { id: "exposure", header: m.run_field_exposure(), align: "right", sortValue: (t) => t.asset.observed.exposureSeconds ?? 0, cell: (t) => (t.asset.observed.exposureSeconds !== null ? formatExposure(t.asset.observed.exposureSeconds) : "–") },
+    { id: "observed", header: m.sessions_trashed_observed(), sortValue: (t) => t.asset.lastObservedAt, cell: (t) => formatDateTime(t.asset.lastObservedAt) },
+    { id: "trashedAt", header: m.sessions_trashed_at(), sortValue: (t) => t.episode.trashedAt, cell: (t) => formatDateTime(t.episode.trashedAt) },
+    { id: "operation", header: m.sessions_trashed_operation(), truncate: true, sortValue: (t) => t.episode.storageOperationId, cell: (t) => t.episode.storageOperationId },
+  ]
+  return (
+    <DataTable
+      label={label}
+      rows={read.data ?? []}
+      columns={columns}
+      getRowId={(t) => t.asset.id}
+      scroll="none"
+      loading={read.isPending}
+      error={read.error ? { message: readError(m, read.error), onRetry: () => void read.refetch() } : undefined}
+    />
+  )
+}
+
 export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const m = useMessages()
   const follow = useFollowLink()
@@ -152,10 +178,15 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
     sort: { column: SORT_COLUMNS.find((c) => c === sort.columnId) ?? "night", descending: sort.direction === "desc" },
     group: groupBy,
   }
-  const browse = useQuery({ ...sessionsBrowseQuery(browseArgs), enabled: !pending || pendingIds !== null, placeholderData: keepPreviousData })
+  const browse = useQuery({ ...(pending ? allSessionsBrowseQuery(browseArgs) : sessionsBrowseQuery(browseArgs)), enabled: !pending || pendingIds !== null, placeholderData: keepPreviousData })
   const issues = useRowIssues()
-  // Row membership in the library's three counts: the same filtered reads the Status facet lists. Pending work counts every session, so its membership reads every page too.
-  const memberQuery = (status: SessionsBrowse["status"]) => (pending ? allSessionsBrowseQuery({ status }) : sessionsBrowseQuery({ status }))
+  const read = browse.data
+  // The rows, total, group totals and facet counts are the library's, whatever link narrowed them.
+  const rows = read?.rows ?? []
+  const total = read?.total ?? 0
+  // Row membership in the library's three counts, read for the rows on screen only and to the last page: a row's Restore never depends on its place in a Status list.
+  const rowIds = rows.map((s) => s.session.id)
+  const memberQuery = (status: SessionsBrowse["status"]) => ({ ...allSessionsBrowseQuery({ status, sessionIds: rowIds }), enabled: rowIds.length > 0, placeholderData: keepPreviousData })
   const members = [
     ["needs-target", useQuery(memberQuery("needs_target")).data],
     ["not-in-project", useQuery(memberQuery("not_in_any_project")).data],
@@ -184,10 +215,6 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
       search: (prev: Search) => Object.fromEntries(Object.entries({ ...prev, ...patch }).filter(([, v]) => v !== undefined && v !== "" && !(Array.isArray(v) && v.length === 0))),
       replace: true,
     })
-  const read = browse.data
-  // The rows, total, group totals and facet counts are the library's, whatever link narrowed them.
-  const rows = read?.rows ?? []
-  const total = read?.total ?? 0
   // A saved rig the library does not list (a stale link) is dropped from the URL once the facet is read.
   const rigOptions = read?.facets.rig ?? []
   useEffect(() => {
@@ -296,6 +323,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
         rowLabel: (s) => sessionLabel(m, s.session),
         // The library orders the rows and their groups; the table keeps that order.
         ordered: true,
+        expand: filter === "trashed" ? { render: (s) => <TrashedFrames sessionId={s.session.id} label={sessionLabel(m, s.session)} /> } : undefined,
         sort,
         onSortChange: setSort,
         rowActions: (s) =>

@@ -116,7 +116,7 @@ const sent: SessionBrowseQuery[] = []
 const main = () => sent.filter((q) => q.sort !== undefined).at(-1)
 
 /** The mock library over `fixtures`; `reply` overrides what a browse read answers (a test that wants a response of its own). */
-function library(fixtures: Fixture[], reply?: (query: SessionBrowseQuery) => SessionBrowse, extra?: (command: string) => unknown) {
+function library(fixtures: Fixture[], reply?: (query: SessionBrowseQuery) => SessionBrowse, extra?: (command: string, args?: unknown) => unknown) {
   sent.length = 0
   mockIPC((command, args) => {
     if (command === "plugin:event|listen") return 1
@@ -133,7 +133,7 @@ function library(fixtures: Fixture[], reply?: (query: SessionBrowseQuery) => Ses
       if (f) Object.assign(f, command === "library_dismiss_issue" ? { issued: false, dismissed: true } : { issued: true, dismissed: false })
       return null
     }
-    const given = extra?.(command)
+    const given = extra?.(command, args)
     if (given !== undefined) return given
     if (command === "library_issues") return issuesOf(fixtures)
     if (command === "library_list_locations" || command === "library_list_operations") return []
@@ -520,5 +520,53 @@ describe("Sessions › Dismiss and Restore refresh the browse (063 FR-032-AC-01)
     // The restored session leaves the dismissed view without navigating away.
     await screen.findByText(m.issues_none())
     expect(screen.queryAllByRole("rowheader")).toHaveLength(0)
+  })
+})
+
+describe("Sessions › nothing is cut at 500 or lost from Trashed (r3)", () => {
+  const MANY = Array.from({ length: 501 }, (_, i) => fx(uuid(i + 1), RED, { lists: ["needs_target"], dismissed: true }))
+  const count = { id: "needs-target", fingerprint: "fp-needs-target", kind: "needs-target", severity: "warning", count: 501, bytes: null, name: null, owner: { kind: "library" }, page: { kind: "sessions" }, dismissable: true }
+
+  it("offers Restore on member 501 of a dismissed Library issue", async () => {
+    library(MANY, undefined, (command) => (command === "library_issues" ? { issues: [], dismissed: [count], counts: { danger: 0, warning: 0, info: 0 }, pages: [] } : undefined))
+    const { user } = renderAt(`/sessions?issues=dismissed&q=${uuid(501)}`)
+    await waitFor(() => expect(dataRows()).toHaveLength(1))
+    await rowMenu(user)
+    expect(await screen.findByRole("menuitem", { name: /^Restore issue/ })).toBeInTheDocument()
+  })
+
+  it("lists all 501 Pending work matches, reading past the first page", async () => {
+    const all = Array.from({ length: 501 }, (_, i) => fx(uuid(i + 1), RED))
+    const pending = (f: Fixture) => ({ session: summary(f), actions: [] })
+    library(all, undefined, (command) => (command === "home_dashboard" ? { topLine: { needsTarget: 501, notInAnyProject: 0, needsCalibration: 0 }, newSessions: { needsTarget: all.map(pending), notInProject: [], unreviewed: [], readyToAdd: [] } } : undefined))
+    renderAt("/sessions?pending=1")
+    expect(await screen.findByText(new RegExp(m.sessions_light_count({ count: 501 })))).toBeInTheDocument()
+    // The table is virtualised: the summary and the second page read prove all 501 were read.
+    expect(sent.some((q) => q.sort !== undefined && q.offset === 500)).toBe(true)
+  })
+
+  it("shows a Trashed session's frames with their last-observed metadata and trashing operations, and no other rig's", async () => {
+    const frame = (id: string, session: string, operation: string) => ({
+      asset: { id, relativePath: { encoding: "unix-bytes", payload: [], display: `Lights/${id}.fits` }, observed: { filter: "Ha", exposureSeconds: 300 }, lastObservedAt: "2026-09-12T22:00:00Z" },
+      sessionId: session,
+      episode: { assetId: id, storageOperationId: operation, sha256: "ab", trashedAt: "2026-10-01T10:00:00Z", putBackAt: null },
+    })
+    const frames = [frame("f1", "t", "op-clean-1"), frame("f2", "t", "op-clean-2"), frame("fe", "te", "op-esprit")]
+    library([fx("t", RED, { trashedOnly: true }), fx("te", ESP, { trashedOnly: true })], undefined, (command, args) => {
+      if (command !== "library_trashed_assets") return undefined
+      const { sessionId } = args as { sessionId: string | null }
+      return frames.filter((f) => sessionId === null || f.sessionId === sessionId)
+    })
+    const { user } = renderAt(`/sessions?filter=trashed&rig=${RED.equipmentId}`)
+    await waitFor(() => expect(dataRows()).toHaveLength(1))
+    await user.click(within(dataRows()[0] as HTMLElement).getAllByRole("button", { expanded: false }).find((b) => b.getAttribute("aria-haspopup") === null) as HTMLElement)
+    expect(await screen.findByText("Lights/f1.fits")).toBeInTheDocument()
+    expect(screen.getByText("Lights/f2.fits")).toBeInTheDocument()
+    expect(screen.getByText("op-clean-1")).toBeInTheDocument()
+    expect(screen.getByText("op-clean-2")).toBeInTheDocument()
+    expect(screen.getByRole("columnheader", { name: new RegExp(m.sessions_trashed_observed()) })).toBeInTheDocument()
+    // The session row's own filter and one per frame.
+    expect(screen.getAllByText("Ha")).toHaveLength(3)
+    expect(screen.queryByText("Lights/fe.fits")).toBeNull()
   })
 })

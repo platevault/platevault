@@ -12,7 +12,7 @@
  * durable status.
  */
 import { queryOptions, type QueryClient, type QueryKey } from "@tanstack/react-query"
-import { type ActionResult, data, type ImportListState, type LibraryCommand, library, type SessionBrowseQuery, type SessionBrowse as SessionBrowseRead } from "@/api/ipc"
+import { type ActionResult, data, type ImportListState, type LibraryCommand, library, type SessionBrowseQuery, type SessionBrowse as SessionBrowseRead, type TrashedAsset_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 
 /** How many sessions one Sessions read lists; the page names the rest it does not show. */
@@ -48,6 +48,19 @@ export const allSessionsBrowseQuery = (browse: SessionsBrowse) =>
         last = page.rows.length
       }
       return { ...first, rows }
+    },
+  })
+/** Every Trashed frame of one session (LIB-AC-19): the IPC pages by offset, so pages are read until one comes back short. */
+export const trashedAssetsQuery = (sessionId: string) =>
+  queryOptions({
+    queryKey: libraryKey("libraryTrashedAssets", sessionId, 0, Number.MAX_SAFE_INTEGER),
+    queryFn: async () => {
+      const all: TrashedAsset_Serialize[] = []
+      for (;;) {
+        const page = await data(library.libraryTrashedAssets(sessionId, all.length, SESSION_PAGE))
+        all.push(...page)
+        if (page.length < SESSION_PAGE) return all
+      }
     },
   })
 /** Every session of `filter`, read page by page until a short page: Pending work counts all of them, so its list must hold all of them. */
