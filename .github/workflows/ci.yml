@@ -1,8 +1,11 @@
 name: CI
 
 # Feature 037 — automated real-stack verification on every change.
-# - integration: Layer-1 real-backend integration + lint + bindings-drift gate,
-#   REQUIRED on Windows, Linux, and macOS (FR-012).
+# - Unit + integration (L1+L2): real-backend integration + lint + bindings-drift
+#   gates, split into parallel Linux jobs behind one required aggregate context
+#   (the `integration` job). Pull requests, the merge queue and main run on
+#   ubuntu-latest only; Windows and macOS run before a release, in
+#   platform-tests.yml (called by release-candidate.yml).
 # - ui-e2e: fast mock-mode Playwright UI regression.
 # Real UI->IPC->backend E2E (thirtyfour + cargo-nextest) lives in e2e.yml and
 # runs on ALL three OS via tauri-plugin-webdriver (Choochmeque) embedded in
@@ -19,8 +22,8 @@ name: CI
 # UI, the checks API and to automated pollers. A job skipped by a job-level
 # `if:` concludes `skipped` — a distinct conclusion that still lets a docs-only
 # PR merge. Step-level `if:` is legitimate only where the job as a whole still
-# runs real work (the `integration` matrix interleaves a Rust lane and a
-# frontend lane; its job-level gate fires only when BOTH lanes are idle).
+# runs real work (`rust-guards` interleaves a format step with the ratchets; its
+# job-level gate fires only when both the Rust and scripts lanes are idle).
 
 # Least-privilege GITHUB_TOKEN. Without this block the token inherits the
 # repository or organisation default, which may grant write scopes these jobs
@@ -107,7 +110,7 @@ jobs:
   #               change, OR any force_full trigger).
   #   docs_only — informational: the change touched only docs and nothing that
   #               drives Rust or frontend. No longer used as a gate; consumed
-  #               by the integration-idle step output for diagnostics.
+  #               by the Linux gate jobs for diagnostics.
   #   scripts   — a scripts/** change (drives the DB-boundary ratchet).
   #   all_files — CSV of every changed path, consumed by the changed-crate
   #               scoping step for `cargo test -p`.
@@ -261,6 +264,8 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/ci/test-decide-lanes.sh
+          bash scripts/ci/test-check-gates.sh
+          bash scripts/ci/test-rust-selection.sh
           bash scripts/ci/decide-lanes.sh | tee -a "$GITHUB_OUTPUT"
 
       # This job is the only one with no gate, which is what the guard needs: a
@@ -270,411 +275,317 @@ jobs:
       - name: Workflows visible to ignore-respecting scanners
         run: bash scripts/check-github-not-ignored.sh
 
-  # Three lanes share this matrix (Rust, frontend, scripts), each with its own
-  # step-level gate, so it is NOT split into separate jobs. The job-level gate
-  # below fires only when ALL lanes are idle -- the case where the job had
-  # nothing to do at all, handled by the `integration-idle` shim so the required
-  # contexts still appear.
+  # ---------------------------------------------------------------------------
+  # Linux-only CI, split into parallel jobs.
   #
-  # `scripts` must appear here as well as on the ratchet steps: those steps gate
-  # on it, so without it a scripts-only PR skips this job entirely and silently
-  # bypasses every ratchet it was meant to trigger.
+  # Pull requests, the merge queue and pushes to main run on ubuntu-latest only.
+  # Windows and macOS run before a release, in platform-tests.yml, which
+  # release-candidate.yml calls for every candidate (owner ruling 2026-12-17: the
+  # queue was waiting on a 33 min Windows leg and a 61 min macOS leg).
   #
-  # Per-leg work is asymmetric, and deliberately so. `Rust tests` is the only
-  # step that must run on all three platforms (real SQLite, real migrations,
-  # per-OS path semantics). Every frontend step and every OS-agnostic Rust step
-  # (fmt, clippy, doctests, generated drift, the ratchets) is Linux-only, so a
-  # frontend-only change leaves the macOS and Windows legs with no real work.
-  # Those legs then run the explicit no-op notice step at the end of this job
-  # rather than reporting a bare green that looks like it tested something.
-  integration:
-    name: Unit + integration (L1+L2) — ${{ matrix.os }}
+  # The old single `integration` job ran every Linux gate in sequence (38 min).
+  # Each gate is its own job now, so wall time is the slowest job, not the sum:
+  #
+  #   changes -+- rust-guards       fmt, grep ratchets, dev-surface guard
+  #            +- clippy            both clippy runs
+  #            +- release-check     release-only code + context-menu guard
+  #            +- rust-tests (x6)   hash shards, each building its own slice
+  #            +- rust-selection    the whole selection was not empty by accident
+  #            +- rust-doctests
+  #            +- catalog-xvfb      catalog owner tests under Xvfb
+  #            +- mcp-bridge        MCP bridge tests under Xvfb (e2e + dev-tools)
+  #            +- generated-drift   just check-generated
+  #            +- contracts-drift   just check-contracts-ts (no Rust lane)
+  #            +- frontend-lint
+  #            +- frontend-typecheck  typecheck + build + bundle size
+  #            +- frontend-tests (x4) vitest shards
+  #            +- frontend-workspace-tests  packages and desktop-ui
+  #            +- ...
+  #   all of the above -- integration  the required aggregate, see below
+  #
+  # Every gate that ran before still runs, with the same condition. Each job
+  # skips at JOB level when its lane is idle (never step by step; see the header
+  # for why), and `integration` turns the set into one required context.
+  # ---------------------------------------------------------------------------
+
+  # Fast greps and formatting. No compile, so no rust-cache. fetch-depth 2: the
+  # `Dead-caller ratchet` step below needs HEAD~1 on a main push, where
+  # `origin/main` is the commit just pushed and the ratchet's merge base is HEAD
+  # itself. The default depth-1 checkout has no HEAD~1 and the ratchet fails
+  # closed. Matches `dead-caller-main`.
+  rust-guards:
+    name: Rust guards (fmt + ratchets)
     needs: changes
-    if: >-
-      needs.changes.outputs.rust == 'true' || needs.changes.outputs.frontend == 'true' ||
-      needs.changes.outputs.scripts == 'true' || needs.changes.outputs.spec_contracts == 'true'
-    strategy:
-      fail-fast: false # report each platform distinctly (FR-011)
-      matrix:
-        # PRs run the Linux leg only; the merge queue and main run all three.
-        # On a PR `integration-idle` publishes the windows and macos contexts.
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    # `scripts` arms the ratchets too: a scripts-only edit that weakens one must
+    # run it against itself.
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      # fetch-depth 2: the `Dead-caller ratchet` step below needs HEAD~1 on a main
-      # push, where `origin/main` is the commit just pushed and the ratchet's
-      # merge base is HEAD itself. The default depth-1 checkout has no HEAD~1 and
-      # the ratchet fails closed. Matches `dead-caller-main`.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
-
-      # Tauri's desktop_shell crate needs system webview libs to build on Linux.
-      # xvfb: the catalog-owner process tests build the real GUI (step below).
-      - name: Install Tauri Linux system deps
-        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
-        timeout-minutes: 11
-        run: bash scripts/install-tauri-linux-deps.sh libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev xvfb
-
-      # `scripts` arms this too: the dev-surface guard below resolves the cargo
-      # feature graph, so a scripts-only PR that edits the guard still needs the
-      # pinned toolchain to run it against itself.
-      - uses: dtolnay/rust-toolchain@1.99.0
-        if: >-
-          needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true'
+      - uses: ./.github/actions/rust-setup
         with:
-          components: rustfmt, clippy
+          shared-key: ci-guards-v1
+          cache: 'false'
+          components: rustfmt
+          tools: just
 
-      # shared-key lets jobs on the same OS reuse one warm cache. cache-on-failure
-      # is intentionally left at its default (false): a cancelled or killed job
-      # (e.g. from this workflow's cancel-in-progress concurrency group) can leave
-      # a torn/partial target/ dir, and saving that on failure/cancellation poisons
-      # the shared cache for every subsequent PR that restores it. On Windows this
-      # previously manifested as a permanently-cached, half-linked
-      # `commands-*.exe` failing every run with STATUS_ENTRYPOINT_NOT_FOUND
-      # (0xc0000139) until the cache key below was bumped to escape it.
-      # If this key is ever bumped again to escape a similarly poisoned cache,
-      # also purge the stale `v0-rust-rust-windows-latest-*` entries via
-      # `gh cache list` / `gh cache delete` so open PRs stop restoring them.
-      - uses: Swatinem/rust-cache@v2
-        if: needs.changes.outputs.rust == 'true'
-        with:
-          shared-key: "rust-${{ matrix.os }}-v2"
-
-      - uses: pnpm/action-setup@v6
-        if: >-
-          needs.changes.outputs.rust == 'true' || needs.changes.outputs.frontend == 'true' ||
-          needs.changes.outputs.spec_contracts == 'true'
-        with:
-          version: 11.17.0
-
-      - uses: actions/setup-node@v4
-        if: >-
-          needs.changes.outputs.rust == 'true' || needs.changes.outputs.frontend == 'true' ||
-          needs.changes.outputs.spec_contracts == 'true'
-        with:
-          node-version: 24
-          cache: pnpm
-
-      # `just` drives the DB-boundary ratchet, the generated-drift gate, and the
-      # no-Rust contract-declaration drift gate below. That last one runs on the
-      # frontend and spec-contract lanes, so gating this install on `rust` alone
-      # left it calling a `just` that was never installed.
-      #
-      # On Windows, `just` and `nextest` are installed by the pwsh step below,
-      # and install-action is not used at all. The windows-2025-vs2026 image
-      # (windows-latest from 2026-12) ships no `unzip`, and install-action
-      # starts Bash for every tool (action.yml runs main.sh), which fails there
-      # with a misleading "bash startup failure" error.
-      # shortcut: pinned just and nextest versions, bump by hand; drop this
-      # step once taiki-e/install-action#2079 lands or the image regains unzip.
-      - name: Install just and nextest (Windows, no Bash)
-        if: >-
-          runner.os == 'Windows' && (
-          needs.changes.outputs.rust == 'true' || needs.changes.outputs.frontend == 'true' ||
-          needs.changes.outputs.spec_contracts == 'true')
-        shell: pwsh
-        env:
-          JUST_VERSION: 1.59.0
-          # From casey/just SHA256SUMS for 1.59.0; matches install-action's manifest.
-          JUST_SHA256: 9c5463e2d0974e31bee71346aa5cbf19167de1585a4abc1bae7b3b04604ea9c0
-          NEXTEST_VERSION: 0.9.152
-          # From the release's cargo-nextest-0.9.152-x86_64-pc-windows-msvc.sha256.
-          NEXTEST_SHA256: cc6bf4b6a7ac18e462cd6c9bae67e26921b888249c2988c6acabf3df387ed9d6
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $name = "just-$env:JUST_VERSION-x86_64-pc-windows-msvc.zip"
-          $zip = Join-Path $env:RUNNER_TEMP $name
-          Invoke-WebRequest -Uri "https://github.com/casey/just/releases/download/$env:JUST_VERSION/$name" -OutFile $zip
-          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
-          if ($hash -ne $env:JUST_SHA256) { throw "just checksum mismatch: got $hash, want $env:JUST_SHA256" }
-          $dir = Join-Path $env:RUNNER_TEMP 'just-bin'
-          Expand-Archive -Path $zip -DestinationPath $dir -Force
-          Add-Content -Path $env:GITHUB_PATH -Value $dir
-          & (Join-Path $dir 'just.exe') --version
-
-          $name = "cargo-nextest-$env:NEXTEST_VERSION-x86_64-pc-windows-msvc.zip"
-          $zip = Join-Path $env:RUNNER_TEMP $name
-          Invoke-WebRequest -Uri "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$env:NEXTEST_VERSION/$name" -OutFile $zip
-          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
-          if ($hash -ne $env:NEXTEST_SHA256) { throw "nextest checksum mismatch: got $hash, want $env:NEXTEST_SHA256" }
-          $dir = Join-Path $env:RUNNER_TEMP 'nextest-bin'
-          Expand-Archive -Path $zip -DestinationPath $dir -Force
-          Add-Content -Path $env:GITHUB_PATH -Value $dir
-          & (Join-Path $dir 'cargo-nextest.exe') nextest --version
-
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
-        if: >-
-          runner.os != 'Windows' && (
-          needs.changes.outputs.rust == 'true' || needs.changes.outputs.frontend == 'true' ||
-          needs.changes.outputs.spec_contracts == 'true')
-        with:
-          tool: just,nextest
-
-      - name: Install JS deps
-        if: >-
-          needs.changes.outputs.rust == 'true' || needs.changes.outputs.frontend == 'true' ||
-          needs.changes.outputs.spec_contracts == 'true'
-        run: pnpm install --frozen-lockfile
-
-      # Vite's dependency-optimizer output. Restored AFTER `pnpm install`
-      # because it lives inside `node_modules/`, which the install recreates.
-      #
-      # Without it every run pays a cold optimize+transform for all ~200 test
-      # files at once. That storm is not merely slow: vitest's `testTimeout`
-      # clock starts when a test is scheduled, not when it gets a worker, so
-      # a cold run charges queue time against unrelated tests and fails them
-      # on timeout (observed locally: 21s transform vs the 15s timeout, two
-      # suites red; both pass in isolation and pass warm).
-      #
-      # Vite validates this cache against its own hash of the lockfile and
-      # config and re-optimizes on mismatch, so a stale restore degrades to
-      # today's cold behaviour rather than serving wrong modules. The key
-      # mirrors those same inputs so the common case is a clean hit.
-      # Linux-only, matching the vitest step this cache exists to warm.
-      - name: Cache Vite transform/deps output
-        if: runner.os == 'Linux' && needs.changes.outputs.frontend == 'true'
-        uses: actions/cache@v4
-        with:
-          path: apps/desktop/node_modules/.vite
-          key: vite-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'apps/desktop/vite.config.ts', 'apps/desktop/vitest.config.ts') }}
-          restore-keys: |
-            vite-${{ runner.os }}-
-
-      # --- Fast checks first (FR-012) ---
-      # Keep locale parity as a named CI gate, independent of the broader lint
-      # summary. The check is fast and its failure tells a catalogue author
-      # exactly which missing or orphaned keys must be corrected.
-      - name: Locale catalogue parity
-        if: needs.changes.outputs.frontend == 'true' && matrix.os == 'ubuntu-latest'
-        run: pnpm --filter @astro-plan/desktop run lint:i18n-drift
-
-      # Frontend lint gate: Biome (format check + syntactic rules) first, then
-      # the slimmed ESLint layer Biome cannot replicate — the spec-046
-      # `alm/no-user-string` i18n rule (fails the build on any NEW hardcoded
-      # user-facing string, SC-001/SC-002, gated through
-      # scripts/check-eslint-baseline.mjs + eslint-alm-baseline.txt so
-      # pre-existing violations drain via the refactor sweep instead of
-      # blocking every PR), type-aware typescript-eslint, react-hooks,
-      # jsx-a11y, and the inline-style ban — then stylelint, which is the only
-      # tool in the repo that parses CSS (Biome's includes are scoped to
-      # `src/**/*.{ts,tsx,js,jsx}`), then the design-token guard
-      # (check-tokens.sh) and the i18n catalog lint
-      # (check-i18n-catalog.mjs: raw `{code}` interpolation + duplicate
-      # catalog values, same baseline-drain pattern).
-      #
-      # Linux-only: Biome, ESLint, stylelint and the token/i18n scripts read
-      # `.ts`/`.tsx`/`.css`, all pinned to `eol=lf` in .gitattributes, so no rule
-      # can reach a per-OS difference.
-      - name: Frontend lint (Biome + ESLint gates + stylelint + tokens)
-        if: runner.os == 'Linux' && needs.changes.outputs.frontend == 'true'
-        run: pnpm --filter @astro-plan/desktop run lint
-
-      # Unused exports fail here; circular imports already fail in `lint`
-      # (check-circular.mjs). knip needs the generated paraglide modules.
-      - name: Unused exports (knip)
-        if: needs.changes.outputs.frontend == 'true'
-        run: |
-          pnpm --filter @astro-plan/desktop run i18n:compile
-          pnpm --filter @astro-plan/desktop run knip
-
-      # `tests/` is outside the pnpm workspace globs (`apps/*`, `packages/*`),
-      # so `pnpm -r lint` never reaches it and `apps/desktop/biome.json` scopes
-      # itself to `src/**`. Without this step the E2E suite is unlinted and
-      # unformatted. Runs off the root biome.json, which is scoped to `tests/**`
-      # so it cannot shadow the nested desktop config.
-      - name: Test-suite lint (Biome over tests/)
-        if: runner.os == 'Linux' && needs.changes.outputs.frontend == 'true'
-        run: pnpm run lint:tests
-
-      - name: Desktop UI composition and localisation lint
-        if: runner.os == 'Linux' && needs.changes.outputs.frontend == 'true'
-        run: pnpm --filter @platevault/desktop-ui lint
-
-      - name: Desktop UI lint rule tests
-        if: runner.os == 'Linux' && needs.changes.outputs.frontend == 'true'
-        run: pnpm --filter @platevault/desktop-ui test:lint-rules
-
-      - name: Desktop UI theme contrast
-        if: runner.os == 'Linux' && needs.changes.outputs.frontend == 'true'
-        run: pnpm --filter @platevault/desktop-ui themes:check
-
-      # Formatting is OS-agnostic; running it on all 3 legs is pure redundancy.
       # `cargo fmt` only walks `mod` declarations, so it never reaches
       # bootstrap/specta.rs, which is `include!`d rather than `mod`-declared
       # (see that file's header). Check it explicitly so it cannot drift.
       - name: Rust format
-        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
+        if: needs.changes.outputs.rust == 'true'
         run: |
           cargo fmt --all --check
           rustfmt --edition 2021 --check apps/desktop/src-tauri/src/bootstrap/specta.rs
 
-      # Self-test the changed-crate scoping helper's mapping/closure logic
-      # (runs once, on Linux, under the Rust lane).
+      # Self-test the changed-crate scoping helper's mapping/closure logic.
       - name: Affected-crates helper self-test
-        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
+        if: needs.changes.outputs.rust == 'true'
         run: bash scripts/ci-affected-crates.sh --self-test
 
-      # DB boundary ratchet (parked in PR #384, wired in here): fails if raw
-      # sqlx query/exec sites outside crates/persistence/db exceed the
-      # checked-in baseline. Pure grep, no compile — runs once on Linux only
-      # per the design doc's guidance (docs/development/persistence-layer-hardening.md).
-      # Gated to run whenever Rust or scripts change (skipped on docs-only).
+      # DB boundary ratchet: fails if raw sqlx query/exec sites outside
+      # crates/persistence/db exceed the checked-in baseline. Pure grep, no
+      # compile (docs/development/persistence-layer-hardening.md).
       - name: DB boundary ratchet
-        if: runner.os == 'Linux' && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true')
         run: just db-boundary
 
       # Dead-caller ratchet: fails if a module-level `pub fn` in crates/ has no
       # production caller. rustc's dead_code lint does not fire on `pub` items
       # in a lib crate, which is how #712, #879 and #943 shipped fully tested
-      # but never invoked. Pure grep, no compile — same Linux-only gating as the
-      # DB boundary ratchet above. The script self-tests its own detector before
+      # but never invoked. The script self-tests its own detector before
       # reporting success, so a green result cannot be vacuous.
       - name: Dead-caller ratchet
-        if: runner.os == 'Linux' && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true')
         run: just dead-callers
 
-      # Hot-read ratchet: fails if per-operation hot-read call sites in
-      # crates/app/inbox/, crates/app/core/src/plan_apply/, and watcher.rs
-      # exceed the checked-in baseline (GF-23/GF-24). Pure grep, no compile —
-      # same Linux-only gating as the DB boundary and dead-caller ratchets.
+      # Hot-read ratchet (GF-23/GF-24): per-operation hot-read call sites in
+      # crates/app/inbox/, crates/app/core/src/plan_apply/ and watcher.rs must
+      # not exceed the checked-in baseline.
       - name: Hot-read ratchet
-        if: runner.os == 'Linux' && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true')
         run: just hot-read
 
       # Lifecycle string-comparison ratchet: sealed at zero raw
       # `.lifecycle == "..."` comparisons in production Rust (#1534, #1556).
-      # Local-only until now, so raw comparisons could reach main through CI.
-      # Pure grep, no compile — same Linux-only gating as the ratchets above.
       - name: Lifecycle string ratchet
-        if: runner.os == 'Linux' && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true')
         run: just lifecycle-strings
 
       # Test-target declaration guard: every *.rs at the root of tests/contract/
       # must have a [[test]] entry. Cargo auto-discovery only reaches
       # `<pkg>/tests/*.rs`, so an undeclared file there compiles never and
-      # asserts nothing — three sat that way for two months.
+      # asserts nothing.
       - name: Test-target declaration guard
-        if: runner.os == 'Linux' && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true')
         run: just test-targets
 
-      # .pv-* selector ratchet: sealed at zero class selectors in e2e test
-      # files (Playwright TS under tests/e2e/ and Rust journeys under
-      # crates/e2e-tests/), which the eslint alm/require-root-testid rule
-      # cannot reach.
-      #
-      # Gated on rust/scripts only, NOT frontend: `just` is installed under the
-      # rust lane alone, so a `|| frontend` clause here makes a PR touching only
-      # apps/desktop/src/** run this step with no `just` on PATH. Both scanned
-      # trees (tests/e2e/, crates/e2e-tests/) match the `rust` filter via
-      # `tests/**` and `crates/**`, so the frontend clause added no coverage.
+      # .pv-* selector ratchet: sealed at zero class selectors in e2e test files
+      # (Playwright TS under tests/e2e/ and Rust journeys under
+      # crates/e2e-tests/), which the eslint alm/require-root-testid rule cannot
+      # reach.
       - name: .pv-* selector ratchet
-        if: runner.os == 'Linux' && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true')
         run: just pv-selector-ratchet
 
-      # Compilation warnings/lints are OS-agnostic; running clippy on all 3 legs
-      # is pure redundancy — the nextest step below builds the workspace anyway.
+      # The release gate runs this too, but only on release-please branches and
+      # tags, so a change that ships the dev surface would reach main unobserved.
+      - name: Dev surface absent from a default-feature build
+        run: bash scripts/check-dev-surface-absent.sh
+
+  # Compilation warnings and lints are OS-agnostic.
+  clippy:
+    name: Clippy (workspace + dev-tools)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-clippy-v1
+          system-deps: 'true'
+          components: clippy
+
       - name: Clippy (workspace, all targets, deny warnings)
-        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       # The default workspace clippy above never enables `dev-tools`, so the
-      # developer-mode surface (apps/desktop/src-tauri/src/commands/dev.rs)
-      # was linted by nobody and four lints rotted unseen (#1165). Release
-      # binaries still omit `dev-tools` (see .claude/rules/21-astro-monorepo.md)
-      # — this step only adds lint coverage for the daily developer build, it
-      # does not touch the release build path. Same OS-agnostic reasoning as
-      # the step above, so Linux-only here too.
+      # developer-mode surface (apps/desktop/src-tauri/src/commands/dev.rs) was
+      # linted by nobody and four lints rotted unseen (#1165). Release binaries
+      # still omit `dev-tools`; this only adds lint coverage for the daily
+      # developer build.
       - name: Clippy (desktop_shell, dev-tools feature, deny warnings)
-        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
         run: cargo clippy -p desktop_shell --features dev-tools --all-targets -- -D warnings
 
-      # --- L1 (isolated units) + L2 (real-backend integration) ---
-      # No standalone `cargo build --workspace` step: clippy --all-targets
-      # (above, Linux) and nextest (below, every OS) each already build every
-      # target they need, so a dedicated build step only duplicated work.
-      # Clippy is Linux-only above, so Windows loses its only all-targets
-      # compile check of non-test code ([[bin]]s, examples) — nextest only
-      # builds through the cfg(test) harness. This repo has real history of
-      # Windows-only bin-vs-test-binary divergence (tauri-build manifest
-      # embed regression -> 0xc0000139), so restore cheap bin-target coverage
-      # on Windows specifically. macOS stays descoped (no comparable history).
-      - name: Windows workspace check (all targets)
-        if: runner.os == 'Windows' && needs.changes.outputs.rust == 'true'
-        run: cargo check --workspace --all-targets
-
-      # The workspace check above builds default features only. The MCP bridge
-      # (`dev-tools`) and tauri-plugin-webdriver (`e2e`) both call WebView2 COM
-      # through their own webview2-com/windows versions. Before this step,
-      # nothing compiled them on Windows before merge: the dev-tools clippy
-      # step is Linux-only, and e2e.yml builds `--features e2e` on Windows only
-      # on main pushes and manual dispatch. The tauri 2.12 bump (#1793) moved
-      # tauri to webview2-com 0.39 and broke both on Windows while every PR
-      # check stayed green.
-      - name: Windows desktop_shell check (e2e + dev-tools features)
-        if: runner.os == 'Windows' && needs.changes.outputs.rust == 'true'
-        run: cargo check -p desktop_shell --features e2e,dev-tools
-
-      # The release-only plugin registration (`cfg(not(debug_assertions))`) is
-      # never compiled by the debug steps above. Linux has the Tauri system libs.
+  # The release-only plugin registration (`cfg(not(debug_assertions))`) is never
+  # compiled by the debug jobs. Linux has the Tauri system libs.
+  release-check:
+    name: Release desktop_shell check
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-release-check-v1
+          system-deps: 'true'
+      # The guard probe loads jsdom from node_modules.
+      - uses: ./.github/actions/js-setup
       - name: Release desktop_shell check (release-only code)
-        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
         run: cargo check -p desktop_shell --release --locked
-
       - name: Release context-menu guard probe (header + row)
-        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
         run: node --test apps/desktop/src-tauri/tests/context_menu_guard.test.mjs
 
-      # Scope `cargo test` to the changed workspace members plus their
-      # reverse-dependency closure (see scripts/ci-affected-crates.sh). Any
-      # force_full trigger (Cargo.lock, workflows, …) or a rust-relevant file
-      # outside every member yields the full-workspace fallback. Build/clippy
-      # stay workspace-wide — conservative: when in doubt, run more.
-      - name: Rust tests (L1+L2 — real SQLite, real migrations)
-        if: needs.changes.outputs.rust == 'true'
+  # --- L1 (isolated units) + L2 (real-backend integration) ---
+  #
+  # Six hash shards, each building and running its slice. Measured on this PR's
+  # first run: compiling every test binary took 13 min cold, and a nextest
+  # archive of them was 4.9 GB, so sharing it cost each shard about 5 min to
+  # download and extract before it ran a test. Building in the shard instead
+  # needs only the shared rust-cache (key ci-rust-tests-v1, filled by main's
+  # push run): a warm shard recompiles just the changed crates, a cold one
+  # recompiles everything, in parallel with the other five.
+  #
+  # Scope the run to the changed workspace members plus their
+  # reverse-dependency closure (see scripts/ci-affected-crates.sh). Any
+  # force_full trigger (Cargo.lock, workflows, ...) or a rust-relevant file
+  # outside every member yields the full-workspace fallback.
+  #
+  # nextest --profile ci: fail-fast off (report every failing leg), JUnit output,
+  # and retries=2 scoped to the real-SQLite integration binaries only (see
+  # .config/nextest.toml). Unit tests are not retried.
+  #
+  # `hash:N/M` partitions by a hash of binary id and test name, so the tests
+  # spread evenly whatever their binary. `count:` round-robins inside each
+  # binary and would put every single-test binary in shard 1 (see e2e.yml).
+  rust-tests:
+    name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/6)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-rust-tests-v1
+          system-deps: 'true'
+          tools: nextest
+      # Some tests shell out to node for cross-language contract parity
+      # (coverage.yml explains why), so the shards need the JS deps too.
+      - uses: ./.github/actions/js-setup
+      - name: Rust tests, shard ${{ matrix.shard }}/6
         shell: bash
         # CHANGED_FILES is passed via env (never interpolated into the script
         # body) so an attacker-crafted filename cannot inject shell commands.
-        # nextest --profile ci: fail-fast off (report every failing leg), JUnit
-        # output, and retries=2 scoped to the real-SQLite integration binaries
-        # only (see .config/nextest.toml). Unit tests are not retried.
         env:
           CHANGED_FILES: ${{ needs.changes.outputs.all_files }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: '6'
         run: |
+          set -euo pipefail
           args=$(printf '%s' "$CHANGED_FILES" | tr ',' '\n' | bash scripts/ci-affected-crates.sh)
           if [ "$(printf '%s' "$args" | tr -d '[:space:]')" = "ALL" ] || [ -z "$(printf '%s' "$args" | tr -d '[:space:]')" ]; then
-            echo "Running full workspace test suite."
-            cargo nextest run --workspace --profile ci
+            echo "Running the full workspace test suite."
+            args="--workspace"
           else
             echo "Running scoped tests for: $args"
-            # A scoped crate set can legitimately contain zero runnable tests
-            # (e.g. an e2e_tests-only change — all its tests are #[ignore]d for
-            # the Layer-2 e2e.yml job, run 28751553778), so nextest's default
-            # exit 4 is wrong here. A bare --no-tests=pass is wrong too: it also
-            # swallows a broken scripts/ci-affected-crates.sh output, and the job
-            # goes green having run nothing. Count the selection first, so the
-            # zero case is an announced exemption rather than a silent one.
-            # `nextest list` exits 0 on an empty selection, so the count is safe
-            # under `pipefail`.
-            #
-            # $args is a word list of `-p <crate>` flags and has to split, so the
-            # SC2086 quote would collapse it into one bad argument.
-            # shellcheck disable=SC2086
-            selected=$(cargo nextest list --profile ci --message-format oneline $args | wc -l | tr -d '[:space:]')
-            echo "Scoped selection: ${selected} test(s)."
-            if [ "$selected" -eq 0 ]; then
-              echo "::notice::Exemption: the scoped crate set contains zero runnable tests; nextest is not invoked."
-            else
-              # shellcheck disable=SC2086
-              cargo nextest run --profile ci $args
-            fi
           fi
+          echo "SCOPE=$(printf '%s' "$args" | tr '\n' ' ')" >> "$GITHUB_ENV"
+          # An empty partition is legal, so a shard never fails for having no
+          # tests. Whether the WHOLE selection was empty is decided once, by the
+          # `rust-selection` job, from the counts the shards leave behind. (A
+          # `nextest list` count here would build every test binary a second
+          # time, 1.3 min per shard.)
+          #
+          # $args is a word list of `-p <crate>` flags and has to split, so the
+          # SC2086 quote would collapse it into one bad argument.
+          # shellcheck disable=SC2086
+          cargo nextest run $args --profile ci --no-tests=pass --partition "hash:${SHARD}/${SHARDS}"
+      # nextest always writes this report, with the count on the root element,
+      # even for an empty partition. A report that is missing or has no valid count
+      # fails the step: absent evidence is never read as 0 tests
+      # (scripts/ci/rust-junit-count.py).
+      - name: Record how many tests this shard ran
+        shell: bash
+        run: |
+          set -euo pipefail
+          count=$(python3 scripts/ci/rust-junit-count.py target/nextest/ci/junit.xml)
+          echo "Shard ${{ matrix.shard }} ran $count test(s) for scope: $SCOPE"
+          printf '%s\n%s\n' "$count" "$SCOPE" > rust-count.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-count-${{ matrix.shard }}
+          path: rust-count.txt
+          retention-days: 1
 
-      # The catalog-owner process tests and the GTK refusal test need a display
-      # on Linux; in the step above they report a skip. Here they run under
-      # Xvfb, and PV_REQUIRE_DISPLAY turns a skip into a failure.
+  # Whether the whole selection was empty, decided once from the six shard counts.
+  # An empty partition is normal; an empty selection is not, except for the
+  # documented case: a scoped change whose crate set holds no runnable test, for
+  # example an e2e_tests-only change, since all of that crate's tests are #[ignore]d
+  # for the Layer-2 e2e.yml job. That is announced here, as it was before the
+  # split, and passes. A full-workspace run that selects nothing, or a shard that
+  # reported no count, fails: that is a broken scope or a broken run, never a
+  # quiet pass.
+  rust-selection:
+    name: Rust test selection
+    needs: [changes, rust-tests]
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rust-count-*
+          path: counts
+      - name: Check the selection was not empty by accident
+        shell: bash
+        env:
+          COUNTS_DIR: counts
+          SHARDS: '6'
+        run: bash scripts/ci/check-rust-selection.sh
+
+  # nextest does not run doctests; keep them in a dedicated job.
+  rust-doctests:
+    name: Rust doctests
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-doctests-v1
+          system-deps: 'true'
+      - run: cargo test --workspace --doc
+
+  # The catalog-owner process tests and the GTK refusal test need a display on
+  # Linux; in the shards they report a skip. Here they run under Xvfb, and
+  # PV_REQUIRE_DISPLAY turns a skip into a failure.
+  catalog-xvfb:
+    name: Catalog owner tests (Xvfb)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-catalog-xvfb-v1
+          system-deps: 'true'
+          xvfb: 'true'
+          tools: nextest
       - name: Catalog owner tests with a display (Linux, Xvfb)
-        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
         env:
           PV_REQUIRE_DISPLAY: '1'
         run: >-
@@ -682,12 +593,25 @@ jobs:
           cargo nextest run --profile ci -p desktop_shell --no-tests=fail
           -E 'binary(catalog_owner_process) | test(/refusal_tests::/)'
 
-      # The dev MCP bridge endpoint code exists only with `dev-tools`, and the
-      # desktop_shell pair (the binary the E2E harness launches) also needs
-      # `e2e` to run two copies at once. The steps above build neither, so the
-      # endpoint unit tests and the two-app process tests run here, under Xvfb.
+  # The dev MCP bridge endpoint code exists only with `dev-tools`, and the
+  # desktop_shell pair (the binary the E2E harness launches) also needs `e2e` to
+  # run two copies at once. The archive builds neither, so the endpoint unit
+  # tests and the two-app process tests run here, under Xvfb.
+  mcp-bridge:
+    name: MCP bridge endpoint tests (Xvfb)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-mcp-bridge-v1
+          system-deps: 'true'
+          xvfb: 'true'
+          tools: nextest
       - name: MCP bridge endpoint tests (Linux, Xvfb, e2e + dev-tools)
-        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
         env:
           PV_REQUIRE_DISPLAY: '1'
         run: >-
@@ -695,72 +619,181 @@ jobs:
           cargo nextest run --profile ci -p desktop_shell --features e2e,dev-tools --no-tests=fail
           -E 'binary(mcp_bridge_endpoints) | test(/mcp_bridge_endpoint::/)'
 
-      # nextest does not run doctests; keep them in a dedicated step. Doctest
-      # output is OS-agnostic, so Linux-only avoids running it 3x.
-      - name: Rust doctests
-        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
-        run: cargo test --workspace --doc
+  # --- Generated contract / binding drift gate (review finding W1) ---
+  # Regenerates Rust->TS bindings, contract schemas and json-schema-to-typescript
+  # declarations, then fails on drift. Compiles Rust, so it belongs to the Rust
+  # lane. The generator's output is OS-agnostic and every file it writes is
+  # pinned to `eol=lf` in .gitattributes, so the verdict cannot differ per
+  # platform.
+  generated-drift:
+    name: Generated contract/binding drift
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-drift-v1
+          system-deps: 'true'
+          tools: just
+      - uses: ./.github/actions/js-setup
+      - run: just check-generated
 
-      # Scope vitest to the specs that transitively import the changed modules.
-      # `vitest related` resolves the real import graph, which is strictly more
-      # accurate than a directory convention and needs no maintenance as files
-      # move. Inputs the graph cannot see (runner config, setup file, global
-      # styles, i18n catalogues, shared packages) set frontend_full and fall
-      # back to the whole suite — see the `frontend_full` filter above.
-      #
-      # CHANGED_FILES is passed via env, never interpolated into the script
-      # body, so a crafted filename cannot inject shell commands (same rule as
-      # the Rust scoping step).
-      # Linux-only: the suite runs under jsdom, and the only two specs that read
-      # a platform (reveal-label.test.ts, SessionsPage.inventory.test.tsx) inject
-      # a fake `navigator` rather than the host's. There are no snapshots and no
-      # separator or line-ending assertions, so the macOS and Windows legs
-      # produced an identical result for ~7.5 min each.
+  # The declaration generator also reads `packages/contracts/schemas/` and
+  # `specs/*/contracts/`, neither of which sets the `rust` filter. This job
+  # covers them without the Rust toolchain, system webkit, or cargo cache that a
+  # frontend-only change does not need.
+  contracts-drift:
+    name: Contract declaration drift (no Rust)
+    needs: changes
+    if: >-
+      needs.changes.outputs.rust != 'true' &&
+      (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.spec_contracts == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: just
+      - uses: ./.github/actions/js-setup
+      - run: just check-contracts-ts
+
+  # Frontend lint gates. Linux-only: Biome, ESLint, stylelint and the token/i18n
+  # scripts read `.ts`/`.tsx`/`.css`, all pinned to `eol=lf` in .gitattributes,
+  # so no rule can reach a per-OS difference.
+  frontend-lint:
+    name: Frontend lint
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/js-setup
+
+      # Keep locale parity as a named CI gate, independent of the broader lint
+      # summary: its failure tells a catalogue author exactly which missing or
+      # orphaned keys must be corrected.
+      - name: Locale catalogue parity
+        run: pnpm --filter @astro-plan/desktop run lint:i18n-drift
+
+      # Biome (format check + syntactic rules) first, then the slimmed ESLint
+      # layer Biome cannot replicate: the spec-046 `alm/no-user-string` i18n rule
+      # (fails on any NEW hardcoded user-facing string, gated through
+      # scripts/check-eslint-baseline.mjs + eslint-alm-baseline.txt), type-aware
+      # typescript-eslint, react-hooks, jsx-a11y and the inline-style ban. Then
+      # stylelint, the only tool that parses CSS, the design-token guard and the
+      # i18n catalog lint (check-i18n-catalog.mjs).
+      - name: Frontend lint (Biome + ESLint gates + stylelint + tokens)
+        run: pnpm --filter @astro-plan/desktop run lint
+
+      # Unused exports fail here; circular imports already fail in `lint`
+      # (check-circular.mjs). knip needs the generated paraglide modules.
+      - name: Unused exports (knip)
+        run: |
+          pnpm --filter @astro-plan/desktop run i18n:compile
+          pnpm --filter @astro-plan/desktop run knip
+
+      # `tests/` is outside the pnpm workspace globs (`apps/*`, `packages/*`), so
+      # `pnpm -r lint` never reaches it and `apps/desktop/biome.json` scopes
+      # itself to `src/**`. Without this step the E2E suite is unlinted.
+      - name: Test-suite lint (Biome over tests/)
+        run: pnpm run lint:tests
+
+      - name: Desktop UI composition and localisation lint
+        run: pnpm --filter @platevault/desktop-ui lint
+
+      - name: Desktop UI lint rule tests
+        run: pnpm --filter @platevault/desktop-ui test:lint-rules
+
+      - name: Desktop UI theme contrast
+        run: pnpm --filter @platevault/desktop-ui themes:check
+
+  # tsc resolves the same graph on every OS and emits no platform-conditional
+  # diagnostics for this project. Type errors surface before the slow build.
+  frontend-typecheck:
+    name: Frontend typecheck + build
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/js-setup
+      # `src/paraglide/` is gitignored, so the message catalogue only exists once
+      # this runs; the typecheck imports it.
+      - name: Compile the message catalogue
+        run: pnpm --filter @astro-plan/desktop run i18n:compile
+      - name: TypeScript typecheck
+        run: pnpm -r --if-present typecheck
+      # Bundle-size budget gate: build the desktop bundle and fail if any entry
+      # grows beyond the limits in apps/desktop/.size-limit.json.
+      - name: Frontend build (for bundle-size gate)
+        run: pnpm --filter @astro-plan/desktop build
+      - name: Bundle-size budget
+        run: pnpm --filter @astro-plan/desktop size
+
+  # Scope vitest to the specs that transitively import the changed modules.
+  # `vitest related` resolves the real import graph, which is strictly more
+  # accurate than a directory convention and needs no maintenance as files move.
+  # Inputs the graph cannot see (runner config, setup file, global styles, i18n
+  # catalogues, shared packages) set frontend_full and fall back to the whole
+  # suite, see the `frontend_full` filter above.
+  #
+  # The whole suite is split four ways with `vitest --shard`. A scoped run is a
+  # handful of specs, and `--shard` can leave a shard with nothing (vitest then
+  # exits non-zero) while `No test files found` is how the scoped run detects a
+  # change nothing tests. So a scoped run stays whole on shard 1 and the other
+  # shards stop at once.
+  #
+  # shortcut: a scoped run is not split, and when `vitest related` selects no
+  # specs shard 1 runs the whole suite alone (about 8 min); split that fallback
+  # if it shows up on the critical path.
+  frontend-tests:
+    name: Frontend unit tests (${{ matrix.shard }}/4)
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/js-setup
+        with:
+          vite-cache: 'true'
       - name: Frontend unit tests
-        if: runner.os == 'Linux' && needs.changes.outputs.frontend == 'true'
         shell: bash
+        # CHANGED_FILES is passed via env, never interpolated into the script
+        # body, so a crafted filename cannot inject shell commands.
         env:
           CHANGED_FILES: ${{ needs.changes.outputs.all_files }}
           FRONTEND_FULL: ${{ needs.changes.outputs.frontend_full }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: '4'
         run: |
           set -euo pipefail
-          # Non-desktop workspaces run plain node scripts; they are cheap and
-          # have no vitest graph, so they always run in full.
-          #
-          # The `!.` filter is load-bearing: `pnpm -r` excludes the workspace
-          # root by default, but adding ANY --filter re-includes it. The root's
-          # `test` script is `cargo test --workspace && pnpm -r --if-present
-          # test`, so omitting `!.` makes this step run the entire Rust suite
-          # inside a step named "Frontend unit tests" — which is how it was
-          # first caught, as an app_core_calibration failure on macOS.
-          pnpm --filter='!./apps/desktop' --filter='!.' -r --if-present test
-
           cd apps/desktop
 
           # `apps/desktop` declares `"pretest": "pnpm i18n:compile"`, and
-          # `src/paraglide/` is gitignored, so the message catalogue only exists
-          # once that runs. Invoking vitest through `pnpm exec` skips npm
-          # lifecycle hooks, so pretest never fires and 145 of 199 spec files
-          # fail on a missing `@/paraglide/messages`. Compile explicitly.
+          # `src/paraglide/` is gitignored. Invoking vitest through `pnpm exec`
+          # skips npm lifecycle hooks, so compile explicitly.
           pnpm i18n:compile
 
           if [ "$FRONTEND_FULL" = "true" ]; then
-            echo "frontend_full=true -> running the complete vitest suite."
-            pnpm exec vitest run
+            echo "frontend_full=true -> running shard $SHARD/$SHARDS of the complete vitest suite."
+            pnpm exec vitest run --shard="$SHARD/$SHARDS"
             exit 0
           fi
 
           # Changed files under this package, rebased to package-relative paths
           # and filtered to ones that exist (a deleted file has no dependents to
           # resolve and makes `vitest related` error).
-          #
-          # Read with `while read`, NOT `mapfile`: the macOS runner's /bin/bash
-          # is 3.2 (Apple ships no GPLv3 bash), where `mapfile` does not exist.
-          # It exits 127 and takes the whole step with it, so the frontend suite
-          # never runs on macOS at all. The existence filter is folded into the
-          # same loop rather than kept as a second pass over an intermediate
-          # array — one loop cannot disagree with itself about which files it
-          # collected.
           existing=()
           while IFS= read -r f; do
             [ -n "$f" ] || continue
@@ -772,8 +805,15 @@ jobs:
           )
 
           if [ ${#existing[@]} -eq 0 ]; then
-            echo "No existing apps/desktop/src TS files changed -> full suite (conservative)."
-            pnpm exec vitest run
+            echo "No existing apps/desktop/src TS files changed -> shard $SHARD/$SHARDS of the full suite (conservative)."
+            pnpm exec vitest run --shard="$SHARD/$SHARDS"
+            exit 0
+          fi
+
+          # Every shard reaches this point with the same answer, so only shard 1
+          # does the scoped run.
+          if [ "$SHARD" != 1 ]; then
+            echo "Scoped run: shard 1 runs the ${#existing[@]} related spec file(s); nothing for shard $SHARD."
             exit 0
           fi
 
@@ -781,157 +821,120 @@ jobs:
           printf '  %s\n' "${existing[@]}"
 
           # `vitest related` prints "No test files found, exiting with code 0"
-          # when a changed module has no dependent spec — a green result having
-          # run nothing, which makes "the suite passed" and "the suite never
-          # ran" indistinguishable. Treat that as unscopable and fall back to
-          # the full suite rather than reporting a vacuous pass.
+          # when a changed module has no dependent spec, a green result having
+          # run nothing. Treat that as unscopable and fall back to the full
+          # suite rather than reporting a vacuous pass.
           set +e
           out=$(pnpm exec vitest related --run "${existing[@]}" 2>&1)
           rc=$?
           set -e
           printf '%s\n' "$out"
 
-          if printf '%s' "$out" | grep -q 'No test files found'; then
+          if grep -q 'No test files found' <<<"$out"; then
             echo "::notice::vitest related selected no specs; running the full suite instead."
             pnpm exec vitest run
           elif [ "$rc" -ne 0 ]; then
             exit "$rc"
           fi
 
-      # Linux-only: tsc resolves the same graph on every OS and emits no
-      # platform-conditional diagnostics for this project.
-      - name: TypeScript typecheck
-        if: runner.os == 'Linux' && needs.changes.outputs.frontend == 'true'
-        run: pnpm -r --if-present typecheck
-
-      # Bundle-size budget gate: build the desktop bundle and fail if any
-      # entry grows beyond the limits in apps/desktop/.size-limit.json.
-      # Runs on Linux only (OS-agnostic output, no need to triple-run).
-      # Placed after typecheck so type errors surface before a slow build.
-      - name: Frontend build (for bundle-size gate)
-        if: runner.os == 'Linux' && needs.changes.outputs.frontend == 'true'
-        run: pnpm --filter @astro-plan/desktop build
-
-      - name: Bundle-size budget
-        if: runner.os == 'Linux' && needs.changes.outputs.frontend == 'true'
-        run: pnpm --filter @astro-plan/desktop size
-
-      # --- Generated contract / binding drift gate (review finding W1) ---
-      # Regenerates Rust->TS bindings, contract schemas, and the
-      # json-schema-to-typescript declarations, then fails on drift. Compiles
-      # Rust, so it belongs to the Rust lane. Linux-only for the same reason as
-      # clippy and the doctests above: the generator's output is OS-agnostic and
-      # every file it writes is pinned to `eol=lf` in .gitattributes, so the
-      # verdict cannot differ per platform.
-      - name: Generated contract/binding drift
-        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
-        run: just check-generated
-
-      # The release gate runs this too, but only on release-please branches and
-      # tags, so a change that ships the dev surface would reach main unobserved.
-      - name: Dev surface absent from a default-feature build
-        # `scripts` is armed as well as `rust`: a scripts-only edit that weakens
-        # the guard must run the guard.
-        if: >-
-          runner.os == 'Linux' && (needs.changes.outputs.rust == 'true' ||
-          needs.changes.outputs.scripts == 'true')
-        run: bash scripts/check-dev-surface-absent.sh
-
-      # The declaration generator also reads `packages/contracts/schemas/` and
-      # `specs/*/contracts/`, neither of which sets the `rust` filter. This leg
-      # covers them without the Rust toolchain, system webkit, or cargo cache
-      # that a frontend-only change does not install.
-      - name: Contract declaration drift (no Rust)
-        if: >-
-          runner.os == 'Linux' && needs.changes.outputs.rust != 'true' &&
-          (needs.changes.outputs.frontend == 'true' ||
-          needs.changes.outputs.spec_contracts == 'true')
-        run: just check-contracts-ts
-
-      # A frontend-only change leaves this leg with every step skipped on macOS
-      # and Windows. The leg still has to report its required context, so say in
-      # the log that nothing ran instead of letting a bare green imply the
-      # platform was tested.
-      - name: No platform-specific work on this leg
-        if: runner.os != 'Linux' && needs.changes.outputs.rust != 'true'
-        run: |
-          echo "Only the frontend lane is active, and every frontend gate runs on ubuntu."
-          echo "No tests ran on this leg, and none were applicable."
-
-  # Required-check shim for the case where BOTH lanes are idle.
+  # Non-desktop workspaces (packages/*, apps/*) have no vitest related-graph, so
+  # they always run in full, in their own jobs: on frontend shard 1 they cost
+  # 10 min and made it the critical path, almost all of it apps/desktop-ui's
+  # vitest suite. That suite is split with `--shard`; the small plain-node
+  # workspaces run once, on shard 1.
   #
-  # `integration` above is a MATRIX job. When a matrix job is skipped by its
-  # job-level `if`, GitHub never expands the matrix, so it publishes ONE check
-  # named with the literal, uninterpolated string
-  # `Unit + integration (L1+L2) — ${{ matrix.os }}`. The two contexts branch
-  # protection actually requires — `… — ubuntu-latest` and `… — windows-latest`
-  # — are therefore never created at all, and GitHub blocks the PR waiting for
-  # checks that can never arrive. Not a red check: an absent one.
-  #
-  # This is invisible for almost every PR, because any Rust or frontend change
-  # activates a lane. It bites exactly the changes that touch neither: a
-  # docs-only PR, a workflow-only PR (e.g. adding a new .github/workflows/*.yml
-  # file), or any other change that `decide` classifies as inert. #1313 sat
-  # permanently unmergeable this way, and earlier tooling-only PRs were merged
-  # by admin override rather than by satisfying the gate.
-  #
-  # The same problem applies to non-matrix single-lane jobs: `ui-e2e-gate`
-  # below (which publishes the required "UI mock-mode (Playwright)" context)
-  # uses `always()` so the context is always published with a definitive
-  # conclusion. A plain `if: frontend == 'true'` job that skips publishes
-  # `skipped`, which GitHub no longer accepts as satisfying a required check.
-  #
-  # This job runs whenever NEITHER lane is active — the exact complement of
-  # `integration`'s job-level `if`. The matrix expands, the required contexts
-  # are reported green, and the step output makes clear nothing was tested
-  # rather than implying a suite passed. Every leg runs on ubuntu because it
-  # executes no platform-specific work; the leg names exist to satisfy the
-  # contexts, not to claim Windows coverage.
-  #
-  # Gated on `rust != 'true' && frontend != 'true'`, NOT on `docs_only`. The
-  # two differ for workflow-only and config-only changes: `decide` recognises
-  # those paths (they match no force_full_* and no domain filter), so it does
-  # NOT activate either lane, but docs_only is false because no doc was touched.
-  # Reporting green only for docs_only would leave workflow-only PRs stuck with
-  # absent required contexts — the exact failure mode this shim exists to fix.
-  # The unclassified-path catch-all in `decide` forces both lanes for truly
-  # unknown paths, so rust==false && frontend==false can only occur for a change
-  # the repo positively asserts is inert.
-  integration-idle:
-    name: Unit + integration (L1+L2) — ${{ matrix.os }}
+  # The `!.` filter is load-bearing: `pnpm -r` excludes the workspace root by
+  # default, but adding ANY --filter re-includes it. The root's `test` script is
+  # `cargo test --workspace && pnpm -r --if-present test`, so omitting `!.` makes
+  # this step run the entire Rust suite.
+  frontend-workspace-tests:
+    name: Frontend workspace tests (${{ matrix.shard }}/4)
     needs: changes
-    # Also runs on every PR whose lanes are active, for the windows and macos
-    # legs only: `integration` runs just the Linux leg on a PR, and the merge
-    # queue runs the real windows and macos legs before anything lands.
-    if: >-
-      (needs.changes.outputs.rust != 'true' && needs.changes.outputs.frontend != 'true' &&
-      needs.changes.outputs.spec_contracts != 'true') || github.event_name == 'pull_request'
+    if: needs.changes.outputs.frontend == 'true'
     strategy:
+      fail-fast: false
       matrix:
-        os: >-
-          ${{ (needs.changes.outputs.rust != 'true' && needs.changes.outputs.frontend != 'true' &&
-          needs.changes.outputs.spec_contracts != 'true')
-          && fromJSON('["ubuntu-latest","windows-latest","macos-latest"]')
-          || fromJSON('["windows-latest","macos-latest"]') }}
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - name: No Rust or frontend changes to test
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/js-setup
+      - name: Plain-node workspaces (shard 1)
+        if: matrix.shard == 1
+        run: pnpm --filter='!./apps/desktop' --filter='!./apps/desktop-ui' --filter='!.' -r --if-present test
+      - name: Desktop UI unit tests (shard ${{ matrix.shard }}/4)
+        run: pnpm --filter @platevault/desktop-ui exec vitest run --shard=${{ matrix.shard }}/4
+
+  # The one required context for every Linux gate above. Branch protection and
+  # the merge queue require "Unit + integration (L1+L2) — ubuntu-latest", and
+  # that name is published here and nowhere else, so the set of jobs behind it
+  # can change (shard counts, new gates) without touching the ruleset.
+  #
+  # It always runs and always concludes success or failure. scripts/ci/check-gates.sh
+  # decides: change detection must have succeeded, every job the change needs
+  # (from the lane outputs of `changes`) must have concluded `success`, and every
+  # other job must be `success` or `skipped`. A needed job that is skipped fails,
+  # so a skipped lane cannot pass as an idle one. A docs-only change has no needed
+  # job and passes; a draft fails with its own message. This also
+  # replaces the old `integration-idle` shim: the old matrix job published
+  # nothing at all when it was skipped, so a docs-only PR needed a stand-in to
+  # make the required contexts appear. A plain job with `if: always()` never has
+  # that problem.
+  integration:
+    name: Unit + integration (L1+L2) — ubuntu-latest
+    needs:
+      - changes
+      - rust-guards
+      - clippy
+      - release-check
+      - rust-tests
+      - rust-selection
+      - rust-doctests
+      - catalog-xvfb
+      - mcp-bridge
+      - generated-drift
+      - contracts-drift
+      - frontend-lint
+      - frontend-typecheck
+      - frontend-tests
+      - frontend-workspace-tests
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Only scripts/ci is needed, so the checkout stays tiny.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci
+      - name: Every job this change needs succeeded
+        shell: bash
         env:
+          GATE: integration
+          NEEDS: ${{ toJSON(needs) }}
+          DRAFT: ${{ github.event.pull_request.draft == true }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
-          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          SCRIPTS: ${{ needs.changes.outputs.scripts }}
           SPEC_CONTRACTS: ${{ needs.changes.outputs.spec_contracts }}
-          LEG: ${{ matrix.os }}
-        run: |
-          if [ "$RUST" = true ] || [ "$FRONTEND" = true ] || [ "$SPEC_CONTRACTS" = true ]; then
-            echo "PR run: the $LEG leg runs in the merge queue, not on pull requests."
-            echo "No tests ran on this leg."
-            exit 0
-          fi
-          echo "Neither the Rust nor the frontend lane was triggered by this change."
-          echo "rust=$RUST frontend=$FRONTEND docs_only=$DOCS_ONLY"
-          echo "Reporting the required context for $LEG so the PR is mergeable."
-          echo "No tests ran, and none were applicable."
+          ALL_FILES: ${{ needs.changes.outputs.all_files }}
+        run: bash scripts/ci/check-gates.sh
+
+  # Copy lint (spec 063 FR-030): slopvac over the en-GB UI catalogue. Fails the
+  # pull request on a finding. Runs whenever the frontend lane is active.
+  catalog-copy:
+    name: Catalogue copy (slopvac)
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install slopvac
+        run: python3 -m pip install --user slopvac==3.0.0rc3
+      - name: Lint en-GB catalogue copy
+        run: scripts/check-catalog-copy.sh
+      - name: Self-test the copy check
+        run: scripts/check-catalog-copy.test.sh
 
   # Supply-chain gate: license compliance, duplicate-version policy, and security
   # advisories via cargo-deny. Runs on the Rust lane only (deny.toml + Cargo.lock
@@ -1022,32 +1025,51 @@ jobs:
         run: bash scripts/check-perf-baseline.sh
 
   # Mock-mode UI regression: fast Playwright run (Vite + chromium, mocks on, no
-  # backend/Tauri build). The real UI->IPC->backend journeys run in the dedicated
-  # WebdriverIO + tauri-driver workflow (e2e.yml). Not gated on `integration` so
-  # UI regressions surface even when the Rust workspace gate is unrelatedly red.
-  # Single-lane job: every step is frontend work, so the whole job is gated on
-  # the frontend lane and a change that cannot affect the frontend skips it
-  # outright rather than reporting a green check for an empty run.
+  # backend/Tauri build). The real UI->IPC->backend journeys run in e2e.yml. Not
+  # gated on the Rust jobs so UI regressions surface even when the Rust
+  # workspace gate is unrelatedly red. Every job here is frontend work, so each
+  # is gated on the frontend lane and a change that cannot affect the frontend
+  # skips it outright rather than reporting a green check for an empty run.
+  #
+  # Split into parallel jobs: the tests/e2e suite was 6.4 min of the old 10 min
+  # job, the desktop-ui drivers and the census 3.5 min. The suite is sharded
+  # with Playwright's own `--shard` (whole files per shard, since
+  # `fullyParallel` is off).
   ui-e2e:
-    name: UI mock-mode (Playwright) — run
+    name: UI mock-mode (Playwright) — shard ${{ matrix.shard }}/3
     needs: changes
     if: needs.changes.outputs.frontend == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 11.17.0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-      - name: Install JS deps
-        run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/js-setup
       - name: Install Playwright chromium
         run: pnpm --filter @astro-plan/desktop exec playwright install --with-deps chromium
       - name: Mock-mode UI tests
-        run: pnpm --filter @astro-plan/desktop test:e2e
+        run: pnpm --filter @astro-plan/desktop exec playwright test --shard=${{ matrix.shard }}/3
+
+  ui-e2e-desktop-ui:
+    name: UI mock-mode (Playwright) — desktop-ui drivers and census
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/js-setup
+      - name: Install Playwright chromium (desktop-ui)
+        run: pnpm --filter @platevault/desktop-ui exec playwright install --with-deps chromium
+      # J42 keyboard-only driver and Review table state layout (apps/desktop-ui/e2e): the @astro-plan/desktop job above runs tests/e2e, not this directory. The list line shows every case in the log.
+      - name: J42 keyboard driver (desktop-ui)
+        working-directory: apps/desktop-ui
+        run: |
+          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts --list
+          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts
       # Rendered census budgets at 1440, 1280 and 1280 with browser zoom over every
       # production route (scripts/census.mjs PRODUCTION_ROUTES; baseline in
       # apps/desktop-ui/scripts/census-budget-baseline.json), each over the mock
@@ -1057,14 +1079,6 @@ jobs:
       # the preview build cannot detect DataTable (astro-plan-ocyuc.21). Exits non-zero
       # on any budget breach. The step accepts only the Vite server it started: the
       # port must be free, the server must stay alive and must serve this run's marker.
-      - name: Install Playwright chromium (desktop-ui)
-        run: pnpm --filter @platevault/desktop-ui exec playwright install --with-deps chromium
-      # J42 keyboard-only driver and Review table state layout (apps/desktop-ui/e2e): the @astro-plan/desktop step above runs tests/e2e, not this directory. The list line shows every case in the log.
-      - name: J42 keyboard driver (desktop-ui)
-        working-directory: apps/desktop-ui
-        run: |
-          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts --list
-          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts
       - name: Rendered census budgets (desktop-ui, dev server)
         working-directory: apps/desktop-ui
         timeout-minutes: 15
@@ -1108,101 +1122,63 @@ jobs:
           fi
           pnpm census
 
-  # Gate for the mock-mode Playwright job. Published as "UI mock-mode (Playwright)"
+  # Gate for the mock-mode Playwright jobs. Published as "UI mock-mode (Playwright)"
   # — the context required by branch protection.
   #
-  # `ui-e2e` above skips when the frontend lane is idle (docs-only PR). A
+  # The jobs above skip when the frontend lane is idle (docs-only PR). A
   # `skipped` conclusion does NOT satisfy a required check on GitHub — only
-  # `success` does. Splitting the actual work (`ui-e2e`) from the required-context
-  # gate (`ui-e2e-gate`) lets the gate always report `success` on a legitimate
-  # skip while still reporting `failure` when `ui-e2e` fails or is unexpectedly
-  # absent. The run check lives in the step so the `if: always()` keeps this
-  # job reporting a definitive conclusion on every PR regardless of the lane.
+  # `success` does. Splitting the actual work from the required-context gate lets
+  # the gate always report `success` on a legitimate skip while still reporting
+  # `failure` when a job fails or is unexpectedly absent. The run check lives in
+  # the step so the `if: always()` keeps this job reporting a definitive
+  # conclusion on every PR regardless of the lane.
   ui-e2e-gate:
     name: UI mock-mode (Playwright)
-    # Also gates the legs the merge queue runs but branch protection does not
-    # name (the macos-latest integration leg and the release-script matrix):
-    # on merge_group and main a failed or cancelled leg fails this context.
-    # On a PR those results are not read, so the PR lane is unchanged.
-    needs: [changes, ui-e2e, integration, release-scripts]
+    # Also gates the release-script job, which branch protection does not name,
+    # on every event: a failed or cancelled release-scripts run fails this
+    # context, and so does a skipped one when the change needs it. Nothing here
+    # waits on Windows or macOS: those run in platform-tests.yml before a
+    # release. scripts/ci/check-gates.sh decides, from the lane outputs of
+    # `changes`: change detection must have succeeded, a draft fails with its own
+    # message, every needed job must have concluded `success`, and a docs-only
+    # change has no needed job.
+    needs: [changes, ui-e2e, ui-e2e-desktop-ui, release-scripts]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check the queue-only legs
-        if: github.event_name != 'pull_request'
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci
+      - name: Every job this change needs succeeded
+        shell: bash
         env:
-          CHANGES: ${{ needs.changes.result }}
-          INTEGRATION: ${{ needs.integration.result }}
-          RELEASE_SCRIPTS: ${{ needs.release-scripts.result }}
-        run: |
-          echo "changes=$CHANGES integration=$INTEGRATION release-scripts=$RELEASE_SCRIPTS"
-          if [ "$CHANGES" != success ]; then
-            echo "::error::Detect changes (CI) concluded '$CHANGES'."
-            exit 1
-          fi
-          for result in "$INTEGRATION" "$RELEASE_SCRIPTS"; do
-            case "$result" in
-              success|skipped) ;;
-              *) echo "::error::a queue leg concluded '$result'."; exit 1 ;;
-            esac
-          done
-      - name: Check Playwright result
-        env:
-          RESULT: ${{ needs.ui-e2e.result }}
-          FRONTEND: ${{ needs.changes.outputs.frontend }}
+          GATE: ui
+          NEEDS: ${{ toJSON(needs) }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
-        run: |
-          echo "ui-e2e result: $RESULT"
-          echo "frontend lane active: $FRONTEND"
-          if [ "$DRAFT" = true ]; then
-            echo "::error::draft: CI did not run. Mark the PR ready."
-            exit 1
-          fi
-          if [ "$FRONTEND" != 'true' ]; then
-            echo "Frontend lane idle — Playwright appropriately skipped."
-            exit 0
-          fi
-          [ "$RESULT" = "success" ] || exit 1
+          RUST: ${{ needs.changes.outputs.rust }}
+          FRONTEND: ${{ needs.changes.outputs.frontend }}
+          SCRIPTS: ${{ needs.changes.outputs.scripts }}
+          SPEC_CONTRACTS: ${{ needs.changes.outputs.spec_contracts }}
+          ALL_FILES: ${{ needs.changes.outputs.all_files }}
+        run: bash scripts/ci/check-gates.sh
 
-  # Dead-caller ratchet — main-push guard.
-  #
-  # The `integration` job (above) evaluates the dead-caller ratchet only when
-  # the Rust or scripts lane is active. On a main push that touches neither
-  # (docs, workflow edits, spec files) the `integration` job is skipped via
-  # its job-level `if:`, and the ratchet never runs. A dead `pub fn` that
-  # landed via such a merge is then invisible until the next Rust-touching PR,
-  # where it fires on an unrelated author.
-  #
-  # This job closes that window by evaluating the ratchet against main after
-  # every merge, regardless of which paths changed. It is gated to main pushes
-  # only (`github.event_name == 'push'`) so it does not double-run alongside
-  # `integration` on Rust-touching PRs.
-  #
-  # The check is pure grep (no Rust toolchain, no compile) — just checkout +
-  # `just` — so it adds negligible wall-clock time to the post-merge queue.
-  # It is NOT a branch-protection required check; it is a canary that surfaces
-  # accumulated debt on main before it can block a contributor's PR.
-  # The release publishing scripts on each runner OS the release matrix uses,
-  # keyless: real Windows paths with spaces and CRLF checkouts, and macOS's
-  # runner. It also checks the shape of build-installers.yml and
+  # The release publishing scripts, keyless. They are Node scripts that run on
+  # Linux here; the Windows and macOS runs (real Windows paths with spaces and
+  # CRLF checkouts, macOS's runner) are in platform-tests.yml, before a release.
+  # It also checks the shape of build-installers.yml and
   # signed-build-check.yml (one publish job behind the whole matrix, no
   # mapfile, no --clobber, a keyless candidate guard before the signing job),
   # and scripts/macos-check-app-signature.sh with stubbed codesign. It
   # reads no secret and writes no release.
   release-scripts:
-    name: Release scripts (${{ matrix.os }})
+    name: Release scripts (ubuntu-latest)
     needs: changes
     if: >-
       needs.changes.outputs.scripts == 'true'
       || contains(needs.changes.outputs.all_files, '.github/workflows/build-installers.yml')
       || contains(needs.changes.outputs.all_files, '.github/workflows/signed-build-check.yml')
-    strategy:
-      fail-fast: false
-      matrix:
-        # Linux only on PRs; the merge queue and main run all three runners.
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -1215,12 +1191,28 @@ jobs:
         run: node scripts/release/release-publish.test.mjs
       - name: Updater signature verifier tests
         run: node scripts/release/verify-updater-signatures.test.mjs
-      # Stubbed codesign and hdiutil; needs bash and openssl, so not Windows.
+      # Stubbed codesign and hdiutil; needs bash and openssl.
       - name: macOS signature checker tests
-        if: runner.os != 'Windows'
         run: node scripts/release/macos-check-app-signature.test.mjs
 
-
+  # Dead-caller ratchet — main-push guard.
+  #
+  # `rust-guards` (above) evaluates the dead-caller ratchet only when the Rust
+  # or scripts lane is active. On a main push that touches neither (docs,
+  # workflow edits, spec files) that job is skipped via its job-level `if:`,
+  # and the ratchet never runs. A dead `pub fn` that landed via such a merge is
+  # then invisible until the next Rust-touching PR, where it fires on an
+  # unrelated author.
+  #
+  # This job closes that window by evaluating the ratchet against main after
+  # every merge, regardless of which paths changed. It is gated to main pushes
+  # only (`github.event_name == 'push'`) so it does not double-run alongside
+  # `rust-guards` on Rust-touching PRs.
+  #
+  # The check is pure grep (no Rust toolchain, no compile) — just checkout +
+  # `just` — so it adds negligible wall-clock time to the post-merge queue.
+  # It is NOT a branch-protection required check; it is a canary that surfaces
+  # accumulated debt on main before it can block a contributor's PR.
   dead-caller-main:
     name: Dead-caller ratchet (main)
     if: github.event_name == 'push'

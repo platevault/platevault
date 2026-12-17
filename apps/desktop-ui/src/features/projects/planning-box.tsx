@@ -16,7 +16,7 @@
  */
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { MapPin, Telescope } from "lucide-react"
+import { Telescope } from "lucide-react"
 import { useEffect } from "react"
 import { failureOf, type GoalGap, type NoWindowReason, type ObservingWindow_Serialize, type SubjectPlanning_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
@@ -25,7 +25,7 @@ import { ActionButton } from "@/components/app/actions"
 import { BoxTable, Box } from "@/components/app/box"
 import type { Action, Column } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
-import { ActionError, EmptyState, TableSkeleton } from "@/components/app/feedback"
+import { ActionError, Notice, TableSkeleton } from "@/components/app/feedback"
 import { SitePicker } from "@/components/app/pickers"
 import { readFailureMessage } from "@/components/app/run-result"
 import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
@@ -142,7 +142,8 @@ function readFailure(m: Messages, error: unknown): string {
 /** What the library could not plan without: a site (picked in the site row, or added from it), then Home's criteria with the way to set them. */
 function Unavailable({ hasSites }: { hasSites: boolean }) {
   const m = useMessages()
-  return <EmptyState icon={MapPin} title={hasSites ? m.project_planning_pick_site() : m.home_no_site_yet()} action={null} />
+  // One line, not the dashed empty state: the Planning box sits above every tab, so a missing site must not push the tabs down.
+  return <Notice tone="info" title={hasSites ? m.project_planning_pick_site() : m.home_no_site_yet()} />
 }
 
 interface SubjectRow {

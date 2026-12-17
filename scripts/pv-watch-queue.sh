@@ -40,17 +40,27 @@ gh pr list -R "$REPO" --state open --base main --limit 100 \
 
 # A duplicate required context is ambiguous. It is not safe to guess which
 # result supersedes the other, so duplicates classify as STUCK.
+#
+# `license/cla` is a commit status from the CLA app (app 128106), so it appears in
+# the rollup as a StatusContext (`context`, `state`), not a CheckRun (`name`,
+# `status`, `conclusion`). It is normalised to the CheckRun shape first.
 jq -e '
   ["Detect changes (CI)",
    "Unit + integration (L1+L2) — ubuntu-latest",
-   "Unit + integration (L1+L2) — windows-latest",
    "UI mock-mode (Playwright)",
    "Real-UI smoke (L3) — ubuntu-latest",
    "Supply chain (cargo-deny)",
-   "Release Gate"] as $required
+   "Release Gate",
+   "license/cla"] as $required
   | [ .[]
       | . as $pr
-      | ($pr.statusCheckRollup // []) as $rollup
+      | (($pr.statusCheckRollup // [])
+          | map(if .__typename == "StatusContext"
+                then {name: .context,
+                      status: (if (.state == "PENDING" or .state == "EXPECTED")
+                               then "IN_PROGRESS" else "COMPLETED" end),
+                      conclusion: .state}
+                else . end)) as $rollup
       | (($pr.headRefName | test("^release-please"))
           or ($pr.title | test("^chore(\\(.*\\))?: release"; "i"))) as $release
       | [ $required[] as $name

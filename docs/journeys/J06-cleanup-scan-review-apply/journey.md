@@ -63,7 +63,7 @@ ever touched without an acknowledged, reviewed step.
   copies them to Output, rescans, and opens the Kind/Channel editor on a file
   row. Nothing moves until Clean up is confirmed, and a Closed or
   Archived Project offers no Wrap up.
-- **Trace:** `specs/070-results-reuse/spec.md:74` (RES-FR-06 Closing keeps
+- **Trace:** `specs/070-results-reuse/spec.md:74` (RES-FR-06 (primary) Closing keeps
   `Output/`); `specs/063-clean-rebuild-contract/spec.md:165,167` (FR-022,
   FR-024 Wrap up steps); `specs/071-storage-custody/spec.md:103` (STO-FR-04);
   `apps/desktop-ui/src/features/projects/wrap-up.tsx:243-296` (View entries,

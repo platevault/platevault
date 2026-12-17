@@ -55,7 +55,7 @@ export function GradePill({ grade, children }: { grade: FilterGrade; children: R
   )
 }
 
-function gradeWord(m: Messages, grade: FilterGrade): string {
+export function gradeWord(m: Messages, grade: FilterGrade): string {
   return grade === "good" ? m.domain_grade_good() : grade === "marginal" ? m.domain_grade_marginal() : m.domain_grade_poor()
 }
 

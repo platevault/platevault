@@ -325,7 +325,7 @@ impl Library {
             let step = &current.items[next.seq as usize];
             vec![(step.seq, step.revision)]
         };
-        let refusal = |seq: u32, held: Uuid, holder: &str| {
+        let refusal = |seq: u32, held: Uuid, code: ReasonCode, holder: &str| {
             let detail = match items.iter().find(|item| item.seq == seq) {
                 Some(member) if member.asset_id == held => format!(
                     "{} is held by {holder}",
@@ -333,7 +333,7 @@ impl Library {
                 ),
                 _ => format!("another copy of this frame is held by {holder}"),
             };
-            ItemReason::new(ReasonCode::Protected, detail)
+            ItemReason::new(code, detail)
         };
         let held = catalog.reserve_cleanup_move(storage, &reserving, &asking, &refusal).await?;
         Ok(held.is_none())
@@ -426,7 +426,9 @@ fn consent_digest(
 
 /// Each item's outcome: moved, refused (nothing of it moved), a copy that
 /// stayed while other copies of its frame moved, a move the record cannot
-/// prove, or a moved copy whose record the catalog refused.
+/// prove (including an entry that could not be put back, whose reason names
+/// where it was last known), or a moved copy whose record the catalog
+/// refused.
 fn report(items: &[LibraryCleanupItem], operation: &StorageOperation) -> LibraryCleanupReport {
     let mut report = empty_report();
     let moved_frames: BTreeSet<Uuid> = items

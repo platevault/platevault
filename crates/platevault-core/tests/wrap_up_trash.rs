@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use apply_support::{catalogued, world, World, HA, OIII};
 use cleanup_support::ScopedTrash;
 use platevault_core::apply::Unattended;
-use platevault_core::custody::trash::OsTrash;
+use platevault_core::custody::trash::{HeldEntry, MoveRefused, OsTrash};
 use platevault_core::projects::SessionToAdd;
 use platevault_core::*;
 use uuid::Uuid;
@@ -265,7 +265,7 @@ async fn rejected_frames_in_an_open_view_are_refused_and_a_closed_kept_view_is_o
     }
     assert_eq!(rejected.refused.len(), 2, "{rejected:#?}");
     for refusal in &rejected.refused {
-        assert_eq!(refusal.reason.code, ReasonCode::Protected, "{refusal:#?}");
+        assert_eq!(refusal.reason.code, ReasonCode::InProjectView, "{refusal:#?}");
         assert!(refusal.reason.detail.contains("Sadr region"), "{refusal:#?}");
         assert!(!refusal.reason.detail.contains("Pelican"), "{refusal:#?}");
         assert!(!refusal.reason.detail.contains("Veil"), "{refusal:#?}");
@@ -313,8 +313,12 @@ impl OsTrash for LateImmediate {
         self.inner.support(entry, size_bytes)
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
-        self.inner.move_to_trash(entry)
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        reviewed: &dyn Fn(&HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
+        self.inner.move_to_trash(entry, reviewed)
     }
 }
 
@@ -869,8 +873,12 @@ impl OsTrash for Refuses {
         self.inner.support(entry, size_bytes)
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
-        self.inner.move_to_trash(entry)
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        reviewed: &dyn Fn(&HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
+        self.inner.move_to_trash(entry, reviewed)
     }
 }
 

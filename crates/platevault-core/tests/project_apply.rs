@@ -24,7 +24,7 @@ use apply_support::{
 };
 use metadata_core::MetadataExtractor;
 use platevault_core::apply::{ApplyControl, Unattended};
-use platevault_core::custody::trash::OsTrash;
+use platevault_core::custody::trash::{MoveRefused, OsTrash};
 use platevault_core::library::InventoryProbe;
 use platevault_core::*;
 use serde_json::{json, Value};
@@ -780,10 +780,14 @@ impl OsTrash for FolderTrash {
     fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
         TrashSupport::Supported
     }
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
         fs::create_dir_all(&self.0).map_err(|error| error.to_string())?;
         fs::rename(entry, self.0.join(entry.file_name().unwrap()))
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string().into())
     }
 }
 

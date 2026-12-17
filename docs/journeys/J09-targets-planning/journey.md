@@ -118,7 +118,7 @@ configured) real per-site astronomy for tonight.
 - **Expect:** The detail page shows the catalogue record as values: designation, aliases, type, coordinates with their reference frame, and size. A missing value renders as an explicit unknown state, never omitted or fabricated. The page scrolls, so every section is reachable at any window width.
 - **Expect:** A linked Project in the Projects section is listed by name in one text list (`apps/desktop-ui/src/features/targets/target.tsx:204-210`). Lifecycle badges are not shown there yet (G4).
 - **Expect (negative):** The page has no alias editor, display-label editor or note field. Searching an alias still finds its Target.
-- **Trace:** `072 PLAN-TGT-FR-14` (`specs/072-observing-plans/spec.md:184`); `064 LIB-FR-13` (`specs/064-library-inventory/spec.md:102`); `apps/desktop-ui/src/features/targets/target.tsx:2-26,373-377`.
+- **Trace:** `072 PLAN-TGT-FR-14 (primary)` (`specs/072-observing-plans/spec.md:184`); `064 LIB-FR-13` (`specs/064-library-inventory/spec.md:102`); `apps/desktop-ui/src/features/targets/target.tsx:2-26,373-377`.
 
 ### S4 — Read tonight's real per-site astronomy {#S4}
 - **Do:** With an observing site configured, open a target's row or detail
