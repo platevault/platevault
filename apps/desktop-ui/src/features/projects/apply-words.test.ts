@@ -3,7 +3,7 @@
  * added session brings (VSEL-FR-14).
  */
 import { describe, expect, it } from "vitest"
-import type { ApplyBlocker, ApplyPreview_Serialize, NativePathWire } from "@/api/ipc"
+import type { ApplyBlocker, ApplyPreview_Serialize, NativePathWire, SessionReadiness } from "@/api/ipc"
 import { m } from "@/lib/i18n"
 import { includedFrames, plannedFrames, type StaleReason, staleDiff, staleText } from "./apply-words"
 import { kindText } from "./words"
@@ -152,7 +152,20 @@ describe("stale labels tell different blockers apart (#2396 r4)", () => {
     expect(staleText(m, swap([pinAt("A", "/a/f.fit")], [pinAt("A", "/b/f.fit")]), sessionName)).toBe(count(m.view_stale_blockers(), tag(flatMissing, SESSIONS.A!, "/a/f.fit"), tag(flatMissing, SESSIONS.A!, "/b/f.fit")))
   })
 
-  it("property: for any blocker swap, labels are pairwise distinct whenever the blockers differ", () => {
+  it("same session whose readiness step changes adds the step (#2396 r5)", () => {
+    const notReady = (readiness: SessionReadiness): ApplyBlocker => ({ blocker: "session_not_ready", sessionId: "A", readiness })
+    const label = m.view_blocker_not_ready({ name: SESSIONS.A! })
+    expect(staleText(m, swap([notReady("needs_target")], [notReady("needs_rig")]), sessionName)).toBe(count(m.view_stale_blockers(), tag(label, m.sessions_filter_needs_target()), tag(label, m.sessions_rig_needs_review())))
+  })
+
+  it("a folder clash that moves to other groups adds which groups and folder (#2396 r5)", () => {
+    const clash = (detail: string): ApplyBlocker => ({ blocker: "folder_clash", detail })
+    const ha = "the groups 'Ha' and 'HA' would share the folder Ha; rename one"
+    const oiii = "the groups 'Oiii' and 'OIII' would share the folder Oiii; rename one"
+    expect(staleText(m, swap([clash(ha)], [clash(oiii)]), sessionName)).toBe(count(m.view_stale_blockers(), tag(m.apply_blocker_folder_clash(), ha), tag(m.apply_blocker_folder_clash(), oiii)))
+  })
+
+  describe("property: blockers that differ in any field word differently", () => {
     // A seeded generator (mulberry32), so a failure replays. Small pools force shared names, nights, file names and sessions.
     let seed = 2396
     const random = () => {
@@ -162,45 +175,89 @@ describe("stale labels tell different blockers apart (#2396 r4)", () => {
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296
     }
     const pick = <T,>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!
-    const ids = ["s-1", "s-2", "s-3", "s-4"]
-    const files = [null, "/c/one.fit", "/c/two.fit", "/d/one.fit"]
-    const blocker = (): ApplyBlocker => {
-      const sessionId = pick(ids)
-      const at = pick(files)
-      switch (pick(["pin", "pin", "pin", "unsettled", "correction", "not_ready", "changed", "offline", "leftovers", "running"] as const)) {
-        case "pin":
-          return { blocker: "pin_drift", sessionId, kind: pick(["flat", "dark"] as const), path: at === null ? null : path(at), health: pick(["missing", "changed"] as const) }
-        case "unsettled":
-          return { blocker: "calibration_unsettled", sessionId, kinds: pick([["flat"], ["dark"], ["flat", "dark"]] as const).slice() }
-        case "correction":
-          return { blocker: "correction_undeliverable", sessionId, path: path(at ?? "/c/one.fit"), field: "OBJECT", refusal: "unsupported_format" } as unknown as ApplyBlocker
-        case "not_ready":
-          return { blocker: "session_not_ready", sessionId, readiness: "unreviewed" } as unknown as ApplyBlocker
-        case "changed":
-          return { blocker: "original_changed", path: path(at ?? "/c/two.fit"), detail: "" }
-        case "offline":
-          return { blocker: "original_offline", path: path(at ?? "/c/two.fit"), locationId: pick(["loc-1", "loc-2"]) }
-        case "leftovers":
-          return { blocker: "leftovers_pending", count: pick([1, 2, 3]) }
-        case "running":
-          return { blocker: "operation_running", operationId: pick(["op-1", "op-2"]), kind: "apply" }
-      }
+    const ids = ["s-1", "s-2", "s-3"]
+    const at = () => path(pick(["/c/one.fit", "/c/two.fit", "/d/one.fit"]))
+    const detail = () => pick(["", "the groups 'Ha' and 'HA' would share the folder Ha; rename one", "the groups 'Oiii' and 'OIII' would share the folder Oiii; rename one"])
+    // Every tag with every field it carries, each drawn from a small pool of valid wire values.
+    const make: Record<ApplyBlocker["blocker"], () => ApplyBlocker> = {
+      project_locked: () => ({ blocker: "project_locked", lifecycle: pick(["open", "closing", "closed", "archived"] as const) }),
+      operation_running: () => ({ blocker: "operation_running", operationId: pick(["op-1", "op-2"]), kind: pick(["apply", "copy_to_output", "clean_up", "trash", "archive"] as const) }),
+      no_processing_location: () => ({ blocker: "no_processing_location" }),
+      processing_location_unavailable: () => ({ blocker: "processing_location_unavailable", path: at(), detail: detail() }),
+      project_folder_occupied: () => ({ blocker: "project_folder_occupied", path: at() }),
+      symlinks_unavailable: () => ({ blocker: "symlinks_unavailable" }),
+      links_unsupported: () => ({ blocker: "links_unsupported", path: at() }),
+      input_write_risk: () => ({ blocker: "input_write_risk", profileId: pick(["pf-1", "pf-2"]), inputBehavior: pick(["read_only", "write_prone", "unknown"] as const) }),
+      original_offline: () => ({ blocker: "original_offline", path: at(), locationId: pick(["loc-1", "loc-2"]) }),
+      original_changed: () => ({ blocker: "original_changed", path: at(), detail: detail() }),
+      pin_drift: () => ({ blocker: "pin_drift", sessionId: pick(ids), kind: pick(["bias", "dark", "flat"] as const), path: random() < 0.3 ? null : at(), health: pick(["intact", "changed", "missing"] as const) }),
+      calibration_unsettled: () => ({ blocker: "calibration_unsettled", sessionId: pick(ids), kinds: pick([["flat"], ["dark"], ["bias"], ["flat", "dark"]] as const).slice() }),
+      folder_clash: () => ({ blocker: "folder_clash", detail: detail() }),
+      entry_name_refused: () => ({ blocker: "entry_name_refused", path: at(), name: pick(["CON.fits", "NUL.fits"]) }),
+      leftovers_pending: () => ({ blocker: "leftovers_pending", count: pick([1, 2, 3]) }),
+      building_occupied: () => ({ blocker: "building_occupied", path: at() }),
+      correction_undeliverable: () => ({
+        blocker: "correction_undeliverable",
+        sessionId: pick(ids),
+        path: at(),
+        field: pick(["object", "filter", "OBJECT"]),
+        refusal: pick(["unsupported_format", "no_header", "no_keyword", "no_value", "not_printable_ascii", "not_a_number", "too_long", "image_in_extension", "hierarch_alias", "xisf_layout"] as const),
+      }),
+      view_unreadable: () => ({ blocker: "view_unreadable", path: at(), reason: pick(["trash_failed", "write_failed", "interrupted"] as const) }),
+      session_not_ready: () => ({ blocker: "session_not_ready", sessionId: pick(ids), readiness: pick(["needs_target", "needs_rig", "needs_review", "ready"] as const) }),
     }
+    const tags = Object.keys(make) as ApplyBlocker["blocker"][]
     const key = (b: ApplyBlocker) => JSON.stringify(b)
-    let checked = 0
-    for (let run = 0; run < 2_000; run++) {
+    const fieldsOf = (b: ApplyBlocker) => Object.keys(b).filter((k) => k !== "blocker")
+    /** `base` with some fields taken from another blocker of its tag: one field alone, or any subset of them. */
+    const mutate = (base: ApplyBlocker, alone: boolean): { blocker: ApplyBlocker; changed: string[] } => {
+      const other = make[base.blocker]() as Record<string, unknown>
+      const fields = fieldsOf(base)
+      const taken = alone ? (fields.length > 0 ? [pick(fields)] : []) : fields.filter(() => random() < 0.5)
+      const blocker = { ...base, ...Object.fromEntries(taken.map((f) => [f, other[f]])) } as ApplyBlocker
+      return { blocker, changed: taken.filter((f) => JSON.stringify(other[f]) !== JSON.stringify((base as Record<string, unknown>)[f])) }
+    }
+    const readers = () => {
       const names = new Map(ids.map((id) => [id, pick(["18 Sep · Ha", "18 Sep · Ha", "19 Sep · OIII", "–"])]))
       const nights = new Map(ids.map((id) => [id, pick([null, "18 Sep 2025", "18 Sep 2026"])]))
-      const unique = [...new Map(Array.from({ length: 6 }, blocker).map((b) => [key(b), b])).values()]
-      const n = Math.floor(unique.length / 2)
-      if (n === 0) continue
-      const size = Math.min(n, 3)
-      const line = staleText(m, swap(unique.slice(0, size), unique.slice(n, n + size)), (id) => names.get(id)!, (id) => nights.get(id)!)
-      const labels = labelsOf(line)
-      expect(labels, line).toHaveLength(size * 2)
-      expect(new Set(labels).size, line).toBe(labels.length)
-      checked++
+      return { name: (id: string) => names.get(id)!, date: (id: string) => nights.get(id)! }
     }
-    expect(checked).toBeGreaterThan(1_500)
+    const every = [...new Set(tags.flatMap((t) => fieldsOf(make[t]())))]
+
+    it("a changed blocker's before and after labels differ, whichever fields changed", () => {
+      const alone = new Set<string>()
+      for (let run = 0; run < 4_000; run++) {
+        const base = make[pick(tags)]()
+        const { blocker: after, changed } = mutate(base, run % 2 === 0)
+        if (key(after) === key(base)) continue
+        const { name, date } = readers()
+        const line = staleText(m, swap([base], [after]), name, date)
+        const [before, now] = labelsOf(line)
+        expect(before, line).not.toBe(now)
+        if (changed.length === 1) alone.add(changed[0]!)
+      }
+      // Each field was the only difference in some pair.
+      expect([...alone].sort()).toEqual([...every].sort())
+    })
+
+    it("labels in one notice are pairwise distinct whenever the blockers differ", () => {
+      let checked = 0
+      for (let run = 0; run < 3_000; run++) {
+        // Near neighbours of one blocker, so most share its label and only some fields differ.
+        const base = make[pick(tags)]()
+        const near = [base, ...Array.from({ length: 5 }, (_, i) => (random() < 0.2 ? make[pick(tags)]() : mutate(base, i % 2 === 0).blocker))]
+        const unique = [...new Map(near.map((b) => [key(b), b])).values()]
+        const n = Math.floor(unique.length / 2)
+        if (n === 0) continue
+        const size = Math.min(n, 3)
+        const { name, date } = readers()
+        const line = staleText(m, swap(unique.slice(0, size), unique.slice(n, n + size)), name, date)
+        const labels = labelsOf(line)
+        expect(labels, line).toHaveLength(size * 2)
+        expect(new Set(labels).size, line).toBe(labels.length)
+        checked++
+      }
+      expect(checked).toBeGreaterThan(1_500)
+    })
   })
 })

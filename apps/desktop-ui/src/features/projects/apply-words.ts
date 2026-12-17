@@ -4,11 +4,11 @@
  * Library or calibration links to where it is fixed), each way a build
  * stops, and each pending change with its source.
  */
-import type { ApplyBlocker, ApplyPreview_Serialize, ApplyStop, NativePathWire, PendingChange_Serialize, ProjectCapture_Serialize, ProjectGroup, ProjectOperationKind, ViewPlanEntry } from "@/api/ipc"
+import type { ApplyBlocker, ApplyPreview_Serialize, ApplyStop, InputBehavior, InputKind, NativePathWire, PatchRefusal, PendingChange_Serialize, PinHealth, ProjectCapture_Serialize, ProjectGroup, ProjectLifecycle, ProjectOperationKind, SessionReadiness, ViewPlanEntry } from "@/api/ipc"
 import type { Blocker, StepLink } from "@/components/app/contracts"
 import { formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { kindText, modeText, pathText } from "./words"
+import { kindText, modeText, pathText, reasonText } from "./words"
 
 const sessionLink = (sessionId: string): StepLink => ({ to: "/sessions/$sessionId", params: { sessionId } })
 const LOCATIONS: StepLink = { to: "/settings/locations" }
@@ -198,24 +198,84 @@ function named(words: readonly string[], total: number): string {
   return total > words.length ? `${words.join(", ")} +${total - words.length}` : words.join(", ")
 }
 
+/** Every field a blocker can carry besides its tag: the identity `staleDiff` compares. */
+type BlockerField = ApplyBlocker extends infer B ? (B extends unknown ? Exclude<keyof B, "blocker"> : never) : never
+type FieldValue<K extends BlockerField> = ApplyBlocker extends infer B ? (B extends Record<K, infer V> ? NonNullable<V> : never) : never
+/** One field worded tersely; `null` adds nothing. Method syntax, so a fact of one field fits the list of all. */
+type Fact<K extends BlockerField = BlockerField> = { field: K; word(m: Messages, value: FieldValue<K>, blocker: ApplyBlocker, sessionDate: (id: string) => string | null): string | null }
+const fact = <K extends BlockerField>(field: K, word: Fact<K>["word"]): Fact<K> => ({ field, word })
+/** The list unchanged; a blocker field the list leaves out fails typecheck here. */
+const everyField = <const T extends readonly Fact[]>(facts: T & ([Exclude<BlockerField, T[number]["field"]>] extends [never] ? unknown : never)): T => facts
+
+const READINESS: Record<SessionReadiness, (m: Messages) => string> = {
+  needs_target: (m) => m.sessions_filter_needs_target(),
+  needs_rig: (m) => m.sessions_rig_needs_review(),
+  needs_review: (m) => m.status_needs_review(),
+  ready: (m) => m.status_ready(),
+}
+const LIFECYCLE: Record<ProjectLifecycle, (m: Messages) => string> = {
+  open: (m) => m.status_open(),
+  closing: (m) => m.status_closing(),
+  closed: (m) => m.status_closed(),
+  archived: (m) => m.status_archived(),
+}
+const INPUT_BEHAVIOR: Record<InputBehavior, (m: Messages) => string> = {
+  read_only: (m) => m.apps_badge_read_only(),
+  write_prone: (m) => m.apps_badge_write_prone(),
+  unknown: (m) => m.apps_badge_writes_unknown(),
+}
+const HEALTH: Record<PinHealth, (m: Messages) => string> = {
+  intact: (m) => m.status_unchanged(),
+  changed: (m) => m.status_drifted(),
+  missing: (m) => m.status_not_found(),
+}
+const REFUSAL: Record<PatchRefusal, (m: Messages) => string> = {
+  unsupported_format: (m) => m.import_skip_other_detail(),
+  no_header: (m) => m.patch_refusal_no_header(),
+  no_keyword: (m) => m.patch_refusal_no_keyword(),
+  no_value: (m) => m.patch_refusal_no_value(),
+  not_printable_ascii: (m) => m.patch_refusal_not_printable_ascii(),
+  not_a_number: (m) => m.patch_refusal_not_a_number(),
+  too_long: (m) => m.patch_refusal_too_long(),
+  image_in_extension: (m) => m.patch_refusal_image_in_extension(),
+  hierarch_alias: (m) => m.patch_refusal_hierarch_alias(),
+  xisf_layout: (m) => m.patch_refusal_xisf_layout(),
+}
+
 /**
- * The facts that tell one blocker from another in the order a label adds them: the session's date, the calibration kinds, the
- * count, the file name, the full path, then the ids. `null` is a fact this blocker doesn't have.
- * shortcut: `detail`, `lifecycle`, `inputBehavior`, `refusal` and `readiness` are not worded here, so two blockers that differ
- * only in those still word alike; word them once the catalogue has terse labels for them.
+ * A blocker's identity, field by field, in the order a label adds them: the session's date, each coded field in words, the
+ * count, the name, the file name, the full path, the detail (a folder clash's only field names both groups and the folder),
+ * then the ids. Two blockers `staleDiff` tells apart differ in at least one of these.
  */
+const BLOCKER_FACTS = everyField([
+  fact("sessionId", (_, id, __, sessionDate) => sessionDate(id)),
+  fact("readiness", (m, readiness) => READINESS[readiness](m)),
+  fact("lifecycle", (m, lifecycle) => LIFECYCLE[lifecycle](m)),
+  fact("inputBehavior", (m, behavior) => INPUT_BEHAVIOR[behavior](m)),
+  fact("health", (m, health) => HEALTH[health](m)),
+  fact("kind", (m, kind, blocker) => (blocker.blocker === "operation_running" ? operationText(m, kind as ProjectOperationKind) : kindText(m, kind as InputKind))),
+  fact("kinds", (m, kinds) => formatList(kinds.map((k) => kindText(m, k)))),
+  fact("field", (m, field) => fieldText(m, field)),
+  fact("refusal", (m, refusal) => REFUSAL[refusal](m)),
+  fact("reason", (m, reason) => reasonText(m, reason)),
+  fact("count", (_, count) => formatCount(count)),
+  fact("name", (_, name) => name),
+  fact("path", (_, path) => pathText(path).split(/[\\/]/).pop() || null),
+  fact("path", (_, path) => pathText(path)),
+  fact("detail", (_, detail) => detail || null),
+  fact("sessionId", (_, id) => id),
+  fact("operationId", (_, id) => id),
+  fact("profileId", (_, id) => id),
+  fact("locationId", (_, id) => id),
+])
+
+/** The blocker's facts in `BLOCKER_FACTS` order; `null` is a field this blocker doesn't have. */
 function blockerFacts(m: Messages, blocker: ApplyBlocker, sessionDate: (id: string) => string | null): (string | null)[] {
-  const session = "sessionId" in blocker ? blocker.sessionId : null
-  const where = "path" in blocker && blocker.path ? pathText(blocker.path) : null
-  return [
-    session ? sessionDate(session) : null,
-    "kinds" in blocker ? formatList(blocker.kinds.map((k) => kindText(m, k))) : null,
-    "count" in blocker ? formatCount(blocker.count) : null,
-    where ? (where.split(/[\\/]/).pop() ?? where) : null,
-    where,
-    session,
-    "operationId" in blocker ? blocker.operationId : "profileId" in blocker ? blocker.profileId : "locationId" in blocker ? blocker.locationId : null,
-  ]
+  const fields = blocker as Partial<Record<BlockerField, unknown>>
+  return BLOCKER_FACTS.map(({ field, word }) => {
+    const value = fields[field]
+    return value === undefined || value === null ? null : word(m, value as never, blocker, sessionDate)
+  })
 }
 
 /**
