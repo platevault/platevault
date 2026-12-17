@@ -10,7 +10,12 @@
  *   choosing Quit again asks again.
  * - `nativeQuitCopy` words that Quit's confirmation, naming the work it
  *   would interrupt.
+ * - `useReminderOpen` opens the page a clicked reminder names (PLAN-FR-06):
+ *   tonight's Targets for the start-up notice, the Target at its site for
+ *   one window. The host keeps the click until it is taken, so one made
+ *   before the listener attached, or that launched the app, still opens.
  */
+import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
 import { useLibraryEvent } from "./events"
 import {
@@ -20,6 +25,8 @@ import {
   type NativeMenuLabels,
   type NativeQuitRequest,
   type QuitWork,
+  REMINDER_OPEN_EVENT,
+  type ReminderOpen,
 } from "./ipc"
 import { useMessages } from "@/app/preferences"
 import { formatCount, formatList } from "@/lib/format"
@@ -87,4 +94,22 @@ export function useNativeQuitRequest(): {
     return pending
   }
   return { request, answer }
+}
+
+/** Open `open`'s page: tonight's Targets, or the Target at its site. */
+export function reminderRoute(open: ReminderOpen): { to: "/targets" } | { to: "/targets/$targetId"; params: { targetId: string }; search: { site: string } } {
+  return open.page === "targetsTonight"
+    ? { to: "/targets" }
+    : { to: "/targets/$targetId", params: { targetId: open.targetId }, search: { site: open.siteId } }
+}
+
+/** Open the page each reminder click names, including one made before the listener attached. */
+export function useReminderOpen(): void {
+  const navigate = useNavigate()
+  const take = () => {
+    void library.libraryReminderOpenTake().then((result) => {
+      if (result.ok && result.data) void navigate(reminderRoute(result.data))
+    })
+  }
+  useLibraryEvent(REMINDER_OPEN_EVENT, take, take)
 }
