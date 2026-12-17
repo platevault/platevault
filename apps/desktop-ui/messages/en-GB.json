@@ -6686,7 +6686,6 @@
   "output_refused_offline": "Output is offline",
   "output_refused_space": "Not enough free space in Output",
   "output_refused_unreadable": "Can't read {path} right now",
-  "output_refused_writing": "The file is still being written",
   "key_home": "Home",
   "key_end": "End",
   "key_page_up": "Page Up",

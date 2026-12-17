@@ -7151,7 +7151,6 @@
   "output_refused_offline": "Output está offline",
   "output_refused_space": "Espaço livre insuficiente em Output",
   "output_refused_unreadable": "Não é possível ler {path} agora",
-  "output_refused_writing": "O arquivo ainda está sendo gravado",
   "key_home": "Home",
   "key_end": "End",
   "key_page_up": "Page Up",

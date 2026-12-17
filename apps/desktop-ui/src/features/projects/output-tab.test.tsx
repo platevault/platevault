@@ -291,6 +291,76 @@ describe("Output Kind and channel", { timeout: TEST_MS }, () => {
   })
 })
 
+describe("Output listing (RES-AC-01, 02, 11, 23, 27)", { timeout: TEST_MS }, () => {
+  it("reads Still being written in the State cell of a settling row", async () => {
+    host({}, [file("final.tif"), file("growing.tif", { state: "settling" })])
+    renderOutput()
+    const growing = await row("growing.tif")
+    const cell = within(growing).getByText("Still being written").closest("td")!
+    expect(cell.textContent).toBe("Still being written")
+    expect(within(await row("final.tif")).queryByText("Still being written")).toBeNull()
+    expect(within(await row("final.tif")).queryByRole("button", { name: /accept/i })).toBeNull()
+  })
+
+  it("names the panel group in the panel column", async () => {
+    host({}, [file("Panels/Panel-1/stack.xisf", { panelGroupId: G1 }), file("mosaic.tif")])
+    renderOutput()
+    expect(within(await row("Panels/Panel-1/stack.xisf")).getByText("Rig · Framing 1")).toBeInTheDocument()
+    expect(within(await row("mosaic.tif")).queryByText("Rig · Framing 1")).toBeNull()
+  })
+
+  it("lists a file in a subfolder by its path relative to Output/", async () => {
+    host({}, [file("final/x.tif"), file("drafts/y.tif")])
+    renderOutput()
+    expect(await screen.findByRole("rowheader", { name: "final/x.tif" })).toBeInTheDocument()
+    expect(screen.getByRole("rowheader", { name: "drafts/y.tif" })).toBeInTheDocument()
+  })
+
+  it("replaces the listing when Rescan in More finishes", async () => {
+    const user = userEvent.setup()
+    const rows = [file("a.fit")]
+    const { sent } = host({ project_output_rescan: () => { rows.push(file("saved.tif")); return rows.map((f) => ({ ...f })) } }, rows)
+    renderOutput()
+    await row("a.fit")
+    await user.click((await screen.findAllByRole("button", { name: m.common_more() })).at(-1)!)
+    await user.click(await screen.findByRole("menuitem", { name: m.output_rescan() }))
+    await waitFor(() => expect(sent("project_output_rescan")).toHaveLength(1))
+    expect(await screen.findByRole("rowheader", { name: "saved.tif" }, { timeout: 400 })).toBeInTheDocument()
+  })
+
+  it("lands a copy and lists it, and keeps the dialog open on a no-overwrite refusal", async () => {
+    const user = userEvent.setup()
+    const rows = [file("a.fit")]
+    let refuse = true
+    const { sent } = host(
+      {
+        library_pick_file_in: () => path("/p/Processing/WBPP/master/masterLight.xisf"),
+        project_copy_to_output: () => {
+          if (refuse) return Promise.reject(refusal("invalid_input"))
+          const copied = file("masterLight.xisf", { origin: "copied" })
+          rows.push(copied)
+          return copied
+        },
+      },
+      rows,
+    )
+    renderOutput()
+    await user.click(await screen.findByRole("button", { name: `${m.project_copy_to_output()}…` }))
+    const dialog = await screen.findByRole("dialog")
+    await user.click(within(dialog).getByRole("button", { name: `${m.verb_choose()}…` }))
+    await waitFor(() => expect((within(dialog).getByLabelText(m.output_name_in_output()) as HTMLInputElement).value).toBe("masterLight.xisf"))
+    await user.click(within(dialog).getByRole("button", { name: m.project_copy_to_output() }))
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(m.action_failure_invalid_input())
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+    expect(screen.queryByRole("rowheader", { name: "masterLight.xisf" })).toBeNull()
+    refuse = false
+    await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+    expect(await screen.findByRole("rowheader", { name: "masterLight.xisf" })).toBeInTheDocument()
+    expect(sent("project_copy_to_output")).toHaveLength(2)
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  })
+})
+
 describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS }, () => {
   it("keeps the File column at a floor and the Kind and Channel selects narrow", async () => {
     host()
