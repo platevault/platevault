@@ -304,6 +304,8 @@ macro_rules! library_commands {
             crate::commands::calibration_process::calibration_detect_now,
             crate::commands::calibration_process::calibration_cancel_stack,
             crate::commands::calibration_process::calibration_retry,
+            // frame-type suggestion (053)
+            crate::commands::frame_type_suggestion::suggest_frame_type,
             // profiles
             crate::commands::profiles::prepare_profiles,
             crate::commands::profiles::prepare_profile_create,

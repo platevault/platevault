@@ -225,7 +225,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
 
   it("doesn't blame a healthy destination for one session's naming error, and archives the other session", async () => {
     const user = userEvent.setup()
-    const naming = { code: "write_failed" as const, detail: "naming: frame has no IMAGETYP" }
+    const naming = { code: "write_failed" as const, detail: "naming: frame has no IMAGETYP", nowAt: null }
     const { sent } = host({
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
       project_wrap_up_archive_review: () =>
@@ -259,7 +259,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
   })
 
   it("counts the sessions another Project keeps and those on hold when none can move", async () => {
-    const held = { code: "write_failed" as const, detail: "naming" }
+    const held = { code: "write_failed" as const, detail: "naming", nowAt: null }
     host({
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
       project_wrap_up_archive_review: () =>
@@ -277,7 +277,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
   })
 
   it("keeps the first session hold as the disabled button's description when no reason is given", async () => {
-    const held = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online" }
+    const held = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online", nowAt: null }
     host({
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
       project_wrap_up_archive_review: () => review("loc-a", { sessions: [{ sessionId: S1, files: [file("a1", "Archive/NGC7000")], keptBy: [], hold: held }], emptyReason: null }),
@@ -295,7 +295,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
         review("loc-a", {
           sessions: [],
           destinationCheck: { ...healthy, writability: { state: "not_writable", detail: "Permission denied" } },
-          destinationRefusal: { code: "write_failed", detail: "location 'Archive/NGC7000' is not writable: Permission denied" },
+          destinationRefusal: { code: "write_failed", detail: "location 'Archive/NGC7000' is not writable: Permission denied", nowAt: null },
           emptyReason: { kind: "destination_refused" },
         }),
     })
@@ -324,7 +324,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
   })
 
   it("names an offline destination even when a session's source is offline too", async () => {
-    const source = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online" }
+    const source = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online", nowAt: null }
     const { sent } = host({
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true, "offline")],
       project_wrap_up_archive_review: () => review("loc-a", { sessions: [{ sessionId: S1, files: [file("a1", "Archive/NGC7000")], keptBy: [], hold: source }] }),
@@ -374,7 +374,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
   })
 
   it("names an unwritable online destination beside a session's source hold, and sends no close", async () => {
-    const source = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online" }
+    const source = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online", nowAt: null }
     const { sent } = host({
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
       project_wrap_up_archive_review: () =>
@@ -384,7 +384,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
             { sessionId: OTHER, files: [file("b1", "Archive/NGC7000")], keptBy: [], hold: null },
           ],
           destinationCheck: { ...healthy, writability: { state: "not_writable", detail: "Permission denied" } },
-          destinationRefusal: { code: "write_failed", detail: "location 'Archive/NGC7000' is not writable: Permission denied" },
+          destinationRefusal: { code: "write_failed", detail: "location 'Archive/NGC7000' is not writable: Permission denied", nowAt: null },
         }),
     })
     renderAt(`/projects/${P}?stage=wrap-up`)
@@ -404,7 +404,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
       project_wrap_up_archive_review: () =>
         review("loc-a", {
           destinationCheck: { ...healthy, identityMatches: false, freeBytes: null, writability: { state: "unknown", detail: "not checked" } },
-          destinationRefusal: { code: "destination_changed", detail: "location 'Archive/NGC7000' is no longer the folder it was registered as" },
+          destinationRefusal: { code: "destination_changed", detail: "location 'Archive/NGC7000' is no longer the folder it was registered as", nowAt: null },
         }),
     })
     renderAt(`/projects/${P}?stage=wrap-up`)

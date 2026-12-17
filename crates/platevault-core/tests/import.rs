@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use parking_lot::{Mutex, MutexGuard};
 use persistence_library::{InputQuery, SessionQuery};
-use platevault_core::custody::trash::OsTrash;
+use platevault_core::custody::trash::{MoveRefused, OsTrash};
 use platevault_core::import::ImportCheck;
 use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::targets::{user_target, ObjectType, UserTargetInput, ICRS_FRAME};
@@ -74,7 +74,11 @@ impl OsTrash for FakeTrash {
         self.support.clone()
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
         let count = {
             let mut moved = self.log();
             moved.push(entry.to_path_buf());

@@ -1693,7 +1693,7 @@
   "targets_designation": "Designation",
   "targets_type": "Type",
   "tonight_no_darkness": "No darkness tonight",
-  "tonight_lunar": "Lunar",
+  "tonight_lunar": "Lunar distance",
   "tonight_img_time": "Img time",
   "targets_fit_per_rig": "Fit per rig",
   "targets_fit": "Fit",
@@ -2447,7 +2447,7 @@
   "about_first_run_setup": "First-run setup",
   "about_restart_setup": "Restart setup",
   "about_restart_title": "Restart first-run setup?",
-  "about_restart_change": "Open the Choose locations step",
+  "about_restart_change": "Open first-run setup",
   "settings_at_defaults": "Already at the defaults",
   "settings_restore_defaults": "Restore defaults",
   "settings_keyboard": "Keyboard",
@@ -7509,7 +7509,7 @@
   "session_edit_value": "Edit value",
   "session_correct_metadata_of": "Correct metadata of {name}",
   "import_reason_trash_unsupported": "The volume has no OS Trash; the source was kept",
-  "import_reason_trash_failed": "The OS refused the move to its Trash; the source is still in place",
+  "import_reason_trash_failed": "The OS refused the move to its Trash",
   "import_reason_source_drift": "The source changed since it was checked",
   "import_reason_source_unavailable": "The source is missing or can't be read",
   "import_reason_kept_copy_unproven": "A kept copy no longer holds its checked bytes",
@@ -7701,6 +7701,7 @@
   "pending_group_panel": "Marked {name} as a mosaic panel",
   "pending_group_not_panel": "{name} is no longer a mosaic panel",
   "pending_calibration_unsettled": "{kind} of {session} needs choosing again",
+  "pending_value_corrected": "{field} of {session} corrected to {value}",
   "pending_session_regrouped": [
     {
       "declarations": [
@@ -7833,6 +7834,7 @@
     }
   ],
   "wrapup_cleanup_done": "Cleaned up: {deleted} links deleted, {trashed} files moved to the Trash, {kept} kept",
+  "wrapup_cleanup_done_unproven": "Cleaned up: {deleted} links deleted, {trashed} files moved to the Trash, {kept} kept, {unproven} not proven",
   "wrapup_trash_done": "Moved {moved} files to the Trash · {refused} stayed",
   "wrapup_protected_masters": [
     {
@@ -8134,6 +8136,8 @@
   "wrapup_cleanup_outcome_deleted": "Link deleted",
   "wrapup_cleanup_outcome_trashed": "Moved to the Trash",
   "wrapup_cleanup_sha256": "SHA-256 {digest}",
+  "wrapup_cleanup_copy_sha256": "Copy SHA-256",
+  "wrapup_cleanup_sha256_copied": "SHA-256 copied",
   "wrapup_cleanup_row_label": "{path}, {detail}",
   "wrapup_cleanup_referenced_notice": [
     {
@@ -8273,6 +8277,17 @@
   "moon_limits_tip": "Least separation from the Moon for this filter band: the full-Moon separation, shrinking as the Moon dims over the width in days.",
   "moon_limits_separation_tip": "Separation required from the Moon at full Moon.",
   "moon_limits_width_tip": "Half width in days from full Moon; the required separation shrinks as the Moon dims.",
+  "library_cleanup_title": "Clean up library",
+  "library_cleanup_review_changed": "Review changed",
+  "library_cleanup_partial": "Other copies moved",
+  "library_cleanup_uncertain": "Location not proven",
+  "library_cleanup_unrecorded": "Moved, not recorded",
+  "library_cleanup_done_unproven": "Moved {moved} files to the Trash · {refused} stayed · {unproven} not proven",
+  "reason_pinned_by_calibration": "Pinned by a session's calibration",
+  "reason_in_project_view": "In an open Project's View",
+  "reason_put_back_failed": "Not put back",
+  "reason_stopped": "Stopped before it moved",
+  "reason_trash_unconfirmed": "Trash outcome not confirmed",
   "newproject_discard_title": "Discard this New Project draft?",
   "newproject_discard_summary": "What you typed will be lost",
   "splash_starting": "Starting",

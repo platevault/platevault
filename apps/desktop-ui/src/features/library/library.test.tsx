@@ -655,6 +655,50 @@ describe("Session detail last observed vs verified (J19 S12, LIB-FR-07/09)", () 
 })
 
 describe("Session intake", () => {
+  /** The session with NGC 7000 confirmed and its footprint verdict as given. */
+  const confirmedFootprint = (qualified: boolean, extra: object[] = []) => {
+    const base = librarySession()
+    const assessment = base.targetAssessments[0]!
+    return {
+      ...base,
+      detail: { ...base.detail, associations: [{ kind: "target", state: "confirmed", subjectId: "t-ngc7000" }] },
+      targetAssessments: [{ ...assessment, state: "confirmed", evidence: [{ kind: "coordinates", ra_deg: 316.7, dec_deg: 44.3, qualified }, ...extra] }],
+    }
+  }
+
+  it("warns in the Target box when the confirmed Target's footprint does not hold the pointing (LIB-AC-39)", async () => {
+    mockIPC((command) => {
+      if (command === "library_session") return confirmedFootprint(false)
+      if (command === "pix_session_intake") return admission({ targetConfirmed: true })
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    const box = (await screen.findByText(m.session_chosen_target())).closest("section")!
+    expect(await within(box).findByText(m.session_pointing_mismatch())).toBeInTheDocument()
+  })
+
+  it("shows no pointing warning when the field of view is unknown, as the missing geometry proves no mismatch", async () => {
+    mockIPC((command) => {
+      if (command === "library_session") return confirmedFootprint(false, [{ kind: "unknown", field: "field_of_view" }])
+      if (command === "pix_session_intake") return admission({ targetConfirmed: true })
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    await screen.findByText(m.session_chosen_target())
+    expect(screen.queryByText(m.session_pointing_mismatch())).toBeNull()
+  })
+
+  it("shows no pointing warning when the confirmed Target's footprint holds the pointing", async () => {
+    mockIPC((command) => {
+      if (command === "library_session") return confirmedFootprint(true)
+      if (command === "pix_session_intake") return admission({ targetConfirmed: true })
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    await screen.findByText(m.session_chosen_target())
+    expect(screen.queryByText(m.session_pointing_mismatch())).toBeNull()
+  })
+
   it("confirms the chosen Target at the session's revisions; a stale one is refused and the choice stays", async () => {
     const associated: unknown[] = []
     let sessionReads = 0
@@ -1301,6 +1345,59 @@ describe("Home", () => {
     expect(within(status).getByText(m.import_free({ size: formatBytes(900_000_000_000) }))).toBeInTheDocument()
     expect(within(status).getAllByText(m.status_low_space())).toHaveLength(1)
     expect(within(status).getByText(m.status_unknown())).toBeInTheDocument()
+  })
+})
+
+describe("Sessions › Clean up library (STO-FR-18)", () => {
+  it("opens the library clean-up review from the Sessions page and reads it only then", async () => {
+    const summary = librarySession().detail.summary
+    const reads: string[] = []
+    eventHost((command) => {
+      if (command === "library_list_sessions") return [summary]
+      if (command === "library_cleanup_review") {
+        reads.push(command)
+        return { digest: "dg", groups: [] }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/sessions")
+    await screen.findAllByRole("rowheader")
+    expect(reads).toEqual([])
+    await user.click(screen.getByRole("button", { name: "Clean up library…" }))
+    const dialog = await screen.findByRole("dialog", { name: "Clean up library" })
+    expect(await within(dialog).findByRole("table", { name: "Move duplicate copies to Trash: none left" })).toBeInTheDocument()
+    expect(reads).toEqual(["library_cleanup_review"])
+  })
+
+  it("shows the clean-up result over an archive warning left open, and the warning again once the result closes", async () => {
+    const summary = librarySession().detail.summary
+    const file = archiveFile("a1", "a.fits")
+    const moved = encode("/Spare/C-1.fit")
+    eventHost((command) => {
+      if (command === "library_list_sessions") return [summary]
+      if (command === "archive_destinations") return ARCHIVE_DESTINATIONS
+      if (command === "sessions_archive_review") return { projectId: null, destination: "loc-1", sessions: [{ sessionId: SESSION_ID, files: [file], keptBy: [], hold: null }], links: [], digest: "d1" }
+      if (command === "sessions_archive")
+        return { storageOperationId: "op-1", projectId: null, settled: true, moves: [{ seq: 1, sessionId: SESSION_ID, file, repointed: false, outcome: "blocked", reason: { code: "destination_occupied", detail: "x" } }], repointedLinks: [] }
+      if (command === "library_cleanup_review")
+        return { digest: "dg", groups: [{ group: "duplicate_copies", items: [{ id: "asset-c1", files: [moved], sizeBytes: 1000, kept: encode("/Cold/C-1.fit") }], sizeBytes: 1000, refused: [], preselected: false }] }
+      if (command === "library_cleanup") return { moved: [moved], refused: [], partial: [], uncertain: [], unrecorded: [], failed: [] }
+      return emptyHome(command)
+    })
+    const { user, dialog } = await openArchive()
+    const archive = within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
+    await waitFor(() => expect(archive).toBeEnabled())
+    await user.click(archive)
+    expect(await screen.findByText(m.sessions_archive_some_stayed({ count: 1 }))).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Clean up library…" }))
+    const cleanup = await screen.findByRole("dialog", { name: "Clean up library" })
+    await user.click(within((await within(cleanup).findByText("/Spare/C-1.fit")).closest("tr") as HTMLElement).getByRole("checkbox"))
+    await user.click(within(cleanup).getByRole("button", { name: "Move to Trash" }))
+    const result = await screen.findByRole("table", { name: "Moved 1 files to the Trash · 0 stayed" })
+    expect(within(result).getByText("/Spare/C-1.fit")).toBeInTheDocument()
+    expect(screen.queryByText(m.sessions_archive_some_stayed({ count: 1 }))).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.verb_close() }))
+    expect(await screen.findByText(m.sessions_archive_some_stayed({ count: 1 }))).toBeInTheDocument()
   })
 })
 

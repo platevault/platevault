@@ -382,6 +382,27 @@ pub fn file_id(
     }
 }
 
+/// [`file_id`] of the entry `held` keeps open: the inode from `meta`, which
+/// the caller read through `held`, and the kernel file handle read through
+/// `held` itself, never by a path.
+#[cfg(target_os = "linux")]
+pub fn held_file_id(
+    held: &std::fs::File,
+    meta: &Metadata,
+    volume: &VolumeIdentity,
+) -> std::io::Result<Option<String>> {
+    use std::os::unix::fs::MetadataExt;
+    if !volume.file_ids_stable {
+        return Ok(None);
+    }
+    #[cfg(test)]
+    if inode_only::reads_inode_only() {
+        return Ok(Some(FileIdentity::unix_file_id(1, None)));
+    }
+    let handle = fs_file_handle_linux::of_file(held)?;
+    Ok(Some(FileIdentity::unix_file_id(meta.ino(), handle.as_deref())))
+}
+
 /// The error kind of a file-ID read whose entry changed between its metadata
 /// and its handle. No Windows file error decodes to it; a Unix handle read a
 /// signal interrupts reports it too, and is observed again the same way.

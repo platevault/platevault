@@ -1506,6 +1506,16 @@ export const commands = {
 	 */
 	calibrationRetry: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_retry", { processId })),
 	/**
+	 *  Suggest a type for each frame of `session_id` from a sampled read of its
+	 *  pixels and its exposure, with the frame's recorded `IMAGETYP` and a flag
+	 *  when a strong measurement contradicts it. Never re-types a frame.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown session; `PersistenceFailure` for an unreadable
+	 *  catalog. A frame that cannot be measured is a row, not an error.
+	 */
+	suggestFrameType: (sessionId: string) => typedError<SessionFrameSuggestions, ErrorResponse>(__TAURI_INVOKE("suggest_frame_type", { sessionId })),
+	/**
 	 *  Every handoff profile by name.
 	 * 
 	 *  # Errors
@@ -4558,7 +4568,12 @@ export type CleanUpOutcome =
 /**  A copy or leftover that went to the OS Trash. */
 { outcome: "trashed" } | 
 /**  Left in place, naming why. */
-{ outcome: "kept"; reason: ItemReason };
+{ outcome: "kept"; reason: ItemReason } | 
+/**
+ *  Where the entry is was not proven: the reason names where it was last
+ *  known and claims no current place.
+ */
+{ outcome: "uncertain"; reason: ItemReason };
 
 /**
  *  Another open Project that still references an entry's original: it
@@ -4695,6 +4710,9 @@ export type ColorKind = "mono" |
 
 /**  How an import column is treated. */
 export type ColumnClass = "mapped" | "unavailable" | "identity" | "excluded";
+
+/**  How sure the suggestion is (Constitution §II). */
+export type Confidence = "low" | "medium" | "high";
 
 /**
  *  A committed metadata correction plus the outcome of re-deriving the target
@@ -4840,6 +4858,12 @@ export type CorrectionOutcome_Deserialize = {
 	/**  Superseded session records, preserved unchanged for traceability. */
 	predecessors: Session[],
 	lineage: SessionLineage | null,
+	/**
+	 *  What the regroup does to each Project holding a replaced session: carried
+	 *  into its successors, released, or kept by a frozen Project (D-W100). Empty
+	 *  in a plan stored before this field existed.
+	 */
+	projectConsequences?: ProjectConsequence[],
 };
 
 /**  Result of applying (or proposing) catalog corrections plus their regroup. */
@@ -4851,6 +4875,12 @@ export type CorrectionOutcome_Serialize = {
 	/**  Superseded session records, preserved unchanged for traceability. */
 	predecessors: Session[],
 	lineage: SessionLineage | null,
+	/**
+	 *  What the regroup does to each Project holding a replaced session: carried
+	 *  into its successors, released, or kept by a frozen Project (D-W100). Empty
+	 *  in a plan stored before this field existed.
+	 */
+	projectConsequences: ProjectConsequence[],
 };
 
 /**  Durable reviewed correction plan; confirming it re-validates every input. */
@@ -5788,6 +5818,31 @@ export type FrameState_Serialize = {
 	basis: FrameBasis_Serialize | null,
 	values: MetricValue[],
 	imported: ImportedValue[],
+};
+
+/**  What the pass made of one frame, for the review surface. */
+export type FrameSuggestion = { kind: "suggested"; 
+/**  The proposed types; empty for a master or processed frame. */
+candidates: SuggestedFrameType[]; masterOrProcessed: boolean; confidence: Confidence; 
+/**  The value persisted if the user accepts (FR-010), in [0, 1]. */
+confidenceScore: number | null; reason: string; 
+/**  Median as a fraction of full scale; `None` for normalized data. */
+medianFraction: number | null; 
+/**  Eligible for batch acceptance (FR-009). */
+preselect: boolean; 
+/**  The recorded `IMAGETYP` contradicts a strong measurement (FR-008). */
+disagreesWithImagetyp: boolean } | 
+/**
+ *  Unreadable, unsupported, missing, too small or canceled: never a
+ *  fabricated type.
+ */
+{ kind: "could_not_measure"; reason: string };
+
+/**  One frame of a session with its recorded `IMAGETYP` and its suggestion. */
+export type FrameSuggestionRow = {
+	assetId: string,
+	imagetyp: RecordedImageType,
+	suggestion: FrameSuggestion,
 };
 
 /**
@@ -7428,6 +7483,12 @@ export type ItemReason = {
 	code: ReasonCode,
 	/**  Diagnostic text, not user-facing: the client words `code`. */
 	detail: string,
+	/**
+	 *  Where an entry that left its path now is, when it could not be put
+	 *  back: native bytes, so the client can name and reveal it exactly.
+	 *  A record written before this field reads as `None`.
+	 */
+	nowAt: NativePathWire | null,
 };
 
 /**
@@ -7532,7 +7593,9 @@ export type LibraryCleanupReport = {
 	partial: TrashRefusal[],
 	/**
 	 *  Items whose recorded state cannot prove where the file is: it may be
-	 *  in place or already in the OS Trash.
+	 *  in place or already in the OS Trash, or it could not be put back, and
+	 *  the reason's detail names where it was last known. The clean-up
+	 *  stopped at the first put-back that failed.
 	 */
 	uncertain: TrashRefusal[],
 	/**
@@ -8549,19 +8612,19 @@ export type PendingChange = PendingChange_Serialize | PendingChange_Deserialize;
  *  One difference between a Project's desired state and its applied View,
  *  computed on read and never stored. A Closed Project has none.
  */
-export type PendingChange_Deserialize = ({ change: "session_added"; sessionId: string; groupId: string }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "session_removed"; sessionId: string; groupId: string }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "session_moved"; sessionId: string; fromGroup: string; toGroup: string }) & { captureKeys?: never; from?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never } | ({ change: "frames_included"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "frames_excluded"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_added"; groupId: string; name: GroupName }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_removed"; groupId: string; name: GroupName }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_renamed"; groupId: string; from: GroupName; to: GroupName }) & { captureKeys?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | ({ change: "group_panel_changed"; groupId: string; panel: boolean }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "mode_switched"; from: ViewMode; to: ViewMode }) & { captureKeys?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | ({ change: "keywords_changed"; from: GroupKeywords_Deserialize; to: GroupKeywords_Deserialize }) & { captureKeys?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | 
+export type PendingChange_Deserialize = ({ change: "session_added"; sessionId: string; groupId: string }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "session_removed"; sessionId: string; groupId: string }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "session_moved"; sessionId: string; fromGroup: string; toGroup: string }) & { captureKeys?: never; field?: never; from?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; value?: never } | ({ change: "frames_included"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "frames_excluded"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_added"; groupId: string; name: GroupName }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_removed"; groupId: string; name: GroupName }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_renamed"; groupId: string; from: GroupName; to: GroupName }) & { captureKeys?: never; field?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | ({ change: "group_panel_changed"; groupId: string; panel: boolean }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "mode_switched"; from: ViewMode; to: ViewMode }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | ({ change: "keywords_changed"; from: GroupKeywords_Deserialize; to: GroupKeywords_Deserialize }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | 
 /**
  *  Frames the Library rejected, or whose every copy left the Library
  *  (Trashed), since the View was applied: a pending removal.
  */
-({ change: "library_rejected"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "library_rejected"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**  Frames the Library made Usable again: a pending addition. */
-({ change: "library_restored"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "library_restored"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**
  *  A session's calibration reassigned since the View was applied; `None`
  *  when the kind needs calibration again, which Apply refuses.
  */
-({ change: "calibration_changed"; sessionId: string; kind: InputKind; from: SettledPin_Deserialize; to: SettledPin_Deserialize | null }) & { captureKeys?: never; fromGroup?: never; groupId?: never; name?: never; panel?: never; readiness?: never; successors?: never; toGroup?: never } | 
+({ change: "calibration_changed"; sessionId: string; kind: InputKind; from: SettledPin_Deserialize; to: SettledPin_Deserialize | null }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; name?: never; panel?: never; readiness?: never; successors?: never; toGroup?: never; value?: never } | 
 /**
  *  A held session is no longer Ready in the Library: its review was
  *  reopened, or its Target or rig association changed (LIB-FR-20,
@@ -8569,7 +8632,7 @@ export type PendingChange_Deserialize = ({ change: "session_added"; sessionId: s
  *  changes arrive as [`Self::LibraryRejected`] and
  *  [`Self::LibraryRestored`].
  */
-({ change: "session_not_ready"; sessionId: string; readiness: SessionReadiness }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "session_not_ready"; sessionId: string; readiness: SessionReadiness }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**
  *  A regroup in the Library replaced a session the View holds. The
  *  Project holds every successor that took one of its frames in its
@@ -8577,25 +8640,32 @@ export type PendingChange_Deserialize = ({ change: "session_added"; sessionId: s
  *  one reads [`Self::SessionNotReady`] until it is Ready, and Apply
  *  waits for them.
  */
-({ change: "session_regrouped"; sessionId: string; successors: string[] }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; to?: never; toGroup?: never };
+({ change: "session_regrouped"; sessionId: string; successors: string[] }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; to?: never; toGroup?: never; value?: never } | 
+/**
+ *  A correction recorded on a held session's frames after the View was
+ *  built (PREP-FR-03): the View keeps the earlier value until Apply.
+ *  `field` is the capture field as the catalog names it, such as
+ *  `filter`; `value` is `None` when the correction clears it.
+ */
+({ change: "value_corrected"; sessionId: string; field: string; value: string | null }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never };
 
 /**
  *  One difference between a Project's desired state and its applied View,
  *  computed on read and never stored. A Closed Project has none.
  */
-export type PendingChange_Serialize = ({ change: "session_added"; sessionId: string; groupId: string }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "session_removed"; sessionId: string; groupId: string }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "session_moved"; sessionId: string; fromGroup: string; toGroup: string }) & { captureKeys?: never; from?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never } | ({ change: "frames_included"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "frames_excluded"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_added"; groupId: string; name: GroupName }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_removed"; groupId: string; name: GroupName }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_renamed"; groupId: string; from: GroupName; to: GroupName }) & { captureKeys?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | ({ change: "group_panel_changed"; groupId: string; panel: boolean }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "mode_switched"; from: ViewMode; to: ViewMode }) & { captureKeys?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | ({ change: "keywords_changed"; from: GroupKeywords_Serialize; to: GroupKeywords_Serialize }) & { captureKeys?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | 
+export type PendingChange_Serialize = ({ change: "session_added"; sessionId: string; groupId: string }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "session_removed"; sessionId: string; groupId: string }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "session_moved"; sessionId: string; fromGroup: string; toGroup: string }) & { captureKeys?: never; field?: never; from?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; value?: never } | ({ change: "frames_included"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "frames_excluded"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_added"; groupId: string; name: GroupName }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_removed"; groupId: string; name: GroupName }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_renamed"; groupId: string; from: GroupName; to: GroupName }) & { captureKeys?: never; field?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | ({ change: "group_panel_changed"; groupId: string; panel: boolean }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "mode_switched"; from: ViewMode; to: ViewMode }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | ({ change: "keywords_changed"; from: GroupKeywords_Serialize; to: GroupKeywords_Serialize }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | 
 /**
  *  Frames the Library rejected, or whose every copy left the Library
  *  (Trashed), since the View was applied: a pending removal.
  */
-({ change: "library_rejected"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "library_rejected"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**  Frames the Library made Usable again: a pending addition. */
-({ change: "library_restored"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "library_restored"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**
  *  A session's calibration reassigned since the View was applied; `None`
  *  when the kind needs calibration again, which Apply refuses.
  */
-({ change: "calibration_changed"; sessionId: string; kind: InputKind; from: SettledPin_Serialize; to: SettledPin_Serialize | null }) & { captureKeys?: never; fromGroup?: never; groupId?: never; name?: never; panel?: never; readiness?: never; successors?: never; toGroup?: never } | 
+({ change: "calibration_changed"; sessionId: string; kind: InputKind; from: SettledPin_Serialize; to: SettledPin_Serialize | null }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; name?: never; panel?: never; readiness?: never; successors?: never; toGroup?: never; value?: never } | 
 /**
  *  A held session is no longer Ready in the Library: its review was
  *  reopened, or its Target or rig association changed (LIB-FR-20,
@@ -8603,7 +8673,7 @@ export type PendingChange_Serialize = ({ change: "session_added"; sessionId: str
  *  changes arrive as [`Self::LibraryRejected`] and
  *  [`Self::LibraryRestored`].
  */
-({ change: "session_not_ready"; sessionId: string; readiness: SessionReadiness }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "session_not_ready"; sessionId: string; readiness: SessionReadiness }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**
  *  A regroup in the Library replaced a session the View holds. The
  *  Project holds every successor that took one of its frames in its
@@ -8611,7 +8681,14 @@ export type PendingChange_Serialize = ({ change: "session_added"; sessionId: str
  *  one reads [`Self::SessionNotReady`] until it is Ready, and Apply
  *  waits for them.
  */
-({ change: "session_regrouped"; sessionId: string; successors: string[] }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; to?: never; toGroup?: never };
+({ change: "session_regrouped"; sessionId: string; successors: string[] }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; to?: never; toGroup?: never; value?: never } | 
+/**
+ *  A correction recorded on a held session's frames after the View was
+ *  built (PREP-FR-03): the View keeps the earlier value until Apply.
+ *  `field` is the capture field as the catalog names it, such as
+ *  `filter`; `value` is `None` when the correction clears it.
+ */
+({ change: "value_corrected"; sessionId: string; field: string; value: string | null }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never };
 
 /**
  *  OS notification permission as the notification adapter reports it. Only
@@ -9521,6 +9598,42 @@ export type ProjectCloseStatus =
 /**  The archive settled, with one outcome per reviewed file. */
 { state: "settled"; report: ArchiveProgress };
 
+/**
+ *  One Project's hold on a session a regroup replaced, and what becomes of it
+ *  (LIB-FR-12, D-W100). Read from the regroup's own carry, so a preview and
+ *  the confirmed correction cannot disagree.
+ */
+export type ProjectConsequence = {
+	projectId: string,
+	projectName: string,
+	lifecycle: ProjectLifecycle,
+	groupId: string,
+	groupName: string,
+	/**  The group is a panel of a mosaic Project. */
+	panel: boolean,
+	/**
+	 *  Why the replaced session sits in that group; a user move survives
+	 *  recomputation.
+	 */
+	placement: SessionPlacement,
+	/**  The replaced session the Project held. */
+	predecessorSessionId: string,
+	outcome: ProjectOutcome,
+	/**  Sessions that take the predecessor's place; empty unless carried. */
+	successorSessionIds: string[],
+	/**
+	 *  Digest of each successor's member frames and of the group, placement and
+	 *  Target it takes in the Project, sorted. It names the reviewed result:
+	 *  session ids are new on every run, the frames and placements are not.
+	 */
+	successorKeys: string[],
+	/**
+	 *  The Project reads the replaced session as Needs review until it is Ready
+	 *  again, and Apply waits (D-W100): true for a carried session.
+	 */
+	needsReview: boolean,
+};
+
 /**  Everything a Project holds as its intent, read in one snapshot. */
 export type ProjectDesired = ProjectDesired_Serialize | ProjectDesired_Deserialize;
 
@@ -9671,6 +9784,21 @@ export type ProjectOperationKind = "apply" | "copy_to_output" |
 "archive";
 
 export type ProjectOperationState = "active" | "settled";
+
+/**  What a regroup does to a Project's hold on one session it replaced. */
+export type ProjectOutcome = 
+/**
+ *  An open Project: the successors that took the session's frames now
+ *  hold its place in the same group (D-W100).
+ */
+"carried" | 
+/**
+ *  An open Project that held the session with no frames: it leaves the
+ *  Project and no successor takes its place.
+ */
+"released" | 
+/**  A Closing, Closed or Archived Project: it keeps the replaced session. */
+"kept";
 
 /**  The picker: rows in order, suggestions first. */
 export type ProjectPicker = {
@@ -10077,6 +10205,21 @@ export type ReasonCode =
  *  `Processing/` offered: Clean up, Trash and Close never touch it.
  */
 "protected" | 
+/**  A session's calibration pin names the copy (STO-FR-18). */
+"pinned_by_calibration" | 
+/**  The View of an open Project links or copies the copy (STO-FR-18). */
+"in_project_view" | 
+/**
+ *  Another entry took the source path before the move and could not be
+ *  put back: `detail` is the path where that entry now is, for the user
+ *  to recover by hand. The operation stopped at this item.
+ */
+"put_back_failed" | 
+/**
+ *  An earlier item could not put an entry back, so the operation stopped
+ *  before this one; nothing of it moved.
+ */
+"stopped" | 
 /**
  *  Import only: the raw set this calibration frame joins reads another
  *  camera than the one Start saved for it. Found before the transfer,
@@ -10095,6 +10238,17 @@ export type RecordedAssociation = {
 	evidence: EvidenceItem[],
 	provenance: Provenance,
 };
+
+/**
+ *  The `IMAGETYP` a frame's header records, as the shared normalization table
+ *  reads it: what the user would call unknown, unmapped or labeled (FR-001).
+ *  A catalog correction never changes it.
+ */
+export type RecordedImageType = { kind: "absent" } | { kind: "blank" } | 
+/**  A normalized type: `light`, `dark`, `bias` or `flat`. */
+{ kind: "known"; frameType: string } | 
+/**  Text that names no recognised type. */
+{ kind: "unrecognised"; text: string };
 
 /**  What a blocked subscription offers. */
 export type RecoveryAction = 
@@ -11221,6 +11375,12 @@ export type SessionFilterCounts = {
 	needsCalibration: number,
 };
 
+/**  A session's deep-classify result, in the session's asset order. */
+export type SessionFrameSuggestions = {
+	sessionId: string,
+	frames: FrameSuggestionRow[],
+};
+
 /**  The framing a session was split by at intake. */
 export type SessionFraming = {
 	/**
@@ -11779,6 +11939,9 @@ export type SubscriptionState =
 "needs_reconfirmation" | 
 /**  Explicitly disabled. */
 "disabled";
+
+/**  A type the heuristic may suggest. No `dark_flat` (FR-013). */
+export type SuggestedFrameType = "light" | "dark" | "flat" | "bias";
 
 /**
  *  Whether a folder can hold the symlinks of a Symlinks View (PREP-FR-15),

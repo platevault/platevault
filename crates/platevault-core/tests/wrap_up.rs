@@ -507,6 +507,76 @@ async fn clean_up_removes_every_view_copy_without_changing_originals_output_or_p
     );
 }
 
+/// An OS Trash whose first move leaves an entry that took the path out of
+/// place at `stranded`, and that counts its moves.
+struct StrandingTrash {
+    stranded: std::path::PathBuf,
+    calls: AtomicUsize,
+}
+
+impl platevault_core::custody::trash::OsTrash for StrandingTrash {
+    fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
+        TrashSupport::Supported
+    }
+
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+    ) -> Result<(), platevault_core::custody::trash::MoveRefused> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        std::fs::write(&self.stranded, b"stranger").unwrap();
+        Err(platevault_core::custody::trash::MoveRefused::NotPutBack {
+            at: self.stranded.clone(),
+            detail: format!(
+                "another entry took {} and could not be put back; last known at {}",
+                entry.display(),
+                self.stranded.display()
+            ),
+        })
+    }
+}
+
+/// STO-FR-18: a Project Clean up whose first entry could not put back an
+/// entry that took its path keeps that entry uncertain: the reason names the
+/// last known path and claims no current place, and no later entry is asked
+/// to move.
+#[tokio::test]
+async fn clean_up_keeps_an_entry_not_put_back_uncertain_and_stops() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let stranded = world.view().join("light_001.fits.platevault-returned-1");
+    let trash = Arc::new(StrandingTrash { stranded: stranded.clone(), calls: AtomicUsize::new(0) });
+    let review = world.library.clean_up_review(world.project, trash.clone()).await.unwrap();
+    assert!(review.entries.len() > 1, "{review:#?}");
+    let request = CleanUpRequest {
+        project_id: world.project,
+        desired_revision: review.desired_revision,
+        generation: review.generation,
+        digest: review.digest.clone(),
+        selected: review.entries.iter().map(|entry| entry.path.clone()).collect(),
+    };
+
+    let report = world.library.clean_up(&request, trash.clone()).await.unwrap();
+
+    assert_eq!(trash.calls.load(Ordering::SeqCst), 1, "{report:#?}");
+    let [first, rest @ ..] = report.results.as_slice() else { panic!("{report:#?}") };
+    let CleanUpOutcome::Uncertain { reason: failed } = &first.outcome else {
+        panic!("an entry not put back is uncertain, never kept: {report:#?}");
+    };
+    let reasons: Vec<&ItemReason> = rest
+        .iter()
+        .map(|result| match &result.outcome {
+            CleanUpOutcome::Kept { reason } => reason,
+            other => panic!("{other:?}: {report:#?}"),
+        })
+        .collect();
+    assert_eq!(failed.code, ReasonCode::PutBackFailed, "{report:#?}");
+    assert_eq!(failed.now_at, None, "{report:#?}");
+    assert!(failed.detail.ends_with(&stranded.display().to_string()), "{report:#?}");
+    assert!(!reasons.is_empty() && reasons.iter().all(|reason| reason.code == ReasonCode::Stopped));
+}
+
 /// STO-FR-04 with PREP-FR-03: Clean up moves an isolated patched copy to the
 /// OS Trash once it still differs from its re-verified original only by its
 /// planned header cards; one a tool rewrote stays, named.

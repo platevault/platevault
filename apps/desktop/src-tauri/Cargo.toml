@@ -140,6 +140,8 @@ hex = { workspace = true }
 # The workspace's FITS fixture builder: `tests/library_restart.rs` scans real
 # FITS files through the library shell.
 fits_fixtures = { path = "../../../crates/testing/fits-fixtures" }
+# `tests/frame_type_suggestion_ipc.rs` writes FITS frames with real pixel levels.
+platevault_pixels = { path = "../../../crates/platevault-pixels", features = ["fixtures"] }
 
 [features]
 # Developer-mode surface (spec 021). Release binaries MUST NOT enable this.
