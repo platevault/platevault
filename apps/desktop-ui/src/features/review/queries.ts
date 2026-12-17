@@ -17,7 +17,7 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
-import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, type MeasurementRun, type NameTemplate, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize } from "@/api/ipc"
+import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, type MeasurementRun, type NameTemplate, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize, type ThumbnailEntry_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 import { bucketOf, countsOf, labelAfterMark } from "./model"
@@ -114,13 +114,35 @@ export function useSessionReview(sessionId: string) {
   return useQuery(sessionReviewQuery(sessionId, nameTemplate(namePreset)))
 }
 
-/** One thumbnail state per frame; read only while a thumbnail view shows. */
-export function useThumbnails(assetIds: readonly string[], enabled: boolean) {
-  return useQuery({
-    ...libraryQuery("pixThumbnails", [...assetIds]),
+/**
+ * One thumbnail state per frame under the view's display stretch; read only while a thumbnail view shows.
+ * Strong deepens each frame's own Auto result, so it reads Auto first, then each ready frame under its own
+ * Strong; a frame shows its Auto thumbnail until its Strong one lands. No measurement starts.
+ */
+export function useThumbnails(assetIds: readonly string[], stretch: Stretch, enabled: boolean) {
+  const strong = stretch === "strong"
+  const refetchInterval = (query: { state: { data: ThumbnailEntry_Serialize[] | undefined } }) => (query.state.data?.some((entry) => entry.state === "pending") ? THUMBNAIL_POLL_MS : false)
+  const base = useQuery({
+    ...libraryQuery("pixThumbnails", [...assetIds], wireStretch(strong ? "auto" : stretch, null)),
     enabled: enabled && assetIds.length > 0,
-    refetchInterval: (query) => (query.state.data?.some((entry) => entry.state === "pending") ? THUMBNAIL_POLL_MS : false),
+    refetchInterval,
   })
+  const autoReady = strong ? (base.data ?? []).filter((entry): entry is Extract<ThumbnailEntry_Serialize, { state: "ready" }> => entry.state === "ready") : []
+  const perFrame = useQueries({
+    queries: autoReady.map((entry) => ({
+      ...libraryQuery("pixThumbnails", [entry.assetId], wireStretch("strong", entry.thumbnail.image.appliedStretch)),
+      enabled,
+      refetchInterval,
+    })),
+  })
+  const stamp = perFrame.map((q) => q.dataUpdatedAt).join(",")
+  const data = useMemo(() => {
+    if (!strong || !base.data) return base.data
+    const strongBy = new Map<string, ThumbnailEntry_Serialize>()
+    for (const q of perFrame) for (const entry of q.data ?? []) strongBy.set(entry.assetId, entry)
+    return base.data.map((entry) => strongBy.get(entry.assetId) ?? entry)
+  }, [strong, base.data, stamp])
+  return { data }
 }
 
 function expected(asset: Asset_Serialize): ExpectedAsset_Deserialize {
@@ -139,6 +161,10 @@ const queues = new Map<string, Promise<unknown>>()
 /** What a mark did: how many frames it marked before it finished or was refused. */
 export interface MarkOutcome {
   marked: number
+  /** The frame the library refused, when it refused one. */
+  failed?: ReviewFrame_Serialize
+  /** On a refusal: the frames the library holds marked, read again after the refusal. */
+  saved?: number
   result: ActionResult<number>
 }
 
@@ -183,7 +209,8 @@ export function useReviewWrites(sessionId: string) {
         if (!result.ok) {
           // A refusal (often a stale revision) waits for the re-read, so the next mark names what the library holds now.
           await refresh()
-          return { marked, result }
+          const list = lists().find(([, l]) => l)?.[1]
+          return { marked, failed: frame, saved: list?.frames.filter((f) => f.label !== "unreviewed").length, result }
         }
         // A re-read still in flight began before this mark: drop it, so it cannot put back the revision this mark replaced.
         await client.cancelQueries({ queryKey: listsKey })
@@ -203,10 +230,15 @@ export function useReviewWrites(sessionId: string) {
         queues.set(sessionId, run.catch(() => undefined))
         return run
       },
-      async finish(groupingRevision: number): Promise<ActionResult<number>> {
+      /** Finishes at the grouping revision the cached list holds when the call goes out, after any list read still under way answers; `shown` is the one the caller's render held. */
+      async finish(shown: number): Promise<ActionResult<number>> {
         await queues.get(sessionId)
+        // A read that began before a mark may be the one that carries the revision the mark moved: a retry must not send the old one.
+        if (client.isFetching({ queryKey: listsKey }) > 0) await client.refetchQueries({ queryKey: listsKey }, { cancelRefetch: false })
+        const groupingRevision = Math.max(shown, ...lists().flatMap(([, list]) => (list ? [list.groupingRevision] : [])))
         const result = await library.pixFinishReview(sessionId, groupingRevision)
-        if (result.ok) await refresh()
+        // A conflict means the list or grouping moved: re-read both before the action settles, so a retry names the new revision.
+        if (result.ok || (result.failure.source === "library" && result.failure.error.code === "conflict")) await refresh()
         return result
       },
       /** Confirms a reviewed import once; the list re-reads so imported values show beside the built-in ones. */
@@ -255,6 +287,8 @@ export interface FramePixels {
   preview: FramePreview_Serialize | null
   /** The level-0 detail tiles the zoom or the corner inspector asked for: `image` falls back to the overview where one is missing. */
   detail: DetailTiles
+  /** Reads again whichever of the open and overview reads failed. */
+  retry: () => void
 }
 
 export interface DetailTiles {
@@ -312,5 +346,8 @@ export function useFramePixels(asset: Asset_Serialize | null, stretch: Stretch, 
       for (const q of failedTiles) void q.refetch()
     },
   }
-  return { image, loading: asset !== null && failed === null && image === null, error: failed, preview, detail: detailTiles }
+  const retry = () => {
+    for (const q of [open, auto, overview]) if (q.isError) void q.refetch()
+  }
+  return { image, loading: asset !== null && failed === null && image === null, error: failed, preview, detail: detailTiles, retry }
 }
