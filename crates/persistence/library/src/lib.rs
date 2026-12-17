@@ -1409,12 +1409,14 @@ impl Catalog {
                 continue;
             }
             let trashed = asset.availability == Availability::Trashed;
+            let returning = returning_missing(asset);
             let rehash = !trashed
                 && (asset.quality != Quality::Unreviewed
                     || asset.verification_pending
                     || (verify && asset.fingerprint.content_sha256.is_some())
                     || aliased_copy(&mut conn, asset).await?);
             if trashed
+                || returning
                 || (rehash && !(rehash_kept(asset, run) && unchanged_observation(asset, file)))
             {
                 let key = path_key(&file.relative_path);
@@ -4003,6 +4005,14 @@ fn rehash_kept(asset: &Asset, run: Option<time::OffsetDateTime>) -> bool {
         && verified_since(asset.last_verified_at.as_deref(), run)
 }
 
+/// A Missing frame that holds a bound digest. Arming excludes Missing frames, so
+/// when one returns, the stats that match its record say nothing about its bytes:
+/// its digest is read before the frame is restored, and a read that did not happen
+/// leaves it Missing.
+fn returning_missing(asset: &Asset) -> bool {
+    asset.availability == Availability::Missing && asset.fingerprint.content_sha256.is_some()
+}
+
 fn verified_since(verified_at: Option<&str>, run: Option<time::OffsetDateTime>) -> bool {
     run.zip(verified_at.and_then(instant)).is_some_and(|(started, verified)| verified >= started)
 }
@@ -4339,10 +4349,28 @@ async fn observe_file(
         // bytes: they are not hashed again (LIB-FR-19).
         AssetMatch::Existing(stored)
             if fingerprint.content_sha256.is_none()
+                && !returning_missing(&stored)
                 && rehash_kept(&stored, observed.run)
                 && unchanged_observation(&stored, file) =>
         {
             refresh_asset(conn, op, &stored, file, fingerprint, observed_at).await
+        }
+        // A Missing frame whose bytes were not read stays Missing: restoring it
+        // would keep a digest nothing has checked.
+        AssetMatch::Existing(stored)
+            if returning_missing(&stored) && fingerprint.content_sha256.is_none() =>
+        {
+            add_issue(
+                conn,
+                op.id,
+                &file.relative_path,
+                "returning frame was not content-verified in this scan",
+                Availability::Unreadable,
+                ScanIssueKind::Item,
+            )
+            .await?;
+            mark_scope_incomplete(conn, op.id, &file.relative_path).await?;
+            Ok(Change::Unchanged)
         }
         AssetMatch::Existing(stored)
             if stored.quality != Quality::Unreviewed && fingerprint.content_sha256.is_none() =>
@@ -4503,7 +4531,15 @@ async fn refresh_asset(
         && stored.format == file.format
         && stored.observed == file.metadata;
     if unchanged {
-        clear_verified(conn, op.id, stored.id, &fingerprint, observed_at).await?;
+        clear_verified(
+            conn,
+            op.id,
+            stored.id,
+            &fingerprint,
+            observed_at,
+            returning_missing(stored),
+        )
+        .await?;
         let mut retained = stored.fingerprint.clone();
         if retained.content_sha256.is_none() {
             retained.content_sha256 = fingerprint.content_sha256;
@@ -4554,20 +4590,23 @@ async fn refresh_asset(
     .execute(&mut *conn)
     .await?;
     insert_observation(conn, stored.id, op.id, sequence, &fingerprint, file, observed_at).await?;
-    clear_verified(conn, op.id, stored.id, &fingerprint, observed_at).await?;
+    clear_verified(conn, op.id, stored.id, &fingerprint, observed_at, returning_missing(stored))
+        .await?;
     let regroup = (effective != stored.effective).then(|| Box::new(stored.clone()));
     Ok(Change::Refreshed { id: stored.id, regroup })
 }
 
 /// A content digest taken in this scan finishes the asset's pending rehash and
 /// is its last completed verification. Each pending rehash it finishes counts in
-/// the operation's progress.
+/// the operation's progress. A returning Missing frame was never armed, so its
+/// read counts as both owed and done.
 async fn clear_verified(
     conn: &mut SqliteConnection,
     operation_id: Uuid,
     id: Uuid,
     fingerprint: &ObservationFingerprint,
     verified_at: &str,
+    returning: bool,
 ) -> Result<()> {
     if fingerprint.content_sha256.is_none() {
         return Ok(());
@@ -4587,7 +4626,17 @@ async fn clear_verified(
             .bind(id.to_string())
             .execute(&mut *conn)
             .await?;
-    } else {
+    }
+    if returning {
+        sqlx::query(
+            "UPDATE scan_operations SET progress = json_set(progress, '$.rehashTotal', \
+             coalesce(json_extract(progress, '$.rehashTotal'), 0) + 1, '$.rehashed', \
+             coalesce(json_extract(progress, '$.rehashed'), 0) + 1) WHERE id = ?1",
+        )
+        .bind(operation_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+    } else if finished > 0 {
         sqlx::query(
             "UPDATE scan_operations SET progress = json_set(progress, '$.rehashed', \
              coalesce(json_extract(progress, '$.rehashed'), 0) + 1) WHERE id = ?1",

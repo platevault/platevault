@@ -12,7 +12,8 @@ use std::path::Path;
 
 use persistence_library::{Catalog, SourceProbe};
 use platevault_model::{
-    Asset, Location, Quality, ScanBatch, ScanObservation, ScanOperation, ScanProgress, ScanState,
+    Asset, Availability, Location, Quality, ScanBatch, ScanObservation, ScanOperation,
+    ScanProgress, ScanState,
 };
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -338,4 +339,125 @@ async fn a_verification_lost_before_its_first_batch_leaves_its_frames_owed_after
     );
     let first = asset_named(&catalog, &location, "Ha_001.fits").await;
     assert_eq!(digest(&first), Some(sha_of(&fx.root.join("Ha_001.fits")).as_str()));
+}
+
+/// Move a frame out of the location and scan the others, so the catalog records it
+/// Missing with its bound digest.
+async fn go_missing(catalog: &Catalog, fx: &Fixture, location: &Location, name: &str) {
+    let aside = fx.temp.path().join("aside");
+    std::fs::create_dir_all(&aside).unwrap();
+    std::fs::rename(fx.root.join(name), aside.join(name)).unwrap();
+    let present: Vec<&str> =
+        NAMES.iter().copied().filter(|other| fx.root.join(other).exists()).collect();
+    scan_whole(catalog, fx, location, &present, false).await;
+    let missing = asset_named(catalog, location, name).await;
+    assert_eq!(missing.availability, Availability::Missing, "{name}");
+    assert!(digest(&missing).is_some(), "{name} keeps its bound digest");
+}
+
+/// The frame comes back, with other bytes of the same length and the same mtime.
+fn come_back_rewritten(fx: &Fixture, name: &str, bytes: &[u8]) {
+    std::fs::rename(fx.temp.path().join("aside").join(name), fx.root.join(name)).unwrap();
+    rewrite_same_stat(&fx.root.join(name), bytes);
+}
+
+#[tokio::test]
+async fn a_canceled_verify_does_not_leave_a_returning_frame_with_a_stale_digest() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    go_missing(&catalog, &fx, &location, "Ha_002.fits").await;
+    come_back_rewritten(&fx, "Ha_002.fits", b"rewritten bytesB");
+
+    // The verify reads Ha_001 and is canceled before it reaches the returning frame.
+    interrupted_verify(&catalog, &fx, &location, &NAMES[..1]).await;
+    catalog.close().await.unwrap();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+
+    scan_whole(&catalog, &fx, &location, &NAMES, false).await;
+    for name in NAMES {
+        let asset = asset_named(&catalog, &location, name).await;
+        assert_eq!(asset.availability, Availability::Available, "{name}");
+        assert_eq!(digest(&asset), Some(sha_of(&fx.root.join(name)).as_str()), "{name}");
+        assert!(!asset.verification_pending, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_ordinary_resume_hashes_every_returning_missing_frame() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    go_missing(&catalog, &fx, &location, "Ha_002.fits").await;
+    go_missing(&catalog, &fx, &location, "Ha_003.fits").await;
+    come_back_rewritten(&fx, "Ha_002.fits", b"rewritten bytesB");
+    come_back_rewritten(&fx, "Ha_003.fits", b"rewritten bytesC");
+
+    // An interrupted verify leaves a run owed; the ordinary scan resumes it.
+    interrupted_verify(&catalog, &fx, &location, &NAMES[..1]).await;
+    scan_whole(&catalog, &fx, &location, &NAMES, false).await;
+    for name in &NAMES[1..] {
+        let asset = asset_named(&catalog, &location, name).await;
+        assert_eq!(asset.availability, Availability::Available, "{name}");
+        assert_eq!(digest(&asset), Some(sha_of(&fx.root.join(name)).as_str()), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_verify_counts_the_returning_frames_it_hashes() {
+    // 0 returning is covered by a_content_verify_scan_counts_every_frame_it_reads.
+    let rewrites: [&[u8; 16]; 3] = [b"rewritten bytesA", b"rewritten bytesB", b"rewritten bytesC"];
+    for returning in 1..=3_usize {
+        let fx = Fixture::new();
+        let (catalog, location) = three_bound_frames(&fx).await;
+        for index in 0..returning {
+            go_missing(&catalog, &fx, &location, NAMES[index]).await;
+        }
+        for index in 0..returning {
+            come_back_rewritten(&fx, NAMES[index], rewrites[index]);
+        }
+        let finished = scan_whole(&catalog, &fx, &location, &NAMES, true).await;
+        let progress = finished.progress;
+        assert_eq!(
+            (progress.rehash_total, progress.rehashed, progress.rehash_kept),
+            (3, 3, 0),
+            "{returning} returning"
+        );
+        for name in NAMES {
+            let asset = asset_named(&catalog, &location, name).await;
+            assert_eq!(asset.availability, Availability::Available, "{name}");
+            assert_eq!(digest(&asset), Some(sha_of(&fx.root.join(name)).as_str()), "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_returning_frame_whose_read_was_canceled_stays_missing() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    go_missing(&catalog, &fx, &location, "Ha_002.fits").await;
+    come_back_rewritten(&fx, "Ha_002.fits", b"rewritten bytesB");
+    let before = asset_named(&catalog, &location, "Ha_002.fits").await;
+
+    let operation = catalog.begin_scan(location.id, None).await.unwrap();
+    catalog.watch_cancel(operation.id, Arc::new(AtomicBool::new(true)));
+    let files: Vec<_> = NAMES.iter().map(|name| fx.scan_file(name)).collect();
+    let root = DiskProbe.root_identity(&location).unwrap();
+    let batch = ScanBatch { files, ..ScanBatch::default() };
+    catalog.apply_scan_batch(operation.id, &root, &batch, group).await.unwrap();
+    let after = asset_named(&catalog, &location, "Ha_002.fits").await;
+    assert_eq!(after.availability, Availability::Missing, "an unread frame is not restored");
+    assert_eq!(digest(&after), digest(&before));
+}
+
+#[tokio::test]
+async fn a_returning_frame_with_unchanged_bytes_keeps_its_digest_and_is_restored() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    let before = asset_named(&catalog, &location, "Ha_002.fits").await;
+    go_missing(&catalog, &fx, &location, "Ha_002.fits").await;
+    std::fs::rename(fx.temp.path().join("aside").join("Ha_002.fits"), fx.root.join("Ha_002.fits"))
+        .unwrap();
+    scan_whole(&catalog, &fx, &location, &NAMES, false).await;
+    let after = asset_named(&catalog, &location, "Ha_002.fits").await;
+    assert_eq!(after.availability, Availability::Available);
+    assert_eq!(digest(&after), digest(&before));
 }
