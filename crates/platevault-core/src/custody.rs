@@ -737,25 +737,6 @@ fn verify_kept(kept: &KeptCopy) -> Result<(), ItemReason> {
     }
 }
 
-/// STO-AC-04: the original a copy was placed from is still a file where the
-/// catalogue keeps it, reached from its registered root without following a
-/// link. Review only stats it, since hashing is execution's job.
-pub(crate) fn original_on_disk(root: &NativePath, path: &NativePath) -> Result<(), ItemReason> {
-    let path = path_of(path)?;
-    rooted_check(Some(root), &path, || {
-        let metadata = fs::symlink_metadata(&path).map_err(|error| unavailable(&path, &error))?;
-        if metadata.is_file() {
-            Ok(())
-        } else {
-            Err(Check::Changed(format!("{} is no longer a file", path.display())))
-        }
-    })
-    .map_err(|check| match check {
-        Check::Unavailable(detail) => ItemReason::new(ReasonCode::SourceUnavailable, detail),
-        Check::Changed(detail) => ItemReason::new(ReasonCode::SourceDrift, detail),
-    })
-}
-
 fn path_of(path: &NativePath) -> Result<PathBuf, ItemReason> {
     path.to_path_buf()
         .map_err(|error| ItemReason::new(ReasonCode::SourceUnavailable, error.to_string()))
