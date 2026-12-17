@@ -8,14 +8,13 @@
  * bare dash); a fact that does not apply reads "–": total integration
  * without a known exposure, Confirmed by without a confirmed Target.
  */
-import type { Asset_Serialize, CaptureMetadata, LibrarySession_Serialize, SessionAdmission_Serialize } from "@/api/ipc"
+import type { Asset_Serialize, CaptureMetadata, LibrarySession_Serialize } from "@/api/ipc"
 import type { KeyValueItem } from "@/components/app/data"
 import { UnknownValue } from "@/components/app/feedback"
 import { keyParts } from "@/components/domain/session-label"
 import { formatCount, formatDecimal, formatDuration, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { confirmedTarget } from "./session-intake"
-import { pinText } from "./words"
 
 const DASH = "–"
 
@@ -71,14 +70,4 @@ function provenanceWord(m: Messages, provenance: LibrarySession_Serialize["detai
     case "inferred":
       return m.session_source_inferred()
   }
-}
-
-/** The session's dark, flat and bias pins as admission reads them, each with its health. */
-export function calibrationItems(m: Messages, admission: SessionAdmission_Serialize): KeyValueItem[] {
-  const { calibration, health } = admission
-  return (["dark", "flat", "bias"] as const).map((kind) => {
-    const name = kind === "dark" ? m.import_type_dark() : kind === "flat" ? m.import_type_flat() : m.import_type_bias()
-    const problem = health[kind] === "intact" ? "" : ` · ${health[kind] === "changed" ? m.project_pin_changed({ kind: name }) : m.project_pin_missing({ kind: name })}`
-    return { label: name, value: `${pinText(m, name, calibration[kind])}${problem}` }
-  })
 }

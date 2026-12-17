@@ -12,7 +12,7 @@ import { Section } from "@/components/app/page"
 import { useMessages } from "@/app/preferences"
 import type { Action, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
-import { ActionError, DetailSkeleton, Notice } from "@/components/app/feedback"
+import { ActionError, DetailSkeleton } from "@/components/app/feedback"
 import { useFollowLink } from "@/components/app/links"
 import { ReadinessBadge } from "@/components/domain/readiness-badge"
 import { sessionLabel } from "@/components/domain/session-label"
@@ -22,8 +22,9 @@ import { CorrectMetadataDialog } from "./correct-metadata"
 import { EditSessionDialog } from "./edit-session"
 import { readError } from "./parts"
 import { admissionQuery, sessionQuery } from "./queries"
-import { calibrationItems, sessionFacts } from "./session-facts"
-import { expectedSession } from "./session-intake"
+import { SessionCalibration } from "./session-calibration"
+import { sessionFacts } from "./session-facts"
+import { confirmedTarget, expectedSession } from "./session-intake"
 import { admissionReadiness } from "./words"
 
 /** The open session's detail for the Sessions page (`null` while none is open), and the dialogs it opens. */
@@ -51,13 +52,13 @@ export function useSessionDetail(sessionId: string | null, fallbackTitle: string
     { id: "correct", label: m.session_correct_metadata(), icon: PencilLine, opensDialog: true, run: () => setDialog("correct") },
     { id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setDialog("add") },
   ]
+  const label = summary ? sessionLabel(m, summary.session) : fallbackTitle
   const content = read ? (
     <>
       {error ? <ActionError message={readError(m, error)} onRetry={retry} /> : null}
       <KeyValueList items={sessionFacts(m, read.session)} />
       <Section title={m.nav_calibration()} level={3} id={`${ids}-calibration`} className="mt-4">
-        <KeyValueList items={calibrationItems(m, read.admission)} />
-        {read.admission.calibration.matchingPending ? <Notice tone="info" title={m.session_matching_pending()} /> : null}
+        <SessionCalibration session={read.session} admission={read.admission} label={label} />
       </Section>
       <Section title={m.newproject_notes()} level={3} id={`${ids}-notes`} className="mt-4">
         {summary?.session.notes ?? "–"}
@@ -68,7 +69,6 @@ export function useSessionDetail(sessionId: string | null, fallbackTitle: string
   ) : (
     <DetailSkeleton label={m.common_loading()} />
   )
-  const label = summary ? sessionLabel(m, summary.session) : fallbackTitle
   const detail: PageDetail = {
     dockId: "sessions",
     title: label,
@@ -83,7 +83,7 @@ export function useSessionDetail(sessionId: string | null, fallbackTitle: string
     <>
       {dialog === "edit" ? <EditSessionDialog session={read.session} onClose={close} /> : null}
       <CorrectMetadataDialog session={read.session} open={dialog === "correct"} onOpenChange={(open) => !open && close()} />
-      {dialog === "add" ? <AddToProjectDialog session={expectedSession(read.session)} sessionName={label} open onOpenChange={(open) => !open && close()} /> : null}
+      {dialog === "add" ? <AddToProjectDialog session={expectedSession(read.session)} target={confirmedTarget(read.session)} sessionName={label} open onOpenChange={(open) => !open && close()} /> : null}
     </>
   ) : null
   return { detail, dialogs }

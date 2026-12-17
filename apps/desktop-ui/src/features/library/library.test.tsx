@@ -97,7 +97,7 @@ function confirmedSession(targetId: string, designation: string, decision: numbe
     detail: {
       ...base.detail,
       summary: { ...base.detail.summary, session: { ...base.detail.summary.session, decisionRevision: decision } },
-      associations: [{ kind: "target", state: "confirmed", subjectId: targetId }],
+      associations: [{ kind: "target", state: "confirmed", subjectId: targetId, provenance: { source: "user" } }],
     },
     targetAssessments: [{ ...base.targetAssessments[0]!, candidate, state: "confirmed" }],
   } as unknown as LibrarySession_Serialize
@@ -725,7 +725,7 @@ describe("Sessions docked detail (063 FR-028, J04 S4)", () => {
     const panel = await openRow(user, read)
     expect(router.state.location.pathname).toBe("/sessions")
     expect(router.state.location.search).toMatchObject({ open: SESSION_ID })
-    expect(screen.getByRole("table")).toBeInTheDocument()
+    expect(screen.getAllByRole("table").some((table) => !panel.contains(table))).toBe(true)
     expect(panel).toHaveAttribute("data-detail-panel", "bottom")
     await user.click(within(panel).getByRole("button", { name: m.display_menu_label() }))
     await user.click(await screen.findByRole("menuitemradio", { name: m.dock_right() }))
@@ -824,7 +824,7 @@ describe("Session intake", () => {
     const assessment = base.targetAssessments[0]!
     return {
       ...base,
-      detail: { ...base.detail, associations: [{ kind: "target", state: "confirmed", subjectId: "t-ngc7000" }] },
+      detail: { ...base.detail, associations: [{ kind: "target", state: "confirmed", subjectId: "t-ngc7000", provenance: { source: "user" } }] },
       targetAssessments: [{ ...assessment, state: "confirmed", evidence: [{ kind: "coordinates", ra_deg: 316.7, dec_deg: 44.3, qualified }, ...extra] }],
     }
   }
