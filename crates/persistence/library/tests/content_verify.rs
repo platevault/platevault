@@ -584,3 +584,313 @@ async fn a_verify_counts_an_unreadable_frame_it_hashes_once() {
     );
     assert_all_match_disk(&catalog, &fx, &location).await;
 }
+
+// ---------------------------------------------------------------------------
+// The restore invariant over every prior state, event and on-disk change.
+//
+// A frame that holds a bound digest and is not Available becomes Available only
+// with a digest the scan read from its current bytes; otherwise it keeps its
+// state. The rounds before this table each found one more path around it.
+// ---------------------------------------------------------------------------
+
+const TARGET: &str = "Ha_001.fits";
+
+#[derive(Clone, Copy, Debug)]
+enum Prior {
+    /// Available, holding its bound digest.
+    Available,
+    /// Owed by an interrupted verify that never reached it.
+    Unverified,
+    Missing,
+    /// Denied to an ordinary scan's walker.
+    Unreadable,
+    /// Read by an interrupted verify, then denied to a scan that was canceled: the
+    /// run's verification predates the read error (review round 3).
+    UnreadableAfterRead,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Event {
+    /// A verify canceled before any read, then an ordinary scan.
+    Cancel,
+    /// A verify interrupted before it reached the frame, then a verify that finishes.
+    Resume,
+    /// A retry of the frame's own scope.
+    Retry,
+    /// An ordinary scan of the whole location.
+    FullRescan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DiskChange {
+    None,
+    /// Other bytes of the same length, with the original mtime.
+    SameLength,
+    ChangedLength,
+    Deleted,
+    /// Rewritten with the same stats, and denied to every walk of the event.
+    Unreadable,
+}
+
+#[derive(Clone, Copy)]
+enum StepKind {
+    Ordinary,
+    Verify,
+    RetryTarget,
+}
+
+struct Step {
+    kind: StepKind,
+    names: &'static [&'static str],
+    /// Cancel before the first file is read.
+    precancel: bool,
+    finish: bool,
+}
+
+const OTHERS: [&str; 2] = ["Ha_002.fits", "Ha_003.fits"];
+
+fn denied(name: &str) -> ScanIssue {
+    ScanIssue {
+        relative_path: NativePath::from_path(Path::new(name)),
+        reason: "access denied".into(),
+        availability: Availability::Unreadable,
+    }
+}
+
+/// One scan: the walk observes `names`, minus a deleted target and with a denied
+/// target reported as an issue.
+async fn run_step(
+    catalog: &Catalog,
+    fx: &Fixture,
+    location: &Location,
+    step: &Step,
+    target_denied: bool,
+) -> ScanOperation {
+    let operation = match step.kind {
+        StepKind::Ordinary => catalog.begin_scan(location.id, None).await.unwrap(),
+        StepKind::Verify => catalog.begin_content_verify_scan(location.id, None).await.unwrap(),
+        StepKind::RetryTarget => catalog
+            .retry_scope(location.id, NativePath::from_path(Path::new(TARGET)))
+            .await
+            .unwrap(),
+    };
+    if step.precancel {
+        catalog.watch_cancel(operation.id, Arc::new(AtomicBool::new(true)));
+    }
+    let mut files = Vec::new();
+    let mut issues = Vec::new();
+    for name in step.names {
+        if *name == TARGET && target_denied {
+            issues.push(denied(name));
+        } else if fx.root.join(name).exists() {
+            files.push(fx.scan_file(name));
+        }
+    }
+    let root = DiskProbe.root_identity(location).unwrap();
+    let batch = ScanBatch { files: files.clone(), issues: issues.clone(), ..ScanBatch::default() };
+    catalog.apply_scan_batch(operation.id, &root, &batch, group).await.unwrap();
+    if !step.finish {
+        return catalog.abort_scan(operation.id, ScanState::Canceled, "canceled").await.unwrap();
+    }
+    let scope = match step.kind {
+        StepKind::RetryTarget => NativePath::from_path(Path::new(TARGET)),
+        _ => root_scope(),
+    };
+    let observation = ScanObservation {
+        location_id: location.id,
+        root_identity: root,
+        incomplete_scopes: issues.iter().map(|issue| issue.relative_path.clone()).collect(),
+        state: if issues.is_empty() { ScanState::Completed } else { ScanState::Partial },
+        files,
+        issues,
+        complete_scopes: vec![scope],
+        progress: ScanProgress::default(),
+    };
+    catalog
+        .finish_scan(
+            operation.id,
+            &observation,
+            |location| DiskProbe.root_identity(location),
+            group,
+        )
+        .await
+        .unwrap()
+}
+
+async fn set_prior(catalog: &Catalog, fx: &Fixture, location: &Location, prior: Prior) {
+    match prior {
+        Prior::Available => {}
+        Prior::Unverified => {
+            interrupted_verify(catalog, fx, location, &OTHERS).await;
+        }
+        Prior::Missing => {
+            go_missing(catalog, fx, location, TARGET).await;
+            std::fs::rename(fx.temp.path().join("aside").join(TARGET), fx.root.join(TARGET))
+                .unwrap();
+        }
+        Prior::Unreadable => go_unreadable(catalog, fx, location, TARGET).await,
+        Prior::UnreadableAfterRead => {
+            interrupted_verify(catalog, fx, location, &[TARGET]).await;
+            let step = Step {
+                kind: StepKind::Ordinary,
+                names: &[TARGET],
+                precancel: false,
+                finish: false,
+            };
+            run_step(catalog, fx, location, &step, true).await;
+        }
+    }
+    let set = asset_named(catalog, location, TARGET).await;
+    let expected = match prior {
+        Prior::Available | Prior::Unverified => Availability::Available,
+        Prior::Missing => Availability::Missing,
+        Prior::Unreadable | Prior::UnreadableAfterRead => Availability::Unreadable,
+    };
+    assert_eq!(set.availability, expected, "{prior:?}");
+    assert!(digest(&set).is_some(), "{prior:?} keeps its bound digest");
+    assert_eq!(set.verification_pending, matches!(prior, Prior::Unverified), "{prior:?}");
+}
+
+fn apply_change(fx: &Fixture, change: DiskChange) {
+    let path = fx.root.join(TARGET);
+    match change {
+        DiskChange::None => {}
+        DiskChange::SameLength | DiskChange::Unreadable => {
+            rewrite_same_stat(&path, b"rewritten bytesA");
+        }
+        DiskChange::ChangedLength => fx.write(TARGET, b"rewritten, and longer: bytes A"),
+        DiskChange::Deleted => {
+            let gone = fx.temp.path().join("gone");
+            std::fs::create_dir_all(&gone).unwrap();
+            std::fs::rename(&path, gone.join(TARGET)).unwrap();
+        }
+    }
+}
+
+/// After the event the file is readable again; a deleted one comes back with
+/// other bytes of its length and its mtime.
+fn recover(fx: &Fixture, change: DiskChange) {
+    if change == DiskChange::Deleted {
+        std::fs::rename(fx.temp.path().join("gone").join(TARGET), fx.root.join(TARGET)).unwrap();
+        rewrite_same_stat(&fx.root.join(TARGET), b"returned bytes A");
+    }
+}
+
+fn event_steps(event: Event) -> Vec<Step> {
+    let all: &'static [&'static str] = &NAMES;
+    let target: &'static [&'static str] = &[TARGET];
+    match event {
+        Event::Cancel => vec![
+            Step { kind: StepKind::Verify, names: all, precancel: true, finish: false },
+            Step { kind: StepKind::Ordinary, names: all, precancel: false, finish: true },
+        ],
+        Event::Resume => vec![
+            Step { kind: StepKind::Verify, names: &OTHERS, precancel: false, finish: false },
+            Step { kind: StepKind::Verify, names: all, precancel: false, finish: true },
+        ],
+        Event::Retry => {
+            vec![Step {
+                kind: StepKind::RetryTarget,
+                names: target,
+                precancel: false,
+                finish: true,
+            }]
+        }
+        Event::FullRescan => {
+            vec![Step { kind: StepKind::Ordinary, names: all, precancel: false, finish: true }]
+        }
+    }
+}
+
+/// The invariant for one scan of the target, as `before` and `after` it.
+fn invariant_breach(before: &Asset, after: &Asset, disk: Option<&str>) -> Option<String> {
+    let held = matches!(
+        before.availability,
+        Availability::Missing | Availability::Unreadable | Availability::IdentityConflict
+    );
+    let restored =
+        held && digest(before).is_some() && after.availability == Availability::Available;
+    if restored && (disk.is_none() || digest(after) != disk) {
+        return Some(format!(
+            "{:?} -> Available with digest {:?}; disk {disk:?}",
+            before.availability,
+            digest(after)
+        ));
+    }
+    None
+}
+
+async fn one_case(prior: Prior, event: Event, change: DiskChange) -> Vec<String> {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    set_prior(&catalog, &fx, &location, prior).await;
+    apply_change(&fx, change);
+    let mut breaches = Vec::new();
+    let steps = event_steps(event);
+    let recovery = Step { kind: StepKind::Ordinary, names: &NAMES, precancel: false, finish: true };
+    for (index, step) in steps.iter().chain(std::iter::once(&recovery)).enumerate() {
+        let recovering = index == steps.len();
+        if recovering {
+            recover(&fx, change);
+        }
+        let denied_now = change == DiskChange::Unreadable && !recovering;
+        let before = asset_named(&catalog, &location, TARGET).await;
+        run_step(&catalog, &fx, &location, step, denied_now).await;
+        let after = asset_named(&catalog, &location, TARGET).await;
+        let path = fx.root.join(TARGET);
+        let disk = (path.exists() && !denied_now).then(|| sha_of(&path));
+        let covered = step.names.contains(&TARGET);
+        if let Some(breach) = invariant_breach(&before, &after, disk.as_deref()) {
+            breaches.push(format!("{prior:?}/{event:?}/{change:?} step {index}: {breach}"));
+        }
+        if step.finish && covered && disk.is_none() && after.availability == Availability::Available
+        {
+            breaches.push(format!(
+                "{prior:?}/{event:?}/{change:?} step {index}: an unobserved file stays Available"
+            ));
+        }
+    }
+    breaches
+}
+
+#[tokio::test]
+async fn a_frame_read_by_the_run_then_denied_to_a_canceled_scan_is_read_again_on_return() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    set_prior(&catalog, &fx, &location, Prior::UnreadableAfterRead).await;
+    fx.write(TARGET, b"rewritten, and longer: bytes A");
+
+    scan_whole(&catalog, &fx, &location, &NAMES, false).await;
+    assert_all_match_disk(&catalog, &fx, &location).await;
+}
+
+#[tokio::test]
+async fn no_scan_restores_a_digest_bound_frame_without_reading_its_current_bytes() {
+    let priors = [
+        Prior::Available,
+        Prior::Unverified,
+        Prior::Missing,
+        Prior::Unreadable,
+        Prior::UnreadableAfterRead,
+    ];
+    let events = [Event::Cancel, Event::Resume, Event::Retry, Event::FullRescan];
+    let changes = [
+        DiskChange::None,
+        DiskChange::SameLength,
+        DiskChange::ChangedLength,
+        DiskChange::Deleted,
+        DiskChange::Unreadable,
+    ];
+    let mut cases = 0;
+    let mut breaches = Vec::new();
+    for prior in priors {
+        for event in events {
+            for change in changes {
+                cases += 1;
+                breaches.extend(one_case(prior, event, change).await);
+            }
+        }
+    }
+    assert_eq!(cases, 100);
+    assert!(breaches.is_empty(), "{} breaches:\n{}", breaches.len(), breaches.join("\n"));
+}

@@ -1125,9 +1125,10 @@ impl Catalog {
     /// shared the old bytes and invalidates inferences made on them. Its progress
     /// counts every frame it reads. An interruption leaves the unread frames marked
     /// pending, and the next scan resumes them: a frame already verified since the
-    /// run began is kept, one verified earlier is read again, and a verification
-    /// begun after a scan of the whole location ended the run reads every frame
-    /// afresh. The mark lives only for this operation.
+    /// run began is kept unless a scan found it Missing or Unreadable since, one
+    /// verified earlier is read again, and a verification begun after a scan of the
+    /// whole location ended the run reads every frame afresh. The mark lives only
+    /// for this operation.
     ///
     /// The frames it will read are marked pending, and the run begun, in the
     /// transaction that follows the begin, before any file is read: a scan lost
@@ -1409,7 +1410,7 @@ impl Catalog {
                 continue;
             }
             let trashed = asset.availability == Availability::Trashed;
-            let returning = returning_unverified(asset, run);
+            let returning = restore_needs_read(asset);
             let rehash = !trashed
                 && (asset.quality != Quality::Unreviewed
                     || asset.verification_pending
@@ -3998,26 +3999,36 @@ async fn rehash_run(
 
 /// A rehash the current run already completed (LIB-FR-19): the asset is no longer
 /// pending and its digest was verified since the run began, so its bytes are not
-/// hashed again while its observation is unchanged.
+/// hashed again while its observation is unchanged. A frame `restore_needs_read`
+/// holds never keeps it: its return is a read.
 fn rehash_kept(asset: &Asset, run: Option<time::OffsetDateTime>) -> bool {
-    !asset.verification_pending
+    !restore_needs_read(asset)
+        && !asset.verification_pending
         && asset.fingerprint.content_sha256.is_some()
         && verified_since(asset.last_verified_at.as_deref(), run)
 }
 
-/// A Missing or Unreadable frame that holds a bound digest. When one returns, the
-/// stats that match its record say nothing about its bytes: its digest is read
-/// before the frame is restored, and a read that did not happen leaves it as it
-/// was. Arming excludes Missing frames; an Unreadable one may be armed already,
-/// and then its read finishes that rehash instead of counting again. An
-/// Unreadable frame whose digest this run verified keeps it, as a kept rehash.
-fn returning_unverified(asset: &Asset, run: Option<time::OffsetDateTime>) -> bool {
+/// INVARIANT (restore): a frame that holds a bound digest and that a scan found
+/// Missing, Unreadable or in an identity conflict becomes Available only with a
+/// digest a scan read from its current bytes after that finding. Without that read
+/// it keeps its state, and the scan records an issue on its path and leaves that
+/// scope incomplete. Matching stats and a verification made before the finding
+/// never stand in for the read, whatever the scan's kind (ordinary, content-verify,
+/// retry) or how an earlier one ended (canceled, resumed).
+///
+/// This is the one predicate: `decided_digests` reads every frame it holds,
+/// `rehash_kept` never keeps one, and `refresh_asset`, the only scan write of
+/// `availability = 'available'`, refuses one without a digest. Offline is the
+/// location's absence, not evidence about the item: a completed rehash survives a
+/// remount (LIB-FR-19). A Trashed frame has the stricter rule of `observe_trashed`:
+/// any return needs a read. A frame with no bound digest claims nothing about its
+/// bytes and returns on its stats.
+fn restore_needs_read(asset: &Asset) -> bool {
     asset.fingerprint.content_sha256.is_some()
-        && match asset.availability {
-            Availability::Missing => true,
-            Availability::Unreadable => !rehash_kept(asset, run),
-            _ => false,
-        }
+        && matches!(
+            asset.availability,
+            Availability::Missing | Availability::Unreadable | Availability::IdentityConflict
+        )
 }
 
 fn verified_since(verified_at: Option<&str>, run: Option<time::OffsetDateTime>) -> bool {
@@ -4356,32 +4367,16 @@ async fn observe_file(
         // bytes: they are not hashed again (LIB-FR-19).
         AssetMatch::Existing(stored)
             if fingerprint.content_sha256.is_none()
-                && !returning_unverified(&stored, observed.run)
                 && rehash_kept(&stored, observed.run)
                 && unchanged_observation(&stored, file) =>
         {
-            refresh_asset(conn, op, &stored, file, fingerprint, observed_at, false).await
+            refresh_asset(conn, op, &stored, file, fingerprint, observed_at).await
         }
-        // A Missing frame whose bytes were not read stays Missing: restoring it
-        // would keep a digest nothing has checked.
+        // A frame `restore_needs_read` holds is refused by `refresh_asset` instead.
         AssetMatch::Existing(stored)
-            if returning_unverified(&stored, observed.run)
-                && fingerprint.content_sha256.is_none() =>
-        {
-            add_issue(
-                conn,
-                op.id,
-                &file.relative_path,
-                "returning frame was not content-verified in this scan",
-                Availability::Unreadable,
-                ScanIssueKind::Item,
-            )
-            .await?;
-            mark_scope_incomplete(conn, op.id, &file.relative_path).await?;
-            Ok(Change::Unchanged)
-        }
-        AssetMatch::Existing(stored)
-            if stored.quality != Quality::Unreviewed && fingerprint.content_sha256.is_none() =>
+            if stored.quality != Quality::Unreviewed
+                && fingerprint.content_sha256.is_none()
+                && !restore_needs_read(&stored) =>
         {
             let issue = ScanIssue {
                 relative_path: file.relative_path.clone(),
@@ -4392,8 +4387,7 @@ async fn observe_file(
             Ok(Change::Unchanged)
         }
         AssetMatch::Existing(stored) => {
-            let returning = returning_unverified(&stored, observed.run);
-            refresh_asset(conn, op, &stored, file, fingerprint, observed_at, returning).await
+            refresh_asset(conn, op, &stored, file, fingerprint, observed_at).await
         }
         AssetMatch::Unproven(candidates) => {
             let reason = "path is a case/normalization variant of a catalog record \
@@ -4453,7 +4447,7 @@ async fn observe_trashed(
     }
     trash::close_episode(conn, stored.id, observed_at).await?;
     // The session holding the record regains a live member either way.
-    match refresh_asset(conn, op, &stored, file, fingerprint, observed_at, false).await? {
+    match refresh_asset(conn, op, &stored, file, fingerprint, observed_at).await? {
         Change::Unchanged => Ok(Change::Refreshed { id: stored.id, regroup: None }),
         changed => Ok(changed),
     }
@@ -4535,8 +4529,23 @@ async fn refresh_asset(
     file: &ScanFile,
     fingerprint: ObservationFingerprint,
     observed_at: &str,
-    returning: bool,
 ) -> Result<Change> {
+    // The restore invariant is enforced here, at the one scan write that makes a
+    // frame Available: a held frame whose bytes were not read keeps its state.
+    let returning = restore_needs_read(stored);
+    if returning && fingerprint.content_sha256.is_none() {
+        add_issue(
+            conn,
+            op.id,
+            &file.relative_path,
+            "returning frame was not content-verified in this scan",
+            Availability::Unreadable,
+            ScanIssueKind::Item,
+        )
+        .await?;
+        mark_scope_incomplete(conn, op.id, &file.relative_path).await?;
+        return Ok(Change::Unchanged);
+    }
     let unchanged = fingerprint_matches(&stored.fingerprint, &fingerprint)
         && stored.format == file.format
         && stored.observed == file.metadata;
