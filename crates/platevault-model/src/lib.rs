@@ -397,8 +397,9 @@ pub struct ErrorResponse {
     pub retry: RetryAction,
     /// A `conflict`'s current revision.
     pub current_revision: Option<Revision>,
-    /// The records that superseded a `conflict`'s record.
-    pub successors: Vec<Uuid>,
+    /// The records that superseded a `conflict`'s record; a boxed slice, so
+    /// the response stays below the workspace's `large-error-threshold`.
+    pub successors: Box<[Uuid]>,
     /// The selected window a `conflict` found missing from the windows
     /// recomputed at its site; the key names the Target and the site. Boxed,
     /// like `correction`, so the response stays below the workspace's
@@ -652,7 +653,7 @@ impl LibraryError {
             scope,
             retry: code.retry(),
             current_revision: None,
-            successors: Vec::new(),
+            successors: Box::default(),
             window: None,
             correction: None,
             field: None,
@@ -664,7 +665,7 @@ impl LibraryError {
             Self::Conflict { id, current, successors } => {
                 response.identity = Some(*id);
                 response.current_revision = Some(*current);
-                response.successors.clone_from(successors);
+                response.successors = successors.as_slice().into();
             }
             Self::ApprovalRefused { id, current, refused } => {
                 response.identity = Some(*id);
