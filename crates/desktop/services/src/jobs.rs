@@ -1,8 +1,8 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Job-progress feeds for the library's long-running work: scans (spec 064)
-//! and PIX measurement runs (spec 067).
+//! Job-progress feeds for the library's long-running work: scans (spec 064),
+//! PIX measurement runs (spec 067) and Import hashing (spec 071).
 //!
 //! Each feed reads the library's progress broadcast. Progress events can be
 //! lost, and polling status is the durable truth (`library_scan_status`,
@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use platevault_core::library::Library;
 use platevault_core::{
-    LibraryError, MeasurementProgress, MeasurementRun, NativePath, Revision, ScanOperation,
-    ScanProgress, ScanState,
+    ImportHashProgress, LibraryError, MeasurementProgress, MeasurementRun, NativePath, Revision,
+    ScanOperation, ScanProgress, ScanState,
 };
 use serde::Serialize;
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -235,6 +235,37 @@ impl Feed for MeasurementProgressFeed {
                             "measurement progress resync failed; clients must poll pix_measurement_status"
                         ),
                     }
+                }
+                Err(RecvError::Closed) => return None,
+            }
+        }
+    }
+}
+
+/// Import hashing progress (STO-IMP-FR-06). Each event carries the pass's
+/// running counts, so after a broadcast lag the next event is whole: the feed
+/// skips the lost ones and has no durable status to re-read.
+pub struct ImportHashingFeed {
+    events: broadcast::Receiver<ImportHashProgress>,
+}
+
+impl ImportHashingFeed {
+    /// Subscribe to the library's import hashing progress now.
+    #[must_use]
+    pub fn subscribe(library: &Library) -> Self {
+        Self { events: library.subscribe_import_hashing() }
+    }
+}
+
+impl Feed for ImportHashingFeed {
+    type Item = ImportHashProgress;
+
+    async fn next(&mut self) -> Option<ImportHashProgress> {
+        loop {
+            match self.events.recv().await {
+                Ok(progress) => return Some(progress),
+                Err(RecvError::Lagged(skipped)) => {
+                    tracing::debug!(skipped, "import hashing progress lagged");
                 }
                 Err(RecvError::Closed) => return None,
             }

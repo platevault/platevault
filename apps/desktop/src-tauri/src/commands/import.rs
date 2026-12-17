@@ -30,6 +30,10 @@ use uuid::Uuid;
 
 use super::library::{fail, Reply};
 
+/// Emitted for each file an Import preview or recheck hashes
+/// (STO-IMP-FR-06); the payload is an `ImportHashProgress`.
+pub const IMPORT_HASHING_EVENT: &str = "import_hashing";
+
 /// Run or resume an import off the command, logging how it ended.
 fn spawn_run(library: &Arc<Library>, id: Uuid) {
     let library = Arc::clone(library);

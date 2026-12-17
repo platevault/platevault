@@ -4347,6 +4347,8 @@
   ],
   "duplicates_trash_title": "Move duplicate copies to the OS Trash",
   "import_source_disconnected": "Source disconnected · {name}",
+  "import_hashing": "Hashing {done} of {total} files · {bytes} of {size}",
+  "import_hashing_stopped": "Hashed {done} of {total} files · {bytes} of {size}",
   "session_file_into": "File into {name}",
   "session_filed_into": "{session} filed into {target}",
   "session_frames_moved": [

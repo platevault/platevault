@@ -900,12 +900,27 @@ fn drop_share_after_second_hash(root: &Path) {
     }
 }
 
+/// Flip the last byte and restore the modification time, so only a read of
+/// the bytes can tell (as #2393's content-verify test does).
+#[cfg(unix)]
+fn rewrite_keeping_size_and_mtime(path: &Path) {
+    let modified = fs::metadata(path).unwrap().modified().unwrap();
+    let mut bytes = fs::read(path).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x5a;
+    fs::write(path, &bytes).unwrap();
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
+    assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), modified);
+}
+
 /// STO-IMP-FR-06: hashing a source reports each file as it is kept, and a
-/// share dropped mid-hash is resumed by a recheck that reads only the files
-/// still to hash.
+/// share dropped mid-hash resumes after the remount: the cut-off file
+/// finishes, and every file kept before the drop gets its digest only from
+/// bytes read after the remount, even when its identity, size and mtime match.
 #[cfg(unix)]
 #[tokio::test]
-async fn network_source_unmount_mid_hash_resumes_without_rehashing() {
+async fn network_source_unmount_mid_hash_resumes_and_rereads_kept_files() {
     let fixture = Fixture::new().await;
     let card = fixture.card.clone();
     for (name, start) in [
@@ -931,26 +946,42 @@ async fn network_source_unmount_mid_hash_resumes_without_rehashing() {
         [(1, 3), (2, 3)],
         "each hashed file is reported against the pass: {reported:?}"
     );
-    assert!(item(&preview, "light_001.fits").sha256.is_some());
-    assert!(item(&preview, "light_002.fits").sha256.is_some());
-    let lost = item(&preview, "light_003.fits");
-    assert!(lost.sha256.is_none() && lost.block.is_some(), "the file the drop cut off: {lost:?}");
+    let total_bytes = reported[0].total_bytes;
+    assert!(reported[1].hashed_bytes > reported[0].hashed_bytes, "{reported:?}");
+    assert!(reported[1].hashed_bytes < total_bytes, "{reported:?}");
+    for relative in ["light_001.fits", "light_002.fits", "light_003.fits"] {
+        let offline = item(&preview, relative);
+        assert_eq!(offline.phase, ImportItemPhase::Blocked, "{relative}: {offline:?}");
+    }
+    let old_first = item(&preview, "light_001.fits").sha256.clone().unwrap();
 
     let offline = fixture.library.recheck_import(preview.id, preview.revision, CHECK).await;
     assert!(offline.is_err(), "a dropped source is not rechecked: {offline:?}");
     assert!(std::iter::from_fn(|| hashing.try_recv().ok()).next().is_none());
 
+    rewrite_keeping_size_and_mtime(&unmounted.join("light_001.fits"));
     fs::rename(&unmounted, &card).unwrap();
     let resumed =
         fixture.library.recheck_import(preview.id, preview.revision, CHECK).await.unwrap();
 
     let reread: Vec<_> = std::iter::from_fn(|| hashing.try_recv().ok()).collect();
-    assert_eq!(reread.len(), 1, "only the cut-off file is hashed again: {reread:?}");
-    assert!(reread[0].path.display().to_string().ends_with("light_003.fits"), "{reread:?}");
-    assert_eq!((reread[0].hashed, reread[0].total), (1, 1));
+    assert_eq!(
+        reread.iter().map(|progress| (progress.hashed, progress.total)).collect::<Vec<_>>(),
+        [(1, 3), (2, 3), (3, 3)],
+        "every file is read after the remount: {reread:?}"
+    );
+    assert_eq!(reread[2].hashed_bytes, total_bytes);
+    let first = item(&resumed, "light_001.fits");
+    assert_ne!(first.sha256.as_deref(), Some(old_first.as_str()), "no stale digest is kept");
+    assert_eq!(first.sha256.as_deref(), Some(digest(&card.join("light_001.fits")).as_str()));
     for relative in ["light_001.fits", "light_002.fits", "light_003.fits"] {
         let held = item(&resumed, relative);
-        assert!(held.sha256.is_some() && held.block.is_none(), "{relative}: {held:?}");
+        assert_eq!(
+            held.sha256.as_deref(),
+            Some(digest(&card.join(relative)).as_str()),
+            "{relative}: {held:?}"
+        );
+        assert!(held.block.is_none(), "{relative}: {held:?}");
     }
 }
 

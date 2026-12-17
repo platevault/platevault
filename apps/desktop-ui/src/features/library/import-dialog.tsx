@@ -32,6 +32,7 @@ import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
 import { importQuery, importWrite, locationsQuery, sourcesQuery } from "./queries"
 import { ReviewStep, startAction } from "./import-review"
+import { HashingLine, useImportHashing } from "./import-hashing"
 import { RunStep } from "./import-run"
 import { type ChosenSource, folderSource, SourceStep, sourceOffline } from "./import-source"
 
@@ -74,6 +75,7 @@ export function ImportDialog({ open, importId, location, step: asked, onClose, o
   const fromLocation = locations.data?.find((s) => s.location.id === location)?.location
   const chosen = choices.picked ?? (fromLocation ? { ...folderSource(fromLocation.path), label: fromLocation.name } : null)
   const retry = () => void read.refetch()
+  const { hashing, track } = useImportHashing()
 
   // An import id is at least previewed; the strip reads Review until its status arrives.
   const current: ImportStep = loading ? "review" : op === null ? "source" : op.state === "previewed" ? "review" : "run"
@@ -89,7 +91,7 @@ export function ImportDialog({ open, importId, location, step: asked, onClose, o
         : undefined,
     run: async () => {
       if (!chosen) return
-      const result = await library.importPreview(chosen.spec)
+      const result = await track(null, () => library.importPreview(chosen.spec), (answer) => (answer.ok ? answer.data.id : null))
       if (result.ok) {
         // Review reads the new import through import_status like any other; the preview's answer fills it at once.
         client.setQueryData(importQuery(result.data.id).queryKey, result.data)
@@ -127,13 +129,14 @@ export function ImportDialog({ open, importId, location, step: asked, onClose, o
       viewing === "source" ? (
         <SourceStep chosen={chosen} onChoose={(picked) => setChoices({ ...choices, picked })} editable={current === "source"} />
       ) : viewing === "review" && op ? (
-        <ReviewStep op={op} mode={mode} onMode={(next) => setChoices({ ...choices, mode: next })} editable={current === "review"} />
+        <ReviewStep op={op} mode={mode} onMode={(next) => setChoices({ ...choices, mode: next })} editable={current === "review"} track={(call) => track(op.id, call)} />
       ) : op ? (
         <RunStep op={op} />
       ) : null
     return (
       <>
         {refreshError}
+        {viewing === "run" ? null : <HashingLine hashing={hashing} importId={op?.id ?? null} sourceOffline={op !== null && op.sourceAvailability !== "available"} />}
         {step}
       </>
     )

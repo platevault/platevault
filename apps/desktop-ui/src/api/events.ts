@@ -1,7 +1,7 @@
 /**
  * Library events: the live half of a durable read.
  *
- * The library host emits seven events, whose names and payload types the
+ * The library host emits eight events, whose names and payload types the
  * generated client exports (`library_specta_builder`). An event can be lost:
  * one emitted before a listener attaches, while the webview reloads, or
  * across a restart reaches nobody. The status command it reports on stays
@@ -24,6 +24,8 @@ import {
   APPLY_WAITING_EVENT,
   type ApplyWaiting,
   IMPORT_DEVICES_EVENT,
+  IMPORT_HASHING_EVENT,
+  type ImportHashProgress,
   MEASUREMENT_PROGRESS_EVENT,
   type MeasurementProgress_Serialize,
   NEW_CAPTURES_EVENT,
@@ -45,6 +47,8 @@ export interface LibraryEventPayloads {
   [NATIVE_QUIT_CONFIRM_EVENT]: NativeQuitRequest
   /** The whole removable-device list after each change, as `import_devices_list` returns it. */
   [IMPORT_DEVICES_EVENT]: RemovableDevice[]
+  /** Each file an Import preview or recheck hashes, with the pass's running counts. */
+  [IMPORT_HASHING_EVENT]: ImportHashProgress
   /** A reminder click left a page to open; `library_reminder_open_take` reads it. */
   [REMINDER_OPEN_EVENT]: null
 }

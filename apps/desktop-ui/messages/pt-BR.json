@@ -4661,6 +4661,8 @@
   ],
   "duplicates_trash_title": "Mover cópias duplicadas para a Lixeira do sistema",
   "import_source_disconnected": "Origem desconectada · {name}",
+  "import_hashing": "Calculando hash: {done} de {total} arquivos · {bytes} de {size}",
+  "import_hashing_stopped": "Hash calculado: {done} de {total} arquivos · {bytes} de {size}",
   "session_file_into": "Mover para {name}",
   "session_filed_into": "{session} movida para {target}",
   "session_frames_moved": [

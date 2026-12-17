@@ -2600,6 +2600,8 @@ export const BOOT_READY_EVENT = "library_boot_ready" as const;
 
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
 
+export const IMPORT_HASHING_EVENT = "import_hashing" as const;
+
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
 
 export const NATIVE_QUIT_CONFIRM_EVENT = "native_quit_confirm" as const;
@@ -6481,6 +6483,31 @@ export type ImportDuplicate =
 
 /**  The import format of an external measurement file. */
 export type ImportFormat = "subframe_selector_csv";
+
+/**
+ *  One file's hash kept during an Import preview or recheck, the
+ *  `import_hashing` event payload (STO-IMP-FR-06). Counts are of this pass, so
+ *  a lost event loses no total. A file whose evidence an earlier pass kept is
+ *  not hashed again unless the source dropped since: a file kept before a drop
+ *  is read again after the remount.
+ */
+export type ImportHashProgress = {
+	/**
+	 *  The import being rechecked; `None` for a new preview, which has no
+	 *  record yet.
+	 */
+	importId: string | null,
+	/**  The source file just hashed. */
+	path: NativePathWire,
+	/**  Files hashed so far in this pass, this one included. */
+	hashed: number,
+	/**  Files this pass started without evidence it may keep. */
+	total: number,
+	/**  Bytes hashed so far in this pass. */
+	hashedBytes: number,
+	/**  Listed bytes of the files counted in `total`. */
+	totalBytes: number,
+};
 
 /**  One source file of an import. */
 export type ImportItem = ImportItem_Serialize | ImportItem_Deserialize;

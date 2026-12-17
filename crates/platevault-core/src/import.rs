@@ -58,16 +58,16 @@ use crate::{
     CaptureMetadata, CorrectionInput, EntryKind, EvidenceItem, ExpectedAsset, ExpectedSession,
     FieldPath, FileIdentity, FramingMargins, ImageTypeEvidence, ImportBlock,
     ImportCalibrationChoice, ImportCalibrationInput, ImportChoice, ImportDestination, ImportDraft,
-    ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportKindState,
-    ImportListEntry, ImportListState, ImportMode, ImportOperation, ImportReceiving, ImportRecord,
-    ImportRepinOptIn, ImportRig, ImportSession, ImportSessionTarget, ImportSourceSpec, ImportState,
-    ImportSummary, ImportTargetChoice, InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason,
-    KeptCopy, LibraryError, Location, LocationLifecycle, LocationRole, NamingFrameType,
-    NamingMetadata, NativePath, ObservationFingerprint, Provenance, ReasonCode, RigFilters,
-    SavedSource, SavedSourceView, ScanOperation, ScanState, SettleObservation, SplitLimits,
-    StorageItem, StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState,
-    StorageRef, TargetCandidate, TransferDestination, UnknownFilter, Writability,
-    FRAMING_LABEL_FIELD,
+    ImportDuplicate, ImportHashProgress, ImportItem, ImportItemPhase, ImportItemRecord,
+    ImportKindState, ImportListEntry, ImportListState, ImportMode, ImportOperation,
+    ImportReceiving, ImportRecord, ImportRepinOptIn, ImportRig, ImportSession, ImportSessionTarget,
+    ImportSourceSpec, ImportState, ImportSummary, ImportTargetChoice, InputKind, IssueKind,
+    ItemOutcome, ItemPhase, ItemReason, KeptCopy, LibraryError, Location, LocationLifecycle,
+    LocationRole, NamingFrameType, NamingMetadata, NativePath, ObservationFingerprint, Provenance,
+    ReasonCode, RigFilters, SavedSource, SavedSourceView, ScanOperation, ScanState,
+    SettleObservation, SplitLimits, StorageItem, StorageItemDraft, StorageOperation,
+    StorageOperationKind, StorageOperationState, StorageRef, TargetCandidate, TransferDestination,
+    UnknownFilter, Writability, FRAMING_LABEL_FIELD,
 };
 use platevault_model::{camera_choice_state, camera_question};
 
@@ -100,28 +100,18 @@ impl Default for ImportCheck {
     }
 }
 
-/// One file's hash kept during a preview or recheck (STO-IMP-FR-06). A file
-/// whose evidence an earlier pass kept is not hashed again, so a recheck after
-/// an unmounted source reports only the files still to read.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ImportHashProgress {
-    /// The source file just hashed.
-    pub path: NativePath,
-    /// Files hashed so far in this pass, this one included.
-    pub hashed: u32,
-    /// Files this pass started without recorded evidence.
-    // shortcut: a file whose recorded evidence changed hashes again but is not
-    // counted here, so `total` rises to `hashed` when that happens; count it
-    // when the first check can tell before hashing.
-    pub total: u32,
-}
-
 /// What one settle pass has hashed, for [`ImportHashProgress`] and the seam.
 struct HashPass<'a> {
     root: &'a Path,
+    import_id: Option<Uuid>,
     check: ImportCheck,
     hashed: u32,
     total: u32,
+    hashed_bytes: u64,
+    total_bytes: u64,
+    /// Per item seq, the digest and camera answer a file held for a read had:
+    /// the answer stands when the read gives the same digest.
+    returning: HashMap<u32, (Option<String>, Option<Uuid>)>,
 }
 
 /// Imports a runner of this process is executing right now.
@@ -208,7 +198,8 @@ impl Library {
             ImportSourceSpec::Folder { path } => (None, path),
         };
         let (root, source_identity) = observe_source(&source_path).await?;
-        let mut items = self.settle_source(&root, Vec::new(), check).await?;
+        let mut items =
+            self.settle_source(&root, &source_identity, None, Vec::new(), check).await?;
         let margins = self.framing_margins().await?;
         self.route(source_id, Uuid::nil(), &[], &margins, &mut items).await?;
         let draft = ImportDraft { source_id, source_path, source_identity, items };
@@ -234,7 +225,8 @@ impl Library {
         let record = self.preview_record(id, expected_revision).await?;
         let (root, source_identity) = observe_source(&record.source_path).await?;
         let margins = self.import_margins(&record).await?;
-        let mut items = self.settle_source(&root, record.items, check).await?;
+        let mut items =
+            self.settle_source(&root, &source_identity, Some(id), record.items, check).await?;
         self.route(record.source_id, id, &record.choices, &margins, &mut items).await?;
         let record = self
             .catalog()
@@ -1144,19 +1136,29 @@ impl Library {
     /// List the source and run the settle checks: every file not proven
     /// unchanged by its recorded evidence is observed twice at least
     /// `settle_interval` apart, and reviewed only when both observations agree.
+    /// A pass that ends with the source gone holds every kept file for a read
+    /// (STO-IMP-FR-06): after the remount its digest comes only from its bytes.
+    // shortcut: only a drop a pass sees sets the hold; an offline recheck
+    // records nothing, so a share that drops and returns between passes is
+    // trusted on stats; record the drop there once it can be written without
+    // a revision the UI does not hold.
     async fn settle_source(
         &self,
         root: &Path,
+        identity: &FileIdentity,
+        import_id: Option<Uuid>,
         mut items: Vec<ImportItemRecord>,
         check: ImportCheck,
     ) -> Result<Vec<ImportItemRecord>, LibraryError> {
         let listing = root.to_path_buf();
         let listed = blocking(move || list_frames(&listing)).await?;
-        let listed_paths: HashSet<NativePath> =
-            listed.iter().map(|relative| NativePath::from_path(&root.join(relative))).collect();
+        let listed_sizes: HashMap<NativePath, u64> = listed
+            .iter()
+            .map(|(relative, size)| (NativePath::from_path(&root.join(relative)), *size))
+            .collect();
         let known: HashSet<NativePath> =
             items.iter().map(|record| record.item.source_path.clone()).collect();
-        for relative in &listed {
+        for (relative, _) in &listed {
             let source_path = NativePath::from_path(&root.join(relative));
             if !known.contains(&source_path) {
                 let seq = u32::try_from(items.len())
@@ -1165,21 +1167,26 @@ impl Library {
             }
         }
         let started = Instant::now();
+        let to_hash: Vec<u64> = items
+            .iter()
+            .filter(|record| {
+                record.evidence.is_none() || record.metadata.is_none() || record.held_for_read
+            })
+            .filter_map(|record| listed_sizes.get(&record.item.source_path).copied())
+            .collect();
         let mut pass = HashPass {
             root,
+            import_id,
             check,
             hashed: 0,
-            total: u32::try_from(
-                items
-                    .iter()
-                    .filter(|record| record.evidence.is_none() || record.metadata.is_none())
-                    .count(),
-            )
-            .unwrap_or(u32::MAX),
+            total: u32::try_from(to_hash.len()).unwrap_or(u32::MAX),
+            hashed_bytes: 0,
+            total_bytes: to_hash.iter().sum(),
+            returning: HashMap::new(),
         };
         let mut second = Vec::new();
         for (index, record) in items.iter_mut().enumerate() {
-            if !listed_paths.contains(&record.item.source_path) {
+            if !listed_sizes.contains_key(&record.item.source_path) {
                 forget_evidence(record);
                 record.item.block = Some(ImportBlock::SourceMissing);
                 continue;
@@ -1197,6 +1204,14 @@ impl Library {
         for index in second {
             self.second_check(&mut items[index], &mut pass).await?;
         }
+        let (probe_root, recorded) = (root.to_path_buf(), identity.clone());
+        let state = blocking(move || Ok(source_state(&probe_root, &recorded))).await?;
+        if state != Availability::Available {
+            for record in items.iter_mut().filter(|record| record.evidence.is_some()) {
+                record.held_for_read = true;
+                record.item.block = Some(ImportBlock::SourceMissing);
+            }
+        }
         Ok(items)
     }
 
@@ -1212,9 +1227,13 @@ impl Library {
             .evidence
             .as_ref()
             .is_some_and(|evidence| same_observation(&evidence.fingerprint, &observed));
-        if proven && record.metadata.is_some() {
+        if proven && record.metadata.is_some() && !record.held_for_read {
             record.item.block = None;
             return Ok(false);
+        }
+        if record.held_for_read {
+            pass.returning
+                .insert(record.item.seq, (record.item.sha256.clone(), record.item.camera_choice));
         }
         forget_evidence(record);
         let interval = i64::try_from(pass.check.settle_interval.as_millis()).unwrap_or(i64::MAX);
@@ -1319,12 +1338,22 @@ impl Library {
         record.item.block = None;
         record.evidence = Some(evidence);
         record.metadata = Some(metadata);
+        if let Some((digest, camera)) = pass.returning.remove(&record.item.seq) {
+            if digest == record.item.sha256 {
+                record.item.camera_choice = camera;
+            }
+        }
         pass.hashed += 1;
         pass.total = pass.total.max(pass.hashed);
+        pass.hashed_bytes += record.item.size_bytes;
+        pass.total_bytes = pass.total_bytes.max(pass.hashed_bytes);
         let _ = self.import_hashing.send(ImportHashProgress {
+            import_id: pass.import_id,
             path: record.item.source_path.clone(),
             hashed: pass.hashed,
             total: pass.total,
+            hashed_bytes: pass.hashed_bytes,
+            total_bytes: pass.total_bytes,
         });
         if let Some(hook) = pass.check.after_hash {
             hook(pass.root);
@@ -2348,6 +2377,7 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
         storage: None,
         written: None,
         indexed_asset: None,
+        held_for_read: false,
     }
 }
 
@@ -2355,6 +2385,7 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
 fn forget_evidence(record: &mut ImportItemRecord) {
     record.evidence = None;
     record.metadata = None;
+    record.held_for_read = false;
     record.item.sha256 = None;
     record.item.image_type = None;
     record.item.classification = None;
@@ -2752,7 +2783,7 @@ fn platform_writability(root: &Path) -> Writability {
 
 /// Every FITS/XISF frame below `root`, relative and sorted. Links are not
 /// followed and dot-files (such as macOS `._` companion files) are skipped.
-fn list_frames(root: &Path) -> Result<Vec<PathBuf>, LibraryError> {
+fn list_frames(root: &Path) -> Result<Vec<(PathBuf, u64)>, LibraryError> {
     let mut frames = Vec::new();
     let mut folders = vec![PathBuf::new()];
     while let Some(relative) = folders.pop() {
@@ -2774,7 +2805,7 @@ fn list_frames(root: &Path) -> Result<Vec<PathBuf>, LibraryError> {
             if metadata.is_dir() {
                 folders.push(relative.join(&name));
             } else if metadata.is_file() && extractor_for(&path).is_some() {
-                frames.push(relative.join(&name));
+                frames.push((relative.join(&name), metadata.len()));
             }
         }
     }

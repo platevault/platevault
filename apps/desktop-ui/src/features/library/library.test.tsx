@@ -26,7 +26,7 @@ import type {
 import { createQueryClient } from "@/api/query"
 import type { SessionReviewProps } from "@/app/shell-contract"
 import { setLocale } from "@/app/preferences"
-import { formatBytes, formatList, formatNight } from "@/lib/format"
+import { formatBytes, formatCount, formatList, formatNight } from "@/lib/format"
 import { importRoute } from "@/routes"
 import { LOCALES, m } from "@/lib/i18n"
 import { AddToProjectDialog } from "./add-to-project"
@@ -381,6 +381,57 @@ describe("Removable devices (STO-IMP-FR-10)", () => {
 })
 
 describe("Import", () => {
+  it("shows hashing progress before Preview returns, keeps the count a dropped source cut off, and counts again on Check again (STO-IMP-FR-06)", async () => {
+    const pending = (): { promise: Promise<unknown>; resolve: (value: unknown) => void } => {
+      let resolve: (value: unknown) => void = () => {}
+      const promise = new Promise<unknown>((done) => {
+        resolve = done
+      })
+      return { promise, resolve }
+    }
+    const preview = pending()
+    const recheck = pending()
+    let status = importOp({ sourceAvailability: "offline" })
+    const host = eventHost((command) => {
+      if (command === "import_devices_list") return [CARD]
+      if (command === "import_sources_list") return []
+      if (command === "import_preview") return preview.promise
+      if (command === "import_recheck") return recheck.promise
+      if (command === "import_status") return status
+      return null
+    })
+    const progress = (importId: string | null, hashed: number, hashedBytes: number) => ({ importId, path: encode(`/Volumes/Card-1/light_00${hashed}.fits`), hashed, total: 3, hashedBytes, totalBytes: 17280 })
+    const line = (hashed: number, bytes: number, stopped = false) =>
+      (stopped ? m.import_hashing_stopped : m.import_hashing)({ done: formatCount(hashed), total: formatCount(3), bytes: formatBytes(bytes), size: formatBytes(17280) })
+    const { user } = renderAt("/import")
+    const row = (await screen.findByText("Card-1")).closest("tr")!
+    await user.click(within(row).getByRole("button", { name: m.import_use_source() }))
+    await waitFor(() => expect(host.listening("import_hashing")).toBe(true))
+    await user.click(screen.getByRole("button", { name: m.stepflow_proceed() }))
+    await waitFor(() => expect(host.calls).toContain("import_preview"))
+
+    act(() => host.emit("import_hashing", progress(null, 1, 5760)))
+    expect(await screen.findByText(line(1, 5760))).toBeInTheDocument()
+    act(() => host.emit("import_hashing", progress("another-import", 3, 17280)))
+    act(() => host.emit("import_hashing", progress(null, 2, 11520)))
+    expect(await screen.findByText(line(2, 11520))).toBeInTheDocument()
+
+    // The share drops after the second file: Preview returns with the source offline and the cut-off count stays.
+    await act(async () => preview.resolve(status))
+    expect(await screen.findByText(m.import_source_disconnected({ name: "/Volumes/Card-1" }))).toBeInTheDocument()
+    expect(screen.getByText(line(2, 11520, true))).toBeInTheDocument()
+
+    // Remounted: Check again reads every file again and counts from the start.
+    status = importOp({ revision: 4 })
+    await user.click(screen.getByRole("button", { name: m.apps_check_again() }))
+    await waitFor(() => expect(host.calls).toContain("import_recheck"))
+    expect(screen.queryByText(line(2, 11520, true))).toBeNull()
+    act(() => host.emit("import_hashing", progress("imp-1", 1, 5760)))
+    expect(await screen.findByText(line(1, 5760))).toBeInTheDocument()
+    await act(async () => recheck.resolve(status))
+    await waitFor(() => expect(screen.queryByText(line(1, 5760))).toBeNull())
+  })
+
   it("refuses a start on a stale preview, re-reads the import and keeps the chosen mode", async () => {
     let reads = 0
     const started: unknown[] = []

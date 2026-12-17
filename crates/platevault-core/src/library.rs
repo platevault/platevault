@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::frame_review::FrameReview;
 use crate::grouping::Intake;
-use crate::import::{mounted_root, ImportHashProgress};
+use crate::import::mounted_root;
 use crate::inventory;
 use crate::patched_copy::{self, EntryFrame};
 use crate::projects::{CalibrationReferences, ProjectReferences, ViewReferences};
@@ -26,10 +26,10 @@ use crate::targets::{
 };
 use crate::{
     AssetReference, AssociationKind, AssociationState, Availability, CorrectionInput,
-    ExpectedAsset, FileIdentity, FramingMargins, LibraryError, Location, LocationLifecycle,
-    LocationRole, LookupProvider, NativePath, ObservationFingerprint, ReferenceKind, RemapReview,
-    RetireReview, Revision, ScanOperation, ScanOptions, ScanState, StorageSettings,
-    TargetCandidate,
+    ExpectedAsset, FileIdentity, FramingMargins, ImportHashProgress, LibraryError, Location,
+    LocationLifecycle, LocationRole, LookupProvider, NativePath, ObservationFingerprint,
+    ReferenceKind, RemapReview, RetireReview, Revision, ScanOperation, ScanOptions, ScanState,
+    StorageSettings, TargetCandidate,
 };
 use persistence_library::{
     Catalog, CorrectionOutcome, CorrectionPreview, LocationFailure, LocationReferences,
