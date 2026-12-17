@@ -943,6 +943,38 @@ async fn clean_up_review_blocks_a_copy_it_can_never_prove() {
     assert_eq!((view.movable, view.blocked), (review.entries.len() - 1, 1), "{view:#?}");
 }
 
+/// STO-AC-04: a copy whose original was deleted on disk before review holds
+/// the last bytes, so review holds it back with why and never ticks it.
+#[tokio::test]
+async fn clean_up_review_blocks_a_copy_whose_original_is_gone_from_disk() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let before = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
+    assert!(before.entries.iter().all(|entry| entry.action == CleanUpAction::Trash), "{before:#?}");
+    fs::remove_file(world.light(OIII[0])).unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
+    let gone: Vec<_> = review
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry.action, CleanUpAction::Blocked { .. }))
+        .collect();
+    assert_eq!(gone.len(), 1, "{review:#?}");
+    let CleanUpAction::Blocked { reason } = &gone[0].action else { unreachable!() };
+    assert_eq!(reason.code, ReasonCode::KeptCopyUnproven, "{reason:#?}");
+    assert!(reason.detail.contains("is gone"), "{reason:#?}");
+    assert!(!gone[0].preselected, "a copy holding the last bytes is never ticked");
+    let view = &review.locations[0];
+    assert_eq!((view.movable, view.blocked), (review.entries.len() - 1, 1), "{view:#?}");
+}
+
 /// PRJ-FR-15, D-W43: the Trash step moves a row only when it is ticked.
 /// Rejected frames stay while only the `Processing/` row is ticked, and
 /// `Output/` is never offered.

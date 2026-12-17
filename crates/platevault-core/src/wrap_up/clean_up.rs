@@ -27,8 +27,8 @@ use uuid::Uuid;
 
 use super::project_folder;
 use crate::apply::files;
-use crate::custody::same_identity;
 use crate::custody::trash::{self, OsTrash, Retirement};
+use crate::custody::{original_on_disk, same_identity};
 use crate::layout::{VIEW_FOLDER, VIEW_PREVIOUS_FOLDER};
 use crate::library::{blocking, Library};
 use crate::project_output::OutputProtection;
@@ -354,7 +354,7 @@ fn review(
             let action = if link {
                 CleanUpAction::Delete
             } else {
-                copy_action(trash, entry, original.is_some(), &view.join(&relative), size_bytes)
+                copy_action(trash, entry, original, &view.join(&relative), size_bytes)
             };
             entries.push(CleanUpEntry {
                 path: NativePath::from_path(&Path::new(VIEW_FOLDER).join(&relative)),
@@ -478,20 +478,25 @@ fn consent_digest(
 
 /// A placed copy's action: blocked when Clean up could never prove it is
 /// still the copy `PlateVault` placed, or re-verify its original, so it is
-/// never ticked or counted as movable (STO-FR-04); else the Trash's answer.
+/// never ticked or counted as movable (STO-FR-04); and blocked when its
+/// original is no longer on disk, since the copy then holds the last bytes
+/// (STO-AC-04). Else the Trash's answer.
 fn copy_action(
     trash: &dyn OsTrash,
     entry: &ManifestEntry,
-    original_on_record: bool,
+    original: Option<&files::Original>,
     path: &Path,
     size_bytes: u64,
 ) -> CleanUpAction {
-    let why = if !original_on_record {
-        format!("the original of {} is not on record", path.display())
-    } else if entry.written.is_none() {
-        format!("{} has no identity recorded from when PlateVault wrote it", path.display())
-    } else {
-        return trash_action(trash, path, size_bytes);
+    let why = match original {
+        None => format!("the original of {} is not on record", path.display()),
+        Some(_) if entry.written.is_none() => {
+            format!("{} has no identity recorded from when PlateVault wrote it", path.display())
+        }
+        Some(original) => match original_on_disk(&original.root, &original.path) {
+            Ok(()) => return trash_action(trash, path, size_bytes),
+            Err(reason) => format!("the original of {} is gone: {}", path.display(), reason.detail),
+        },
     };
     CleanUpAction::Blocked {
         reason: ItemReason::new(ReasonCode::KeptCopyUnproven, format!("{why}; the copy stays")),
