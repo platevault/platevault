@@ -20,6 +20,11 @@ permissions:
 on:
   workflow_call:
   workflow_dispatch:
+  # Only a change to this workflow starts it from a pull request, so that an edit
+  # to the Windows and macOS legs is proven before it reaches a release candidate.
+  pull_request:
+    paths:
+      - .github/workflows/platform-tests.yml
 
 env:
   CARGO_INCREMENTAL: 0
