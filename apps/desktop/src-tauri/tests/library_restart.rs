@@ -81,6 +81,7 @@ impl Shell {
                 desktop_shell::commands::library::library_confirm_equipment,
                 desktop_shell::commands::calibration_inputs::calibration_list_inputs,
                 desktop_shell::commands::session_calibration::calibration_reassign,
+                desktop_shell::commands::session_calibration::calibration_candidates,
                 desktop_shell::commands::frame_review::pix_session_intake,
                 desktop_shell::commands::frame_review::pix_finish_review,
                 desktop_shell::commands::project_goals::project_create,
@@ -421,6 +422,15 @@ fn intake(shell: &Shell, layout: &Layout) -> Intake {
             panic!("one {kind} raw set: {listed:#}")
         };
         let generation = shell.intake(&session)["calibration"]["generation"].clone();
+        // The cautions the user reviewed: the selected offer's, as the UI sends them.
+        let offers =
+            shell.call("calibration_candidates", &json!({ "sessionId": session, "kind": kind }));
+        let offer = offers
+            .as_array()
+            .expect("offers")
+            .iter()
+            .find(|offer| offer["target"]["input"] == raw_set["input"])
+            .unwrap_or_else(|| panic!("{kind} offer for the raw set: {offers:#}"));
         let pinned = shell.call(
             "calibration_reassign",
             &json!({
@@ -428,6 +438,7 @@ fn intake(shell: &Shell, layout: &Layout) -> Intake {
                 "kind": kind,
                 "input": raw_set["input"],
                 "expectedGeneration": generation,
+                "cautions": offer["cautions"],
             }),
         );
         assert_eq!(pinned[kind]["state"], "pinned", "{pinned:#}");
