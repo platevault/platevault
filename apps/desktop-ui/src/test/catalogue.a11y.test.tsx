@@ -5,6 +5,7 @@
  * carries `data-pending`, and the run waits until none is left.
  */
 import "./jsdom-render"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router"
 import { render, waitFor } from "@testing-library/react"
 import { type ComponentType, lazy, Suspense } from "react"
@@ -13,10 +14,14 @@ import { CATALOGUE } from "@/app/catalogue/registry"
 import { Spinner } from "@/components/ui/spinner"
 import { axeViolations } from "./axe"
 
-/** Renders an entry inside a router (entries hold route links) and runs axe over what it rendered, once it has loaded. */
+/** Renders an entry inside a router (entries hold route links) and the query client the app root supplies, and runs axe over what it rendered, once it has loaded. */
 async function axeEntry(Entry: ComponentType) {
   const router = createRouter({ routeTree: createRootRoute({ component: () => <Entry /> }), history: createMemoryHistory({ initialEntries: ["/"] }) })
-  const { container } = render(<RouterProvider router={router} />)
+  const { container } = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
   // Fails rather than passing vacuously when the entry renders nothing.
   await waitFor(() => expect(container.querySelector("section, h2, h3")).not.toBeNull())
   // A loading stand-in is not the specimen: judge what replaces it.

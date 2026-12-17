@@ -60,7 +60,7 @@ import { DetailPage } from "@/components/templates/detail-page"
 import { formatCount, formatDecimal, formatDegrees, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { suitableFacet } from "./good-tonight"
-import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown } from "./parts"
+import { favouriteAction, readFailure, RecommendationBadge, Unknown } from "./parts"
 import { PlannedCalendar, plannedNights } from "./planned-calendar"
 import { ExportPlanCalendarDialog, PlanRemindersDialog, usePlanNotificationsNotice } from "./planned-tools"
 import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite } from "./queries"
@@ -153,7 +153,7 @@ export function TargetsPage() {
   // Tonight's date at the default site, for Today, only while another night is chosen.
   const tonight = useQuery(libraryQueryWhen("planningTonight", state.night ? [{ night: null }] : null))
   const [dialog, setDialog] = useState<"moon" | "rename" | "plan-export" | "plan-reminders" | null>(null)
-  const settings = useQuery(libraryQueryWhen("workflowSettingsGet", dialog === "moon" ? [] : null))
+  const libraryCriteria = useQuery(libraryQueryWhen("planningLibraryCriteria", dialog === "moon" ? [] : null))
 
   const setParams = (patch: SearchParams) => void navigate({ to: "/targets", search: cleaned({ ...search, ...patch }), replace: true })
   const openTarget = (targetId: string) => void navigate({ to: "/targets/$targetId", params: { targetId }, search: cleaned(search) })
@@ -186,9 +186,7 @@ export function TargetsPage() {
     const row = v.row
     const open: MenuItem[] = row.inMyTargets ? [{ id: "open", label: m.verb_open(), run: () => openTarget(row.target.id) }, { separator: true }] : []
     const fav: Action = row.saved ? favouriteAction(m, client, row.target.id, row.favourite, row.target.designation) : { id: "favourite-add", label: m.targets_favourite_add(), icon: Star, run: () => result.act(asResult(row)) }
-    // astro-plan-wre19.14: a night's plan has no read and no per-night write yet.
-    const plan: Action = { id: "plan", label: m.targets_add_to_plan(), icon: CalendarClock, run: () => undefined, unavailable: notYet(m, m.targets_add_to_plan()) }
-    return [...open, fav, plan]
+    return [...open, fav]
   }
 
   const facets: Facet[] = []
@@ -330,15 +328,15 @@ export function TargetsPage() {
     />
   )
   const header = { title: m.nav_targets(), context, actions, views: { ...views, lead: filterBar }, notice }
-  const workflow = settings.data
+  const moonCriteria = libraryCriteria.data
   const dialogs = (
     <>
-      {workflow ? (
+      {moonCriteria ? (
         <MoonLimitsDialog
-          record={workflow}
+          record={moonCriteria}
           open={dialog === "moon"}
           onOpenChange={(open) => setDialog(open ? "moon" : null)}
-          save={(moonAvoidance) => targetsWrite(client, () => library.workflowSettingsSave({ ...workflow.settings, moonAvoidance }, workflow.revision))}
+          save={(moon) => targetsWrite(client, () => library.planningSaveLibraryCriteria({ ...moonCriteria.criteria, moon }, moonCriteria.revision))}
         />
       ) : null}
       {activeSaved ? <RenamePresetDialog preset={activeSaved} open={dialog === "rename"} onOpenChange={(open) => setDialog(open ? "rename" : null)} /> : null}
@@ -601,11 +599,10 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
   const unknown = (row: TargetRow_Serialize) => <Unknown reason={row.unknownReason} />
   const columns: Column<RowView>[] = [
     { id: "designation", header: m.targets_designation(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: order, cell: (v) => designationCell(m, v.row.target.designation, pending === v.row.target.id) },
-    // The library does not sort by Favourite (TargetsColumn), so the column is static.
     {
       id: "favourite",
       header: m.targets_favourite(),
-      static: true,
+      sortValue: order,
       cell: (v) => favouriteMark(m, v.row.favourite),
     },
   ]

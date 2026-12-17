@@ -395,13 +395,13 @@ describe("Apply", { timeout: TEST_MS }, () => {
     const { client } = renderAt(`/projects/${P}?stage=view`)
     await screen.findByText(m.project_view_settings())
     act(() => startApply(client, { projectId: P, desiredRevision: 4, basisDigest: "digest-a", ticked: [] }))
-    expect(await screen.findByText(`${m.view_apply_status_unread()} ${m.action_failure_persistence_failure()}`, undefined, POLLED)).toBeInTheDocument()
+    expect(await screen.findByText(`${m.view_apply_status_unread()} PlateVault couldn't read this from the library.`, undefined, POLLED)).toBeInTheDocument()
     expect(screen.getByText(m.view_apply_running())).toBeInTheDocument()
     expect(screen.getByRole("button", { name: m.verb_cancel() })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: new RegExp(m.view_apply_review_again()) })).toBeNull()
     // The next read goes ahead; a successful one clears the failure.
     await waitFor(() => expect(sent("project_apply_status")).toHaveLength(2), POLLED)
-    await waitFor(() => expect(screen.queryByText(`${m.view_apply_status_unread()} ${m.action_failure_persistence_failure()}`)).toBeNull())
+    await waitFor(() => expect(screen.queryByText(`${m.view_apply_status_unread()} PlateVault couldn't read this from the library.`)).toBeNull())
     expect(await screen.findByText(m.view_apply_applied(), undefined, POLLED)).toBeInTheDocument()
   })
 
@@ -444,6 +444,8 @@ describe("Apply", { timeout: TEST_MS }, () => {
     const before = sent("project_inputs").length
     act(() => startApply(client, { projectId: P, desiredRevision: 4, basisDigest: "stale", ticked: [] }))
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(screen.getByText("Apply didn't start")).toBeInTheDocument()
+    expect(screen.queryByText(/Apply blocked/)).toBeNull()
     expect(screen.getAllByRole("button", { name: new RegExp(m.view_apply_review_again()) })).toHaveLength(1)
     expect(screen.queryByText(m.view_apply_applied())).toBeNull()
     await waitFor(() => expect(sent("project_inputs").length).toBeGreaterThan(before))
@@ -1146,7 +1148,7 @@ describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
     renderAt(`/projects/${P}`)
     await screen.findByText("1 / 2")
     fireEvent.contextMenu(screen.getByText("1 / 2"))
-    expect(await screen.findByRole("menuitem", { name: m.project_use_unusable() })).toBeInTheDocument()
+    expect(await screen.findByRole("menuitem", { name: `${m.project_use_unusable()}…` })).toBeInTheDocument()
   })
 
   it("does not count a pending recheck of an Unusable mark as Unusable", async () => {

@@ -5,8 +5,9 @@
 //! document whole under its revision. It holds the framing margins,
 //! calibration matching thresholds, group keywords and default View mode
 //! (LIB-FR-04, PRJ-FR-31, CAL-FR-20/21, PREP-FR-04), the calibration
-//! settings (CAL-FR-15, J36 S8) and each band's Moon-avoidance curve
-//! (PLAN-FR-02).
+//! settings (CAL-FR-15, J36 S8). The Moon-avoidance curves are the
+//! library's planning criteria (D-W175, `planning_save_library_criteria`);
+//! a save naming `moonAvoidance` is refused.
 //!
 //! Registered only by the isolated rebuilt shell ([`crate::library_shell`]).
 //! A refused save returns its [`platevault_core::ErrorResponse`] naming
@@ -16,10 +17,15 @@ use std::sync::Arc;
 
 use persistence_library::WORKFLOW_SETTINGS_ID;
 use platevault_core::library::Library;
-use platevault_core::{Revision, WorkflowSettings, WorkflowSettingsRecord};
+use platevault_core::{LibraryError, Revision, WorkflowSettings, WorkflowSettingsRecord};
 use tauri::State;
 
 use super::library::{fail, Reply};
+use super::plan_criteria::wire::Raw;
+
+/// The key the document no longer carries (plan criteria contract v4,
+/// Migration): the library's planning criteria hold the Moon curves.
+const RETIRED_MOON: &str = "moonAvoidance";
 
 /// The workflow settings at their revision; the defaults at revision 0
 /// while none are saved.
@@ -38,16 +44,24 @@ pub async fn workflow_settings_get(
 /// Save the whole settings document over `expected_revision`.
 ///
 /// # Errors
-/// `InvalidInput` for an invalid setting, `Conflict` for a stale revision and
-/// a retryable `PersistenceFailure` when the save did not commit; nothing is
-/// stored on any of them.
+/// `InvalidInput` for an invalid setting or a document carrying
+/// `moonAvoidance`, `Conflict` for a stale revision and a retryable
+/// `PersistenceFailure` when the save did not commit; nothing is stored on
+/// any of them.
 #[tauri::command]
 #[specta::specta]
 pub async fn workflow_settings_save(
     library: State<'_, Arc<Library>>,
-    settings: WorkflowSettings,
+    settings: Raw<WorkflowSettings, WorkflowSettings>,
     expected_revision: Revision,
 ) -> Reply<WorkflowSettingsRecord> {
+    if settings.has_key(RETIRED_MOON) {
+        return Err(fail(Some(WORKFLOW_SETTINGS_ID))(LibraryError::invalid_field(
+            RETIRED_MOON,
+            "the Moon curves are the library planning criteria",
+        )));
+    }
+    let settings = settings.decode("settings").map_err(fail(Some(WORKFLOW_SETTINGS_ID)))?;
     library
         .save_workflow_settings(expected_revision, &settings)
         .await

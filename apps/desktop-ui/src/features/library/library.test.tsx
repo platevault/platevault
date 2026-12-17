@@ -33,6 +33,7 @@ import { AddToProjectDialog } from "./add-to-project"
 import { HomePage } from "./home-page"
 import { ImportSheet } from "./import-sheet"
 import { locationIngestion } from "./ingestions"
+import { SESSION_PAGE } from "./queries"
 import { SessionPage } from "./session-page"
 import { SessionsPage } from "./sessions-page"
 import { deviceKind, deviceNote } from "./words"
@@ -106,6 +107,7 @@ function admission(over: Partial<SessionAdmission_Serialize["intake"]> = {}): Se
     intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed: false, rigId: null, reviewFinished: false, unreviewedFrames: 3, changedFrames: 0, ...over },
     calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
     health: { bias: "intact", dark: "intact", flat: "intact" },
+    offline: [],
     blockers: [{ blocker: "not_ready", readiness: over.targetConfirmed ? "needs_review" : "needs_target" }],
   } as SessionAdmission_Serialize
 }
@@ -139,7 +141,7 @@ function renderAt(path: string) {
     createRoute({ getParentRoute: () => root, path: "/", component: HomePage, validateSearch: loose }),
     createRoute({ getParentRoute: () => root, path: "/behind", component: Behind, validateSearch: loose }),
     importRoute(root, () => behind()),
-    createRoute({ getParentRoute: () => root, path: "/sessions", component: SessionsPage, validateSearch: loose }),
+    createRoute({ getParentRoute: () => root, path: "/sessions", component: () => <SessionsPage newProject={() => null} />, validateSearch: loose }),
     createRoute({ getParentRoute: () => root, path: "/sessions/$sessionId", component: () => <SessionPage review={StandInReview} />, validateSearch: loose }),
   ])
   // An import test starts on an empty page, so Home's own reads stay out of its host.
@@ -493,9 +495,9 @@ describe("Import", () => {
     await user.click(await screen.findByRole("button", { name: m.import_move() }))
     await user.click(screen.getByRole("button", { name: new RegExp(`^${m.import_import_frames({ count: 2, frames: "2" })}`) }))
     await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: m.import_move() }))
-    expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+    expect(await screen.findByText("PlateVault couldn't read this from the library.")).toBeInTheDocument()
     // Retry sits beside the failed re-read (the dialog's refused start offers its own too).
-    expect(screen.getByText(m.action_failure_persistence_failure()).closest("[role=alert], div")?.parentElement).toContainElement(screen.getAllByRole("button", { name: m.verb_retry() })[0]!)
+    expect(screen.getByText("PlateVault couldn't read this from the library.").closest("[role=alert], div")?.parentElement).toContainElement(screen.getAllByRole("button", { name: m.verb_retry() })[0]!)
     expect(screen.getByRole("button", { name: m.import_move() })).toHaveAttribute("aria-pressed", "true")
     // The refused start stays the dialog's action, as Retry at the revision read again.
     expect(document.querySelector("[data-dialog-action]")).toHaveTextContent(m.verb_retry())
@@ -608,6 +610,44 @@ describe("Import", () => {
       expect(item(nav, m.import_preview())).toHaveAttribute("aria-current", "step")
       expect(item(nav, m.import_flow_title()).tagName).not.toBe("BUTTON")
     })
+  })
+})
+
+describe("Session detail last observed vs verified (J19 S12, LIB-FR-07/09)", () => {
+  const withSummary = (over: object) => {
+    const base = librarySession()
+    return { ...base, detail: { ...base.detail, summary: { ...base.detail.summary, ...over } } } as LibrarySession_Serialize
+  }
+
+  it("labels an offline session's values as last observed, not verified", async () => {
+    mockIPC((command) => (command === "library_session" ? withSummary({ availability: "offline", lastObservedAt: "2026-09-18T21:00:00Z" }) : command === "pix_session_intake" ? admission() : null))
+    renderAt(`/sessions/${SESSION_ID}`)
+    expect(await screen.findByText("Showing last-observed values")).toBeInTheDocument()
+    expect(screen.getByText(/^Last observed .*2026.*, not verified$/)).toBeInTheDocument()
+    expect(screen.queryByText("The folder is readable now")).toBeNull()
+  })
+
+  it("labels a readable session's values as verified", async () => {
+    mockIPC((command) => (command === "library_session" ? librarySession() : command === "pix_session_intake" ? admission() : null))
+    renderAt(`/sessions/${SESSION_ID}`)
+    expect(await screen.findByText("The folder is readable now")).toBeInTheDocument()
+    expect(screen.queryByText("Showing last-observed values")).toBeNull()
+  })
+
+  it("never calls a Trashed session's folder readable now", async () => {
+    mockIPC((command) => (command === "library_session" ? withSummary({ availability: "trashed", lastObservedAt: "2026-09-18T21:00:00Z" }) : command === "pix_session_intake" ? admission() : null))
+    renderAt(`/sessions/${SESSION_ID}`)
+    expect(await screen.findByText(/^Last observed .*2026.*, not verified$/)).toBeInTheDocument()
+    expect(screen.queryByText("The folder is readable now")).toBeNull()
+  })
+
+  it("labels folder access, not quality, for an Available session with changed content", async () => {
+    mockIPC((command) => (command === "library_session" ? withSummary({ availability: "available" }) : command === "pix_session_intake" ? admission({ changedFrames: 2 }) : null))
+    renderAt(`/sessions/${SESSION_ID}`)
+    expect(await screen.findByText("Folder access")).toBeInTheDocument()
+    expect(screen.getByText("The folder is readable now")).toBeInTheDocument()
+    expect(screen.queryByText("Metadata and quality")).toBeNull()
+    expect(screen.queryByText(/Verified/)).toBeNull()
   })
 })
 
@@ -731,11 +771,11 @@ describe("Session intake", () => {
       return null
     })
     const { user } = renderAt(`/sessions/${SESSION_ID}?step=rig`)
-    expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+    expect(await screen.findByText("PlateVault couldn't read this from the library.")).toBeInTheDocument()
     expect(screen.queryByRole("combobox", { name: m.session_choose_a_rig() })).toBeNull()
     await user.click(screen.getByRole("button", { name: m.verb_retry() }))
     await pickRig(user, "Esprit 100")
-    expect(screen.queryByText(m.action_failure_persistence_failure())).toBeNull()
+    expect(screen.queryByText("PlateVault couldn't read this from the library.")).toBeNull()
   })
 
   it("hosts the injected review body on Review and returns to Sessions once it reports Finish with nothing else queued", async () => {
@@ -899,7 +939,7 @@ function tonight(): Tonight_Serialize {
 
 function dashboard(tonight: Tonight_Serialize): HomeDashboard_Serialize {
   return {
-    topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 },
+    topLine: { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 },
     actions: ["import", "new_project", "plan_tonight"],
     projects: [],
     newSessions: { needsTarget: [], notInProject: [], unreviewed: [], readyToAdd: [] },
@@ -944,9 +984,6 @@ describe("Home", () => {
     expect(host.calls).not.toContain("planning_calendar")
     expect(asked).toEqual([{ tonight: {} }])
     expect(host.calls).toContain("planning_home_criteria")
-    // Pending work and Open work come from the same read, criteria or not.
-    expect(screen.queryByText(m.home_unavailable({ what: m.home_pending_work() }))).toBeNull()
-    expect(screen.queryByText(m.home_unavailable({ what: m.home_open_work() }))).toBeNull()
     await user.click(await screen.findByRole("button", { name: m.home_set_criteria() }))
     const dialog = await screen.findByRole("dialog", { name: m.home_criteria_title() })
     const altitude = within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_altitude(), unit: m.criteria_unit_degrees() }))
@@ -1079,9 +1116,7 @@ describe("Home", () => {
     expect(await screen.findByText(m.home_no_unfinished_goals())).toBeInTheDocument()
     expect(screen.getByText(m.home_tonight_at({ site: "Backyard" }))).toBeInTheDocument()
     expect(screen.queryByText(m.home_criteria_unreadable())).toBeNull()
-    for (const what of [m.home_pending_work(), m.home_open_work(), m.home_tonight(), m.home_jobs()]) {
-      expect(screen.queryByText(m.home_unavailable({ what }))).toBeNull()
-    }
+    expect(screen.queryByText(/available yet/i)).toBeNull()
     expect(screen.getByRole("button", { name: m.home_edit_criteria() })).toBeInTheDocument()
   })
 
@@ -1212,6 +1247,110 @@ async function openArchive() {
   await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.wrapup_archive_title()}`) }))
   return { user, dialog: await screen.findByRole("dialog") }
 }
+
+describe("Sessions › issues (063 FR-032, J38 S5a)", () => {
+  // The library's real shape: a count owned by the library, not by any session.
+  const count = (id: string, kind: string) => ({ id, kind, severity: "warning", count: 2, bytes: null, name: null, owner: { kind: "library" }, page: { kind: "sessions" }, dismissable: true, fingerprint: `fp-${id}` })
+  const setup = (kind: string, filter: string) => {
+    const summary = librarySession().detail.summary
+    const other = { ...summary, session: { ...summary.session, id: "other-session", key: "other-key" } }
+    const dismissed: unknown[] = []
+    const restored: unknown[] = []
+    let live = [count("i1", kind)]
+    let gone: ReturnType<typeof count>[] = []
+    eventHost((command, args) => {
+      if (command === "library_list_sessions") return (args as { filter: string | null }).filter === filter ? [summary] : (args as { filter: string | null }).filter === null ? [summary, other] : []
+      if (command === "library_session") return librarySession()
+      if (command === "pix_session_intake") return admission()
+      if (command === "library_issues") return { issues: live, dismissed: gone, counts: { danger: 0, warning: live.length, info: 0 }, pages: [] }
+      if (command === "library_dismiss_issue") {
+        dismissed.push(args)
+        gone = live
+        live = []
+        return null
+      }
+      if (command === "library_restore_issue") {
+        restored.push(args)
+        live = gone
+        gone = []
+        return null
+      }
+      return emptyHome(command)
+    })
+    return { dismissed, restored }
+  }
+  const menuOf = async (user: ReturnType<typeof renderAt>["user"]) => user.click(within((await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement).getAllByRole("button").at(-1) as HTMLElement)
+
+  const facetButton = async () => (await screen.findAllByRole("button", { name: new RegExp(`^${m.issues_title()}`) })).find((b) => b.getAttribute("aria-haspopup") === "menu") as HTMLElement
+
+  it.each([
+    ["needs-target", "needs_target", m.issue_needs_target({ count: 1 }), m.verb_assign()],
+    ["not-in-project", "not_in_any_project", m.issue_not_in_project({ count: 1 }), m.verb_add()],
+    ["needs-calibration", "needs_calibration", m.issue_needs_calibration({ count: 1 }), m.verb_review()],
+  ])("shows a library-wide %s count on a member row as text and an action button", async (kind, filter, text, action) => {
+    setup(kind, filter)
+    renderAt("/sessions")
+    const row = (await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement
+    expect(await within(row).findByText(text)).toBeInTheDocument()
+    expect(within(row).getByRole("button", { name: new RegExp(`^${action}`) })).toBeInTheDocument()
+  })
+
+  it("leaves a row that is not a member without the issue", async () => {
+    setup("needs-calibration", "needs_calibration")
+    renderAt("/sessions")
+    const rows = await screen.findAllByRole("rowheader")
+    await within(rows[0]?.closest("tr") as HTMLElement).findByText(m.issue_needs_calibration({ count: 1 }))
+    expect(within(rows[1]?.closest("tr") as HTMLElement).queryByText(m.issue_needs_calibration({ count: 1 }))).toBeNull()
+  })
+
+  it("Pending work keeps the issue of a member on the second page of the library's read", async () => {
+    const summary = librarySession().detail.summary
+    const at = (id: string) => ({ ...summary, session: { ...summary.session, id, key: id } })
+    const fillers = Array.from({ length: SESSION_PAGE }, (_, i) => at(`filler-${i}`))
+    const late = at("page-two")
+    const all = [...fillers, late]
+    eventHost((command, args) => {
+      const { filter, offset } = args as { filter: string | null; offset: number }
+      if (command === "library_list_sessions") return (filter === null || filter === "needs_calibration" ? all : []).slice(offset, offset + SESSION_PAGE)
+      if (command === "home_dashboard") return { ...dashboard(tonight()), topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: all.length } }
+      if (command === "library_issues") return { issues: [count("i1", "needs-calibration")], dismissed: [], counts: { danger: 0, warning: 1, info: 0 }, pages: [] }
+      return emptyHome(command)
+    })
+    renderAt("/sessions?pending=1&q=page-two")
+    const row = (await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement
+    expect(await within(row).findByText(m.issue_needs_calibration({ count: 1 }))).toBeInTheDocument()
+    expect(within(row).getByRole("button", { name: new RegExp(`^${m.verb_review()}`) })).toBeInTheDocument()
+  })
+
+  it("Assign opens the session's Target step", async () => {
+    setup("needs-target", "needs_target")
+    const { user } = renderAt("/sessions")
+    const row = (await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement
+    await user.click(await within(row).findByRole("button", { name: new RegExp(`^${m.verb_assign()}`) }))
+    expect(await screen.findByRole("combobox", { name: m.session_choose_a_target() })).toBeInTheDocument()
+  })
+
+  it("Dismisses with the library's fingerprint, then Restores it from the Dismissed filter", async () => {
+    const { dismissed, restored } = setup("needs-calibration", "needs_calibration")
+    const { user } = renderAt("/sessions")
+    await screen.findAllByRole("rowheader")
+    await menuOf(user)
+    await user.click(await screen.findByRole("menuitem", { name: /^Dismiss issue/ }))
+    await waitFor(() => expect(dismissed).toEqual([{ fingerprint: "fp-i1" }]))
+    // Select Dismissed: the unrelated row is gone, the dismissed one stays.
+    await user.click(await facetButton())
+    await user.click(await screen.findByRole("menuitemradio", { name: new RegExp(m.issues_filter_dismissed()) }))
+    await waitFor(() => expect(screen.getAllByRole("rowheader")).toHaveLength(1))
+    await menuOf(user)
+    await user.click(await screen.findByRole("menuitem", { name: /^Restore issue/ }))
+    await waitFor(() => expect(restored).toEqual([{ fingerprint: "fp-i1" }]))
+    // Back under With issues.
+    await user.click(await facetButton())
+    await user.click(await screen.findByRole("menuitemradio", { name: new RegExp(m.issues_filter_with_issues()) }))
+    const row = (await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement
+    expect(await within(row).findByText(m.issue_needs_calibration({ count: 1 }))).toBeInTheDocument()
+  })
+})
 
 describe("Sessions › Archive… (STO-FR-06, STO-FR-13, LIB-FR-17)", () => {
   it("reviews the session for the preselected Default, then archives at the review's digest to the destination picked", async () => {
@@ -1451,7 +1590,7 @@ describe("Sessions grouping by night (J19 S8)", () => {
   it("groups the same sessions by night and back, changing only the display", async () => {
     mockIPC((command) => {
       if (command === "library_list_sessions") return SESSIONS
-      if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+      if (command === "library_session_filter_counts") return { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 }
       return null
     })
     const { user, router } = renderAt("/sessions")
@@ -1485,7 +1624,7 @@ describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
   const SESSIONS = [listed("s-30", "2026-09-30"), listed("s-26", "2026-09-26"), listed("s-24", "2026-09-24")]
   const readiness = (ready: Record<string, string>) => (command: string, args?: unknown) => {
     if (command === "library_list_sessions") return SESSIONS
-    if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+    if (command === "library_session_filter_counts") return { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 }
     if (command === "pix_session_intake") {
       const state = ready[String((args as { sessionId?: string } | undefined)?.sessionId)] ?? "ready"
       const base = admission({ targetConfirmed: true })
@@ -1593,6 +1732,124 @@ describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
   })
 })
 
+describe("Sessions › Add to Project reads each session's current Target", () => {
+  const T_CONTAINED = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+  const T_CONFIRMED = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+  const ids = ["44444444-4444-4444-4444-444444444444", "55555555-5555-5555-5555-555555555555"] as const
+  const [S4, S5] = ids
+
+  /** Two listed sessions: `current` names each one's resolved Target; only S5 has a stored confirmed association. */
+  function host(current: Record<string, string | null>) {
+    const base = librarySession().detail
+    const summaries = ids.map((id, i) => ({ ...base.summary, session: { ...base.summary.session, id, key: base.summary.session.key.replace("Ha", ["Ha", "OIII"][i] ?? "Ha") } }))
+    const added: Record<string, unknown>[] = []
+    eventHost((command, args) => {
+      if (command === "library_list_sessions") return summaries
+      if (command === "library_session") {
+        const id = (args as { sessionId: string }).sessionId
+        const summary = summaries.find((s) => s.session.id === id)
+        const associations = id === S5 ? [{ sessionId: id, kind: "target", subjectId: T_CONFIRMED, state: "confirmed" }] : []
+        return summary ? { ...librarySession(), detail: { ...base, summary, associations }, currentTarget: current[id] ?? null } : null
+      }
+      if (command === "project_list") return [{ id: "p-1", name: "Cygnus", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }]
+      if (command === "project_add_sessions") {
+        added.push(args)
+        return {}
+      }
+      return emptyHome(command)
+    })
+    return added
+  }
+
+  async function openAdd() {
+    const { user } = renderAt("/sessions")
+    const rows = (await screen.findAllByRole("rowheader")).map((cell) => cell.closest("tr") as HTMLElement)
+    expect(rows).toHaveLength(2)
+    for (const row of rows) await user.click(within(row).getByRole("checkbox"))
+    await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.session_add_to_project()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    return { user, add: await within(dialog).findByRole("button", { name: m.sessions_add_count({ count: 2 }) }) }
+  }
+
+  it("adds a session whose Target only the pointing resolves, on that Target", async () => {
+    const added = host({ [S4]: T_CONTAINED, [S5]: T_CONFIRMED })
+    const { user, add } = await openAdd()
+    await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(add)
+    await waitFor(() => expect(added).toHaveLength(1))
+    expect(added[0]).toMatchObject({ projectId: "p-1", expectedRevision: 3, sessions: [{ sessionId: S4, targetId: T_CONTAINED }, { sessionId: S5, targetId: T_CONFIRMED }] })
+  })
+
+  it("keeps Add unavailable while a selected session has no Target at all", async () => {
+    const added = host({ [S4]: null, [S5]: T_CONFIRMED })
+    const { user, add } = await openAdd()
+    await waitFor(() => expect(add).toHaveAttribute("aria-disabled", "true"))
+    await user.click(add)
+    expect(added).toHaveLength(0)
+  })
+})
+
+describe("Sessions location scope and per-queue row action (J19 S6, S8, S9a)", () => {
+  const listed = (id: string, night: string, provisional: boolean) => ({
+    session: { id, key: `night=${night}|filter=Ha|exposure_s=300`, groupingRevision: 1, decisionRevision: 1, assetIds: [], provisional: [], dateBasis: null },
+    locationIds: ["loc-1"],
+    assetCount: 10,
+    captureCount: 10,
+    availability: "available",
+    lastObservedAt: null,
+    provisional,
+    successors: [],
+  })
+  const host = (list: unknown[], operations: unknown[] = []) =>
+    mockIPC((command) => {
+      if (command === "library_list_operations") return operations
+      if (command === "library_list_sessions") return list
+      if (command === "library_list_locations") return [{ location: { id: "loc-1", name: "Captures", path: encode("/Astro/Captures"), role: "captures", identity: FINGERPRINT.identity, decisionRevision: 1, availability: "available", freeBytes: null, usedBytes: null, lowSpace: null, lastObservedAt: null, lifecycle: "active", volumeKind: "local" }, failure: null }]
+      if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+      if (command === "project_list") return []
+      return null
+    })
+
+  it("names the locations the totals cover and reads Provisional", async () => {
+    host([listed("s-1", "2026-09-30", true), listed("s-2", "2026-09-24", false)])
+    renderAt("/sessions")
+    expect(await screen.findByText("2 light sessions · In Captures · 1 Provisional")).toBeInTheDocument()
+    expect(await within(await screen.findByRole("table")).findAllByText("Captures")).toHaveLength(2)
+  })
+
+  it("reads Provisional while a Captures location scans, before any of its rows return", async () => {
+    host([], [{ id: "op-1", state: "running", incompleteScopes: [] }])
+    renderAt("/sessions")
+    expect(await screen.findByText("0 light sessions · Provisional")).toBeInTheDocument()
+  })
+
+  it("reads No Project on a Not in any Project row and offers Create Project… with no open Project", async () => {
+    host([listed("s-1", "2026-09-12", false)])
+    const { user } = renderAt("/sessions?filter=not-in-project")
+    expect(await screen.findByRole("cell", { name: "No Project" })).toBeInTheDocument()
+    await user.click(await screen.findByRole("button", { name: /^Actions for/ }))
+    await user.click(await screen.findByRole("menuitem", { name: "Add to Project…" }))
+    expect(await screen.findByText("No open Project")).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: "Create Project…" })).toBeInTheDocument()
+  })
+
+  it("offers Choose Target on a Needs a Target row, not Add to Project", async () => {
+    host([listed("s-1", "2026-09-24", false)])
+    const { user } = renderAt("/sessions?filter=needs-target")
+    await user.click(await screen.findByRole("button", { name: /^Actions for/ }))
+    expect(await screen.findByRole("menuitem", { name: "Choose Target" })).toBeInTheDocument()
+    expect(screen.queryByRole("menuitem", { name: "Add to Project…" })).toBeNull()
+  })
+
+  it("offers Add to Project on a Not in any Project row, not Choose Target", async () => {
+    host([listed("s-1", "2026-09-12", false)])
+    const { user } = renderAt("/sessions?filter=not-in-project")
+    await user.click(await screen.findByRole("button", { name: /^Actions for/ }))
+    expect(await screen.findByRole("menuitem", { name: "Add to Project…" })).toBeInTheDocument()
+    expect(screen.queryByRole("menuitem", { name: "Choose Target" })).toBeNull()
+  })
+})
+
 describe("Sessions Trashed filter (LIB-FR-18, J44 S4)", () => {
   const trashedFrame = (id: string, operation: string) => ({
     asset: { id, relativePath: { encoding: "unix-bytes", payload: [], display: `Lights/${id}.fits` }, observed: { filter: "Ha", exposureSeconds: 300 }, lastObservedAt: "2026-09-12T22:00:00Z" },
@@ -1603,6 +1860,7 @@ describe("Sessions Trashed filter (LIB-FR-18, J44 S4)", () => {
   it("lists the trashed frames with their last-observed metadata and the operation that trashed them", async () => {
     mockIPC((command) => {
       if (command === "library_trashed_assets") return [trashedFrame("f1", "op-clean-1"), trashedFrame("f2", "op-clean-2")]
+      if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
       if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
       return []
     })
@@ -1622,6 +1880,7 @@ describe("Sessions Trashed filter (LIB-FR-18, J44 S4)", () => {
         const { offset, limit } = payload as { offset: number; limit: number }
         return all.slice(offset, offset + limit)
       }
+      if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
       if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
       return []
     })
