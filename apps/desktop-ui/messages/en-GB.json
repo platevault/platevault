@@ -8236,6 +8236,8 @@
   "projects_wrap_up_archive_and_close": "Archive and close",
   "projects_wrap_up_step_done": "{step} is done. Reopen step to run it again.",
   "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it.",
+  "newproject_discard_title": "Discard this New Project draft?",
+  "newproject_discard_summary": "What you typed will be lost",
   "splash_starting": "Starting",
   "splash_opening_window": "Opening the library window",
   "splash_loading_interface": "Loading the interface",
