@@ -93,19 +93,17 @@ async fn asset_at(catalog: &Catalog, location: &Location, name: &str) -> Asset {
 /// Adopt the Siril master flat into `masters/` of the Calibration location.
 async fn adopt(lib: &Lib) -> AdoptedMaster {
     let source = asset_at(&lib.catalog, &lib.results, SOURCE).await;
-    let review = lib
-        .catalog
-        .review_adoption(
-            &AdoptionSource::Asset { asset_id: source.id, expected: expected(&source) },
-            &AdoptionDestination {
-                location_id: lib.calibration.id,
-                relative_path: NativePath::from_path(Path::new(DESTINATION)),
-            },
-            &rules(),
-            DiskProbe,
-        )
-        .await
-        .unwrap();
+    let review = Box::pin(lib.catalog.review_adoption(
+        &AdoptionSource::Asset { asset_id: source.id, expected: expected(&source) },
+        &AdoptionDestination {
+            location_id: lib.calibration.id,
+            relative_path: NativePath::from_path(Path::new(DESTINATION)),
+        },
+        &rules(),
+        DiskProbe,
+    ))
+    .await
+    .unwrap();
     let operation =
         Box::pin(lib.catalog.adopt_master(review.id, review.revision, DiskProbe)).await.unwrap();
     operation.master.expect("the adoption completed")
