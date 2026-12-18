@@ -373,6 +373,76 @@ async fn a_failed_or_unchanged_save_writes_no_edit() {
 }
 
 #[tokio::test]
+async fn reselecting_a_root_at_a_new_path_writes_one_edit_with_both_paths() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let db = fx.db.as_path();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    assert_eq!(count(db).await, 1);
+
+    // The same folder, moved: same volume and root identity, a new path.
+    let moved = fx.root.with_file_name("Captures-moved");
+    std::fs::rename(&fx.root, &moved).unwrap();
+    let path = platevault_model::NativePath::from_path(&moved);
+    let identity = support::folder_identity(&moved).unwrap();
+    catalog
+        .reselect_location(location.id, location.decision_revision, &path, &identity)
+        .await
+        .unwrap();
+
+    assert_eq!(count(db).await, 2, "a path-only reselection is one edit");
+    assert_eq!(last_action(db).await, "library_location_save");
+    let rows = catalog.activity_operations(None, 0, 10).await.unwrap();
+    let change = rows[0].change.as_ref().unwrap();
+    let old_key = format!("\"00{}\"", hex::encode(fx.root.to_str().unwrap()));
+    let new_key = format!("\"00{}\"", hex::encode(moved.to_str().unwrap()));
+    assert!(change.before.contains(&old_key), "before holds the old path: {change:?}");
+    assert!(change.after.contains(&new_key), "after holds the new path: {change:?}");
+    assert!(!change.before.contains(&new_key) && !change.after.contains(&old_key));
+}
+
+/// A first save that stores what the reader already returned changes nothing,
+/// whether or not a row exists yet.
+#[tokio::test]
+async fn a_first_save_of_the_value_already_in_effect_writes_no_edit() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let db = fx.db.as_path();
+    let before = count(db).await;
+
+    catalog.set_default_site(None, 0).await.unwrap();
+    assert_eq!(count(db).await, before, "clearing a default site that is unset");
+
+    let lead = catalog.reminder_lead_time().await.unwrap();
+    catalog.save_reminder_lead_time(lead.revision, lead.lead_minutes).await.unwrap();
+    assert_eq!(count(db).await, before, "saving the lead time already in effect");
+
+    let (lookup, revision) = catalog.lookup_settings().await.unwrap();
+    catalog.save_lookup_settings(revision, &lookup).await.unwrap();
+    assert_eq!(count(db).await, before, "saving the lookup provider already in effect");
+
+    // A real change is still one edit each.
+    catalog.save_reminder_lead_time(1, lead.lead_minutes + 60).await.unwrap();
+    assert_eq!(count(db).await, before + 1);
+}
+
+/// An audited save is listed by the Activity reader (#2350) as one edit by
+/// the user, with its before and after.
+#[tokio::test]
+async fn an_audited_save_is_listed_by_the_activity_reader() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    catalog.save_reminder_lead_time(0, 90).await.unwrap();
+    let rows = catalog.activity_operations(None, 0, 10).await.unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.action.as_deref(), Some("planning_save_reminder_lead_time"));
+    assert_eq!(row.actor, Some(platevault_model::ActivityActor::User));
+    let change = row.change.as_ref().unwrap();
+    assert!(change.before.contains("720") && change.after.contains("90"), "{change:?}");
+}
+
+#[tokio::test]
 async fn the_archive_default_edit_names_the_old_and_new_location() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();
@@ -519,9 +589,17 @@ async fn every_table_is_classified_as_a_setting_or_not() {
     }
 }
 
-/// Functions that write a settings table without an audit of their own, each
-/// reached only from an audited save or at open.
-const UNAUDITED_WRITERS: &[(&str, &str)] = &[
+// ---------------------------------------------------------------------------
+// The write-path guard. It parses the production sources, so it does not
+// depend on layout: a `#[cfg(test)]` item above a writer, a helper moved to
+// another file or a macro-wrapped query changes nothing. Each control below
+// feeds the same analysis a source that must fail.
+// ---------------------------------------------------------------------------
+
+/// Row writers: a function or constant that writes a settings table without
+/// an audit of its own. Every function that names one must itself run in an
+/// audited save (`audited_*!`, `insert_settings_edit`) or be listed here.
+const ROW_WRITERS: &[(&str, &str)] = &[
     ("write_workflow_settings", "row writer under audited saves of the workflow settings"),
     ("clear_default_archive", "runs inside the audited retirement"),
     ("write_lead_time", "row writer under both reminder lead time saves"),
@@ -534,7 +612,14 @@ const UNAUDITED_WRITERS: &[(&str, &str)] = &[
     ("replace_rig_filters", "row writer under the audited rig filter save"),
     ("write_cameras", "row writer under the audited camera save"),
     ("write_filter", "row writer under the audited filter record saves"),
+    ("apply_filter_edit", "applies a filter record edit inside the audited rig filter save"),
     ("insert_rig_version", "row writer under the audited rig version add"),
+];
+
+/// Writers that run at open or observe state, called from no save: the schema
+/// upgrades and seeds, and scan-observed availability (a volatile column the
+/// snapshot leaves out). Their callers are not checked.
+const OPEN_OR_OBSERVED: &[(&str, &str)] = &[
     ("upgrade_from_30", "schema upgrade at open"),
     ("upgrade_from_31", "schema upgrade at open"),
     ("upgrade_from_35", "schema upgrade at open"),
@@ -542,79 +627,320 @@ const UNAUDITED_WRITERS: &[(&str, &str)] = &[
     ("activity_records_upgrade", "schema upgrade at open"),
     ("mark_location_unavailable", "scan-observed availability, not a setting"),
     ("set_location_unavailable", "scan-observed availability, not a setting"),
-    ("restore_location_available", "scan-observed availability, not a setting"),
+    ("mark_location_observed", "scan-observed availability, not a setting"),
+    ("arm_verification", "scan-observed rehash start, not a setting"),
+    ("end_rehash_run", "scan-observed rehash end, not a setting"),
 ];
 
-fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
+/// What marks a unit as an audited save: the macros and the row insert.
+const AUDIT_MARKS: &[&str] =
+    &["audited_txn", "audited_write", "audited_submitted_write", "insert_settings_edit"];
+
+struct Unit {
+    name: String,
+    idents: BTreeSet<String>,
+    literals: Vec<String>,
+}
+
+fn flatten(tokens: proc_macro2::TokenStream, unit: &mut Unit) {
+    for tree in tokens {
+        match tree {
+            proc_macro2::TokenTree::Group(group) => flatten(group.stream(), unit),
+            proc_macro2::TokenTree::Ident(ident) => {
+                unit.idents.insert(ident.to_string());
+            }
+            proc_macro2::TokenTree::Literal(literal) => {
+                if let Ok(text) = syn::parse_str::<syn::LitStr>(&literal.to_string()) {
+                    unit.literals.push(text.value());
+                }
+            }
+            proc_macro2::TokenTree::Punct(_) => {}
+        }
+    }
+}
+
+fn unit(name: &str, tokens: proc_macro2::TokenStream) -> Unit {
+    let mut unit = Unit { name: name.into(), idents: BTreeSet::new(), literals: Vec::new() };
+    flatten(tokens, &mut unit);
+    unit
+}
+
+/// Test-only items: `#[test]` (also `#[tokio::test]`), `#[cfg(test)]` and
+/// `#[cfg(all(test, ..))]`. `cfg(not(test))` and `cfg(any(test, ..))` are
+/// production code and are scanned.
+fn is_test_only(attrs: &[syn::Attribute]) -> bool {
+    use quote::ToTokens;
+    attrs.iter().any(|attr| {
+        let path = attr.path();
+        if path.segments.last().is_some_and(|segment| segment.ident == "test") {
+            return true;
+        }
+        if !path.is_ident("cfg") {
+            return false;
+        }
+        let text: String = attr.meta.to_token_stream().to_string().split_whitespace().collect();
+        text == "cfg(test)" || text.starts_with("cfg(all(test,")
+    })
+}
+
+fn units_of(items: &[syn::Item], found: &mut Vec<Unit>) {
+    use quote::ToTokens;
+    for item in items {
+        match item {
+            syn::Item::Fn(function) if !is_test_only(&function.attrs) => {
+                found.push(unit(&function.sig.ident.to_string(), function.to_token_stream()));
+            }
+            syn::Item::Impl(block) if !is_test_only(&block.attrs) => {
+                for member in &block.items {
+                    match member {
+                        syn::ImplItem::Fn(function) if !is_test_only(&function.attrs) => found
+                            .push(unit(
+                                &function.sig.ident.to_string(),
+                                function.to_token_stream(),
+                            )),
+                        syn::ImplItem::Const(constant) if !is_test_only(&constant.attrs) => found
+                            .push(unit(&constant.ident.to_string(), constant.to_token_stream())),
+                        _ => {}
+                    }
+                }
+            }
+            syn::Item::Trait(definition) if !is_test_only(&definition.attrs) => {
+                for member in &definition.items {
+                    if let syn::TraitItem::Fn(function) = member {
+                        found.push(unit(
+                            &function.sig.ident.to_string(),
+                            function.to_token_stream(),
+                        ));
+                    }
+                }
+            }
+            syn::Item::Const(constant) if !is_test_only(&constant.attrs) => {
+                found.push(unit(&constant.ident.to_string(), constant.to_token_stream()));
+            }
+            syn::Item::Static(constant) if !is_test_only(&constant.attrs) => {
+                found.push(unit(&constant.ident.to_string(), constant.to_token_stream()));
+            }
+            syn::Item::Macro(definition) if !is_test_only(&definition.attrs) => {
+                let name = definition.ident.as_ref().map_or_else(String::new, ToString::to_string);
+                found.push(unit(&name, definition.to_token_stream()));
+            }
+            syn::Item::Mod(module) if !is_test_only(&module.attrs) => {
+                if let Some((_, inner)) = &module.content {
+                    units_of(inner, found);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The settings tables an SQL text writes with INSERT, REPLACE, UPDATE or
+/// DELETE; `{..}` stands for a table name built at runtime, which cannot be
+/// checked and is reported as written.
+fn written_tables(sql: &str) -> BTreeSet<String> {
+    let lower = sql.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '{'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut found = BTreeSet::new();
+    for (at, word) in words.iter().enumerate() {
+        let next = |skip: usize| words.get(at + skip).copied();
+        let table = match *word {
+            "update" if next(1) == Some("or") => next(3),
+            "update" => next(1),
+            "from" if at > 0 && words[at - 1] == "delete" => next(1),
+            "into"
+                if (1..=3)
+                    .any(|back| at >= back && matches!(words[at - back], "insert" | "replace")) =>
+            {
+                next(1)
+            }
+            _ => None,
+        };
+        if let Some(table) = table {
+            if table.starts_with('{') || SETTINGS_TABLES.contains(&table) {
+                found.insert(table.to_owned());
+            }
+        }
+    }
+    found
+}
+
+/// Every way `sources` (label, Rust text) can write a settings table outside
+/// an audited save.
+fn unaudited_writes(sources: &[(String, String)]) -> Vec<String> {
+    let allowed =
+        |name: &str| ROW_WRITERS.iter().chain(OPEN_OR_OBSERVED).any(|(writer, _)| *writer == name);
+    let mut problems = Vec::new();
+    for (label, text) in sources {
+        let file = syn::parse_file(text).unwrap_or_else(|error| panic!("{label}: {error}"));
+        let mut units = Vec::new();
+        units_of(&file.items, &mut units);
+        for unit in units {
+            let audited = AUDIT_MARKS.iter().any(|mark| unit.idents.contains(*mark));
+            let writes: BTreeSet<String> =
+                unit.literals.iter().flat_map(|sql| written_tables(sql)).collect();
+            if !writes.is_empty() && !audited && !allowed(&unit.name) {
+                problems
+                    .push(format!("{label}: `{}` writes {writes:?} in no audited save", unit.name));
+            }
+            if audited || allowed(&unit.name) {
+                continue;
+            }
+            for (writer, _) in ROW_WRITERS {
+                if unit.idents.contains(*writer) {
+                    problems.push(format!(
+                        "{label}: `{}` calls the row writer `{writer}` outside an audited save",
+                        unit.name
+                    ));
+                }
+            }
+        }
+    }
+    problems
+}
+
+fn files_in(dir: &Path, extension: &str, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            sources(&path, found);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            files_in(&path, extension, found);
+        } else if path.extension().is_some_and(|ext| ext == extension) {
             found.push(path);
         }
     }
 }
 
-// The name of the function a line is in: the nearest `fn` at or above it.
-fn enclosing_fn(lines: &[&str], at: usize) -> (usize, String) {
-    for index in (0..=at).rev() {
-        let line = lines[index].trim_start();
-        let line = match line.strip_prefix("pub") {
-            Some(rest) if rest.starts_with('(') => {
-                rest.split_once(") ").map_or(line, |(_, tail)| tail)
-            }
-            Some(rest) => rest.trim_start(),
-            None => line,
-        };
-        let line = line.strip_prefix("async ").unwrap_or(line);
-        if let Some(rest) = line.strip_prefix("fn ") {
-            let name: String =
-                rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-            return (index, name);
-        }
-    }
-    (0, String::new())
+fn production_sources() -> Vec<(String, String)> {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    files_in(&src, "rs", &mut files);
+    assert!(files.len() > 20, "found {} source files under {}", files.len(), src.display());
+    files.sort();
+    files
+        .into_iter()
+        .map(|file| {
+            let text = std::fs::read_to_string(&file).unwrap();
+            (file.strip_prefix(&src).unwrap().display().to_string(), text)
+        })
+        .collect()
 }
 
 #[test]
 fn a_write_to_a_settings_table_runs_in_an_audited_save() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    sources(&src, &mut files);
-    let verbs = ["INSERT INTO ", "INSERT OR REPLACE INTO ", "UPDATE ", "DELETE FROM "];
-    let mut unaudited = Vec::new();
-    for file in files {
-        let text = std::fs::read_to_string(&file).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
-        // Tests inside the source files are not saves.
-        let end =
-            lines.iter().position(|line| line.trim() == "#[cfg(test)]").unwrap_or(lines.len());
-        for (at, line) in lines[..end].iter().enumerate() {
-            for table in SETTINGS_TABLES {
-                if !verbs.iter().any(|verb| {
-                    line.contains(&format!("\"{verb}{table} "))
-                        || line.contains(&format!("\"{verb}{table}\""))
-                        || line.contains(&format!(" {verb}{table} "))
-                }) {
-                    continue;
-                }
-                let (start, name) = enclosing_fn(&lines, at);
-                let stop = (at + 1..lines.len())
-                    .find(|&n| enclosing_fn(&lines, n).0 == n)
-                    .unwrap_or(lines.len());
-                let body = lines[start..stop].join("\n");
-                let audited = body.contains("audited_") || body.contains("insert_settings_edit");
-                let allowed = UNAUDITED_WRITERS.iter().any(|(writer, _)| *writer == name);
-                if !audited && !allowed {
-                    unaudited.push(format!("{}:{} {name} writes {table}", file.display(), at + 1));
-                }
-            }
+    let sources = production_sources();
+    let problems = unaudited_writes(&sources);
+    assert!(
+        problems.is_empty(),
+        "run these writes under audited_write! / audited_txn! (or list the row writer in \
+         ROW_WRITERS):\n{}",
+        problems.join("\n")
+    );
+
+    // An entry that no longer names a unit is stale: the list stays true.
+    let mut defined = BTreeSet::new();
+    for (label, text) in &sources {
+        let mut units = Vec::new();
+        units_of(
+            &syn::parse_file(text).unwrap_or_else(|e| panic!("{label}: {e}")).items,
+            &mut units,
+        );
+        for unit in units {
+            defined.insert(unit.name);
         }
     }
-    assert!(
-        unaudited.is_empty(),
-        "route these writes through audited_write! (or list the helper in UNAUDITED_WRITERS):\n{}",
-        unaudited.join("\n")
-    );
+    for (name, _) in ROW_WRITERS.iter().chain(OPEN_OR_OBSERVED) {
+        assert!(defined.contains(*name), "`{name}` no longer exists; drop its entry");
+    }
+}
+
+#[test]
+fn the_catalog_schema_files_write_no_settings_table() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    files_in(&src, "sql", &mut files);
+    assert_ne!(files.len(), 0);
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let code: String = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let written = written_tables(&code);
+        assert!(written.is_empty(), "{} writes {written:?}", file.display());
+    }
+}
+
+// Controls: each must be reported, or the guard is blind to that shape.
+
+fn control(text: &str) -> Vec<String> {
+    unaudited_writes(&[("control.rs".into(), text.into())])
+}
+
+const UNAUDITED_WRITER: &str = r#"
+impl Catalog {
+    pub async fn rename_all(&self) -> Result<()> {
+        write_txn!(self, |conn| {
+            sqlx::query("UPDATE locations SET name = 'x'").execute(&mut *conn).await?;
+        });
+        Ok(())
+    }
+}
+"#;
+
+#[test]
+fn control_an_unaudited_writer_is_reported() {
+    let problems = control(UNAUDITED_WRITER);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("rename_all"), "{problems:?}");
+}
+
+#[test]
+fn control_a_test_only_item_above_a_writer_hides_nothing() {
+    let hidden = format!("#[cfg(test)]\nfn helper() {{}}\n{UNAUDITED_WRITER}");
+    assert_eq!(control(&hidden).len(), 1, "a #[cfg(test)] item above the writer");
+    let after = format!("{UNAUDITED_WRITER}\n#[cfg(test)]\nmod tests {{ fn t() {{}} }}");
+    assert_eq!(control(&after).len(), 1, "a #[cfg(test)] module after the writer");
+    // Test code itself is not a save.
+    let test_code =
+        "#[cfg(test)]\nmod tests {\n fn t() { sqlx::query(\"DELETE FROM locations\"); }\n}";
+    assert_eq!(control(test_code).len(), 0);
+}
+
+#[test]
+fn control_a_new_caller_of_a_row_writer_is_reported() {
+    let caller = "async fn sneak(conn: &mut Conn) { write_lead_time(conn, 0, 5).await.unwrap(); }";
+    let problems = control(caller);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("sneak") && problems[0].contains("write_lead_time"));
+    let audited = "async fn save(&self) { audited_write!(self, &A, snap, |conn| { \
+                   write_lead_time(conn, 0, 5).await?; }); }";
+    assert_eq!(control(audited).len(), 0);
+}
+
+#[test]
+fn control_a_query_built_at_runtime_and_a_constant_are_reported() {
+    let dynamic = "fn w(t: &str) { let sql = format!(\"DELETE FROM {t} WHERE 1\"); }";
+    assert_eq!(control(dynamic).len(), 1);
+    let constant = "const SQL: &str = \"INSERT OR REPLACE INTO lookup_provider (id) VALUES (1)\";";
+    assert_eq!(control(constant).len(), 1);
+}
+
+#[test]
+fn control_an_audited_writer_and_a_non_settings_write_pass() {
+    let audited = r#"
+    impl Catalog {
+        pub async fn save(&self) -> Result<()> {
+            audited_write!(self, &A, snap, |conn| {
+                sqlx::query("UPDATE locations SET name = 'x'").execute(&mut *conn).await?;
+            });
+            Ok(())
+        }
+        pub async fn note(&self) {
+            sqlx::query("INSERT INTO activity_records (id) VALUES (1)");
+        }
+    }"#;
+    assert!(control(audited).is_empty(), "{:?}", control(audited));
 }

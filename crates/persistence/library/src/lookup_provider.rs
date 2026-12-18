@@ -113,7 +113,9 @@ async fn write_lookup_settings(
     Ok(((stored, current), next))
 }
 
-pub(crate) async fn read_lookup_settings(conn: &mut SqliteConnection) -> Result<(LookupSettings, Revision)> {
+pub async fn read_lookup_settings(
+    conn: &mut SqliteConnection,
+) -> Result<(LookupSettings, Revision)> {
     let Some(row) = sqlx::query("SELECT settings, revision FROM lookup_provider WHERE id = 1")
         .fetch_optional(&mut *conn)
         .await?
