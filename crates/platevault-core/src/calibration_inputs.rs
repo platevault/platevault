@@ -8,7 +8,9 @@
 
 use std::sync::Arc;
 
-use persistence_library::{CalibrationInputDetail, CalibrationInputSummary, InputQuery};
+use persistence_library::{
+    CalibrationInputDetail, CalibrationInputSummary, InputQuery, OwnCopyBasis,
+};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -19,8 +21,8 @@ use crate::library::{blocking, InventoryProbe, Library};
 use crate::{
     AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource,
     AdoptionState, BetterMatch, CandidateRef, CustodyFact, EntryEvidence, EntryKind, InputKind,
-    InputRef, LibraryError, OwnCopyTrashOutcome, OwnCopyTrashReport, OwnCopyTrashReview, Revision,
-    SessionCalibration,
+    InputRef, ItemReason, LibraryError, OwnCopyTrashOutcome, OwnCopyTrashReport,
+    OwnCopyTrashReview, ReasonCode, Revision, SessionCalibration,
 };
 
 impl Library {
@@ -246,11 +248,16 @@ impl Library {
 
     /// Move the own copy the review named to the OS Trash, re-verified first
     /// (D19): only the file that still holds the recorded identity and the
-    /// reviewed digest moves. The copy is never registered or reused; the
+    /// reviewed digest moves. The catalog admits the attempt first and holds
+    /// the copy's destination until its outcome is recorded, so no adoption
+    /// registers that copy while it moves, and none runs when it starts. Every
+    /// attempt of a known operation records its outcome: moved, refused or
+    /// failed with a reason. The copy is never registered or reused; the
     /// caller reviews adoption again afterwards, with every check re-run.
     ///
     /// # Errors
-    /// `Conflict` when the review moved since; the errors of
+    /// `Conflict` when the review moved since, or an adoption or another Move
+    /// to Trash is using the copy; the errors of
     /// [`Self::calibration_review_own_copy_trash`].
     pub async fn calibration_trash_own_copy(
         &self,
@@ -258,24 +265,48 @@ impl Library {
         digest: &str,
         trash: Arc<dyn OsTrash>,
     ) -> Result<OwnCopyTrashReport, LibraryError> {
-        let (review, evidence) = self.own_copy_offer(operation_id, Arc::clone(&trash)).await?;
-        if review.digest != digest {
-            return Err(LibraryError::Conflict {
-                id: operation_id,
-                current: 0,
-                successors: Vec::new(),
-            });
-        }
-        let retired =
-            blocking(move || Ok(retire(trash.as_ref(), &evidence, &[], || Ok(())))).await?;
-        let result = match retired {
-            Retirement::Moved => OwnCopyTrashOutcome::Trashed,
-            Retirement::Unsupported(reason) | Retirement::Blocked(reason) => {
-                OwnCopyTrashOutcome::Kept { reason }
+        let (attempt, basis) = self.catalog().begin_own_copy_trash(operation_id).await?;
+        let digest = digest.to_owned();
+        let moved = blocking(move || {
+            let (review, evidence) = match own_copy_check(basis, operation_id, trash.as_ref()) {
+                Ok(checked) => checked,
+                Err(error) => return Ok(Err(error)),
+            };
+            if review.digest != digest {
+                return Ok(Err(LibraryError::Conflict {
+                    id: operation_id,
+                    current: 0,
+                    successors: Vec::new(),
+                }));
             }
-            Retirement::Uncertain(reason) => OwnCopyTrashOutcome::Uncertain { reason },
-        };
-        Ok(OwnCopyTrashReport { path: review.path, result })
+            let result = match retire(trash.as_ref(), &evidence, &[], || Ok(())) {
+                Retirement::Moved => OwnCopyTrashOutcome::Moved,
+                Retirement::Unsupported(reason) | Retirement::Blocked(reason) => {
+                    OwnCopyTrashOutcome::Refused { reason }
+                }
+                Retirement::Uncertain(reason) => OwnCopyTrashOutcome::Failed { reason },
+            };
+            Ok(Ok(OwnCopyTrashReport { path: review.path, result }))
+        })
+        .await;
+        match moved {
+            Ok(Ok(report)) => {
+                self.catalog().settle_own_copy_trash(attempt, &report.result).await?;
+                Ok(report)
+            }
+            Ok(Err(refused)) => {
+                let reason = ItemReason::new(ReasonCode::SourceDrift, refused.to_string());
+                let outcome = OwnCopyTrashOutcome::Refused { reason };
+                self.catalog().settle_own_copy_trash(attempt, &outcome).await?;
+                Err(refused)
+            }
+            Err(error) => {
+                let reason = ItemReason::new(ReasonCode::TrashFailed, error.to_string());
+                let outcome = OwnCopyTrashOutcome::Failed { reason };
+                self.catalog().settle_own_copy_trash(attempt, &outcome).await?;
+                Err(error)
+            }
+        }
     }
 
     async fn own_copy_offer(
@@ -284,33 +315,41 @@ impl Library {
         trash: Arc<dyn OsTrash>,
     ) -> Result<(OwnCopyTrashReview, EntryEvidence), LibraryError> {
         let basis = self.catalog().own_copy_basis(operation_id).await?;
-        blocking(move || {
-            let root = basis.root.to_path_buf()?;
-            let path = root.join(basis.relative.relative_path()?);
-            let evidence = observe_source(&root, &path)?;
-            let ours = evidence.kind == EntryKind::File
-                && same_identity(&evidence.fingerprint.identity, &basis.installed.identity)
-                && evidence.sha256.as_deref() == Some(basis.sha256.as_str());
-            if !ours {
-                return Err(LibraryError::IdentityConflict(format!(
-                    "{} is no longer the copy adoption {operation_id} left; nothing moves",
-                    path.display()
-                )));
-            }
-            let size_bytes = evidence.fingerprint.size_bytes;
-            let support = trash.support(&path, size_bytes);
-            let encoded = serde_json::to_vec(&(operation_id, &evidence, &support))
-                .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
-            let review = OwnCopyTrashReview {
-                operation_id,
-                path: evidence.path.clone(),
-                size_bytes,
-                sha256: basis.sha256,
-                support,
-                digest: hex::encode(Sha256::digest(encoded)),
-            };
-            Ok((review, evidence))
-        })
-        .await
+        blocking(move || own_copy_check(basis, operation_id, trash.as_ref())).await
     }
+}
+
+/// The file at the copy's path is the copy adoption `operation_id` left: it
+/// holds the recorded identity and the reviewed digest. Returns the review a
+/// confirmation echoes and the evidence a move re-verifies.
+fn own_copy_check(
+    basis: OwnCopyBasis,
+    operation_id: Uuid,
+    trash: &dyn OsTrash,
+) -> Result<(OwnCopyTrashReview, EntryEvidence), LibraryError> {
+    let root = basis.root.to_path_buf()?;
+    let path = root.join(basis.relative.relative_path()?);
+    let evidence = observe_source(&root, &path)?;
+    let ours = evidence.kind == EntryKind::File
+        && same_identity(&evidence.fingerprint.identity, &basis.installed.identity)
+        && evidence.sha256.as_deref() == Some(basis.sha256.as_str());
+    if !ours {
+        return Err(LibraryError::IdentityConflict(format!(
+            "{} is no longer the copy adoption {operation_id} left; nothing moves",
+            path.display()
+        )));
+    }
+    let size_bytes = evidence.fingerprint.size_bytes;
+    let support = trash.support(&path, size_bytes);
+    let encoded = serde_json::to_vec(&(operation_id, &evidence, &support))
+        .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
+    let review = OwnCopyTrashReview {
+        operation_id,
+        path: evidence.path.clone(),
+        size_bytes,
+        sha256: basis.sha256,
+        support,
+        digest: hex::encode(Sha256::digest(encoded)),
+    };
+    Ok((review, evidence))
 }

@@ -8554,14 +8554,20 @@ export type OutputState =
 /**  Its folder couldn't be read: unknown, never removed. */
 "unreadable";
 
-/**  How moving the own copy to the OS Trash ended. */
+/**
+ *  How one Move to Trash of the own copy ended; each attempt records one
+ *  (`Catalog::own_copy_trash_attempts`).
+ */
 export type OwnCopyTrashOutcome = 
 /**  The copy is in the OS Trash; adoption can be reviewed again. */
-{ outcome: "trashed" } | 
-/**  The copy stayed in place. */
-{ outcome: "kept"; reason: ItemReason } | 
-/**  The move cannot be proven from the copy's path. */
-{ outcome: "uncertain"; reason: ItemReason };
+{ outcome: "moved" } | 
+/**
+ *  Nothing was moved: a check refused it, or the OS Trash did; the copy
+ *  stayed in place.
+ */
+{ outcome: "refused"; reason: ItemReason } | 
+/**  The move cannot be proven from the copy's path, or was interrupted. */
+{ outcome: "failed"; reason: ItemReason };
 
 export type OwnCopyTrashReport = {
 	path: NativePathWire,

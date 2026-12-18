@@ -1801,9 +1801,18 @@ async fn an_own_copy_left_by_source_drift_is_trashed_after_review_then_adoption_
         .calibration_trash_own_copy(failed.id, &offered.digest, bin.clone())
         .await
         .unwrap();
-    assert_eq!(report.result, OwnCopyTrashOutcome::Trashed, "{report:#?}");
+    assert_eq!(report.result, OwnCopyTrashOutcome::Moved, "{report:#?}");
     assert!(!copy.exists());
     assert_eq!(fs::read(bin.dir.join("trashed")).unwrap(), copied, "the copy is in the Trash");
+    let attempts = world.library.catalog().own_copy_trash_attempts(failed.id).await.unwrap();
+    let outcomes: Vec<_> = attempts.iter().map(|attempt| attempt.outcome.clone()).collect();
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [Some(OwnCopyTrashOutcome::Refused { .. }), Some(OwnCopyTrashOutcome::Moved)]
+        ),
+        "each attempt records its outcome: {attempts:#?}"
+    );
 
     let fresh = world
         .library

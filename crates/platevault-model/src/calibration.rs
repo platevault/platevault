@@ -795,17 +795,19 @@ pub struct OwnCopyTrashReview {
     pub digest: String,
 }
 
-/// How moving the own copy to the OS Trash ended.
+/// How one Move to Trash of the own copy ended; each attempt records one
+/// (`Catalog::own_copy_trash_attempts`).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum OwnCopyTrashOutcome {
     /// The copy is in the OS Trash; adoption can be reviewed again.
-    Trashed,
-    /// The copy stayed in place.
-    Kept { reason: crate::ItemReason },
-    /// The move cannot be proven from the copy's path.
-    Uncertain { reason: crate::ItemReason },
+    Moved,
+    /// Nothing was moved: a check refused it, or the OS Trash did; the copy
+    /// stayed in place.
+    Refused { reason: crate::ItemReason },
+    /// The move cannot be proven from the copy's path, or was interrupted.
+    Failed { reason: crate::ItemReason },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
