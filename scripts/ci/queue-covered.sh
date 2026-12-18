@@ -10,8 +10,10 @@
 # the head with merge_group.base_sha and a push compares it with push.before, so
 # the two runs can pick different lanes, and the queue run may have skipped these
 # jobs. The run counts only when its jobs show them: each of the three families
-# below has at least one job and every job of it concluded `success`. A skipped
-# matrix shows as one skipped job, so a skipped family never counts. Missing,
+# below is checked by exact job name: every workspace shard 1 to 4, every Playwright
+# shard 1 to 3 and the desktop-ui drivers job must have a record, and every record
+# must be `success`. A skipped matrix shows as one skipped job, so a skipped family
+# never counts, and one green shard never stands for the others. Missing,
 # failed, unreadable or partial evidence reads as false and the push runs everything.
 #
 # Input (environment): REPO, SHA, GH_TOKEN, GITHUB_OUTPUT (default: stdout).
@@ -22,15 +24,27 @@ set -uo pipefail
 : "${SHA:?SHA is required}"
 out="${GITHUB_OUTPUT:-/dev/stdout}"
 
-# 0 when the jobs JSON (an array of {name, conclusion}) shows every family green.
+# The jobs a queue run must show green, by exact name. Keep in step with the matrix
+# sizes and job names in ci.yml (the workspace and Playwright shard counts, and the
+# desktop-ui drivers job); scripts/ci/test-queue-covered.sh pins the lists to ci.yml.
+expected_jobs() {
+  local i
+  for i in 1 2 3 4; do echo "Frontend workspace tests (${i}/4)"; done
+  for i in 1 2 3; do echo "UI mock-mode (Playwright) — shard ${i}/3"; done
+  echo "UI mock-mode (Playwright) — desktop-ui drivers and census"
+}
+
+# 0 when the jobs JSON (an array of {name, conclusion}) holds a successful record for
+# every expected job. One shard of a family is not proof of the others, so each name
+# must be present and every record under it must be `success`.
 families_green() {
-  jq -e '
-    def green(prefix):
-      [.[] | select(.name | startswith(prefix))] as $jobs
-      | ($jobs | length) > 0 and ($jobs | all(.conclusion == "success"));
-    green("Frontend workspace tests (")
-    and green("UI mock-mode (Playwright) — shard ")
-    and green("UI mock-mode (Playwright) — desktop-ui drivers")
+  local expected
+  expected=$(expected_jobs | jq -R . | jq -s .)
+  jq -e --argjson expected "$expected" '
+    . as $jobs
+    | $expected
+    | all(. as $n | [$jobs[] | select(.name == $n)] as $m
+          | ($m | length) > 0 and ($m | all(.conclusion == "success")))
   ' >/dev/null
 }
 

@@ -80,6 +80,31 @@ case_ "desktop-ui job absent" false $'5\n'
 jobs_json cancelled success success > "$work/jobs-6.json"
 case_ "workspace shards cancelled" false $'6\n'
 
+# Partial evidence: remove one expected job from an otherwise green response.
+jobs_json success success success | jq 'map(select(.name != "Frontend workspace tests (3/4)"))' > "$work/jobs-7.json"
+case_ "one workspace shard missing" false $'7\n'
+
+jobs_json success success success | jq 'map(select(.name != "UI mock-mode (Playwright) — shard 3/3"))' > "$work/jobs-8.json"
+case_ "one Playwright shard missing" false $'8\n'
+
+# The reviewer's repro: shard 2/4, shard 2/3 and the driver job only.
+jobs_json success success success | jq 'map(select(.name == "Frontend workspace tests (2/4)" or .name == "UI mock-mode (Playwright) — shard 2/3" or (.name | startswith("UI mock-mode (Playwright) — desktop"))))' > "$work/jobs-9.json"
+case_ "one shard per family only" false $'9\n'
+
+jobs_json success success success | jq '(.[] | select(.name == "Frontend workspace tests (4/4)") | .conclusion) = "failure"' > "$work/jobs-10.json"
+case_ "one workspace shard failed, the rest green" false $'10\n'
+
+# A shard that reran: a failed record beside a success still blocks.
+jobs_json success success success | jq '. + [{name: "Frontend workspace tests (1/4)", conclusion: "failure"}]' > "$work/jobs-11.json"
+case_ "duplicate record with a failure" false $'11\n'
+
+# The expected names match the matrices in ci.yml.
+CI=.github/workflows/ci.yml
+grep -q 'name: Frontend workspace tests (${{ matrix.shard }}/4)' "$CI" \
+  && grep -q 'name: UI mock-mode (Playwright) — shard ${{ matrix.shard }}/3' "$CI" \
+  && grep -q 'name: UI mock-mode (Playwright) — desktop-ui drivers and census' "$CI" \
+  && echo "ok   expected job names match ci.yml" || { echo "FAIL: expected job names drifted from ci.yml"; fail=1; }
+
 case_ "no passed queue run" false ""
 case_ "run listing fails" false $'1\n' 1
 case_ "jobs of the run unreadable" false $'99\n'
