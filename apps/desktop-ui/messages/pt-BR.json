@@ -1781,7 +1781,9 @@
       }
     }
   ],
+  "targets_add_to_plan": "Adicionar ao Plano",
   "targets_remove_from_plan": "Remover do Plano",
+  "target_why_guidance": "Por que esta orientação",
   "target_no_open_project": "Nenhum Projeto aberto",
   "target_no_available_session": "Nenhuma sessão disponível: todas as cópias estão offline",
   "target_select_session": "Selecione uma sessão",
@@ -2039,7 +2041,7 @@
   "activity_export": "Exportar",
   "activity_previous": "Anterior",
   "activity_next": "Próxima",
-  "activity_page_range": "{from}–{to} de {total}",
+  "activity_page_range": "{from}-{to} de {total}",
   "activity_entity": "Entidade",
   "activity_actor": "Autor",
   "activity_actor_user": "Usuário",

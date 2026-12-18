@@ -1655,7 +1655,9 @@
       }
     }
   ],
+  "targets_add_to_plan": "Add to Plan",
   "targets_remove_from_plan": "Remove from Plan",
+  "target_why_guidance": "Why this guidance",
   "target_no_open_project": "No open Project",
   "target_no_available_session": "No session is available: every copy is offline",
   "target_select_session": "Select a session",
@@ -1901,7 +1903,7 @@
   "activity_export": "Export",
   "activity_previous": "Previous",
   "activity_next": "Next",
-  "activity_page_range": "{from}–{to} of {total}",
+  "activity_page_range": "{from}-{to} of {total}",
   "activity_entity": "Entity",
   "activity_actor": "Actor",
   "activity_actor_user": "User",

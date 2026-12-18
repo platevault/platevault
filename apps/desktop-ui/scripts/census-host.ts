@@ -207,6 +207,7 @@ const ANSWERS: LibraryAnswers = {
     subjects: [],
   }),
   targets_get: () => targetDetail(row(M31)),
+  planning_plan: () => ({ night: NIGHT, targets: [], revision: 3, updatedAt: null }),
   library_target_coverage: () => ({
     targetId: TARGET_ID,
     coveredLocationIds: ["loc-1"],

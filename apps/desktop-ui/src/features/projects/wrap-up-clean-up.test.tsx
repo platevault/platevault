@@ -8,7 +8,7 @@
  */
 import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { CleanUpEntry, CleanUpReview, NativePathWire, ProjectInputs_Serialize, ProjectSummary, WrapUpStatus } from "@/api/ipc"
@@ -122,6 +122,7 @@ function renderAt(url: string) {
     createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: ProjectPage }),
   ]
   render(<AppRoot router={createShellRouter(history, pages)} client={createQueryClient()} />)
+  return history
 }
 
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
@@ -425,6 +426,143 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     expect(outcome("View/Ha/Light_002.fits")).toContain(m.wrapup_cleanup_outcome_trashed())
     expect(outcome("View/Ha/Light_004.fits")).toContain(m.wrapup_cleanup_outcome_deleted())
     expect(outcome("View/Ha/Light_005.fits")).toContain(m.reason_source_unavailable())
+  })
+
+  it("never offers a blocked copy that still has its original on record: not ticked, not selected all, not sent", async () => {
+    const user = userEvent.setup()
+    const drifted = copy("Light_010.fits", { preselected: false, action: { action: "blocked", reason: { code: "kept_copy_unproven", detail: "the original could not be verified", nowAt: null } } })
+    const { sent } = host({ project_clean_up_review: () => review([free, drifted]) })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_010.fits")
+    const blockedBox = () => within(rowOf("View/Ha/Light_010.fits")).getByRole("checkbox")
+    expect(blockedBox()).toHaveAttribute("aria-disabled", "true")
+    const view = within(dialog).getByRole("table", { name: `${m.project_tab_view()} · ${m.wrapup_items({ count: 2 })}` })
+    // The one offered row starts ticked, so the first click clears it and the second selects every selectable row.
+    const all = within(view).getByRole("checkbox", { name: m.table_select_all({ count: 1 }) })
+    await user.click(all)
+    await user.click(all)
+    expect(blockedBox()).not.toBeChecked()
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    await waitFor(() => expect(sent("project_clean_up")).toHaveLength(1))
+    expect(sent("project_clean_up")[0]!.args.request).toMatchObject({ selected: [path("View/Ha/Light_002.fits")] })
+  })
+
+  it("offers nothing from the previous review while a reopened review verifies again, then only what passed", async () => {
+    const user = userEvent.setup()
+    const drifted = { ...free, preselected: false, action: { action: "blocked" as const, reason: { code: "kept_copy_unproven" as const, detail: "changed", nowAt: null } } }
+    let release: (value: CleanUpReview) => void = () => undefined
+    let reads = 0
+    const { sent } = host({
+      project_clean_up_review: () => {
+        reads += 1
+        return reads === 1 ? review([free]) : new Promise<CleanUpReview>((resolve) => (release = resolve))
+      },
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    expect(await within(dialog).findByRole("checkbox", { name: m.table_select_row({ name: "View/Ha/Light_002.fits" }) })).toBeChecked()
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    const reopened = await openWrapUp(user)
+    await waitFor(() => expect(reads).toBe(2))
+    // The second review is still hashing: the first one's ticked row is not offered and nothing can be sent.
+    expect((await within(reopened).findAllByText(m.common_loading())).length).toBeGreaterThan(0)
+    expect(within(reopened).queryByText("View/Ha/Light_002.fits")).toBeNull()
+    expect(within(reopened).queryByRole("checkbox")).toBeNull()
+    await user.click(within(reopened).getByRole("button", { name: m.stepflow_proceed() }))
+    expect(sent("project_clean_up")).toHaveLength(0)
+    release(review([drifted]))
+    const row = await waitFor(() => rowOf("View/Ha/Light_002.fits"))
+    expect(within(row).getByRole("checkbox")).toHaveAttribute("aria-disabled", "true")
+    expect(within(row).getByRole("checkbox")).not.toBeChecked()
+  })
+
+  it("offers nothing when a reopened review fails to verify again", async () => {
+    const user = userEvent.setup()
+    let reads = 0
+    const { sent } = host({
+      project_clean_up_review: () => {
+        reads += 1
+        return reads === 1 ? review([free]) : Promise.reject({ code: "persistence_failure", message: "catalog unreadable", retry: "retry" })
+      },
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    expect(await within(dialog).findByRole("checkbox", { name: m.table_select_row({ name: "View/Ha/Light_002.fits" }) })).toBeChecked()
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    const reopened = await openWrapUp(user)
+    expect(await within(reopened).findByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+    expect(within(reopened).queryByText("View/Ha/Light_002.fits")).toBeNull()
+    expect(within(reopened).queryByRole("checkbox")).toBeNull()
+    await user.click(within(reopened).getByRole("button", { name: m.stepflow_proceed() }))
+    expect(sent("project_clean_up")).toHaveLength(0)
+  })
+
+  it("offers nothing from an earlier review after leaving the Project and coming back, while the new review verifies", async () => {
+    const user = userEvent.setup()
+    const drifted = { ...free, preselected: false, action: { action: "blocked" as const, reason: { code: "kept_copy_unproven" as const, detail: "changed", nowAt: null } } }
+    let release: (value: CleanUpReview) => void = () => undefined
+    let reads = 0
+    const { sent } = host({
+      project_clean_up_review: () => {
+        reads += 1
+        return reads === 1 ? review([free]) : new Promise<CleanUpReview>((resolve) => (release = resolve))
+      },
+    })
+    // One query client for the whole visit, as the app has above its router.
+    const history = renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    expect(await within(dialog).findByRole("checkbox", { name: m.table_select_row({ name: "View/Ha/Light_002.fits" }) })).toBeChecked()
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    act(() => history.push("/projects"))
+    await waitFor(() => expect(screen.queryByRole("button", { name: m.project_noun() })).toBeNull())
+    act(() => history.push(URL_))
+    const reopened = await openWrapUp(user)
+    await waitFor(() => expect(reads).toBe(2))
+    expect(within(reopened).queryByText("View/Ha/Light_002.fits")).toBeNull()
+    expect(within(reopened).queryByRole("checkbox")).toBeNull()
+    await user.click(within(reopened).getByRole("button", { name: m.stepflow_proceed() }))
+    expect(sent("project_clean_up")).toHaveLength(0)
+    release(review([drifted]))
+    const row = await waitFor(() => rowOf("View/Ha/Light_002.fits"))
+    expect(within(row).getByRole("checkbox")).toHaveAttribute("aria-disabled", "true")
+    expect(within(row).getByRole("checkbox")).not.toBeChecked()
+  })
+
+  it("offers nothing from the refused review while a conflict re-verifies, and carries no ticks into the new one", async () => {
+    const user = userEvent.setup()
+    const other = copy("Light_005.fits")
+    let release: (value: CleanUpReview) => void = () => undefined
+    let reads = 0
+    const { sent } = host({
+      project_clean_up_review: () => {
+        reads += 1
+        return reads === 1 ? review([free, other]) : new Promise<CleanUpReview>((resolve) => (release = resolve))
+      },
+      project_clean_up: () => {
+        throw { code: "conflict", retry: "review", successors: [] }
+      },
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    const otherBox = await within(dialog).findByRole("checkbox", { name: m.table_select_row({ name: "View/Ha/Light_005.fits" }) })
+    // Untick one row, so a carried selection would differ from the new review's own preselection.
+    await user.click(otherBox)
+    expect(otherBox).not.toBeChecked()
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    await waitFor(() => expect(reads).toBe(2))
+    // The re-verification is pending: nothing from the refused review is offered or sent.
+    await waitFor(() => expect(within(dialog).queryAllByRole("checkbox")).toHaveLength(0))
+    expect(within(dialog).queryByText("View/Ha/Light_002.fits")).toBeNull()
+    const before = sent("project_clean_up").length
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    expect(sent("project_clean_up")).toHaveLength(before)
+    release(review([free, other]))
+    // The new review starts from its own preselection: the earlier untick is not carried over.
+    expect(await within(dialog).findByRole("checkbox", { name: m.table_select_row({ name: "View/Ha/Light_005.fits" }) })).toBeChecked()
   })
 
   it("says so when the View has nothing left to clean up", async () => {

@@ -117,7 +117,7 @@ const NEW_PROJECT = "\u0000new"
 const PROJECT_GONE: LibraryFailure = {
   source: "library",
   command: "projectAddSessions",
-  error: { code: "not_found", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, refused: [] },
+  error: { code: "not_found", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] },
 }
 
 /** A selected session and the Target the Sessions page read for it; null where it has none. */

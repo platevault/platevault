@@ -1065,6 +1065,18 @@ export const commands = {
 	 */
 	sessionsArchive: (selection: ArchiveSelection) => typedError<ArchiveProgress, ErrorResponse>(__TAURI_INVOKE("sessions_archive", { selection })),
 	/**
+	 *  Retry one archive file, Wrap up's or Sessions > Archive's, that settled
+	 *  blocked or with its source retained (071 STO-FR-08): it resumes from its
+	 *  recorded journal work, unattended like Close. Returns the archive's
+	 *  progress once it settles.
+	 * 
+	 *  # Errors
+	 *  `Conflict` when the file moved since the user saw it; `InvalidInput` while
+	 *  the archive runs or for a file with no recorded work to retry; `NotFound`
+	 *  for an unknown archive or file; journal and catalog failures.
+	 */
+	archiveRetry: (request: ArchiveRetryRequest) => typedError<ArchiveProgress, ErrorResponse>(__TAURI_INVOKE("archive_retry", { request })),
+	/**
 	 *  Both library clean-ups as they open. Read-only.
 	 * 
 	 *  # Errors
@@ -3520,6 +3532,22 @@ export type ArchiveMove = {
 	repointed: boolean,
 	outcome: ArchiveMoveOutcome | null,
 	reason: ItemReason | null,
+	/**  The verified-transfer journal phase; `Settled` once it has an outcome. */
+	phase: ItemPhase,
+	/**  The journal item's revision; [`ArchiveRetryRequest`] echoes it. */
+	itemRevision: number,
+	/**
+	 *  The destination re-read matched the source snapshot at some point,
+	 *  as the journal recorded it.
+	 */
+	destinationVerified: boolean,
+	/**  Each kept-View link that read this file when the archive was confirmed. */
+	references: ArchiveReference[],
+	/**
+	 *  Retry is offered: [`ArchiveRetryRequest`] for this file would be
+	 *  accepted (the backend's own rule, `ArchiveRun::retryable`).
+	 */
+	retryable: boolean,
 };
 
 export type ArchiveMoveOutcome = 
@@ -3557,6 +3585,46 @@ export type ArchiveProgress = {
 	moves: ArchiveMove[],
 	/**  The kept-View links repointed so far. */
 	repointedLinks: KeptViewLink[],
+	/**  The bytes retiring every file's source would free. */
+	expectedReclaimBytes: number,
+	/**
+	 *  The bytes of the sources the journal recorded moved to the OS Trash.
+	 *  They still take space on their volume until the Trash is emptied.
+	 */
+	trashedBytes: number,
+	/**
+	 *  The bytes the archive measurably freed; `None` while unmeasured,
+	 *  since a source in the OS Trash frees nothing yet.
+	 */
+	observedReclaimBytes: number | null,
+};
+
+/**  One kept-View link of an archived file and where it stands. */
+export type ArchiveReference = {
+	link: KeptViewLink,
+	state: ArchiveReferenceState,
+};
+
+/**  Where one kept-View link of an archived file stands (STO-FR-07). */
+export type ArchiveReferenceState = 
+/**  Repointed to the archive copy and recorded. */
+"completed" | 
+/**  Its file has no outcome yet; the link still reads the source. */
+"pending" | 
+/**
+ *  Its file settled without this link repointed; the link reads the
+ *  source, which stays.
+ */
+"blocked" | 
+/**  Its file settled uncertain; where the link reads is not proven. */
+"uncertain";
+
+/**  Retry one settled archive file from its recorded journal work (STO-FR-08). */
+export type ArchiveRetryRequest = {
+	storageOperationId: string,
+	seq: number,
+	/**  [`ArchiveMove::item_revision`] as the user saw it. */
+	itemRevision: number,
 };
 
 /**
@@ -5383,6 +5451,11 @@ export type ErrorResponse = {
 	 *  `large-error-threshold`.
 	 */
 	drift: ViewDrift | null,
+	/**
+	 *  Why an `invalid_input` refusal of a master version or Hide refused,
+	 *  and the master it names; boxed like `drift`.
+	 */
+	masterRefusal: MasterRefusal | null,
 	refused: TrashRefusal[],
 };
 
@@ -7488,6 +7561,21 @@ export type IssueView = {
 	pages: IssuePageCount[],
 };
 
+/**  Durable progress of one item. */
+export type ItemPhase = 
+/**  Reviewed; nothing written or moved. */
+"pending" | 
+/**  A partial copy, recorded by identity, exists beside the destination. */
+"writing" | 
+/**  The destination name holds the recorded copy, not yet re-read. */
+"installed" | 
+/**  The re-read destination matched the source snapshot; the source is retained. */
+"destination_verified" | 
+/**  The move to the OS Trash was about to be requested; its result is not recorded. */
+"retiring" | 
+/**  The outcome is recorded. */
+"settled";
+
 /**
  *  Why one item didn't finish: a stable `code` the client words, and an
  *  English `detail` that is diagnostic text for logs and tests, never
@@ -7873,6 +7961,40 @@ export type MasterProvenance_Serialize = {
 	 */
 	toolOutput?: ToolOutput_Serialize | null,
 };
+
+/**
+ *  Why a master cannot be added as a version or hidden (CAL-FR-14,
+ *  CAL-FR-16): the stable reason, the id of the master it names and, for
+ *  `used_by_project`, the names of the Projects using it.
+ */
+export type MasterRefusal = {
+	reason: MasterRefusalReason,
+	master: string,
+	projects: string[],
+};
+
+/**  The reason a master version or Hide is refused. */
+export type MasterRefusalReason = 
+/**  A master offered as a version of itself. */
+"self_version" | 
+/**  The record is itself a version of another master. */
+"already_a_version" | 
+/**  The offered master already has versions or belongs to a record. */
+"has_versions" | 
+/**  A hidden master gets no versions and is no version. */
+"hidden" | 
+/**  The offered master holds the bytes of a version already there. */
+"duplicate" | "kind_differs" | "camera_differs" | 
+/**  A flat's filter differs. */
+"channel_differs" | "optical_train_differs" | 
+/**  Binning, sensor size, gain, offset, readout mode or temperature. */
+"settings_differ" | "no_capture_date" | 
+/**  Several cameras of this model; name the camera first. */
+"camera_ambiguous" | 
+/**  Hide of a master that is already hidden. */
+"already_hidden" | 
+/**  Hide of a master a Project uses; `projects` names them. */
+"used_by_project";
 
 /**  Why an offered input is not pinned automatically. */
 export type MatchCaution = 
