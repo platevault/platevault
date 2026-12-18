@@ -159,14 +159,17 @@ const SCHEMA: &str = schema_modules![
 /// decided each correction (`corrections.source`, `corrections.confidence`,
 /// spec 053 FR-010): a version 38 catalog is upgraded to it
 /// (`upgrade_from_38`), every existing correction a `manual_override` with no
-/// confidence. Every schema
+/// confidence. Version 40 records who changed a calibration pin
+/// (`session_calibration_history.actor`, J11 S6); a version 39 catalog's saved
+/// history rows are kept, marked "legacy" (`calibration::upgrade_from_39`).
+/// Every schema
 /// change takes the next version, and an older catalog is upgraded one
 /// version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 39;
+pub const SCHEMA_VERSION: i64 = 40;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -3320,6 +3323,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         36 => projects::upgrade_from_36(conn).await?,
         37 => calibration::upgrade_from_37(conn).await?,
         38 => upgrade_from_38(conn).await?,
+        39 => calibration::upgrade_from_39(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
