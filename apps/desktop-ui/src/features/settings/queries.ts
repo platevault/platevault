@@ -26,6 +26,8 @@ export const reminderLeadTimeQuery = () => libraryQuery("planningReminderLeadTim
 /** Reminder subscriptions, the permission and the recorded deliveries, in one read. */
 export const reminderStatusQuery = () => libraryQuery("planningReminderStatus", 0, ACTIVITY_PAGE)
 export const locationsQuery = () => libraryQuery("libraryListLocations")
+/** Home's dashboard: Activity's running-jobs view (`?running=1`) lists its `runningWork`. */
+export const dashboardQuery = () => libraryQuery("homeDashboard", {})
 /** Every location's scans, newest first: Activity's list. */
 export const scansQuery = () => libraryQuery("libraryListOperations", null, 0, ACTIVITY_PAGE)
 /** Every location's frame count and footprint (LIB-FR-21), one read for the table. */
@@ -71,6 +73,7 @@ export const scanHistoryQuery = (locationId: string) => ({
 export const rigsQuery = () => libraryQuery("libraryListRigFilters")
 export const camerasQuery = () => libraryQuery("libraryListCameras")
 export const workflowQuery = () => libraryQuery("workflowSettingsGet")
+export const libraryCriteriaQuery = () => libraryQuery("planningLibraryCriteria")
 export const namingQuery = () => libraryQuery("namingGet")
 export const lookupQuery = () => libraryQuery("lookupProviderGet")
 export const sitesQuery = () => libraryQuery("planningListSites")

@@ -15,9 +15,9 @@ use time::Date;
 use uuid::Uuid;
 
 use crate::{
-    Availability, CaptureKey, CaptureMetadata, EntryEvidence, FileIdentity, ItemReason,
-    LocationRole, NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, Revision,
-    SplitLimits,
+    Availability, Camera, CameraResolution, CaptureKey, CaptureMetadata, DeclineOrigin,
+    EntryEvidence, FileIdentity, InputKind, ItemReason, LocationRole, MatchCaution, NamingFallback,
+    NamingFrameType, NativePath, ObservationFingerprint, PinState, Revision, SplitLimits,
 };
 
 /// A source folder saved under a name, for Import new.
@@ -211,10 +211,30 @@ pub struct ImportItem {
     /// `None` keeps the one its pointing matches (D-W129).
     #[serde(default)]
     pub target_choice: Option<ImportTargetChoice>,
+    /// What the user chose in import review for each calibration kind of
+    /// the light's session (LIB-FR-24); a kind not listed is left to
+    /// matching.
+    #[serde(default)]
+    pub calibration_choice: Vec<ImportKindChoice>,
+    /// The library sessions the user ticked to repin to the raw set this
+    /// calibration frame forms: an "Also use for" or "Better for" opt-in
+    /// (LIB-FR-25, LIB-FR-29), each with the state the user reviewed.
+    #[serde(default)]
+    pub repin_opt_ins: Vec<ImportRepinOptIn>,
     /// The Target the light's session files under, as its route named
     /// `{target}` from it; `None` is Unclassified. Never OBJECT.
     #[serde(default)]
     pub target_id: Option<Uuid>,
+    /// The camera the user chose for a dark or bias whose header model names
+    /// several cameras of the rigs (LIB-FR-26, D-W104). Indexing confirms it
+    /// on the session the frame forms.
+    #[serde(default)]
+    pub camera_choice: Option<Uuid>,
+    /// The "which camera?" question import review asks for such a frame;
+    /// `None` when its model names one camera, none, or it isn't a dark or
+    /// bias.
+    #[serde(default)]
+    pub camera: Option<ImportCameraQuestion>,
     pub excluded: bool,
     pub role: Option<LocationRole>,
     pub destination_location_id: Option<Uuid>,
@@ -258,6 +278,248 @@ pub enum ImportTargetChoice {
     Target { target_id: Uuid },
 }
 
+/// What the user chose for one calibration kind of a new light session in
+/// import review (LIB-FR-24): confirm its suggestion, set it to No, or leave
+/// it for later, when the session waits in "Needs calibration".
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ImportCalibrationChoice {
+    Accept,
+    No,
+    Later,
+}
+
+/// One kind's choice, as a light records it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportKindChoice {
+    pub kind: InputKind,
+    pub choice: ImportCalibrationChoice,
+    /// The input review showed when the user chose Accept: Start confirms
+    /// only a suggestion of this input, never one that replaced it.
+    #[serde(default)]
+    pub reviewed: Option<ImportCalibrationInput>,
+}
+
+/// A library session ticked to repin, with the kind's state the user
+/// reviewed: a change to that state since leaves the session as it is.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportRepinOptIn {
+    pub session_id: Uuid,
+    pub reviewed: PinState,
+}
+
+/// The calibration a new light session's kind will use: a library input, or
+/// a raw set this import brings in (its `items`).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportCalibrationInput {
+    /// The library input's id; `None` for a raw set of this import.
+    pub input_id: Option<Uuid>,
+    /// The import's items forming it; empty for a library input.
+    pub items: Vec<u32>,
+    #[cfg_attr(feature = "wire", specta(type = Option<String>), schemars(with = "Option<String>"))]
+    #[serde(default, with = "crate::iso_date::option")]
+    pub captured: Option<Date>,
+}
+
+/// How one kind of a new light session reads in import review (LIB-FR-24).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ImportKindState {
+    /// Pinned automatically once imported.
+    Pinned { input: ImportCalibrationInput },
+    /// Suggested for the user to confirm, with why it is not pinned.
+    Suggested { input: ImportCalibrationInput, cautions: Vec<MatchCaution> },
+    /// Nothing matches: add calibration files, choose No, or leave it.
+    NotFound,
+    /// No by a camera's "Don't use" setting.
+    Declined { origin: DeclineOrigin },
+}
+
+/// One calibration kind of a new light session in import review.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportKindReview {
+    pub kind: InputKind,
+    pub state: ImportKindState,
+    /// The user's answer; `None` leaves the kind to matching.
+    pub choice: Option<ImportCalibrationChoice>,
+}
+
+/// A library session an incoming raw set is offered to, as "Ha · 12 Oct".
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportReceiver {
+    pub session_id: Uuid,
+    pub filter: Option<String>,
+    #[cfg_attr(feature = "wire", specta(type = Option<String>), schemars(with = "Option<String>"))]
+    #[serde(default, with = "crate::iso_date::option")]
+    pub night: Option<Date>,
+}
+
+/// What one raw set this import brings in will calibrate (LIB-FR-25,
+/// LIB-FR-29): the waiting library sessions it will pin and those it only
+/// suggests itself to, and the unticked opt-ins to repin sessions set to No
+/// or pinned to a strictly worse match. A pin never changes silently.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportReceiving {
+    pub kind: InputKind,
+    /// The items forming the raw set; the first stands for it in an opt-in.
+    pub items: Vec<u32>,
+    /// "Used for: …".
+    pub used_for: Vec<ImportReceiver>,
+    /// Matches outside the window or with unknown rotation.
+    pub suggested_for: Vec<ImportReceiver>,
+    /// "Also use for these sessions", unticked unless opted in.
+    pub also_use_for: Vec<ImportReceiver>,
+    /// "Better for: …", unticked unless opted in.
+    pub better_for: Vec<ImportReceiver>,
+    /// The sessions the user ticked.
+    pub opted_in: Vec<Uuid>,
+}
+
+/// Which of several cameras of one model a dark or bias was taken with
+/// (LIB-AC-28). Nothing is preselected; unanswered, the frames match by
+/// model, which several cameras of it leave ambiguous.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportCameraQuestion {
+    /// The camera model the header names.
+    pub model: String,
+    /// The cameras of that model, in id order. Empty when no camera of the
+    /// rigs matches any more: the user adds a matching camera and rechecks,
+    /// or excludes the file.
+    pub choices: Vec<ImportCameraOption>,
+    /// The camera the user chose, while it is still one of `choices`.
+    pub chosen: Option<Uuid>,
+}
+
+/// A camera import review offers, named by its alias.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportCameraOption {
+    pub camera_id: Uuid,
+    /// The camera's alias, else its model.
+    pub name: String,
+}
+
+/// Whether a frame needs a camera answer, judged against the rigs' cameras
+/// now (LIB-FR-26, LIB-AC-28). Recheck, the import view and Start all read
+/// it from [`camera_choice_state`], so they never disagree.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CameraChoiceState {
+    /// Not a dark or bias, or no header model: it matches by model and
+    /// never blocks. A stale answer is ignored.
+    NotNeeded,
+    /// No answer and exactly one camera of its model: that camera, without
+    /// asking. Start records it and the session check uses it.
+    Resolved { camera_id: Uuid },
+    /// The answer is one of the cameras its model names now.
+    Valid { camera_id: Uuid, candidates: Vec<Uuid> },
+    /// Several cameras of its model and no answer, or an answer that is no
+    /// longer one of them (deleted, or its model edited). `candidates` may be
+    /// empty. Start refuses it until answered or excluded.
+    NeedsAnswer { candidates: Vec<Uuid> },
+}
+
+/// The camera answer `record` needs against the current `cameras`: the
+/// candidates are recomputed from the header model each time, and a saved
+/// answer counts only while it is still one of them.
+#[must_use]
+pub fn camera_choice_state(record: &ImportItemRecord, cameras: &[Camera]) -> CameraChoiceState {
+    let asked = matches!(
+        record.item.frame_type(),
+        Some(
+            NamingFrameType::Dark
+                | NamingFrameType::Bias
+                | NamingFrameType::MasterDark
+                | NamingFrameType::MasterBias
+        )
+    );
+    let model = record.metadata.as_ref().and_then(|metadata| metadata.camera.as_deref());
+    let Some(model) = model.map(str::trim).filter(|model| asked && !model.is_empty()) else {
+        return CameraChoiceState::NotNeeded;
+    };
+    let candidates = match Camera::resolve_model(cameras, model) {
+        CameraResolution::Unknown => Vec::new(),
+        CameraResolution::Model { camera_id } => vec![camera_id],
+        CameraResolution::Choose { camera_ids } => camera_ids,
+    };
+    match record.item.camera_choice {
+        Some(camera_id) if candidates.contains(&camera_id) => {
+            CameraChoiceState::Valid { camera_id, candidates }
+        }
+        Some(_) => CameraChoiceState::NeedsAnswer { candidates },
+        None => match candidates.as_slice() {
+            [] => CameraChoiceState::NotNeeded,
+            [camera_id] => CameraChoiceState::Resolved { camera_id: *camera_id },
+            _ => CameraChoiceState::NeedsAnswer { candidates },
+        },
+    }
+}
+
+impl CameraChoiceState {
+    /// The camera this state settles on, if any: the valid answer, or the
+    /// one camera of the model.
+    #[must_use]
+    pub fn camera_id(&self) -> Option<Uuid> {
+        match self {
+            Self::Valid { camera_id, .. } | Self::Resolved { camera_id } => Some(*camera_id),
+            Self::NotNeeded | Self::NeedsAnswer { .. } => None,
+        }
+    }
+}
+
+/// The "which camera?" question import review shows for `record`, from
+/// [`camera_choice_state`] against the current `cameras` (LIB-AC-28): the
+/// model's cameras, with the answer while it is still one of them. A frame
+/// that needs an answer is asked even with no matching camera left. With
+/// `settled`, a frame of one matching camera gets a one-choice question
+/// naming it as chosen: Start records that, so Copy and Move index on the
+/// camera Start checked, not on a later state.
+#[must_use]
+pub fn camera_question(
+    record: &ImportItemRecord,
+    cameras: &[Camera],
+    settled: bool,
+) -> Option<ImportCameraQuestion> {
+    let (candidates, chosen) = match camera_choice_state(record, cameras) {
+        CameraChoiceState::Resolved { camera_id } if settled => (vec![camera_id], Some(camera_id)),
+        CameraChoiceState::NotNeeded | CameraChoiceState::Resolved { .. } => return None,
+        CameraChoiceState::Valid { camera_id, candidates } => (candidates, Some(camera_id)),
+        CameraChoiceState::NeedsAnswer { candidates } => (candidates, None),
+    };
+    let model = record
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.camera.as_deref())
+        .map(str::trim)
+        .filter(|model| !model.is_empty())?
+        .to_owned();
+    let choices = candidates
+        .iter()
+        .filter_map(|id| cameras.iter().find(|camera| camera.id == *id))
+        .map(|camera| ImportCameraOption {
+            camera_id: camera.id,
+            name: camera.alias.clone().unwrap_or_else(|| camera.model.clone()),
+        })
+        .collect();
+    Some(ImportCameraQuestion { model, choices, chosen })
+}
+
 /// The last settle check of a source file.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -287,6 +549,12 @@ pub struct ImportItemRecord {
     pub storage: Option<StorageRef>,
     /// Identity of the copy the transfer wrote, once it landed.
     pub written: Option<FileIdentity>,
+    /// The catalog asset indexing found the landed copy as. Adoption and a
+    /// raw set's derived camera key the camera chosen in review by it: a
+    /// verified remap keeps the asset, while another scanned copy of the
+    /// bytes is another asset.
+    #[serde(default)]
+    pub indexed_asset: Option<Uuid>,
 }
 
 /// The location chosen for a role that has several.
@@ -465,6 +733,9 @@ pub struct ImportSession {
     /// its field centre, offered for one choice. Unclassified stays
     /// preselected and nothing files under it until the user chooses it.
     pub recommended: Option<ImportSessionTarget>,
+    /// Its darks, flats and bias (LIB-FR-24).
+    #[serde(default)]
+    pub calibration: Vec<ImportKindReview>,
 }
 
 /// A session's Target as import review names it.
@@ -500,6 +771,10 @@ pub struct ImportOperation {
     /// The sessions the import's lights form; merge and re-split change them
     /// until the import starts.
     pub sessions: Vec<ImportSession>,
+    /// What each raw set this import brings in will calibrate (LIB-FR-25,
+    /// LIB-FR-29).
+    #[serde(default)]
+    pub receiving: Vec<ImportReceiving>,
     /// The centre and rotation limits the sessions split with: the import's
     /// own when `split_overridden`, else the Settings default (CF2).
     pub split_limits: SplitLimits,

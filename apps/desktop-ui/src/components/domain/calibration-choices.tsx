@@ -31,7 +31,7 @@ import { Pill } from "@/components/app/pill"
 import { PlaceLink } from "@/components/app/previews"
 import { StatusBadge } from "@/components/app/status"
 import type { RunOutcome } from "@/components/app/run-result"
-import { formatDateTime, formatDegrees } from "@/lib/format"
+import { formatDateTime, formatDegrees, formatNight } from "@/lib/format"
 import { type MessageRef, type Messages, joinRefs, msg, say } from "@/lib/i18n"
 import {
   CHOICE_STATE_NAME,
@@ -105,6 +105,7 @@ export function CalibrationChoiceBadge({ kind, choice, health = "ok" }: Calibrat
   if (health === "changed") return <StatusBadge kind="content" value="drifted" />
   if (health === "missing") return <StatusBadge kind="availability" value="absent" />
   if (health === "unreadable") return <StatusBadge kind="availability" value="offline" />
+  if (health === "read-failed") return <Pill tone="danger">{m.calibration_pin_read_failed()}</Pill>
   if (choice.state === "pinned") return <StatusBadge kind="assignment" value="accepted" label={choice.by === "matching" ? m.calibration_choice_pinned_auto() : say(m, CHOICE_STATE_NAME.pinned)} />
   if (choice.state === "suggested") return <StatusBadge kind="assignment" value="suggested" label={say(m, CHOICE_STATE_NAME.suggested)} />
   if (choice.state === "waiting") return <StatusBadge kind="assignment" value="unresolved" label={say(m, CHOICE_STATE_NAME.waiting)} />
@@ -125,6 +126,11 @@ export function evidenceRef(kind: PinKind, evidence: MatchEvidence): MessageRef 
   return joinRefs([apartRef(kind, evidence.apart), ...(open.length > 0 ? [summaryRef(open)] : [])], " · ")
 }
 
+/** A capture as recorded: a calendar date reads as that day, never shifted by the time zone; an instant reads with its time. */
+function capturedText(captured: string): string {
+  return /^\d{4}-\d{2}-\d{2}$/.test(captured) ? formatNight(captured, true) : formatDateTime(captured)
+}
+
 function CriterionResult({ result }: { result: MatchCriterion["result"] }) {
   if (result === "warning") return <StatusBadge kind="check" value="warning" />
   return <StatusBadge kind="match" value={result} />
@@ -140,11 +146,11 @@ function EvidenceDetail({ row, evidence, label }: { row: CalibrationChoiceRow; e
     { id: "result", header: m.evidence_column_result(), cell: (c) => <CriterionResult result={c.result} />, sortValue: (c) => c.result },
   ]
   const facts = [
-    { label: m.calibration_choices_captured(), value: evidence.capturedAt === null ? <UnknownValue /> : formatDateTime(evidence.capturedAt) },
+    { label: m.calibration_choices_captured(), value: evidence.capturedAt === null ? <UnknownValue /> : capturedText(evidence.capturedAt) },
+    ...(evidence.lightsNight === undefined ? [] : [{ label: m.calibration_choices_lights_night(), value: evidence.lightsNight === null ? <UnknownValue /> : formatNight(evidence.lightsNight, true) }]),
     { label: m.calibration_choices_apart(), value: say(m, apartRef(row.kind, evidence.apart)) },
-    ...(row.kind === "flat"
-      ? [{ label: m.calibration_choices_rotation_delta(), value: evidence.rotationDeltaDeg === null ? <UnknownValue /> : formatDegrees(evidence.rotationDeltaDeg) }]
-      : []),
+    // An unknown difference is the Rotation check's own row; the fact names only a difference the host knows.
+    ...(row.kind === "flat" && evidence.rotationDeltaDeg !== null ? [{ label: m.calibration_choices_rotation_delta(), value: formatDegrees(evidence.rotationDeltaDeg) }] : []),
   ]
   return (
     <div className="space-y-2 py-1">

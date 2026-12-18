@@ -36,7 +36,7 @@ import { ActionBar } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Column, FlowStep, StepFlow } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
-import { ActionError } from "@/components/app/feedback"
+import { ActionError, Notice } from "@/components/app/feedback"
 import { ComboboxField } from "@/components/app/fields"
 import { Section } from "@/components/app/page"
 import { type TargetOption, TargetPicker } from "@/components/app/pickers"
@@ -95,6 +95,39 @@ function initialTarget(session: LibrarySession_Serialize): ChosenTarget | null {
   if (confirmed) return { ...confirmed, seed: false }
   const suggested = session.targetAssessments.find((t) => t.state !== "unresolved")
   return suggested ? chosenFrom(suggested.candidate) : null
+}
+
+interface Correction {
+  recorded: string
+  corrected: string
+}
+
+/**
+ * What the user corrected in one association (LIB-FR-20): the value recorded before the confirmation beside the confirmed one.
+ * Null without a correction: no confirmation, no snapshot kept, or the confirmation kept the automatic subject.
+ * Only an automatic (suggested) subject counts as a recorded value; anything else reads "–".
+ */
+function correction(session: LibrarySession_Serialize, kind: "target" | "equipment", name: (subjectId: string) => string | null): Correction | null {
+  const association = session.detail.associations.find((a) => a.kind === kind && a.state === "confirmed" && a.subjectId !== null)
+  if (!association?.subjectId || !association.recorded) return null
+  const recordedId = association.recorded.state === "suggested" ? association.recorded.subjectId : null
+  if (recordedId === association.subjectId) return null
+  return { recorded: (recordedId && name(recordedId)) || "–", corrected: name(association.subjectId) ?? "–" }
+}
+
+function CorrectionsTable({ field, change }: { field: string; change: Correction | null }) {
+  const m = useMessages()
+  if (!change) return null
+  const columns: Column<Correction>[] = [
+    { id: "field", header: m.session_correction_field(), rowHeader: true, static: true, cell: () => field },
+    { id: "recorded", header: m.session_correction_recorded(), static: true, cell: (r) => r.recorded },
+    { id: "corrected", header: m.session_correction_corrected(), static: true, cell: (r) => r.corrected },
+  ]
+  return (
+    <Section title={m.session_corrections()}>
+      <BoxTable label={m.session_corrections()} rows={[change]} columns={columns} getRowId={() => field} rowLabel={() => field} empty="–" />
+    </Section>
+  )
 }
 
 /** The rigs the session's equipment evidence names: the confirmed one first. */
@@ -173,14 +206,25 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
       })
       .catch((error: unknown) => setFinishError(error))
   }
+  // A Ready session offers Reopen review: it drops only the review record, so Finish review closes it again (PIX-FR-18).
+  const reopenReview: Action = {
+    id: "reopen-review",
+    label: m.stepflow_reopen_review(),
+    run: () => homeWrite(client, () => library.pixReopenReview(sessionId)),
+  }
+  // Marks and Finish stay read-only until Reopen review succeeds: a Ready session has no open review to write to.
+  const reviewReadOnly = current === null ? { reason: m.session_reopen_review_first() } : current === "target" || current === "rig" ? { reason: m.stepflow_finish_first({ step: stepLabel(m, current) }) } : null
   const body =
     viewing === "target" ? (
       <TargetStep session={session} target={target} onTarget={setTarget} change={current !== "target" ? confirmTarget : null} />
     ) : viewing === "rig" ? (
-      <RigStep equipment={equipment} suggested={rigIds} rigId={chosenRig?.id ?? null} onRig={setRigId} locked={current === "target"} change={current !== "rig" && current !== "target" ? confirmRig : null} />
+      <RigStep session={session} equipment={equipment} suggested={rigIds} rigId={chosenRig?.id ?? null} onRig={setRigId} locked={current === "target"} change={current !== "rig" && current !== "target" ? confirmRig : null} />
     ) : (
       // A later step stays read-only until the current one is confirmed (C3); the footer and the workspace name it.
-      <Review sessionId={sessionId} onFinished={onFinished} readOnly={current === "target" || current === "rig" ? { reason: m.stepflow_finish_first({ step: stepLabel(m, current) }) } : null} />
+      <>
+        {current === null ? <ActionBar actions={[reopenReview]} /> : null}
+        <Review sessionId={sessionId} onFinished={onFinished} readOnly={reviewReadOnly} />
+      </>
     )
   return (
     <StepPage
@@ -216,6 +260,10 @@ function TargetStep({ session, target, onTarget, change }: { session: LibrarySes
     { source: "catalogue" as const, items: hits.filter((h) => h.candidate.provenance.source === "seed").map((h) => option(h.candidate)) },
   ]
   type Row = (typeof session.targetAssessments)[number]
+  // D-W153: the confirmed Target stays confirmed, but the library found its field no longer holds the session's pointing.
+  // The library sends coordinates (qualified: false) for that; unknown geometry also leaves it unqualified, so it is no mismatch.
+  const confirmedId = confirmedTarget(session)?.id
+  const mismatch = session.targetAssessments.find((a) => a.candidate.id === confirmedId && a.evidence.some((e) => (e.kind === "coordinates" || e.kind === "footprint") && !e.qualified) && !a.evidence.some((e) => e.kind === "unknown" && (e.field === "pointing" || e.field === "field_of_view")))
   const columns: Column<Row>[] = [
     { id: "target", header: m.sessions_column_target(), rowHeader: true, truncate: true, sortValue: (r) => r.candidate.designation, cell: (r) => r.candidate.designation },
     {
@@ -226,10 +274,14 @@ function TargetStep({ session, target, onTarget, change }: { session: LibrarySes
     },
     { id: "evidence", header: m.session_evidence(), truncate: true, static: true, cell: (r) => evidenceText(m, r.evidence) },
   ]
+  const designation = (id: string) => session.targetAssessments.find((t) => t.candidate.id === id)?.candidate.designation ?? null
   return (
     <>
       <Section title={m.session_chosen_target()} actions={change ? <ActionBar actions={[change]} /> : undefined}>
         <KeyValueList items={[{ label: m.sessions_column_target(), value: target ? target.designation : m.session_no_target_chosen() }]} />
+        {mismatch ? (
+          <Notice tone="warning" title={m.session_pointing_mismatch()} />
+        ) : null}
       </Section>
       <TargetPicker
         label={m.session_choose_a_target()}
@@ -241,6 +293,7 @@ function TargetStep({ session, target, onTarget, change }: { session: LibrarySes
           if (hit) onTarget(chosenFrom(hit.candidate))
         }}
       />
+      <CorrectionsTable field={m.sessions_column_target()} change={correction(session, "target", designation)} />
       <Section title={m.session_target_sources({ name: sessionLabel(m, session.detail.summary.session) })}>
         <BoxTable
           label={m.session_target_sources({ name: sessionLabel(m, session.detail.summary.session) })}
@@ -264,7 +317,10 @@ function evidenceText(m: Messages, evidence: EvidenceItem[]): string {
     switch (e.kind) {
       case "alias":
         return e.agrees ? m.session_evidence_alias_agrees({ alias: e.normalized }) : m.session_evidence_alias({ alias: e.normalized })
+      // The camera field holding the Target's centre is a label; only the
+      // pointing inside the Target's footprint associates (D-W124, J28 S13).
       case "coordinates":
+        return e.qualified ? m.session_evidence_centre_in_field() : m.session_evidence_centre_outside_field()
       case "footprint":
         return e.qualified ? m.session_evidence_pointing() : m.session_evidence_pointing_unqualified()
       case "header":
@@ -281,7 +337,7 @@ function evidenceText(m: Messages, evidence: EvidenceItem[]): string {
 // Rig --------------------------------------------------------------------------
 
 /** Every saved rig to choose from: the ones the session's evidence names under Suggested, the rest after them. */
-function RigStep({ equipment, suggested, rigId, onRig, locked, change }: { equipment: UseQueryResult<Equipment[]>; suggested: string[]; rigId: string | null; onRig: (id: string | null) => void; locked: boolean; change: Action | null }) {
+function RigStep({ session, equipment, suggested, rigId, onRig, locked, change }: { session: LibrarySession_Serialize; equipment: UseQueryResult<Equipment[]>; suggested: string[]; rigId: string | null; onRig: (id: string | null) => void; locked: boolean; change: Action | null }) {
   const m = useMessages()
   const saved = equipment.data ?? []
   const option = (rig: Equipment) => ({ value: rig.id, label: rig.name })
@@ -302,17 +358,21 @@ function RigStep({ equipment, suggested, rigId, onRig, locked, change }: { equip
       description={equipment.isPending || named.length > 0 ? undefined : m.session_no_rig_evidence()}
     />
   )
+  const rigName = (id: string) => saved.find((rig) => rig.id === id)?.name ?? null
   return (
-    <Section title={m.session_rig_status()} actions={change ? <ActionBar actions={[change]} /> : undefined}>
-      {equipment.error ? (
-        <ActionError message={readError(m, equipment.error)} onRetry={() => void equipment.refetch()} />
-      ) : equipment.isPending ? (
-        field(true, m.common_loading())
-      ) : saved.length === 0 ? (
-        <NoSavedRigs />
-      ) : (
-        field(locked)
-      )}
-    </Section>
+    <>
+      <Section title={m.session_rig_status()} actions={change ? <ActionBar actions={[change]} /> : undefined}>
+        {equipment.error ? (
+          <ActionError message={readError(m, equipment.error)} onRetry={() => void equipment.refetch()} />
+        ) : equipment.isPending ? (
+          field(true, m.common_loading())
+        ) : saved.length === 0 ? (
+          <NoSavedRigs />
+        ) : (
+          field(locked)
+        )}
+      </Section>
+      <CorrectionsTable field={m.settings_equipment()} change={correction(session, "equipment", rigName)} />
+    </>
   )
 }

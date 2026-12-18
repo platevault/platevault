@@ -451,7 +451,10 @@ impl Library {
         metadata.target.clone_from(&asset.target);
         let resolution = match self.resolve_naming(frame_type, &metadata).await {
             Ok(resolution) => resolution,
-            Err(LibraryError::InvalidInput(detail)) => return Ok(Err(detail)),
+            Err(
+                LibraryError::InvalidInput(detail)
+                | LibraryError::InvalidField { message: detail, .. },
+            ) => return Ok(Err(detail)),
             Err(error) => return Err(error),
         };
         let source = frame.relative_path.relative_path()?;

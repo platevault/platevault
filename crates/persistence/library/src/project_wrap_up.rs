@@ -22,14 +22,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use platevault_model::{
-    counts_as_confirmed, ApplicableQuality, ArchiveFile, ArchiveMove, ArchiveMoveOutcome,
-    ArchiveOriginals, ArchiveProgress, ArchiveRefused, Asset, AssociationState, Availability,
-    CleanUpReference, ClosePolicy, ClosedSnapshot, EvidenceItem, FileIdentity, InputRef,
-    ItemChange, ItemOutcome, ItemPhase, ItemReason, KeptViewLink, LibraryError, Location,
-    ManifestEntry, MeasurementMethod, NativePath, ObservationFingerprint, PinState, PinTarget,
-    ProjectLifecycle, ProjectOperation, ProjectOperationKind, Revision, StorageItemDraft,
-    StorageOperationKind, TrashGroup, WrapUpBlocker, WrapUpOutcome, WrapUpRecord, WrapUpStatus,
-    WrapUpStep,
+    ApplicableQuality, ArchiveFile, ArchiveMove, ArchiveMoveOutcome, ArchiveOriginals,
+    ArchiveProgress, ArchiveRefused, Asset, Availability, CleanUpReference, ClosePolicy,
+    ClosedSnapshot, FileIdentity, InputRef, ItemChange, ItemOutcome, ItemPhase, ItemReason,
+    KeptViewLink, LibraryError, Location, ManifestEntry, MeasurementMethod, NativePath,
+    ObservationFingerprint, PinState, PinTarget, ProjectLifecycle, ProjectOperation,
+    ProjectOperationKind, ReasonCode, Revision, StorageItemDraft, StorageOperationKind, TrashGroup,
+    WrapUpBlocker, WrapUpOutcome, WrapUpRecord, WrapUpStatus, WrapUpStep,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -760,7 +759,10 @@ impl Catalog {
     ///
     /// # Errors
     /// `PersistenceFailure` when the catalog cannot be read.
-    pub async fn cleanup_holds(&self, assets: &BTreeSet<Uuid>) -> Result<BTreeMap<Uuid, String>> {
+    pub async fn cleanup_holds(
+        &self,
+        assets: &BTreeSet<Uuid>,
+    ) -> Result<BTreeMap<Uuid, (ReasonCode, String)>> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         let holds = holds_now(&mut snapshot, assets).await?;
@@ -776,7 +778,7 @@ impl Catalog {
     ///
     /// A hold committed before is returned, nothing is reserved, and in the
     /// same transaction each of `seqs` still pending at the revision given
-    /// settles Blocked for `refusal(seq, held, holder)`. An item another
+    /// settles Blocked for `refusal(seq, held, code, holder)`. An item another
     /// driver moved on since that revision keeps its move: a refusal never
     /// lands on a newer revision than the one checked.
     ///
@@ -787,11 +789,11 @@ impl Catalog {
         storage_operation_id: Uuid,
         seqs: &[(u32, Revision)],
         assets: &BTreeSet<Uuid>,
-        refusal: &(dyn Fn(u32, Uuid, &str) -> ItemReason + Sync),
+        refusal: &(dyn Fn(u32, Uuid, ReasonCode, &str) -> ItemReason + Sync),
     ) -> Result<Option<(Uuid, String)>> {
         Ok(write_txn!(self, |conn| {
             let holds = holds_now(conn, assets).await?;
-            if let Some((held, holder)) = holds.into_iter().next() {
+            if let Some((held, (code, holder))) = holds.into_iter().next() {
                 for &(seq, checked) in seqs {
                     let item = storage::load_item(conn, storage_operation_id, seq).await?;
                     if item.outcome.is_some()
@@ -803,7 +805,7 @@ impl Catalog {
                     let change = ItemChange {
                         phase: ItemPhase::Settled,
                         outcome: Some(ItemOutcome::Blocked),
-                        reason: Some(refusal(seq, held, &holder)),
+                        reason: Some(refusal(seq, held, code, &holder)),
                         written: None,
                     };
                     storage::advance_item(conn, storage_operation_id, seq, checked, &change)
@@ -1172,7 +1174,7 @@ const VIEW_HOLDS: &str = "SELECT DISTINCT e.asset_id, p.name FROM view_manifest_
 async fn holds_now(
     conn: &mut SqliteConnection,
     assets: &BTreeSet<Uuid>,
-) -> Result<BTreeMap<Uuid, String>> {
+) -> Result<BTreeMap<Uuid, (ReasonCode, String)>> {
     let mut views: BTreeMap<Uuid, Vec<String>> = BTreeMap::new();
     if !assets.is_empty() {
         for row in sqlx::query(VIEW_HOLDS).bind(json_ids(assets)?).fetch_all(&mut *conn).await? {
@@ -1182,12 +1184,16 @@ async fn holds_now(
                 .push(row.try_get("name")?);
         }
     }
-    let mut holds: BTreeMap<Uuid, String> = views
+    let mut holds: BTreeMap<Uuid, (ReasonCode, String)> = views
         .into_iter()
-        .map(|(asset, projects)| (asset, format!("the View of {}", projects.join(", "))))
+        .map(|(asset, projects)| {
+            (asset, (ReasonCode::InProjectView, format!("the View of {}", projects.join(", "))))
+        })
         .collect();
     for asset in super::calibration::pinned_assets(conn, assets).await? {
-        holds.entry(asset).or_insert_with(|| "a session's calibration pin".to_owned());
+        holds.entry(asset).or_insert_with(|| {
+            (ReasonCode::PinnedByCalibration, "a session's calibration pin".to_owned())
+        });
     }
     Ok(holds)
 }
@@ -1554,34 +1560,28 @@ const KEPT_LINKS: &str = "SELECT e.project_id, e.generation, e.seq, e.asset_id, 
          AND r.generation = e.generation AND r.seq = e.seq) \
      ORDER BY p.name, e.project_id, e.generation, e.seq";
 
-/// A session's confirmed Target designation, or `None` for Unclassified. Naming
-/// (Frame Review, Import, Archive) fills `{target}` from this, never from the
-/// frame's OBJECT label (D-W107, D-W129).
+/// A session's Target designation, or `None` for Unclassified: its user
+/// confirmation or the one current Target holding every light's pointing
+/// ([`crate::admission::current_target_association`]), never a stored
+/// inferred association. Naming (Frame Review, Import, Archive) fills
+/// `{target}` from this, never from the frame's OBJECT label (D-W107, D-W129,
+/// D-W124).
 ///
 /// # Errors
-/// `PersistenceFailure` for a corrupt association record.
+/// `NotFound` for an unknown session; `PersistenceFailure` for a corrupt
+/// record.
 pub async fn confirmed_target(
     conn: &mut SqliteConnection,
     session_id: Uuid,
 ) -> Result<Option<String>> {
-    let association = sqlx::query(
-        "SELECT state, evidence, target_id FROM associations \
-         WHERE session_id = ?1 AND kind = 'target'",
-    )
-    .bind(session_id.to_string())
-    .fetch_optional(&mut *conn)
-    .await?;
-    let Some(association) = association else { return Ok(None) };
-    let state: AssociationState = from_text(&association.try_get::<String, _>("state")?)?;
-    let evidence: Vec<EvidenceItem> = from_json(&association.try_get::<String, _>("evidence")?)?;
-    if !counts_as_confirmed(&state, &evidence) {
-        return Ok(None);
-    }
-    let Some(target_id) = association.try_get::<Option<String>, _>("target_id")? else {
+    let targets = crate::admission::CurrentTargets::read(conn).await?;
+    let Some(target_id) =
+        crate::admission::session_target(conn, session_id, &targets).await?.target()
+    else {
         return Ok(None);
     };
     Ok(sqlx::query_scalar("SELECT designation FROM targets WHERE id = ?1")
-        .bind(target_id)
+        .bind(target_id.to_string())
         .fetch_optional(&mut *conn)
         .await?)
 }
@@ -1630,6 +1630,8 @@ impl Catalog {
         .fetch_all(&mut *conn)
         .await?;
         let mut assets = Vec::with_capacity(rows.len());
+        // Each session resolves once in this snapshot, not once per frame.
+        let mut targets: BTreeMap<Uuid, Option<String>> = BTreeMap::new();
         for row in &rows {
             let asset = asset_from_row(row)?;
             let session: Option<String> =
@@ -1639,7 +1641,13 @@ impl Catalog {
                     .await?;
             let session_id =
                 parse_uuid(&session.ok_or_else(|| corrupt("archive frame without a session"))?)?;
-            let target = confirmed_target(&mut conn, session_id).await?;
+            let target = if let Some(target) = targets.get(&session_id) {
+                target.clone()
+            } else {
+                let target = confirmed_target(&mut conn, session_id).await?;
+                targets.insert(session_id, target.clone());
+                target
+            };
             assets.push(ArchiveAsset { session_id, asset, target });
         }
         Ok(assets)
