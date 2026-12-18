@@ -610,7 +610,7 @@ mod gtk_picker {
     /// only when the user canceled.
     pub(super) async fn pick(app: &tauri::AppHandle, request: Request) -> Answer {
         let (sender, answer) = oneshot::channel();
-        app.run_on_main_thread(move || show(request, sender)).map_err(|error| {
+        app.run_on_main_thread(move || show(&request, sender)).map_err(|error| {
             LibraryError::SourceUnavailable(format!("the picker could not open: {error}"))
         })?;
         answer
@@ -618,7 +618,7 @@ mod gtk_picker {
             .map_err(|_| LibraryError::SourceUnavailable("the picker was interrupted".into()))?
     }
 
-    fn show(request: Request, sender: oneshot::Sender<Answer>) {
+    fn show(request: &Request, sender: oneshot::Sender<Answer>) {
         let action = match request.pick {
             Pick::Folder => FileChooserAction::SelectFolder,
             Pick::File => FileChooserAction::Open,
