@@ -403,7 +403,7 @@ describe("Apply", { timeout: TEST_MS }, () => {
   })
 
   it("shows an Apply that broke off on an error with its error, never as closed during Apply", async () => {
-    const error = { code: "identity_conflict" as const, identity: P, scope: null, retry: "none" as const, currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, refused: [] }
+    const error = { code: "identity_conflict" as const, identity: P, scope: null, retry: "none" as const, currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
     host({ project_apply: () => running(), project_apply_status: (): ApplyStatus_Serialize => ({ state: "stopped", progress: progress({ phase: "old_moved" }), error }) })
     const { client } = renderAt(`/projects/${P}?stage=view`)
     await screen.findByText(m.project_view_settings())
@@ -443,11 +443,11 @@ describe("Apply", { timeout: TEST_MS }, () => {
     const since = "2026-10-31T09:01:00Z"
     let canceled = false
     const { sent } = host({
-      project_apply: () => running({ phase: "build_verified", waiting: { held: view, since } }),
-      project_apply_status: () => (canceled ? settled({ outcome: "canceled", stop: { code: "canceled" } }) : running({ phase: "build_verified", waiting: { held: view, since } }, false)),
+      project_apply: () => running({ phase: "build_verified", waiting: { held: view, holder: null, since } }),
+      project_apply_status: () => (canceled ? settled({ outcome: "canceled", stop: { code: "canceled" } }) : running({ phase: "build_verified", waiting: { held: view, holder: null, since } }, false)),
       project_apply_cancel: () => {
         canceled = true
-        return running({ phase: "build_verified", waiting: { held: view, since } }, true)
+        return running({ phase: "build_verified", waiting: { held: view, holder: null, since } }, true)
       },
     })
     const { client } = renderAt(`/projects/${P}?stage=view`)
@@ -508,10 +508,13 @@ const archiveProgress: ArchiveProgress = {
   projectId: P,
   settled: false,
   moves: [
-    { seq: 1, sessionId: S1, file: { assetId: "asset", from: path("light.fit"), to: path("archive/light.fit"), sizeBytes: 1 }, repointed: false, outcome: "archived", reason: null },
-    { seq: 2, sessionId: S1, file: { assetId: "asset-2", from: path("light-2.fit"), to: path("archive/light-2.fit"), sizeBytes: 1 }, repointed: false, outcome: null, reason: null },
+    { seq: 1, sessionId: S1, file: { assetId: "asset", from: path("light.fit"), to: path("archive/light.fit"), sizeBytes: 1 }, repointed: false, outcome: "archived", reason: null, phase: "settled", itemRevision: 5, destinationVerified: true, references: [], retryable: false },
+    { seq: 2, sessionId: S1, file: { assetId: "asset-2", from: path("light-2.fit"), to: path("archive/light-2.fit"), sizeBytes: 1 }, repointed: false, outcome: null, reason: null, phase: "writing", itemRevision: 2, destinationVerified: false, references: [], retryable: false },
   ],
   repointedLinks: [],
+  expectedReclaimBytes: 2,
+  trashedBytes: 1,
+  observedReclaimBytes: null,
 }
 
 describe("Wrap up", { timeout: TEST_MS }, () => {

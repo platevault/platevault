@@ -143,6 +143,25 @@ pub async fn library_start_scan(
     library.inner().start_scan(location_id, None).await.map_err(fail(Some(location_id)))
 }
 
+/// Like [`library_start_scan`], and also read every frame that holds a bound
+/// digest, so a rewrite that kept its size, mtime and file id is found. It reads
+/// those files in full, so the user asks for it.
+///
+/// # Errors
+/// As [`library_start_scan`].
+#[tauri::command]
+#[specta::specta]
+pub async fn library_start_content_verify_scan(
+    library: State<'_, Arc<Library>>,
+    location_id: Uuid,
+) -> Reply<ScanOperation> {
+    library
+        .inner()
+        .start_content_verify_scan(location_id, None)
+        .await
+        .map_err(fail(Some(location_id)))
+}
+
 /// Durable counts, scopes, per-item issues and state of one scan.
 ///
 /// # Errors
