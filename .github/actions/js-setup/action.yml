@@ -11,9 +11,36 @@ inputs:
 runs:
   using: composite
   steps:
+    # GitHub-hosted runners: unchanged.
     - uses: pnpm/action-setup@v6
+      if: runner.environment != 'self-hosted'
       with:
         version: 11.17.0
+
+    # The gh-runner-pool image has Node but no npm, and pnpm/action-setup always
+    # installs its bootstrap pnpm through npm, even with `standalone: true`
+    # (run 50289698573: `spawn npm ENOENT`). Fetch the SEA release binary
+    # instead, pinned by version and sha256. It needs neither Node nor npm.
+    # shortcut: linux-x64 glibc only, which is what the pool's select-runner
+    # labels (linux, x64) promise. Bump the version and hash with the pin above.
+    - name: Install pnpm (self-hosted, no npm)
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      env:
+        PNPM_VERSION: 11.17.0
+        PNPM_SHA256: bdb1db01bf0f757495405a59a09c5c287f315889dc98d3b14bc374b9fe43a0bf
+      # PATH gets a fixed $RUNNER_TEMP dir that holds only the sha256-verified
+      # pnpm release, and no untrusted input reaches the file.
+      run: | # zizmor: ignore[github-env]
+        set -euo pipefail
+        dest="$RUNNER_TEMP/pnpm-bin"
+        mkdir -p "$dest"
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/pnpm.tar.gz" \
+          "https://github.com/pnpm/pnpm/releases/download/v${PNPM_VERSION}/pnpm-linux-x64.tar.gz"
+        echo "${PNPM_SHA256}  $RUNNER_TEMP/pnpm.tar.gz" | sha256sum -c -
+        tar -xzf "$RUNNER_TEMP/pnpm.tar.gz" -C "$dest"
+        echo "$dest" >> "$GITHUB_PATH"
+        "$dest/pnpm" --version
 
     - uses: actions/setup-node@v4
       with:

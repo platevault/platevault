@@ -1411,6 +1411,128 @@ describe("Targets filter bar", () => {
     TEST_MS,
   )
 
+  const cell = async (band: string, field: string) => within(await bar()).getByRole("spinbutton", { name: m.moon_limits_cell({ band, field }) })
+  const SEPARATION = () => m.tonight_curve_separation()
+  const WIDTH = () => m.tonight_curve_width()
+
+  it(
+    "starts the criteria at the library's when an online lookup is opened directly",
+    async () => {
+      const lib = host({ targets_search: () => ({ results: [], simbad: { state: "off" } }) })
+      renderAt("/targets?q=m%2033&lookup=1")
+      await waitFor(async () => expect(await cell("Ha", SEPARATION())).toHaveValue(60))
+      expect(within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })).toHaveValue(30)
+      expect(lib.sent("planning_target_rows")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "starts the criteria at the Project's effective ones when an online lookup is opened directly under a Project",
+    async () => {
+      const project = { ...EFFECTIVE, values: { ...EFFECTIVE.values, minAltitudeDeg: 45, moon: { ...EFFECTIVE.values.moon, SII: { distanceDeg: 75, widthDays: 9 } } } }
+      const lib = host({
+        targets_search: () => ({ results: [], simbad: { state: "off" } }),
+        project_plan_criteria: () => ({ projectId: "prj_cygnus", override: {}, revision: 1, effective: { ...project, libraryRevision: 1, projectId: "prj_cygnus", overrideRevision: 1 } }),
+      })
+      renderAt("/targets?project=prj_cygnus&q=m%2033&lookup=1")
+      await waitFor(async () => expect(await cell("SII", SEPARATION())).toHaveValue(75))
+      expect(within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })).toHaveValue(45)
+      expect(lib.sent("planning_target_rows")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows each band's Moon curve in the bar from the stored criteria, with no flat Moon choice",
+    async () => {
+      host({ planning_target_rows: () => three() })
+      renderAt("/targets")
+      await listed()
+      expect(await cell("L", SEPARATION())).toHaveValue(120)
+      expect(await cell("L", WIDTH())).toHaveValue(14)
+      expect(await cell("Ha", SEPARATION())).toHaveValue(60)
+      expect(await cell("OIII", WIDTH())).toHaveValue(10)
+      expect(within(await bar()).queryByRole("combobox", { name: new RegExp(m.criteria_moon()) })).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "starts each band's curve at the Project's effective one when opened from a Project",
+    async () => {
+      const project = { ...EFFECTIVE, values: { ...EFFECTIVE.values, moon: { ...EFFECTIVE.values.moon, SII: { distanceDeg: 75, widthDays: 9 } } } } as const
+      host({ planning_target_rows: () => targetsPage([row(M31)], { criteria: project }) })
+      renderAt("/targets?project=prj_cygnus")
+      await waitFor(async () => expect(await cell("SII", SEPARATION())).toHaveValue(75))
+      expect(await cell("SII", WIDTH())).toHaveValue(9)
+      expect(await cell("L", SEPARATION())).toHaveValue(120)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "sends the Project's own curves with an altitude edit made from a Project",
+    async () => {
+      const user = userEvent.setup()
+      const project = { ...EFFECTIVE, values: { ...EFFECTIVE.values, moon: { ...EFFECTIVE.values.moon, SII: { distanceDeg: 75, widthDays: 9 } } } } as const
+      const lib = host({ planning_target_rows: library((q) => targetsPage([row(M31)], { criteria: (q.criteria ? { ...EFFECTIVE, values: q.criteria } : project) as never })) })
+      renderAt("/targets?project=prj_cygnus")
+      const altitude = within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })
+      await user.clear(altitude)
+      await user.type(altitude, "50")
+      await waitFor(() => expect(sentQuery(lib)?.criteria).toEqual({ ...project.values, minAltitudeDeg: 50 }))
+      expect(lib.sent("planning_save_library_criteria")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "drops the edits and starts at the library's criteria when the Project is cleared",
+    async () => {
+      const user = userEvent.setup()
+      const project = { ...EFFECTIVE, values: { ...EFFECTIVE.values, moon: { ...EFFECTIVE.values.moon, SII: { distanceDeg: 75, widthDays: 9 } } } } as const
+      const lib = host({ planning_target_rows: library((q) => targetsPage([row(M31)], { criteria: (q.criteria ? { ...EFFECTIVE, values: q.criteria } : (q as { projectId?: string | null }).projectId ? project : EFFECTIVE) as never })) })
+      const { history } = renderAt("/targets?project=prj_cygnus")
+      const altitude = within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })
+      await waitFor(async () => expect(await cell("SII", SEPARATION())).toHaveValue(75))
+      await user.clear(altitude)
+      await user.type(altitude, "50")
+      await waitFor(() => expect(sentQuery(lib)?.criteria).toEqual({ ...project.values, minAltitudeDeg: 50 }))
+      await user.click(within(await bar()).getByRole("button", { name: m.targets_clear_project() }))
+      await waitFor(() => expect(history.location.search).not.toContain("project"))
+      await waitFor(async () => expect(await cell("SII", SEPARATION())).toHaveValue(60))
+      expect(within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })).toHaveValue(30)
+      await waitFor(() => expect(sentQuery(lib)?.criteria).toBeNull())
+    },
+    TEST_MS,
+  )
+
+  it(
+    "sends an edited band's whole curve to the library without saving, marks an invalid cell, and restores the start on Clear filters",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({ planning_target_rows: () => three() })
+      renderAt("/targets")
+      await listed()
+      const separation = await cell("OIII", SEPARATION())
+      await user.clear(separation)
+      await user.type(separation, "90")
+      // The edited band keeps its width; every other band is as the page planned it.
+      await waitFor(() => expect(sentQuery(lib)?.criteria).toEqual({ ...EFFECTIVE.values, moon: { ...EFFECTIVE.values.moon, OIII: { distanceDeg: 90, widthDays: 10 } } }))
+      expect(lib.sent("planning_save_library_criteria")).toEqual([])
+      // Out of range is marked invalid with no message, and the request carries no criteria.
+      await user.clear(separation)
+      await user.type(separation, "200")
+      await waitFor(() => expect(separation).toHaveAttribute("aria-invalid", "true"))
+      await waitFor(() => expect(sentQuery(lib)?.criteria).toBeNull())
+      await user.click(within(await bar()).getByRole("button", { name: m.filters_clear() }))
+      await waitFor(async () => expect(await cell("OIII", SEPARATION())).toHaveValue(110))
+      await waitFor(() => expect(sentQuery(lib)?.criteria).toBeNull())
+    },
+    TEST_MS,
+  )
+
   it(
     "says when the filters match nothing, with one Clear filters, in the bar",
     async () => {
@@ -1571,14 +1693,7 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
     async () => {
       const user = userEvent.setup()
       const lib = host({
-        planning_target_rows: () => targetsPage([row(M31)]),
-        planning_library_criteria: () => ({ revision: 1, criteria: { minAltitudeDeg: 30, darkness: "astronomical", minDurationMinutes: 60, moon: moonAvoidance } }),
-        project_plan_criteria: () => ({
-          projectId: "p-1",
-          override: {},
-          revision: 1,
-          effective: { values: { minAltitudeDeg: 30, darkness: "astronomical", minDurationMinutes: 60, moon: { ...moonAvoidance, Ha: curve(177, 3) } }, libraryRevision: 1, projectId: "p-1", overrideRevision: 1 },
-        }),
+        planning_target_rows: () => targetsPage([row(M31)], { criteria: { ...EFFECTIVE, values: { ...EFFECTIVE.values, moon: { ...moonAvoidance, Ha: curve(177, 3) } } } as never }),
       })
       renderAt("/targets?project=p-1")
       const table = await screen.findByRole("table")
@@ -1586,6 +1701,31 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
       expect(await screen.findByText("Moon ≥ 177° at full · 3 d")).toBeInTheDocument()
       expect(screen.queryByText("Moon ≥ 60° at full · 7 d")).toBeNull()
       expect(lib.sent("project_plan_criteria")[0]?.args).toEqual({ projectId: "p-1" })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "explains the curve the rows were graded under after a band edit, not the saved one",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        planning_target_rows: (args: Record<string, unknown>) => {
+          const sent = (args.query as { criteria?: typeof EFFECTIVE.values | null }).criteria
+          return targetsPage([row(M31)], { criteria: (sent ? { ...EFFECTIVE, values: sent } : EFFECTIVE) as never })
+        },
+      })
+      renderAt("/targets")
+      const table = await screen.findByRole("table")
+      await within(table).findByRole("button", { name: "Why this guidance" })
+      const group = (await screen.findByRole("group", { name: m.targets_filter_criteria() })).closest<HTMLElement>("[data-criteria-filter-bar]")!
+      const ha = within(group).getByRole("spinbutton", { name: m.moon_limits_cell({ band: "Ha", field: m.tonight_curve_separation() }) })
+      await user.clear(ha)
+      await user.type(ha, "95")
+      await waitFor(() => expect((lib.sent("planning_target_rows").at(-1)?.args.query as { criteria?: { moon: { Ha: { distanceDeg: number } } } | null }).criteria?.moon.Ha.distanceDeg).toBe(95))
+      await user.click(await within(await screen.findByRole("table")).findByRole("button", { name: "Why this guidance" }))
+      expect(await screen.findByText(/Moon ≥ 95° at full/)).toBeInTheDocument()
+      expect(screen.queryByText(/Moon ≥ 60° at full/)).toBeNull()
     },
     TEST_MS,
   )
