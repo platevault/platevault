@@ -64,7 +64,7 @@ import { suitableFacet } from "./good-tonight"
 import { favouriteAction, planAction, readFailure, RecommendationBadge, Unknown } from "./parts"
 import { PlannedCalendar, plannedNights } from "./planned-calendar"
 import { ExportPlanCalendarDialog, PlanRemindersDialog, usePlanNotificationsNotice } from "./planned-tools"
-import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite, useGuidanceCurves } from "./queries"
+import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite, useEffectiveCriteria } from "./queries"
 import { type Cone, CONE_LIMIT, CoordinateSearchBar, coordinateColumns, hitResult } from "./coordinate-search"
 import { useResultAction } from "./search"
 import { darknessTonight, moonTonight, sparkNight, sparkOf } from "./sky-tonight"
@@ -128,8 +128,11 @@ export function TargetsPage() {
   // The bar's search, Catalogues and edited criteria filter in the library, before it pages (PLAN-TGT-FR-15).
   // The criteria the bar started from, from the last unedited response: edits equal to them filter nothing.
   const [startedFrom, setStartedFrom] = useState<PlanCriteriaValues | null>(null)
-  const criteria = useCriteriaFilter(startedFrom)
-  const edited = criteria.whole && !sameCriteria(criteria.whole, startedFrom) ? criteria.whole : null
+  // Until a response names them (an online lookup reads no rows), the bar starts from the criteria the scope plans under.
+  const effective = useEffectiveCriteria(state.projectId)
+  const start = startedFrom ?? effective
+  const criteria = useCriteriaFilter(start)
+  const edited = criteria.whole && !sameCriteria(criteria.whole, start) ? criteria.whole : null
   // Another Project's list starts from its own criteria: edits made over the last one go, and the start is read again.
   const [seenProject, setSeenProject] = useState(state.projectId)
   if (seenProject !== state.projectId) {
@@ -167,8 +170,7 @@ export function TargetsPage() {
   // The Targets Enable notifications… covers: every Planned Target, or only the blocked ones a legacy Retry reviews.
   const [reminderScope, setReminderScope] = useState<string[] | null>(null)
   const libraryCriteria = useQuery(libraryQueryWhen("planningLibraryCriteria", []))
-  // Guidance explains the curves the rows were graded under: the Project's effective ones when the list is scoped to it.
-  const guidanceCurves = useGuidanceCurves(state.projectId)
+  // Guidance explains the curves the shown rows were graded under: the page's own criteria, edits included.
 
   const setParams = (patch: SearchParams) => void navigate({ to: "/targets", search: cleaned({ ...search, ...patch }), replace: true })
   const openTarget = (targetId: string) => void navigate({ to: "/targets/$targetId", params: { targetId }, search: cleaned(search) })
@@ -196,7 +198,7 @@ export function TargetsPage() {
   const activate = (row: TargetRow_Serialize) => (row.inMyTargets ? openTarget(row.target.id) : void result.act(asResult(row)))
 
   const darkness = darknessTonight(data?.darkness ?? null)
-  const columns = targetColumns(m, state, data, darkness, result.pending, guidanceCurves)
+  const columns = targetColumns(m, state, data, darkness, result.pending, data?.criteria.values.moon ?? null)
   const rowActions = (v: RowView): MenuItem[] => {
     const row = v.row
     const open: MenuItem[] = row.inMyTargets ? [{ id: "open", label: m.verb_open(), run: () => openTarget(row.target.id) }, { separator: true }] : []
