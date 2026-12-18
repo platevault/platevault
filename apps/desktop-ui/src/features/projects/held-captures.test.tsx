@@ -30,12 +30,12 @@ const capture = (i: number, inclusion: object) => ({ captureKey: `a${i}`, sessio
 /** a0 included, a1 left out by the user, a2 included with no live copy, a3 Unusable used by the user. */
 const captures = [capture(0, { state: "included", basis: "usable" }), capture(1, { state: "excluded", basis: "user" }), capture(2, { state: "included", basis: "usable" }), capture(3, { state: "included", basis: "explicit" })]
 
-function inputs(): ProjectInputs_Serialize {
+function inputs(over: { lifecycle?: "open" | "closed" | "archived"; heldFrames?: unknown[] } = {}): ProjectInputs_Serialize {
   return {
     desired: {
       projectId: P,
       revision: 4,
-      lifecycle: "open",
+      lifecycle: over.lifecycle ?? "open",
       settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
       groups: [{ id: G1, rigId: "rig-redcat", name: "RedCat · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
       sessions: [{ sessionId: "s1", groupId: G1, placement: "framing", targetId: "t-old", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-09-20T00:00:00Z" }],
@@ -47,7 +47,7 @@ function inputs(): ProjectInputs_Serialize {
     suggestions: [],
     panels: [],
     panelOffers: [],
-    heldFrames: [],
+    heldFrames: over.heldFrames ?? [],
   } as unknown as ProjectInputs_Serialize
 }
 
@@ -70,7 +70,7 @@ const record = { id: P, name: "NGC 7000 HOO", notes: null, lifecycle: "open", cl
 const ioFailure = { code: "persistence_failure", retry: "retry", identity: null, scope: null, currentRevision: null, successors: [], window: null, correction: null, field: null }
 
 /** `failTargets` fails each Target read while set; `failSetFrames(n)` fails the n-th frames write (from 1); `unusable` as in `detail`. */
-function host(opts: { failTargets?: boolean; failSetFrames?: (n: number) => boolean; unusable?: readonly number[] } = {}) {
+function host(opts: { failTargets?: boolean; failSetFrames?: (n: number) => boolean; unusable?: readonly number[]; lifecycle?: "open" | "closed" | "archived"; heldFrames?: unknown[] } = {}) {
   const calls: { command: string; args: Record<string, unknown> }[] = []
   const state = { failTargets: opts.failTargets ?? false }
   let frameWrites = 0
@@ -88,11 +88,11 @@ function host(opts: { failTargets?: boolean; failSetFrames?: (n: number) => bool
       case "prepare_profiles":
         return []
       case "project_list":
-        return [summary]
+        return [{ ...summary, lifecycle: opts.lifecycle ?? "open" }]
       case "project_get":
-        return record
+        return { ...record, lifecycle: opts.lifecycle ?? "open" }
       case "project_inputs":
-        return inputs()
+        return inputs(opts)
       case "project_progress":
         return { projectId: P, revision: 4, goals: [], warnings: [] }
       case "library_session":
@@ -290,5 +290,38 @@ describe("the held session's menu stages frame choices (VSEL-FR-10/12/15, J25 S7
     await user.click(within(dialog).getByRole("button", { name: m.verb_confirm() }))
     await waitFor(() => expect(h.sent("project_set_frames")).toHaveLength(1))
     expect(h.sent("project_set_frames")[0]!.args).toMatchObject({ expectedRevision: 4, captureKeys: ["a0"], choice: "include" })
+  })
+})
+
+describe("a frame of a Closed or Archived Project that went to the Trash (VSEL-AC-25)", { timeout: TEST_MS }, () => {
+  const heldFrames = [
+    { captureKey: "a0", assetId: "a0", state: "resolved" },
+    { captureKey: "a3", assetId: "a3", state: "trashed" },
+  ]
+  const fraction = (included: number, total: number) => `${included} / ${total}`
+  it.each(["closed", "archived"] as const)("lists it marked Trashed and leaves it out of the %s Project's totals", async (lifecycle) => {
+    host({ lifecycle, heldFrames })
+    renderSessions()
+    const { dialog } = await openFrames()
+    expect(within(rowOf(dialog, "light_3.fits")).getByText(m.status_trashed())).toBeInTheDocument()
+    expect(within(rowOf(dialog, "light_0.fits")).queryByText(m.status_trashed())).toBeNull()
+    await userEvent.setup().click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
+    const row = (await screen.findByRole("rowheader", { name: /18 Sep/ })).closest("tr")!
+    expect(within(row).getByText(fraction(2, 3))).toBeInTheDocument()
+  })
+
+  it("counts the same light in the totals while its copy is not Trashed", async () => {
+    host({ lifecycle: "closed", heldFrames: [{ captureKey: "a3", assetId: "a3", state: "resolved" }] })
+    renderSessions()
+    const row = (await screen.findByRole("rowheader", { name: /18 Sep/ })).closest("tr")!
+    expect(within(row).getByText(fraction(3, 4))).toBeInTheDocument()
+  })
+
+  it("offers no choice for a Trashed light of an open Project", async () => {
+    host({ heldFrames })
+    renderSessions()
+    const { dialog } = await openFrames()
+    await userEvent.setup().click(within(dialog).getByRole("checkbox", { name: /light_3\.fits/ }))
+    expect(await within(dialog).findByRole("button", { name: m.project_leave_out_frames() })).toHaveAttribute("aria-disabled", "true")
   })
 })
