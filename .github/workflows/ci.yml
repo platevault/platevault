@@ -290,7 +290,8 @@ jobs:
   # ---------------------------------------------------------------------------
   # Linux-only CI, split into parallel jobs.
   #
-  # Pull requests, the merge queue and pushes to main run on ubuntu-latest only.
+  # Pull requests, the merge queue and pushes to main run on the self-hosted pool
+  # when a runner is idle (routing is best-effort) and on ubuntu-latest otherwise.
   # Windows and macOS run before a release, in platform-tests.yml, which
   # release-candidate.yml calls for every candidate (owner ruling 2026-12-17: the
   # queue was waiting on a 33 min Windows leg and a 61 min macOS leg).
@@ -712,9 +713,9 @@ jobs:
   # that fails, times out or is skipped leaves an empty output, so its jobs run
   # on ubuntu-latest. Cancelling the run still cancels them.
   #
-  # The routed jobs install their own tools: the pool image has git, Node, Python
-  # and curl, but no npm, rustup, pnpm or just. They use no Docker daemon and no
-  # service containers. Jobs that need one stay on ubuntu-latest.
+  # Routed jobs run on the pool or on the hosted fallback, so each sets up the
+  # tools it needs. They use no Docker daemon and no service containers. Jobs that
+  # need one stay on ubuntu-latest.
   select-runner-light:
     name: Select runner (light)
     if: ${{ !github.event.pull_request.draft }}
