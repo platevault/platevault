@@ -85,8 +85,12 @@ function renderReview() {
 const conflict = { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: 4, successors: [], window: null, correction: null }
 const invalid = { ...conflict, code: "invalid_input", retry: "retry", currentRevision: null }
 
-/** The centre slider's range input, found from its field label: jsdom reads Base UI's visually hidden input as hidden and leaves its name empty. */
-const centre = async () => within((await screen.findByText(m.import_split_centre())).parentElement!).getByRole("slider", { hidden: true })
+/** The centre slider's range input, found from its field label: jsdom reads Base UI's visually hidden input as hidden and leaves its name empty. The label may sit in a wrapper (beside its tip), so climb to the nearest ancestor that holds a slider. */
+const centre = async () => {
+  let field = (await screen.findByText(m.import_split_centre())).parentElement!
+  while (!field.querySelector('input[type="range"]')) field = field.parentElement!
+  return within(field).getByRole("slider", { hidden: true })
+}
 const sessionRows = async () => within(await screen.findByRole("table", { name: m.import_review_sessions() })).getAllByRole("row").slice(1)
 /** One step right on the centre slider: 5′ to 5.5′. */
 const nudgeCentre = async () => fireEvent.keyDown(await centre(), { key: "ArrowRight" })

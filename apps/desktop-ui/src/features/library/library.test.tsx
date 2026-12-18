@@ -24,10 +24,11 @@ import type {
   Tonight_Serialize,
 } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
+import { AppRoot } from "@/app/root"
 import type { SessionReviewProps } from "@/app/shell-contract"
 import { setLocale } from "@/app/preferences"
 import { formatBytes, formatCount, formatList, formatNight } from "@/lib/format"
-import { importRoute } from "@/routes"
+import { createAppRouter, importRoute } from "@/routes"
 import { LOCALES, m } from "@/lib/i18n"
 import { AddToProjectDialog } from "./add-to-project"
 import { HomePage } from "./home-page"
@@ -36,6 +37,7 @@ import { locationIngestion } from "./ingestions"
 import { SESSION_PAGE } from "./queries"
 import { SessionPage } from "./session-page"
 import { SessionsPage } from "./sessions-page"
+import { sessionLabel } from "@/components/domain/session-label"
 import { deviceKind, deviceNote } from "./words"
 
 const encode = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
@@ -96,7 +98,7 @@ function confirmedSession(targetId: string, designation: string, decision: numbe
     detail: {
       ...base.detail,
       summary: { ...base.detail.summary, session: { ...base.detail.summary.session, decisionRevision: decision } },
-      associations: [{ kind: "target", state: "confirmed", subjectId: targetId }],
+      associations: [{ kind: "target", state: "confirmed", subjectId: targetId, provenance: { source: "user" } }],
     },
     targetAssessments: [{ ...base.targetAssessments[0]!, candidate, state: "confirmed" }],
   } as unknown as LibrarySession_Serialize
@@ -728,6 +730,208 @@ describe("Session detail last observed vs verified (J19 S12, LIB-FR-07/09)", () 
   })
 })
 
+describe("Session page notes and Edit", () => {
+  it("shows the notes and saves name and notes at the session's decision revision", async () => {
+    const saved: unknown[] = []
+    const read = librarySession()
+    read.detail.summary.session.notes = "Thin cloud after 02:00"
+    mockIPC((command, args) => {
+      if (command === "library_session") return read
+      if (command === "pix_session_intake") return admission()
+      if (command === "library_session_update") {
+        saved.push(args)
+        return read.detail.summary.session
+      }
+      return null
+    })
+    const { user } = renderAt(`/sessions/${SESSION_ID}`)
+    const notes = (await screen.findByText("Thin cloud after 02:00")).closest("section")!
+    expect(within(notes).getByRole("heading", { name: m.newproject_notes() })).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.session_label() }))
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.session_edit()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    await user.type(within(dialog).getByRole("textbox", { name: m.newproject_field_name() }), "Night one")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(saved).toEqual([{ sessionId: SESSION_ID, expectedDecisionRevision: 7, name: "Night one", notes: "Thin cloud after 02:00" }]))
+  })
+})
+
+describe("Sessions docked detail (063 FR-028, J04 S4)", () => {
+  const meta = (over: Record<string, unknown> = {}) => ({
+    raw: {}, imageType: "light", filter: "Ha", object: null, camera: "ASI2600MM", cameraId: null, telescope: null, exposureSeconds: 300, gain: null, offset: null, binningX: 2, binningY: 2, width: null, height: null, readoutMode: null,
+    setTemperatureC: null, measuredTemperatureC: -10, dateObs: null, dateLocal: null, siteLongitudeDeg: null, siteLatitudeDeg: null, raDeg: null, decDeg: null, wcsRaDeg: null, wcsDecDeg: null, skyRotationDeg: null, mechanicalRotationDeg: null, focalLengthMm: null, pixelSizeUm: null,
+    ...over,
+  })
+  /** One session of two 300 s frames, its camera corrected on one frame, no gain in any header. */
+  function docked(): LibrarySession_Serialize {
+    const read = librarySession()
+    read.detail.summary.captureCount = 2
+    read.detail.summary.session.notes = "Thin cloud after 02:00"
+    read.detail.assets = [
+      { id: "a1", effective: meta(), observed: meta() },
+      { id: "a2", effective: meta(), observed: meta({ camera: "ZWO ASI2600MM" }) },
+    ] as never
+    return read
+  }
+  const WRITES = /update|correct|apply|archive|add|associate|confirm/
+  function host(read: LibrarySession_Serialize, commands: string[], update?: (args: Record<string, unknown>) => unknown, shell?: (command: string, args: unknown) => unknown) {
+    mockIPC((command, args) => {
+      commands.push(command)
+      if (command === "library_list_sessions") return [read.detail.summary]
+      if (command === "library_session_filter_counts") return { needsTarget: 1, notInAnyProject: 1, needsCalibration: 0 }
+      if (command === "library_session") return read
+      if (command === "pix_session_intake") return admission()
+      if (command === "library_session_update" && update) return update(args as Record<string, unknown>)
+      return shell ? shell(command, args) : null
+    })
+  }
+  async function openRow(user: ReturnType<typeof userEvent.setup>, read: LibrarySession_Serialize) {
+    const label = sessionLabel(m, read.detail.summary.session)
+    await user.click(await within(await screen.findByRole("table")).findByText(label))
+    return screen.findByRole("complementary", { name: label })
+  }
+  beforeAll(() => localStorage.removeItem("platevault.dock.sessions"))
+
+  it("a row click docks the detail beside the list, keeps its pin per page, and closing writes nothing", async () => {
+    const commands: string[] = []
+    const read = docked()
+    host(read, commands)
+    const { user, router } = renderAt("/sessions")
+    const panel = await openRow(user, read)
+    const label = sessionLabel(m, read.detail.summary.session)
+    expect(router.state.location.pathname).toBe("/sessions")
+    expect(router.state.location.search).toMatchObject({ open: SESSION_ID })
+    expect(within(panel).getByRole("table", { name: label })).toBeInTheDocument()
+    const sessions = screen.getByRole("table", { name: (name) => name.startsWith(m.sessions_table_label({ filter: "" }).trim()) })
+    expect(panel.contains(sessions)).toBe(false)
+    expect(panel).toHaveAttribute("data-detail-panel", "bottom")
+    await user.click(within(panel).getByRole("button", { name: m.display_menu_label() }))
+    await user.click(await screen.findByRole("menuitemradio", { name: m.dock_right() }))
+    await waitFor(() => expect(JSON.parse(localStorage.getItem("platevault.dock.sessions") ?? "{}")).toMatchObject({ pin: "side" }))
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull())
+    expect(router.state.location.pathname).toBe("/sessions")
+    expect(router.state.location.search).not.toHaveProperty("open")
+    expect(commands.filter((c) => WRITES.test(c))).toEqual([])
+  })
+
+  describe("in the production route tree, where search is strict", () => {
+    const scrollIntoView = Element.prototype.scrollIntoView
+    beforeAll(() => {
+      Element.prototype.scrollIntoView = () => {}
+    })
+    afterAll(() => {
+      Element.prototype.scrollIntoView = scrollIntoView
+    })
+    /** What the shell's status bar reads around the page: no locations, no issues. */
+    const shellReads = (command: string): unknown => (command === "library_list_locations" ? [] : command === "library_issues" ? { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] } : command === "plugin:event|listen" ? 0 : null)
+    function renderStrict(url: string) {
+      const router = createAppRouter(createMemoryHistory({ initialEntries: [url] }))
+      render(<AppRoot router={router} client={createQueryClient()} />)
+      return { router, user: userEvent.setup() }
+    }
+
+    it("a row click keeps `open` in the URL and docks the detail, and Escape closes it", async () => {
+      const read = docked()
+      host(read, [], undefined, shellReads)
+      const { user, router } = renderStrict("/sessions")
+      await openRow(user, read)
+      expect(router.state.location.search).toMatchObject({ open: SESSION_ID })
+      await user.keyboard("{Escape}")
+      await waitFor(() => expect(screen.queryByRole("complementary", { name: sessionLabel(m, read.detail.summary.session) })).toBeNull())
+      expect(router.state.location.search).not.toHaveProperty("open")
+    })
+
+    it("opening the URL with `open` docks that session's detail and keeps the key", async () => {
+      const read = docked()
+      host(read, [], undefined, shellReads)
+      const { router } = renderStrict(`/sessions?open=${SESSION_ID}`)
+      const panel = await screen.findByRole("complementary", { name: sessionLabel(m, read.detail.summary.session) })
+      expect(await within(panel).findByText("Thin cloud after 02:00")).toBeInTheDocument()
+      expect(router.state.location.search).toMatchObject({ open: SESSION_ID })
+    })
+  })
+
+  it("shows the session's facts: values with their source, Unresolved where one is missing, a dash where one does not apply", async () => {
+    const read = docked()
+    host(read, [])
+    const { user } = renderAt("/sessions")
+    const panel = await openRow(user, read)
+    const fact = (label: string) => within(panel).getByText(label, { selector: "dt" }).parentElement!
+    await waitFor(() => expect(fact(m.session_camera())).toHaveTextContent("ASI2600MM"))
+    expect(fact(m.session_camera())).toHaveTextContent(m.evidence_source_user())
+    expect(fact(m.domain_criterion_binning())).toHaveTextContent("2×2")
+    expect(fact(m.domain_criterion_binning())).toHaveTextContent(m.session_source_fits())
+    expect(fact(m.session_column_exposure())).toHaveTextContent("300 s")
+    expect(fact(m.run_col_integration())).toHaveTextContent("10m")
+    expect(fact(m.sessions_column_frames())).toHaveTextContent("2")
+    expect(fact(m.session_observing_night())).toHaveTextContent(formatNight("2026-09-12", true))
+    expect(fact(m.session_field_gain())).toHaveTextContent(m.status_unresolved())
+    expect(fact(m.sessions_column_target())).toHaveTextContent(m.status_unresolved())
+    expect(fact(m.session_confirmed_by())).toHaveTextContent("–")
+    expect(fact(m.session_confirmed_by())).not.toHaveTextContent(m.status_unresolved())
+  })
+
+  it("shows stored gain and binning as read: fractional gain exact, binning Unresolved when Y is missing", async () => {
+    const read = docked()
+    read.detail.assets = [
+      { id: "a1", effective: meta({ gain: 1.5, binningX: 2, binningY: null }), observed: meta({ gain: 1.5, binningX: 2, binningY: null }) },
+      { id: "a2", effective: meta({ gain: 2, binningX: 2, binningY: null }), observed: meta({ gain: 2, binningX: 2, binningY: null }) },
+    ] as never
+    host(read, [])
+    const { user } = renderAt("/sessions")
+    const panel = await openRow(user, read)
+    const fact = (label: string) => within(panel).getByText(label, { selector: "dt" }).parentElement!
+    await waitFor(() => expect(fact(m.session_field_gain())).toHaveTextContent("1.5, 2"))
+    expect(fact(m.domain_criterion_binning())).toHaveTextContent(m.status_unresolved())
+    expect(fact(m.domain_criterion_binning())).not.toHaveTextContent("2×2")
+    expect(fact(m.domain_criterion_binning())).not.toHaveTextContent(m.session_source_fits())
+  })
+
+  it("Edit… saves the notes with Save, and the dock reads the saved notes back", async () => {
+    const saved: unknown[] = []
+    const read = docked()
+    host(read, [], (args) => {
+      saved.push(args)
+      read.detail.summary.session.notes = args.notes as string
+      return read.detail.summary.session
+    })
+    const { user } = renderAt("/sessions")
+    const panel = await openRow(user, read)
+    expect(await within(panel).findByText("Thin cloud after 02:00")).toBeInTheDocument()
+    await user.click(within(panel).getByRole("button", { name: m.session_label() }))
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.session_edit()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    const notes = within(dialog).getByRole("textbox", { name: m.newproject_notes() })
+    await user.clear(notes)
+    await user.type(notes, "Dew on the corrector")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(saved).toEqual([{ sessionId: SESSION_ID, expectedDecisionRevision: 7, name: null, notes: "Dew on the corrector" }]))
+    expect(await within(screen.getByRole("complementary")).findByText("Dew on the corrector")).toBeInTheDocument()
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("Edit… keeps the dialog and the draft open when the library refuses notes past its limit", async () => {
+    const read = docked()
+    const refusal = { ...conflict, code: "invalid_input", retry: "retry", currentRevision: null, field: "notes" }
+    host(read, [], () => {
+      throw refusal
+    })
+    const { user } = renderAt("/sessions")
+    const panel = await openRow(user, read)
+    await user.click(within(panel).getByRole("button", { name: m.session_label() }))
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.session_edit()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    const notes = within(dialog).getByRole("textbox", { name: m.newproject_notes() })
+    await user.clear(notes)
+    await user.type(notes, "Too long")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    expect(await within(dialog).findByText(m.action_failure_invalid_input())).toBeInTheDocument()
+    expect(notes).toHaveValue("Too long")
+    expect(within(panel).getByText("Thin cloud after 02:00")).toBeInTheDocument()
+  })
+})
+
 describe("Session intake", () => {
   /** The session with NGC 7000 confirmed and its footprint verdict as given. */
   const confirmedFootprint = (qualified: boolean, extra: object[] = []) => {
@@ -735,7 +939,7 @@ describe("Session intake", () => {
     const assessment = base.targetAssessments[0]!
     return {
       ...base,
-      detail: { ...base.detail, associations: [{ kind: "target", state: "confirmed", subjectId: "t-ngc7000" }] },
+      detail: { ...base.detail, associations: [{ kind: "target", state: "confirmed", subjectId: "t-ngc7000", provenance: { source: "user" } }] },
       targetAssessments: [{ ...assessment, state: "confirmed", evidence: [{ kind: "coordinates", ra_deg: 316.7, dec_deg: 44.3, qualified }, ...extra] }],
     }
   }
@@ -814,6 +1018,66 @@ describe("Session intake", () => {
     const evidence = `${m.session_evidence_centre_in_field()} · ${m.session_evidence_pointing_unqualified()}`
     expect(await screen.findByText(evidence)).toBeInTheDocument()
     expect(screen.queryByText(m.session_evidence_pointing(), { exact: false })).toBeNull()
+  })
+
+  it("shows the recorded and the corrected Target in a Corrections table (LIB-FR-20)", async () => {
+    mockIPC((command) => {
+      if (command === "library_session") {
+        const read = librarySession()
+        read.detail.associations = [{ sessionId: SESSION_ID, kind: "target", subjectId: "t-ngc7000", state: "confirmed", recorded: { subjectId: null, state: "unresolved", evidence: [], provenance: { source: "user" } } } as never]
+        return read
+      }
+      if (command === "pix_session_intake") return rigStep()
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    const section = (await screen.findByRole("heading", { name: "Corrections" })).closest("section")!
+    expect(within(section).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Field", "Recorded", "Corrected"])
+    expect(within(section).getByRole("rowheader")).toHaveTextContent("Target")
+    expect(within(section).getAllByRole("cell").map((c) => c.textContent)).toEqual(["–", "NGC 7000"])
+  })
+
+  it("shows the Corrections table only when the confirmed Target differs from the recorded one", async () => {
+    const associate = (recorded: { subjectId: string | null; state: string }) => {
+      mockIPC((command) => {
+        if (command === "library_session") {
+          const read = librarySession()
+          read.detail.associations = [{ sessionId: SESSION_ID, kind: "target", subjectId: "t-ngc7000", state: "confirmed", recorded: { ...recorded, evidence: [], provenance: { source: "user" } } } as never]
+          return read
+        }
+        if (command === "pix_session_intake") return rigStep()
+        return null
+      })
+    }
+    associate({ subjectId: null, state: "unresolved" })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    const section = (await screen.findByRole("heading", { name: "Corrections" })).closest("section")!
+    expect(within(section).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Field", "Recorded", "Corrected"])
+    expect(within(section).getByRole("rowheader")).toHaveTextContent("Target")
+    expect(within(section).getAllByRole("cell").map((c) => c.textContent)).toEqual(["–", "NGC 7000"])
+    cleanup()
+
+    associate({ subjectId: "t-ngc7000", state: "suggested" })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    await screen.findByText(m.session_chosen_target())
+    expect(screen.queryByRole("heading", { name: "Corrections" })).toBeNull()
+  })
+
+  it("shows the rig correction as Equipment, recorded – and corrected by name", async () => {
+    mockIPC((command) => {
+      if (command === "library_session") {
+        const read = librarySession()
+        read.detail.associations = [{ sessionId: SESSION_ID, kind: "equipment", subjectId: "rig-redcat", state: "confirmed", recorded: { subjectId: "rig-redcat", state: "needs_review", evidence: [], provenance: { source: "user" } } } as never]
+        return read
+      }
+      if (command === "pix_session_intake") return { ...rigStep(), intake: { ...rigStep().intake, rigId: "rig-redcat" } }
+      if (command === "library_list_equipment") return SAVED_RIGS
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=rig`)
+    const section = (await screen.findByRole("heading", { name: "Corrections" })).closest("section")!
+    expect(within(section).getByRole("rowheader")).toHaveTextContent("Equipment")
+    await waitFor(() => expect(within(section).getAllByRole("cell").map((c) => c.textContent)).toEqual(["–", "RedCat 51"]))
   })
 
   it("confirms a saved rig the headers don't name, at the session's revisions as read", async () => {

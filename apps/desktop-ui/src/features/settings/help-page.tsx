@@ -20,7 +20,7 @@ export function HelpPage() {
   return (
     <SettingsPage title={m.settings_help()}>
       <SettingsSection title={m.settings_keyboard()}>
-        <SingleKeyShortcutsField />
+        <SingleKeyShortcutsField tip={m.settings_tip_single_key()} />
       </SettingsSection>
       <Section title={m.help_shortcuts()} level={3}>
         <ShortcutsTable />

@@ -343,6 +343,16 @@ export const commands = {
 	 */
 	libraryOpenDeveloperSettings: () => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_open_developer_settings")),
 	/**
+	 *  Ask for a `.csv` file in the native save dialog and write `csv` there
+	 *  (Activity export, J13 S5, S11). A canceled dialog writes nothing and
+	 *  answers `false`.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a blank or path-like `file_name`; `SourceUnavailable`
+	 *  when the dialog or the write failed.
+	 */
+	activityExport: (fileName: string, csv: string) => typedError<boolean, ErrorResponse>(__TAURI_INVOKE("activity_export", { fileName, csv })),
+	/**
 	 *  Whether Windows Developer Mode is on, read from the registry without
 	 *  touching any folder (J18 S7a: the check creates, links or moves no file).
 	 *  `None` when the host is not Windows or the setting can't be read. The
@@ -2617,6 +2627,9 @@ export const STARTUP_STATUS_EVENT = "library_startup_status" as const;
 export const STARTUP_STATUS_REQUEST_EVENT = "library_startup_status_request" as const;
 
 /* Types */
+/**  Who performed a recorded action: the user, or the app on its own. */
+export type ActivityActor = "user" | "system";
+
 /**  A committed settings edit's value before and after, each as JSON text. */
 export type ActivityChange = {
 	before: string,
@@ -2661,6 +2674,7 @@ export type ActivityOperation = {
 	subject: ActivitySubject | null,
 	retry: ActivityRetry | null,
 	change: ActivityChange | null,
+	actor: ActivityActor | null,
 };
 
 /**  A refusal or failed save to record. `operation` names what was attempted. */
@@ -7925,6 +7939,18 @@ export type MatchOffer_Serialize = {
 	cautions: MatchCaution[],
 };
 
+/**
+ *  One measurement column of a session row: the median over its measured
+ *  frames. `median` `None` is Not measured.
+ */
+export type MeasurementColumn = {
+	median: number | null,
+	/**  Units the frames declared; the most common when they differ. */
+	units: Units | null,
+	/**  Frames that contributed a value. */
+	frames: number,
+};
+
 /**  A stable category for a failed frame measurement. */
 export type MeasurementFailureCode = "unsupported_format" | "malformed_data" | "multichannel_unqualified";
 
@@ -10149,6 +10175,16 @@ export type Provenance = { source: "seed"; dataset: string } | { source: "user" 
 export type Quality = "unreviewed" | "usable" | "unusable";
 
 /**
+ *  Logical captures of a session in each recorded quality state. A capture
+ *  counts once however many copies it has.
+ */
+export type QualityCounts = {
+	unreviewed: number,
+	usable: number,
+	unusable: number,
+};
+
+/**
  *  The one criterion a quality bar names. A member without the measurement the
  *  criterion needs reads unknown and counts toward no goal (PV-PRJ progress).
  */
@@ -10161,6 +10197,13 @@ export type QualityCriterion =
  *  pixel scale is unknown cannot be judged (PRJ-FR-03).
  */
 { criterion: "max_fwhm_median"; maxArcsec: number | null };
+
+/**  The quality-state facet's counts: sessions holding a capture in each state. */
+export type QualityFacet = {
+	unreviewed: number,
+	usable: number,
+	unusable: number,
+};
 
 /**
  *  The review label of a frame's library quality (PIX-FR-14), in sort
@@ -11277,6 +11320,8 @@ export type SessionBrowseQuery = {
 	status?: SessionFilter | null,
 	rig?: RigFacet | null,
 	withIssues?: boolean,
+	/**  Sessions holding a capture in this quality state (VSEL-FR-05). */
+	quality?: Quality | null,
 	search?: string | null,
 	sort?: SessionSort,
 	group?: SessionGroup,
@@ -11349,6 +11394,7 @@ export type SessionFacets = {
 	status: StatusCounts,
 	rig: RigCount[],
 	withIssues: number,
+	quality: QualityFacet,
 };
 
 /**  A Sessions filter (LIB-FR-17, LIB-FR-18). */
@@ -11481,6 +11527,14 @@ export type SessionLineage = {
 	groupingRevision: number,
 };
 
+/**  A session row's measurement columns. */
+export type SessionMeasurements = {
+	stars: MeasurementColumn,
+	fwhm: MeasurementColumn,
+	eccentricity: MeasurementColumn,
+	hfr: MeasurementColumn,
+};
+
 /**
  *  One logical capture of a session (D16): every recorded physical copy joined by
  *  equal SHA-256 across registered locations or by a recorded copy link, Missing
@@ -11566,6 +11620,13 @@ export type SessionSummary = {
 	successors: string[],
 	/**  The confirmed rig as named now; `None` is No rig (EQB-FR-05). */
 	rig?: SessionRig | null,
+	/**  Captures in each recorded quality state (VSEL-FR-05). */
+	qualityCounts?: QualityCounts,
+	/**
+	 *  Median measurements of the session's frames; a column with no value
+	 *  is Not measured (VSEL-FR-05).
+	 */
+	measurements?: SessionMeasurements,
 };
 
 /**
