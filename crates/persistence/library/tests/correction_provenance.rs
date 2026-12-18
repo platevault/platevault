@@ -105,7 +105,7 @@ async fn a_version_37_catalog_upgrades_through_38_to_39() {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(version, 39);
+    assert_eq!(version, SCHEMA_VERSION);
     // Version 38's additions.
     let spent_at: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM pragma_table_info('adoption_reviews') WHERE name = 'spent_at'",
