@@ -617,6 +617,73 @@ fn each_subjects_sessions_get_their_own_framing_groups() {
     assert_ne!(group_of(&plan, 40), group_of(&plan, 41));
 }
 
+/// VSEL-AC-17, PRJ-FR-31: a group that holds no Target or several is never
+/// chosen automatically, by a pointed or an unpointed session, whichever of
+/// its Targets the session has; only a group of exactly the session's one
+/// Target is reused.
+#[test]
+fn only_a_group_of_exactly_the_sessions_one_subject_is_reused() {
+    let redcat = (Uuid::from_u128(1), "RedCat");
+    let (ngc, m81) = (Uuid::from_u128(0x6a), Uuid::from_u128(0x81));
+    let margins = FramingMargins::default();
+    let anchor = || Some(evidence(100.0, Some(10.0), None));
+    let of = |n: u128, subject: Uuid, framing: Option<FramingEvidence>| SessionToPlace {
+        target_id: subject,
+        ..to_place(n, redcat, optics(250.0), framing)
+    };
+    let held = |id: u128, subjects: &[Uuid]| ProjectGroup {
+        id: Uuid::from_u128(id),
+        rig_id: redcat.0,
+        name: GroupName::new(&format!("Group {id}")).unwrap(),
+        panel: false,
+        origin: GroupOrigin::Framing,
+        optics: optics(250.0),
+        framing: Some(evidence(100.0, Some(10.0), None)),
+        position: 0,
+        subject_ids: subjects.to_vec(),
+    };
+    let joined = |groups: &[ProjectGroup], session: SessionToPlace| {
+        let plan = place_sessions(groups, &[session], &margins).unwrap();
+        let group_id = plan.adds[0].group_id;
+        (groups.iter().any(|group| group.id == group_id), plan.groups.len())
+    };
+
+    // A mixed group, as a user's move or an older placement leaves it: both
+    // of its Targets get a group of their own, pointed or not.
+    let mixed = [held(100, &[ngc, m81])];
+    for subject in [ngc, m81] {
+        assert_eq!(joined(&mixed, of(1, subject, anchor())), (false, 1), "pointed {subject}");
+        assert_eq!(joined(&mixed, of(2, subject, None)), (false, 1), "unpointed {subject}");
+    }
+    // Two new sessions of the two Targets share neither the mixed group nor
+    // each other's.
+    let plan = place_sessions(&mixed, &[of(3, ngc, None), of(4, m81, None)], &margins).unwrap();
+    assert_eq!(plan.groups.len(), 2);
+    assert!(plan.adds.iter().all(|add| add.group_id != mixed[0].id));
+    assert_ne!(plan.adds[0].group_id, plan.adds[1].group_id);
+
+    // A group that holds nothing takes nothing.
+    let empty = [held(101, &[])];
+    assert_eq!(joined(&empty, of(5, ngc, anchor())), (false, 1));
+    assert_eq!(joined(&empty, of(6, ngc, None)), (false, 1));
+
+    // A group of exactly the session's Target is reused; another's is not.
+    let single = [held(102, &[ngc])];
+    assert_eq!(joined(&single, of(7, ngc, anchor())), (true, 0));
+    assert_eq!(joined(&single, of(8, ngc, None)), (true, 0));
+    assert_eq!(joined(&single, of(9, m81, anchor())), (false, 1));
+
+    // Subjects merged into one: groups that held the two now hold one Target
+    // and both are reusable, the nearer first; the mixed group beside them
+    // stays out.
+    let merged = [held(103, &[ngc]), held(104, &[ngc]), held(105, &[ngc, m81])];
+    let plan = place_sessions(&merged, &[of(10, ngc, anchor())], &margins).unwrap();
+    assert!(plan.groups.is_empty());
+    assert_eq!(plan.adds[0].group_id, merged[0].id, "the earlier group on a tie");
+    let duplicated = [held(106, &[ngc, ngc])];
+    assert_eq!(joined(&duplicated, of(11, ngc, None)), (true, 0), "one distinct Target");
+}
+
 /// D-W114, PRJ-FR-27/28: names that would share a folder are refused, a
 /// one-group Project has no group folder, and several groups get GROUP_ or,
 /// for a panel, only PANEL_ folders with hyphenated names.
@@ -678,6 +745,120 @@ async fn project_inputs_offer_overlapping_framings_without_marking_panels() {
     );
     assert!(desired(&world).await.groups.iter().all(|group| !group.panel));
 }
+/// A Target the world does not have.
+fn m81() -> TargetCandidate {
+    TargetCandidate {
+        id: Uuid::new_v4(),
+        designation: "M 81".into(),
+        aliases: vec![TargetAlias {
+            text: "M 81".into(),
+            normalized: "m 81".into(),
+            kind: "designation".into(),
+            provenance: Provenance::User,
+        }],
+        common_name: None,
+        object_type: "galaxy".into(),
+        coordinates: Some(SkyCoordinates { ra_deg: 148.89, dec_deg: 69.07, frame: "ICRS".into() }),
+        provenance: Provenance::User,
+        provider_id: None,
+        angular_size: None,
+        catalogues: Vec::new(),
+    }
+}
+
+/// Confirm the session at `path` on `target` and the world's rig, admissible
+/// to join, framed as every other session when `pointed`.
+async fn prepared(world: &World, path: &str, target: Uuid, pointed: bool) -> Session {
+    let expected = |session: &Session| ExpectedSession {
+        session_id: session.id,
+        grouping_revision: session.grouping_revision,
+        decision_revision: session.decision_revision,
+    };
+    let session = world.session_of(&world.captures, path).await;
+    world.catalog().associate_target(&[expected(&session)], target).await.unwrap();
+    let session = world.session_of(&world.captures, path).await;
+    world.catalog().confirm_equipment(&[expected(&session)], world.rig).await.unwrap();
+    let session = world.admissible(path).await;
+    if pointed {
+        frame(world, session.id, &framing_at(session.asset_ids[0], 100.0, 10.0)).await;
+    }
+    session
+}
+
+/// VSEL-AC-17, PRJ-FR-31: the Project a user's move left with a group of two
+/// subjects, read back from the catalog, gives a new session of either
+/// subject a group of its own: the mixed group is not reused, with or
+/// without pointing, and the user's move stays.
+async fn a_moved_in_mixed_group_is_not_reused(pointed: bool) {
+    let world = world().await;
+    let ngc = subject_target(&world, world.project).await;
+    let m81 = world.catalog().save_target(&m81(), None).await.unwrap().candidate.id;
+    let project = world
+        .catalog()
+        .create_project(&ProjectInput {
+            name: "Two subjects".into(),
+            notes: None,
+            subjects: vec![
+                SubjectInput { target_id: ngc, name: None },
+                SubjectInput { target_id: m81, name: None },
+            ],
+            rig_ids: vec![world.rig],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap()
+        .id;
+    let extra = "2026-10-15/Ha_001.fits";
+    let mut frames = lights();
+    frames.push((extra.into(), meta("LIGHT", Some("Ha"), 300.0, 100.0, "2026-10-15")));
+    scan(&world.library, &world.captures, &world.captures.path.to_path_buf().unwrap(), &frames)
+        .await;
+    let first_ngc = prepared(&world, HA[0], ngc, pointed).await;
+    let first_m81 = prepared(&world, OIII[0], m81, pointed).await;
+    let second_ngc = prepared(&world, HA_GAIN_0, ngc, pointed).await;
+    let second_m81 = prepared(&world, extra, m81, pointed).await;
+
+    add_to(&world, project, &[first_ngc.id]).await.unwrap();
+    let held = add_to(&world, project, &[first_m81.id]).await.unwrap();
+    assert_eq!(held.groups.len(), 2, "one group per subject");
+    let group_of = |desired: &ProjectDesired, session: Uuid| {
+        desired.sessions.iter().find(|member| member.session_id == session).unwrap().group_id
+    };
+    let mixed = group_of(&held, first_ngc.id);
+    let moved = world
+        .catalog()
+        .move_project_sessions(project, held.revision, &[first_m81.id], mixed)
+        .await
+        .unwrap();
+    let reloaded = world.catalog().project_desired(project).await.unwrap();
+    assert_eq!(reloaded.groups, moved.groups);
+    assert_eq!(reloaded.groups.len(), 1, "the emptied group went");
+    assert_eq!(reloaded.groups[0].subject_ids.len(), 2, "the move made a mixed group");
+
+    let added = add_to(&world, project, &[second_ngc.id, second_m81.id]).await.unwrap();
+    let (ngc_group, m81_group) = (group_of(&added, second_ngc.id), group_of(&added, second_m81.id));
+    assert_ne!(ngc_group, mixed, "a mixed group takes no automatic add");
+    assert_ne!(m81_group, mixed, "a mixed group takes no automatic add");
+    assert_ne!(ngc_group, m81_group, "each subject gets its own group");
+    assert_eq!(group_of(&added, first_ngc.id), mixed, "memberships stay");
+    assert_eq!(group_of(&added, first_m81.id), mixed, "the user's move stays");
+    let subjects = |group: Uuid| {
+        added.groups.iter().find(|held| held.id == group).unwrap().subject_ids.clone()
+    };
+    assert_eq!(subjects(ngc_group), [ngc]);
+    assert_eq!(subjects(m81_group), [m81]);
+}
+
+#[tokio::test]
+async fn a_mixed_group_a_move_made_is_not_reused_for_unpointed_sessions() {
+    a_moved_in_mixed_group_is_not_reused(false).await;
+}
+
+#[tokio::test]
+async fn a_mixed_group_a_move_made_is_not_reused_for_pointed_sessions() {
+    a_moved_in_mixed_group_is_not_reused(true).await;
+}
+
 /// PRJ-FR-27/28/29/31: sessions with two framings form two named groups;
 /// the user's split, rename, move, panel mark and keyword names hold, and a
 /// later add only ever joins framing groups.

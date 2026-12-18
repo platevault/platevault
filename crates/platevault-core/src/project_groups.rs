@@ -10,7 +10,9 @@
 //! A group holds one rig with one optical setup (a rig version starts a new
 //! group only when its optics change), one framing and one subject: a
 //! Project of several subjects keeps each subject's sessions in their own
-//! groups (VSEL-AC-17). A new session joins the framing group of its rig,
+//! groups (VSEL-AC-17). A group is reused automatically only when it holds
+//! exactly one Target and that is the session's; a group of none or of
+//! several (a user's move can make one) is never chosen. A new session joins the framing group of its rig,
 //! optics and subject whose anchor framing lies nearest
 //! within the margins, compared with the rule intake splits sessions by;
 //! anchors are compared non-transitively, so drift never chains groups
@@ -67,13 +69,23 @@ struct Candidate {
     origin: GroupOrigin,
     optics: OpticsSignature,
     framing: Option<FramingEvidence>,
-    /// The Targets of the sessions it holds. A group that holds none reads
-    /// no subject and takes no session: its subject is not recorded, and a
-    /// guess could merge two subjects into one group.
+    /// The Targets of the sessions it holds. A group of zero or several
+    /// Targets is never chosen automatically (VSEL-AC-17): with none its
+    /// subject is not recorded and a guess could merge two subjects into one
+    /// group, and a mixed group (a user's move, or an older automatic
+    /// placement) belongs to no one subject, so a new session gets a group of
+    /// its own and the memberships stay as they are.
     /// shortcut: derived from members, no stored subject; a Project that
     /// empties a group and re-adds its subject gets a new group until the
     /// subject is persisted on the group.
     subjects: Vec<Uuid>,
+}
+
+impl Candidate {
+    /// The group holds exactly one distinct Target, and it is `target`.
+    fn holds_only(&self, target: Uuid) -> bool {
+        !self.subjects.is_empty() && self.subjects.iter().all(|subject| *subject == target)
+    }
 }
 
 impl From<&ProjectGroup> for Candidate {
@@ -108,7 +120,7 @@ pub fn place_sessions(
             candidate.origin == GroupOrigin::Framing
                 && candidate.rig_id == session.rig_id
                 && candidate.optics == session.optics
-                && candidate.subjects.contains(&session.target_id)
+                && candidate.holds_only(session.target_id)
         };
         let joined = match &session.framing {
             Some(framing) => nearest(candidates.iter().filter(fits), framing, margins)
