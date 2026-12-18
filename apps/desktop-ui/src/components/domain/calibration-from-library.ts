@@ -14,6 +14,7 @@ import { calibrationSourceLink } from "./calibration-choices"
 import type { DiagramCalibration, DiagramGroup, DiagramNight } from "./calibration-diagram"
 import type { CalibrationSource, MatchCriterion, MatchCriterionName, MatchEvidence, PinHealth, PinKind } from "./calibration-model"
 import { pathText } from "@/lib/path-text"
+import { componentsKey, pathComponents, samePath, textWire } from "@/lib/native-path"
 
 /** The kinds in the order a light set reads them. */
 const ORDER: readonly PinKind[] = ["flat", "dark", "bias"]
@@ -46,13 +47,14 @@ export interface DiagramWords {
  * directory that holds that night, which is its group folder whatever the
  * Project's group and panel keywords are, or empty when the View has none.
  */
-function folders(entry: ViewPlanEntry): { place: string | null; night: string | null } {
-  const parts = pathText(entry.path).split(/[\\/]/)
-  const view = parts.lastIndexOf("View")
+function folders(entry: ViewPlanEntry): { place: string | null; night: string | null; nightKey: string | null } {
+  // Split and key on the native payload; `pathText` only words the night folder.
+  const parts = pathComponents(entry.path)
+  const view = parts.findLastIndex((p) => samePath(p, textWire(p.encoding, "View")))
   const below = view >= 0 ? parts.slice(view + 1) : parts
-  const at = below.findIndex((p) => p.startsWith("NIGHT_"))
-  if (at < 0) return { place: null, night: null }
-  return { place: below.slice(0, at + 1).join("/"), night: below[at]! }
+  const at = below.findIndex((p) => pathText(p).startsWith("NIGHT_"))
+  if (at < 0) return { place: null, night: null, nightKey: null }
+  return { place: below.slice(0, at + 1).map(componentsKey).join("/"), night: pathText(below[at]!), nightKey: componentsKey(below[at]!) }
 }
 
 /** The library's health of a pinned file, in the diagram's words: intact reads ok. */
@@ -146,16 +148,16 @@ export function diagramGroups(
   unreadable: ReadonlySet<string> = new Set(),
 ): DiagramGroup[] {
   const sessionOf = new Map(inputs.desired.captures.map((c) => [c.captureKey, c.sessionId]))
-  const placed = new Map<string, { night: string; place: string; frames: number }>()
+  const placed = new Map<string, { night: string; nightKey: string; place: string; frames: number }>()
   // Keyed by the group folder and the night folder: a same-named night of another group holds its own darks.
   const mixedNights = new Map<string, Set<InputKind>>()
   for (const entry of preview.entries) {
-    const { place, night } = folders(entry)
-    if (!night || place === null) continue
+    const { place, night, nightKey } = folders(entry)
+    if (!night || !nightKey || place === null) continue
     if (entry.source.source === "light") {
       const sessionId = sessionOf.get(entry.source.captureKey)
       if (!sessionId) continue
-      const seen = placed.get(sessionId) ?? { night, place, frames: 0 }
+      const seen = placed.get(sessionId) ?? { night, nightKey, place, frames: 0 }
       placed.set(sessionId, { ...seen, frames: seen.frames + 1 })
     } else if (entry.source.kind !== "flat") {
       const kinds = mixedNights.get(place) ?? new Set<InputKind>()
@@ -173,7 +175,7 @@ export function diagramGroups(
       const night = words.night(member.sessionId)
       const mixedHere = mixedNights.get(at.place) ?? new Set<InputKind>()
       for (const kind of mixedHere) if (kind === "dark" || kind === "bias") groupMixed.add(kind)
-      const block = nights.get(at.night) ?? { folder: at.night, night: night ?? at.night.replace(/^NIGHT_/, "").slice(0, 10), lights: [] }
+      const block = nights.get(at.nightKey) ?? { folder: at.night, night: night ?? at.night.replace(/^NIGHT_/, "").slice(0, 10), lights: [] }
       block.lights.push({
         sessionId: member.sessionId,
         session: words.session(member.sessionId),
@@ -182,7 +184,7 @@ export function diagramGroups(
         offline: 0,
         calibration: ORDER.map((kind) => cell(kind, admissions.get(member.sessionId), unreadable.has(member.sessionId), night, mixedHere.has(kind), words)),
       })
-      nights.set(at.night, block)
+      nights.set(at.nightKey, block)
     }
     const folder = inputs.folders.find((f) => f.groupId === group.id)?.folder ?? null
     return {

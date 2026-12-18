@@ -9,6 +9,8 @@ import type { Blocker, StepLink } from "@/components/app/contracts"
 import { formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { kindText, modeText, pathText, reasonText } from "./words"
+import { nameText } from "@/lib/path-text"
+import { pathKey, pathName } from "@/lib/native-path"
 
 const sessionLink = (sessionId: string): StepLink => ({ to: "/sessions/$sessionId", params: { sessionId } })
 const LOCATIONS: StepLink = { to: "/settings/locations" }
@@ -274,7 +276,7 @@ const BLOCKER_FACTS = everyField([
   fact("count", (_, count) => formatCount(count)),
   fact("name", (_, name) => name),
   fact("other", (_, other) => other),
-  fact("path", (_, path) => pathText(path).split(/[\\/]/).pop() || null),
+  fact("path", (_, path) => (pathName(path) ? nameText(path) : null)),
   fact("path", (_, path) => pathText(path)),
   fact("folder", (_, folder) => folder),
   fact("clash", () => null),
@@ -342,10 +344,10 @@ export type StaleReason =
   | { reason: "mode"; from: ApplyPreview_Serialize["mode"]; to: ApplyPreview_Serialize["mode"] }
   | { reason: "plan" }
 
-/** A path by its encoding and `pathText`, which is injective; a blocker by every field but its log-only `detail`. */
+/** A path by its lossless key; a blocker by every field but its log-only `detail`. */
 const itemKey = (item: StaleItem): string =>
   item.item === "path"
-    ? `p:${item.path.encoding}:${pathText(item.path)}`
+    ? `p:${pathKey(item.path)}`
     : `b:${JSON.stringify(item.blocker, (key, value: unknown) => (key === "detail" || key === "display" ? undefined : value))}`
 
 /** A part's reason when its members differ; one Set per side keeps this linear in the list sizes (10k entries). A reorder alone gives none. */

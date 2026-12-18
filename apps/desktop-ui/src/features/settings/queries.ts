@@ -12,6 +12,7 @@
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { data, library, type ActionResult, type NativePathWire, type ScanOperation } from "@/api/ipc"
+import { componentsKey } from "@/lib/native-path"
 import { libraryKey, libraryQuery } from "@/api/query"
 
 /** How many durable operations one Activity read lists per kind; the page names the rest it does not show. */
@@ -33,24 +34,8 @@ export const scansQuery = () => libraryQuery("libraryListOperations", null, 0, A
 /** Every location's frame count and footprint (LIB-FR-21), one read for the table. */
 export const footprintsQuery = () => libraryQuery("libraryLocationFootprints")
 
-/** A path's components as the library splits them (`components` in the catalog): `/` on Unix, `/` and `\` on Windows; empty and `.` parts dropped. */
-export function pathParts(path: NativePathWire): string[] {
-  const separators = path.encoding === "unix-bytes" ? [0x2f] : [0x2f, 0x5c]
-  const parts: string[] = []
-  let part: number[] = []
-  for (const unit of [...path.payload, separators[0]!]) {
-    if (separators.includes(unit)) {
-      if (part.length > 0 && !(part.length === 1 && part[0] === 0x2e)) parts.push(part.join(","))
-      part = []
-    } else part.push(unit)
-  }
-  return parts
-}
-
 /** A scope's identity: its encoding and native components. Display text is never identity (two names can display alike). */
-export function scopeKey(scope: NativePathWire): string {
-  return `${scope.encoding}:${pathParts(scope).join("/")}`
-}
+export const scopeKey = componentsKey
 
 /** One location's newest scan and the folders no finished scan has read since they failed. */
 export interface ScanHistory {

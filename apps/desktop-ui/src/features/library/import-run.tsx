@@ -20,12 +20,12 @@ import { Notice } from "@/components/app/feedback"
 import { useFollowLink } from "@/components/app/links"
 import { Section } from "@/components/app/page"
 import { StatusBadge } from "@/components/app/status"
-import { fileName, formatCount } from "@/lib/format"
+import { formatCount } from "@/lib/format"
 import { importPercent } from "./ingestions"
 import { importWrite } from "./queries"
 import { readReviewQueue } from "./review-queue"
 import { phaseText, reasonText } from "./words"
-import { pathText } from "@/lib/path-text"
+import { nameText, pathText } from "@/lib/path-text"
 
 /** The phases an approved item passes through once Import starts. */
 const APPROVED: ReadonlySet<ImportItem["phase"]> = new Set(["pending", "landed", "copied", "moved", "source_kept", "failed", "uncertain"])
@@ -52,7 +52,7 @@ export function RunStep({ op }: { op: ImportOperation_Serialize }) {
   const s = op.summary
   const items = op.items.filter((i) => APPROVED.has(i.phase))
   const columns: Column<ImportItem>[] = [
-    { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (i) => pathText(i.relativePath), cell: (i) => fileName(pathText(i.relativePath)) },
+    { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (i) => pathText(i.relativePath), cell: (i) => nameText(i.relativePath) },
     { id: "state", header: m.import_column_state(), sortValue: (i) => i.phase, cell: (i) => <StatusBadge kind="item" value={itemStatus(i.phase)} label={phaseText(m, i.phase)} /> },
     { id: "reason", header: m.import_column_reason(), truncate: true, sortValue: (i) => i.reason?.code ?? null, cell: (i) => (i.reason ? reasonText(m, i.reason.code) : "") },
   ]

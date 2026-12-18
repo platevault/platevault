@@ -35,12 +35,12 @@ import { Notice } from "@/components/app/feedback"
 import { SegmentedField } from "@/components/app/fields"
 import { Section } from "@/components/app/page"
 import { StatusBadge } from "@/components/app/status"
-import { fileName, formatBytes, formatCount, formatExposure, formatNight } from "@/lib/format"
+import { formatBytes, formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { importWrite } from "./queries"
 import { SplitLimitsFields, useSplitDraft } from "./import-split-limits"
 import { blockText, duplicateText, folderName, frameTypeText, itemType, leftOutText, phaseText } from "./words"
-import { pathText } from "@/lib/path-text"
+import { nameText, pathText } from "@/lib/path-text"
 
 /** A Ready dark or bias the library cannot tie to one camera: Start refuses it until the user picks (LIB-FR-26). */
 const needsCamera = (i: ImportItem) => !i.excluded && i.phase === "ready" && i.camera != null && i.camera.chosen === null
@@ -266,7 +266,7 @@ function Items({ op, editable, write, locationName }: { op: ImportOperation_Seri
   const [selected, setSelected] = useState<string[]>([])
   const state = (item: ImportItem) => (item.block ? blockText(m, item.block, locationName) : item.duplicate ? duplicateText(m, item.duplicate) : phaseText(m, item.phase))
   const columns: Column<ImportItem>[] = [
-    { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (i) => pathText(i.relativePath), cell: (i) => fileName(pathText(i.relativePath)) },
+    { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (i) => pathText(i.relativePath), cell: (i) => nameText(i.relativePath) },
     { id: "type", header: m.import_column_type(), sortValue: (i) => frameTypeText(m, itemType(i)), cell: (i) => (i.userType ? m.import_type_typed({ type: frameTypeText(m, i.userType) }) : frameTypeText(m, i.classification)) },
     { id: "into", header: m.import_column_into(), truncate: true, sortValue: (i) => (i.destinationPath ? pathText(i.destinationPath) : undefined) ?? null, cell: (i) => <NamedPath m={m} path={(i.destinationPath ? pathText(i.destinationPath) : undefined)} omitted={i.omitted} /> },
     { id: "size", header: m.import_column_size(), align: "right", sortValue: (i) => i.sizeBytes, cell: (i) => formatBytes(i.sizeBytes) },
@@ -324,9 +324,9 @@ function Items({ op, editable, write, locationName }: { op: ImportOperation_Seri
       rows={op.items}
       columns={columns}
       getRowId={(i) => String(i.seq)}
-      rowLabel={(i) => fileName(pathText(i.relativePath))}
+      rowLabel={(i) => nameText(i.relativePath)}
       rowActions={rowActions}
-      selection={editable ? { selected, onChange: setSelected, rowLabel: (i) => fileName(pathText(i.relativePath)) } : undefined}
+      selection={editable ? { selected, onChange: setSelected, rowLabel: (i) => nameText(i.relativePath) } : undefined}
       batchActions={(ids) => [{ submenu: m.import_type_as(), items: TYPES.map((t) => ({ id: `batch-type-${t}`, label: frameTypeText(m, t), run: () => typeAll(ids, t) })) }, ...cameraBatch(ids)]}
       scroll="frame"
       empty={m.import_nothing_to_import()}

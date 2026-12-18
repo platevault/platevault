@@ -42,6 +42,7 @@ import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeT
 import { applyPreviewQuery, inputsQuery, missingInputs, type ProjectHeader, projectWrite } from "./queries"
 import { PreviousTable } from "./previous-panel"
 import { modeText, pathText } from "./words"
+import { componentsKey, pathComponents, pathKey, samePath, textWire } from "@/lib/native-path"
 
 /** The sheet's two reads differ in what Apply would do. */
 function sameBasis(a: ApplyPreview_Serialize, b: ApplyPreview_Serialize): boolean {
@@ -177,7 +178,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
     run: async () => {
       if (!reviewed) return
       setStartFailure(null)
-      const chosen = reviewed.foreign.filter((f) => ticked.includes(pathText(f.path)))
+      const chosen = reviewed.foreign.filter((f) => ticked.includes(pathKey(f.path)))
       const result = await beginApply(
         client,
         {
@@ -211,7 +212,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
     if (next.status !== "success" || !next.data) return
     const latest = next.data
     setReviewed((current) => (current && sameBasis(current, latest) ? latest : current))
-    setTicked((current) => current.filter((path) => latest.foreign.some((f) => pathText(f.path) === path)))
+    setTicked((current) => current.filter((path) => latest.foreign.some((f) => pathKey(f.path) === path)))
   }
   // Retry takes Apply's own path: the dialog's commit settles a run and closes the sheet unless the start failed retryably again.
   const retrying = useRef(false)
@@ -434,7 +435,7 @@ function SheetBody({
             label={m.project_apply_unplaced()}
             rows={preview.foreign}
             columns={foreignColumns}
-            getRowId={(f) => pathText(f.path)}
+            getRowId={(f) => pathKey(f.path)}
             selection={{ selected: ticked, onChange: onTick, rowLabel: (f) => pathText(f.path) }}
           />
         </Section>
@@ -563,25 +564,29 @@ function footprintText(m: Messages, footprint: ApplyPreview_Serialize["footprint
   return `${m.view_footprint_copied({ count: footprint.frames, n: formatCount(footprint.frames) })} · ${formatBytes(footprint.bytes)}${cloned}`
 }
 
-/** The entries' paths under `View/`: an absolute entry path is cut at the Project folder's `View/`. */
-function relativeParts(entry: ViewPlanEntry, preview: ApplyPreview_Serialize): string[] {
-  const parts = pathText(entry.path).split(/[\\/]/).filter((p) => p !== "")
-  const root = preview.projectFolder ? pathText(preview.projectFolder).split(/[\\/]/).filter((p) => p !== "") : []
-  const inside = root.length > 0 && root.every((p, i) => parts[i] === p) ? parts.slice(root.length) : parts
-  return inside[0] === "View" ? inside.slice(1) : inside
+/**
+ * The entry's components under `View/`, split on the native payload: an absolute entry path is cut at the Project folder's `View/`.
+ * Never split display text: on Unix it spells `\` and invalid bytes as escapes, so a split there cuts names apart.
+ */
+function relativeParts(entry: ViewPlanEntry, preview: ApplyPreview_Serialize): NativePathWire[] {
+  const parts = pathComponents(entry.path)
+  const root = preview.projectFolder ? pathComponents(preview.projectFolder).map(componentsKey) : []
+  const inside = root.length > 0 && root.every((key, i) => parts[i] !== undefined && componentsKey(parts[i]!) === key) ? parts.slice(root.length) : parts
+  return inside[0] !== undefined && samePath(inside[0], textWire(inside[0].encoding, "View")) ? inside.slice(1) : inside
 }
 
-/** The new View as folders, each counting the entries directly inside and their bytes (links count 0 B). */
+/** The new View as folders, each counting the entries directly inside and their bytes (links count 0 B). A folder's `path` is its components' lossless key. */
 export function folderTree(entries: readonly ViewPlanEntry[], preview: ApplyPreview_Serialize): ViewFolderNode {
   const root: ViewFolderNode = { name: "View", path: "", entries: 0, bytes: 0, children: [] }
   for (const entry of entries) {
     const parts = relativeParts(entry, preview)
     let node = root
-    for (const name of parts.slice(0, -1)) {
-      const path = node.path === "" ? name : `${node.path}/${name}`
+    for (const part of parts.slice(0, -1)) {
+      const key = componentsKey(part)
+      const path = node.path === "" ? key : `${node.path}/${key}`
       let child = node.children.find((c) => c.path === path)
       if (!child) {
-        child = { name, path, entries: 0, bytes: 0, children: [] }
+        child = { name: pathText(part), path, entries: 0, bytes: 0, children: [] }
         node.children.push(child)
       }
       node = child

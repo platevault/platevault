@@ -25,6 +25,8 @@ import { OutputMasters } from "./output-masters"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, projectWrite } from "./queries"
 import { kindText, pathText } from "./words"
+import { nameText } from "@/lib/path-text"
+import { pathKey, pathName, textWire } from "@/lib/native-path"
 
 export function outputKindText(m: Messages, kind: OutputKind | null): string {
   if (!kind) return "–"
@@ -68,10 +70,6 @@ function kindOf(choice: KindChoice, label: string, was: OutputKind | null): Outp
   }
 }
 
-/** A row's identity: its path's encoding and units, never the lossy display text. */
-function pathKey(path: NativePathWire): string {
-  return `${path.encoding}:${path.payload.join(",")}`
-}
 
 function stateText(m: Messages, file: OutputObservation_Serialize): string {
   return file.state === "settling" ? m.output_refused_writing() : file.state === "unreadable" ? m.status_unreadable() : m.output_settled()
@@ -83,8 +81,7 @@ function stateText(m: Messages, file: OutputObservation_Serialize): string {
  * Windows.
  */
 export function outputName(name: string, like: NativePathWire): NativePathWire {
-  if (like.encoding === "windows-utf16") return { encoding: "windows-utf16", payload: Array.from({ length: name.length }, (_, i) => name.charCodeAt(i)), display: name }
-  return { encoding: "unix-bytes", payload: [...new TextEncoder().encode(name)], display: name }
+  return textWire(like.encoding, name)
 }
 
 /** A compact dropdown inside a table cell; the row's file names it for assistive tech. */
@@ -214,10 +211,10 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
         <CopyToOutputDialog
           projectId={header.id}
           onClose={() => setCopying(false)}
-          run={async (source, name) => {
+          run={async (source, name, label) => {
             // The write refetched the list; a reply patched over it could undo a later rescan.
-            const result = await projectWrite(client, () => library.projectCopyToOutput(header.id, source, outputName(name, source)))
-            if (result.ok) toast({ message: m.output_copied({ name }) })
+            const result = await projectWrite(client, () => library.projectCopyToOutput(header.id, source, name))
+            if (result.ok) toast({ message: m.output_copied({ name: label }) })
             return result
           }}
         />
@@ -287,7 +284,7 @@ function KindChannelDialog({ file, current, busy, start, onClose, run }: { file:
 }
 
 /** Copy to Output…: the file to copy, and its name inside `Output/` (a sub-folder may come first). */
-function CopyToOutputDialog({ projectId, onClose, run }: { projectId: string; onClose: () => void; run: (source: NativePathWire, name: string) => ReturnType<Action["run"]> }) {
+function CopyToOutputDialog({ projectId, onClose, run }: { projectId: string; onClose: () => void; run: (source: NativePathWire, name: NativePathWire, label: string) => ReturnType<Action["run"]> }) {
   const m = useMessages()
   const [source, setSource] = useState<NativePathWire | null>(null)
   const [name, setName] = useState("")
@@ -298,8 +295,13 @@ function CopyToOutputDialog({ projectId, onClose, run }: { projectId: string; on
     else if (picked.data) {
       setPickFailed(null)
       setSource(picked.data)
-      if (name.trim() === "") setName(pathText(picked.data).split(/[\\/]/).pop() ?? "")
+      if (name.trim() === "") setName(nameText(picked.data))
     }
+  }
+  // The suggested name left as it is copies under the source's own native name, which its text may only spell.
+  const nameWire = (picked: NativePathWire, text: string) => {
+    const own = pathName(picked)
+    return own && text === nameText(picked) ? own : outputName(text, picked) // path-key-ok: typed text against the suggested text
   }
   const label = m.project_copy_to_output()
   const confirm: Action = {
@@ -311,7 +313,7 @@ function CopyToOutputDialog({ projectId, onClose, run }: { projectId: string; on
       : name.trim() === ""
         ? { action: m.actions_blocked({ action: label }), reason: m.output_refused_name(), blockers: [] }
         : undefined,
-    run: () => (source ? run(source, name.trim()) : undefined),
+    run: () => (source ? run(source, nameWire(source, name.trim()), name.trim()) : undefined),
   }
   return (
     <FormDialog open onOpenChange={(next) => !next && onClose()} title={label} size="md" confirm={confirm}>

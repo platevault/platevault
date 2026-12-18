@@ -16,7 +16,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Fragment, useState } from "react"
-import { type ActionResult, library, type LibraryCleanupPick, type LibraryCleanupReport, type NativePathWire, type TrashCandidate, type TrashGroup, type TrashGroupOffer, type TrashRefusal } from "@/api/ipc"
+import { type ActionResult, library, type LibraryCleanupPick, type LibraryCleanupReport, type TrashCandidate, type TrashGroup, type TrashGroupOffer, type TrashRefusal } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -31,6 +31,7 @@ import { readError } from "./parts"
 import { homeWrite } from "./queries"
 import { reasonText } from "./words"
 import { pathText } from "@/lib/path-text"
+import { pathKey } from "@/lib/native-path"
 
 // shortcut: mirrors Wrap up's Trash step file rows and kept-in-place notice (projects/wrap-up.tsx), kept local because a feature may not import another; move both into components/domain when they next change together.
 /** Each file an item moves, with the copy a duplicate keeps. */
@@ -64,7 +65,7 @@ function KeptNotice({ kept }: { kept: { path: string; reason: string }[] }) {
 
 const GROUPS = ["rejected_frames", "duplicate_copies"] as const satisfies TrashGroup[]
 
-const pickId = (group: TrashGroup, item: TrashCandidate) => `${group}:${item.id ?? (item.files[0] ? pathText(item.files[0]) : undefined) ?? ""}`
+const pickId = (group: TrashGroup, item: TrashCandidate) => `${group}:${item.id ?? (item.files[0] ? pathKey(item.files[0]) : undefined) ?? ""}`
 
 function groupTitle(m: Messages, offer: TrashGroupOffer | undefined, group: TrashGroup): string {
   const n = offer?.items.length ?? 0
@@ -173,8 +174,6 @@ export function LibraryCleanupDialog({ open, onOpenChange, onReport }: { open: b
   )
 }
 
-/** A path's identity: its native encoding and bytes, which tell apart paths that display alike. */
-const pathKey = (path: NativePathWire) => `${path.encoding}:${path.payload.join(",")}`
 
 /** A settled library clean-up as the Sessions page's notice: what moved, and each item that stayed with why. */
 export function useCleanupReport(report: LibraryCleanupReport | null, onDismiss: () => void): PageNotice | null {

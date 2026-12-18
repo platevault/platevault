@@ -42,7 +42,7 @@ import type { Messages } from "@/lib/i18n"
 import { DeveloperModeSection } from "./developer-mode"
 import { Read } from "./parts"
 import { profilesQuery, scopeKey, settingsWrite, workflowQuery } from "./queries"
-import { pathText } from "@/lib/path-text"
+import { nameText, pathText } from "@/lib/path-text"
 
 const KINDS: readonly ProfileKind[] = ["wbpp", "siril", "seti", "generic"]
 const TOKENS = ["view"] as const
@@ -102,10 +102,9 @@ export function correctionsText(m: Messages, profile: Profile): string {
   }
 }
 
-/** The application name a picked executable names: its last path part without `.app` or `.exe`. */
-export function executableName(path: string): string {
-  const last = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? ""
-  return last.replace(/\.(app|exe)$/i, "")
+/** The application name a picked executable names: its last native path part without `.app` or `.exe`. */
+export function executableName(path: NativePathWire): string {
+  return nameText(path).replace(/\.(app|exe)$/i, "")
 }
 
 /** Two executables are the same by their native components, never by display text. */
@@ -267,7 +266,7 @@ function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile:
     icon: FileSearch,
     run: async () => {
       const picked = await library.libraryPickFile()
-      if (picked.ok && picked.data) set({ executable: picked.data, ...(values.named ? {} : { name: executableName(pathText(picked.data)) }) }, ["executable"])
+      if (picked.ok && picked.data) set({ executable: picked.data, ...(values.named ? {} : { name: executableName(picked.data) }) }, ["executable"])
       return picked
     },
   }

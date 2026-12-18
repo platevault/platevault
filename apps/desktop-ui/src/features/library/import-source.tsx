@@ -38,6 +38,7 @@ import { readError } from "./parts"
 import { devicesQuery, sourcesQuery } from "./queries"
 import { deviceKind, deviceNote, folderName } from "./words"
 import { pathText } from "@/lib/path-text"
+import { pathKey, samePath } from "@/lib/native-path"
 
 /** The source the user picked, with what names it on screen. Whether it is online is read from the current sources, never kept from the pick. */
 export interface ChosenSource {
@@ -58,10 +59,6 @@ export function sourceOffline(spec: ImportSourceSpec | undefined, sources: reado
 
 const sameSpec = (a: ImportSourceSpec | undefined, b: ImportSourceSpec) =>
   a !== undefined && a.kind === b.kind && (a.kind === "saved" ? a.id === (b as { id: string }).id : samePath(a.path, (b as { path: NativePathWire }).path))
-
-function samePath(a: NativePathWire, b: NativePathWire): boolean {
-  return a.encoding === b.encoding && a.payload.length === b.payload.length && a.payload.every((byte, i) => byte === b.payload[i])
-}
 
 export function SourceStep({ chosen, onChoose, editable }: { chosen: ChosenSource | null; onChoose: (source: ChosenSource) => void; editable: boolean }) {
   const m = useMessages()
@@ -94,7 +91,7 @@ export function SourceStep({ chosen, onChoose, editable }: { chosen: ChosenSourc
           label={m.import_removable_devices()}
           rows={devices.data ?? []}
           columns={deviceColumns}
-          getRowId={(d) => pathText(d.root)}
+          getRowId={(d) => pathKey(d.root)}
           rowLabel={(d) => d.name}
           primaryRowAction={(d) => {
             const source: ChosenSource = { spec: { kind: "folder", path: d.root }, label: d.name }

@@ -27,7 +27,7 @@ import { cn } from "@/lib/utils"
 /** One folder of a View, as the next Apply builds it. */
 export interface ViewFolderNode {
   name: string
-  /** Path under `View/`; "" for the root. */
+  /** The folder's identity under `View/` (never shown); "" for the root. */
   path: string
   /** Entries directly inside. */
   entries: number

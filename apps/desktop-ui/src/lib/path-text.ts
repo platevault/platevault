@@ -8,6 +8,7 @@
  * Windows: `\` is the separator and stays `\`, except where the next text would start like an escape; then it reads `\\`.
  */
 import type { NativePathWire } from "@/api/ipc"
+import { pathName } from "./native-path"
 
 type Tok = { text: string; esc: boolean; slash: boolean }
 
@@ -74,4 +75,10 @@ export function pathText(path: NativePathWire): string {
   if ((windows ? WINDOWS_PLAIN : UNIX_PLAIN).test(path.display)) return path.display
   const toks = path.display.includes("\uFFFD") ? (windows ? windowsToks(path.payload) : unixToks(path.payload)) : Array.from(path.display, (ch) => char(ch, windows))
   return toks.map((tok, i) => (tok.slash && (toks[i + 1]?.esc || toks[i + 1]?.slash || toks[i + 1]?.text === "u") ? "\\\\" : tok.text)).join("")
+}
+
+/** The text of a path's last component, split on the native payload; a path with none reads whole. */
+export function nameText(path: NativePathWire): string {
+  const name = pathName(path)
+  return pathText(name ?? path)
 }

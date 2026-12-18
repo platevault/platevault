@@ -83,4 +83,49 @@ describe("every native path on screen goes through pathText", () => {
       )
     expect(offenders).toEqual([])
   })
+
+  // Text that names a path keys, compares, dedupes or splits it nowhere: `pathKey`, `samePath`, `componentsKey` and `pathComponents` do.
+  const TEXT = String.raw`\b(?:pathText|nameText)\(`
+  const KEYED = [
+    String.raw`getRowId[=:]\s*\{?\s*\([^)]*\)\s*=>[^,}]*` + TEXT,
+    String.raw`\bkey=\{[^}]*` + TEXT,
+    String.raw`\bkey:\s*(?:\x60[^\x60]*)?` + TEXT,
+    String.raw`(?:Id|Key|id|key)\s*=\s*\([^)]*\)[^=\n]*=>[^\n]*` + TEXT,
+    String.raw`\[\s*` + TEXT + String.raw`[^\]]*,`,
+    String.raw`\.(?:has|get|set|add|delete|includes|indexOf)\(\s*` + TEXT,
+    String.raw`(?:===|!==)\s*` + TEXT,
+    TEXT + String.raw`[^()]*(?:\([^()]*\))?[^()]*\)\s*(?:===|!==|\.split\()`,
+    String.raw`hashKey\([^\n]*` + TEXT,
+  ].map((source) => new RegExp(source))
+
+  const keyedBy = (line: string) => !line.includes("path-key-ok") && KEYED.some((re) => re.test(line))
+
+  it("keys, compares and splits a path by its native payload, never by its text", () => {
+    const offenders = files(SRC).flatMap((file) =>
+      readFileSync(file, "utf8")
+        .split("\n")
+        .flatMap((line, i) => (keyedBy(line) ? [`${relative(SRC, file)}:${i + 1}: ${line.trim()}`] : [])),
+    )
+    expect(offenders).toEqual([])
+  })
+
+  it("catches each way a path's text can become its identity", () => {
+    for (const line of [
+      "getRowId={(f) => pathText(f.path)}",
+      "getRowId: (d) => nameText(d.path),",
+      "<p key={pathText(path)}>",
+      "{ key: `${r.id}:${pathText(e.path)}`, path }",
+      "const entryId = (e: CleanUpEntry) => pathText(e.path)",
+      "new Map(xs.map((f) => [pathText(f.path), f]))",
+      "ticked.includes(pathText(f.path))",
+      "seen.has(nameText(p))",
+      "(f) => pathText(f.path) === path",
+      "a === pathText(b)",
+      "pathText(path).split(/[\\\\/]/)",
+      "hashKey([pathText(p)])",
+    ])
+      expect(keyedBy(line), line).toBe(true)
+    for (const line of ["cell: (f) => pathText(f.path), sortValue: (f) => pathText(f.path)", "{ key: pathKey(r.path), path: pathText(r.path) }", "[a.id, nameText(a.relativePath)]"])
+      expect(keyedBy(line), line).toBe(false)
+  })
 })

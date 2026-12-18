@@ -15,6 +15,7 @@ import { readFailureMessage } from "@/components/app/run-result"
 import type { Messages } from "@/lib/i18n"
 import { previousItemsQuery, projectWrite } from "./queries"
 import { pathText } from "./words"
+import { pathKey } from "@/lib/native-path"
 
 export function previousReason(m: Messages, item: PreviousItem_Serialize): string {
   if (item.review === "kept") return m.project_previous_kept()
@@ -64,7 +65,7 @@ export function PreviousTable({ projectId, items, actions = true, after }: { pro
       label={m.project_previous_title()}
       rows={[...items]}
       columns={columns}
-      getRowId={(r) => pathText(r.path)}
+      getRowId={(r) => pathKey(r.path)}
       rowLabel={(r) => pathText(r.path)}
       rowActions={(r) => (actions ? previousActions(m, client, projectId, r, after) : [])}
       empty={m.view_previous_empty()}

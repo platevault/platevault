@@ -19,7 +19,7 @@ import type {
 } from "@/api/ipc"
 import { formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { pathText } from "@/lib/path-text"
+import { nameText, pathText } from "@/lib/path-text"
 
 /** Where a session's intake stands, as the library's admission says: the step it still needs, else Ready. */
 export function admissionReadiness(admission: SessionAdmission_Serialize): SessionReadiness {
@@ -181,7 +181,7 @@ export function duplicateText(m: Messages, duplicate: ImportDuplicate): string {
   }
 }
 
-/** The last segment of a picked folder: the name it suggests. */
+/** The last segment of a picked folder, split on the native payload: the name it suggests. */
 export function folderName(path: NativePathWire): string {
-  return pathText(path).split(/[\\/]/).filter(Boolean).at(-1) ?? pathText(path)
+  return nameText(path)
 }

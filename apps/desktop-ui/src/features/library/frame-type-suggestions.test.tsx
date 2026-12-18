@@ -23,7 +23,7 @@ afterEach(() => {
   setLocale(DEFAULT_LOCALE)
 })
 
-const asset = (id: string, name: string) => ({ id, relativePath: { encoding: "unix-bytes", payload: [], display: `night/${name}` } }) as unknown as Asset
+const asset = (id: string, name: string) => ({ id, relativePath: { encoding: "unix-bytes", payload: [...new TextEncoder().encode(`night/${name}`)], display: `night/${name}` } }) as unknown as Asset
 
 const ASSETS = [asset("a1", "flat_001.fits"), asset("a2", "light_001.fits"), asset("a3", "dwarf_001.fits"), asset("a4", "broken.fits")]
 

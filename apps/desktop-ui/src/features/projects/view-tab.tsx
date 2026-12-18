@@ -43,6 +43,7 @@ import { PreviousPanel } from "./previous-panel"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, previousItemsQuery, projectWrite } from "./queries"
 import { modeText, pathText, reasonText } from "./words"
+import { pathKey } from "@/lib/native-path"
 
 export function ViewTab({ header, chrome, search, developerMode }: ProjectTabProps) {
   const m = useMessages()
@@ -181,7 +182,7 @@ function ApplyReportView({ report, dismiss, retry }: { report: ApplyReport_Seria
       ) : null}
       {failedForeign.length > 0 ? <p>{m.view_apply_foreign_failed({ count: failedForeign.length })}</p> : null}
       {report.keptMissing.map((path) => (
-        <p key={pathText(path)}>{m.op_apply_kept_missing({ path: pathText(path) })}</p>
+        <p key={pathKey(path)}>{m.op_apply_kept_missing({ path: pathText(path) })}</p>
       ))}
       {failures.length > 0 ? <BoxTable label={m.view_apply_failures()} rows={failures} columns={columns} getRowId={(r) => r.id} /> : null}
       {retry ? <ActionButton action={{ id: "retry-apply", label: m.verb_retry(), run: retry }} /> : null}

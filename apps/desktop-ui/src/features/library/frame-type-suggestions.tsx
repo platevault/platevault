@@ -21,7 +21,7 @@ import type { Action, Column } from "@/components/app/contracts"
 import { Section } from "@/components/app/page"
 import { ScrollRegion } from "@/components/app/scroll-region"
 import { StatusBadge } from "@/components/app/status"
-import { fileName } from "@/lib/format"
+import { nameText } from "@/lib/path-text"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
 
@@ -66,7 +66,7 @@ export function FrameTypeSuggestions({ sessionId, assets }: { sessionId: string;
   const m = useMessages()
   const [requested, setRequested] = useState(false)
   const result = useQuery({ ...libraryQuery("suggestFrameType", sessionId), enabled: requested })
-  const names = new Map(assets.map((a) => [a.id, fileName(a.relativePath.display)]))
+  const names = new Map(assets.map((a) => [a.id, nameText(a.relativePath)]))
   const rows = result.data?.frames ?? []
   const nameOf = (row: FrameSuggestionRow) => names.get(row.assetId) ?? row.assetId
   // A read: it runs the pass again when asked again, and writes nothing.

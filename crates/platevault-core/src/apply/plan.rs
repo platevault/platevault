@@ -733,8 +733,9 @@ fn pin_folder(folder: &Path, pin: &HashSet<EntrySource>) -> PathBuf {
     files.sort();
     let digest = Sha256::digest(files.join("\n").as_bytes());
     let tag = hex::encode(&digest[..4]);
-    let name = folder.file_name().map(|name| name.to_string_lossy().into_owned());
-    folder.with_file_name(format!("{}_{tag}", name.unwrap_or_default()))
+    let mut name = folder.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    name.push(format!("_{tag}"));
+    folder.with_file_name(name)
 }
 
 /// One lit session's dark folder in the current layout, in the layout

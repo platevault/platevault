@@ -15,7 +15,7 @@ const G1 = "g1"
 const S1 = "s1"
 const S2 = "s2"
 const RAW = "raw-flats"
-const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [], display })
+const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
 
 function inputs(): ProjectInputs_Serialize {
   const member = (sessionId: string) => ({ sessionId, groupId: G1, placement: "framing" as const, targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z" })

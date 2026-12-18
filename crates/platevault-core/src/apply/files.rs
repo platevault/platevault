@@ -1727,4 +1727,82 @@ mod tests {
         let pin = snapshot(&root, &path, &basis, sha256.as_deref(), true);
         assert!(pin.is_ok(), "a pin's recorded bytes hold it: {pin:?}");
     }
+
+    /// Paths as the sheet sends the ticked ones back: the wire's `display` is
+    /// replaced by one string, so only the native payload tells them apart.
+    fn through_the_wire(paths: &[NativePath]) -> Vec<NativePath> {
+        let mut wire = serde_json::to_value(paths).unwrap();
+        for path in wire.as_array_mut().unwrap() {
+            path["display"] = "same".into();
+        }
+        serde_json::from_value(wire).unwrap()
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+
+        /// Review of PR 2396 round 8: any two native paths, Unix bytes or
+        /// Windows units, stay two through the IPC wire and back, whatever
+        /// their display text.
+        #[test]
+        fn distinct_native_paths_stay_distinct_on_the_wire(
+            unix in proptest::collection::btree_set(proptest::collection::vec(proptest::prelude::any::<u8>(), 0..6), 1..6),
+            windows in proptest::collection::btree_set(proptest::collection::vec(proptest::prelude::any::<u16>(), 0..6), 1..6),
+        ) {
+            let found: Vec<NativePath> = unix
+                .iter()
+                .map(|bytes| NativePath::UnixBytes(bytes.clone()))
+                .chain(windows.iter().map(|units| NativePath::WindowsUtf16(units.clone())))
+                .collect();
+            let back = through_the_wire(&found);
+            proptest::prop_assert_eq!(&back, &found);
+            let distinct: BTreeSet<_> = back.into_iter().collect();
+            proptest::prop_assert_eq!(distinct.len(), unix.len() + windows.len());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
+
+        /// Review of PR 2396 round 8: folders whose names differ in any byte
+        /// (`FE` against the literal `\xFE` among them) are each read as
+        /// their own foreign file and stay so through the wire and back.
+        #[test]
+        fn distinct_unix_folders_stay_distinct_through_apply(
+            names in proptest::collection::btree_set(
+                proptest::collection::vec(
+                    proptest::sample::select(vec![b'\\', b'x', b'F', b'E', b'a', b'.', 0xfe, 0xff, 0xef, 0xbb, 0xbf]),
+                    1..5,
+                ),
+                1..5,
+            ),
+        ) {
+            use std::os::unix::ffi::OsStrExt;
+            let names: Vec<Vec<u8>> = names.into_iter().filter(|name| name != b"." && name != b"..").collect();
+            let temp = tempfile::tempdir().unwrap();
+            let view = temp.path().join("View");
+            fs::create_dir(&view).unwrap();
+            for name in &names {
+                let folder = view.join(std::ffi::OsStr::from_bytes(name));
+                fs::create_dir(&folder).unwrap();
+                fs::write(folder.join("light.fits"), name).unwrap();
+            }
+            let found: Vec<crate::ForeignFile> = foreign_files(&view, &BTreeSet::new())
+                .unwrap()
+                .into_iter()
+                .map(|(path, evidence)| crate::ForeignFile { path: NativePath::from_path(&path), evidence })
+                .collect();
+            let sheet: Vec<crate::ForeignFile> =
+                serde_json::from_value(serde_json::to_value(&found).unwrap()).unwrap();
+            proptest::prop_assert_eq!(&sheet, &found);
+            let ticked: Vec<NativePath> = sheet.into_iter().map(|file| file.path).collect();
+            let back: BTreeSet<NativePath> = through_the_wire(&ticked).into_iter().collect();
+            let expected: BTreeSet<NativePath> = names
+                .iter()
+                .map(|name| NativePath::UnixBytes([name.as_slice(), b"/light.fits"].concat()))
+                .collect();
+            proptest::prop_assert_eq!(back, expected);
+        }
+    }
 }

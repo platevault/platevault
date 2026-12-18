@@ -13,7 +13,7 @@ import { useQuery } from "@tanstack/react-query"
 import { useMemo, useState } from "react"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
-import type { NativePathWire } from "@/api/ipc"
+import { pathKey } from "@/lib/native-path"
 import type { MenuItem } from "@/components/app/contracts"
 import { announce } from "@/components/app/feedback"
 import type { DetailSection } from "@/components/templates/detail-page"
@@ -30,7 +30,7 @@ const WIDE: HomeSectionId = "home-open"
 const LEFT = 3
 
 /** A library's identity: its data location's native encoding and bytes, which tell apart folders that display alike. */
-export const libraryKey = (location: NativePathWire) => `${location.encoding}:${location.payload.join(",")}`
+export const libraryKey = pathKey
 export const homeOrderKey = (library: string) => KEY_PREFIX + library
 
 /** Orders storage refused, per library: they last until the window reloads. */

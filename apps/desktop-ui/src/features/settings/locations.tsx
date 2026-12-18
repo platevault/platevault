@@ -60,7 +60,8 @@ import type { Messages } from "@/lib/i18n"
 import { useMakeDefault } from "./archive-default"
 import { readError } from "./parts"
 import { footprintsQuery, invalidateSettingsReads, isConflict, locationsQuery, type ScanHistory, scanHistoryQuery, scopeKey, settingsWrite } from "./queries"
-import { pathText } from "@/lib/path-text"
+import { nameText, pathText } from "@/lib/path-text"
+import { pathKey } from "@/lib/native-path"
 
 export const ROLES: readonly LocationRole[] = ["captures", "calibration", "results"]
 
@@ -338,11 +339,8 @@ export function locationColumns(m: Messages, { role, space = false, frames = fal
   ]
 }
 
-/** The last segment of a picked folder: the display name it suggests. */
-function folderName(path: NativePathWire): string {
-  const parts = pathText(path).split(/[\\/]/).filter(Boolean)
-  return parts.at(-1) ?? pathText(path)
-}
+/** The last segment of a picked folder, split on the native payload: the display name it suggests. */
+const folderName = nameText
 
 /** Run the native folder picker; Cancel resolves `null` and nothing else happens. */
 export async function pickFolder(onPicked: (path: NativePathWire) => void) {
@@ -563,7 +561,7 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
   }
   // Each View entry placing a copy here, by the entry's own path in the View and the Project whose View it is.
   const viewEntries = (reviewed?.references.filter((r) => r.kind === "view") ?? []).flatMap((r) =>
-    (r.entries ?? []).map((e) => ({ key: `${r.id}:${pathText(e.path)}`, path: pathText(e.path), project: r.name })),
+    (r.entries ?? []).map((e) => ({ key: `${r.id}:${pathKey(e.path)}`, path: pathText(e.path), project: r.name })),
   )
   const viewEntriesValue = !reviewed ? (
     review.isError ? m.home_read_failed() : "–"

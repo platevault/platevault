@@ -45,11 +45,11 @@ import { KeyValueList } from "@/components/app/data"
 import { Notice, type PageNotice, toast } from "@/components/app/feedback"
 import { NumberField, SelectField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
-import { fileName, formatDateTime, formatNight, zoneAbbreviation } from "@/lib/format"
+import { formatDateTime, formatNight, zoneAbbreviation } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { readFailure, windowText } from "./parts"
 import { libraryQueryWhen, reminderLeadTimeQuery, reminderStatusQuery, sitesQuery, targetsWrite } from "./queries"
-import { pathText } from "@/lib/path-text"
+import { nameText } from "@/lib/path-text"
 
 type LeadUnit = "minutes" | "hours" | "days"
 const UNIT_MINUTES: Record<LeadUnit, number> = { minutes: 1, hours: 60, days: 1440 }
@@ -389,7 +389,7 @@ export function ExportCalendarDialog({ selection, open, onOpenChange }: { select
         run: async () => {
           if (!reviewed) return
           const result = await targetsWrite(client, () => library.planningExportCalendar(selection, reviewed.snapshotDigest))
-          if (result.ok && result.data?.saved) toast({ message: m.plan_exported_calendar({ file: fileName(pathText(result.data.path)) }) })
+          if (result.ok && result.data?.saved) toast({ message: m.plan_exported_calendar({ file: nameText(result.data.path) }) })
           return result
         },
       }}
@@ -430,7 +430,7 @@ export function ExportPlanCalendarDialog({ query, open, onOpenChange }: { query:
         run: async () => {
           if (!reviewed) return
           const result = await targetsWrite(client, () => library.planningExportPlanCalendar(query, reviewed.snapshotDigest))
-          if (result.ok && result.data?.saved) toast({ message: m.plan_exported_calendar({ file: fileName(pathText(result.data.path)) }) })
+          if (result.ok && result.data?.saved) toast({ message: m.plan_exported_calendar({ file: nameText(result.data.path) }) })
           return result
         },
       }}

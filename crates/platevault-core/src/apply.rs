@@ -1172,16 +1172,17 @@ fn folder_blockers(inputs: &ApplyInputs, folder: &Path, blockers: &mut Vec<Apply
     }
     if inputs.installed.is_none() {
         let occupied = fs::read_dir(folder).into_iter().flatten().flatten().any(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            !matches!(
-                name.as_ref(),
-                layout::PROCESSING_FOLDER
-                    | layout::OUTPUT_FOLDER
-                    | VIEW_BUILDING_FOLDER
-                    | VIEW_PREVIOUS_FOLDER
-                    | VIEW_KEPT_FOLDER
-            )
+            // Matched on the native name: a name that is no text is never a reserved one.
+            !entry.file_name().to_str().is_some_and(|name| {
+                matches!(
+                    name,
+                    layout::PROCESSING_FOLDER
+                        | layout::OUTPUT_FOLDER
+                        | VIEW_BUILDING_FOLDER
+                        | VIEW_PREVIOUS_FOLDER
+                        | VIEW_KEPT_FOLDER
+                )
+            })
         });
         if occupied {
             blockers
