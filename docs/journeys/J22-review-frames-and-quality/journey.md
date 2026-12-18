@@ -1,7 +1,7 @@
 ---
 id: J22
 title: Review session frames and record quality decisions
-version: 8
+version: 9
 status: draft
 last_reviewed: 2026-10-03
 actors: [primary-user]
@@ -36,6 +36,7 @@ moves or trashes no source file.
 - P5: For one named 18 Sep Ha frame, a backup of its original bytes and nanosecond mtime, and a replacement file of identical size with different pixel bytes, both kept outside PlateVault.
 - P6: For one named 26 Sep OIII frame that P3 names, a backup of its original bytes and nanosecond mtime and a same-size variant with different pixel bytes, both kept outside PlateVault.
 - P7: Two named 28 Sep Ha frames, F1 and F2, adjacent in the default list order.
+- P8: Fixture values for S7c. One 24 Sep Ha frame, F-nan, has 12 NaN samples and a masked region of 40 samples, each at a recorded pixel position. Its other samples are valid. The P4 manifest lists it.
 
 ## Steps
 
@@ -44,7 +45,7 @@ moves or trashes no source file.
 - **Do:** Open the `30 Sep` session's Review step in intake and read the status line. Click **Measure frames**.
 - **Expect:** Frame review opens in the table view. The frame table sits at the top across the full width at about 8 rows. The preview, with its histogram and star cutouts, fills the rest, and the plots run across the session in the bottom strip. Every measurement column reads Not measured, and the status line reads `48 frames shown of 48` and "48 frames not measured." beside **Measure frames**. After the click it announces "Measuring 48 frames, the current frame first.", **Cancel** replaces **Measure frames**, and progress shows in the status line as native measurements are computed.
 - **Expect (negative):** Opening Review starts no measurement; only **Measure frames** does.
-- **Trace:** LIB-FR-20 · PIX-FR-01, PIX-FR-10, PIX-FR-18 · PIX-AC-01 · D-W78, D-W94
+- **Trace:** LIB-FR-20 (primary) · PIX-FR-01, PIX-FR-10, PIX-FR-18 · PIX-AC-01 · D-W78, D-W94
 
 ### S2 — Inspect a frame while measurement runs {#S2}
 
@@ -76,8 +77,8 @@ moves or trashes no source file.
 
 ### S5a — Switch views and table heights {#S5a}
 
-- **Do:** With the table at about 8 rows, drag its handle to about 12 rows. Press **T** three times. Press **G**, then return to the table view.
-- **Expect:** The first **T** shows the one-line filmstrip with thumbnails, the second the full-height table, and the third the table at the dragged 12-row height. **G** shows the grid of thumbnails. The table, filmstrip and grid show the same frame as current, and the plots and preview show that frame. The grid shows a pending state for any thumbnail not yet decoded.
+- **Do:** With the table at about 8 rows, drag its handle to about 12 rows. Press **T** three times. Press **V**, then return to the table view.
+- **Expect:** The first **T** shows the one-line filmstrip with thumbnails, the second the full-height table, and the third the table at the dragged 12-row height. **V** shows the grid of thumbnails. The table, filmstrip and grid show the same frame as current, and the plots and preview show that frame. The grid shows a pending state for any thumbnail not yet decoded.
 - **Expect (negative):** Decoding a thumbnail starts no built-in measurement, and no thumbnail value is used as a measurement.
 - **Trace:** flow D2 · PIX-FR-02, PIX-FR-10, PIX-FR-11, PIX-FR-12 · PIX-AC-07, PIX-AC-15 · D-W22, D-W40
 
@@ -115,6 +116,13 @@ moves or trashes no source file.
 - **Expect (negative):** The corner inspector starts no measurement and changes no quality state or membership. A tile's FWHM and eccentricity values do not change with the display stretch.
 - **Trace:** flow D2 · PIX-FR-03, PIX-FR-05 · HARNESS-V5-FEEDBACK-R1.md §D "Corner inspector" · prototype d-review/corners.tsx
 
+### S7c — Inspect a frame with invalid and masked samples {#S7c}
+
+- **Do:** Open F-nan (P8) in frame review. Press **Z** to zoom to 1:1 at each recorded position of its invalid samples and of its masked region, and read the frame's measurements.
+- **Expect:** F-nan's invalid and masked samples stay inspectable at their recorded positions. No measurement of F-nan comes from a plausible value that replaced a sample.
+- **Expect (negative):** Opening F-nan changes no quality state or membership, and the source bytes still match P4.
+- **Trace:** PIX-FR-09 (primary) · PIX-AC-08 · D03
+
 ### S8 — Reject the six trailed frames {#S8}
 
 - **Do:** Open NGC 7000's Target page, read its OIII integration, and return to the `30 Sep` session's Review step. Press **⌥1** to list every frame. Make each of the six trailed 30 Sep frames current in turn and press **X**. Then read NGC 7000's Target page again and return to the session's Review step.
@@ -141,14 +149,14 @@ moves or trashes no source file.
 - **Do:** Press **⌥4** to list the 42 Unreviewed frames in `30 Sep`, select all with **⌘A**, press **P**, and confirm the bulk mark. Choose **Finish review**, then add the Ready `30 Sep` session to Project `NGC 7000 HOO` from its session row.
 - **Expect:** The confirmation names 42 frames. After confirming, those frames read Picked (library Usable), and the six rejected frames remain Unusable. **Finish review** makes the session Ready. Only after the user adds it does it join the Project; its 42 Usable frames contribute 3h 30m of OIII, and its six Unusable frames are visibly excluded from the Project's inputs.
 - **Expect (negative):** No session joins the Project before the user adds it. Reviewing, marking frames and adding the session moves no source file and sends nothing to the OS Trash.
-- **Trace:** LIB-FR-20, LIB-FR-23 · PIX-FR-14, PIX-FR-18, PIX-AC-20, PIX-AC-21 · PRJ-FR-08, PRJ-FR-09 · VSEL-FR-03, VSEL-FR-15 · D-W78, D-W79, D-W94, D-W96, D-W105, D-W118
+- **Trace:** LIB-FR-20 (primary), LIB-FR-23 · PIX-FR-14, PIX-FR-18, PIX-AC-20, PIX-AC-21 · PRJ-FR-08, PRJ-FR-09 · VSEL-FR-03, VSEL-FR-15 · D-W78, D-W79, D-W94, D-W96, D-W105, D-W118
 
 ### S11 — Check that the Project's frames are all reviewed {#S11}
 
 - **Do:** Open Project `NGC 7000 HOO` and read its Sessions step. Then open Sessions filtered to **Needs review**.
 - **Expect:** The Sessions step lists five Ready sessions, 18, 24, 26, 28 and 30 Sep, with 208 included frames, and the six Unusable 30 Sep frames show as excluded. Ha reads `9h 15m in project` and OIII reads `8h 05m in project`. **Needs review** lists none of the five, because a Ready session has no Unreviewed frame left to mark.
 - **Expect (negative):** No included frame reads Unreviewed. Reading the Project marks no frame and opens no confirmation, and the Project's View changes only through Apply.
-- **Trace:** PRJ-FR-04, PRJ-FR-08 · LIB-FR-17, LIB-FR-20 · PIX-FR-14 · D-W78, D-W96
+- **Trace:** PRJ-FR-04 (primary), PRJ-FR-08 · LIB-FR-17, LIB-FR-20 · PIX-FR-14 · D-W78, D-W96
 
 ### S11a — Cull with hotkeys {#S11a}
 
@@ -162,7 +170,7 @@ moves or trashes no source file.
 - **Do:** On F2 open the frame menu and inspect the available quality actions. Open Project `NGC 7000 HOO` and inspect its Sessions step.
 - **Expect:** The frame menu offers only the library-wide P, X and U quality actions and no Project-scoped reject or clear action. The Project Sessions step lists changes to its inputs with their source; the View remains unchanged until Apply.
 - **Expect (negative):** No Project-only quality state or quality control changes the Project's totals. No file moves or goes to the OS Trash.
-- **Trace:** PIX-FR-14 · LIB-FR-20 · VSEL-FR-12 · PRJ-FR-08 · D-W78, D-W79, D-W94, D-W100
+- **Trace:** PIX-FR-14 (primary) · LIB-FR-20 · VSEL-FR-12 · PRJ-FR-08 · D-W78, D-W79, D-W94, D-W100
 
 ### S12 — Meet a goal without closing the Project {#S12}
 
@@ -173,7 +181,7 @@ moves or trashes no source file.
 
 ### S13 — Reject a frame in the grid and pick it again {#S13}
 
-- **Do:** Reopen the Ready 28 Sep session's Review step. Press **G**, make F1 current and press **X**, then press **⌥3**. Return to the table view. Leave Review, reopen the 28 Sep session's Review step, make F1 current and press **P**.
+- **Do:** Reopen the Ready 28 Sep session's Review step. Press **V**, make F1 current and press **X**, then press **⌥3**. Return to the table view. Leave Review, reopen the 28 Sep session's Review step, make F1 current and press **P**.
 - **Expect:** In the grid, **X** applies at once: F1 reads "Rejected · Library" in the session, and its library quality changes immediately. The open Project shows a pending removal labelled with its source, while the View stays unchanged until Apply. **⌥3** lists F1, the session's only rejected frame. The table and grid keep the same selection, current frame, filter and sort; cached thumbnails show no pending state. After Review is reopened, **P** makes F1 Picked again, and the Project's pending removal for F1 clears.
 - **Expect (negative):** There is no Project-only rejection, run draft, or saved membership revision. The library rejection does not change the View before Apply, and no file moves.
 - **Trace:** PIX-FR-11 (primary), PIX-FR-12, PIX-FR-13, PIX-FR-14, PIX-FR-18 · PIX-AC-12, PIX-AC-16 · LIB-FR-20 · VSEL-FR-12, VSEL-FR-15 · PRJ-FR-04 · D-W78, D-W79, D-W100
@@ -197,21 +205,21 @@ moves or trashes no source file.
 - **Do:** Read `NGC 7000 HOO`'s pending count. Outside PlateVault, overwrite the P5 frame with its replacement and restore its recorded mtime. Open NGC 7000 and read its usable Ha integration. Index `Astro-T7 captures` again, then reopen the 18 Sep session's Review step and click **Measure frames**. Open `NGC 7000 HOO`, read its Sessions step and pending count, then open **Apply…** and close it without applying.
 - **Expect:** Before the rescan, usable Ha still reads 9h 15m, with the last-verified label it had before this step. After the rescan completes, the frame reads ChangedContent with its previous Picked decision kept as history, and it is listed under the ChangedContent filter. NGC 7000 usable Ha integration reads 9h 10m, labelled as verified at this rescan. In frame review its cached values never read valid, its imported S14 values show as history, its thumbnail is decoded again, and it reads Not measured until **Measure frames**. Then it is measured again from its current bytes, and the earlier cached values show as history for the earlier content. 18 Sep reads Needs review in Sessions and on the Project's Sessions step, and the Project's Apply waits for it.
 - **Expect (negative):** Opening NGC 7000 starts no rehash. The frame counts as neither Usable nor Unreviewed after the rescan. No quality decision is recorded. The byte change adds no pending change: the Project's pending count reads as it did before the overwrite.
-- **Trace:** flow D1 · LIB-FR-09, PIX-FR-01, PIX-FR-06, PIX-FR-12 · LIB-AC-14, LIB-AC-36, PIX-AC-10 · root FR-017 · D10, D19, D-W140 · J19/G4
+- **Trace:** flow D1 · LIB-FR-09 (primary), PIX-FR-01, PIX-FR-06, PIX-FR-12. LIB-AC-14, LIB-AC-36, PIX-AC-10. root FR-017 · D10, D19, D-W140 · J19/G4
 
 ### S15b — Restore the reviewed bytes {#S15b}
 
 - **Do:** Restore the P5 frame's original bytes and recorded mtime, index `Astro-T7 captures` again, and reopen the Ready session's Review step. Open `NGC 7000 HOO`, then open **Apply…** and close it without applying.
 - **Expect:** The rehash matches the reviewed digest. The frame reads Picked, NGC 7000 usable Ha integration reads 9h 15m, its earlier cached values read valid again, and its imported values read content unverified again. No Closed or Archived Project changes. 18 Sep reads Ready again, and the Project's Apply no longer waits for it.
 - **Expect (negative):** The restoration records no new quality decision. Source bytes equal P4 again.
-- **Trace:** flow D1 · LIB-FR-09, PIX-FR-01 · LIB-AC-14, LIB-AC-36 · D-W140 · J19/G4
+- **Trace:** flow D1 · LIB-FR-09 (primary), PIX-FR-01 · LIB-AC-14, LIB-AC-36 · D-W140 · J19/G4
 
 ### S16 — Restart with a pending Project change {#S16}
 
 - **Do:** Reopen Review on Ready session `28 Sep`, press **X** on one included frame, and quit PlateVault. Relaunch, open Project `NGC 7000 HOO` and inspect its Sessions step. Reopen the session's Review and press **P** on that frame.
 - **Expect:** After relaunch, the frame still reads "Rejected · Library" and the Project Sessions step retains the pending removal labelled with the Library rejection as its source. The View has not changed. After **P**, the frame reads Picked and the pending removal clears.
 - **Expect (negative):** The library quality decision is not an unsaved draft and needs no Resume or Discard. The frame's file stays on disk, and the Project View changes only through Apply.
-- **Trace:** LIB-FR-20 · PIX-FR-14, PIX-FR-18 · VSEL-FR-12, VSEL-FR-13, VSEL-FR-15 · D-W78, D-W79, D-W100
+- **Trace:** LIB-FR-20 (primary) · PIX-FR-14, PIX-FR-18 · VSEL-FR-12, VSEL-FR-13, VSEL-FR-15 · D-W78, D-W79, D-W100
 
 ## Success criteria
 
@@ -231,7 +239,7 @@ moves or trashes no source file.
 
 - G1: Not validated: the rebuilt application does not exist. Product behavior follows the harness v5 design (`apps/prototype/design/HARNESS-V5-IA.md` S6 and Fix pass, `HARNESS-V5-FEEDBACK-R1.md` Copy rules and §D, on `ui-harness-v5` @ b5e813a5, and Round 6 @ 4f470775), the specs and the defaults set in decisions D02, D03, D08, D10 and D19 and workflow decisions D-W13, D-W14, D-W15, D-W22, D-W40, D-W42, D-W44, D-W53, D-W54 and D-W66. No implementation has been validated against them.
 - G2: Unresolved implementation qualification: numerical measurement methods, metric set, masks, saturation, background, aperture and tolerances need fixture qualification in PIX planning (D03). The P2 fixture is mono, so CFA inspection as the recorded mosaic plane (D03) is not exercised. Blocks readiness.
-- G3: Out of scope for this journey: no fixture holds NaN, infinity or masked samples, so PIX-AC-08's invalid-sample evidence is not exercised. Blocks readiness until covered by a step or a journey.
+- G3: Out of scope for this journey: no fixture holds infinity samples, so that part of PIX-AC-08 is not exercised. S7c covers NaN and masked samples with the fixture values of P8. The plate shows no mask or invalid counts yet (specs/067-frame-review/plan.md, astro_plan-wmu9r), so S7c asserts the contract and not a built display. Blocks readiness until covered by a step or a journey.
 - G4: Out of scope for this journey: a frame shared by two Projects and its library-wide Rejected state in both (PIX-AC-12) are not observed, because the fixture has one NGC 7000 Project. A Ready session added with library-Unusable frames visibly excluded (VSEL-AC-13) is not exercised. Blocks readiness until covered by a step or a journey.
 - G5: Out of scope for this journey: no frame is trashed before this journey. J34/S7 covers a Trashed frame's absence from frame review (PIX-AC-19). Mosaic panel progress and the panel map are not exercised. Blocks readiness until covered by a step or a journey.
 - G6: (dissolved 2026-10-12): answered by Round 6 "Reject is library-wide by default"; S8, S9, S10, S13 and S16 now assert X as the way a frame leaves the run: it reads "Rejected · Library" (library Unusable), leaves the draft at once, stays on disk, and U or P brings it back, while "Reject for this Project only" stays in the frame menu (S11b, S13).
@@ -266,3 +274,6 @@ moves or trashes no source file.
 - **Δ8** 2026-10-20 · S15a, S15b, +SC11, +G11 · behavior-change
   A frame whose bytes change after review puts its session back to Needs review, and the holding Project's Apply waits, with no pending change, until the frame is reconfirmed or its reviewed bytes return. S15b observes the bytes returning, and G11 records reconfirmation as not observed.
   Evidence: D-W140 (owner's answer, 2026-10-20) in PR #1855, LIB-FR-09, LIB-AC-36 · by: Main (intent-gated)
+- **Δ9** 2026-12-17 · +S7c, +P8 · behavior-change
+  A frame with NaN and masked samples keeps them inspectable. PlateVault replaces none of them with a plausible value.
+  Evidence: PIX-FR-09, PIX-AC-08, conductor ruling of 2026-12-17 (astro_plan-4d3i1) · by: agent (intent-gated)

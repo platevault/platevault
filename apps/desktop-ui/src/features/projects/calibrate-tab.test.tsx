@@ -3,6 +3,8 @@
  * J23 S1-S3): the read-only diagram of what each light set gets, read from
  * each held session's stored pins, beside the calibration files per source.
  */
+// West of UTC, so a date-only value shifted to an instant reads as the day before (068 CAL-FR-14).
+process.env.TZ = "America/Los_Angeles"
 import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, within } from "@testing-library/react"
@@ -130,6 +132,7 @@ function admission(): SessionAdmission_Serialize {
       bias: { state: "declined", origin: "user" },
     } as unknown as SessionAdmission_Serialize["calibration"],
     health: { dark: "intact", flat: "intact", bias: "intact" },
+    offline: [],
     blockers: [],
   }
 }
@@ -157,7 +160,24 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     expect(sent("pix_session_intake")).toEqual([{ command: "pix_session_intake", args: { sessionId: S1 } }])
   })
 
-  it("reads a session whose pins could not be read as unreadable, never as Waiting", async () => {
+  it("reads a pinned master on an offline drive as Offline through intake, with no Retry", async () => {
+    host({ project_apply_preview: () => planned, project_inputs: () => withCapture(), pix_session_intake: () => ({ ...admission(), offline: ["dark"] }) })
+    renderView()
+    expect(await screen.findByText("NIGHT_2026-09-18")).toBeInTheDocument()
+    expect(await screen.findAllByText(m.status_offline())).toHaveLength(1)
+    expect(screen.queryByText(m.calibration_pin_read_failed())).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: m.verb_retry() })).not.toBeInTheDocument()
+  })
+
+  it("reads a pinned master on an online drive as pinned, not Offline", async () => {
+    host({ project_apply_preview: () => planned, project_inputs: () => withCapture(), pix_session_intake: () => admission() })
+    renderView()
+    expect(await screen.findByText("NIGHT_2026-09-18")).toBeInTheDocument()
+    expect(await screen.findByText(m.calibrate_master_dated({ date: formatDate("2026-09-16T21:00:00Z"), revision: 3 }))).toBeInTheDocument()
+    expect(screen.queryByText(m.status_offline())).not.toBeInTheDocument()
+  })
+
+  it("reads a session whose pins could not be read as a read failure, never as Waiting or Offline", async () => {
     host({
       project_apply_preview: () => planned,
       project_inputs: () => withCapture(),
@@ -167,11 +187,13 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     })
     renderView()
     expect(await screen.findByText("NIGHT_2026-09-18")).toBeInTheDocument()
-    expect(await screen.findAllByText(m.status_offline())).toHaveLength(3)
+    expect(await screen.findAllByText(m.calibration_pin_read_failed())).toHaveLength(3)
     expect(screen.queryByText(m.calibration_choice_waiting())).not.toBeInTheDocument()
+    expect(screen.queryByText(m.status_offline())).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
   })
 
-  it("reads cached pins as unreadable once a later pin read fails, never as still pinned", async () => {
+  it("reads cached pins as a read failure once a later pin read fails, never as still pinned", async () => {
     let fail = false
     host({
       project_apply_preview: () => planned,
@@ -186,7 +208,7 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     expect(await screen.findByText(master)).toBeInTheDocument()
     fail = true
     await act(() => client.refetchQueries())
-    expect(await screen.findAllByText(m.status_offline())).toHaveLength(3)
+    expect(await screen.findAllByText(m.calibration_pin_read_failed())).toHaveLength(3)
     expect(screen.queryByText(master)).not.toBeInTheDocument()
   })
 
@@ -234,5 +256,30 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     expect(items.map((li) => li.textContent)).toEqual([expect.stringContaining(m.calibrate_dark_revision({ revision: 3 })), expect.stringContaining(m.calibrate_dark_revision({ revision: 4 }))])
     expect(items[0]!.textContent).toMatch(/Ha/)
     expect(items[1]!.textContent).toMatch(/OIII/)
+  })
+
+  it("names a frozen master pin by its capture date, as the planned check does, on the calendar day the wire sends", async () => {
+    const closed = { ...summary, lifecycle: "closed" as const }
+    // The wire sends a master's capture date date-only; west of UTC it must not read as the day before.
+    const settled = { dark: { state: "pinned", target: { ...target, captured: "2026-09-16", input: { form: "master", masterId: "mst", revision: 3 } } }, flat: { state: "declined" }, bias: { state: "declined" } }
+    host({
+      project_list: () => [closed],
+      project_closed_snapshot: () => ({ projectId: P, takenAt: "2026-10-20T10:00:00Z", appliedGeneration: 1, basis: { mode: "symlinks", keywords: { group: "G", panel: "P" }, groups: [{ groupId: G1, sessions: [{ sessionId: S1, night: "2026-09-18", placement: "framing", targetId: "t", captures: [], calibration: settled }] }] }, goals: [] }),
+    })
+    renderView()
+    const table = await screen.findByRole("table", { name: m.calibrate_frozen_title() })
+    expect(within(table).getByText(m.calibrate_master_dated({ date: "16 Sep 2026", revision: 3 }))).toBeInTheDocument()
+  })
+
+  it("names a frozen master pin with no capture date by its revision alone", async () => {
+    const closed = { ...summary, lifecycle: "closed" as const }
+    const settled = { dark: { state: "pinned", target: { ...target, captured: null, input: { form: "master", masterId: "mst", revision: 3 } } }, flat: { state: "declined" }, bias: { state: "declined" } }
+    host({
+      project_list: () => [closed],
+      project_closed_snapshot: () => ({ projectId: P, takenAt: "2026-10-20T10:00:00Z", appliedGeneration: 1, basis: { mode: "symlinks", keywords: { group: "G", panel: "P" }, groups: [{ groupId: G1, sessions: [{ sessionId: S1, night: "2026-09-18", placement: "framing", targetId: "t", captures: [], calibration: settled }] }] }, goals: [] }),
+    })
+    renderView()
+    const table = await screen.findByRole("table", { name: m.calibrate_frozen_title() })
+    expect(within(table).getByText(m.calibrate_master_revision({ revision: 3 }))).toBeInTheDocument()
   })
 })

@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::{
     admission, calibration, from_json, issues, listed_sessions, load_session_row, parse_uuid,
     session_filters, session_quality_states, summarize_rows, Catalog, Members, Result,
-    SessionFilter, SessionSummary, MAX_PAGE,
+    SessionFilter, SessionSummary, SourceProbe, MAX_PAGE,
 };
 
 /// A session's confirmed rig, named as it is now (EQB-FR-11).
@@ -135,13 +135,14 @@ pub struct GroupTotal {
     pub count: u64,
 }
 
-/// The Status facet's five options' counts.
+/// The Status facet's six options' counts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct StatusCounts {
     pub all: u64,
     pub needs_target: u64,
+    pub needs_review: u64,
     pub not_in_any_project: u64,
     pub needs_calibration: u64,
     pub trashed: u64,
@@ -198,6 +199,26 @@ impl Catalog {
     pub async fn sessions_browse(&self, query: &SessionBrowseQuery) -> Result<SessionBrowse> {
         let mut conn = self.reader().await?;
         read_browse(&mut conn, query, || async {}).await
+    }
+
+    /// [`Self::sessions_browse`] for the Sessions page. The drifted pins of
+    /// the Needs calibration sessions in `query`'s scope, and in the default
+    /// scope its issues read, are hashed first, as for the queue and its
+    /// count, so the browse agrees with them whichever loads first
+    /// (LIB-AC-33). `probe` revalidates the live root around each read.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog, or the issue set, cannot be read.
+    pub async fn sessions_browse_hashed<P: SourceProbe + Clone>(
+        &self,
+        query: &SessionBrowseQuery,
+        probe: P,
+    ) -> Result<SessionBrowse> {
+        self.hash_listed_drift(query.include_superseded, query.location_id, probe.clone()).await?;
+        if query.include_superseded || query.location_id.is_some() {
+            self.hash_queued_drift(probe).await?;
+        }
+        self.sessions_browse(query).await
     }
 }
 
@@ -337,6 +358,8 @@ async fn status_counts(
     let trashed = count(trashed, |s| apart.holds(facts, s));
     let needs_target =
         status_members(conn, facts, Some(SessionFilter::NeedsTarget), live.to_vec()).await?;
+    let needs_review =
+        status_members(conn, facts, Some(SessionFilter::NeedsReview), live.to_vec()).await?;
     let not_in_any_project =
         status_members(conn, facts, Some(SessionFilter::NotInAnyProject), live.to_vec()).await?;
     let needs_calibration =
@@ -344,6 +367,7 @@ async fn status_counts(
     Ok(StatusCounts {
         all,
         needs_target: counted(needs_target),
+        needs_review: counted(needs_review),
         not_in_any_project: counted(not_in_any_project),
         needs_calibration: counted(needs_calibration),
         trashed,
@@ -360,6 +384,12 @@ async fn status_members(
     match status {
         Some(SessionFilter::NeedsCalibration) => {
             Ok(members.into_iter().filter(|id| facts.needs_calibration.contains(id)).collect())
+        }
+        Some(SessionFilter::NeedsReview) => {
+            Ok(members.into_iter().filter(|id| facts.needs_review.contains(id)).collect())
+        }
+        Some(filter @ (SessionFilter::NeedsTarget | SessionFilter::NotInAnyProject)) => {
+            Ok(members.into_iter().filter(|id| facts.standing.holds(filter, *id)).collect())
         }
         other => session_filters::retain(conn, other, members).await,
     }
@@ -426,6 +456,12 @@ struct Facts {
     /// Each searchable field, lowercased, kept apart.
     text: HashMap<Uuid, Vec<String>>,
     needs_calibration: HashSet<Uuid>,
+    /// Live sessions in the review queue ([`session_filters::review_set`]),
+    /// read once for the Status count and the selected rows.
+    needs_review: HashSet<Uuid>,
+    /// Which live sessions have a Target or are in a Project, read once for
+    /// every Status count and the selected rows.
+    standing: session_filters::Standing,
     /// Sessions with a session issue that is not dismissed.
     issued: HashSet<Uuid>,
     /// Each session's quality states over its live copies, and over its Trashed ones.
@@ -482,6 +518,8 @@ impl Facts {
         let needs_of = calibration::sessions_needs(conn, &scoped).await?;
         let needs_calibration: HashSet<Uuid> =
             live.iter().copied().filter(|id| !needs_of[id].is_empty()).collect();
+        let standing = session_filters::Standing::read(conn, live).await?;
+        let needs_review = session_filters::review_set(conn, &standing, live).await?;
         let changed_of = admission::changed_frames(conn, issue_scope).await?;
         let mut issued = HashSet::new();
         for &id in issue_scope {
@@ -507,6 +545,8 @@ impl Facts {
             key_of,
             text,
             needs_calibration,
+            needs_review,
+            standing,
             issued,
             quality_live,
             quality_trashed,
@@ -856,6 +896,8 @@ mod tests {
                 .collect(),
             text: HashMap::new(),
             needs_calibration: HashSet::new(),
+            needs_review: HashSet::new(),
+            standing: session_filters::Standing::default(),
             issued: HashSet::new(),
             quality_live: HashMap::new(),
             quality_trashed: HashMap::new(),
@@ -933,7 +975,8 @@ mod tests {
         assert_eq!(catalog.sessions_browse(&issued).await.unwrap().total, 0);
     }
 
-    /// EQB-SC-01: 5 000 light sessions over 6 rigs; one read with a rig
+    /// EQB-SC-01: 5 000 light sessions over 6 rigs, each with a confirmed
+    /// Target, so every session is in the review queue; one read with a rig
     /// facet, a search and Group by Rig returns one page in under 500 ms.
     /// The budget is for a release build; a debug build takes about 0.7 s.
     #[tokio::test]
@@ -942,7 +985,7 @@ mod tests {
         ignore = "EQB-SC-01 times a release build: cargo test --release -p persistence_library five_thousand"
     )]
     async fn five_thousand_sessions_browse_within_500_ms() {
-        use platevault_model::{AssociationState, Equipment, Provenance};
+        use platevault_model::{AssociationState, Equipment, Provenance, TargetCandidate};
         let dir = tempfile::tempdir().unwrap();
         let catalog = indexed_catalog(dir.path(), 5000).await;
         let mut listed = Vec::new();
@@ -980,6 +1023,29 @@ mod tests {
                 .collect();
             catalog.confirm_equipment(&expected, rigs[index]).await.unwrap();
         }
+        let target = TargetCandidate {
+            id: Uuid::new_v4(),
+            designation: "NGC 7000".into(),
+            aliases: Vec::new(),
+            common_name: None,
+            object_type: "nebula".into(),
+            coordinates: None,
+            provenance: Provenance::User,
+            provider_id: None,
+            angular_size: None,
+            catalogues: Vec::new(),
+        };
+        let target = catalog.save_target(&target, None).await.unwrap().candidate.id;
+        // Confirming the rig moved each session's decision revision on by one.
+        let expected: Vec<crate::ExpectedSession> = listed
+            .iter()
+            .map(|s| crate::ExpectedSession {
+                session_id: s.session.id,
+                grouping_revision: s.session.grouping_revision,
+                decision_revision: s.session.decision_revision + 1,
+            })
+            .collect();
+        catalog.associate_target(&expected, target).await.unwrap();
         let query = SessionBrowseQuery {
             rig: Some(RigFacet { equipment_ids: rigs[..3].to_vec(), include_no_rig: true }),
             search: Some("f1".into()),
@@ -988,21 +1054,29 @@ mod tests {
             ..Default::default()
         };
         catalog.sessions_browse(&query).await.unwrap();
+        let reviewed =
+            SessionBrowseQuery { status: Some(SessionFilter::NeedsReview), ..query.clone() };
         // The default night sort, then Frames and Availability, which
-        // summarize every match before the page is cut.
-        for column in
+        // summarize every match before the page is cut; then the Needs review
+        // status, whose rows and count share one queue.
+        let mut reads: Vec<(SessionSortColumn, SessionBrowseQuery)> =
             [SessionSortColumn::Night, SessionSortColumn::Frames, SessionSortColumn::Availability]
-        {
-            let query = SessionBrowseQuery {
-                sort: SessionSort { column, descending: false },
-                ..query.clone()
-            };
+                .into_iter()
+                .map(|column| {
+                    let sort = SessionSort { column, descending: false };
+                    (column, SessionBrowseQuery { sort, ..query.clone() })
+                })
+                .collect();
+        reads.push((SessionSortColumn::Night, reviewed));
+        for (column, query) in reads {
             let started = std::time::Instant::now();
             let browse = catalog.sessions_browse(&query).await.unwrap();
             let elapsed = started.elapsed();
-            assert_eq!(browse.rows.len(), 100, "{column:?}");
-            assert!(browse.total > 100, "{column:?}");
-            assert!(elapsed.as_millis() < 500, "{column:?} browse took {elapsed:?}");
+            let status = query.status;
+            assert_eq!(browse.rows.len(), 100, "{column:?} {status:?}");
+            assert!(browse.total > 100, "{column:?} {status:?}");
+            assert_eq!(browse.facets.status.needs_review, browse.facets.status.all);
+            assert!(elapsed.as_millis() < 500, "{column:?} {status:?} browse took {elapsed:?}");
         }
     }
 }

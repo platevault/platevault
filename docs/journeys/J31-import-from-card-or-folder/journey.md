@@ -70,14 +70,14 @@ folder is added in place. Done means:
 
   Card-1 is preselected, because it is the connected device with new frames.
 - **Expect (negative):** No "File into library" action or Inbox exists anywhere. No field accepts an SMB or URL address, and PlateVault offers no way to mount a share. Opening the sheet writes nothing (P7 still matches).
-- **Trace:** Import · STO-IMP-FR-01, STO-IMP-FR-10 · STO-IMP-AC-14 · LIB-FR-10, LIB-FR-19 · PRJ-FR-17 · D-W7, D-W11, D-W12, D-W39, D-W167 · HARNESS-V5-IA.md §Screens S13, §Round 2 foundation (`devices.ts`) · HARNESS-V5-FEEDBACK-R1.md §Domain and seed (Import sources), §Screens A (Import)
+- **Trace:** Import · STO-IMP-FR-01 (primary), STO-IMP-FR-10 · STO-IMP-AC-14 · LIB-FR-10, LIB-FR-19 · PRJ-FR-17 · D-W7, D-W11, D-W12, D-W39, D-W167 · HARNESS-V5-IA.md §Screens S13, §Round 2 foundation (`devices.ts`) · HARNESS-V5-FEEDBACK-R1.md §Domain and seed (Import sources), §Screens A (Import)
 
 ### S2 — Pick Card-1 and choose the destination {#S2}
 
 - **Do:** Keep `Card-1` as the source. In the destination, set the Captures location to `Astro-T7 captures`.
 - **Expect:** The destination offers both Captures locations, `Astro-T7 captures` and `Cold-1 captures`. Calibration shows its one location, `Astro-T7 calibration`, and needs no choice.
 - **Expect (negative):** Nothing is written to either destination (P7 still matches).
-- **Trace:** Import routing · STO-IMP-FR-02 · LIB-FR-01 · D-W24
+- **Trace:** Import routing · STO-IMP-FR-02 (primary) · LIB-FR-01 · D-W24
 
 ### S3 — Read the preview {#S3}
 
@@ -187,14 +187,14 @@ folder is added in place. Done means:
   - The import splits with the limits set when it started, so the summary reads `34 frames · <size> · 1 session`, and Sessions lists one session, "NGC 7000 · Ha · 300 s · 6 Oct", with 34 frames. This needs both import limits: under either Settings limit, framing B starts a second session.
   - Settings still reads the default limits, a centre limit of 5′ and rotation within 5°.
 - **Expect (negative):** The meridian flip starts no session. Merging and re-splitting write nothing, and no file is written before the import starts. Slider changes also write nothing.
-- **Trace:** Import · STO-IMP-FR-03, STO-IMP-FR-10 · LIB-FR-04, LIB-FR-24 · LIB-AC-31 · D-W107 · D-W114 · D-W167
+- **Trace:** Import · STO-IMP-FR-03 (primary), STO-IMP-FR-10 · LIB-FR-04, LIB-FR-24 · LIB-AC-31 · D-W107 · D-W114 · D-W167
 
 ### S11 — Add an existing library folder {#S11}
 
 - **Do:** In the Import sheet, open the **Library folder** tab. Click **Choose library folder** and pick `Astro-T7/Archive-2025`, keep the role Captures, enter the display name `Archive 2025` and click **Add and index**.
 - **Expect:** The folder appears as a registered Captures location and is indexed in place. The sheet shows indexing progress and then offers **Show in Sessions**. Its 2025 sessions appear in Sessions at their existing paths. A duplicate scan runs after the index, and no duplicate-copies issue appears.
 - **Expect (negative):** No file is copied, renamed or moved, and no naming template applies. No Import summary or Trash action is produced.
-- **Trace:** Import · STO-IMP-FR-01 · STO-IMP-AC-05 · LIB-FR-02 · D-W11 · HARNESS-V5-IA.md §Screens S13 (a second tab adds an existing library folder) · HARNESS-V5-FEEDBACK-R1.md §Round 5 (Duplicates are scanned automatically)
+- **Trace:** Import · STO-IMP-FR-01 (primary) · STO-IMP-AC-05 · LIB-FR-02 · D-W11 · HARNESS-V5-IA.md §Screens S13 (a second tab adds an existing library folder) · HARNESS-V5-FEEDBACK-R1.md §Round 5 (Duplicates are scanned automatically)
 
 ### S12 — Verify custody {#S12}
 

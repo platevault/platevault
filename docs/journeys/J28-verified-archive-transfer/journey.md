@@ -43,7 +43,7 @@ The user archives the sessions of Project `NGC 7000 HOO` from Finish in its Wrap
   - Destination lists `Archive/NGC7000`, preselected and marked Default, and `Archive/Long-term`.
   - The step lists 18, 24, 26 and 30 Sep, selected, with their 158 files. 28 Sep is not selectable, and its status names `NGC 7000 Ha deep`, which holds it. 30 Sep is selected although `NGC 7000 SHO` suggests it. Each to path sits under `Archive/NGC7000`, laid out by the saved naming templates with original basenames. The step also shows bytes, source identities, the affected Project View entries and proposed reference updates.
 - **Expect (negative):** Nothing moves, and the Project's sessions stay unchanged. 28 Sep has no to path, and the sessions and totals of `NGC 7000 Ha deep` are unchanged.
-- **Trace:** flow J · HARNESS-V5-IA.md S9 · P-WRAP1, P-ARC1 · PRJ-FR-14 · STO-FR-06, STO-FR-13 · STO-AC-17 · root FR-011 · D-W20, D-W26, D-W46, D-W77, D-W80
+- **Trace:** flow J · HARNESS-V5-IA.md S9 · P-WRAP1, P-ARC1 · PRJ-FR-14 (primary) · STO-FR-06, STO-FR-13 · STO-AC-17 · root FR-011 · D-W20, D-W26, D-W46, D-W77, D-W80
 
 ### S1a — Change the Default, then pick this Project's destination {#S1a}
 
@@ -82,7 +82,7 @@ The user archives the sessions of Project `NGC 7000 HOO` from Finish in its Wrap
   - The transfer runs as one archive operation, and the Project reads Closing. The status bar's running work names it with a mini progress bar, Finish's Archive shows its progress, and Activity lists it.
   - Each item passes the phases copied, durably written, destination hash verified against the source snapshot, references updated, and source retired. Expected and observed reclaimed bytes are reported separately.
 - **Expect (negative):** No 28 Sep file is copied or retired. The Project does not read Archived until every selected transfer item and affected reference has succeeded.
-- **Trace:** flow J · HARNESS-V5-IA.md S9, S17 · HARNESS-V5-FEEDBACK-R1.md Round 5 (P-SB3, P-STO2) · PRJ-FR-14 · PRJ-AC-31 · STO-FR-07, STO-FR-13 · D06, D19
+- **Trace:** flow J · HARNESS-V5-IA.md S9, S17 · HARNESS-V5-FEEDBACK-R1.md Round 5 (P-SB3, P-STO2) · PRJ-FR-14 (primary) · PRJ-AC-31. STO-FR-07, STO-FR-13 · D06, D19
 
 ### S6 — Interrupt the transfer {#S6}
 
@@ -156,7 +156,7 @@ The user archives the sessions of Project `NGC 7000 HOO` from Finish in its Wrap
 - **Do:** Unplug `Archive`. Open Project `NGC 7000 HOO`, read its sessions and totals, and choose **Open in Siril** on its View step.
 - **Expect:** The Project's captured and usable totals remain unchanged, and its archived sessions read Offline. Its View still names the unavailable originals. **Open in Siril** is refused before launch: it names the symlink targets it cannot re-verify and offers to reconnect the archive, and the View reads unverified.
 - **Expect (negative):** No unavailable input is omitted, and the application is never launched on a partial View.
-- **Trace:** flow J · PREP-FR-10 · STO-FR-08, VSEL-FR-09 · STO-AC-07 · PRJ-FR-25 · D-W3, D-W97
+- **Trace:** flow J · PREP-FR-10 (primary) · STO-FR-08, VSEL-FR-09 · STO-AC-07 · PRJ-FR-25 · D-W3, D-W97
 
 ### S11 — Review retiring the lost archive {#S11}
 
@@ -180,7 +180,7 @@ The user archives the sessions of Project `NGC 7000 HOO` from Finish in its Wrap
   - NGC 7000 captured integration falls by exactly 13h 10m, and its usable integration counts no retired copy.
   - The Project still holds its five sessions. Every frame of 18, 24, 26 and 30 Sep is named unresolved and Retired, and its 28 Sep frames still resolve. **Open in Siril** is refused and names the retired inputs.
 - **Expect (negative):** No copy reads Missing. The Project's sessions are unchanged, and no retired copy is offered as an input.
-- **Trace:** flow A4 · HARNESS-V5-IA.md S9, S16 · P-ARC1 · LIB-FR-15, VSEL-FR-09 · LIB-AC-16 · PREP-FR-10 · PRJ-FR-25 · D02, D11
+- **Trace:** flow A4 · HARNESS-V5-IA.md S9, S16 · P-ARC1 · LIB-FR-15 (primary), VSEL-FR-09 · LIB-AC-16 · PREP-FR-10 · PRJ-FR-25 · D02, D11
 
 ### S13 — Register the archive folder again {#S13}
 

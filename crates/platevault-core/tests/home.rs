@@ -63,11 +63,18 @@ async fn row_of(library: &Library, query: &ProjectQuery, id: Uuid) -> ProjectRow
     rows.into_iter().find(|row| row.project.id == id).unwrap_or_else(|| panic!("no row for {id}"))
 }
 
-/// Each key's first position in `json`, which must increase.
+/// Each key's first position in `json` as an object or array member, which
+/// must increase. A count of the same name (`"unreviewed":3`) is not one.
 fn in_order(json: &str, keys: &[&str]) {
     let positions: Vec<usize> = keys
         .iter()
-        .map(|key| json.find(&format!("\"{key}\"")).unwrap_or_else(|| panic!("no {key}")))
+        .map(|key| {
+            ["{", "["]
+                .iter()
+                .filter_map(|open| json.find(&format!("\"{key}\":{open}")))
+                .min()
+                .unwrap_or_else(|| panic!("no {key}"))
+        })
         .collect();
     assert!(positions.is_sorted(), "{keys:?} out of order at {positions:?}");
 }
@@ -129,9 +136,17 @@ async fn top_line_counts_match_session_filters() {
         SessionQuery { filter: Some(SessionFilter::NeedsCalibration), ..SessionQuery::default() };
     let needs_calibration = catalog.list_sessions(&query).await.unwrap().len() as u64;
     assert!(needs_calibration > 0, "no calibration was ingested, so sessions wait for it");
+    let query =
+        SessionQuery { filter: Some(SessionFilter::NeedsReview), ..SessionQuery::default() };
+    let needs_review = catalog.list_sessions(&query).await.unwrap().len() as u64;
     assert_eq!(
         counts,
-        SessionFilterCounts { needs_target: 3, not_in_any_project: 4, needs_calibration }
+        SessionFilterCounts {
+            needs_target: 3,
+            needs_review,
+            not_in_any_project: 4,
+            needs_calibration
+        }
     );
     let home = dashboard(&indexed.library).await;
     assert_eq!(home.top_line, counts);
@@ -447,11 +462,16 @@ async fn closed_projects_are_not_listed() {
     world.apply().await;
     assert_eq!(dashboard(&world.library).await.projects.len(), 1);
     let trash = ScopedTrash::new(&world.temp.path().join("bin"));
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     let request = CleanUpRequest {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest.clone(),
         selected: Vec::new(),
     };
     world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();

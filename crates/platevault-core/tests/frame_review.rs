@@ -270,10 +270,9 @@ impl Indexed {
         let query = SessionQuery { include_superseded: true, ..SessionQuery::default() };
         let mut sessions = Vec::new();
         for summary in catalog.list_sessions(&query).await.unwrap() {
+            // The medians are read from the measurement records, not stored on the session.
             let mut detail =
                 serde_json::to_value(catalog.session(summary.session.id).await.unwrap()).unwrap();
-            // The measurement columns derive from the frame records a run
-            // adds (VSEL-FR-05); they are no library decision.
             detail["summary"].as_object_mut().unwrap().remove("measurements");
             sessions.push(detail);
         }

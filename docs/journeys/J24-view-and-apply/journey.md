@@ -1,7 +1,7 @@
 ---
 id: J24
 title: Build and open a Project View
-version: 8
+version: 9
 status: draft
 last_reviewed: 2026-10-03
 actors: [primary-user]
@@ -33,6 +33,7 @@ Done means:
 - P7: On the Windows `desktop-ui` lane, Developer Mode is off initially and can be enabled in Windows Settings. The macOS lane has no Developer Mode prerequisite.
 - P8: A Windows file-handle fixture can hold one current View entry in use and release it on demand.
 - P9: The master flat pinned on the 28 Sep session has a backup of its bytes and mtime and a same-size variant with different bytes, both kept outside PlateVault.
+- P10: Fixture values for S18, a separate scenario that does not continue from S16 or S17. A Project's `View (previous)/` holds `note.txt`, a file PlateVault did not place, with a recorded SHA-256. The user chose to keep it when reviewing an earlier Apply (J25 S7c), and the Project records that keep decision. A helper outside PlateVault can delete the file and restore it.
 
 ## Steps
 
@@ -82,21 +83,21 @@ Done means:
 - **Do:** Open **Apply…** and inspect the proposed inputs, calibration and layout.
 - **Expect:** The sheet names the Project, Siril, Symlinks mode, all 208 light entries, pinned calibration, source paths, counts, footprint, free space and the exact first-Apply changes. Its folder tree puts lights and assigned flats in `NIGHT_2026-09-28/Lights/Ha_300s/` and `NIGHT_2026-09-28/Flats/Ha/`. With one group the `NIGHT_` folders and one-camera `Darks/` and `Bias/` sit at the top level, with no `GROUP_` level. The sheet does not count unknown or omitted inputs as placed.
 - **Expect (negative):** Opening the sheet creates no files, changes no original and makes no calibration assignment. The sheet has no per-Project calibration matching controls.
-- **Trace:** VSEL-FR-14, VSEL-FR-16 · PREP-FR-08, PREP-FR-16 · CAL-FR-09 · D-W99, D-W100, D-W101
+- **Trace:** VSEL-FR-14 (primary), VSEL-FR-16 · PREP-FR-08, PREP-FR-16 · CAL-FR-09 · D-W99, D-W100, D-W101
 
 ### S8a — Refuse Apply while an original is offline {#S8a}
 
 - **Do:** Close the sheet, take one named original needed by the View offline, and open **Apply…** again.
 - **Expect:** The sheet names the offline original and Apply is disabled. After the original is back online, reopening the sheet lists it as available.
 - **Expect (negative):** The View and `View (previous)/` remain unchanged while the original is offline. Apply never omits it silently.
-- **Trace:** VSEL-FR-14 · PREP-FR-06 · D-W100
+- **Trace:** VSEL-FR-14 (primary) · PREP-FR-06 · D-W100
 
 ### S8b — Refuse Apply while a pinned flat file changed {#S8b}
 
 - **Do:** Close the sheet. Outside PlateVault, overwrite the 28 Sep session's pinned master flat with its P9 variant and restore its mtime. Open the 28 Sep session in Sessions and read the **Needs calibration** filter, then open **Apply…** again. Restore the flat's P9 backup, read **Needs calibration** again and reopen **Apply…**.
 - **Expect:** The session still shows the master flat pinned and reads it as changed, with **Reassign…**, and **Needs calibration** lists it. The sheet names the changed flat with a link to reassign it on the session, and Apply is refused. After the backup is restored, the session leaves **Needs calibration**, the reopened sheet names no changed flat, and Apply is available.
 - **Expect (negative):** No other flat is pinned or placed by itself, and the pin is not removed. The View and `View (previous)/` stay unchanged while the flat differs, and the Project keeps the session.
-- **Trace:** VSEL-FR-14 · CAL-FR-08 · LIB-FR-17, LIB-FR-23 · VSEL-AC-35, CAL-AC-29, LIB-AC-33 · D-W113
+- **Trace:** VSEL-FR-14 (primary) · CAL-FR-08 · LIB-FR-17, LIB-FR-23 · VSEL-AC-35, CAL-AC-29, LIB-AC-33 · D-W113
 
 ### S9 — Build the first View {#S9}
 
@@ -131,21 +132,21 @@ Done means:
 - **Do:** In Sessions, split the RedCat group and move its 28 Sep session into the new group. Keep the suggested name `RedCat · 2`.
 - **Expect:** Sessions shows the new group and the session's new group assignment. The group move and new group are pending Project changes.
 - **Expect (negative):** The folder tree and current View do not change before Apply.
-- **Trace:** VSEL-FR-12 · PRJ-FR-31 · D-W95, D-W100
+- **Trace:** VSEL-FR-12 (primary) · PRJ-FR-31 · D-W95, D-W100
 
 ### S13 — Switch the Project to Copies {#S13}
 
 - **Do:** In the View step, switch the Project input mode from Symlinks to Copies.
 - **Expect:** The mode switch is pending and the current View remains Symlinks until Apply. The View step shows Copies' storage requirements.
 - **Expect (negative):** PlateVault does not fall back between modes, create copies early or alter the Settings default.
-- **Trace:** PREP-FR-04 · VSEL-FR-12, VSEL-FR-16 · D-W98, D-W100
+- **Trace:** PREP-FR-04 (primary) · VSEL-FR-12, VSEL-FR-16 · D-W98, D-W100
 
 ### S14 — Review the group and mode changes {#S14}
 
 - **Do:** Open **Apply…** and inspect the changes and proposed folder tree.
 - **Expect:** The sheet lists the session move with its from and to groups and the Copies mode switch. It shows the additional `GROUP_` level, the new tree, the note "re-add View in your tool", and the space needed for two full Views while Copies is built.
 - **Expect (negative):** No group move or file change occurs until Apply is confirmed.
-- **Trace:** VSEL-FR-14 · PREP-FR-08, PREP-FR-16 · D-W99, D-W100
+- **Trace:** VSEL-FR-14 (primary) · PREP-FR-08, PREP-FR-16 · D-W99, D-W100
 
 ### S15 — Wait for a file in use on Windows {#S15}
 
@@ -175,6 +176,13 @@ Done means:
 - **Expect (negative):** No View entry is a hard link, to an original or to another copy, and no Result is inside View or written into Output by Siril.
 - **Trace:** PREP-FR-04 (primary), PREP-FR-06, PREP-FR-16 · STO-FR-10 · D-W81, D-W98, D-W99, D-W100
 
+### S18 — Lose a kept file while the Apply sheet is open {#S18}
+
+- **Do:** Start from the P10 Project, not from the View S17 verified. Open **Apply…** and leave the sheet open. With the P10 helper, delete `View (previous)/note.txt`. Read the sheet. Then restore the file with the helper and read the sheet again.
+- **Expect:** The sheet re-reads and names `View (previous)/note.txt` in its Kept files not found table, without refusing: **Apply** stays available. After the restore the table is gone.
+- **Expect (negative):** The View and `View (previous)/` stay unchanged, and the note keeps its recorded SHA-256 after the restore.
+- **Trace:** STO-FR-10 (primary), VSEL-FR-14 · STO-AC-30 · D-W137 · `apps/desktop-ui/src/features/projects/apply-sheet.tsx`, `pending-and-leftovers.test.tsx` (PR #2396, open)
+
 ## Success criteria
 
 - SC1: The first Apply installs exactly 208 verified light entries and all pinned calibration inputs, with no original changed (S8, S9).
@@ -186,6 +194,7 @@ Done means:
 - SC7: While Windows holds a View entry, Apply waits after building; cancel keeps the current View, and releasing the file allows a later Apply to swap in the complete new View (S15, S15a, S16).
 - SC8: Copies on the clone-capable volume read as cloned; old entries are not reused, symlinks are removed without following targets, and no original changes (S16, S17).
 - SC9: A changed pinned flat refuses Apply with a link to reassign it, 0 other flats are pinned, and the pin stays (S8b).
+- SC10: When a kept file goes missing while the sheet is open, the sheet names it and Apply stays enabled (S18).
 
 ## Known gaps
 
@@ -201,6 +210,7 @@ Done means:
 - G10: (dissolved 2026-10-15): D-W94 removes runs and their saved and prepared revisions. A library rejection becomes a labelled pending change on every open Project that holds the frame (D-W100, VSEL-FR-12), so there is no other run's revision to define.
 - G11: Unresolved implementation qualification: the Windows file-handle fixture of P8 does not exist in the rebuilt application yet, and S15, S15a and S16 depend on it. Blocks readiness.
 - G12: Rests on provisional F4 items, pending the owner's confirmation in PR #1804: D-W100's rule that the first Apply builds the View with no separate Start processing (S8, S9), the "Use copies for this Project" refusal copy of PREP-FR-15 and the Siril refusal that omits it (PREP-FR-17, S1a), D-W95's "re-add View in your tool" layout note (S14), and D-W108's exposure part that ends every light folder name, `Ha_300s` (S8, S17). If the owner changes one, the steps that cite it change.
+- G13: Out of scope for this journey: VSEL-FR-21 is not exercised. When the Project's revision or plan moves under an open sheet, the sheet reads `The Project changed since this opened` and lists what changed. Apply stays disabled until **Show latest changes** (`apply-sheet.tsx` `staleReasons`). S18 observes a missing kept file, which does not refuse Apply, so it does not cover that refusal. No step says what moves the plan while the sheet is open. Blocks readiness until covered by a step or a journey.
 
 ## Delta log
 - **Δ2** 2026-10-06 · S1, S4, S6, S7, S8, S9, S10, S12, S13, S14, S15, +S17 · behavior-change
@@ -226,3 +236,6 @@ Done means:
 - **Δ8** 2026-10-16 · S8, S8b, S17 · behavior-change
   A session whose pinned flat changed waits in Needs calibration until the file is restored, and the Project keeps it. Light folders end in their exposure, `Lights/Ha_300s/` (provisional), while flat folders keep the filter name.
   Evidence: D-W108 and D-W113 as amended by the owner's second batch of 2026-10-16 in PR #1804, PREP-FR-16, LIB-FR-17, LIB-FR-23, LIB-AC-33, CAL-AC-29 · by: EncodeOwnerAnswers2 (intent-gated)
+- **Δ9** 2026-12-17 · +S18, +P10, +SC10 · behavior-change
+  An open Apply sheet re-reads and names a kept file that goes missing, without refusing Apply.
+  Evidence: PR #2396 (open, astro_plan-bmt16: `apply-sheet.tsx`, `pending-and-leftovers.test.tsx`), STO-FR-10, D-W137, conductor ruling of 2026-12-17 (astro_plan-4d3i1) · by: agent (intent-gated)
