@@ -1669,8 +1669,9 @@ fn header_kind(metadata: &CaptureMetadata) -> Option<InputKind> {
 /// What stands between `process`'s raw frames and the OS Trash: a master
 /// registered for them, a header kind, a stack count equal to the frames
 /// handed over and every matching value known (astro_plan-pq6ad, findings
-/// 1, 2 and 4). A count or unknown value the user may confirm; the rest
-/// hold until a new Stack.
+/// 1, 2 and 4). A count or unknown value the user may confirm; every other
+/// blocker holds with no remedy on this process, since a registered process
+/// refuses a new Stack and its raws stay in place.
 fn retirement(process: &CalibrationProcess) -> RawsRetirement {
     let block = |block, field, confirmable| RetirementBlocker { block, field, confirmable };
     let handed = u32::try_from(process.raws_frozen.len()).unwrap_or(u32::MAX);

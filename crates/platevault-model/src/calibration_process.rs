@@ -225,8 +225,12 @@ pub struct RetirementBlocker {
     pub block: RetirementBlock,
     /// The value, for `ValueUnknown`.
     pub field: Option<crate::EvidenceField>,
-    /// Whether the user's explicit confirmation clears it; any other
-    /// blocker holds until a new Stack.
+    /// Whether the user's explicit confirmation clears it. Any other
+    /// blocker has no remedy on this process: a registered process
+    /// refuses a new Stack, so its raw frames stay where they are. A
+    /// process registered before Detect recorded `headerKind` reads
+    /// `KindNotInHeader` the same way; the kind is never taken from the
+    /// file name.
     pub confirmable: bool,
 }
 
