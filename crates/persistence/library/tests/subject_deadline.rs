@@ -177,6 +177,8 @@ async fn an_upgrade_from_version_36_keeps_every_row_and_value() {
     sqlx::raw_sql(
         "ALTER TABLE project_subjects DROP COLUMN deadline; \
          ALTER TABLE goal_templates DROP COLUMN deadline; \
+         ALTER TABLE corrections DROP COLUMN confidence; \
+         ALTER TABLE corrections DROP COLUMN source; \
          ALTER TABLE adoption_reviews DROP COLUMN spent_at; \
          UPDATE catalog_meta SET value = 36 WHERE key = 'schema_version'",
     )

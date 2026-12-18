@@ -4288,3 +4288,201 @@ async fn confirmation_keeps_the_recorded_association_apart_from_the_current_one(
     assert_eq!(recorded.subject_id, Some(detected.id));
     assert_eq!(recorded.state, AssociationState::Suggested);
 }
+
+/// The corrections of `asset`, oldest first: source and confidence.
+async fn provenance_of(db: &Path, asset: Uuid) -> Vec<(String, Option<f64>)> {
+    let mut conn = raw_connection(db).await;
+    sqlx::query_as("SELECT source, confidence FROM corrections WHERE asset_id = ?1 ORDER BY id")
+        .bind(asset.to_string())
+        .fetch_all(&mut conn)
+        .await
+        .unwrap()
+}
+
+/// Spec 053 FR-007, FR-010: an accepted suggestion is recorded with source
+/// `heuristic_suggestion` and its own confidence, an ordinary correction
+/// stays `manual_override`, and a batch missing a frame's confidence is
+/// refused whole.
+#[tokio::test]
+async fn accepted_suggestions_record_their_source_and_confidence() {
+    let fx = Fixture::new();
+    let names = ["Ha_001.fits", "Ha_002.fits"];
+    for name in names {
+        fx.write(name, name.as_bytes());
+    }
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    scan(&catalog, &fx, &location, &names).await;
+    let assets = catalog.location_assets(location.id).await.unwrap();
+    let (first, second) = (by_name(&assets, "Ha_001.fits"), by_name(&assets, "Ha_002.fits"));
+    let correct = |asset: &Asset, value: &str| CorrectionInput {
+        asset_id: asset.id,
+        field: "filter".into(),
+        value: serde_json::json!(value),
+    };
+    let session = catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.id;
+
+    let missing = catalog
+        .apply_suggested_corrections(
+            session,
+            &[expected(first), expected(second)],
+            &[correct(first, "L"), correct(second, "L")],
+            &BTreeMap::from([(first.id, 0.9)]),
+            group,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(kind(&missing), "invalid_input");
+    assert_eq!(
+        provenance_of(&fx.db, first.id).await,
+        Vec::<(String, Option<f64>)>::new(),
+        "a refused batch writes nothing"
+    );
+
+    catalog
+        .apply_suggested_corrections(
+            session,
+            &[expected(first), expected(second)],
+            &[correct(first, "L"), correct(second, "L")],
+            &BTreeMap::from([(first.id, 0.9), (second.id, 0.3)]),
+            group,
+        )
+        .await
+        .unwrap();
+    let first = catalog.asset(first.id).await.unwrap();
+    catalog
+        .apply_correction_and_regroup(&[expected(&first)], &[correct(&first, "R")], group)
+        .await
+        .unwrap();
+    assert_eq!(
+        provenance_of(&fx.db, first.id).await,
+        [("heuristic_suggestion".to_owned(), Some(0.9)), ("manual_override".to_owned(), None)]
+    );
+    assert_eq!(
+        provenance_of(&fx.db, second.id).await,
+        [("heuristic_suggestion".to_owned(), Some(0.3))]
+    );
+    assert_eq!(catalog.asset(first.id).await.unwrap().effective.filter.as_deref(), Some("R"));
+
+    // The table refuses a source without its confidence, whatever the caller.
+    let mut conn = raw_connection(&fx.db).await;
+    for (source, confidence) in [
+        ("heuristic_suggestion", None),
+        ("manual_override", Some(0.5)),
+        ("heuristic_suggestion", Some(1.5)),
+        ("imagetyp_header", None),
+    ] {
+        let refused = sqlx::query(
+            "INSERT INTO corrections (correction_id, asset_id, field, value, decision_revision, \
+             observation_basis, created_at, source, confidence) \
+             VALUES ('c', ?1, 'filter', '\"L\"', 1, '{}', 'x', ?2, ?3)",
+        )
+        .bind(second.id.to_string())
+        .bind(source)
+        .bind(confidence)
+        .execute(&mut conn)
+        .await;
+        assert!(refused.is_err(), "{source} {confidence:?}");
+    }
+}
+
+/// An accept whose regroup would replace a session an open Project holds is
+/// refused and writes nothing: that consequence is reviewed in the preview.
+#[tokio::test]
+async fn an_accept_that_splits_a_held_session_is_refused() {
+    let (fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let revision = catalog.project_desired(reference.id).await.unwrap().revision;
+
+    let error = catalog
+        .apply_suggested_corrections(
+            held.id,
+            &[expected(&corrected)],
+            &correction,
+            &BTreeMap::from([(corrected.id, 0.9)]),
+            group,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(kind(&error), "invalid_input");
+    assert_eq!(provenance_of(&fx.db, corrected.id).await, Vec::<(String, Option<f64>)>::new());
+    assert_eq!(catalog.asset(corrected.id).await.unwrap().effective.filter.as_deref(), Some("Ha"));
+    assert_eq!(held_sessions(&catalog, reference.id).await, BTreeSet::from([held.id]));
+    assert_eq!(catalog.project_desired(reference.id).await.unwrap().revision, revision);
+}
+
+/// The write checks the named session still holds the frames: a session a
+/// regroup replaced, or a current one without the frame, is a conflict and
+/// writes nothing.
+#[tokio::test]
+async fn an_accept_through_a_superseded_or_foreign_session_is_a_conflict() {
+    let (fx, catalog, held, _reference, corrected, correction) = held_split().await;
+    let split = catalog
+        .apply_correction_and_regroup(&[expected(&corrected)], &correction, group)
+        .await
+        .unwrap();
+    let moved = split.sessions[0].id;
+    let stayed = catalog
+        .asset(*held.asset_ids.iter().find(|id| **id != corrected.id).unwrap())
+        .await
+        .unwrap();
+    let relabel = vec![CorrectionInput {
+        asset_id: stayed.id,
+        field: "filter".into(),
+        value: serde_json::json!("L"),
+    }];
+    for session in [held.id, moved] {
+        let error = catalog
+            .apply_suggested_corrections(
+                session,
+                &[expected(&stayed)],
+                &relabel,
+                &BTreeMap::from([(stayed.id, 0.9)]),
+                group,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(kind(&error), "conflict", "{session}");
+        assert_eq!(provenance_of(&fx.db, stayed.id).await, Vec::<(String, Option<f64>)>::new());
+    }
+    let error = catalog
+        .apply_suggested_corrections(
+            held.id,
+            &[expected(&stayed)],
+            &relabel,
+            &BTreeMap::from([(stayed.id, 0.9)]),
+            group,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, LibraryError::Conflict { ref successors, .. } if successors.len() == 2),
+        "{error:?}"
+    );
+}
+
+/// A closed Project keeps the session it held, so it does not block an accept
+/// the way an open Project's carry does.
+#[tokio::test]
+async fn an_accept_is_not_blocked_by_a_project_that_only_keeps_the_session() {
+    let (fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let catalog = freeze_project(&fx, catalog, reference.id, false).await;
+
+    let outcome = catalog
+        .apply_suggested_corrections(
+            held.id,
+            &[expected(&corrected)],
+            &correction,
+            &BTreeMap::from([(corrected.id, 0.9)]),
+            group,
+        )
+        .await
+        .unwrap();
+    assert!(outcome
+        .project_consequences
+        .iter()
+        .all(|item| item.outcome == persistence_library::ProjectOutcome::Kept));
+    assert_eq!(
+        provenance_of(&fx.db, corrected.id).await,
+        [("heuristic_suggestion".to_owned(), Some(0.9))]
+    );
+}
