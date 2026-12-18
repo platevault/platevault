@@ -525,6 +525,8 @@ const NOT_SETTINGS: &[&str] = &[
     "scan_issues",
     "scan_operations",
     "session_calibration",
+    "session_calibration_actor",
+    "session_calibration_history",
     "session_calibration_kinds",
     "session_cameras",
     "session_lineage",
