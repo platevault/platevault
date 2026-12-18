@@ -40,7 +40,8 @@ async fn a_version_38_catalog_takes_the_provenance_columns() {
     Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
     let fresh = columns(&fx.db).await;
 
-    // Back to version 38: no provenance columns, and one correction.
+    // Back to version 38: no provenance columns, no import margins (40), and
+    // one correction.
     let mut conn = raw(&fx.db).await;
     sqlx::raw_sql(
         "DROP TABLE corrections; \
@@ -52,6 +53,7 @@ async fn a_version_38_catalog_takes_the_provenance_columns() {
          CREATE INDEX corrections_asset ON corrections (asset_id, field, id); \
          INSERT INTO corrections (correction_id, asset_id, field, value, decision_revision, \
          observation_basis, created_at) VALUES ('c', 'a', 'filter', '\"L\"', 1, '{}', 'x'); \
+         ALTER TABLE import_operations DROP COLUMN started_margins; \
          UPDATE catalog_meta SET value = 38 WHERE key = 'schema_version'",
     )
     .execute(&mut conn)
