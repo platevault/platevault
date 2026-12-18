@@ -120,14 +120,17 @@ pub async fn prepare_profile_detect(
     Ok(detected)
 }
 
-/// The desktop launch: the executable with its arguments, detached, so the
-/// application outlives `PlateVault` and its exit means nothing here.
+/// The desktop launch: the held executable with its arguments, detached, so
+/// the application outlives `PlateVault` and its exit means nothing here.
 pub(crate) struct ProcessLauncher;
 
 impl ViewLauncher for ProcessLauncher {
     fn launch(&self, launch: &ViewLaunch) -> Result<(), String> {
         std::fs::create_dir_all(&launch.working).map_err(|error| error.to_string())?;
-        let mut child = std::process::Command::new(&launch.executable)
+        let mut child = launch
+            .executable
+            .command()
+            .map_err(|error| error.to_string())?
             .args(&launch.args)
             .current_dir(&launch.working)
             .stdin(std::process::Stdio::null())

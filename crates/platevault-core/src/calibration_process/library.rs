@@ -606,14 +606,16 @@ const fn master_type(kind: InputKind) -> NamingFrameType {
 impl ProcessEffects for Effects<'_> {
     async fn launch(&self, process: &CalibrationProcess) -> Result<(), LaunchRefusal> {
         let profile_id = process.profile_id.unwrap_or_default();
-        let profile = self.library.catalog().profile(profile_id).await?;
-        let executable = profile
-            .executable
-            .as_ref()
-            .ok_or_else(|| {
-                LibraryError::invalid_field("profile", "the application has no executable")
-            })?
-            .to_path_buf()?;
+        let mut profile = self.library.catalog().profile(profile_id).await?;
+        // Held from the evidence check through the launch: only an
+        // application evidenced on the file this handle reads is handed the
+        // originals, and the launch starts that file.
+        let executable = crate::handoff::held(&mut profile).await?.ok_or_else(|| {
+            LibraryError::invalid_field(
+                "profile",
+                "the application's executable is not a readable file at a full path",
+            )
+        })?;
         let folder = process.output_folder.as_ref().map(NativePath::to_path_buf).transpose()?;
         let folder = folder.unwrap_or_default();
         // Only an application proven to leave its inputs unchanged reads the
@@ -651,6 +653,10 @@ impl ProcessEffects for Effects<'_> {
         })
         .await?;
         let refusal = match prepared {
+            Ok(()) if !executable.unchanged() => LibraryError::IdentityConflict(
+                "the application changed while it was being checked; stack again".into(),
+            )
+            .concerning(profile_id),
             Ok(()) => {
                 let mut args = profile.launch_args(&output);
                 args.extend(inputs);

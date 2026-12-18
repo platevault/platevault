@@ -43,10 +43,15 @@ const PIXINSIGHT: &str = "/opt/PixInsight/bin/PixInsight";
 #[cfg(windows)]
 const PIXINSIGHT: &str = "C:\\Program Files\\PixInsight\\PixInsight.exe";
 
+/// `bytes` behind an ELF header: only a native program image holds evidence.
+fn image(bytes: &[u8]) -> Vec<u8> {
+    [b"\x7fELF".as_slice(), bytes].concat()
+}
+
 /// A real file named `name` in `dir` holding `bytes`, as a full path.
 fn program(dir: &std::path::Path, name: &str, bytes: &[u8]) -> String {
     let path = dir.join(name);
-    std::fs::write(&path, bytes).unwrap();
+    std::fs::write(&path, image(bytes)).unwrap();
     path.to_str().unwrap().to_owned()
 }
 
@@ -142,7 +147,7 @@ async fn a_file_replaced_at_the_same_path_drops_the_correction_facts() {
     let catalog = world.catalog();
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("tool");
-    std::fs::write(&exe, b"v1").unwrap();
+    std::fs::write(&exe, image(b"v1")).unwrap();
     let path = exe.to_str().unwrap();
     let saved = catalog
         .create_profile(&input("Tool", Some(path), facts(Capability::Layout)))
@@ -151,7 +156,7 @@ async fn a_file_replaced_at_the_same_path_drops_the_correction_facts() {
     assert_eq!(saved.capability_evidence.unsupported, vec![Capability::Layout]);
     assert_eq!(catalog.profile(saved.id).await.unwrap(), saved);
 
-    std::fs::write(&exe, b"version two").unwrap();
+    std::fs::write(&exe, image(b"version two")).unwrap();
 
     let read = catalog.profile(saved.id).await.unwrap();
     assert_eq!(read.capability_evidence.correction_route, CorrectionRoute::PatchedCopies);
@@ -175,7 +180,7 @@ async fn a_rename_that_echoes_the_old_observation_does_not_restore_the_facts() {
     let catalog = world.catalog();
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("tool");
-    std::fs::write(&exe, b"v1").unwrap();
+    std::fs::write(&exe, image(b"v1")).unwrap();
     let path = exe.to_str().unwrap();
     let saved = catalog
         .create_profile(&input("Tool", Some(path), facts(Capability::Layout)))
@@ -184,7 +189,7 @@ async fn a_rename_that_echoes_the_old_observation_does_not_restore_the_facts() {
     assert_eq!(saved.capability_evidence.unsupported, vec![Capability::Layout]);
 
     // Settings holds `saved`; the executable is replaced before the user saves a new name.
-    std::fs::write(&exe, b"version two").unwrap();
+    std::fs::write(&exe, image(b"version two")).unwrap();
     assert_eq!(
         catalog.profile(saved.id).await.unwrap().capability_evidence.unsupported,
         Vec::<Capability>::new()
@@ -221,7 +226,7 @@ async fn a_file_replaced_with_the_same_size_and_modification_time_drops_the_fact
     let catalog = world.catalog();
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("tool");
-    std::fs::write(&exe, b"ab").unwrap();
+    std::fs::write(&exe, image(b"ab")).unwrap();
     let modified = std::fs::metadata(&exe).unwrap().modified().unwrap();
     let path = exe.to_str().unwrap();
     let saved = catalog
@@ -230,10 +235,10 @@ async fn a_file_replaced_with_the_same_size_and_modification_time_drops_the_fact
         .unwrap();
     assert_eq!(catalog.profile(saved.id).await.unwrap(), saved);
 
-    std::fs::write(&exe, b"cd").unwrap();
+    std::fs::write(&exe, image(b"cd")).unwrap();
     std::fs::File::options().write(true).open(&exe).unwrap().set_modified(modified).unwrap();
     let meta = std::fs::metadata(&exe).unwrap();
-    assert_eq!((meta.len(), meta.modified().unwrap()), (2, modified), "the probe keeps both");
+    assert_eq!((meta.len(), meta.modified().unwrap()), (6, modified), "the probe keeps both");
 
     let read = catalog.profile(saved.id).await.unwrap();
     assert_eq!(read.capability_evidence.correction_route, CorrectionRoute::PatchedCopies);
@@ -250,8 +255,8 @@ async fn a_symlink_repointed_at_another_file_drops_the_facts() {
     let dir = tempfile::tempdir().unwrap();
     let (one, two, link) =
         (dir.path().join("one"), dir.path().join("two"), dir.path().join("link"));
-    std::fs::write(&one, b"ab").unwrap();
-    std::fs::write(&two, b"cd").unwrap();
+    std::fs::write(&one, image(b"ab")).unwrap();
+    std::fs::write(&two, image(b"cd")).unwrap();
     let modified = std::fs::metadata(&one).unwrap().modified().unwrap();
     std::fs::File::options().write(true).open(&two).unwrap().set_modified(modified).unwrap();
     std::os::unix::fs::symlink(&one, &link).unwrap();
@@ -275,7 +280,7 @@ async fn a_file_renamed_away_and_back_unchanged_keeps_the_facts_and_a_missing_on
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("tool");
     let away = dir.path().join("away");
-    std::fs::write(&exe, b"v1").unwrap();
+    std::fs::write(&exe, image(b"v1")).unwrap();
     let saved = catalog
         .create_profile(&input("Tool", Some(exe.to_str().unwrap()), facts(Capability::Layout)))
         .await
@@ -508,7 +513,7 @@ async fn change(world: &World, id: uuid::Uuid, dir: &std::path::Path, change: Ch
     match change {
         Change::Nothing => {}
         Change::Bytes => {
-            fs::write(&target, b"two").unwrap();
+            fs::write(&target, image(b"two")).unwrap();
             keep_time(&target);
         }
         Change::Touched => {
@@ -571,7 +576,7 @@ async fn evidence_holds_only_while_every_observation_matches() {
     let catalog = world.catalog();
     for (index, case) in CHANGES.into_iter().enumerate() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("target"), b"one").unwrap();
+        std::fs::write(dir.path().join("target"), image(b"one")).unwrap();
         std::os::unix::fs::symlink(dir.path().join("target"), dir.path().join("tool")).unwrap();
         let exe = dir.path().join("tool");
         let name = format!("Tool {index}");
@@ -630,7 +635,7 @@ async fn a_trimmed_unsupported_list_saved_after_a_replacement_echoes_nothing() {
     let saved = catalog.create_profile(&input("Tool", Some(&exe), both)).await.unwrap();
     assert_eq!(saved.capability_evidence.unsupported.len(), 2);
 
-    std::fs::write(&exe, b"two, longer").unwrap();
+    std::fs::write(&exe, image(b"two, longer")).unwrap();
     let trimmed = CapabilityEvidence {
         unsupported: vec![Capability::RecognizedOutput],
         ..CapabilityEvidence::default()
@@ -674,6 +679,6 @@ async fn two_missing_observations_never_vouch_for_each_other() {
         .unwrap();
     assert_eq!(derived(&echoed.capability_evidence), NONE);
 
-    std::fs::write(&exe, b"appears").unwrap();
+    std::fs::write(&exe, image(b"appears")).unwrap();
     assert_eq!(derived(&catalog.profile(missing.id).await.unwrap().capability_evidence), NONE);
 }

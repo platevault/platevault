@@ -47,7 +47,9 @@ impl Recorder {
 fn executable(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("siril");
-    fs::write(&path, b"#!/bin/sh\n").unwrap();
+    // Not a `#!` script: a script hands its work to another program and
+    // holds no evidence.
+    fs::write(&path, b"\x7fELF\n").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     path
 }
@@ -132,7 +134,7 @@ async fn a_ready_view_opens_in_the_chosen_application() {
     let seen = launcher.launches.lock().unwrap();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].profile_id, profile.id);
-    assert_eq!(seen[0].executable, program);
+    assert_eq!(seen[0].executable.configured(), program);
     assert_eq!(seen[0].view, world.view());
     let view = world.view().to_string_lossy().into_owned();
     assert_eq!(seen[0].args, ["--dir", view.as_str(), "two words"]);
@@ -173,6 +175,133 @@ async fn a_replaced_executable_does_not_open_a_view_linking_originals() {
 async fn refused_as_risk(world: &World, launcher: &Recorder) {
     let refused = world.library.open_view(world.project, launcher).await.unwrap_err();
     assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
+}
+
+/// A launch that hands its work to another program holds no evidence: a
+/// `#!` script, or a program given a script file, saved with a read-only
+/// proof, is refused Symlinks under PREP-AC-11 and the View opens as copies.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_delegating_launch_holds_no_read_only_evidence() {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().unwrap();
+    let wrapper = bin.path().join("siril");
+    fs::write(&wrapper, b"#!/bin/sh\nexec /opt/siril/bin/siril \"$@\"\n").unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let interpreter = {
+        let dir = bin.path().join("python");
+        fs::create_dir(&dir).unwrap();
+        executable(&dir)
+    };
+    let script = bin.path().join("run.py");
+    fs::write(&script, b"print()\n").unwrap();
+    let with_script = ProfileInput {
+        args: vec![script.display().to_string(), "{view}".into()],
+        ..profile_input("Siril", Some(&interpreter))
+    };
+    for input in [profile_input("Siril", Some(&wrapper)), with_script] {
+        let world = world(ViewMode::Symlinks).await;
+        let profile = world.catalog().create_profile(&input).await.unwrap();
+        assert_eq!(profile.capability_evidence.input_behavior, InputBehavior::Unknown);
+        world
+            .sql(
+                "UPDATE projects SET profile_id = ?2 WHERE id = ?1",
+                &[&world.project.to_string(), &profile.id.to_string()],
+            )
+            .await;
+        let blocker = ApplyBlocker::InputWriteRisk {
+            profile_id: profile.id,
+            input_behavior: InputBehavior::Unknown,
+        };
+        assert_eq!(world.preview().await.blockers, [blocker]);
+    }
+    let (world, _) = opened(ViewMode::Copies, Some(&wrapper)).await;
+    let launcher = Recorder::default();
+    world.library.open_view(world.project, &launcher).await.unwrap();
+    assert_eq!(launcher.count(), 1);
+}
+
+/// The path swapped after Open's checks, while the application is being
+/// handed the View: by a rename over the executable, or by repointing a
+/// symlinked folder on its path. The handle Open checked is what starts
+/// (Linux), or the swap is refused before anything starts (elsewhere).
+#[cfg(unix)]
+#[tokio::test]
+async fn an_executable_swapped_during_the_handoff_is_not_what_starts() {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Swaps the path in, then asks the held executable for its command and
+    /// reads the identity of the file that command names, while it is held.
+    struct Swapper(Box<dyn Fn() + Send + Sync>, Mutex<Vec<Result<(u64, u64), String>>>);
+    impl ViewLauncher for Swapper {
+        fn launch(&self, launch: &ViewLaunch) -> Result<(), String> {
+            (self.0)();
+            let started = launch
+                .executable
+                .command()
+                .map(|command| {
+                    let meta = fs::metadata(command.get_program()).unwrap();
+                    (meta.dev(), meta.ino())
+                })
+                .map_err(|error| error.to_string());
+            self.1.lock().unwrap().push(started);
+            Ok(())
+        }
+    }
+    let another = |path: &Path| {
+        fs::write(path, b"\x7fELF\n").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+
+    let bin = tempfile::tempdir().unwrap();
+    let (real, decoy) = (bin.path().join("real"), bin.path().join("decoy"));
+    fs::create_dir_all(real.join("bin")).unwrap();
+    fs::create_dir_all(decoy.join("bin")).unwrap();
+    let checked = executable(&real.join("bin"));
+    another(&decoy.join("bin").join("siril"));
+    let linked = bin.path().join("app");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let identity = |path: &Path| {
+        let meta = fs::metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    };
+
+    let by_rename = {
+        let (checked, staged) = (checked.clone(), bin.path().join("staged"));
+        Box::new(move || {
+            another(&staged);
+            fs::rename(&staged, &checked).unwrap();
+        }) as Box<dyn Fn() + Send + Sync>
+    };
+    let by_parent = {
+        let (linked, decoy, next) = (linked.clone(), decoy.clone(), bin.path().join("next"));
+        Box::new(move || {
+            std::os::unix::fs::symlink(&decoy, &next).unwrap();
+            fs::rename(&next, &linked).unwrap();
+        }) as Box<dyn Fn() + Send + Sync>
+    };
+    for (program, swap, starts_from_handle) in
+        [(checked.clone(), by_rename, false), (linked.join("bin").join("siril"), by_parent, true)]
+    {
+        let original = identity(&program);
+        let (world, _) = opened(ViewMode::Symlinks, Some(&program)).await;
+        let launcher = Swapper(swap, Mutex::default());
+        world.library.open_view(world.project, &launcher).await.unwrap();
+        let seen = launcher.1.into_inner().unwrap();
+        assert_eq!(seen.len(), 1);
+        match &seen[0] {
+            Ok(started) => assert_eq!(*started, original, "the swapped-in file would start"),
+            // A rename over the checked file unlinks it, which changes its
+            // change time: refused everywhere. A swapped folder is refused
+            // only where the process can't start from the handle.
+            Err(error) if starts_from_handle && cfg!(target_os = "linux") => panic!("{error}"),
+            Err(_) => {}
+        }
+        if !starts_from_handle {
+            assert!(seen[0].is_err(), "a renamed-over executable still starts");
+        }
+    }
 }
 
 /// PREP-AC-15: an original overwritten in place with its size and time kept

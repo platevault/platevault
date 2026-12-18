@@ -3291,7 +3291,7 @@ async fn a_repointed_kept_view_opens_and_a_link_replaced_since_does_not() {
     use std::os::unix::fs::PermissionsExt as _;
     let world = world(ViewMode::Symlinks).await;
     let program = world.temp.path().join("siril");
-    fs::write(&program, b"#!/bin/sh\n").unwrap();
+    fs::write(&program, b"\x7fELF\n").unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     let profile = world
         .catalog()
@@ -3440,7 +3440,7 @@ async fn a_repointed_link_is_checked_against_the_archive_record_not_the_apply_di
     use std::os::unix::fs::PermissionsExt as _;
     let world = world(ViewMode::Symlinks).await;
     let program = world.temp.path().join("siril");
-    fs::write(&program, b"#!/bin/sh\n").unwrap();
+    fs::write(&program, b"\x7fELF\n").unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     let profile = world
         .catalog()

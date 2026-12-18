@@ -312,8 +312,10 @@ pub use location_inventory::LocationFootprint;
 pub mod footprint;
 mod targets_list;
 // Handoff profiles: the application a Project's View opens in.
+pub mod executable;
 mod home;
 mod profiles;
+pub use executable::HeldExecutable;
 pub use home::{RunningOperations, RunningProject};
 // A Project's `Output/`, Copy to Output and the Processing master offer's
 // hand-off (spec 070, F4).

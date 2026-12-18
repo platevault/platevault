@@ -16,7 +16,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
+use persistence_library::executable::holds;
 use persistence_library::ApplyInputs;
+pub use persistence_library::HeldExecutable;
 use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
@@ -31,10 +33,12 @@ use crate::{
 };
 
 /// What an application is started with.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ViewLaunch {
     pub profile_id: Uuid,
-    pub executable: PathBuf,
+    /// Held open since its evidence was checked; the launch starts this file
+    /// ([`HeldExecutable::command`]).
+    pub executable: HeldExecutable,
     /// One entry per launch argument, `{view}` already replaced.
     pub args: Vec<String>,
     pub view: PathBuf,
@@ -95,6 +99,30 @@ impl Stamp {
 
 /// How many changed entries a refusal names; the rest are counted.
 const NAMED: usize = 5;
+
+/// `profile`'s executable, opened once for the rest of a launch, with the
+/// profile's evidence kept only if it was observed on the file this handle
+/// reads (PREP-AC-11, D04). A file swapped in after a catalog read, or an
+/// executable that can't be held, leaves every derived fact unknown.
+///
+/// # Errors
+/// `PersistenceFailure` when the blocking read is interrupted.
+pub(crate) async fn held(profile: &mut Profile) -> Result<Option<HeldExecutable>, LibraryError> {
+    let path = profile
+        .executable
+        .as_ref()
+        .and_then(|path| path.to_path_buf().ok())
+        .filter(|path| path.is_absolute());
+    let args = profile.args.clone();
+    let held =
+        blocking(move || Ok(path.and_then(|path| HeldExecutable::open(&path, &args)))).await?;
+    let stored = profile.capability_evidence.observed_on.as_deref();
+    if !holds(stored, held.as_ref().and_then(HeldExecutable::token)) {
+        profile.capability_evidence = crate::CapabilityEvidence::default();
+        profile.correction_route = profile.capability_evidence.delivered_route();
+    }
+    Ok(held)
+}
 
 fn executable_status(executable: Option<&NativePath>) -> ExecutableStatus {
     let Some(executable) = executable else { return ExecutableStatus::NotConfigured };
@@ -198,10 +226,11 @@ impl Library {
             return Err(LibraryError::NotFound("the Project has no applied View".into())
                 .concerning(project_id));
         };
-        let Some(profile) = inputs.profile.clone() else {
+        let Some(mut profile) = inputs.profile.clone() else {
             return Err(LibraryError::invalid_field("profile", "no application is chosen")
                 .concerning(project_id));
         };
+        let held = held(&mut profile).await?;
         // The profile can change after Apply: a link still reads the original,
         // so the application must still be evidenced to leave inputs alone.
         if !profile.capability_evidence.inputs_read_only()
@@ -232,32 +261,32 @@ impl Library {
         };
         handed_over_safely(project_id, &profile, &view, inputs.installed_view.as_ref()).await?;
         let status = executable_status(profile.executable.as_ref());
-        let Some(executable) =
-            profile.executable.as_ref().filter(|_| status == ExecutableStatus::Ready)
-        else {
-            return Err(LibraryError::SourceUnavailable(format!(
-                "{} can't be started: its executable is {}",
-                profile.name,
-                match status {
-                    ExecutableStatus::NotConfigured => "not chosen",
-                    ExecutableStatus::Missing
-                        if profile
-                            .executable
-                            .as_ref()
-                            .and_then(|path| path.to_path_buf().ok())
-                            .is_some_and(|path| !path.is_absolute()) =>
-                    {
-                        "not a full path"
+        let executable = match (status, held) {
+            (ExecutableStatus::Ready, Some(held)) => held,
+            (status, _) => {
+                return Err(LibraryError::SourceUnavailable(format!(
+                    "{} can't be started: its executable is {}",
+                    profile.name,
+                    match status {
+                        ExecutableStatus::NotConfigured => "not chosen",
+                        ExecutableStatus::Missing
+                            if profile
+                                .executable
+                                .as_ref()
+                                .and_then(|path| path.to_path_buf().ok())
+                                .is_some_and(|path| !path.is_absolute()) =>
+                        {
+                            "not a full path"
+                        }
+                        ExecutableStatus::Missing => "missing",
+                        ExecutableStatus::NotAFile => "not a file",
+                        ExecutableStatus::NotExecutable => "not executable",
+                        ExecutableStatus::Ready => "not readable",
                     }
-                    ExecutableStatus::Missing => "missing",
-                    ExecutableStatus::NotAFile => "not a file",
-                    ExecutableStatus::NotExecutable => "not executable",
-                    ExecutableStatus::Ready => "ready",
-                }
-            ))
-            .concerning(profile.id));
+                ))
+                .concerning(profile.id));
+            }
         };
-        let executable = executable.to_path_buf()?;
 
         let originals = self.originals(project_id, &inputs, &installed).await?;
         let entries = installed.entries.clone();
@@ -303,7 +332,7 @@ impl Library {
         let _swaps = view_swap_guard(project_id).await;
         let (launch, stamp) = self.verified(project_id).await?;
         let now = self.catalog().apply_inputs(project_id).await?;
-        if now.running.is_some() || Stamp::of(&now) != stamp {
+        if now.running.is_some() || Stamp::of(&now) != stamp || !launch.executable.unchanged() {
             return Err(LibraryError::IdentityConflict(
                 "the View or its application changed while it was being checked; open it again"
                     .into(),
@@ -313,7 +342,7 @@ impl Library {
         launcher.launch(&launch).map_err(|error| {
             LibraryError::SourceUnavailable(format!(
                 "{} did not start: {error}",
-                launch.executable.display()
+                launch.executable.configured().display()
             ))
             .concerning(launch.profile_id)
         })

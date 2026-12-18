@@ -10,11 +10,11 @@ use platevault_model::{
     Capability, CapabilityEvidence, CorrectionRoute, DetectedApplication, InputBehavior,
     LibraryError, LibraryErrorCode, NativePath, Profile, ProfileInput, Revision,
 };
-use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
 use uuid::Uuid;
 
+use super::executable::{holds, HeldExecutable};
 use super::{from_json, from_text, now, parse_uuid, require_revision, revision, to_json, to_text};
 use super::{Catalog, Result};
 
@@ -107,7 +107,7 @@ impl Catalog {
             // of a replaced file, so an echo of the old observation would
             // otherwise look new. See `profile_row` for the evidence model.
             let stored = stored_evidence(conn, id).await?;
-            let observed = observe(input.executable.as_ref());
+            let observed = observe(input.executable.as_ref(), &input.args);
             let mut evidence = if launch_changed {
                 renewed_for_launch(&stored, &input.capability_evidence)
             } else {
@@ -200,7 +200,7 @@ async fn insert_profile(
     .bind(input.executable.as_ref().map(to_json).transpose()?)
     .bind(to_json(&input.args)?)
     .bind(to_json(&CapabilityEvidence {
-        observed_on: observe(input.executable.as_ref()),
+        observed_on: observe(input.executable.as_ref(), &input.args),
         ..input.capability_evidence.clone()
     })?)
     .bind(at)
@@ -272,6 +272,7 @@ fn profile_row(row: &SqliteRow) -> Result<Profile> {
     let executable: Option<String> = row.try_get("executable")?;
     let executable: Option<NativePath> = executable.as_deref().map(from_json).transpose()?;
     let mut evidence: CapabilityEvidence = from_json(row.try_get("capability_evidence")?)?;
+    let args: Vec<String> = from_json(row.try_get("args")?)?;
     // Evidence model (PREP-FR-02/03, D04). One observation: the executable's
     // token from `observe` (path, whether it is a symlink, the file it
     // resolves to, that file's identity, size, modification time and
@@ -281,8 +282,11 @@ fn profile_row(row: &SqliteRow) -> Result<Profile> {
     // Layout, Configuration and RecognizedOutput proofs, the correction route
     // and the unsupported list. It holds only while the token stored with it
     // equals one taken now; a mismatch, or no token on either side, holds
-    // nothing, so every derived fact reads as unknown.
-    if !holds(evidence.observed_on.as_deref(), observe(executable.as_ref()).as_deref()) {
+    // nothing, so every derived fact reads as unknown. A launch that hands
+    // its work to another program (a `#!` script, a file argument) has no
+    // token. Open and a calibration launch take the token again from the
+    // handle they start ([`HeldExecutable`]), not from this read.
+    if !holds(evidence.observed_on.as_deref(), observe(executable.as_ref(), &args).as_deref()) {
         evidence = CapabilityEvidence::default();
     }
     Ok(Profile {
@@ -290,7 +294,7 @@ fn profile_row(row: &SqliteRow) -> Result<Profile> {
         name: row.try_get("name")?,
         kind: from_text(row.try_get("kind")?)?,
         executable,
-        args: from_json(row.try_get("args")?)?,
+        args,
         correction_route: evidence.delivered_route(),
         capability_evidence: evidence,
         revision: revision(row.try_get("revision")?)?,
@@ -299,72 +303,17 @@ fn profile_row(row: &SqliteRow) -> Result<Profile> {
     })
 }
 
-/// Whether evidence stamped with `stored` holds for the executable observed
-/// as `now`: both tokens present and equal. No observation on either side is
-/// not a match, so two missing files never vouch for each other.
-fn holds(stored: Option<&str>, now: Option<&str>) -> bool {
-    matches!((stored, now), (Some(stored), Some(now)) if stored == now)
-}
-
-/// The format of the token `observe` writes. A token of another format, such
-/// as one stored before the digest was taken, never matches.
-const OBSERVATION: &str = "v3";
-
-/// The executable at `executable` as one token: its path, whether the path is
-/// a symlink, the file it resolves to, that file's identity, size,
-/// modification time and SHA-256, all read from one open handle. `None` when
-/// any part can't be read, the path is not a regular file, or the file
-/// changed while it was read: a partial observation proves nothing. Read on
+/// The executable at `executable`, launched with `args`, as one token
+/// ([`HeldExecutable::open`]). `None` when it can't be observed or hands its
+/// work to another program: a partial observation proves nothing. Read on
 /// every use, so a replacement keeping size and modification time still
 /// changes the token.
-// shortcut: a regular file the configured path resolves to is all that is
-// observed; a launcher script that `exec`s another binary, or an interpreter
-// whose script is a launch argument, keeps its token when that other file
-// changes. Upgrade to observing `#!` targets and file arguments when Generic
-// profiles carry read-only proofs for such launches.
 // shortcut: a macOS `.app` folder is not a regular file, so it holds no
 // evidence; upgrade to hashing the bundle's main executable when macOS
 // profiles need read-only proofs.
-fn observe(executable: Option<&NativePath>) -> Option<String> {
+fn observe(executable: Option<&NativePath>, args: &[String]) -> Option<String> {
     let path = executable?.to_path_buf().ok()?;
-    let link = std::fs::symlink_metadata(&path).ok()?.file_type().is_symlink();
-    let resolved = std::fs::canonicalize(&path).ok()?;
-    let mut file = std::fs::File::open(&resolved).ok()?;
-    let before = file.metadata().ok()?;
-    if !before.is_file() {
-        return None;
-    }
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).ok()?;
-    let after = file.metadata().ok()?;
-    let (size, modified) = (after.len(), modified_at(&after)?);
-    if (before.len(), modified_at(&before)?) != (size, modified) {
-        return None;
-    }
-    Some(format!(
-        "{OBSERVATION}|{}|{link}|{}|{}|{size}|{modified}|{:x}",
-        path.display(),
-        resolved.display(),
-        file_identity(&after),
-        hasher.finalize()
-    ))
-}
-
-fn modified_at(meta: &std::fs::Metadata) -> Option<u128> {
-    Some(meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos())
-}
-
-#[cfg(unix)]
-fn file_identity(meta: &std::fs::Metadata) -> String {
-    use std::os::unix::fs::MetadataExt;
-    format!("{}:{}", meta.dev(), meta.ino())
-}
-
-// shortcut: no stable file id outside unix; the resolved path, size,
-// modification time and digest stand for it.
-#[cfg(not(unix))]
-fn file_identity(_: &std::fs::Metadata) -> String {
-    "-".to_owned()
+    HeldExecutable::open(&path, args)?.token().map(ToOwned::to_owned)
 }
 
 /// `evidence` for an executable the stored evidence no longer holds for:

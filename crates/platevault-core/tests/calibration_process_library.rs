@@ -66,7 +66,8 @@ async fn fixture() -> Fixture {
         .map(|path| (root.join(path), fs::read(root.join(path)).unwrap()))
         .collect();
     let program = world.temp.path().join("siril");
-    fs::write(&program, b"").unwrap();
+    // A native program image: a script or an empty file holds no evidence.
+    fs::write(&program, b"\x7fELF").unwrap();
     let profile = world
         .catalog()
         .create_profile(&ProfileInput {
