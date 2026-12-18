@@ -19,20 +19,27 @@
 //! The permanent cross-crate drift guard lives in
 //! `crates/app/targets/tests/normalize_equivalence.rs`.
 //!
-//! The catalog prefix table (M, NGC, IC, Sh2, B, vdB, LDN, LBN, Mel,
-//! Caldwell, Arp, ...) is reached only through [`normalize`]: it is the
-//! private `PREFIXES` const in simbad-resolver 0.5.0 `src/normalize.rs`, so
-//! callers cannot extend it yet. shortcut: fixed upstream table; switch to an
-//! extensible simbad-resolver table once one is released (spec 050,
-//! astro_plan-60sha).
+//! The catalog prefix table is simbad-resolver's extensible
+//! [`PrefixTable`] (spec 050 spec.md:41-42). [`prefix_table`] is the single
+//! place to register PlateVault-only prefixes; none are registered yet, so the
+//! output is byte-identical to the crate default.
+
+use std::sync::OnceLock;
+
+use simbad_resolver::normalize::{normalize_with, PrefixTable};
+
+fn prefix_table() -> &'static PrefixTable {
+    static TABLE: OnceLock<PrefixTable> = OnceLock::new();
+    TABLE.get_or_init(PrefixTable::default)
+}
 
 /// Normalize a free-form query string for catalog lookup.
 ///
-/// Delegates to [`simbad_resolver::normalize::normalize`] (the single
-/// normalization choke-point, spec 052 D6).
+/// Delegates to [`simbad_resolver::normalize::normalize_with`] over
+/// [`prefix_table`] (the single normalization choke-point, spec 052 D6).
 #[must_use]
 pub fn normalize(input: &str) -> String {
-    simbad_resolver::normalize::normalize(input)
+    normalize_with(input, prefix_table())
 }
 
 /// Tokenize a normalized string into a sorted, deduplicated set of tokens.

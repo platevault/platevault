@@ -61,7 +61,7 @@ mod linux {
 
         for entry in [&frame, &link] {
             assert_eq!(trash.support(entry, 11), TrashSupport::Supported, "{}", entry.display());
-            trash.move_to_trash(entry).unwrap();
+            trash.move_to_trash(entry, &|_| true).unwrap();
             assert!(fs::symlink_metadata(entry).is_err(), "{} left its folder", entry.display());
         }
 
@@ -137,7 +137,7 @@ mod linux {
 
         // Refused either by the Trash folder check or by the kernel's EXDEV;
         // never by copying and deleting.
-        assert!(trash.move_to_trash(&frame).is_err(), "a cross-device move is refused");
+        assert!(trash.move_to_trash(&frame, &|_| true).is_err(), "a cross-device move is refused");
         assert_eq!(identity(&frame), before, "the entry stays in place, the same file");
         assert_eq!(fs::read(&frame).unwrap(), b"frame bytes");
         assert_eq!(
@@ -175,7 +175,10 @@ mod windows {
             }
             TrashSupport::Supported => panic!("the Recycle Bin is not qualified"),
         }
-        assert!(trash.move_to_trash(&frame).is_err(), "an unqualified Recycle Bin refuses");
+        assert!(
+            trash.move_to_trash(&frame, &|_| true).is_err(),
+            "an unqualified Recycle Bin refuses"
+        );
         assert_eq!(fs::read(&frame).unwrap(), b"frame bytes", "nothing is deleted");
     }
 }

@@ -143,6 +143,70 @@ export const commands = {
 	 */
 	mosaicObjectEvidenceList: (request: MosaicRevisionPageRequest_Deserialize) => typedError<MosaicObjectEvidenceListPage_Serialize, ContractError_Serialize>(__TAURI_INVOKE("mosaic_object_evidence_list", { request })),
 	/**
+	 *  `matching_settings.get`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`ms::matching_settings_get`].
+	 */
+	matchingSettingsGet: (request: MatchingSettingsGetRequest_Deserialize) => typedError<MatchingSettings, ContractError_Serialize>(__TAURI_INVOKE("matching_settings_get", { request })),
+	/**
+	 *  `matching_settings.validate`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`ms::matching_settings_validate`].
+	 */
+	matchingSettingsValidate: (request: MatchingSettingsValidateRequest_Deserialize) => typedError<SettingsValidation, ContractError_Serialize>(__TAURI_INVOKE("matching_settings_validate", { request })),
+	/**
+	 *  `matching_settings.update`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`ms::matching_settings_update`].
+	 */
+	matchingSettingsUpdate: (request: MatchingSettingsUpdateRequest_Deserialize) => typedError<MatchingSettingsUpdateResponse, ContractError_Serialize>(__TAURI_INVOKE("matching_settings_update", { request })),
+	/**
+	 *  `relation_proposal.list`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`pq::relation_proposal_list`].
+	 */
+	relationProposalList: (request: ProposalListRequest_Deserialize) => typedError<RelationProposalPage_Serialize, ContractError_Serialize>(__TAURI_INVOKE("relation_proposal_list", { request })),
+	/**
+	 *  `relation_proposal.query`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`pq::relation_proposal_query`].
+	 */
+	relationProposalQuery: (request: ProposalQueryRequest) => typedError<RelationProposal_Serialize, ContractError_Serialize>(__TAURI_INVOKE("relation_proposal_query", { request })),
+	/**
+	 *  `relation_proposal.reject`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`pc::relation_proposal_reject`].
+	 */
+	relationProposalReject: (request: ProposalRejectRequest_Deserialize) => typedError<ProposalRejectResponse_Serialize, ContractError_Serialize>(__TAURI_INVOKE("relation_proposal_reject", { request })),
+	/**
+	 *  `relation_proposal.manual.create`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`pm::relation_proposal_manual_create`].
+	 */
+	relationProposalManualCreate: (request: ManualRelationCreateRequest_Deserialize) => typedError<ManualRelationCreateResponse_Serialize, ContractError_Serialize>(__TAURI_INVOKE("relation_proposal_manual_create", { request })),
+	/**
+	 *  `relation_proposal.accept`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`pa::relation_proposal_accept`].
+	 */
+	relationProposalAccept: (request: ProposalAcceptRequest_Deserialize) => typedError<ProposalAcceptResponse_Serialize, ContractError_Serialize>(__TAURI_INVOKE("relation_proposal_accept", { request })),
+	/**
 	 *  `calibration.masters.list` — returns all calibration masters from real DB rows.
 	 * 
 	 *  Backed by `calibration_master_view` (migration 0033) which joins
@@ -2956,6 +3020,15 @@ export type CalendarSessionStub = {
 	filter: string,
 };
 
+export type CalibrationAgeKind = "dark" | "bias";
+
+export type CalibrationAgePolicy = {
+	cameraId: CanonicalId,
+	kind: CalibrationAgeKind,
+	freshThroughDays: number,
+	redAfterDays: number,
+};
+
 /**
  *  Sensor/optical fingerprint that determines calibration compatibility.
  * 
@@ -3345,6 +3418,8 @@ export type Camera = {
 };
 
 export type CanonicalId = string;
+
+export type CanonicalUuid = string;
 
 /**  Channel drift state embedded in project.get (FR-010). */
 export type ChannelDriftDto = {
@@ -3787,6 +3862,26 @@ export type CreateTelescope = {
 
 export type Cursor = string;
 
+/**  A sparse dark-thermal patch: omitted fields keep the base value. */
+export type DarkThermalPatch = DarkThermalPatch_Serialize | DarkThermalPatch_Deserialize;
+
+/**  A sparse dark-thermal patch: omitted fields keep the base value. */
+export type DarkThermalPatch_Deserialize = {
+	moderateDeg?: FiniteDecimal | null,
+	severeDeg?: FiniteDecimal | null,
+};
+
+/**  A sparse dark-thermal patch: omitted fields keep the base value. */
+export type DarkThermalPatch_Serialize = {
+	moderateDeg?: FiniteDecimal | null,
+	severeDeg?: FiniteDecimal | null,
+};
+
+export type DarkThermalThresholds = {
+	moderateDeg: FiniteDecimal,
+	severeDeg: FiniteDecimal,
+};
+
 export type DataSourceState = "active" | "missing" | "disabled" | "reconnect_required";
 
 export type DataSourceTransitionRequest = DataSourceTransitionRequest_Serialize | DataSourceTransitionRequest_Deserialize;
@@ -3983,6 +4078,8 @@ export type DevSchemaGetResponse_Serialize = {
 	content?: string | null,
 };
 
+export type Digest = string;
+
 /**  Request payload for `native.directory.pick`. */
 export type DirectoryPickRequest = DirectoryPickRequest_Serialize | DirectoryPickRequest_Deserialize;
 
@@ -4031,6 +4128,11 @@ export type EntityNamesResponse = {
 	 *  frontend `entityNameKey(ref)` helper.
 	 */
 	names: { [key in string]: string },
+};
+
+export type EntityRef = {
+	entityType: SafeText,
+	entityId: CanonicalId,
 };
 
 /**  A piece of astrophotography equipment. */
@@ -4232,6 +4334,67 @@ export type ErrorCode = "validation.request_envelope_invalid" | "dev_mode.disabl
  */
 "mosaic.revision_not_found" | 
 /**
+ *  A proposal ID is unknown
+ *  (062 contracts/sessions-groups-proposals.md `relation_proposal.not_found`).
+ */
+"relation_proposal.not_found" | 
+/**
+ *  A decision already exists for the proposal
+ *  (062 contracts/sessions-groups-proposals.md `relation_proposal.not_pending`).
+ */
+"relation_proposal.not_pending" | 
+/**
+ *  Evidence, a source head, or a subject revision changed
+ *  (062 contracts/sessions-groups-proposals.md `relation_proposal.stale`).
+ */
+"relation_proposal.stale" | 
+/**
+ *  Membership violates target, uniqueness, or supersession rules
+ *  (062 contracts/sessions-groups-proposals.md `relation_proposal.invalid_membership`).
+ */
+"relation_proposal.invalid_membership" | 
+/**
+ *  Proposed lineage would contain a cycle
+ *  (062 contracts/sessions-groups-proposals.md `relation_proposal.lineage_cycle`).
+ */
+"relation_proposal.lineage_cycle" | 
+/**
+ *  A manual proposal omits a required missing-evidence code
+ *  (062 contracts/sessions-groups-proposals.md
+ *  `relation_proposal.manual_evidence_disclosure_incomplete`).
+ */
+"relation_proposal.manual_evidence_disclosure_incomplete" | 
+/**
+ *  A requested matching-settings revision does not exist
+ *  (062 contracts/matching-settings.md `matching_settings.revision_not_found`).
+ */
+"matching_settings.revision_not_found" | 
+/**
+ *  A settings value violates its hard bounds
+ *  (062 contracts/matching-settings.md `matching_settings.out_of_bounds`).
+ */
+"matching_settings.out_of_bounds" | 
+/**
+ *  A settings cross-field constraint fails
+ *  (062 contracts/matching-settings.md `matching_settings.cross_constraint`).
+ */
+"matching_settings.cross_constraint" | 
+/**
+ *  A valid risky settings value lacks acknowledgement
+ *  (062 contracts/matching-settings.md `matching_settings.warning_unacknowledged`).
+ */
+"matching_settings.warning_unacknowledged" | 
+/**
+ *  An expected revision differs from the accepted revision
+ *  (062 contracts/README.md `concurrency.stale_revision`).
+ */
+"concurrency.stale_revision" | 
+/**
+ *  A command ID was used with a different canonical payload
+ *  (062 contracts/README.md `idempotency.payload_mismatch`).
+ */
+"idempotency.payload_mismatch" | 
+/**
  *  A cursor does not match the query or cannot be decoded
  *  (062 contracts/README.md `pagination.cursor_invalid`).
  */
@@ -4261,6 +4424,8 @@ export type ErrorCode = "validation.request_envelope_invalid" | "dev_mode.disabl
 
 export type ErrorSeverity = "info" | "warning" | "blocking" | "fatal";
 
+export type EvidenceTernary = "compatible" | "incompatible" | "unknown";
+
 export type FieldError = {
 	field: string,
 	code: string,
@@ -4268,11 +4433,32 @@ export type FieldError = {
 };
 
 /**  A file-type filter row for the OS file picker. */
-export type FileFilter = {
+export type FileFilter = FileFilter_Serialize | FileFilter_Deserialize;
+
+/**  A file-type filter row for the OS file picker. */
+export type FileFilter_Deserialize = {
 	/**  Display name for the filter (e.g. "FITS files"). */
 	name: string,
 	/**  Extensions without leading dot (e.g. `["fits", "fit"]`). */
 	extensions: string[],
+	/**
+	 *  Marks the All files row, the only row whose extensions may be `["*"]`
+	 *  (D-004-1). A flag, not the name: the client translates the name.
+	 */
+	allFiles?: boolean,
+};
+
+/**  A file-type filter row for the OS file picker. */
+export type FileFilter_Serialize = {
+	/**  Display name for the filter (e.g. "FITS files"). */
+	name: string,
+	/**  Extensions without leading dot (e.g. `["fits", "fit"]`). */
+	extensions: string[],
+	/**
+	 *  Marks the All files row, the only row whose extensions may be `["*"]`
+	 *  (D-004-1). A flag, not the name: the client translates the name.
+	 */
+	allFiles?: boolean,
 };
 
 /**  Request payload for `native.file.pick`. */
@@ -4282,7 +4468,7 @@ export type FilePickRequest = FilePickRequest_Serialize | FilePickRequest_Deseri
 export type FilePickRequest_Deserialize = {
 	requestId: string,
 	/**  Ordered list of file-type filters. The first filter is the default. */
-	filters: FileFilter[],
+	filters: FileFilter_Deserialize[],
 	defaultPath: string | null,
 };
 
@@ -4290,7 +4476,7 @@ export type FilePickRequest_Deserialize = {
 export type FilePickRequest_Serialize = {
 	requestId: string,
 	/**  Ordered list of file-type filters. The first filter is the default. */
-	filters: FileFilter[],
+	filters: FileFilter_Serialize[],
 	defaultPath?: string | null,
 };
 
@@ -4382,6 +4568,38 @@ export type FirstRunStateResponse_Deserialize = {
 export type FirstRunStateResponse_Serialize = {
 	completedAt?: string | null,
 	lastStep: string,
+};
+
+export type FixedMatchingRules = {
+	opticalProfileSameMaxPercent: number,
+	opticalProfileReviewMaxPercent: number,
+	opticalProfileEvidenceConflictPercent: number,
+	flatSameNightFreshMaxNights: number,
+	flatYellowStartsNights: number,
+};
+
+export type FlatAgeThresholds = {
+	redAfterNights: number,
+};
+
+/**  A sparse flat-orientation patch: omitted fields keep the base value. */
+export type FlatOrientationPatch = FlatOrientationPatch_Serialize | FlatOrientationPatch_Deserialize;
+
+/**  A sparse flat-orientation patch: omitted fields keep the base value. */
+export type FlatOrientationPatch_Deserialize = {
+	normalThroughDeg?: FiniteDecimal | null,
+	redAboveDeg?: FiniteDecimal | null,
+};
+
+/**  A sparse flat-orientation patch: omitted fields keep the base value. */
+export type FlatOrientationPatch_Serialize = {
+	normalThroughDeg?: FiniteDecimal | null,
+	redAboveDeg?: FiniteDecimal | null,
+};
+
+export type FlatOrientationThresholds = {
+	normalThroughDeg: FiniteDecimal,
+	redAboveDeg: FiniteDecimal,
 };
 
 /**
@@ -4739,6 +4957,26 @@ export type GenerationWarningCode =
 "capability_drift" | 
 /**  A destination path exceeds the Windows 260-char limit (FR-018). */
 "long_path";
+
+export type GeometryThresholdPatch = GeometryThresholdPatch_Serialize | GeometryThresholdPatch_Deserialize;
+
+export type GeometryThresholdPatch_Deserialize = {
+	coverageMinPercent?: FiniteDecimal | null,
+	centerSeparationMaxPercent?: FiniteDecimal | null,
+	rotationMaxDeg?: FiniteDecimal | null,
+};
+
+export type GeometryThresholdPatch_Serialize = {
+	coverageMinPercent?: FiniteDecimal | null,
+	centerSeparationMaxPercent?: FiniteDecimal | null,
+	rotationMaxDeg?: FiniteDecimal | null,
+};
+
+export type GeometryThresholds = {
+	coverageMinPercent: FiniteDecimal,
+	centerSeparationMaxPercent: FiniteDecimal,
+	rotationMaxDeg: FiniteDecimal,
+};
 
 /**  Response from `inbox.plan.apply_all` (spec 041, FR-003a). */
 export type InboxApplyAllResponse = {
@@ -7104,6 +7342,61 @@ export type ManifestSummaryDto = {
 	hasBody: boolean,
 };
 
+export type ManualRelationCreateRequest = ManualRelationCreateRequest_Serialize | ManualRelationCreateRequest_Deserialize;
+
+export type ManualRelationCreateRequest_Deserialize = {
+	relationKind: ManualRelationKind,
+	sourceRevisionRefs: BoundedList<RevisionRef>,
+	subjectRefs: BoundedList<EntityRef>,
+	proposedMembershipRefs: BoundedList<EntityRef> | null,
+	proposedEdges: BoundedList<MosaicEdge_Deserialize> | null,
+	proposedLineage: BoundedList<ProposedLineage> | null,
+	targetScope: ManualTargetScope,
+	evidence: RelationEvidence_Deserialize,
+	/**  The `MatchingSettings.revision` the caller measured `evidence` under. */
+	expectedMatchingSettingsRevision: number,
+	reviewReason: NonBlankSafeText,
+	mutationContext: MutationContext_Deserialize,
+};
+
+export type ManualRelationCreateRequest_Serialize = {
+	relationKind: ManualRelationKind,
+	sourceRevisionRefs: BoundedList<RevisionRef>,
+	subjectRefs: BoundedList<EntityRef>,
+	proposedMembershipRefs?: BoundedList<EntityRef> | null,
+	proposedEdges?: BoundedList<MosaicEdge_Serialize> | null,
+	proposedLineage?: BoundedList<ProposedLineage> | null,
+	targetScope: ManualTargetScope,
+	evidence: RelationEvidence_Serialize,
+	/**  The `MatchingSettings.revision` the caller measured `evidence` under. */
+	expectedMatchingSettingsRevision: number,
+	reviewReason: NonBlankSafeText,
+	mutationContext: MutationContext_Serialize,
+};
+
+export type ManualRelationCreateResponse = ManualRelationCreateResponse_Serialize | ManualRelationCreateResponse_Deserialize;
+
+export type ManualRelationCreateResponse_Deserialize = {
+	proposal: RelationProposal_Deserialize,
+	auditId: CanonicalId,
+};
+
+export type ManualRelationCreateResponse_Serialize = {
+	proposal: RelationProposal_Serialize,
+	auditId: CanonicalId,
+};
+
+export type ManualRelationKind = "panel_add" | "panel_replace" | "panel_split" | "panel_merge" | "mosaic_create" | "mosaic_edge" | "mosaic_split" | "mosaic_merge";
+
+export type ManualRelationReview = {
+	relationKind: ManualRelationKind,
+	reviewReason: NonBlankSafeText,
+	targetScope: ManualTargetScope,
+	missingEvidenceCodes: BoundedList<SafeText>,
+};
+
+export type ManualTargetScope = { kind: "same_target"; canonicalTargetId: CanonicalId } | { kind: "existing_cross_target"; crossTargetAssociationId: CanonicalId } | { kind: "new_reviewed_cross_target"; canonicalTargetIds: BoundedList<CanonicalId>; purpose: NonBlankSafeText };
+
 /**  Extended detail view of a calibration master. */
 export type MasterDetail = MasterDetail_Serialize | MasterDetail_Deserialize;
 
@@ -7199,6 +7492,86 @@ export type MatchedDimDto_Serialize = {
 	/**  Reference value from the matching rule. */
 	reference?: unknown | null,
 	delta?: number | null,
+};
+
+export type MatchingSettings = {
+	revision: number,
+	sameSession: GeometryThresholds,
+	sibling: GeometryThresholds,
+	mosaic: MosaicThresholds,
+	darkThermal: DarkThermalThresholds,
+	calibrationAge: BoundedList<CalibrationAgePolicy>,
+	flatOrientation: FlatOrientationThresholds,
+	flatAge: FlatAgeThresholds,
+	fixedRules: FixedMatchingRules,
+	updatedAt: Rfc3339Timestamp,
+	updatedBy: CanonicalId,
+};
+
+export type MatchingSettingsGetRequest = MatchingSettingsGetRequest_Serialize | MatchingSettingsGetRequest_Deserialize;
+
+export type MatchingSettingsGetRequest_Deserialize = {
+	revision?: number | null,
+};
+
+export type MatchingSettingsGetRequest_Serialize = {
+	revision?: number | null,
+};
+
+export type MatchingSettingsPatch = MatchingSettingsPatch_Serialize | MatchingSettingsPatch_Deserialize;
+
+export type MatchingSettingsPatch_Deserialize = {
+	sameSession?: GeometryThresholdPatch_Deserialize | null,
+	sibling?: GeometryThresholdPatch_Deserialize | null,
+	mosaic?: MosaicThresholdPatch_Deserialize | null,
+	darkThermal?: DarkThermalPatch_Deserialize | null,
+	calibrationAge?: BoundedList<CalibrationAgePolicy> | null,
+	flatOrientation?: FlatOrientationPatch_Deserialize | null,
+	flatAge?: FlatAgeThresholds | null,
+};
+
+export type MatchingSettingsPatch_Serialize = {
+	sameSession?: GeometryThresholdPatch_Serialize | null,
+	sibling?: GeometryThresholdPatch_Serialize | null,
+	mosaic?: MosaicThresholdPatch_Serialize | null,
+	darkThermal?: DarkThermalPatch_Serialize | null,
+	calibrationAge?: BoundedList<CalibrationAgePolicy> | null,
+	flatOrientation?: FlatOrientationPatch_Serialize | null,
+	flatAge?: FlatAgeThresholds | null,
+};
+
+export type MatchingSettingsUpdateRequest = MatchingSettingsUpdateRequest_Serialize | MatchingSettingsUpdateRequest_Deserialize;
+
+export type MatchingSettingsUpdateRequest_Deserialize = {
+	expectedRevision: number,
+	patch: MatchingSettingsPatch_Deserialize,
+	acknowledgedWarningCodes: BoundedList<SafeText>,
+	mutationContext: MutationContext_Deserialize,
+};
+
+export type MatchingSettingsUpdateRequest_Serialize = {
+	expectedRevision: number,
+	patch: MatchingSettingsPatch_Serialize,
+	acknowledgedWarningCodes: BoundedList<SafeText>,
+	mutationContext: MutationContext_Serialize,
+};
+
+export type MatchingSettingsUpdateResponse = {
+	settings: MatchingSettings,
+	warnings: BoundedList<SettingsIssue>,
+	auditId: CanonicalId,
+};
+
+export type MatchingSettingsValidateRequest = MatchingSettingsValidateRequest_Serialize | MatchingSettingsValidateRequest_Deserialize;
+
+export type MatchingSettingsValidateRequest_Deserialize = {
+	baseRevision: number,
+	patch: MatchingSettingsPatch_Deserialize,
+};
+
+export type MatchingSettingsValidateRequest_Serialize = {
+	baseRevision: number,
+	patch: MatchingSettingsPatch_Serialize,
 };
 
 /**  A single metadata value with provenance and confidence tracking. */
@@ -7324,6 +7697,14 @@ export type MoonOppositionTargetInput = {
 	decDeg: number | null,
 };
 
+/**
+ *  A mosaic edge as a proposal or correction input carries it. Every ID is
+ *  strict v7, and the rotation ranges, acquisition compatibility and
+ *  evidence ID are required, as on main. The read-only [`MosaicEdgeRecord`]
+ *  accepts stored v4 panel revision IDs and may omit those three fields.
+ */
+export type MosaicEdge = MosaicEdge_Serialize | MosaicEdge_Deserialize;
+
 /**  Item of `mosaic.edge.list`. */
 export type MosaicEdgeItem = MosaicEdgeItem_Serialize | MosaicEdgeItem_Deserialize;
 
@@ -7399,6 +7780,48 @@ export type MosaicEdgeRecord_Serialize = {
 	acquisitionGeometryCompatible?: boolean | null,
 	/**  Absent while no `relation_evidence` envelope is stored for the edge. */
 	evidenceId?: CanonicalId | null,
+	stale: boolean,
+	invalidationReasonCode?: SafeText | null,
+	appliedReclassificationPlanRevisionId?: CanonicalId | null,
+};
+
+/**
+ *  A mosaic edge as a proposal or correction input carries it. Every ID is
+ *  strict v7, and the rotation ranges, acquisition compatibility and
+ *  evidence ID are required, as on main. The read-only [`MosaicEdgeRecord`]
+ *  accepts stored v4 panel revision IDs and may omit those three fields.
+ */
+export type MosaicEdge_Deserialize = {
+	edgeId: CanonicalId,
+	leftPanelRevisionId: CanonicalId,
+	rightPanelRevisionId: CanonicalId,
+	overlapPercent: FiniteDecimal,
+	residualSkyRotationDeg: FiniteDecimal,
+	allowedResidualRotationRangesDeg: BoundedList<ContractRange<FiniteDecimal>>,
+	parityMatch: boolean,
+	acquisitionGeometryCompatible: boolean,
+	evidenceId: CanonicalId,
+	stale: boolean,
+	invalidationReasonCode: SafeText | null,
+	appliedReclassificationPlanRevisionId: CanonicalId | null,
+};
+
+/**
+ *  A mosaic edge as a proposal or correction input carries it. Every ID is
+ *  strict v7, and the rotation ranges, acquisition compatibility and
+ *  evidence ID are required, as on main. The read-only [`MosaicEdgeRecord`]
+ *  accepts stored v4 panel revision IDs and may omit those three fields.
+ */
+export type MosaicEdge_Serialize = {
+	edgeId: CanonicalId,
+	leftPanelRevisionId: CanonicalId,
+	rightPanelRevisionId: CanonicalId,
+	overlapPercent: FiniteDecimal,
+	residualSkyRotationDeg: FiniteDecimal,
+	allowedResidualRotationRangesDeg: BoundedList<ContractRange<FiniteDecimal>>,
+	parityMatch: boolean,
+	acquisitionGeometryCompatible: boolean,
+	evidenceId: CanonicalId,
 	stale: boolean,
 	invalidationReasonCode?: SafeText | null,
 	appliedReclassificationPlanRevisionId?: CanonicalId | null,
@@ -7529,6 +7952,43 @@ export type MosaicRevision_Serialize = {
 	successorMosaicCount: number,
 };
 
+/**  A sparse mosaic patch: omitted fields keep the base value. */
+export type MosaicThresholdPatch = MosaicThresholdPatch_Serialize | MosaicThresholdPatch_Deserialize;
+
+/**  A sparse mosaic patch: omitted fields keep the base value. */
+export type MosaicThresholdPatch_Deserialize = {
+	overlapMinPercent?: FiniteDecimal | null,
+	overlapMaxPercent?: FiniteDecimal | null,
+	residualSkyRotationCapDeg?: FiniteDecimal | null,
+};
+
+/**  A sparse mosaic patch: omitted fields keep the base value. */
+export type MosaicThresholdPatch_Serialize = {
+	overlapMinPercent?: FiniteDecimal | null,
+	overlapMaxPercent?: FiniteDecimal | null,
+	residualSkyRotationCapDeg?: FiniteDecimal | null,
+};
+
+export type MosaicThresholds = {
+	overlapMinPercent: FiniteDecimal,
+	overlapMaxPercent: FiniteDecimal,
+	residualSkyRotationCapDeg: FiniteDecimal,
+};
+
+export type MutationContext = MutationContext_Serialize | MutationContext_Deserialize;
+
+export type MutationContext_Deserialize = {
+	commandId: CanonicalUuid,
+	reason?: SafeText | null,
+	approvalDigest?: Digest | null,
+};
+
+export type MutationContext_Serialize = {
+	commandId: CanonicalUuid,
+	reason?: SafeText | null,
+	approvalDigest?: Digest | null,
+};
+
 /**  The visible text of every native menu entry, in one locale. */
 export type NativeMenuLabels = {
 	about: string,
@@ -7567,6 +8027,8 @@ export type NewCaptureCount = {
 export type NewCaptures = {
 	locations: NewCaptureCount[],
 };
+
+export type NonBlankSafeText = string;
 
 /**  Summary of items that do NOT require acknowledgement (R-CheckScope, FR-008). */
 export type NonBlockingSummary = {
@@ -8027,6 +8489,8 @@ export type PanelMembershipItem = {
 	sessionId: LegacyCanonicalId,
 	ordinal: number,
 };
+
+export type ParityEvidence = "match" | "mismatch" | "unknown";
 
 /**
  *  Request for `pattern.path_preview` — preview a per-type destination
@@ -9399,6 +9863,106 @@ export type PropertyRegistryEntry_Serialize = {
 	validation?: string | null,
 };
 
+export type ProposalAcceptRequest = ProposalAcceptRequest_Serialize | ProposalAcceptRequest_Deserialize;
+
+export type ProposalAcceptRequest_Deserialize = {
+	proposalId: CanonicalId,
+	expectedProposalRevision: number,
+	expectedSourceRevisionSetDigest: Digest,
+	mutationContext: MutationContext_Deserialize,
+};
+
+export type ProposalAcceptRequest_Serialize = {
+	proposalId: CanonicalId,
+	expectedProposalRevision: number,
+	expectedSourceRevisionSetDigest: Digest,
+	mutationContext: MutationContext_Serialize,
+};
+
+export type ProposalAcceptResponse = ProposalAcceptResponse_Serialize | ProposalAcceptResponse_Deserialize;
+
+export type ProposalAcceptResponse_Deserialize = {
+	proposal: RelationProposal_Deserialize,
+	decisionSnapshotId: CanonicalId,
+	resultCounts: RelationDecisionCounts,
+	crossTargetAssociationId: CanonicalId | null,
+	auditId: CanonicalId,
+};
+
+export type ProposalAcceptResponse_Serialize = {
+	proposal: RelationProposal_Serialize,
+	decisionSnapshotId: CanonicalId,
+	resultCounts: RelationDecisionCounts,
+	crossTargetAssociationId?: CanonicalId | null,
+	auditId: CanonicalId,
+};
+
+export type ProposalDecision = {
+	decision: ProposalDecisionKind,
+	decidedAt: Rfc3339Timestamp,
+	reason: SafeText,
+	auditId: CanonicalId,
+};
+
+export type ProposalDecisionKind = "accepted" | "rejected" | "corrected";
+
+export type ProposalListRequest = ProposalListRequest_Serialize | ProposalListRequest_Deserialize;
+
+export type ProposalListRequest_Deserialize = {
+	state: RelationProposalState | null,
+	kind: RelationProposalKind | null,
+	targetId: CanonicalId | null,
+	subjectRef: EntityRef | null,
+	page: PageRequest_Deserialize,
+};
+
+export type ProposalListRequest_Serialize = {
+	state?: RelationProposalState | null,
+	kind?: RelationProposalKind | null,
+	targetId?: CanonicalId | null,
+	subjectRef?: EntityRef | null,
+	page: PageRequest_Serialize,
+};
+
+export type ProposalQueryRequest = {
+	proposalId: CanonicalId,
+};
+
+export type ProposalRejectRequest = ProposalRejectRequest_Serialize | ProposalRejectRequest_Deserialize;
+
+export type ProposalRejectRequest_Deserialize = {
+	proposalId: CanonicalId,
+	expectedProposalRevision: number,
+	rejectionReason: NonBlankSafeText,
+	mutationContext: MutationContext_Deserialize,
+};
+
+export type ProposalRejectRequest_Serialize = {
+	proposalId: CanonicalId,
+	expectedProposalRevision: number,
+	rejectionReason: NonBlankSafeText,
+	mutationContext: MutationContext_Serialize,
+};
+
+export type ProposalRejectResponse = ProposalRejectResponse_Serialize | ProposalRejectResponse_Deserialize;
+
+export type ProposalRejectResponse_Deserialize = {
+	proposal: RelationProposal_Deserialize,
+	suppressionFingerprint: Digest,
+	auditId: CanonicalId,
+};
+
+export type ProposalRejectResponse_Serialize = {
+	proposal: RelationProposal_Serialize,
+	suppressionFingerprint: Digest,
+	auditId: CanonicalId,
+};
+
+export type ProposedLineage = {
+	predecessorGroupId: CanonicalId,
+	successorGroupId: CanonicalId,
+};
+
 /**
  *  A single plan item that requires user acknowledgement (spec 016 data-model
  *  §`ProtectedPlanItem`, FR-008: only items requiring acknowledgement are
@@ -9820,6 +10384,99 @@ export type RegisterSourceResponse = {
 	organizationState: OrganizationState,
 };
 
+export type RelationDecisionCounts = {
+	acceptedRevisionCount: number,
+	retiredGroupCount: number,
+	sessionSupersessionCount: number,
+	panelLineageCount: number,
+	mosaicLineageCount: number,
+};
+
+export type RelationEvidence = RelationEvidence_Serialize | RelationEvidence_Deserialize;
+
+export type RelationEvidence_Deserialize = {
+	evidenceId: CanonicalId,
+	targetCompatibility: TargetCompatibility,
+	footprintCoveragePercent: FiniteDecimal | null,
+	centerSeparationPercent: FiniteDecimal | null,
+	residualSkyRotationDeg: FiniteDecimal | null,
+	allowedResidualRotationRangesDeg: BoundedList<ContractRange<FiniteDecimal>>,
+	parity: ParityEvidence,
+	acquisitionGeometry: EvidenceTernary,
+	equipment: EvidenceTernary,
+	missingEvidenceCodes: BoundedList<SafeText>,
+	thresholdSnapshot: BoundedList<ThresholdMeasurement>,
+};
+
+export type RelationEvidence_Serialize = {
+	evidenceId: CanonicalId,
+	targetCompatibility: TargetCompatibility,
+	footprintCoveragePercent?: FiniteDecimal | null,
+	centerSeparationPercent?: FiniteDecimal | null,
+	residualSkyRotationDeg?: FiniteDecimal | null,
+	allowedResidualRotationRangesDeg: BoundedList<ContractRange<FiniteDecimal>>,
+	parity: ParityEvidence,
+	acquisitionGeometry: EvidenceTernary,
+	equipment: EvidenceTernary,
+	missingEvidenceCodes: BoundedList<SafeText>,
+	thresholdSnapshot: BoundedList<ThresholdMeasurement>,
+};
+
+export type RelationProposal = RelationProposal_Serialize | RelationProposal_Deserialize;
+
+export type RelationProposalKind = "panel_add" | "panel_replace" | "panel_split" | "panel_merge" | "mosaic_create" | "mosaic_edge" | "mosaic_split" | "mosaic_merge" | "manual_relation";
+
+/**  Page of `relation_proposal.list`. */
+export type RelationProposalPage = RelationProposalPage_Serialize | RelationProposalPage_Deserialize;
+
+/**  Page of `relation_proposal.list`. */
+export type RelationProposalPage_Deserialize = Page_Deserialize<RelationProposal_Deserialize>;
+
+/**  Page of `relation_proposal.list`. */
+export type RelationProposalPage_Serialize = Page_Serialize<RelationProposal_Serialize>;
+
+export type RelationProposalState = "pending" | "accepted" | "rejected" | "superseded" | "stale";
+
+export type RelationProposal_Deserialize = {
+	proposalId: CanonicalId,
+	proposalRevision: number,
+	kind: RelationProposalKind,
+	state: RelationProposalState,
+	sourceRevisionCount: number,
+	subjectCount: number,
+	proposedMembershipCount: number,
+	proposedEdgeCount: number,
+	proposedLineageCount: number,
+	evidence: RelationEvidence_Deserialize,
+	matchingSettingsRevision: number,
+	basisFingerprint: Digest,
+	createdAt: Rfc3339Timestamp,
+	createdBy: CanonicalId,
+	manualRelation: ManualRelationReview | null,
+	decision: ProposalDecision | null,
+	supersededByProposalId: CanonicalId | null,
+};
+
+export type RelationProposal_Serialize = {
+	proposalId: CanonicalId,
+	proposalRevision: number,
+	kind: RelationProposalKind,
+	state: RelationProposalState,
+	sourceRevisionCount: number,
+	subjectCount: number,
+	proposedMembershipCount: number,
+	proposedEdgeCount: number,
+	proposedLineageCount: number,
+	evidence: RelationEvidence_Serialize,
+	matchingSettingsRevision: number,
+	basisFingerprint: Digest,
+	createdAt: Rfc3339Timestamp,
+	createdBy: CanonicalId,
+	manualRelation?: ManualRelationReview | null,
+	decision?: ProposalDecision | null,
+	supersededByProposalId?: CanonicalId | null,
+};
+
 /**  A sample path match result within a remap verification. */
 export type RemapSample = {
 	relativePath: string,
@@ -10004,6 +10661,13 @@ export type ReviewItem_Serialize = {
 	evidence: { [key in string]: MetaValue_Serialize },
 	suggestedTarget?: string | null,
 	suggestedFilter?: string | null,
+};
+
+export type RevisionRef = {
+	entityType: SafeText,
+	entityId: CanonicalId,
+	revisionId: CanonicalId,
+	revisionNumber: number,
 };
 
 export type Rfc3339Timestamp = string;
@@ -10274,6 +10938,28 @@ export type SettingsData = {
 	scope: string,
 	values: unknown,
 };
+
+export type SettingsIssue = {
+	code: SafeText,
+	severity: SettingsSeverity,
+	fieldPaths: BoundedList<SafeText>,
+	values: BoundedList<SettingsValue>,
+	messageKey: SafeText,
+};
+
+export type SettingsScalar = { kind: "decimal"; value: FiniteDecimal } | { kind: "unsigned"; value: number };
+
+export type SettingsSeverity = "yellow" | "red";
+
+export type SettingsValidation = {
+	valid: boolean,
+	issues: BoundedList<SettingsIssue>,
+	effective: MatchingSettings,
+};
+
+export type SettingsValue = {
+	fieldPath: SafeText,
+} & SettingsScalar;
 
 /**  Visibility tier for the audit event (FR-008). */
 export type Severity = "workflow" | "diagnostic";
@@ -10609,6 +11295,8 @@ export type TargetCacheClearResponse = {
 
 /**  Closed catalogue identifier slug (spec 035 `CatalogId`). */
 export type TargetCatalogId = "messier" | "caldwell" | "sharpless" | "abell_pn" | "abell_galaxies" | "arp" | "vdb" | "barnard" | "lbn" | "ldn" | "melotte" | "common" | "openngc";
+
+export type TargetCompatibility = "same_target" | "reviewed_cross_target" | "incompatible";
 
 /**
  *  Full target detail returned by `target.get` (gen-3).
@@ -11138,6 +11826,19 @@ export type Telescope = {
 	focalLengthMm: number | null,
 	autoDetected: boolean,
 };
+
+export type ThresholdComparison = "lt" | "lte" | "eq" | "gte" | "gt";
+
+export type ThresholdMeasurement = {
+	key: SafeText,
+	measuredValue: FiniteDecimal,
+	unit: SafeText,
+	comparison: ThresholdComparison,
+	thresholdValue: FiniteDecimal,
+	outcome: ThresholdOutcome,
+};
+
+export type ThresholdOutcome = "pass" | "fail";
 
 /**  Request DTO for `tool.discover` (auto-detect installed tool paths). */
 export type ToolDiscoverRequest = {

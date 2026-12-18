@@ -5,8 +5,9 @@ name: Release candidate
 #
 #   - The release suites run at the tagged commit: the full journey matrix on
 #     Ubuntu and Windows, the window runtime checks and the macOS journeys
-#     (e2e.yml, suite `release`; macOS reports without blocking, #489), and
-#     Rust coverage (coverage.yml).
+#     (e2e.yml, suite `release`; macOS reports without blocking, #489), Rust
+#     coverage (coverage.yml), and the Windows and macOS Layer-1 suites
+#     (platform-tests.yml; ci.yml runs Linux only).
 #   - The installers are built the way the release will build them
 #     (build-installers.yml) and published on a GitHub prerelease for the tag.
 #     They are stamped with the candidate's version, X.Y.Z-rc.N, so an
@@ -85,6 +86,12 @@ jobs:
     name: Coverage
     needs: candidate
     uses: ./.github/workflows/coverage.yml
+  # Windows and macOS run the Layer-1 suite and the release-script tests here,
+  # not on pull requests, in the merge queue or on main (ci.yml is Linux only).
+  platforms:
+    name: Windows and macOS tests
+    needs: candidate
+    uses: ./.github/workflows/platform-tests.yml
 
   prerelease:
     name: Create the prerelease
@@ -124,7 +131,7 @@ jobs:
   # Announce an RC only after all suites and the candidate build succeed.
   publish-candidate-manifest:
     name: Publish candidate to stable updater manifest
-    needs: [candidate, e2e, coverage, build]
+    needs: [candidate, e2e, coverage, platforms, build]
     concurrency:
       group: updater-latest-json
       cancel-in-progress: false
@@ -133,6 +140,7 @@ jobs:
         && needs.candidate.result == 'success'
         && needs.e2e.result == 'success'
         && needs.coverage.result == 'success'
+        && needs.platforms.result == 'success'
         && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
@@ -188,7 +196,7 @@ jobs:
 
   verdict:
     name: Release candidate verdict
-    needs: [candidate, e2e, coverage, build]
+    needs: [candidate, e2e, coverage, platforms, build]
     if: ${{ always() && needs.candidate.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
@@ -201,6 +209,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           E2E: ${{ needs.e2e.result }}
           COVERAGE: ${{ needs.coverage.result }}
+          PLATFORMS: ${{ needs.platforms.result }}
           BUILD: ${{ needs.build.result }}
         run: |
           set -euo pipefail
@@ -212,9 +221,10 @@ jobs:
             echo "| --- | --- |"
             echo "| Release suite (e2e.yml) | ${E2E} |"
             echo "| Coverage | ${COVERAGE} |"
+            echo "| Windows and macOS tests | ${PLATFORMS} |"
             echo "| Installers | ${BUILD} |"
           } >> "$GITHUB_STEP_SUMMARY"
-          for result in "$E2E" "$COVERAGE" "$BUILD"; do
+          for result in "$E2E" "$COVERAGE" "$PLATFORMS" "$BUILD"; do
             [ "$result" = success ] || state=failure
           done
           gh api "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \

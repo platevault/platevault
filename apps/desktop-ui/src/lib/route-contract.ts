@@ -96,7 +96,7 @@ export const INTAKE_STEP_VALUES = ["target", "rig", "review"] as const
 /** A Project's tabs (features/projects/project-page.tsx `PROJECT_TABS`), and the old `wrap-up` link it redirects. */
 export const PROJECT_STAGE_VALUES = ["sessions", "calibrate", "view", "output", "wrap-up"] as const
 /** The Sessions filters (features/library/sessions-page.tsx `FILTERS`), Needs review and All. */
-export const SESSION_FILTER_VALUES = ["all", "needs-review", "needs-target", "not-in-project", "needs-calibration", "trashed"] as const
+export const SESSION_FILTER_VALUES = ["all", "needs-review", "needs-target", "not-in-project", "needs-calibration", "duplicates", "trashed"] as const
 /** The Import sheet's steps (features/library/import-dialog.tsx `STEPS`). */
 export const IMPORT_STEP_VALUES = ["source", "review", "run"] as const
 
@@ -130,8 +130,9 @@ const TARGETS_SEARCH = {
 export const ROUTE_SEARCH = {
   "/": {},
   "/design-system": { review: text, reviewStep: text },
-  "/sessions": { filter: oneOf(SESSION_FILTER_VALUES), issues, q: text, group: oneOf(["night"]), pending: oneOf(["1"]) },
+  "/sessions": { filter: oneOf(SESSION_FILTER_VALUES), issues, severity: oneOf(["danger", "warning", "info"]), library: oneOf(["1"]), q: text, group: oneOf(["night"]), pending: oneOf(["1"]), open: text },
   "/sessions/$sessionId": { step: oneOf(INTAKE_STEP_VALUES) },
+  "/sessions/$sessionId/duplicates": {},
   "/import": { import: text, step: oneOf(IMPORT_STEP_VALUES), location: text },
   "/projects": { issues, new: opened, target: text, targetName: text },
   "/projects/$projectId": { stage: oneOf(PROJECT_STAGE_VALUES), duplicate: opened, apply: opened, issues, site: text },
@@ -142,13 +143,14 @@ export const ROUTE_SEARCH = {
   "/settings/appearance": {},
   "/settings/help": {},
   "/settings/locations": { locationId: text, issues, add: oneOf(["captures"]) },
-  "/settings/equipment": {},
+  "/settings/equipment": { rigId: text },
   "/settings/matching": {},
   "/settings/naming": {},
   "/settings/sites": {},
   "/settings/targets": {},
   "/settings/goal-templates": {},
   "/settings/applications": {},
+  "/settings/updates": {},
   "/settings/about": {},
   "/setup": {},
 } as const satisfies Record<string, Schema>

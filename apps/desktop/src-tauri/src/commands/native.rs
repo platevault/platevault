@@ -34,7 +34,9 @@ pub async fn native_directory_pick(
 ) -> Result<DirectoryPickResponse, ContractError> {
     tracing::debug!("native.directory.pick request_id={}", request.request_id);
 
-    native::validate_directory_pick(&request)?;
+    native::validate_directory_pick(&request).inspect_err(|error| {
+        native::log_picker_failure("native.directory.pick", &request.request_id, None, error);
+    })?;
 
     let mut builder = app.dialog().file();
 
@@ -70,6 +72,7 @@ pub async fn native_file_pick(
         request.filters.len()
     );
 
+    // Logs its own refusal (FR-006).
     native::validate_file_pick(&request)?;
 
     let mut builder = app.dialog().file();

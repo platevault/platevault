@@ -38,6 +38,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS view_manifests_one_installed
 CREATE UNIQUE INDEX IF NOT EXISTS view_manifests_one_previous
     ON view_manifests (project_id) WHERE state = 'previous';
 
+-- What Open found changed in a generation's View since Apply (`ViewDrift`
+-- JSON), until a later Open finds the bytes back and deletes it (PREP-FR-10).
+-- A new Apply installs a new generation, which has no row, and a removed
+-- generation takes its row with it.
+CREATE TABLE IF NOT EXISTS view_drift (
+    project_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    drift TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, generation),
+    FOREIGN KEY (project_id, generation)
+        REFERENCES view_manifests (project_id, generation) ON DELETE CASCADE
+) STRICT;
+
 CREATE TRIGGER IF NOT EXISTS view_manifests_built_by_apply
 BEFORE INSERT ON view_manifests
 WHEN NEW.state <> 'building' OR NOT EXISTS (
@@ -183,8 +197,10 @@ BEGIN SELECT RAISE(ABORT, 'a Closed Project is locked'); END;
 -- the `ApplyStop` JSON of a Failed or Canceled Apply, one of its codes with
 -- its count, and is `canceled` exactly when the outcome is. While Apply
 -- waits for a tool to release a file in View (PREP-FR-18), still
--- `build_verified`, `waiting_held` is the `NativePath` JSON of the folder a
--- tool holds and `waiting_since` when the wait began; the write that moves
+-- `build_verified`, `waiting_held` is the JSON of the folder a tool holds
+-- (`held`, a `NativePath`) and the application holding it (`holder`, or null;
+-- a bare `NativePath` from before it was recorded names none) and
+-- `waiting_since` when the wait began; the write that moves
 -- the phase on clears both. `report` is the `ApplyReport` JSON it settled
 -- with, written by the same write that settles it.
 CREATE TABLE IF NOT EXISTS apply_operations (

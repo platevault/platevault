@@ -52,7 +52,7 @@ Adding sessions and the first Apply follow in J21. Done means:
 - **Do:** Read the Project page: its header, its sections and its suggestions.
 - **Expect:** The Project page shows the tabs Sessions, Calibrate, View and Output, and Wrap up… in its Project menu. Sessions shows no held sessions and suggests the five Ready RedCat sessions dated 12, 18, 24, 26 and 28 Sep, each with the reason it matches (Target NGC 7000 on rig `RedCat`). Calibrate is a read-only check; View offers the application, input mode and Apply. The Ha goal reads `0h00 in project · 9h15 captured · goal 10h` and OIII reads `0h00 in project · 6h35 captured · goal 10h`; both are unmet because no sessions have been added.
 - **Expect (negative):** Suggestions are not added automatically. The 30 Sep session is not suggested because it still needs review, and its 48 frames count in neither number. The other-camera session is not suggested because its rig is not on the Project. The Project's Calibrate step offers no calibration assignment controls.
-- **Trace:** PRJ-FR-04, PRJ-FR-07, PRJ-FR-08, PRJ-FR-09, PRJ-FR-31 · PRJ-AC-06, PRJ-AC-09 · CAL-FR-09 · LIB-FR-20, LIB-FR-23 · D-W94, D-W95, D-W96, D-W101, D-W105
+- **Trace:** PRJ-FR-04 (primary), PRJ-FR-07, PRJ-FR-08, PRJ-FR-09, PRJ-FR-31 · PRJ-AC-06, PRJ-AC-09 · CAL-FR-09 · LIB-FR-20, LIB-FR-23 · D-W94, D-W95, D-W96, D-W101, D-W105
 
 ### S4 — Read goal progress, edit a goal and add a rig {#S4}
 
@@ -66,7 +66,7 @@ Adding sessions and the first Apply follow in J21. Done means:
 - **Do:** Recompute the manifest of the online fixture folders and open Sessions. Compare Cold-1's manifest entries only after it is remounted, then eject it again for the next step.
 - **Expect:** Online paths and hashes equal their matching J19/P5 entries, and Cold-1 matches after remount. No View exists yet. Every frame retains its reviewed library quality state.
 - **Expect (negative):** Creating or editing the Project moves, renames or writes no source file and changes no library quality state. No View is built before Apply.
-- **Trace:** PRJ-FR-05 · PRJ-AC-02 · VSEL-FR-16
+- **Trace:** PRJ-FR-05 (primary) · PRJ-AC-02 · VSEL-FR-16
 
 ### S6 — Inspect capture sites {#S6}
 
@@ -87,7 +87,7 @@ Adding sessions and the first Apply follow in J21. Done means:
 - **Do:** Open Home and read Open work. Choose the `NGC 7000 HOO` row's next step, then return to the Project page.
 - **Expect:** Open work lists `NGC 7000 HOO` with the next step **1 session needs review**, because the 30 Sep session matches its subject and rig but still needs review. Choosing it opens Sessions filtered to Needs review, which lists 30 Sep. Back on the Project page, Sessions still shows no held sessions and the six suggestions of S4.
 - **Expect (negative):** Reading Home or following the next step adds no session to the Project, builds no View and changes no frame's quality. Home shows no header buttons.
-- **Trace:** PRJ-FR-17, PRJ-FR-18, PRJ-FR-32 · LIB-FR-17, LIB-FR-20 · D-W78, D-W89, D-W96
+- **Trace:** PRJ-FR-17 (primary), PRJ-FR-18, PRJ-FR-32 · LIB-FR-17, LIB-FR-20 · D-W78, D-W89, D-W96
 
 ### S9 — Remove and restore suggestion criteria {#S9}
 
@@ -113,7 +113,7 @@ Adding sessions and the first Apply follow in J21. Done means:
 - G4: Out of scope for this journey: external resolver enrichment of a saved target, its provider provenance and a resolver failure (LIB-AC-12, D18) are not exercised. Blocks readiness until covered by a step or a journey.
 - G5: (dissolved 2026-10-12): answered by Round 6 "Target library facts"; S1 now asserts usable, Unreviewed and Offline integration per channel, library-wide, on the Target page, and S6 reads each candidate's capture site in the Candidates **Capture site** column.
 - G6: (dissolved 2026-10-12): answered by Round 6 "Rename runs and Projects"; S8 now asserts that Start run auto-names the run `NGC 7000 RedCat` and that Rename on the run header renames it to `NGC7000-HOO-Siril` without touching a file or the selection.
-- G7: Out of scope for this journey: the exposure-mismatch warning per subject and channel (PRJ-FR-11, HARNESS-V5-IA.md S3) is not exercised. Its missing-calibration half is gone, because only a session with settled calibration can join a Project (D-W105). Blocks readiness until covered by a step or a journey.
+- G7: (dissolved 2026-12-17): the exposure-mismatch warning per subject and channel (PRJ-FR-11, HARNESS-V5-IA.md S3) needs sessions in the Project, which J20 holds none of, so J21/S9a reads it. Its missing-calibration half is gone, because only a session with settled calibration can join a Project (D-W105).
 - G8: Out of scope for this journey: detailed calibration matching thresholds, master-version selection and reassignment are covered by the calibration journeys. S3 reads the Project's calibration diagram but does not change a pinned assignment.
 - G9: (dissolved 2026-10-19): the owner's answer in astro-plan-rzbzu.1 settles PRJ-FR-02/03: removing NGC 7000 keeps its goals hidden in the Project, and adding the subject back restores them (S9).
 - G10: Rests on provisional F4 items, pending the owner's confirmation in PR #1804: D-W94's rig list that only decides suggestions (S2, S4, S9), and D-W96's matching rule and its "captured" count of every matching suggestion (S3, S4, S9). If the owner changes one, the steps that cite it change.

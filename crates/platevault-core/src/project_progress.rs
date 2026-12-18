@@ -19,7 +19,10 @@ use uuid::Uuid;
 
 use crate::calibration::{exposure_mismatch, Rules};
 use crate::library::Library;
-use crate::{LibraryError, MeasurementMethod, ProjectProgress, ProjectWarning};
+use crate::subject_deadline::deadline_night;
+use crate::{
+    LibraryError, MeasurementMethod, ProjectProgress, ProjectWarning, SubjectDeadlineProgress,
+};
 
 impl Library {
     /// The goal progress of Project `id`, in goal order, and its warnings.
@@ -32,17 +35,46 @@ impl Library {
     /// `NotFound` for an unknown Project; `PersistenceFailure` when the
     /// catalog cannot be read.
     pub async fn project_progress(&self, id: Uuid) -> Result<ProjectProgress, LibraryError> {
+        self.project_progress_between(id, || async {}).await
+    }
+
+    // `between` runs after the progress basis is read; production passes a
+    // no-op.
+    pub(crate) async fn project_progress_between<F, Fut>(
+        &self,
+        id: Uuid,
+        between: F,
+    ) -> Result<ProjectProgress, LibraryError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         let basis = self.catalog().project_progress_basis(id, &progress_method()).await?;
+        between().await;
         let darks = self.catalog().project_dark_basis(id, &Rules).await?;
         let goals = match self.catalog().closed_snapshot(id).await? {
             Some(snapshot) => snapshot.goals,
             None => basis.goals,
         };
+        let tonight = deadline_night(self.catalog().default_site().await?.as_ref())?;
+        // The deadlines come from the basis's snapshot, so they match its
+        // revision.
+        let deadlines = basis
+            .subjects
+            .iter()
+            .filter_map(|subject| {
+                subject.deadline.map(|deadline| SubjectDeadlineProgress {
+                    subject_id: subject.id,
+                    progress: deadline.progress(tonight),
+                })
+            })
+            .collect();
         Ok(ProjectProgress {
             project_id: basis.project_id,
             revision: basis.revision,
             goals,
             warnings: exposure_warnings(&darks),
+            deadlines,
         })
     }
 }
@@ -52,21 +84,24 @@ pub(crate) fn progress_method() -> MeasurementMethod {
     MeasurementMethod::new(measure::METHOD.name, measure::METHOD.version)
 }
 
-/// One exposure-mismatch warning per subject, rig and channel whose light
-/// sessions find darks that differ from them only in exposure (PRJ-FR-11).
-/// In subject order, then channel with `None` last, then rig.
+/// One exposure-mismatch warning per joined Target, rig and channel whose
+/// light sessions find darks that differ from them only in exposure
+/// (PRJ-FR-11). Every held light counts, its subject or rig removed or not
+/// (PRJ-FR-02). In the basis's subject order, Targets no longer a subject
+/// last, then channel with `None` last, then rig.
 fn exposure_warnings(basis: &ProjectDarkBasis) -> Vec<ProjectWarning> {
     type Exposures = (BTreeSet<String>, BTreeSet<String>);
-    let mut found: Vec<((Uuid, Uuid, Option<String>), Exposures)> = Vec::new();
-    let mut subjects: Vec<Uuid> = Vec::new();
+    type Key = (Uuid, Option<Uuid>, Uuid, Option<String>);
+    let mut found: Vec<(Key, Exposures)> = Vec::new();
+    let mut targets: Vec<Uuid> = Vec::new();
     for held in &basis.lights {
-        if !subjects.contains(&held.subject_id) {
-            subjects.push(held.subject_id);
+        if !targets.contains(&held.target_id) {
+            targets.push(held.target_id);
         }
         let Some(mismatch) = exposure_mismatch(&held.light, &basis.darks, &basis.settings) else {
             continue;
         };
-        let key = (held.subject_id, held.rig_id, mismatch.channel);
+        let key = (held.target_id, held.subject_id, held.rig_id, mismatch.channel);
         let at = found.iter().position(|(other, _)| *other == key).unwrap_or_else(|| {
             found.push((key, Exposures::default()));
             found.len() - 1
@@ -74,18 +109,21 @@ fn exposure_warnings(basis: &ProjectDarkBasis) -> Vec<ProjectWarning> {
         found[at].1 .0.extend(mismatch.light_exposures);
         found[at].1 .1.extend(mismatch.dark_exposures);
     }
-    let position = |subject: Uuid| subjects.iter().position(|id| *id == subject);
-    found.sort_by_key(|((subject, _, channel), _)| {
-        (position(*subject), channel.is_none(), channel.clone())
+    let position = |target: Uuid| targets.iter().position(|id| *id == target);
+    found.sort_by_key(|((target, _, _, channel), _)| {
+        (position(*target), channel.is_none(), channel.clone())
     });
     found
         .into_iter()
-        .map(|((subject_id, rig_id, channel), (light, dark))| ProjectWarning::ExposureMismatch {
-            subject_id,
-            rig_id,
-            channel,
-            light_exposures: ascending(light),
-            dark_exposures: ascending(dark),
+        .map(|((target_id, subject_id, rig_id, channel), (light, dark))| {
+            ProjectWarning::ExposureMismatch {
+                target_id,
+                subject_id,
+                rig_id,
+                channel,
+                light_exposures: ascending(light),
+                dark_exposures: ascending(dark),
+            }
         })
         .collect()
 }

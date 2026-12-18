@@ -311,6 +311,54 @@ pub async fn library_browse_folder(path: NativePath) -> Result<FolderListing, Er
         .map_err(fail(None))
 }
 
+/// Ask for a `.csv` file in the native save dialog and write `csv` there
+/// (Activity export, J13 S5, S11). A canceled dialog writes nothing and
+/// answers `false`.
+///
+/// # Errors
+/// `InvalidInput` for a blank or path-like `file_name`; `SourceUnavailable`
+/// when the dialog or the write failed.
+#[tauri::command]
+#[specta::specta]
+pub async fn activity_export(
+    app: AppHandle,
+    file_name: String,
+    csv: String,
+) -> Result<bool, ErrorResponse> {
+    if file_name.trim().is_empty() || file_name.contains(['/', '\\']) {
+        return Err(fail(None)(LibraryError::InvalidInput(
+            "the export file name must be a plain file name".into(),
+        )));
+    }
+    let dialog = app
+        .dialog()
+        .file()
+        .set_title("Export activity")
+        .set_file_name(file_name)
+        .add_filter("CSV", &["csv"]);
+    // The panel blocks its caller until it closes, so it never runs on an
+    // async worker.
+    let chosen = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
+        .await
+        .map_err(|error| {
+            fail(None)(LibraryError::SourceUnavailable(format!(
+                "the save dialog was interrupted: {error}"
+            )))
+        })?;
+    let Some(chosen) = chosen else { return Ok(false) };
+    let path = chosen.into_path().map_err(|error| {
+        fail(None)(LibraryError::InvalidInput(format!(
+            "the save dialog returned no file path: {error}"
+        )))
+    })?;
+    tokio::fs::write(&path, csv).await.map_err(|error| {
+        fail(None)(LibraryError::SourceUnavailable(format!(
+            "the export could not be written: {error}"
+        )))
+    })?;
+    Ok(true)
+}
+
 /// Pick a folder.
 ///
 /// # Errors
@@ -339,6 +387,31 @@ pub async fn library_pick_file(app: AppHandle) -> Result<Option<NativePath>, Err
     native(chosen)
 }
 
+/// File filters of the Copy to Output picker (RES-AC-25): the first is the one
+/// selected on open, the last leaves every file available.
+///
+/// rfd 0.16.0 on macOS (`panel_ffi.rs`, `add_filters`) drops the filter names,
+/// merges every filter's extensions and calls `setAllowedFileTypes` once, so
+/// there is no Images/All files switch and the `*` entry restricts nothing.
+/// It skips `add_filters` when no filter is set (`if !opt.filters.is_empty()`),
+/// so macOS gets no filter and every file stays selectable.
+pub(crate) const OUTPUT_PICKER_FILTERS: [(&str, &[&str]); 2] = [
+    ("Images", &["fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg"]),
+    ("All files", &["*"]),
+];
+
+/// The filters passed to the picker on a platform: none on macOS, where the
+/// dialog cannot switch between them.
+pub(crate) fn output_picker_filters(
+    macos: bool,
+) -> &'static [(&'static str, &'static [&'static str])] {
+    if macos {
+        &[]
+    } else {
+        &OUTPUT_PICKER_FILTERS
+    }
+}
+
 /// Pick a file, the picker opening in the Project's `Processing/` folder,
 /// which the library resolves from the Project's record (a folder that is
 /// missing, or a Project with no processing location, leaves the OS's own
@@ -358,6 +431,9 @@ pub async fn library_pick_file_in(
     let start =
         library.project_processing_folder(project_id).await.map_err(fail(Some(project_id)))?;
     let mut dialog = app.dialog().file();
+    for &(name, extensions) in output_picker_filters(cfg!(target_os = "macos")) {
+        dialog = dialog.add_filter(name, extensions);
+    }
     if let Some(start) = start.filter(|start| start.is_dir()) {
         dialog = dialog.set_directory(start);
     }
@@ -434,6 +510,26 @@ fn native(chosen: tauri::Result<Option<FilePath>>) -> Result<Option<NativePath>,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn output_picker_offers_images_first_then_all_files() {
+        assert_eq!(super::OUTPUT_PICKER_FILTERS[0].0, "Images");
+        assert_eq!(
+            super::OUTPUT_PICKER_FILTERS[0].1,
+            ["fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg"]
+        );
+        assert_eq!(super::OUTPUT_PICKER_FILTERS[1], ("All files", &["*"][..]));
+    }
+
+    #[test]
+    fn output_picker_has_no_filter_on_macos() {
+        assert_eq!(super::output_picker_filters(true), []);
+    }
+
+    #[test]
+    fn output_picker_keeps_both_filters_off_macos() {
+        assert_eq!(super::output_picker_filters(false), &super::OUTPUT_PICKER_FILTERS[..]);
+    }
+
     use std::path::Path;
 
     use platevault_core::LibraryErrorCode;

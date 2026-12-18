@@ -40,6 +40,7 @@ function BreadcrumbItem({ className, ...props }: React.ComponentProps<"li">) {
   )
 }
 
+/** `min-h-6 leading-6` makes the link a 24 px target (WCAG 2.5.8); a pseudo-element would be clipped by `truncate`. */
 function BreadcrumbLink({
   className,
   render,
@@ -49,7 +50,7 @@ function BreadcrumbLink({
     defaultTagName: "a",
     props: mergeProps<"a">(
       {
-        className: cn("transition-colors hover:text-foreground", className),
+        className: cn("inline-block min-h-6 leading-6 transition-colors hover:text-foreground", className),
       },
       props
     ),

@@ -1,6 +1,7 @@
 /**
  * Catalogue entry (R9-COMPOSITION-PLAN §3.4, §8.3): AppFrame and SetupFrame
- * as specimens: the wide sidebar, the icon rail, the narrow drawer and setup.
+ * as specimens: the wide sidebar, the icon rail, the narrow drawer and setup,
+ * and SplashFrame, the launch splash window.
  * Component content uses the real catalogue copy; captions are reviewer labels.
  */
 import { Activity, Aperture, House, Settings } from "lucide-react"
@@ -10,6 +11,7 @@ import { IconButton } from "@/components/app/actions"
 import { type NavListGroup, NavList } from "@/components/app/nav-list"
 import { StatusBar, StatusText } from "@/components/app/status-bar"
 import { AppFrame, type AppFrameSidebar, SetupFrame } from "@/components/templates/app-frame"
+import { SplashFrame } from "@/components/templates/splash-frame"
 import { ChevronLeft } from "lucide-react"
 import { ComponentSection, Specimen } from "./specimen"
 
@@ -53,7 +55,7 @@ function Frame({ narrow = false, startCollapsed = false }: { narrow?: boolean; s
 export function AppFrameCatalogue() {
   const m = useMessages()
   return (
-    <ComponentSection components={["AppFrame", "SetupFrame", "MainArea"]} description={m.catalogue_app_frame_desc()}>
+    <ComponentSection components={["AppFrame", "SetupFrame", "MainArea", "SplashFrame"]} description={m.catalogue_app_frame_desc()}>
       <div className="space-y-3">
         <Specimen caption={m.catalogue_frame_wide()}>
           <div className="w-full">
@@ -76,6 +78,9 @@ export function AppFrameCatalogue() {
               <p className="m-auto text-sm text-muted-foreground">{m.onboarding_getting_started()}</p>
             </SetupFrame>
           </div>
+        </Specimen>
+        <Specimen caption={m.catalogue_frame_splash()}>
+          <SplashFrame specimen brand={{ name: m.app_name(), icon: Aperture }} status={m.splash_loading_interface()} />
         </Specimen>
       </div>
     </ComponentSection>

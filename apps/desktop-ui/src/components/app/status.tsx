@@ -110,6 +110,7 @@ export const STATUS = {
   },
   quality: {
     unreviewed: s(m.status_unreviewed, "muted", CircleDashed),
+    saving: s(m.review_mark_saving, "muted", Clock),
     usable: s(m.status_usable, "success", Check),
     unusable: s(m.status_unusable, "neutral", Ban),
     "changed-content": s(m.status_changed_content, "warning", FileDiff),

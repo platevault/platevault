@@ -1,5 +1,5 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
 //! Per-type matching rules for the calibration engine.
 pub mod bias;
@@ -43,7 +43,7 @@ pub const RELAXED_HARD_RULE_PENALTY: f64 = 0.2;
 /// (constitution II: an inferred match carries a confidence level).
 ///
 /// A constant rather than a [`crate::ranking::MatchingRuleConfig`] field: that
-/// struct is filled from settings keys with no construction-time validation, so
+/// struct is filled by the caller with no construction-time validation, so
 /// a configurable penalty would be one more unvalidated float reaching the
 /// scorer.
 pub const UNKNOWN_CAMERA_BODY_PENALTY: f64 = 0.1;

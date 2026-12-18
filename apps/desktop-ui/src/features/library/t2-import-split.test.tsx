@@ -31,6 +31,7 @@ const session = (first: number, items: number[], framing: number | null, object:
   target: null,
   targetChosen: false,
   recommended: null,
+  calibration: [],
 })
 
 const TWO = [session(1, [1, 2], 1, "M42"), session(3, [3, 4], 2, "M42")]
@@ -49,6 +50,7 @@ function importOp(over: Partial<ImportOperation_Serialize> = {}): ImportOperatio
     destinations: [],
     summary: { ready: 4, imported: 0, duplicates: 0, unclassified: 0, settling: 0, blocked: 0, excluded: 0, pending: 0, failed: 0, failedVerification: 0, sourcesTrashed: 0, sourcesKept: 0, uncertain: 0 },
     sessions: TWO,
+    receiving: [],
     splitLimits: { maxCentreOffsetArcmin: 5, maxRotationDeg: 5 },
     splitOverridden: false,
     createdAt: "2026-10-29T10:00:00Z",
@@ -83,8 +85,12 @@ function renderReview() {
 const conflict = { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: 4, successors: [], window: null, correction: null }
 const invalid = { ...conflict, code: "invalid_input", retry: "retry", currentRevision: null }
 
-/** The centre slider's range input, found from its field label: jsdom reads Base UI's visually hidden input as hidden and leaves its name empty. */
-const centre = async () => within((await screen.findByText(m.import_split_centre())).parentElement!).getByRole("slider", { hidden: true })
+/** The centre slider's range input, found from its field label: jsdom reads Base UI's visually hidden input as hidden and leaves its name empty. The label may sit in a wrapper (beside its tip), so climb to the nearest ancestor that holds a slider. */
+const centre = async () => {
+  let field = (await screen.findByText(m.import_split_centre())).parentElement!
+  while (!field.querySelector('input[type="range"]')) field = field.parentElement!
+  return within(field).getByRole("slider", { hidden: true })
+}
 const sessionRows = async () => within(await screen.findByRole("table", { name: m.import_review_sessions() })).getAllByRole("row").slice(1)
 /** One step right on the centre slider: 5′ to 5.5′. */
 const nudgeCentre = async () => fireEvent.keyDown(await centre(), { key: "ArrowRight" })
@@ -273,5 +279,29 @@ describe("Import review split limits (LIB-FR-24)", () => {
     renderReview()
     // Core: `SplitLimits::validate` requires a centre offset in (0, 10800) arcminutes.
     expect(await centre()).toHaveAttribute("min", "0.5")
+  })
+})
+
+describe("Import review Files batch (J11 S2)", () => {
+  it("types several selected files with one Type as, chaining revisions", async () => {
+    const item = (seq: number) => ({ seq, relativePath: encode(`f${seq}.fits`), classification: "unclassified", userType: null, excluded: false, phase: "unclassified", sizeBytes: 10, block: null, duplicate: null, destinationPath: null, omitted: [] }) as unknown as ImportOperation_Serialize["items"][number]
+    const sets: { expectedRevision: number; seq: number; frameType: string }[] = []
+    mockIPC((command, args) => {
+      if (command === "import_status") return importOp({ items: [item(1), item(2)], sessions: [] })
+      if (command === "import_set_type") {
+        sets.push(args as (typeof sets)[number])
+        return importOp({ revision: 3 + sets.length })
+      }
+      return null
+    })
+    const user = renderReview()
+    const table = await screen.findByRole("table", { name: m.import_column_files() })
+    await user.click(within(table).getByRole("checkbox", { name: /f1\.fits/ }))
+    await user.click(within(table).getByRole("checkbox", { name: /f2\.fits/ }))
+    await user.click(await screen.findByRole("button", { name: m.common_more() }))
+    await user.click(await screen.findByRole("menuitem", { name: m.import_type_as() }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: m.import_type_dark() }))
+    await waitFor(() => expect(sets).toHaveLength(2))
+    expect(sets.map((s) => [s.seq, s.expectedRevision, s.frameType])).toEqual([[1, 3, "dark"], [2, 4, "dark"]])
   })
 })

@@ -11,10 +11,13 @@
 //! the shared vocabulary and orders it.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 
 use platevault_model::{
-    ActivityKind, ActivityOperation, ActivityRecordInput, ActivityRecordKind, ActivityRetry,
-    ActivitySubject, ArchiveStop, CountedState, LandCounts, LibraryError, ReasonCode, RunState,
+    ActivityActor, ActivityChange, ActivityItemOutcome, ActivityItemOutcomeKind, ActivityKind,
+    ActivityLineage, ActivityMove, ActivityOperation, ActivityRecordInput, ActivityRecordKind,
+    ActivityRetry, ActivitySubject, ArchiveStop, CountedState, LandCounts, LibraryError,
+    ManifestEntry, ReasonCode, RunState,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -22,7 +25,10 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{from_text, now, parse_uuid, scan_activity_rows, to_json, Catalog, Result, MAX_PAGE};
+use super::{
+    from_json, from_text, now, parse_uuid, path_from_key, scan_activity_rows, to_json, Catalog,
+    Result, MAX_PAGE,
+};
 
 /// The running-ids read. `state <> 'settled'` is redundant with `= 'running'`
 /// but lets SQLite use the partial index `storage_operations_open`, so the poll
@@ -35,7 +41,9 @@ pub const RUNNING_IDS_SQL: &str = "SELECT o.id FROM storage_operations o \
 
 impl Catalog {
     /// Durable Activity, newest first: scans, measurement runs, Imports,
-    /// transfers, master adoptions, refusals and failed saves, in one snapshot. A location filter
+    /// transfers, master adoptions, confirmed regroups, kept-View repoints,
+    /// refusals and failed
+    /// saves, in one snapshot. A location filter
     /// lists that location's scans only: the other kinds have no one location.
     /// A reviewed transfer and a previewed Import are not operations yet and
     /// are not listed; a Project operation keeps no outcome once settled and is
@@ -107,8 +115,8 @@ impl Catalog {
         write_txn!(self, |conn| {
             sqlx::query(
                 "INSERT INTO activity_records (id, kind, action, subject_kind, subject_id, \
-                 subject_label, reason, retry_command, retry_payload, recorded_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 subject_label, reason, retry_command, retry_payload, recorded_at, actor) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )
             .bind(id.to_string())
             .bind(match input.kind {
@@ -123,12 +131,18 @@ impl Catalog {
             .bind(input.retry.as_ref().map(|retry| retry.command.as_str()))
             .bind(input.retry.as_ref().map(|retry| retry.payload.as_str()))
             .bind(&recorded_at)
+            .bind(RECORD_ACTOR.as_str())
             .execute(&mut *conn)
             .await?;
         });
-        Ok(ActivityOperation::from_record(id, input, recorded_at))
+        Ok(ActivityOperation::from_record(id, input, RECORD_ACTOR, recorded_at))
     }
 }
+
+/// Who the Activity store's writers record as the actor. shortcut: every
+/// writer today is a command the user ran (a save, a Close, `activity_record`);
+/// a writer the app starts on its own passes `System` once one exists.
+pub const RECORD_ACTOR: ActivityActor = ActivityActor::User;
 
 // The page: one snapshot, in two steps. First every source gives only its
 // `(id, stamp)` key, the keys merge newest first by instant then id (one rule
@@ -142,7 +156,13 @@ enum Source {
     Import,
     Transfer,
     Adoption,
+    Regroup,
     Record,
+    /// The kept-View links of `project` one archive repointed.
+    Repoint {
+        storage: Uuid,
+        project: Uuid,
+    },
 }
 
 async fn read_activity_feed(
@@ -167,7 +187,13 @@ async fn read_activity_feed(
     rows.extend(import_rows(&mut tx, &ids_of(Source::Import)).await?);
     rows.extend(transfer_rows(&mut tx, &ids_of(Source::Transfer)).await?);
     rows.extend(adoption_rows(&mut tx, &ids_of(Source::Adoption)).await?);
+    rows.extend(regroup_rows(&mut tx, &ids_of(Source::Regroup)).await?);
     rows.extend(record_rows(&mut tx, &ids_of(Source::Record)).await?);
+    for (_, id, source) in &page {
+        if let Source::Repoint { storage, project } = *source {
+            rows.push(repoint_row(&mut tx, *id, storage, project).await?);
+        }
+    }
     tx.commit().await?;
     rows.sort_by_cached_key(|row| Reverse((instant(&row.started_at), row.id)));
     Ok(rows)
@@ -225,12 +251,37 @@ async fn page_keys(
                 .await?,
             Source::Adoption,
         )?;
+        // A correction regroups once, so its id names its one lineage. A
+        // scan's regroup is not a user action and is not listed.
+        add(
+            sqlx::query_as(
+                "SELECT correction_id, created_at FROM session_lineage \
+                 WHERE cause = 'correction'",
+            )
+            .fetch_all(&mut *conn)
+            .await?,
+            Source::Regroup,
+        )?;
         add(
             sqlx::query_as("SELECT id, recorded_at FROM activity_records")
                 .fetch_all(&mut *conn)
                 .await?,
             Source::Record,
         )?;
+        // One row per archive and Project whose kept View it repointed, keyed
+        // by its first repoint: SQLite gives the bare `repointed_at` of the
+        // row `MIN` picked.
+        let repoints: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT storage_operation_id, project_id, repointed_at FROM (SELECT \
+             storage_operation_id, project_id, repointed_at, MIN(julianday(repointed_at)) \
+             FROM view_entry_repoints GROUP BY storage_operation_id, project_id)",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        for (storage, project, stamp) in repoints {
+            let (storage, project) = (parse_uuid(&storage)?, parse_uuid(&project)?);
+            keys.push((stamp, repoint_id(storage, project), Source::Repoint { storage, project }));
+        }
     }
     Ok(keys)
 }
@@ -344,7 +395,9 @@ async fn import_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
 // moving counts in no class; one the archive
 // refused after its copy verified counts `archive_blocked`; one whose record
 // moved counts `links_unrepaired` when a kept-View link refused it (or the
-// move predates `archive_move_settlements`), else `archive_unfinished`. Every
+// move predates `archive_move_settlements`), else `archive_unfinished`; a Move
+// whose source stayed because a kept-View link refused counts there too, as
+// the copy verified. Every
 // refused move gives its reason and what it was refused at, whatever its
 // copy reached; a file whose copy never verified still counts once, as not
 // landed. A plain Copy, and a Move, which an archive that trashes originals
@@ -380,6 +433,8 @@ async fn transfer_rows(
            AND json_extract(CASE WHEN json_valid(m.reason) THEN m.reason END, '$.code') \
            IS NOT NULL ORDER BY code, refused)) AS archive_codes",
         " FROM storage_operations o LEFT JOIN (SELECT i.op_id, CASE \
+          WHEN i.archive_outcome = 'source_retained' AND i.refused = 'view_link' \
+           THEN 'links_unrepaired' \
           WHEN i.outcome = 'copied' AND i.archive_outcome IN ('blocked', 'uncertain') \
            THEN 'archive_blocked' \
           WHEN i.outcome = 'copied' AND i.archive_outcome = 'source_retained' \
@@ -414,7 +469,8 @@ async fn transfer_rows(
     .bind(to_json(&ReasonCode::VERIFICATION)?)
     .fetch_all(&mut *conn)
     .await?;
-    rows.iter()
+    let mut ops = rows
+        .iter()
         .map(|row| {
             let counts = LandCounts {
                 archive_blocked: count(row, "archive_blocked")?,
@@ -440,7 +496,38 @@ async fn transfer_rows(
                 .collect();
             counted(row, ActivityKind::Transfer, counts, &stops)
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    mark_project_archives(conn, ids, &mut ops).await?;
+    Ok(ops)
+}
+
+// A Project's archive is a move `archive_moves` ties to the Project: it
+// reads as that Project's archive and names it, so Activity can open it.
+async fn mark_project_archives(
+    conn: &mut SqliteConnection,
+    ids: &[Uuid],
+    ops: &mut [ActivityOperation],
+) -> Result<()> {
+    let projects: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT DISTINCT m.storage_operation_id, p.id, p.name FROM archive_moves m \
+         JOIN projects p ON p.id = m.project_id \
+         WHERE m.storage_operation_id IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(id_list(ids)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (op_id, project_id, name) in projects {
+        let op_id = parse_uuid(&op_id)?;
+        if let Some(op) = ops.iter_mut().find(|op| op.id == op_id) {
+            op.kind = ActivityKind::ProjectArchive;
+            op.subject = Some(ActivitySubject {
+                kind: "project".into(),
+                id: Some(parse_uuid(&project_id)?),
+                label: name,
+            });
+        }
+    }
+    Ok(())
 }
 
 fn land_counts(row: &SqliteRow) -> Result<LandCounts> {
@@ -500,10 +587,78 @@ async fn adoption_rows(
         .collect()
 }
 
+// What a confirmed correction regrouped: the sessions it replaced, their
+// successors and the frames it moved (LIB-FR-12, D-W141).
+async fn regroup_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<ActivityOperation>> {
+    let rows = sqlx::query(
+        "SELECT correction_id, predecessors, successors, moved_assets, created_at \
+         FROM session_lineage WHERE cause = 'correction' \
+         AND correction_id IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(id_list(ids)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let predecessors: Vec<Uuid> = from_json(&row.try_get::<String, _>("predecessors")?)?;
+        let successors: Vec<Uuid> = from_json(&row.try_get::<String, _>("successors")?)?;
+        let moved_assets: Vec<Uuid> = from_json(&row.try_get::<String, _>("moved_assets")?)?;
+        let moves = regroup_moves(conn, &predecessors, &successors, &moved_assets).await?;
+        out.push(ActivityOperation::from_regroup(
+            parse_uuid(&row.try_get::<String, _>("correction_id")?)?,
+            ActivityLineage { predecessors, successors, moved_assets, moves },
+            row.try_get("created_at")?,
+        ));
+    }
+    Ok(out)
+}
+
+// Each moved frame's old session (a predecessor holding it) and new one (a
+// successor holding it, else the session it sits in now), grouped per pair.
+// Superseded sessions keep their members, so the old side stays readable.
+async fn regroup_moves(
+    conn: &mut SqliteConnection,
+    predecessors: &[Uuid],
+    successors: &[Uuid],
+    moved: &[Uuid],
+) -> Result<Vec<ActivityMove>> {
+    let rows = sqlx::query(
+        "SELECT m.asset_id, m.session_id, a.session_id AS current_session \
+         FROM session_members m JOIN assets a ON a.id = m.asset_id \
+         WHERE m.asset_id IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(id_list(moved)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut by_asset: BTreeMap<Uuid, (Option<Uuid>, Option<Uuid>)> = BTreeMap::new();
+    for row in &rows {
+        let asset = parse_uuid(&row.try_get::<String, _>("asset_id")?)?;
+        let session = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        let current: Option<String> = row.try_get("current_session")?;
+        let entry = by_asset.entry(asset).or_default();
+        if predecessors.contains(&session) {
+            entry.0 = Some(session);
+        }
+        if successors.contains(&session) {
+            entry.1 = Some(session);
+        } else if entry.1.is_none() {
+            entry.1 = current.as_deref().map(parse_uuid).transpose()?;
+        }
+    }
+    let mut grouped: BTreeMap<(Uuid, Uuid), Vec<Uuid>> = BTreeMap::new();
+    for (asset, (from, to)) in by_asset {
+        if let (Some(from), Some(to)) = (from, to) {
+            grouped.entry((from, to)).or_default().push(asset);
+        }
+    }
+    Ok(grouped.into_iter().map(|((from, to), assets)| ActivityMove { from, to, assets }).collect())
+}
+
 async fn record_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<ActivityOperation>> {
     let rows = sqlx::query(
         "SELECT id, kind, action, subject_kind, subject_id, subject_label, reason, \
-         retry_command, retry_payload, recorded_at FROM activity_records \
+         retry_command, retry_payload, recorded_at, before_value, after_value, actor \
+         FROM activity_records \
          WHERE id IN (SELECT value FROM json_each(?1))",
     )
     .bind(id_list(ids)?)
@@ -522,8 +677,30 @@ async fn record_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
                 .try_get::<Option<String>, _>("subject_id")?
                 .map(|id| parse_uuid(&id))
                 .transpose()?;
+            let actor = match row.try_get::<String, _>("actor")?.as_str() {
+                "system" => ActivityActor::System,
+                _ => ActivityActor::User,
+            };
+            let kind = row.try_get::<String, _>("kind")?;
+            if kind == "settings_edit" {
+                return Ok(ActivityOperation::from_settings_edit(
+                    parse_uuid(&row.try_get::<String, _>("id")?)?,
+                    row.try_get("action")?,
+                    ActivitySubject {
+                        kind: row.try_get("subject_kind")?,
+                        id: subject_id,
+                        label: row.try_get("subject_label")?,
+                    },
+                    ActivityChange {
+                        before: row.try_get("before_value")?,
+                        after: row.try_get("after_value")?,
+                    },
+                    actor,
+                    row.try_get("recorded_at")?,
+                ));
+            }
             let input = ActivityRecordInput {
-                kind: match row.try_get::<String, _>("kind")?.as_str() {
+                kind: match kind.as_str() {
                     "refusal" => ActivityRecordKind::Refusal,
                     _ => ActivityRecordKind::FailedSave,
                 },
@@ -539,10 +716,77 @@ async fn record_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
             Ok(ActivityOperation::from_record(
                 parse_uuid(&row.try_get::<String, _>("id")?)?,
                 &input,
+                actor,
                 row.try_get("recorded_at")?,
             ))
         })
         .collect()
+}
+
+// A repoint row's id: stable for its archive and Project, and never the
+// archive's own transfer id.
+fn repoint_id(storage: Uuid, project: Uuid) -> Uuid {
+    Uuid::new_v5(&storage, project.as_bytes())
+}
+
+// The kept-View links of `project` the archive `storage` repointed (STO-FR-06),
+// each named by its path in the View, with the archive copy it now reads as its
+// path. It runs while the archive has a move to settle: a later link joins it.
+async fn repoint_row(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    storage: Uuid,
+    project: Uuid,
+) -> Result<ActivityOperation> {
+    let rows = sqlx::query(
+        "SELECT r.target_location_id, r.target_path, r.repointed_at, e.entry \
+         FROM view_entry_repoints r JOIN view_manifest_entries e ON e.project_id = r.project_id \
+         AND e.generation = r.generation AND e.seq = r.seq \
+         WHERE r.storage_operation_id = ?1 AND r.project_id = ?2 ORDER BY r.generation, r.seq",
+    )
+    .bind(storage.to_string())
+    .bind(project.to_string())
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut links = Vec::with_capacity(rows.len());
+    let mut stamps = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let entry: ManifestEntry = from_json(&row.try_get::<String, _>("entry")?)?;
+        links.push(ActivityItemOutcome {
+            item: entry.path.display(),
+            path: path_from_key(&row.try_get::<Vec<u8>, _>("target_path")?)?,
+            location_id: parse_uuid(&row.try_get::<String, _>("target_location_id")?)?,
+            outcome: ActivityItemOutcomeKind::Succeeded,
+            reason: None,
+        });
+        stamps.push(row.try_get::<String, _>("repointed_at")?);
+    }
+    stamps.sort_by_cached_key(|stamp| instant(stamp));
+    let (Some(started_at), Some(settled_at)) = (stamps.first(), stamps.last()) else {
+        return Err(LibraryError::PersistenceFailure(format!(
+            "repoint {storage} of {project} has no link"
+        )));
+    };
+    let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id = ?1")
+        .bind(project.to_string())
+        .fetch_one(&mut *conn)
+        .await?;
+    let running: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM archive_moves \
+         WHERE storage_operation_id = ?1 AND outcome IS NULL)",
+    )
+    .bind(storage.to_string())
+    .fetch_one(&mut *conn)
+    .await?;
+    let subject = ActivitySubject { kind: "project".into(), id: Some(project), label: name };
+    Ok(ActivityOperation::from_view_repoint(
+        id,
+        subject,
+        links,
+        running,
+        started_at.clone(),
+        settled_at.clone(),
+    ))
 }
 
 fn count(row: &SqliteRow, column: &str) -> Result<u64> {

@@ -6,7 +6,7 @@ import { draftOf } from "./goal-draft"
 const usable: QualityCriterion = { criterion: "usable_only" }
 const fwhm = (maxArcsec: number): QualityCriterion => ({ criterion: "max_fwhm_median", maxArcsec })
 const hours = (channel: string, qualityBars: QualityCriterion[]): GoalSpec => ({ kind: "integration", channel, goalSeconds: 3600, qualityBars })
-const template = (goals: GoalSpec[]): GoalTemplate => ({ id: "t", name: "t", builtin: true, revision: 1, goals })
+const template = (goals: GoalSpec[]): GoalTemplate => ({ id: "t", name: "t", builtin: true, revision: 1, goals, deadline: null })
 
 describe("goal draft quality bars (PRJ-FR-03, D-W90)", () => {
   it.each([

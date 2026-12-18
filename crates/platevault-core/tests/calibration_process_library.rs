@@ -1649,3 +1649,414 @@ async fn a_refused_launch_that_cannot_clean_up_names_its_folder() {
     assert_eq!(still.output_folder, after.output_folder);
     assert!(fx.raws_untouched(), "the raws are unchanged");
 }
+
+// ── Copy installs through the catalog (review 2240-1, finding 3) ─────────────
+
+/// Stack the dark set, write its master with `mode`, and watch with a
+/// calibration volume that has neither a no-replace rename nor hard links,
+/// stopped at `point` as a crash there would stop it (astro_plan-ih7r5).
+/// Returns the process as the catalog saved it, the master's bytes and the
+/// journaled target.
+#[cfg(all(feature = "test-pacing", any(target_os = "linux", target_os = "macos")))]
+async fn copy_stopped(
+    fx: &Fixture,
+    point: &'static str,
+    mode: u32,
+) -> (CalibrationProcess, Vec<u8>, PathBuf) {
+    use platevault_core::calibration_process::pacing;
+    use std::os::unix::fs::PermissionsExt;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let folder = fx.dark_process().await.output_folder.unwrap().to_path_buf().unwrap();
+    let master = folder.join("master_dark_300s.fits");
+    let bytes = fs::read(&master).unwrap();
+    fs::set_permissions(&master, fs::Permissions::from_mode(mode)).unwrap();
+    let root = fx.world.calibration.path.to_path_buf().unwrap();
+    pacing::set_volume_lacks(&root, 2);
+    pacing::stop_copy_at(&root, point);
+    assert!(fx.library().calibration_watch(&fx.host, false).await.is_err(), "{point}: stopped");
+    let saved = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(saved.steps.import.state, StepState::Running, "{point}: {:?}", saved.steps);
+    assert!(saved.import_copy.is_some(), "{point}: the copy mark is saved");
+    let target = saved.import_target.clone().unwrap().to_path_buf().unwrap();
+    (saved, bytes, target)
+}
+
+#[cfg(all(feature = "test-pacing", any(target_os = "linux", target_os = "macos")))]
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+/// Recover on a library opened again over the same catalog, as a relaunch.
+#[cfg(all(feature = "test-pacing", any(target_os = "linux", target_os = "macos")))]
+async fn relaunched(fx: &Fixture, id: Uuid) -> CalibrationProcess {
+    let reopened = Library::open(&fx.world.db, None).await.unwrap();
+    let _ = reopened.calibration_watch(&fx.host, true).await;
+    reopened.catalog().calibration_process(id).await.unwrap()
+}
+
+/// The copy's Import needs attention and the catalog holds no receipt.
+#[cfg(all(feature = "test-pacing", any(target_os = "linux", target_os = "macos")))]
+fn copy_needs_attention(process: &CalibrationProcess) {
+    let failure = process.failure().expect("Import needs attention");
+    assert_eq!(failure.step, ProcessStep::Import, "{:?}", process.steps);
+    let detail = process.steps.import.detail.as_deref().unwrap_or_default();
+    assert!(detail.contains("attention"), "{detail}");
+    assert!(process.import_installed.is_none(), "no receipt is saved");
+    assert!(process.master_id.is_none(), "nothing is registered");
+}
+
+/// A copy stopped before its claim, after its bytes or before its receipt
+/// recovers on a reopened catalog: one install, the master's bytes and
+/// permission bits, the receipt naming the journaled claim.
+#[cfg(all(feature = "test-pacing", target_os = "linux"))]
+#[tokio::test]
+async fn a_copy_install_resumes_from_each_stop_on_a_reopened_catalog() {
+    for point in ["marked", "written", "filled"] {
+        let fx = fixture().await;
+        let (saved, bytes, target) = copy_stopped(&fx, point, 0o640).await;
+        let copy = saved.import_copy.clone().unwrap();
+        assert_eq!(copy.mode, 0o640, "{point}");
+        match point {
+            "marked" => assert!(copy.claimed.is_none() && !target.exists(), "{point}: no claim"),
+            "written" => assert_eq!(mode_of(&target), 0o600, "{point}: private until set"),
+            _ => assert_eq!(mode_of(&target), 0o640, "{point}: set before the receipt"),
+        }
+        assert!(saved.import_installed.is_none(), "{point}: no receipt yet");
+        let done = relaunched(&fx, saved.id).await;
+        assert_eq!(done.status(), ProcessStatus::Done, "{point}: {:?}", done.steps);
+        let stored = done.stored.clone().unwrap().to_path_buf().unwrap();
+        assert_eq!(stored, target, "{point}: the journaled target");
+        assert_eq!(fs::read(&stored).unwrap(), bytes, "{point}: the master's bytes");
+        assert_eq!(mode_of(&stored), 0o640, "{point}: the master's mode");
+        let claimed = done.import_copy.as_ref().and_then(|copy| copy.claimed.clone());
+        let installed = done.import_installed.as_ref().map(|installed| installed.identity.clone());
+        assert!(claimed.is_some() && claimed == installed, "{point}: the receipt is the claim");
+        platevault_core::calibration_process::pacing::set_volume_lacks(
+            &fx.world.calibration.path.to_path_buf().unwrap(),
+            0,
+        );
+    }
+}
+
+/// An empty claim of a read-only master, its stop between the claim's commit
+/// and the first byte, is never filled by a recovery: it needs attention,
+/// and the claim, the stage and the master all stay.
+#[cfg(all(feature = "test-pacing", any(target_os = "linux", target_os = "macos")))]
+#[tokio::test]
+async fn an_empty_claim_of_a_read_only_master_needs_attention() {
+    let fx = fixture().await;
+    let (saved, bytes, target) = copy_stopped(&fx, "claimed", 0o444).await;
+    assert!(saved.import_copy.as_ref().unwrap().claimed.is_some(), "the claim is journaled");
+    assert_eq!(fs::read(&target).unwrap(), b"", "the claim is empty");
+    let stage = saved.import_staging.clone().unwrap().to_path_buf().unwrap();
+    let after = relaunched(&fx, saved.id).await;
+    copy_needs_attention(&after);
+    assert_eq!(after.import_copy, saved.import_copy, "the journaled claim stays");
+    assert_eq!(fs::read(&target).unwrap(), b"", "the claim stays empty");
+    assert_eq!(mode_of(&target), 0o600, "the claim keeps its own bits");
+    assert_eq!(fs::read(&stage).unwrap(), bytes, "the stage stays");
+    platevault_core::calibration_process::pacing::set_volume_lacks(
+        &fx.world.calibration.path.to_path_buf().unwrap(),
+        0,
+    );
+}
+
+/// A claim journaled on another volume with the same local file ID is not
+/// the claim on this one: recovery needs attention before it sets any
+/// permission bit, and the file stays as the stop left it.
+#[cfg(all(feature = "test-pacing", any(target_os = "linux", target_os = "macos")))]
+#[tokio::test]
+async fn a_claim_journaled_on_another_volume_needs_attention() {
+    let fx = fixture().await;
+    let (mut saved, bytes, target) = copy_stopped(&fx, "written", 0o644).await;
+    let claimed = saved.import_copy.as_mut().unwrap().claimed.as_mut().unwrap();
+    claimed.volume.stable_id = Some("another-volume".into());
+    let journaled = saved.import_copy.clone();
+    fx.library().catalog().save_calibration_process(&mut saved).await.unwrap();
+    let after = relaunched(&fx, saved.id).await;
+    copy_needs_attention(&after);
+    assert_eq!(after.import_copy, journaled, "the journal stays");
+    assert_eq!(fs::read(&target).unwrap(), bytes, "the file's bytes stay");
+    assert_eq!(mode_of(&target), 0o600, "no permission bit was set");
+    platevault_core::calibration_process::pacing::set_volume_lacks(
+        &fx.world.calibration.path.to_path_buf().unwrap(),
+        0,
+    );
+}
+
+/// Review 2240-1, finding 1: a recovery whose caller is dropped while its
+/// worker is about to set the claim's permission bits keeps the process
+/// fenced, so a second recovery stays busy until that worker has returned.
+#[cfg(all(feature = "test-pacing", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_recovery_keeps_its_worker_fenced() {
+    use platevault_core::calibration_process::pacing;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    let _serial = REGISTER_HOOKS.lock().await;
+    let fx = fixture().await;
+    let (saved, bytes, target) = copy_stopped(&fx, "written", 0o644).await;
+    let (reached_tx, reached) = mpsc::channel::<()>();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let (reached_tx, release_rx) = (Mutex::new(reached_tx), Mutex::new(release_rx));
+    let first = AtomicBool::new(true);
+    let hook_target = target.clone();
+    pacing::set_before_copy_chmod(Some(Arc::new(move |path: &Path| {
+        if path != hook_target || !first.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        reached_tx.lock().unwrap().send(()).unwrap();
+        let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(30));
+    })));
+    let reopened = Arc::new(Library::open(&fx.world.db, None).await.unwrap());
+    let (library, host) = (Arc::clone(&reopened), fx.host.clone());
+    let caller = tokio::spawn(async move { library.calibration_watch(&host, true).await });
+    tokio::task::spawn_blocking(move || reached.recv_timeout(Duration::from_secs(30)))
+        .await
+        .unwrap()
+        .expect("the first recovery reached the chmod");
+    caller.abort();
+    assert!(caller.await.unwrap_err().is_cancelled(), "the caller was dropped");
+    // The worker still waits before its chmod: a second recovery is busy.
+    let _ = reopened.calibration_watch(&fx.host, true).await;
+    let busy = reopened.catalog().calibration_process(saved.id).await.unwrap();
+    let retried = reopened.calibration_retry(saved.id, &fx.host).await;
+    release.send(()).unwrap();
+    pacing::set_before_copy_chmod(None);
+    assert!(busy.import_installed.is_none(), "no second recovery committed: {:?}", busy.steps);
+    assert!(retried.is_err(), "a retry is refused while the worker runs");
+    assert_eq!(busy.steps.import.state, StepState::Running, "{:?}", busy.steps);
+    // Once it has returned, the next recovery finishes the install.
+    let mut done = busy;
+    for _ in 0..100 {
+        let _ = reopened.calibration_watch(&fx.host, true).await;
+        done = reopened.catalog().calibration_process(saved.id).await.unwrap();
+        if done.status() == ProcessStatus::Done {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.steps);
+    assert_eq!(fs::read(&target).unwrap(), bytes);
+    assert_eq!(mode_of(&target), 0o644);
+    pacing::set_volume_lacks(&fx.world.calibration.path.to_path_buf().unwrap(), 0);
+}
+
+// ── Raw retirement gates (astro_plan-pq6ad) ─────────────────────────────────
+
+/// What the retirement read of `process` reports, as (block, field,
+/// confirmable) rows.
+async fn blockers_of(
+    fx: &Fixture,
+    id: Uuid,
+) -> (RawsRetirement, Vec<(RetirementBlock, Option<EvidenceField>, bool)>) {
+    let read = fx.library().calibration_raws_retirement(id).await.unwrap();
+    let rows = read.blockers.iter().map(|b| (b.block, b.field, b.confirmable)).collect();
+    (read, rows)
+}
+
+/// Stack the dark set, write `keywords` as its master named `name` and
+/// watch it through Register.
+async fn registered_dark(fx: &Fixture, name: &str, keywords: &[(&str, &str)]) -> Uuid {
+    let id = fx.stack().await.id;
+    let folder = fx.dark_process().await.output_folder.unwrap().to_path_buf().unwrap();
+    settled_fits(&folder.join(name), keywords);
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let done = fx.dark_process().await;
+    assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.steps);
+    id
+}
+
+/// Finding 1 and 4: NCOMBINE 20 for 2 handed darks and no set temperature
+/// on either side are both reported, each for the user to confirm; the read
+/// moves nothing.
+#[tokio::test]
+async fn a_count_off_the_hand_off_and_an_unknown_value_need_confirmation() {
+    let fx = fixture().await;
+    let id = registered_dark(&fx, "master_dark_300s.fits", &DARK_MASTER).await;
+    let (read, rows) = blockers_of(&fx, id).await;
+    assert_eq!((read.handed, read.stack_count), (2, Some(20)));
+    assert_eq!(
+        rows,
+        vec![
+            (RetirementBlock::CountDiffers, None, true),
+            (RetirementBlock::ValueUnknown, Some(EvidenceField::SetTemperature), true),
+        ]
+    );
+    assert!(fx.raws_untouched(), "the read moves no raw");
+}
+
+/// The control: a master whose count is the hand-off and whose every
+/// matching value is recorded leaves nothing in the way.
+#[tokio::test]
+async fn a_matching_count_and_known_values_leave_nothing_in_the_way() {
+    let fx = fixture().await;
+    fx.world
+        .sql(
+            "UPDATE assets SET effective = json_set(effective, '$.setTemperatureC', -10.0) \
+             WHERE json_extract(effective, '$.imageType') = 'DARK'",
+            &[],
+        )
+        .await;
+    let keywords = dark_master_with(&[], &[("NCOMBINE", "2"), ("SET-TEMP", "-10.0")]);
+    let id = registered_dark(&fx, "master_dark_300s.fits", &keywords).await;
+    let (read, rows) = blockers_of(&fx, id).await;
+    assert_eq!((read.handed, read.stack_count), (2, Some(2)));
+    assert_eq!(rows, vec![]);
+}
+
+/// Finding 2: a master with no IMAGETYP, named as a dark master, is a
+/// master by its count, but its kind came from the name: it blocks
+/// retirement outright, and no count stands in for a missing one.
+#[tokio::test]
+async fn a_kind_read_from_the_name_blocks_retirement() {
+    let fx = fixture().await;
+    let keywords = dark_master_with(&["IMAGETYP"], &[("NCOMBINE", "2")]);
+    let id = registered_dark(&fx, "masterDark_300s.fits", &keywords).await;
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert!(rows.contains(&(RetirementBlock::KindNotInHeader, None, false)), "{rows:?}");
+    assert!(!rows.iter().any(|row| row.0 == RetirementBlock::CountDiffers), "{rows:?}");
+}
+
+/// Review r1, finding 1: a set read before Stack has handed nothing over,
+/// so retirement is held outright: the hard blocker is reported beside
+/// the unregistered one, whatever else is unknown.
+#[tokio::test]
+async fn an_empty_hand_off_holds_retirement() {
+    let fx = fixture().await;
+    let process = fx.dark_process().await;
+    assert!(process.raws_frozen.is_empty(), "the process is read before Stack");
+    let (read, rows) = blockers_of(&fx, process.id).await;
+    assert_eq!(read.handed, 0);
+    assert!(rows.contains(&(RetirementBlock::NoHandedRaws, None, false)), "{rows:?}");
+    assert!(rows.contains(&(RetirementBlock::NotRegistered, None, false)), "{rows:?}");
+}
+
+/// Review r1, finding 1: a registered master whose hand-off is empty is held
+/// by the hard blocker even when its count is recorded and confirmable.
+#[tokio::test]
+async fn a_registered_master_with_an_empty_hand_off_stays_held() {
+    let fx = fixture().await;
+    let id = registered_dark(&fx, "master_dark_300s.fits", &DARK_MASTER).await;
+    let mut process = fx.library().catalog().calibration_process(id).await.unwrap();
+    process.raws_frozen.clear();
+    fx.library().catalog().save_calibration_process(&mut process).await.unwrap();
+    let (read, rows) = blockers_of(&fx, id).await;
+    assert_eq!((read.handed, read.stack_count), (0, Some(20)));
+    assert!(rows.contains(&(RetirementBlock::NoHandedRaws, None, false)), "{rows:?}");
+    assert!(!rows.iter().any(|row| row.0 == RetirementBlock::NotRegistered), "{rows:?}");
+}
+
+/// Review r1, finding 1: a registered master with every matching value
+/// known but neither NCOMBINE nor STACKCNT is held on the count alone, for
+/// the user to confirm.
+#[tokio::test]
+async fn a_missing_count_alone_needs_confirmation() {
+    let fx = fixture().await;
+    fx.world
+        .sql(
+            "UPDATE assets SET effective = json_set(effective, '$.setTemperatureC', -10.0) \
+             WHERE json_extract(effective, '$.imageType') = 'DARK'",
+            &[],
+        )
+        .await;
+    let keywords = dark_master_with(&["NCOMBINE"], &[("SET-TEMP", "-10.0")]);
+    let id = registered_dark(&fx, "master_dark_300s.fits", &keywords).await;
+    let (read, rows) = blockers_of(&fx, id).await;
+    assert_eq!((read.handed, read.stack_count), (2, None));
+    assert_eq!(rows, vec![(RetirementBlock::CountUnknown, None, true)]);
+}
+
+/// Review r1, finding 2: a process registered before Detect recorded the
+/// header kind has no `headerKind` in its journal. It reads as a hard
+/// blocker, never a kind taken from the file name, and a new Stack on it is
+/// refused: the raws stay and the blocker names no remedy on this process.
+#[tokio::test]
+async fn a_process_registered_without_a_header_kind_is_held_for_good() {
+    let fx = fixture().await;
+    let id = registered_dark(&fx, "master_dark_300s.fits", &DARK_MASTER).await;
+    fx.world
+        .sql(
+            "UPDATE calibration_processes \
+             SET process = json_remove(process, '$.detected.headerKind') WHERE id = ?1",
+            &[&id.to_string()],
+        )
+        .await;
+    let stored = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(stored.detected.as_ref().unwrap().header_kind, None, "the field is omitted");
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert!(rows.contains(&(RetirementBlock::KindNotInHeader, None, false)), "{rows:?}");
+    let output = NativePath::from_path(&fx.output);
+    let again = fx.library().calibration_stack(id, fx.profile, output, &fx.host).await;
+    assert!(again.is_err(), "a registered process refuses a new Stack");
+    assert!(fx.raws_untouched(), "the read and the refused Stack move no raw");
+}
+
+/// Review r2 and r4: the blockers read before Stack and Register clear as
+/// one process steps through its states. `NoHandedRaws` clears at Stack;
+/// `NotRegistered` clears only once the master is registered and Raws is
+/// Done (CAL-FR-27). One fixture and one process id throughout.
+#[tokio::test]
+async fn pre_registration_blockers_clear_on_registration() {
+    let fx = fixture().await;
+    let has = |rows: &[(RetirementBlock, Option<EvidenceField>, bool)], block| {
+        rows.iter().any(|row| row.0 == block)
+    };
+    // Not registered: both blockers hold.
+    let id = fx.dark_process().await.id;
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert!(has(&rows, RetirementBlock::NotRegistered), "{rows:?}");
+    assert!(has(&rows, RetirementBlock::NoHandedRaws), "{rows:?}");
+    // Stacked: the hand-off is known, no master yet.
+    assert_eq!(fx.stack().await.id, id, "the same process goes on to Stack");
+    let (read, rows) = blockers_of(&fx, id).await;
+    assert_eq!(read.handed, 2);
+    assert!(!has(&rows, RetirementBlock::NoHandedRaws), "{rows:?}");
+    assert!(has(&rows, RetirementBlock::NotRegistered), "{rows:?}");
+    // Registered, Raws not Done (the runner saves Register Done, then Raws
+    // Running, then Raws Done): still blocked.
+    fx.write_master().await;
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let catalog = fx.library().catalog();
+    let mut process = catalog.calibration_process(id).await.unwrap();
+    assert_eq!(process.steps.register.state, StepState::Done, "{:?}", process.steps);
+    assert_eq!(process.steps.raws.state, StepState::Done, "{:?}", process.steps);
+    assert!(process.master_id.is_some());
+    // Registered, Raws To do (the first state the runner saves after Register
+    // Done): still blocked. Outcome unset, as before Raws completes.
+    process.raws = None;
+    process.steps.raws = StepRecord::todo();
+    catalog.save_calibration_process(&mut process).await.unwrap();
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert_eq!(process.id, id, "the same process id throughout");
+    assert!(has(&rows, RetirementBlock::NotRegistered), "{rows:?}");
+    assert!(!has(&rows, RetirementBlock::NoHandedRaws), "{rows:?}");
+    // Raws Running: still blocked.
+    process.steps.raws = StepRecord { state: StepState::Running, ..StepRecord::todo() };
+    catalog.save_calibration_process(&mut process).await.unwrap();
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert!(has(&rows, RetirementBlock::NotRegistered), "{rows:?}");
+    assert!(!has(&rows, RetirementBlock::NoHandedRaws), "{rows:?}");
+    // The watch finishes Raws on the same process: both blockers clear.
+    fx.library().calibration_watch(&fx.host, true).await.unwrap();
+    let done = catalog.calibration_process(id).await.unwrap();
+    assert_eq!(done.steps.raws.state, StepState::Done, "{:?}", done.steps);
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert!(!has(&rows, RetirementBlock::NotRegistered), "{rows:?}");
+    assert!(!has(&rows, RetirementBlock::NoHandedRaws), "{rows:?}");
+}
+
+/// A process still stacking has no registered master, no header kind and
+/// no stack count.
+#[tokio::test]
+async fn an_unregistered_process_is_not_retirable() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    let (read, rows) = blockers_of(&fx, id).await;
+    assert_eq!((read.handed, read.stack_count), (2, None));
+    assert!(rows.contains(&(RetirementBlock::NotRegistered, None, false)), "{rows:?}");
+    assert!(rows.contains(&(RetirementBlock::KindNotInHeader, None, false)), "{rows:?}");
+    assert!(rows.contains(&(RetirementBlock::CountUnknown, None, true)), "{rows:?}");
+}

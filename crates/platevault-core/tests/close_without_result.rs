@@ -97,11 +97,12 @@ async fn make_mosaic(world: &World) -> Vec<String> {
 /// Clean up and Trash with nothing ticked, then Close without an archive.
 async fn close_without_archive(world: &World) -> CloseReport {
     let trash = bin(world);
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world.library.clean_up_review(world.project, trash.dyn_trash()).await.unwrap();
     let request = CleanUpRequest {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest,
         selected: Vec::new(),
     };
     world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();

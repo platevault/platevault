@@ -19,7 +19,7 @@
  *   write into them; offline, "Map unavailable" replaces the map.
  * - Planning criteria: the values Home's Tonight and calendar use, the same
  *   ones setup's Index step asks for, with no defaults. Set criteria… saves
- *   them over the revision read (`planning_save_home_criteria`).
+ *   them over the revision read (`planning_save_library_criteria`).
  *
  * A refusal keeps the dialog open with the user's values; a stale revision
  * reads the sites or criteria again first.
@@ -27,14 +27,15 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Plus, SlidersHorizontal } from "lucide-react"
 import { useState } from "react"
-import { library, type ObservingSite, type PlanCriteria, type PlanningSites, type SiteInput } from "@/api/ipc"
+import { library, type ObservingSite, type PlanCriteriaValues, type PlanningSites, type SiteInput } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
-import { TextField } from "@/components/app/fields"
+import { NumberField, TextField } from "@/components/app/fields"
 import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
+import { TipText } from "@/components/app/tips"
 import { SiteLocationField } from "@/components/app/pickers"
 import { StatusBadge } from "@/components/app/status"
 import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
@@ -90,19 +91,12 @@ function makeDefaultSummary(m: Messages, data: PlanningSites, site: ObservingSit
   return from ? m.settings_joined({ first: named, second: m.site_reminders_change({ from: from.name, to: site.name }) }) : named
 }
 
-function criteriaItems(m: Messages, criteria: PlanCriteria) {
-  const moon =
-    criteria.moon.kind === "min_separation"
-      ? m.settings_joined({ first: m.criteria_moon_min_separation(), second: m.site_degrees_value({ degrees: numberText(criteria.moon.minSeparationDeg ?? 0) }) })
-      : criteria.moon.kind === "below_horizon"
-        ? m.criteria_moon_below_horizon()
-        : m.criteria_moon_none()
+function criteriaItems(m: Messages, criteria: PlanCriteriaValues) {
   const darkness = { civil: m.criteria_darkness_civil(), nautical: m.criteria_darkness_nautical(), astronomical: m.criteria_darkness_astronomical() }[criteria.darkness]
   return [
-    { label: m.criteria_min_altitude(), value: criteria.minAltitudeDeg === null ? "–" : m.site_degrees_value({ degrees: numberText(criteria.minAltitudeDeg) }) },
-    { label: m.criteria_darkness(), value: darkness },
-    { label: m.criteria_moon(), value: moon },
-    { label: m.criteria_min_duration(), value: m.settings_value_minutes({ value: numberText(criteria.minDurationMinutes) }) },
+    { label: m.criteria_min_altitude(), value: <TipText text={criteria.minAltitudeDeg === null ? "–" : m.site_degrees_value({ degrees: numberText(criteria.minAltitudeDeg) })} label={m.criteria_min_altitude()} tip={m.criteria_min_altitude_tip()} /> },
+    { label: m.criteria_darkness(), value: <TipText text={darkness} label={m.criteria_darkness()} tip={m.criteria_darkness_tip()} /> },
+    { label: m.criteria_min_duration(), value: <TipText text={m.settings_value_minutes({ value: numberText(criteria.minDurationMinutes) })} label={m.criteria_min_duration()} tip={m.criteria_min_duration_tip()} /> },
   ]
 }
 
@@ -138,11 +132,14 @@ export function SitesPage() {
     <SettingsPage title={m.settings_sites()}>
       <Read query={sites} label={m.site_list()}>
         {(data) => (
-          <ListSection
-            title={m.site_list()}
-            add={{ id: "add-site", label: m.tonight_add_site(), icon: Plus, opensDialog: true, run: () => setEditing("new") }}
-            table={{ label: m.site_list(), rows: data.sites, columns: siteColumns(m, data.defaultSiteId), getRowId: (s) => s.id, rowLabel: (s) => s.name, rowActions: rowActions(data), empty: m.site_none() }}
-          />
+          <>
+            <ListSection
+              title={m.site_list()}
+              add={{ id: "add-site", label: m.tonight_add_site(), icon: Plus, opensDialog: true, run: () => setEditing("new") }}
+              table={{ label: m.site_list(), rows: data.sites, columns: siteColumns(m, data.defaultSiteId), getRowId: (s) => s.id, rowLabel: (s) => s.name, rowActions: rowActions(data), empty: m.site_none() }}
+            />
+            {data.sites.length > 0 && data.defaultSiteId === null ? <p>{m.site_no_default()}</p> : null}
+          </>
         )}
       </Read>
       <Section
@@ -151,17 +148,17 @@ export function SitesPage() {
         actions={criteria.data ? <ActionButton action={{ id: "set-criteria", label: m.home_set_criteria(), icon: SlidersHorizontal, opensDialog: true, run: () => setSettingCriteria(true) }} /> : undefined}
       >
         <Read query={criteria} label={m.home_criteria_title()}>
-          {(record) => (record.criteria ? <KeyValueList items={criteriaItems(m, record.criteria)} /> : m.status_not_set())}
+          {(record) => <KeyValueList items={criteriaItems(m, record.criteria)} />}
         </Read>
       </Section>
       <ReminderSettings editing={settingLead} onEditing={setSettingLead} />
-      {editing === "new" || editedSite ? <SiteDialog site={editedSite ?? null} open onOpenChange={(open) => !open && setEditing(null)} /> : null}
+      {editing === "new" || editedSite ? <SiteDialog site={editedSite ?? null} sites={sites.data?.sites ?? []} open onOpenChange={(open) => !open && setEditing(null)} /> : null}
       {criteria.data ? (
         <PlanCriteriaDialog
           record={criteria.data}
           open={settingCriteria}
           onOpenChange={setSettingCriteria}
-          save={(next, expectedRevision) => settingsWrite(client, () => library.planningSaveHomeCriteria(next, expectedRevision))}
+          save={(next, expectedRevision) => settingsWrite(client, () => library.planningSaveLibraryCriteria(next, expectedRevision))}
         />
       ) : null}
     </SettingsPage>
@@ -173,6 +170,7 @@ interface SiteDraft {
   latitudeDeg: number | null
   longitudeDeg: number | null
   elevationM: number | null
+  obstructionFloorDeg: number | null
   timeZone: string
 }
 const SITE_PATHS: FieldPaths<keyof SiteDraft> = {
@@ -180,11 +178,12 @@ const SITE_PATHS: FieldPaths<keyof SiteDraft> = {
   latitudeDeg: "latitudeDeg",
   longitudeDeg: "longitudeDeg",
   elevationM: "elevationM",
+  obstructionFloorDeg: "obstructionFloorDeg",
   timeZone: "timeZone",
 }
 
 
-function SiteDialog({ site, open, onOpenChange }: { site: ObservingSite | null; open: boolean; onOpenChange: (open: boolean) => void }) {
+function SiteDialog({ site, sites, open, onOpenChange }: { site: ObservingSite | null; sites: ObservingSite[]; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<SiteDraft>(open, () => ({
@@ -192,21 +191,23 @@ function SiteDialog({ site, open, onOpenChange }: { site: ObservingSite | null; 
     latitudeDeg: site?.latitudeDeg ?? null,
     longitudeDeg: site?.longitudeDeg ?? null,
     elevationM: site?.elevationM ?? null,
+    obstructionFloorDeg: site?.obstructionFloorDeg ?? null,
     timeZone: site?.timeZone ?? "",
   }))
   const label = site ? m.site_save_changes_button() : m.tonight_add_site()
   const within = (value: number | null, limit: number) => value !== null && Number.isFinite(value) && Math.abs(value) <= limit
   const errors = {
-    name: values.name.trim() ? undefined : m.site_error_name_empty(),
+    name: !values.name.trim() ? m.site_error_name_empty() : sites.some((s) => s.id !== site?.id && s.name === values.name.trim()) ? m.site_error_name_taken({ name: values.name.trim() }) : undefined,
     latitudeDeg: within(values.latitudeDeg, 90) ? undefined : m.site_error_latitude(),
     longitudeDeg: within(values.longitudeDeg, 180) ? undefined : m.site_error_longitude(),
     elevationM: values.elevationM === null || Number.isFinite(values.elevationM) ? undefined : m.site_error_elevation(),
+    obstructionFloorDeg: values.obstructionFloorDeg === null || (Number.isFinite(values.obstructionFloorDeg) && values.obstructionFloorDeg >= 0 && values.obstructionFloorDeg < 90) ? undefined : m.site_error_obstruction_floor(),
     timeZone: values.timeZone.trim() ? undefined : m.site_error_time_zone_empty(),
   }
   // Built only once both coordinates are set: Save is unavailable until then (`errors`).
   const input: SiteInput | null =
     values.latitudeDeg !== null && values.longitudeDeg !== null
-      ? { name: values.name.trim(), latitudeDeg: values.latitudeDeg, longitudeDeg: values.longitudeDeg, elevationM: values.elevationM, timeZone: values.timeZone.trim() }
+      ? { name: values.name.trim(), latitudeDeg: values.latitudeDeg, longitudeDeg: values.longitudeDeg, elevationM: values.elevationM, obstructionFloorDeg: values.obstructionFloorDeg, timeZone: values.timeZone.trim() }
       : null
   return (
     <FormDialog
@@ -227,6 +228,7 @@ function SiteDialog({ site, open, onOpenChange }: { site: ObservingSite | null; 
         onChange={(next) => set({ latitudeDeg: next.latitude, longitudeDeg: next.longitude, elevationM: next.elevation })}
         errors={{ latitude: shown(errors, "latitudeDeg"), longitude: shown(errors, "longitudeDeg"), elevation: shown(errors, "elevationM") }}
       />
+      <NumberField label={m.site_obstruction_floor_field()} value={values.obstructionFloorDeg} onChange={(obstructionFloorDeg) => set({ obstructionFloorDeg })} min={0} max={89} step={1} error={shown(errors, "obstructionFloorDeg")} />
       <TextField label={m.site_time_zone()} placeholder={m.site_time_zone_placeholder()} value={values.timeZone} onChange={(timeZone) => set({ timeZone })} error={shown(errors, "timeZone")} />
     </FormDialog>
   )

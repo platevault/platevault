@@ -60,7 +60,7 @@ impl Catalog {
     ) -> Result<Vec<CustodyFact>> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        let listed = inventory::list_inputs(&mut snapshot, rules).await?;
+        let listed = inventory::list_inputs(&mut snapshot, rules, &self.master_checks()).await?;
         let masters = load_masters(&mut snapshot).await?;
         let sources: BTreeSet<Uuid> =
             masters.iter().filter_map(|master| master.provenance.source.asset_id).collect();

@@ -1,0 +1,91 @@
+name: Docs
+
+# Builds the docs site (apps/docs) from docs/manual. The build fails on a
+# broken internal link or heading anchor.
+# - Pull requests: build and check only. No secret is used.
+# - Pushes to main and manual runs: build, then publish the site to the
+#   gh-pages branch of platevault/platevault.github.io, which GitHub Pages
+#   serves at https://platevault.github.io/. The push uses DOCS_DEPLOY_KEY,
+#   a write deploy key on that repository.
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - "apps/docs/**"
+      - "docs/manual/**"
+      - ".github/workflows/docs.yml"
+      - "pnpm-lock.yaml"
+  push:
+    branches: [main]
+    # Publish only when the site or the manual changes. Pull requests also
+    # build on workflow and lockfile changes, so those are still checked.
+    paths:
+      - "apps/docs/**"
+      - "docs/manual/**"
+  workflow_dispatch: {}
+
+concurrency:
+  group: docs-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install
+        run: pnpm install --frozen-lockfile --filter @platevault/docs...
+      - name: Test the manual copy step
+        run: pnpm --filter @platevault/docs test
+      - name: Build (with link check)
+        run: pnpm --filter @platevault/docs build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: docs-site
+          path: apps/docs/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to platevault.github.io
+    # Never in a fork: it has no deploy key, and must not try to publish.
+    if: >-
+      github.repository == 'platevault/platevault' &&
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One publish at a time; a newer run waits instead of cancelling a push.
+    concurrency:
+      group: docs-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-site
+          path: site
+      # Replaces the gh-pages branch content with the build and adds a
+      # .nojekyll file (the action's default), so Pages serves _astro/ as is.
+      - uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
+        with:
+          deploy_key: ${{ secrets.DOCS_DEPLOY_KEY }}
+          external_repository: platevault/platevault.github.io
+          publish_branch: gh-pages
+          publish_dir: site
+          user_name: github-actions[bot]
+          user_email: 41898282+github-actions[bot]@users.noreply.github.com
+          full_commit_message: "Publish docs from platevault/platevault@${{ github.sha }}"

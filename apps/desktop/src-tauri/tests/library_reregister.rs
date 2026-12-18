@@ -67,6 +67,7 @@ impl Shell {
                 desktop_shell::commands::library::library_session,
                 desktop_shell::commands::library::library_set_quality,
                 desktop_shell::commands::library::library_save_target,
+                desktop_shell::commands::library::library_search_targets,
                 desktop_shell::commands::library::library_associate_target,
                 desktop_shell::commands::library::library_save_equipment,
                 desktop_shell::commands::library::library_confirm_equipment,
@@ -297,16 +298,22 @@ fn correct_one_session(shell: &Shell, location: &Value, old: &[Value]) -> BTreeS
     paths
 }
 
+/// The bundled catalogue's NGC 7000. Only a saved seed Target carries the
+/// catalogued extent a pointing is judged against; a user Target has none.
 fn save_target(shell: &Shell) -> Value {
+    let hits = shell
+        .call("library_search_targets", &json!({ "query": "NGC 7000", "cone": null, "limit": 10 }));
+    let seed = hits
+        .as_array()
+        .expect("search hits")
+        .iter()
+        .map(|hit| &hit["candidate"])
+        .find(|c| c["designation"] == "NGC 7000" && !c["angularSize"].is_null())
+        .unwrap_or_else(|| panic!("the seed holds NGC 7000 with an extent: {hits:#}"));
     shell.call(
         "library_save_target",
         &json!({
-            "target": {
-                "source": "user",
-                "designation": "NGC 7000",
-                "objectType": "emission_nebula",
-                "coordinates": { "raDeg": 314.75, "decDeg": 44.33, "frame": "icrs" },
-            },
+            "target": { "source": "seed", "id": seed["id"] },
             "expectedRevision": null,
         }),
     )["candidate"]["id"]
@@ -329,6 +336,7 @@ fn save_rig(shell: &Shell) -> Value {
                 "colorKind": "mono",
             },
             "expectedRevision": null,
+            "submissionId": Uuid::new_v4(),
         }),
     )["id"]
         .clone()
@@ -574,7 +582,6 @@ fn assert_project_waits_for_confirmation(
 }
 
 #[test]
-#[ignore = "astro_plan-tj8y9: pointing alone must associate"]
 fn a_re_registered_archive_folder_inherits_nothing_retired() {
     let root = tempfile::tempdir().unwrap();
     let (archive, before) = build_archive(root.path());

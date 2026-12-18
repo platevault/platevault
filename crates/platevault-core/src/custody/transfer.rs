@@ -133,7 +133,7 @@ fn vacant(path: &Path) -> Result<(), ItemReason> {
 }
 
 /// Whether `path` holds the regular file recorded as `identity`.
-fn holds(path: &Path, identity: &FileIdentity) -> bool {
+pub(crate) fn holds(path: &Path, identity: &FileIdentity) -> bool {
     inventory::probe_fingerprint(path)
         .is_ok_and(|observed| same_identity(&observed.identity, identity))
 }
@@ -523,7 +523,7 @@ pub(crate) fn move_noreplace(from: &Path, to: &Path) -> std::io::Result<Moved> {
 /// no-replace rename nor hard links answers `Unsupported`. A caller that
 /// journals the identity before the move uses it, so the object published at
 /// `to` is always the journaled one (review 7, blocker 2).
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 pub(crate) fn rename_keeping_identity(from: &Path, to: &Path) -> std::io::Result<()> {
     move_noreplace_with(from, to, false).map(drop)
 }

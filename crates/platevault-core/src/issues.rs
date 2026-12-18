@@ -105,13 +105,15 @@ impl Library {
     async fn session_issues(&self, out: &mut Vec<Issue>) -> Result<(), LibraryError> {
         let sources = self.catalog().session_issue_sources(InventoryProbe::default()).await?;
         let counts = sources.counts;
-        for (kind, count) in [
-            (IssueKind::NeedsTarget, counts.needs_target),
-            (IssueKind::NotInProject, counts.not_in_any_project),
-            (IssueKind::NeedsCalibration, counts.needs_calibration),
+        let needing_calibration: Vec<Uuid> =
+            sources.calibration.iter().map(|session| session.session_id).collect();
+        for (kind, count, sessions) in [
+            (IssueKind::NeedsTarget, counts.needs_target, sources.needs_target.clone()),
+            (IssueKind::NotInProject, counts.not_in_any_project, sources.not_in_project.clone()),
+            (IssueKind::NeedsCalibration, counts.needs_calibration, needing_calibration),
         ] {
             if count > 0 {
-                out.push(library_count(kind, count, None));
+                out.push(library_count(kind, count, None).covering(sessions));
             }
         }
         for session in &sources.calibration {

@@ -168,6 +168,9 @@ pub struct SessionAdmission {
     pub intake: SessionIntake,
     pub calibration: SessionCalibration,
     pub health: CalibrationHealth,
+    /// The pinned kinds with a file on an offline drive; their health is not
+    /// read from it.
+    pub offline: Vec<InputKind>,
     pub blockers: Vec<AdmissionBlocker>,
 }
 

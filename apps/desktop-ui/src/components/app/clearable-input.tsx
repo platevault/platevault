@@ -52,7 +52,7 @@ export function ClearableInput({ value, onValueChange, search = false, wrapperCl
           type="button"
           onClick={clear}
           aria-label={m.verb_clear()}
-          className="absolute top-1/2 right-1 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+          className="absolute top-1/2 right-1 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground"
         >
           <X aria-hidden="true" className="size-3" />
         </button>

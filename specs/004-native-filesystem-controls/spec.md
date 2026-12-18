@@ -211,9 +211,12 @@ supported by the desktop environment.
 - **FR-011**: The file filter list for master calibration MUST include `.fts`
   in both the FITS filter and the "All supported" combined preset
   (B-.fts, ratified 2026-05-22).
-- **FR-012**: The wildcard `*` extension is ONLY valid in a filter named
-  exactly `"All files"`. The server MUST reject `*` in any other filter
-  row with `filters.invalid` (D-004-1, ratified 2026-05-22).
+- **FR-012**: The wildcard `*` extension is ONLY valid as the whole
+  extension list, `["*"]`, of the `All files` row. That row is marked with
+  `allFiles: true`; the server knows it by the mark, not by its name, which
+  the client translates. The server MUST reject `*` in any other filter row,
+  including an unmarked `["*"]` row, with `filters.invalid` (D-004-1,
+  ratified 2026-05-22; identity by mark amended 2026-12-11, PR #2172).
 - **FR-013**: The `entity_kind` field on `RevealRequest` is a closed enum:
   `inbox_item | inventory_row | project_manifest | master_calibration |
   registered_source | other` (R-EntityKind, ratified 2026-05-22).

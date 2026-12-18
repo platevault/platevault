@@ -37,6 +37,8 @@ export interface DirectoryPickResult {
 export interface FileFilter {
   name: string;
   extensions: string[];
+  /** Marks the All files row, the only row whose extensions may be `['*']` (D-004-1). */
+  allFiles?: boolean;
 }
 
 /** Result of a file pick operation. */
@@ -77,7 +79,12 @@ export function calibrationFileFilters(): FileFilter[] {
     { name: 'FITS', extensions: ['fit', 'fits', 'fts'] },
     { name: 'XISF', extensions: ['xisf'] },
     { name: 'TIFF', extensions: ['tif', 'tiff'] },
-    { name: m.picker_filter_all_files(), extensions: ['*'] },
+    // The server knows this row by `allFiles`, not by its translated name (D-004-1).
+    {
+      name: m.picker_filter_all_files(),
+      extensions: ['*'],
+      allFiles: true,
+    },
   ];
 }
 

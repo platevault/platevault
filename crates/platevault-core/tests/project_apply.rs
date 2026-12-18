@@ -19,12 +19,12 @@ use std::sync::Arc;
 
 use apply_support::{
     calibration_frames, catalogued, corrected, digest, file_node, frame, hard_links, meta, native,
-    reads_below, scan, sep24_frame, wire, world, Gate, Recorder, World, DARKS, HA, HA_FLATS,
-    HA_GAIN_0, OIII, PATIENCE, SEP24, SEP28,
+    reads_below, scan, scan_files, sep24_frame, wire, world, Gate, Recorder, World, DARKS, HA,
+    HA_FLATS, HA_GAIN_0, OIII, PATIENCE, SEP24, SEP28,
 };
 use metadata_core::MetadataExtractor;
 use platevault_core::apply::{ApplyControl, Unattended};
-use platevault_core::custody::trash::OsTrash;
+use platevault_core::custody::trash::{MoveRefused, OsTrash};
 use platevault_core::library::InventoryProbe;
 use platevault_core::*;
 use serde_json::{json, Value};
@@ -104,8 +104,9 @@ async fn copies_place_every_entry_as_its_own_file_and_never_hard_link() {
     let second = names(&tree, "NIGHT_2026-10-14/Flats/Ha_GAIN_0/");
     assert_eq!(first.len(), 2, "{tree:#?}");
     assert_eq!(first, second);
-    assert_eq!(names(&tree, "Darks/GAIN_100/").len(), 2, "{tree:#?}");
-    assert_eq!(names(&tree, "Darks/GAIN_0/").len(), 2, "{tree:#?}");
+    // Darks add their exposure after the gain (PREP-AC-38).
+    assert_eq!(names(&tree, "Darks/GAIN_100_300s/").len(), 2, "{tree:#?}");
+    assert_eq!(names(&tree, "Darks/GAIN_0_300s/").len(), 2, "{tree:#?}");
 
     for entry in &tree {
         let path = world.view().join(entry);
@@ -128,6 +129,368 @@ async fn copies_place_every_entry_as_its_own_file_and_never_hard_link() {
     let light = names(&tree, "NIGHT_2026-10-14/Lights/Ha_GAIN_0_300s/").remove(0);
     let placed = world.view().join("NIGHT_2026-10-14/Lights/Ha_GAIN_0_300s").join(light);
     assert_eq!(digest(&placed), digest(&world.light(HA_GAIN_0)));
+}
+
+/// The catalog's storage key of `path`: its encoding tag, then its bytes.
+fn path_key(path: &NativePath) -> Vec<u8> {
+    match path {
+        NativePath::UnixBytes(bytes) => [0].into_iter().chain(bytes.iter().copied()).collect(),
+        NativePath::WindowsUtf16(units) => {
+            [1].into_iter().chain(units.iter().flat_map(|unit| unit.to_le_bytes())).collect()
+        }
+    }
+}
+
+/// Move the installed View's darks to the layout before the exposure part,
+/// `Darks/GAIN_<g>/`, as an Apply of that release built them. Returns their
+/// wire paths, sorted.
+async fn as_before_the_exposure_part(world: &World) -> Vec<String> {
+    world.sql("DROP TRIGGER view_manifest_entries_built_update", &[]).await;
+    let mut conn = world.conn().await;
+    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT generation, seq, entry FROM view_manifest_entries \
+         WHERE project_id = ?1 AND input = 'dark'",
+    )
+    .bind(world.project.to_string())
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    let mut old = Vec::new();
+    let mut emptied = BTreeSet::new();
+    for (generation, seq, entry) in rows {
+        let mut entry: Value = serde_json::from_str(&entry).unwrap();
+        let path: NativePath = serde_json::from_value(entry["path"].clone()).unwrap();
+        let new = path.to_path_buf().unwrap();
+        let folder = new.parent().unwrap().to_string_lossy().replace("_300s", "");
+        let earlier = Path::new(&folder).join(new.file_name().unwrap());
+        fs::create_dir_all(world.view().join(&folder)).unwrap();
+        fs::rename(world.view().join(&new), world.view().join(&earlier)).unwrap();
+        emptied.insert(new.parent().unwrap().to_path_buf());
+        let native = NativePath::from_path(&earlier);
+        entry["path"] = serde_json::to_value(&native).unwrap();
+        sqlx::query(
+            "UPDATE view_manifest_entries SET entry = ?1, path_key = ?2 \
+             WHERE project_id = ?3 AND generation = ?4 AND seq = ?5",
+        )
+        .bind(entry.to_string())
+        .bind(path_key(&native))
+        .bind(world.project.to_string())
+        .bind(generation)
+        .bind(seq)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        old.push(fs_pathsafe::wire_path(&earlier));
+    }
+    for folder in emptied {
+        fs::remove_dir(world.view().join(folder)).unwrap();
+    }
+    old.sort();
+    old
+}
+
+/// PREP-FR-19, PREP-AC-38, J25 S7a: a mixed-gain View built before darks
+/// took the exposure part keeps its dark paths when an unrelated change is
+/// applied, so a stacking project that saved them still opens them.
+#[tokio::test]
+async fn an_unchanged_dark_keeps_the_folder_the_installed_view_gave_it() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    world.hold(HA[0]).await;
+    world.hold(HA_GAIN_0).await;
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    let old = as_before_the_exposure_part(&world).await;
+    assert_eq!(old.len(), 4, "{old:#?}");
+
+    world.hold(OIII[0]).await;
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+    let tree = World::tree(&world.view());
+    let darks: Vec<String> =
+        tree.iter().filter(|path| path.starts_with("Darks/")).cloned().collect();
+    assert_eq!(darks, old, "{tree:#?}");
+    for path in &old {
+        let placed = world.view().join(path);
+        assert!(reads_below(&placed, &world.calibration.path.to_path_buf().unwrap()), "{path}");
+    }
+}
+
+/// Give the Project a Siril profile, so Apply builds its working sets.
+async fn with_siril(world: &World) {
+    let profile = ProfileInput {
+        name: "Siril".into(),
+        kind: ProfileKind::Siril,
+        executable: None,
+        args: Vec::new(),
+        capability_evidence: CapabilityEvidence {
+            input_behavior: InputBehavior::ReadOnly,
+            proofs: vec![CapabilityProof {
+                capability: Capability::Input,
+                evidence: "opens View/ read-only".into(),
+            }],
+        },
+    };
+    let profile = world.catalog().create_profile(&profile).await.unwrap();
+    world
+        .sql(
+            "UPDATE projects SET profile_id = ?2 WHERE id = ?1",
+            &[&world.project.to_string(), &profile.id.to_string()],
+        )
+        .await;
+}
+
+/// Each Siril set's dark links, as `<set> -> <View path>`, sorted.
+fn siril_dark_links(world: &World) -> Vec<String> {
+    let siril = world.folder().join("Processing/Siril");
+    let mut links: Vec<String> = Vec::new();
+    for set in fs::read_dir(&siril).unwrap() {
+        let set = set.unwrap().path();
+        let Ok(files) = fs::read_dir(set.join("darks")) else { continue };
+        for link in files {
+            let link = link.unwrap().path();
+            let to = fs::read_link(&link).unwrap();
+            let to = fs_pathsafe::wire_path(&to);
+            let to = to.split_once("View/").unwrap().1.to_owned();
+            links.push(format!("{} -> {to}", set.file_name().unwrap().to_string_lossy()));
+        }
+    }
+    links.sort();
+    links
+}
+
+/// The digest of every file below the calibration location, by path.
+fn library_darks(world: &World) -> Vec<(String, String)> {
+    let root = world.calibration.path.to_path_buf().unwrap();
+    World::tree(&root).into_iter().map(|path| (digest(&root.join(&path)), path)).collect()
+}
+
+/// PREP-FR-19, PREP-AC-38: when the only light reading a kept dark folder
+/// drops a dark from its pin, the folder stays and is rebuilt to hold
+/// exactly the dark the pin keeps; Siril links only that dark, and no
+/// library file changes.
+#[tokio::test]
+async fn the_last_pin_that_drops_a_dark_keeps_its_folder_with_only_its_pin() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    with_siril(&world).await;
+    let ha = world.hold(HA[0]).await;
+    world.hold(HA_GAIN_0).await;
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    let old = as_before_the_exposure_part(&world).await;
+    assert_eq!(old.iter().filter(|path| path.starts_with("Darks/GAIN_100/")).count(), 2);
+    let library = library_darks(&world);
+    for path in DARKS {
+        assert!(library.iter().any(|(_, held)| held == path), "{path}: {library:#?}");
+    }
+
+    let mut pin = world.raw_set(DARKS[0], "2026-10-12").await;
+    let PinState::Pinned { target, .. } = &mut pin else { unreachable!() };
+    target.files.truncate(1);
+    let kept = target.files[0].asset_id.unwrap();
+    world.pin(ha, "dark", &pin).await;
+    world.bump().await;
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+
+    let mut name = None;
+    for path in DARKS {
+        if world.asset_at(&world.calibration, path).await.id == kept {
+            name = path.rsplit('/').next();
+        }
+    }
+    let name = name.unwrap();
+    let tree = World::tree(&world.view());
+    let darks: Vec<String> =
+        tree.iter().filter(|path| path.starts_with("Darks/")).cloned().collect();
+    let expected: Vec<String> = old
+        .iter()
+        .filter(|path| !path.starts_with("Darks/GAIN_100/") || path.ends_with(name))
+        .cloned()
+        .collect();
+    assert_eq!(darks, expected, "{tree:#?}");
+    assert_eq!(library_darks(&world), library);
+
+    let mut links: Vec<String> = siril_dark_links(&world)
+        .into_iter()
+        .map(|link| link.split_once(" -> ").unwrap().1.to_owned())
+        .collect();
+    links.sort();
+    let mut expected: Vec<String> = old
+        .iter()
+        .filter(|path| path.starts_with("Darks/GAIN_0/"))
+        .cloned()
+        .chain([format!("Darks/GAIN_100/{name}")])
+        .collect();
+    expected.sort();
+    assert_eq!(links, expected);
+}
+
+/// Review of PR 2358 round 4, PREP-FR-19: when two lights sharing a kept
+/// dark folder each keep a different dark of it, the folder stays as
+/// installed, each pin takes a folder of its own, Siril links each light
+/// only the dark it pins, and no library file changes.
+#[tokio::test]
+async fn two_pins_that_shrink_differently_leave_the_kept_folder_as_installed() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    with_siril(&world).await;
+    let ha = world.hold(HA[0]).await;
+    let oiii = world.hold(OIII[0]).await;
+    world.hold(HA_GAIN_0).await;
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    let old = as_before_the_exposure_part(&world).await;
+    assert_eq!(old.iter().filter(|path| path.starts_with("Darks/GAIN_100/")).count(), 2);
+    let library = library_darks(&world);
+
+    let mut kept = Vec::new();
+    for (light, index) in [(ha, 0), (oiii, 1)] {
+        let mut pin = world.raw_set(DARKS[0], "2026-10-12").await;
+        let PinState::Pinned { target, .. } = &mut pin else { unreachable!() };
+        let file = target.files.remove(index);
+        target.files = vec![file];
+        kept.push(target.files[0].asset_id.unwrap());
+        world.pin(light, "dark", &pin).await;
+    }
+    world.bump().await;
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+
+    let mut names = Vec::new();
+    for id in &kept {
+        for path in DARKS {
+            if world.asset_at(&world.calibration, path).await.id == *id {
+                names.push(path.rsplit('/').next().unwrap().to_owned());
+            }
+        }
+    }
+    assert_ne!(names[0], names[1]);
+    let tree = World::tree(&world.view());
+    let (kept_folder, own): (Vec<String>, Vec<String>) = tree
+        .iter()
+        .filter(|path| path.starts_with("Darks/"))
+        .cloned()
+        .partition(|path| old.contains(path));
+    assert_eq!(kept_folder, old, "{tree:#?}");
+    assert_eq!(own.len(), 2, "{tree:#?}");
+    assert_eq!(library_darks(&world), library);
+
+    let links = siril_dark_links(&world);
+    let ha_links: Vec<&String> =
+        links.iter().filter(|link| link.starts_with("NIGHT_2026-10-12_Ha ")).collect();
+    let oiii_links: Vec<&String> = links.iter().filter(|link| link.starts_with("OIII ")).collect();
+    for (set, name) in [(&ha_links, &names[0]), (&oiii_links, &names[1])] {
+        assert_eq!(set.len(), 1, "{links:#?}");
+        let to = set[0].split_once(" -> ").unwrap().1;
+        assert!(own.iter().any(|path| path == to), "{to}: {own:#?}");
+        assert!(to.starts_with("Darks/GAIN_100_300s_") && to.ends_with(name.as_str()), "{to}");
+    }
+
+    // Review of PR 2358 round 6: applying again unchanged keeps both saved
+    // paths of the kept folder and every link.
+    let darks: Vec<String> =
+        tree.iter().filter(|path| path.starts_with("Darks/")).cloned().collect();
+    world.bump().await;
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+    let again = World::tree(&world.view());
+    let darks_again: Vec<String> =
+        again.iter().filter(|path| path.starts_with("Darks/")).cloned().collect();
+    assert_eq!(darks_again, darks, "{again:#?}");
+    for path in &old {
+        assert!(world.view().join(path).exists(), "{path} no longer resolves");
+    }
+    assert_eq!(siril_dark_links(&world), links);
+    assert_eq!(library_darks(&world), library);
+}
+
+/// Review of PR 2358 round 7, PREP-FR-19: after Ha's Copies View is
+/// installed, one of its darks takes new bytes of the same size and a rescan
+/// reads them under the same asset. Reassigning Ha to the same raw set lets
+/// Apply proceed, and the View's copy holds the new bytes.
+#[tokio::test]
+async fn a_kept_dark_with_new_bytes_reassigned_to_its_set_reaches_a_copies_view() {
+    let world = catalogued(ViewMode::Copies).await;
+    let ha = world.hold(HA[0]).await;
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+
+    let dark = world.calibration_file(DARKS[1]);
+    let mut bytes = fs::read(&dark).unwrap();
+    let comment = bytes.windows(8).position(|card| card == b"COMMENT ").unwrap();
+    bytes[comment + 8] = b'X';
+    fs::write(&dark, &bytes).unwrap();
+    let root = world.calibration.path.to_path_buf().unwrap();
+    let frames: Vec<_> = calibration_frames()
+        .into_iter()
+        .map(|(path, metadata)| {
+            let held = fs::read(root.join(&path)).unwrap();
+            (path, metadata, held)
+        })
+        .collect();
+    let before = world.asset_at(&world.calibration, DARKS[1]).await.id;
+    scan_files(&world.library, &world.calibration, &root, &frames).await;
+    assert_eq!(world.asset_at(&world.calibration, DARKS[1]).await.id, before);
+
+    world.pin(ha, "dark", &world.raw_set(DARKS[0], "2026-10-12").await).await;
+    world.bump().await;
+    let preview = world.preview().await;
+    assert!(preview.blockers.is_empty(), "{:#?}", preview.blockers);
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+    let tree = World::tree(&world.view());
+    let copy = tree
+        .iter()
+        .find(|path| path.starts_with("Darks/") && path.ends_with("Dark_300s_002.fits"))
+        .unwrap();
+    assert_eq!(fs::read(world.view().join(copy)).unwrap(), bytes);
+    assert_eq!(fs::read(&dark).unwrap(), bytes, "the library file is unchanged");
+}
+
+/// PREP-FR-19, PREP-AC-38: when one of two lights sharing a kept dark
+/// folder drops a dark from its pin, the folder keeps exactly the unchanged
+/// pin's files and the changed pin takes the folder of the current layout,
+/// so Siril's set for it links only the dark it still pins.
+#[tokio::test]
+async fn a_dark_pin_that_drops_a_file_leaves_the_kept_folder() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    with_siril(&world).await;
+    world.hold(HA[0]).await;
+    let oiii = world.hold(OIII[0]).await;
+    world.hold(HA_GAIN_0).await;
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    let old = as_before_the_exposure_part(&world).await;
+    let gain_100 = old.iter().filter(|path| path.starts_with("Darks/GAIN_100/")).count();
+    assert_eq!(gain_100, 2, "{old:#?}");
+
+    let mut pin = world.raw_set(DARKS[0], "2026-10-12").await;
+    let PinState::Pinned { target, .. } = &mut pin else { unreachable!() };
+    target.files.truncate(1);
+    let kept = target.files[0].asset_id.unwrap();
+    world.pin(oiii, "dark", &pin).await;
+    world.bump().await;
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+
+    let mut name = None;
+    for path in DARKS {
+        if world.asset_at(&world.calibration, path).await.id == kept {
+            name = path.rsplit('/').next();
+        }
+    }
+    let name = name.unwrap();
+    let tree = World::tree(&world.view());
+    let darks: Vec<String> =
+        tree.iter().filter(|path| path.starts_with("Darks/")).cloned().collect();
+    let mut expected: Vec<String> = old.clone();
+    expected.push(format!("Darks/GAIN_100_300s/{name}"));
+    expected.sort();
+    assert_eq!(darks, expected, "{tree:#?}");
+
+    let links = siril_dark_links(&world);
+    let expected = [
+        "NIGHT_2026-10-12_Ha -> Darks/GAIN_100/Dark_300s_001.fits".to_owned(),
+        "NIGHT_2026-10-12_Ha -> Darks/GAIN_100/Dark_300s_002.fits".to_owned(),
+        "NIGHT_2026-10-14_Ha -> Darks/GAIN_0/Dark_300s_001.fits".to_owned(),
+        "NIGHT_2026-10-14_Ha -> Darks/GAIN_0/Dark_300s_002.fits".to_owned(),
+        format!("OIII -> Darks/GAIN_100_300s/{name}"),
+    ];
+    assert_eq!(links, expected);
 }
 
 /// J25 S5: the sheet carries the installed View's footprint and the
@@ -282,7 +645,11 @@ async fn a_drifted_pin_blocks_apply_until_its_bytes_return_or_it_is_reassigned()
         .unwrap()
         .calibration
         .generation;
-    world.library.reassign_calibration(session, InputKind::Flat, input, generation).await.unwrap();
+    world
+        .library
+        .reassign_calibration(session, InputKind::Flat, input, generation, None)
+        .await
+        .unwrap();
     let reassigned = world.preview().await;
     assert!(
         !reassigned.blockers.iter().any(|blocker| matches!(blocker, ApplyBlocker::PinDrift { .. })),
@@ -417,10 +784,14 @@ impl OsTrash for FolderTrash {
     fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
         TrashSupport::Supported
     }
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
         fs::create_dir_all(&self.0).map_err(|error| error.to_string())?;
         fs::rename(entry, self.0.join(entry.file_name().unwrap()))
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string().into())
     }
 }
 
@@ -624,7 +995,35 @@ async fn a_kept_file_gone_from_disk_is_named_in_the_apply_outcome() {
     assert!(report.kept_missing.is_empty(), "{report:#?}");
 }
 
-/// The Project's manifests in `state`.
+#[tokio::test]
+async fn the_sheet_names_a_kept_file_gone_from_disk_and_moves_nothing() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let (gone, stays) = (format!("{HA_DIR}notes.txt"), format!("{HA_DIR}todo.txt"));
+    keep(&world, &[(&gone, b"my notes"), (&stays, b"my todo")]).await;
+    world.bump().await;
+    let intact = world.preview().await;
+    assert!(intact.kept_missing.is_empty(), "both kept files are on disk");
+
+    fs::remove_file(world.previous().join(&gone)).unwrap();
+    let before = World::tree(&world.folder());
+    let sheet = world.preview().await;
+    assert_eq!(sheet.kept_missing, vec![native(&format!("View (previous)/{gone}"))]);
+    let again = world.preview().await;
+    assert_eq!(again.kept_missing, sheet.kept_missing);
+    assert_eq!(again.basis_digest, sheet.basis_digest, "a gone file is not a plan change");
+    assert_eq!(intact.basis_digest, sheet.basis_digest, "losing a kept file changes no digest");
+    // Opening the sheet moves no file (J25 S7e).
+    assert_eq!(World::tree(&world.folder()), before);
+    assert_eq!(fs::read(world.previous().join(&stays)).unwrap(), b"my todo");
+    assert!(fs::symlink_metadata(kept_folder(&world)).is_err());
+
+    // Apply names the same file the sheet showed.
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+    assert_eq!(report.kept_missing, sheet.kept_missing);
+}
+
 async fn manifests_in(world: &World, state: &str) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM view_manifests WHERE project_id = ?1 AND state = ?2")
         .bind(world.project.to_string())
@@ -2147,6 +2546,21 @@ impl ApplyControl for ReadOnlyAtSwap {
     }
 }
 
+/// Makes one original unreadable once Apply has reserved the Project, past
+/// the checks, so the snapshot meets a file the sheet found readable.
+#[cfg(unix)]
+struct UnreadableAtStart(PathBuf);
+
+#[cfg(unix)]
+impl ApplyControl for UnreadableAtStart {
+    fn interrupted(&self, phase: ApplyPhase) -> bool {
+        if phase == ApplyPhase::Reserved {
+            set_mode(&self.0, 0o000);
+        }
+        false
+    }
+}
+
 /// CT3: an original that can't be read when Apply snapshots it is a named
 /// failure, and a swap the OS refuses ends Failed; each reports its stop
 /// code, and neither the report's failures nor anything else in it carry
@@ -2166,8 +2580,11 @@ async fn an_apply_the_os_refuses_reports_no_os_text() {
     let original = world.light(HA[0]);
     let preview = world.preview().await;
     assert!(preview.blockers.is_empty(), "{:#?}", preview.blockers);
-    set_mode(&original, 0o000);
-    let unread = world.library.apply(&World::request(&preview), &Unattended).await.unwrap();
+    let unread = world
+        .library
+        .apply(&World::request(&preview), &UnreadableAtStart(original.clone()))
+        .await
+        .unwrap();
     set_mode(&original, 0o644);
     assert_eq!(unread.outcome, Some(ApplyOutcome::Failed), "{unread:#?}");
     assert!(!unread.failures.is_empty(), "{unread:#?}");
@@ -2331,4 +2748,136 @@ async fn a_started_apply_that_breaks_off_reads_stopped_with_its_error() {
         panic!("the restart settles it");
     };
     assert_eq!(report.outcome, Some(ApplyOutcome::Failed), "{report:#?}");
+}
+
+/// A Siril master flat in a Results folder, adopted into Calibration.
+#[cfg(unix)]
+async fn adopted_siril_master_flat(world: &World) -> AdoptedMaster {
+    let source_root = world.temp.path().join("Work/Siril");
+    fs::create_dir_all(source_root.join("master")).unwrap();
+    let source_root = fs::canonicalize(source_root).unwrap();
+    let relative = "master/masterFlat_Ha.fit";
+    let mut metadata = meta("FLAT", Some("Ha"), 2.0, 100.0, "2026-10-12");
+    metadata.stack_count = Some(30);
+    let bytes = frame(
+        relative,
+        true,
+        &["IMAGETYP= 'FLAT    '", "FILTER  = 'Ha      '", "STACKCNT=                   30"],
+    );
+    fs::write(source_root.join(relative), &bytes).unwrap();
+    let results = world
+        .library
+        .register_location(
+            NativePath::from_path(&source_root),
+            "Siril".into(),
+            LocationRole::Results,
+        )
+        .await
+        .unwrap();
+    apply_support::scan_files(
+        &world.library,
+        &results,
+        &source_root,
+        &[(relative.into(), metadata, bytes)],
+    )
+    .await;
+    let asset = world.asset_at(&results, relative).await;
+    fs::create_dir_all(world.calibration.path.to_path_buf().unwrap().join("masters")).unwrap();
+    let review = world
+        .library
+        .calibration_review_adoption(
+            &AdoptionSource::Asset {
+                asset_id: asset.id,
+                expected: ExpectedAsset {
+                    asset_id: asset.id,
+                    decision_revision: asset.decision_revision,
+                    fingerprint: asset.fingerprint.clone(),
+                },
+            },
+            &AdoptionDestination {
+                location_id: world.calibration.id,
+                relative_path: native("masters/masterFlat_Ha.fit"),
+            },
+        )
+        .await
+        .unwrap();
+    let adopted = world.library.calibration_adopt(review.id, review.revision).await.unwrap();
+    adopted.master.expect("the adoption completed")
+}
+
+/// CAL-AC-21: a session the user switched from its master flat to its raw
+/// flats gets the raw flats in the next Apply, and the master no longer.
+#[cfg(unix)]
+#[tokio::test]
+async fn switching_a_session_from_its_master_flat_to_raw_flats_places_the_raw_flats_next() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let session = world.hold(HA[0]).await;
+    let master = Box::pin(adopted_siril_master_flat(&world)).await;
+    let reassign = |input: InputRef| {
+        let world = &world;
+        async move {
+            let generation = world
+                .catalog()
+                .session_calibration(session, InventoryProbe::default())
+                .await
+                .unwrap()
+                .calibration
+                .generation;
+            world
+                .library
+                .reassign_calibration(session, InputKind::Flat, input, generation, None)
+                .await
+        }
+    };
+    reassign(InputRef::Master { master_id: master.id, revision: master.revision }).await.unwrap();
+    world.bump().await;
+    let flats = |preview: &ApplyPreview| -> Vec<EntrySource> {
+        preview
+            .entries
+            .iter()
+            .filter(|entry| entry.source.calibration_kind() == Some(InputKind::Flat))
+            .map(|entry| entry.source)
+            .collect()
+    };
+    let with_master = world.preview().await;
+    assert_eq!(
+        flats(&with_master),
+        [EntrySource::Master {
+            kind: InputKind::Flat,
+            master_id: master.id,
+            revision: master.revision
+        }],
+        "the master flat"
+    );
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+
+    let raw = world.session_of(&world.calibration, HA_FLATS[0]).await;
+    reassign(InputRef::RawSet { session_id: raw.id, grouping_revision: raw.grouping_revision })
+        .await
+        .unwrap();
+    world.bump().await;
+    let with_raw = world.preview().await;
+    let placed = flats(&with_raw);
+    assert_eq!(placed.len(), HA_FLATS.len(), "{placed:#?}");
+    assert!(
+        placed.iter().all(|source| matches!(source,
+            EntrySource::CalibrationFrame { kind: InputKind::Flat, session_id, .. }
+                if *session_id == raw.id)),
+        "the raw flats, never the master: {placed:#?}"
+    );
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    let tree = World::tree(&world.view());
+    assert!(!tree.iter().any(|path| path.contains("masterFlat")), "{tree:#?}");
+    // Apply placed both raw flats: each is in the View and reads its HA_FLATS source.
+    let view = world.view();
+    let mut placed_nodes: Vec<_> = tree
+        .iter()
+        .filter(|path| path.to_lowercase().contains("flat"))
+        .map(|path| file_node(&view.join(path)))
+        .collect();
+    let mut source_nodes: Vec<_> =
+        HA_FLATS.iter().map(|path| file_node(&world.calibration_file(path))).collect();
+    placed_nodes.sort_unstable();
+    source_nodes.sort_unstable();
+    assert_eq!(placed_nodes, source_nodes, "both raw flats, each from its source: {tree:#?}");
 }

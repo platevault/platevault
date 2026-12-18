@@ -27,7 +27,7 @@ use crate::layout::{self, VIEW_FOLDER};
 use crate::library::{blocking, Library};
 use crate::{
     DetectedApplication, EntryKind, EntryPlacement, EntrySource, ExecutableStatus, FileIdentity,
-    LibraryError, NativePath, ProfileCheck, ProfileKind, ViewDrift,
+    LibraryError, NativePath, ProfileCheck, ProfileKind, ViewDrift, ViewStatus,
 };
 
 /// What an application is started with.
@@ -38,6 +38,10 @@ pub struct ViewLaunch {
     /// One entry per launch argument, `{view}` already replaced.
     pub args: Vec<String>,
     pub view: PathBuf,
+    /// The folder the application starts in: Siril's working sets in
+    /// `Processing/Siril/`, so it never writes into `View/` (PREP-FR-07);
+    /// the View for every other application.
+    pub working: PathBuf,
 }
 
 /// The OS launch the shells supply; tests supply a fake.
@@ -192,7 +196,7 @@ impl Library {
             ))
             .concerning(profile.id));
         }
-        let view = layout::project_folder(
+        let project = layout::project_folder(
             &inputs
                 .parent
                 .as_ref()
@@ -201,8 +205,13 @@ impl Library {
                 })?
                 .to_path_buf()?,
             &inputs.name,
-        )?
-        .join(VIEW_FOLDER);
+        )?;
+        let view = project.join(VIEW_FOLDER);
+        let working = if profile.kind == ProfileKind::Siril {
+            crate::apply::siril::root(&project)
+        } else {
+            view.clone()
+        };
         handed_over_safely(project_id, &profile, &view, inputs.installed_view.as_ref()).await?;
         let status = executable_status(profile.executable.as_ref());
         let Some(executable) =
@@ -241,17 +250,22 @@ impl Library {
             let named = drift.iter().take(NAMED).map(Drifted::describe).collect::<Vec<_>>();
             let more = drift.len().saturating_sub(NAMED);
             let tail = if more > 0 { format!(" and {more} more") } else { String::new() };
+            let changed = ViewDrift {
+                entries: drift.into_iter().take(NAMED).map(|entry| entry.path).collect(),
+                more: u32::try_from(more).unwrap_or(u32::MAX),
+            };
+            // The View reads unverified until a later Open finds the bytes
+            // back or a new Apply replaces it (PREP-FR-10).
+            self.catalog().record_view_drift(project_id, installed.generation, &changed).await?;
             return Err(LibraryError::ViewDrift {
-                drift: Box::new(ViewDrift {
-                    entries: drift.into_iter().take(NAMED).map(|entry| entry.path).collect(),
-                    more: u32::try_from(more).unwrap_or(u32::MAX),
-                }),
+                drift: Box::new(changed),
                 detail: format!("{total} entries changed since Apply: {}{tail}", named.join(", ")),
             }
             .concerning(project_id));
         }
+        self.catalog().clear_view_drift(project_id, installed.generation).await?;
         let args = view_args(&profile, &view).map_err(|error| error.concerning(project_id))?;
-        Ok((ViewLaunch { profile_id: profile.id, executable, args, view }, stamp))
+        Ok((ViewLaunch { profile_id: profile.id, executable, args, view, working }, stamp))
     }
 
     /// Verify the applied View, then hand it to the profile's application.
@@ -285,6 +299,15 @@ impl Library {
             ))
             .concerning(launch.profile_id)
         })
+    }
+
+    /// Whether the Project's applied View is verified or unverified after a
+    /// refused Open (PREP-FR-10).
+    ///
+    /// # Errors
+    /// `NotFound` without an applied View.
+    pub async fn view_status(&self, project_id: Uuid) -> Result<ViewStatus, LibraryError> {
+        self.catalog().view_status(project_id).await
     }
 
     /// The Project's `View/` folder, for Reveal View.
@@ -430,10 +453,17 @@ impl Original {
                 now.kind == EntryKind::File && now.sha256.as_deref() == Some(self.expected_sha256())
             });
         }
-        // The fingerprint is the file Apply snapshotted, so the file itself
-        // must still be there, a pin's included.
+        // The file Apply snapshotted must still be there, a pin's included.
+        // Content identity decides, not the modification time: bytes restored
+        // in place keep the file and read the recorded digest (PREP-FR-10), so a
+        // changed stat with the same bytes is accepted after the re-hash.
         let (fingerprint, sha256) = (&self.entry.source_fingerprint, &self.entry.source_sha256);
-        files::snapshot(root, path, fingerprint, Some(sha256), false).is_ok()
+        observe_source(root, path).is_ok_and(|now| {
+            now.kind == EntryKind::File
+                && same_identity(&now.fingerprint.identity, &fingerprint.identity)
+                && now.fingerprint.size_bytes == fingerprint.size_bytes
+                && now.sha256.as_deref() == Some(sha256.as_str())
+        })
     }
 }
 

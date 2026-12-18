@@ -5,10 +5,9 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Band, Camera, ErrorResponse, GoalTemplate, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import { filterKey, normalizeValues } from "./writer-model"
 
-export const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "below_horizon" }, minDurationMinutes: 60 }
 
 export function nativePath(display: string): NativePathWire {
   return { encoding: "unix-bytes", payload: Array.from(new TextEncoder().encode(display)), display }
@@ -59,6 +58,16 @@ const RIG: Rig = {
 
 const CAMERA: Camera = { id: "cam-1", model: "ASI2600MM", alias: null, noDarks: false, noBias: false, revision: 3 }
 
+// Settings › Equipment's telescope, reducer and rig-version reads (J15 P2): RedCat 51 and Esprit 100, no reducer, and RedCat 51's one version.
+const TELESCOPES: Telescope[] = [
+  { id: "tel-esprit", name: "Esprit 100", focalLengthMm: 550, revision: 1 },
+  { id: "tel-redcat", name: "William Optics RedCat 51", focalLengthMm: 250, revision: 2 },
+]
+const REDUCERS: Reducer[] = []
+const RIG_VERSIONS: Record<string, RigVersion_Serialize[]> = {
+  "rig-1": [{ id: "ver-1", rigId: "rig-1", validFrom: "2026-09-01", optics: { cameraId: "cam-1", telescopeId: "tel-redcat", focalLengthMm: "250", reducerId: null }, rotator: "absent" }],
+}
+
 const SITE: ObservingSite = { id: "site-1", name: "Backyard", latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0, timeZone: "Europe/Amsterdam", revision: 2, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
 
 const CURVE = { distanceDeg: 120, widthDays: 7 }
@@ -72,8 +81,18 @@ export const WORKFLOW: WorkflowSettingsRecord_Serialize = {
     keywords: { group: "GROUP", panel: "PANEL" },
     viewMode: "symlinks",
     calibration: { keepRawFrames: false, oldMasterAfterDays: 180 },
-    moonAvoidance: { L: CURVE, R: CURVE, G: CURVE, B: CURVE, Ha: { distanceDeg: 60, widthDays: 5 }, SII: CURVE, OIII: CURVE },
     storage: { lowSpacePercent: 10, defaultArchive: null },
+  },
+}
+
+/** The library planning criteria: the Moon curves Settings › Matching edits (D-W175). */
+export const LIBRARY_CRITERIA: LibraryPlanCriteria = {
+  revision: 4,
+  criteria: {
+    minAltitudeDeg: 30,
+    darkness: "astronomical",
+    moon: { L: CURVE, R: CURVE, G: CURVE, B: CURVE, Ha: { distanceDeg: 60, widthDays: 5 }, SII: CURVE, OIII: CURVE },
+    minDurationMinutes: 60,
   },
 }
 
@@ -104,8 +123,8 @@ function renderNaming(frameType: string, template: string) {
 }
 
 const TEMPLATES: GoalTemplate[] = [
-  { id: "builtin:hoo", name: "HOO", builtin: true, revision: 1, goals: [{ kind: "integration", channel: "Ha", goalSeconds: 36_000 }] },
-  { id: "tpl-1", name: "My LRGB", builtin: false, revision: 2, goals: [{ kind: "frame_count", channel: "L", goalFrames: 120 }] },
+  { id: "builtin:hoo", name: "HOO", builtin: true, revision: 1, goals: [{ kind: "integration", channel: "Ha", goalSeconds: 36_000 }], deadline: null },
+  { id: "tpl-1", name: "My LRGB", builtin: false, revision: 2, goals: [{ kind: "frame_count", channel: "L", goalFrames: 120 }], deadline: null },
 ]
 
 const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", executable: nativePath("/Applications/PixInsight.app"), args: ["{view}"], correctionRoute: "patched_copies", capabilityEvidence: {}, revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
@@ -117,8 +136,8 @@ export interface Catalog {
   unread: Record<string, NativePathWire[]>
   /** What `library_location_footprints` answers. */
   footprints: LocationFootprint[]
-  criteria: HomeCriteria
   workflow: WorkflowSettingsRecord_Serialize
+  libraryCriteria: LibraryPlanCriteria
   rigs: Rig[]
   cameras: Camera[]
   sites: ObservingSite[]
@@ -151,8 +170,8 @@ export function catalog(over: Partial<Catalog> = {}): Catalog {
     scans: [],
     unread: {},
     footprints: [],
-    criteria: { criteria: null, revision: 0 },
     workflow: structuredClone(WORKFLOW),
+    libraryCriteria: structuredClone(LIBRARY_CRITERIA),
     rigs: [structuredClone(RIG)],
     cameras: [CAMERA],
     sites: [SITE],
@@ -176,7 +195,7 @@ export function catalog(over: Partial<Catalog> = {}): Catalog {
 
 /** The library's structured refusal, as the generated client receives it. */
 export function refusal(code: ErrorResponse["code"], retry: ErrorResponse["retry"] = "retry", currentRevision: number | null = null, field: ErrorResponse["field"] = null): ErrorResponse {
-  return { code, identity: null, scope: null, retry, currentRevision, successors: [], window: null, correction: null, field, drift: null }
+  return { code, identity: null, scope: null, retry, currentRevision, successors: [], window: null, correction: null, field, drift: null, masterRefusal: null, refused: [] }
 }
 
 /**
@@ -288,17 +307,12 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         state.locations = state.locations.map((s) => (s === old ? { ...s, location: reselected, failure: null } : s))
         return reselected
       }
-      case "library_start_scan": {
+      case "library_start_scan":
+      case "library_start_content_verify_scan": {
         const started = scan(`scan-${next++}`, a.locationId as string, "running")
         state.scans = [started, ...state.scans]
         return started
       }
-      case "planning_home_criteria":
-        return state.criteria
-      case "planning_save_home_criteria":
-        if (a.expectedRevision !== state.criteria.revision) throw refusal("conflict", "review", state.criteria.revision)
-        state.criteria = { criteria: a.criteria as PlanCriteria, revision: state.criteria.revision + 1 }
-        return state.criteria
       case "lookup_provider_get":
         return state.lookup
       case "lookup_provider_save":
@@ -320,6 +334,12 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         if (a.expectedRevision !== state.workflow.revision) throw refusal("conflict", "review", state.workflow.revision)
         state.workflow = { settings: { ...state.workflow.settings, storage: { ...state.workflow.settings.storage, defaultArchive: a.location as string | null } }, revision: state.workflow.revision + 1 }
         return state.workflow
+      case "planning_library_criteria":
+        return state.libraryCriteria
+      case "planning_save_library_criteria":
+        if (a.expectedRevision !== state.libraryCriteria.revision) throw refusal("conflict", "review", state.libraryCriteria.revision)
+        state.libraryCriteria = { criteria: a.criteria as PlanCriteriaValues, revision: state.libraryCriteria.revision + 1 }
+        return state.libraryCriteria
       case "workflow_settings_save":
         if (a.expectedRevision !== state.workflow.revision) throw refusal("conflict", "review", state.workflow.revision)
         state.workflow = { settings: a.settings as WorkflowSettingsRecord_Serialize["settings"], revision: state.workflow.revision + 1 }
@@ -328,6 +348,14 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         return state.rigs
       case "library_list_cameras":
         return state.cameras
+      case "library_list_telescopes":
+        return TELESCOPES
+      case "library_list_reducers":
+        return REDUCERS
+      case "library_list_rig_versions":
+        // As in the library: an unknown rig is not found; a rig saved here without optics has none.
+        if (!state.rigs.some((r) => r.equipment.id === a.rigId)) throw refusal("not_found", "none")
+        return RIG_VERSIONS[a.rigId as string] ?? []
       // Settings › Equipment's unknown FILTER values: none until a test answers its own.
       case "rig_unknown_filters":
       case "rig_hidden_filters":

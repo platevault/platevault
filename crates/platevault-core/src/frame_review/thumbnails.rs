@@ -5,10 +5,10 @@
 //! a frame's current observation and recorded digest is served from the
 //! catalog without reading the source. Any other frame reads Pending while the
 //! PIX decoder decodes plane 0 through a verified contained read and renders
-//! it under the auto display stretch. Decoding never starts, joins or feeds
-//! measurement, and writes nothing but the thumbnail cache.
+//! it under the requested display stretch. Decoding never starts, joins or
+//! feeds measurement, and writes nothing but the thumbnail cache.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 
@@ -19,16 +19,23 @@ use platevault_pixels::display;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use super::{applied_stretch, container_of, now, pixel_error, FrameReview, BASE64};
+use super::{applied_stretch, container_of, now, pixel_error, pixel_stretch, FrameReview, BASE64};
 use crate::library::{blocking, InventoryProbe};
 use crate::{
     availability_reason, Availability, FrameThumbnail, LibraryError, LibraryErrorCode,
-    MeasurementFailureParameters, ObservationFingerprint, PreviewTile, ThumbnailEntry,
+    MeasurementFailureParameters, ObservationFingerprint, PreviewTile, Stretch, ThumbnailEntry,
     ThumbnailState,
 };
 
 /// Thumbnails decoded at once; each holds one decoded frame in memory.
 const THUMBNAIL_DECODES: usize = 2;
+
+/// Renders kept in memory, across assets and stretches, so that switching the
+/// view's stretch back serves the earlier render. The catalog keeps one row
+/// per asset's bytes.
+// shortcut: a process-local FIFO, lost on restart; move it into the catalog
+// if switching back after a restart must skip the decode too.
+const RENDERS_KEPT: usize = 256;
 
 /// Background thumbnail decodes and the failures they left.
 pub(super) struct ThumbnailWork {
@@ -44,6 +51,8 @@ struct Jobs {
     /// The last failed decode per asset, kept while the asset's recorded
     /// observation is the one it failed under.
     failed: HashMap<Uuid, Failure>,
+    /// Recent renders, oldest first, at most one per asset and stretch.
+    renders: VecDeque<StoredThumbnail>,
 }
 
 struct Failure {
@@ -71,23 +80,74 @@ impl ThumbnailWork {
         self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The entry for one asset; queues a decode when none is current.
-    fn entry(&self, basis: ThumbnailBasis, queue: &mut Vec<Decode>) -> ThumbnailEntry {
+    /// The render of `current`'s bytes under `stretch`: `current` itself, or
+    /// one kept in memory from the same bytes and observation. A hit on
+    /// `current` is kept in memory too, so a later render of another stretch
+    /// that replaces the catalog row does not lose it.
+    fn rendered(
+        &self,
+        current: Option<StoredThumbnail>,
+        stretch: &Stretch,
+    ) -> Option<StoredThumbnail> {
+        let current = current?;
+        if current.stretch.shows(stretch) {
+            self.remember(current.clone());
+            return Some(current);
+        }
+        let jobs = self.jobs();
+        let kept = jobs
+            .renders
+            .iter()
+            .find(|kept| {
+                kept.asset_id == current.asset_id
+                    && kept.sha256 == current.sha256
+                    && kept.fingerprint == current.fingerprint
+                    && kept.stretch.shows(stretch)
+            })
+            .cloned();
+        drop(jobs);
+        kept
+    }
+
+    /// Keep `render` in memory, replacing an earlier one of its asset and
+    /// stretch and dropping the oldest past [`RENDERS_KEPT`].
+    fn remember(&self, render: StoredThumbnail) {
+        let mut jobs = self.jobs();
+        let request = render.stretch.request();
+        jobs.renders
+            .retain(|kept| kept.asset_id != render.asset_id || !kept.stretch.shows(&request));
+        jobs.renders.push_back(render);
+        while jobs.renders.len() > RENDERS_KEPT {
+            jobs.renders.pop_front();
+        }
+        drop(jobs);
+    }
+
+    /// The entry for one asset; queues a decode when none is current under
+    /// `stretch`. A source that cannot be read serves only a render under
+    /// `stretch`, and reads Unavailable without one.
+    fn entry(
+        &self,
+        basis: ThumbnailBasis,
+        stretch: Stretch,
+        queue: &mut Vec<Decode>,
+    ) -> ThumbnailEntry {
         let ThumbnailBasis { asset, thumbnail } = basis;
+        let rendered = self.rendered(thumbnail, &stretch);
         let asset_id = asset.id;
         let unavailable = |availability| ThumbnailState::Unavailable {
             reason: availability_reason(availability).into(),
         };
         let state = if matches!(asset.availability, Availability::Retired | Availability::Trashed) {
             unavailable(asset.availability)
-        } else if let Some(stored) = thumbnail {
+        } else if let Some(stored) = rendered {
             ThumbnailState::Ready { thumbnail: Box::new(frame_thumbnail(stored)) }
         } else if asset.availability != Availability::Available {
             unavailable(asset.availability)
         } else if let Some(container) = container_of(asset.format) {
             let (state, queued) = self.claim(asset_id, &asset.fingerprint);
             if queued {
-                queue.push(Decode { asset_id, container, recorded: asset.fingerprint });
+                queue.push(Decode { asset_id, container, recorded: asset.fingerprint, stretch });
             }
             state
         } else {
@@ -150,13 +210,18 @@ struct Decode {
     container: px::Container,
     /// The asset's recorded observation when it was queued.
     recorded: ObservationFingerprint,
+    /// The display stretch the request named.
+    stretch: Stretch,
 }
 
 impl FrameReview {
-    /// One thumbnail state per asset in request order (PIX-FR-12). A thumbnail
-    /// cached for the frame's current observation and recorded digest reads
-    /// Ready without reading the source, so a frame whose bytes changed under
-    /// a new observation or a new recorded digest decodes again. Other frames
+    /// One thumbnail state per asset in request order (PIX-FR-12), rendered
+    /// under `stretch`, the view's display stretch. A thumbnail cached for the
+    /// frame's current observation and recorded digest under that stretch
+    /// reads Ready without reading the source, so a frame whose bytes changed
+    /// under a new observation or a new recorded digest decodes again and
+    /// replaces its cached thumbnail. A stretch rendered earlier for the same
+    /// bytes is served from memory; any other stretch decodes again. Other frames
     /// read Pending while they decode in the background; the next request
     /// reads them Ready, or Unreadable with the failure until the frame's
     /// observation changes. Retired and Trashed frames, and unavailable copies
@@ -164,13 +229,21 @@ impl FrameReview {
     /// and no record other than the thumbnail cache changes.
     ///
     /// # Errors
+    /// `InvalidField` naming the stretch field for an invalid stretch;
     /// `InvalidInput` for an asset listed twice; `NotFound` for an unknown
     /// asset; `PersistenceFailure` for an unreadable catalog.
-    pub async fn thumbnails(&self, assets: &[Uuid]) -> Result<Vec<ThumbnailEntry>, LibraryError> {
+    pub async fn thumbnails(
+        &self,
+        assets: &[Uuid],
+        stretch: &Stretch,
+    ) -> Result<Vec<ThumbnailEntry>, LibraryError> {
+        stretch.validate().map_err(|error| error.within_field("stretch"))?;
         let bases = self.shared.catalog.thumbnail_bases(assets).await?;
         let mut queue = Vec::new();
-        let entries =
-            bases.into_iter().map(|basis| self.thumbnails.entry(basis, &mut queue)).collect();
+        let entries = bases
+            .into_iter()
+            .map(|basis| self.thumbnails.entry(basis, *stretch, &mut queue))
+            .collect();
         // One run of reads: the batch's decodes reuse each root's volume probe.
         let probe = InventoryProbe::default();
         for decode in queue {
@@ -186,8 +259,9 @@ impl FrameReview {
     }
 }
 
-/// Decode plane 0 through a verified contained read, render it and cache it,
-/// unless the asset already holds a current thumbnail.
+/// Decode plane 0 through a verified contained read, render it under the
+/// decode's stretch and cache it, unless the asset already holds a current
+/// thumbnail under that stretch.
 async fn decode_thumbnail(
     work: &Arc<ThumbnailWork>,
     catalog: &Catalog,
@@ -204,7 +278,8 @@ async fn decode_thumbnail(
     // the current thumbnail. Re-read under the claim: a frame and digest are
     // decoded once.
     let bases = catalog.thumbnail_bases(&[decode.asset_id]).await?;
-    if bases.iter().any(|basis| basis.thumbnail.is_some()) {
+    let stretch = decode.stretch;
+    if bases.into_iter().any(|basis| work.rendered(basis.thumbnail, &stretch).is_some()) {
         return Ok(());
     }
     let container = decode.container;
@@ -221,7 +296,7 @@ async fn decode_thumbnail(
             .first()
             .ok_or_else(|| LibraryError::MetadataUnreadable("the image has no plane".into()))?;
         let statistics = display::statistics(plane);
-        display::render_thumbnail(plane, &statistics, &display::Stretch::Auto).map_err(pixel_error)
+        display::render_thumbnail(plane, &statistics, &pixel_stretch(stretch)).map_err(pixel_error)
     })
     .await?;
     let thumbnail = StoredThumbnail {
@@ -239,7 +314,9 @@ async fn decode_thumbnail(
     };
     // A source that changed after the read stores nothing; the next request
     // queues a decode of the bytes the catalog then records.
-    catalog.store_thumbnail(&thumbnail).await?;
+    if catalog.store_thumbnail(&thumbnail).await? {
+        work.remember(thumbnail);
+    }
     Ok(())
 }
 

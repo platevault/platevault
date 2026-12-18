@@ -55,27 +55,34 @@ async fn default_site(library: &Library) -> ObservingSite {
 /// Backyard as the default site, with Home's criteria set.
 async fn home_site(library: &Library) -> ObservingSite {
     let site = default_site(library).await;
-    library
-        .save_home_criteria(library.home_criteria().await.unwrap().revision, &criteria())
-        .await
-        .unwrap();
+    save_criteria(library, &criteria()).await;
     site
 }
 
-fn criteria() -> PlanCriteria {
-    PlanCriteria {
-        min_altitude_deg: 30.0,
-        darkness: Darkness::Astronomical,
-        moon: MoonCriterion::None,
-        min_duration_minutes: 30,
-    }
+fn criteria() -> PlanCriteriaValues {
+    PlanCriteriaValues { min_duration_minutes: 30, ..PlanCriteriaValues::SEED }
 }
 
+/// Save `criteria` as the library criteria, over their current revision.
+async fn save_criteria(library: &Library, criteria: &PlanCriteriaValues) {
+    let catalog = library.catalog();
+    let revision = catalog.library_plan_criteria().await.unwrap().revision;
+    catalog.save_library_plan_criteria(revision, criteria).await.unwrap();
+}
+
+/// The Ha and OIII curves above as the saved library criteria (D-W175):
+/// Tonight and the calendar grade with these, never the workflow settings'.
 async fn curves(library: &Library) {
-    let mut settings = WorkflowSettings::default();
-    settings.moon_avoidance.set(Band::Ha, LENIENT);
-    settings.moon_avoidance.set(Band::Oiii, STRICT);
-    library.save_workflow_settings(0, &settings).await.unwrap();
+    let mut values = library.catalog().library_plan_criteria().await.unwrap().criteria;
+    values.moon.set(Band::Ha, LENIENT);
+    values.moon.set(Band::Oiii, STRICT);
+    save_library(library, &values).await;
+}
+
+async fn save_library(library: &Library, values: &PlanCriteriaValues) {
+    let catalog = library.catalog();
+    let revision = catalog.library_plan_criteria().await.unwrap().revision;
+    catalog.save_library_plan_criteria(revision, values).await.unwrap();
 }
 
 async fn ngc7000(library: &Library) -> Uuid {
@@ -188,11 +195,16 @@ async fn plan_area_best(
         site_id: site,
         first_night: night,
         nights: 1,
-        criteria: PlanCriteria { moon, ..criteria() },
-
+        criteria: None,
+        project_id: None,
         moon_curves: None,
     };
-    library.compute_windows(&query).await.unwrap().windows().cloned().max_by(|first, second| {
+    // One flat Moon criterion plans the night: the fixed-criterion calculator.
+    let target = library.catalog().target(target).await.unwrap();
+    let site = library.catalog().site(site).await.unwrap();
+    let flat = PlanCriteria { moon, ..criteria().with_moon(MoonCriterion::None) };
+    let set = planning::compute_windows_fixed(&target, &site, &query, &flat).unwrap();
+    set.windows().cloned().max_by(|first, second| {
         first
             .duration_minutes
             .cmp(&second.duration_minutes)
@@ -202,7 +214,9 @@ async fn plan_area_best(
 }
 
 fn age(site: &ObservingSite, night: Date) -> f64 {
-    NightContext::new(site, night, &criteria()).unwrap().moon_age_days()
+    NightContext::new(site, night, &criteria().with_moon(MoonCriterion::None))
+        .unwrap()
+        .moon_age_days()
 }
 
 async fn tonight(library: &Library, night: Date) -> Tonight {
@@ -272,7 +286,7 @@ async fn grades_follow_the_three_quarter_rule() {
     let rig = mono(&library).await;
     project(&library, target, rig, &[Some("Ha"), Some("OIII")]).await;
     // The default curves, two weeks either side of the full Moon.
-    let avoidance = WorkflowSettings::default().moon_avoidance;
+    let avoidance = MoonAvoidance::default();
     let mut seen = Vec::new();
     for offset in -14..=14 {
         let night = FULL + Duration::days(offset);
@@ -438,10 +452,7 @@ async fn target_without_coordinates_is_ungraded() {
 async fn calendar_names_missing_site_or_criteria() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
-    library
-        .save_home_criteria(library.home_criteria().await.unwrap().revision, &criteria())
-        .await
-        .unwrap();
+    save_criteria(&library, &criteria()).await;
     let none = calendar(&library, FULL, 35).await;
     assert_eq!(none.unavailable_reason, Some(HomePlanningUnavailable::NoSite));
     assert!(none.nights.is_empty() && none.site.is_none());
@@ -451,11 +462,63 @@ async fn calendar_names_missing_site_or_criteria() {
     default_site(&library).await;
     let seeded = calendar(&library, FULL, 35).await;
     assert_eq!(seeded.unavailable_reason, None);
-    assert!(seeded.criteria.is_some() && seeded.nights.len() == 35);
+    assert!(seeded.criteria.values == PlanCriteriaValues::SEED && seeded.nights.len() == 35);
 
     let zero = CalendarQuery { first_night: FULL, nights: 0 };
     let error = library.planning_calendar(&zero).await.unwrap_err();
     assert_eq!(error.field().map(FieldPath::as_str), Some("nights"), "{error:?}");
+}
+
+/// D-W175, astro_plan-9vpwc: the saved library Moon curves grade Tonight's
+/// goals, its next good night and the calendar.
+#[tokio::test]
+async fn tonight_and_the_calendar_grade_with_the_library_curves() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    home_site(&library).await;
+    curves(&library).await;
+    let target = ngc7000(&library).await;
+    let rig = mono(&library).await;
+    project(&library, target, rig, &[Some("Ha"), Some("OIII")]).await;
+
+    let tonight = tonight(&library, FULL).await;
+    assert_eq!(grade(&tonight.goals, Some("Ha")).grade, Some(BandGrade::Good));
+    assert!(grade(&tonight.goals, Some("Ha")).window.is_some());
+    assert_eq!(grade(&tonight.goals, Some("OIII")).grade, Some(BandGrade::Poor));
+    assert_eq!(tonight.next_good_night, Some(NextGoodNight::Tonight));
+
+    let calendar = calendar(&library, FULL, 1).await;
+    let full = &calendar.nights[0];
+    let channels: Vec<_> = full.suited_goals.iter().map(|g| g.channel.as_deref()).collect();
+    assert_eq!(channels, [Some("Ha")]);
+    let ruled_out: Vec<_> =
+        full.moon_ruled_out_goals.iter().map(|g| g.channel.as_deref()).collect();
+    assert_eq!(ruled_out, [Some("OIII")]);
+}
+
+/// D-W175, astro_plan-9vpwc: Tonight's windows use the saved library Moon
+/// curves. Every band strict: NGC 7000 has no window on the full Moon;
+/// every band lenient, it has one.
+#[tokio::test]
+async fn tonight_windows_follow_the_library_curves() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    home_site(&library).await;
+    let target = ngc7000(&library).await;
+    library.catalog().set_favourite(target, true).await.unwrap();
+    let base = library.catalog().library_plan_criteria().await.unwrap().criteria;
+    let every = |curve: MoonAvoidanceCurve| {
+        let mut values = base;
+        for band in [Band::L, Band::R, Band::G, Band::B, Band::Ha, Band::Sii, Band::Oiii] {
+            values.moon.set(band, curve);
+        }
+        values
+    };
+    save_library(&library, &every(STRICT)).await;
+    assert!(!tonight(&library, FULL).await.has_window(target), "strict library curves");
+
+    save_library(&library, &every(LENIENT)).await;
+    assert!(tonight(&library, FULL).await.has_window(target), "lenient library curves");
 }
 
 /// PLAN-AC-14, PLAN-FR-12: five weeks of nights from the first, each with
@@ -477,7 +540,16 @@ async fn calendar_lists_each_night_under_home_criteria() {
     assert_eq!(calendar.unavailable_reason, None);
     assert_eq!(calendar.site.as_ref().map(|site| site.name.as_str()), Some("Backyard"));
     assert_eq!(calendar.time_zone.as_deref(), Some("Europe/Amsterdam"));
-    assert_eq!(calendar.criteria, Some(criteria()));
+    // The saved scalars; `curves` saved the Moon's.
+    let values = calendar.criteria.values;
+    assert_eq!(
+        (values.min_altitude_deg.to_bits(), values.darkness, values.min_duration_minutes),
+        (
+            criteria().min_altitude_deg.to_bits(),
+            criteria().darkness,
+            criteria().min_duration_minutes
+        )
+    );
     assert_eq!(calendar.nights.len(), 35);
     for (index, entry) in calendar.nights.iter().enumerate() {
         let night = first + Duration::days(i64::try_from(index).unwrap());
@@ -608,8 +680,7 @@ async fn tonight_without_a_site_ignores_malformed_criteria() {
     let temp = tempfile::tempdir().unwrap();
     let database = temp.path().join("library.sqlite");
     let library = open(&database).await;
-    let revision = library.home_criteria().await.unwrap().revision;
-    library.save_home_criteria(revision, &criteria()).await.unwrap();
+    save_criteria(&library, &criteria()).await;
     let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&database))
         .await
         .unwrap();

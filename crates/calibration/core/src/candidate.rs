@@ -1,11 +1,10 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
 //! `CalibrationMatch` — the result of a single master evaluation.
 #![allow(clippy::must_use_candidate)]
 //!
-//! Returned by `calibration.match.suggest`; each field maps directly to the
-//! JSON Schema in `specs/007-calibration-matching-rules/contracts/calibration.match.suggest.json`.
+//! Returned by [`crate::suggest`]; every type here serializes with serde.
 
 use serde::{Deserialize, Serialize};
 
@@ -147,8 +146,7 @@ impl SelectionReason {
 
 /// A ranked calibration master suggestion for a light session.
 ///
-/// Returned by `suggest()` and exposed via the `calibration.match.suggest` Tauri command.
-/// Invariant 3: `confidence ∈ [0.0, 1.0]`.
+/// Returned by [`crate::suggest`]. `confidence` is always in `[0.0, 1.0]`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CalibrationMatch {
@@ -163,7 +161,7 @@ pub struct CalibrationMatch {
 }
 
 impl CalibrationMatch {
-    /// Clamp confidence into [0.0, 1.0] per data-model invariant 3.
+    /// Build a match, clamping confidence into [0.0, 1.0].
     #[must_use]
     pub fn new(
         session_id: String,
