@@ -20,6 +20,9 @@
  * them and adds no second reset, since the chip row already offers Clear.
  * The page has no Import button of its own: the window toolbar's Import…
  * is the one.
+ *
+ * A row click or the row's Details docks the session's detail beside the
+ * list (`?open=`, session-dock.tsx; 063 FR-028, J04 S4); the page stays.
  */
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { keepPreviousData, useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query"
@@ -48,6 +51,7 @@ import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { pendingSessionIds } from "./pending-work"
 import { allSessionsBrowseQuery, dashboardQuery, lastScanQuery, locationsQuery, type SessionsBrowse, sessionsBrowseQuery, sessionQuery, trashedFramesQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
+import { useSessionDetail } from "./session-dock"
 
 /** The Status facet's values, as `?filter=` carries them, and the library filter each reads. */
 const FILTERS = { "needs-review": "needs_review", "needs-target": "needs_target", "not-in-project": "not_in_any_project", "needs-calibration": "needs_calibration", trashed: "trashed" } as const satisfies Record<string, NonNullable<SessionBrowseQuery["status"]>>
@@ -91,7 +95,7 @@ function emptyTitle(m: Messages, filter: FilterParam): string {
   }
 }
 
-type Search = { filter?: string; issues?: string; severity?: string; library?: string; q?: string; group?: string; rig?: string | string[]; pending?: string }
+type Search = { filter?: string; issues?: string; severity?: string; library?: string; q?: string; group?: string; rig?: string | string[]; pending?: string; open?: string }
 
 /** The `?rig=` value for No rig. */
 const NO_RIG = "none"
@@ -314,6 +318,10 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const totals = new Map((read?.groups ?? []).map((g) => [g.key ?? "", g.count]))
   const groupCount = (key: string, shown: SessionSummary[]) => totals.get(key) ?? shown.length
   const groupKey = (s: SessionSummary) => (groupBy === "rig" ? (s.rig?.equipmentId ?? "") : (night(s) ?? ""))
+  // `?open=` is the row whose detail is docked beside the list (063 FR-028); closing it only drops the param.
+  const openId = search.open || null
+  const openRow = rows.find((s) => s.session.id === openId)
+  const open = useSessionDetail(openId, openRow ? sessionLabel(m, openRow.session) : "–", () => setParams({ open: "" }))
   return (
     <>
     <ListPage
@@ -333,10 +341,13 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
         expand: filter === "trashed" ? { render: (s) => <TrashedFrames sessionId={s.session.id} label={sessionLabel(m, s.session)} /> } : undefined,
         sort,
         onSortChange: setSort,
+        activeRowId: openId,
         rowActions: (s) =>
           withIssueItems(
             m,
             [
+              { id: "details", label: m.session_details(), run: () => setParams({ open: s.session.id }) },
+
               ...(filter === "needs-target" ? [{ id: "choose-target", label: m.session_choose_target(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id }, search: { step: "target" } }) }] : []),
               ...(filter === "not-in-project" ? [{ id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => addTo(s) }] : []),
               { id: "open", label: m.project_open_session(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }) },
@@ -348,7 +359,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
           ),
         selection: { selected, onChange: setSelected, rowLabel: (s) => sessionLabel(m, s.session) },
         batchActions: (ids) => [{ id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setAdding(ids) }, { id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving(ids) }],
-        onRowClick: (s) => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }),
+        onRowClick: (s) => setParams({ open: s.session.id }),
         groups:
           groupBy === "none"
             ? undefined
@@ -388,7 +399,9 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
         },
         empty: <EmptyState icon={Layers} title={emptyText} action={emptyAction} />,
       }}
+      detail={open.detail}
     />
+    {open.dialogs}
     {adding ? <AddSessionsToProjectDialog sessions={adding.map((sessionId, i) => {
       const read = addReads[i]?.data
       return { sessionId, targetId: read?.currentTarget ?? null }
