@@ -602,6 +602,112 @@ describe("Targets list", () => {
     TEST_MS,
   )
 
+  describe("Retry of blocked notifications in the Planned header", () => {
+    const legacy = (targetId: string) => ({
+      ...blockedSubscription(),
+      targetId,
+      criteria: { kind: "fixed_moon", criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 60 } },
+    })
+    const modern = (targetId: string, projectId: string, leadMinutes: number, revision: number) => ({
+      ...blockedSubscription(),
+      targetId,
+      leadMinutes,
+      revision,
+      criteria: { kind: "moon_curves", criteria: { ...EFFECTIVE, projectId, overrideRevision: revision + 10 } },
+    })
+    const retryHost = (subscriptions: unknown[]) => {
+      const review = planReview(
+        [
+          { targetId: "t-m31", designation: "M 31" },
+          { targetId: "t-m33", designation: "M 33" },
+        ],
+        [snapshot("t-m31", "M 31", [planWindow("t-m31", NIGHT, "2026-10-29T19:40:00Z", "2026-10-30T00:30:00Z")])],
+      )
+      return host({
+        planning_target_rows: () => targetsPage([row(M31), row(M33)]),
+        planning_review_plan_calendar_export: () => review,
+        planning_review_reminders: (args) => reminderReview((args.reminder as { targetId: string }).targetId),
+        planning_reminder_status: () => ({ schedulerRunning: true, permission: { state: "denied" }, appClosedDelivery: { available: false, reason: "no_installed_scheduler" }, subscriptions, upcoming: [], deliveries: [] }),
+        planning_enable_reminders: (args) => ({ ...blockedSubscription(), targetId: (args.reminder as { targetId: string }).targetId, state: "enabled", blockReason: null, actions: [] }),
+      })
+    }
+    const reminders = (lib: ReturnType<typeof retryHost>) =>
+      lib.sent("planning_enable_reminders").map((c) => ({ ...(c.args.reminder as { targetId: string; projectId: string | null; leadMinutes: number }), expectedRevision: c.args.expectedRevision, overrideRevision: c.args.overrideRevision }))
+
+    it(
+      "replays a modern Target with its own Project and lead and reviews the legacy Target only",
+      async () => {
+        const user = userEvent.setup()
+        const lib = retryHost([legacy("t-m31"), modern("t-m33", "p-33", 30, 7)])
+        renderAt("/targets?view=planned")
+        await user.click(await screen.findByRole("button", { name: `${m.verb_retry()}…` }))
+        const dialog = await screen.findByRole("dialog", { name: m.targets_plan_notifications_title() })
+        expect(await within(dialog).findByText("M 31")).toBeInTheDocument()
+        expect(within(dialog).queryByText("M 33")).toBeNull()
+        // The modern Target is replayed as it was confirmed, before the review is confirmed.
+        await waitFor(() => expect(reminders(lib)).toHaveLength(1))
+        expect(reminders(lib)[0]).toMatchObject({ targetId: "t-m33", projectId: "p-33", leadMinutes: 30, expectedRevision: 7, overrideRevision: 17 })
+        const confirm = within(dialog).getByRole("button", { name: m.targets_enable_notifications() })
+        await waitFor(() => expect(confirm).not.toHaveAttribute("aria-disabled", "true"))
+        await user.click(confirm)
+        await waitFor(() => expect(reminders(lib)).toHaveLength(2))
+        expect(reminders(lib)[1]).toMatchObject({ targetId: "t-m31", projectId: null, leadMinutes: 720 })
+      },
+      TEST_MS,
+    )
+
+    it(
+      "reviews legacy Targets only and sends nothing before the review is confirmed",
+      async () => {
+        const user = userEvent.setup()
+        const lib = retryHost([legacy("t-m31"), legacy("t-m33")])
+        renderAt("/targets?view=planned")
+        await user.click(await screen.findByRole("button", { name: `${m.verb_retry()}…` }))
+        const dialog = await screen.findByRole("dialog", { name: m.targets_plan_notifications_title() })
+        expect(await within(dialog).findByText("M 33")).toBeInTheDocument()
+        expect(within(dialog).getByText("M 31")).toBeInTheDocument()
+        expect(reminders(lib)).toHaveLength(0)
+        const confirm = within(dialog).getByRole("button", { name: m.targets_enable_notifications() })
+        await waitFor(() => expect(confirm).not.toHaveAttribute("aria-disabled", "true"))
+        await user.click(confirm)
+        await waitFor(() => expect(reminders(lib)).toHaveLength(2))
+        expect(reminders(lib).map((r) => [r.targetId, r.projectId, r.leadMinutes])).toEqual([
+          ["t-m31", null, 720],
+          ["t-m33", null, 720],
+        ])
+      },
+      TEST_MS,
+    )
+
+    it(
+      "replays modern Targets without opening the review",
+      async () => {
+        const user = userEvent.setup()
+        const lib = retryHost([modern("t-m33", "p-33", 30, 7)])
+        renderAt("/targets?view=planned")
+        await user.click(await screen.findByRole("button", { name: m.verb_retry() }))
+        await waitFor(() => expect(reminders(lib)).toHaveLength(1))
+        expect(reminders(lib)[0]).toMatchObject({ targetId: "t-m33", projectId: "p-33", leadMinutes: 30, expectedRevision: 7 })
+        expect(screen.queryByRole("dialog", { name: m.targets_plan_notifications_title() })).toBeNull()
+      },
+      TEST_MS,
+    )
+
+    it(
+      "replays two modern Targets with different Projects, each with its own lead and revisions",
+      async () => {
+        const user = userEvent.setup()
+        const lib = retryHost([modern("t-m31", "p-31", 30, 4), modern("t-m33", "p-33", 90, 9)])
+        renderAt("/targets?view=planned")
+        await user.click(await screen.findByRole("button", { name: m.verb_retry() }))
+        await waitFor(() => expect(reminders(lib)).toHaveLength(2))
+        expect(reminders(lib)[0]).toMatchObject({ targetId: "t-m31", projectId: "p-31", leadMinutes: 30, expectedRevision: 4, overrideRevision: 14 })
+        expect(reminders(lib)[1]).toMatchObject({ targetId: "t-m33", projectId: "p-33", leadMinutes: 90, expectedRevision: 9, overrideRevision: 19 })
+      },
+      TEST_MS,
+    )
+  })
+
   it(
     "shows a denied notification permission in the Planned header with Settings and Retry",
     async () => {

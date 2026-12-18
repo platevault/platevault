@@ -362,26 +362,35 @@ export function usePlanNotificationsNotice(targetIds: string[], enabled: boolean
 
 /**
  * Retry: the same request with the values and revisions the user confirmed; the library asks the OS again.
- * A legacy fixed-Moon subscription has no curves to repeat, so its Retry opens the review of the blocked Targets only, which shows the library's current curves.
+ * A legacy fixed-Moon subscription has no curves to repeat, so its Retry opens the review of the legacy Targets only, which shows the library's current curves.
+ * In a mixed selection each modern Target is replayed with its own stored Project, lead and revisions, and only the legacy Targets go to the review.
  */
 function retryAction(m: Messages, client: QueryClient, subs: ReminderSubscription[], review: (blockedTargetIds: string[]) => void): Action {
   const id = "retry-notifications"
-  if (subs.some((s) => s.criteria.kind !== "moon_curves")) return { id, label: m.verb_retry(), icon: RotateCw, opensDialog: true, run: () => review(subs.map((s) => s.targetId)) }
+  const legacy = subs.filter((s) => s.criteria.kind !== "moon_curves")
+  const replay = () =>
+    targetsWrite(client, async () => {
+      let result: Awaited<ReturnType<typeof library.planningEnableReminders>> | undefined
+      for (const sub of subs) {
+        if (sub.criteria.kind !== "moon_curves") continue
+        const { values, projectId, libraryRevision, overrideRevision } = sub.criteria.criteria
+        result = await library.planningEnableReminders({ targetId: sub.targetId, projectId, criteria: values, leadMinutes: sub.leadMinutes }, sub.siteId, sub.siteRevision, sub.settingsRevision, libraryRevision, overrideRevision, sub.revision)
+        if (!result.ok) return result
+      }
+      return result!
+    })
+  if (legacy.length === 0) return { id, label: m.verb_retry(), icon: RotateCw, run: replay }
+  if (legacy.length === subs.length) return { id, label: m.verb_retry(), icon: RotateCw, opensDialog: true, run: () => review(legacy.map((s) => s.targetId)) }
   return {
     id,
     label: m.verb_retry(),
     icon: RotateCw,
-    run: () =>
-      targetsWrite(client, async () => {
-        let result: Awaited<ReturnType<typeof library.planningEnableReminders>> | undefined
-        for (const sub of subs) {
-          if (sub.criteria.kind !== "moon_curves") continue
-          const { values, projectId, libraryRevision, overrideRevision } = sub.criteria.criteria
-          result = await library.planningEnableReminders({ targetId: sub.targetId, projectId, criteria: values, leadMinutes: sub.leadMinutes }, sub.siteId, sub.siteRevision, sub.settingsRevision, libraryRevision, overrideRevision, sub.revision)
-          if (!result.ok) return result
-        }
-        return result!
-      }),
+    opensDialog: true,
+    run: async () => {
+      const result = await replay()
+      review(legacy.map((s) => s.targetId))
+      return result
+    },
   }
 }
 
