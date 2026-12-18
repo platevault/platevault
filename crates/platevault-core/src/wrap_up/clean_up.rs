@@ -27,8 +27,8 @@ use uuid::Uuid;
 
 use super::project_folder;
 use crate::apply::files;
-use crate::custody::same_identity;
 use crate::custody::trash::{self, OsTrash, Retirement};
+use crate::custody::{same_identity, verify_source};
 use crate::layout::{VIEW_FOLDER, VIEW_PREVIOUS_FOLDER};
 use crate::library::{blocking, Library};
 use crate::project_output::OutputProtection;
@@ -44,7 +44,9 @@ impl Library {
     /// The Clean up step as it opens (STO-FR-01): every entry still in the
     /// installed View, Copies preselected, and every file `View (previous)/`
     /// still holds, unticked. Each row names what it relies on and whether
-    /// `trash` can take it (STO-FR-04/05). Read-only; it hashes no file.
+    /// `trash` can take it (STO-FR-04/05). Read-only; it re-verifies each
+    /// placed copy's retained original against its recorded digest (hashing
+    /// off the UI thread) and writes nothing.
     ///
     /// # Errors
     /// `InvalidInput` for a Project that is not open; `NotFound` for an
@@ -354,7 +356,7 @@ fn review(
             let action = if link {
                 CleanUpAction::Delete
             } else {
-                copy_action(trash, entry, original.is_some(), &view.join(&relative), size_bytes)
+                copy_action(trash, entry, original, &view.join(&relative), size_bytes)
             };
             entries.push(CleanUpEntry {
                 path: NativePath::from_path(&Path::new(VIEW_FOLDER).join(&relative)),
@@ -476,22 +478,41 @@ fn consent_digest(
     Ok(hex::encode(Sha256::digest(encoded)))
 }
 
+/// STO-AC-04: the original a copy was placed from still holds the bytes its
+/// snapshot recorded where the catalogue keeps it, reached from its registered
+/// root without following a link. Review reads and hashes it (`verify_source`,
+/// the same proof execution uses): a size match is not enough, and any read
+/// error leaves the copy unproven.
+fn original_holds(original: &files::Original, entry: &ManifestEntry) -> Result<(), ItemReason> {
+    verify_source(&original.as_placed_by(entry))
+}
+
 /// A placed copy's action: blocked when Clean up could never prove it is
 /// still the copy `PlateVault` placed, or re-verify its original, so it is
-/// never ticked or counted as movable (STO-FR-04); else the Trash's answer.
+/// never ticked or counted as movable (STO-FR-04); and blocked when its
+/// original no longer verifies against its recorded digest (gone, changed or
+/// unreadable), since the copy may then hold the last good bytes
+/// (STO-AC-04). Else the Trash's answer.
 fn copy_action(
     trash: &dyn OsTrash,
     entry: &ManifestEntry,
-    original_on_record: bool,
+    original: Option<&files::Original>,
     path: &Path,
     size_bytes: u64,
 ) -> CleanUpAction {
-    let why = if !original_on_record {
-        format!("the original of {} is not on record", path.display())
-    } else if entry.written.is_none() {
-        format!("{} has no identity recorded from when PlateVault wrote it", path.display())
-    } else {
-        return trash_action(trash, path, size_bytes);
+    let why = match original {
+        None => format!("the original of {} is not on record", path.display()),
+        Some(_) if entry.written.is_none() => {
+            format!("{} has no identity recorded from when PlateVault wrote it", path.display())
+        }
+        Some(original) => match original_holds(original, entry) {
+            Ok(()) => return trash_action(trash, path, size_bytes),
+            Err(reason) => format!(
+                "the original of {} could not be verified: {}",
+                path.display(),
+                reason.detail
+            ),
+        },
     };
     CleanUpAction::Blocked {
         reason: ItemReason::new(ReasonCode::KeptCopyUnproven, format!("{why}; the copy stays")),
