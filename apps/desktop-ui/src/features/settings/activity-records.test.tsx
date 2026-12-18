@@ -19,7 +19,7 @@ import { activityFeedQuery } from "./queries"
 const TEST_MS = 30_000
 
 function row(over: Partial<ActivityOperation> & Pick<ActivityOperation, "id" | "kind">): ActivityOperation {
-  return { status: "succeeded", startedAt: "2026-12-11T08:00:00Z", settledAt: "2026-12-11T08:00:00Z", itemOutcomes: [], progress: null, reasons: [], action: null, subject: null, retry: null, change: null, actor: "user", ...over }
+  return { status: "succeeded", startedAt: "2026-12-11T08:00:00Z", settledAt: "2026-12-11T08:00:00Z", itemOutcomes: [], progress: null, reasons: [], action: null, subject: null, retry: null, lineage: null, change: null, actor: "user", ...over }
 }
 
 const feed: ActivityOperation[] = [

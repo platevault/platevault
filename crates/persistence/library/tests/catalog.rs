@@ -18,13 +18,13 @@ use persistence_library::{
     SuggestedAssociation, SCHEMA_VERSION, UPGRADE_FROM,
 };
 use platevault_model::{
-    ActivityOperation, ApplicableQuality, Asset, AssetReference, Association, AssociationKind,
-    AssociationState, Availability, CorrectionInput, EvidenceItem, ExpectedSession, FileIdentity,
-    GroupingResult, ImageFormat, LibraryError, Location, LocationLifecycle, LocationRole,
-    NativePath, ObservationFingerprint, OperationStatus, PathSensitivity, Provenance, Quality,
-    ReferenceKind, RemapBlockReason, RemapReview, RetryAction, Revision, ScanBatch, ScanFile,
-    ScanIssue, ScanObservation, ScanOperation, ScanProgress, ScanState, Session, VolumeIdentity,
-    VolumeKind,
+    ActivityKind, ActivityLineage, ActivityMove, ActivityOperation, ApplicableQuality, Asset,
+    AssetReference, Association, AssociationKind, AssociationState, Availability, CorrectionInput,
+    EvidenceItem, ExpectedSession, FileIdentity, GroupingResult, ImageFormat, LibraryError,
+    Location, LocationLifecycle, LocationRole, NativePath, ObservationFingerprint, OperationStatus,
+    PathSensitivity, Provenance, Quality, ReferenceKind, RemapBlockReason, RemapReview,
+    RetryAction, Revision, ScanBatch, ScanFile, ScanIssue, ScanObservation, ScanOperation,
+    ScanProgress, ScanState, Session, VolumeIdentity, VolumeKind,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{Column, Connection, Row};
@@ -222,6 +222,11 @@ async fn partial_offline_and_mid_scan_root_change_never_mark_missing() {
     assert!(offline.iter().all(|c| c.usable_seconds == 0.0 && !c.last_observed_at.is_empty()));
 }
 
+async fn regroup_rows(catalog: &Catalog) -> Vec<ActivityOperation> {
+    let feed = catalog.activity_operations(None, 0, 100).await.unwrap();
+    feed.into_iter().filter(|row| row.kind == ActivityKind::Regroup).collect()
+}
+
 #[tokio::test]
 async fn correction_regroup_commits_lineage_atomically_and_inherits_only_shared_confirmation() {
     let fx = Fixture::new();
@@ -263,9 +268,35 @@ async fn correction_regroup_commits_lineage_atomically_and_inherits_only_shared_
     assert!(preview.proposal.lineage.is_some());
     assert_eq!(catalog.asset(corrected.id).await.unwrap().effective.filter.as_deref(), Some("Ha"));
     assert_eq!(catalog.correction_preview(preview.id).await.unwrap().id, preview.id);
+    assert!(regroup_rows(&catalog).await.is_empty(), "a preview is not Activity");
     let outcome =
         catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap();
     let lineage = outcome.lineage.unwrap();
+    // LIB-FR-12, LIB-AC-37: Activity records where the frames came from.
+    let rows = regroup_rows(&catalog).await;
+    assert_eq!(rows.len(), 1, "one row per confirmed regroup");
+    assert_eq!(rows[0].id, outcome.correction_id);
+    assert_eq!(rows[0].status, OperationStatus::Succeeded);
+    let mut joined = None;
+    for successor in &lineage.successors {
+        let members = catalog.session(*successor).await.unwrap().summary.session.asset_ids;
+        if members.contains(&corrected.id) {
+            joined = Some(*successor);
+        }
+    }
+    assert_eq!(
+        rows[0].lineage,
+        Some(ActivityLineage {
+            predecessors: lineage.predecessors.clone(),
+            successors: lineage.successors.clone(),
+            moved_assets: vec![corrected.id],
+            moves: vec![ActivityMove {
+                from: ha.id,
+                to: joined.expect("a successor holds the moved frame"),
+                assets: vec![corrected.id],
+            }],
+        })
+    );
     assert!(lineage.predecessors.contains(&ha.id));
     assert_eq!(lineage.moved_assets, vec![corrected.id]);
     assert_eq!(lineage.successors.len(), 2);
