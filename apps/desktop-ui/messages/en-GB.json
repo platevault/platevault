@@ -7717,6 +7717,8 @@
   "apply_blocker_original_offline": "Original offline: {path}",
   "apply_blocker_original_changed": "Original changed: {path}",
   "apply_blocker_original_unreadable": "Original can't be read: {path}",
+  "apply_blocker_original_trashed": "{path} is in the Trash",
+  "apply_blocker_original_retired": "{path} is retired",
   "apply_blocker_folder_clash": "{name} and {other} would use the same folder: rename one",
   "apply_blocker_group_folder_name": "Group {name} can't be used as a folder name",
   "apply_blocker_filter_folder_name": "Filter {name} can't be used as a folder name",

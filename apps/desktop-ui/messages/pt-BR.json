@@ -8229,6 +8229,8 @@
   "apply_blocker_original_offline": "Original offline: {path}",
   "apply_blocker_original_changed": "Original alterado: {path}",
   "apply_blocker_original_unreadable": "Original ilegível: {path}",
+  "apply_blocker_original_trashed": "{path} está na Lixeira",
+  "apply_blocker_original_retired": "{path} foi retirado",
   "apply_blocker_folder_clash": "{name} e {other} usariam a mesma pasta: renomeie um",
   "apply_blocker_group_folder_name": "O grupo {name} não pode ser usado como nome de pasta",
   "apply_blocker_filter_folder_name": "O filtro {name} não pode ser usado como nome de pasta",

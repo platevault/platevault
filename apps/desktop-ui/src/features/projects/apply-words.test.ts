@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest"
 import { setLocale } from "@/app/preferences"
-import type { ApplyBlocker, ApplyPreview_Serialize, NativePathWire, SessionReadiness } from "@/api/ipc"
+import type { ApplyBlocker, ApplyPreview_Serialize, NativePathWire, OriginalChange, SessionReadiness } from "@/api/ipc"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { applyBlocker, includedFrames, plannedFrames, type StaleReason, staleDiff, staleText } from "./apply-words"
 import { kindText } from "./words"
@@ -187,6 +187,15 @@ describe("stale labels tell different blockers apart (#2396 r4)", () => {
     )
   })
 
+  it("every way an original differs words apart on one path (#2396 r3)", () => {
+    const on = (change: OriginalChange): string => applyBlocker(m, { blocker: "original_changed", path: path("a"), change }, sessionName, { to: "/settings/locations" }).label
+    expect(on("changed")).toBe(m.apply_blocker_original_changed({ path: "a" }))
+    expect(on("unreadable")).toBe(m.apply_blocker_original_unreadable({ path: "a" }))
+    expect(on("trashed")).toBe(m.apply_blocker_original_trashed({ path: "a" }))
+    expect(on("retired")).toBe(m.apply_blocker_original_retired({ path: "a" }))
+    expect(new Set(("changed unreadable trashed retired".split(" ") as OriginalChange[]).map(on)).size).toBe(4)
+  })
+
   it("a valid path spelled like an escape still reads apart from the bytes it spells", () => {
     const occupied = (at: NativePathWire): ApplyBlocker => ({ blocker: "building_occupied", path: at })
     const [before, after] = labelsOf(staleText(m, swap([occupied(path("/\\xFE"))], [occupied(bytes(0x2f, 0xfe))]), sessionName))
@@ -271,7 +280,7 @@ describe("stale labels tell different blockers apart (#2396 r4)", () => {
       links_unsupported: () => ({ blocker: "links_unsupported", path: at() }),
       input_write_risk: () => ({ blocker: "input_write_risk", profileId: pick(["pf-1", "pf-2"]), inputBehavior: pick(["read_only", "write_prone", "unknown"] as const) }),
       original_offline: () => ({ blocker: "original_offline", path: at(), locationId: pick(["loc-1", "loc-2"]) }),
-      original_changed: () => ({ blocker: "original_changed", path: at(), change: pick(["changed", "unreadable"] as const) }),
+      original_changed: () => ({ blocker: "original_changed", path: at(), change: pick(["changed", "unreadable", "trashed", "retired"] as const) }),
       pin_drift: () => ({ blocker: "pin_drift", sessionId: pick(ids), kind: pick(["bias", "dark", "flat"] as const), path: random() < 0.3 ? null : at(), health: pick(["intact", "changed", "missing"] as const) }),
       calibration_unsettled: () => ({ blocker: "calibration_unsettled", sessionId: pick(ids), kinds: pick([["flat"], ["dark"], ["bias"], ["flat", "dark"]] as const).slice() }),
       folder_clash: () => {

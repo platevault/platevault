@@ -4,7 +4,7 @@
  * Library or calibration links to where it is fixed), each way a build
  * stops, and each pending change with its source.
  */
-import type { ApplyBlocker, ApplyPreview_Serialize, ApplyStop, InputBehavior, InputKind, NativePathWire, PatchRefusal, PendingChange_Serialize, PinHealth, ProjectCapture_Serialize, ProjectGroup, ProjectLifecycle, ProjectOperationKind, SessionReadiness, ViewPlanEntry } from "@/api/ipc"
+import type { ApplyBlocker, ApplyPreview_Serialize, ApplyStop, InputBehavior, InputKind, NativePathWire, OriginalChange, PatchRefusal, PendingChange_Serialize, PinHealth, ProjectCapture_Serialize, ProjectGroup, ProjectLifecycle, ProjectOperationKind, SessionReadiness, ViewPlanEntry } from "@/api/ipc"
 import type { Blocker, StepLink } from "@/components/app/contracts"
 import { formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -30,6 +30,20 @@ export function operationText(m: Messages, kind: ProjectOperationKind): string {
   }
 }
 
+/** Why an original no longer matches what the Project recorded; every case has its own words. */
+function originalChangeText(m: Messages, change: OriginalChange, path: string): string {
+  switch (change) {
+    case "changed":
+      return m.apply_blocker_original_changed({ path })
+    case "unreadable":
+      return m.apply_blocker_original_unreadable({ path })
+    case "trashed":
+      return m.apply_blocker_original_trashed({ path })
+    case "retired":
+      return m.apply_blocker_original_retired({ path })
+  }
+}
+
 /** One blocker as the sheet lists it, linked to where it is resolved; `sessionName` words a session id. */
 export function applyBlocker(m: Messages, blocker: ApplyBlocker, sessionName: (id: string) => string, viewLink: StepLink): Blocker {
   switch (blocker.blocker) {
@@ -52,7 +66,7 @@ export function applyBlocker(m: Messages, blocker: ApplyBlocker, sessionName: (i
     case "original_offline":
       return { label: m.apply_blocker_original_offline({ path: pathText(blocker.path) }), link: LOCATIONS }
     case "original_changed":
-      return { label: blocker.change === "unreadable" ? m.apply_blocker_original_unreadable({ path: pathText(blocker.path) }) : m.apply_blocker_original_changed({ path: pathText(blocker.path) }) }
+      return { label: originalChangeText(m, blocker.change, pathText(blocker.path)) }
     case "pin_drift": {
       const kind = kindText(m, blocker.kind)
       const label = blocker.health === "missing" ? m.project_pin_missing({ kind }) : m.project_pin_changed({ kind })
