@@ -917,7 +917,7 @@ async fn a_version_39_history_gains_the_actor_and_keeps_each_saved_row() {
         .unwrap();
 
     // Back to that shape: no actor column, and the trigger that wrote each
-    // pin change without one.
+    // pin change without one; nor version 41's started margins.
     let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
         &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
     )
@@ -926,6 +926,7 @@ async fn a_version_39_history_gains_the_actor_and_keeps_each_saved_row() {
     sqlx::raw_sql(
         "DROP TRIGGER session_calibration_kinds_history_actor; \
          ALTER TABLE session_calibration_history DROP COLUMN actor; \
+         ALTER TABLE import_operations DROP COLUMN started_margins; \
          CREATE TRIGGER session_calibration_kinds_history \
          AFTER UPDATE OF pin ON session_calibration_kinds \
          WHEN NEW.pin IS NOT OLD.pin \
