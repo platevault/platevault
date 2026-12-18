@@ -1,7 +1,7 @@
 ---
 id: J22
 title: Review session frames and record quality decisions
-version: 8
+version: 9
 status: draft
 last_reviewed: 2026-10-03
 actors: [primary-user]
@@ -36,6 +36,7 @@ moves or trashes no source file.
 - P5: For one named 18 Sep Ha frame, a backup of its original bytes and nanosecond mtime, and a replacement file of identical size with different pixel bytes, both kept outside PlateVault.
 - P6: For one named 26 Sep OIII frame that P3 names, a backup of its original bytes and nanosecond mtime and a same-size variant with different pixel bytes, both kept outside PlateVault.
 - P7: Two named 28 Sep Ha frames, F1 and F2, adjacent in the default list order.
+- P8: Fixture values for S7c. One 24 Sep Ha frame, F-nan, has 12 NaN samples and a masked region of 40 samples, each at a recorded pixel position. Its other samples are valid. The P4 manifest lists it.
 
 ## Steps
 
@@ -114,6 +115,13 @@ moves or trashes no source file.
 - **Expect:** **⌘I** replaces the preview with nine tiles of the current frame at 1:1, named Top left, Top, Top right, Left, Centre, Right, Bottom left, Bottom and Bottom right. With both overlays on, each tile draws its stars' FWHM circles and eccentricity whiskers and names its FWHM and eccentricity. The second **⌘I**, and the **Corners** toggle, switch between the tiles and the preview, and the same frame stays current throughout.
 - **Expect (negative):** The corner inspector starts no measurement and changes no quality state or membership. A tile's FWHM and eccentricity values do not change with the display stretch.
 - **Trace:** flow D2 · PIX-FR-03, PIX-FR-05 · HARNESS-V5-FEEDBACK-R1.md §D "Corner inspector" · prototype d-review/corners.tsx
+
+### S7c — Inspect a frame with invalid and masked samples {#S7c}
+
+- **Do:** Open F-nan (P8) in frame review. Press **Z** to zoom to 1:1 at each recorded position of its invalid samples and of its masked region, and read the frame's measurements.
+- **Expect:** F-nan's invalid and masked samples stay inspectable at their recorded positions. No measurement of F-nan comes from a plausible value that replaced a sample.
+- **Expect (negative):** Opening F-nan changes no quality state or membership, and the source bytes still match P4.
+- **Trace:** PIX-FR-09 (primary) · PIX-AC-08 · D03
 
 ### S8 — Reject the six trailed frames {#S8}
 
@@ -231,7 +239,7 @@ moves or trashes no source file.
 
 - G1: Not validated: the rebuilt application does not exist. Product behavior follows the harness v5 design (`apps/prototype/design/HARNESS-V5-IA.md` S6 and Fix pass, `HARNESS-V5-FEEDBACK-R1.md` Copy rules and §D, on `ui-harness-v5` @ b5e813a5, and Round 6 @ 4f470775), the specs and the defaults set in decisions D02, D03, D08, D10 and D19 and workflow decisions D-W13, D-W14, D-W15, D-W22, D-W40, D-W42, D-W44, D-W53, D-W54 and D-W66. No implementation has been validated against them.
 - G2: Unresolved implementation qualification: numerical measurement methods, metric set, masks, saturation, background, aperture and tolerances need fixture qualification in PIX planning (D03). The P2 fixture is mono, so CFA inspection as the recorded mosaic plane (D03) is not exercised. Blocks readiness.
-- G3: Out of scope for this journey: no fixture holds NaN, infinity or masked samples, so PIX-AC-08's invalid-sample evidence is not exercised. Blocks readiness until covered by a step or a journey.
+- G3: Out of scope for this journey: no fixture holds infinity samples, so that part of PIX-AC-08 is not exercised. S7c covers NaN and masked samples with the fixture values of P8. The plate shows no mask or invalid counts yet (specs/067-frame-review/plan.md, astro_plan-wmu9r), so S7c asserts the contract and not a built display. Blocks readiness until covered by a step or a journey.
 - G4: Out of scope for this journey: a frame shared by two Projects and its library-wide Rejected state in both (PIX-AC-12) are not observed, because the fixture has one NGC 7000 Project. A Ready session added with library-Unusable frames visibly excluded (VSEL-AC-13) is not exercised. Blocks readiness until covered by a step or a journey.
 - G5: Out of scope for this journey: no frame is trashed before this journey. J34/S7 covers a Trashed frame's absence from frame review (PIX-AC-19). Mosaic panel progress and the panel map are not exercised. Blocks readiness until covered by a step or a journey.
 - G6: (dissolved 2026-10-12): answered by Round 6 "Reject is library-wide by default"; S8, S9, S10, S13 and S16 now assert X as the way a frame leaves the run: it reads "Rejected · Library" (library Unusable), leaves the draft at once, stays on disk, and U or P brings it back, while "Reject for this Project only" stays in the frame menu (S11b, S13).
@@ -266,3 +274,6 @@ moves or trashes no source file.
 - **Δ8** 2026-10-20 · S15a, S15b, +SC11, +G11 · behavior-change
   A frame whose bytes change after review puts its session back to Needs review, and the holding Project's Apply waits, with no pending change, until the frame is reconfirmed or its reviewed bytes return. S15b observes the bytes returning, and G11 records reconfirmation as not observed.
   Evidence: D-W140 (owner's answer, 2026-10-20) in PR #1855, LIB-FR-09, LIB-AC-36 · by: Main (intent-gated)
+- **Δ9** 2026-12-17 · +S7c, +P8 · behavior-change
+  A frame with NaN and masked samples keeps them inspectable. PlateVault replaces none of them with a plausible value.
+  Evidence: PIX-FR-09, PIX-AC-08, conductor ruling of 2026-12-17 (astro_plan-4d3i1) · by: agent (intent-gated)

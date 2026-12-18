@@ -252,6 +252,72 @@ describe("Targets list", () => {
   )
 
   it(
+    "shows a bundled catalogue match for a search My targets lacks, without Search online",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        planning_target_rows: (args: Record<string, unknown>) => ((args.query as { text?: string | null }).text ? targetsPage([]) : targetsPage([row(M31)])),
+        targets_search: () => ({ results: [{ target: M33, source: "catalogue", inMyTargets: false, matchedAlias: null }], simbad: { state: "off" } }),
+      })
+      renderAt("/targets")
+      await user.type(await screen.findByRole("searchbox", { name: m.targets_filter_search_label() }), "M33")
+      const table = await screen.findByRole("table", { name: m.targets_caption_search({ query: "M33" }) })
+      expect(await within(table).findByText("M 33")).toBeInTheDocument()
+      expect(screen.queryByText(m.targets_none_suitable())).toBeNull()
+      expect(lib.sent("targets_search")).toHaveLength(1)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "lists the bundled catalogue match beside a saved match, labelled with its source, without Search online",
+    async () => {
+      const user = userEvent.setup()
+      host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        targets_search: () => ({
+          results: [
+            { target: M31, source: "my_targets", inMyTargets: true, matchedAlias: null },
+            { target: candidate("t-m31-cat", "M 31 (catalogue)"), source: "catalogue", inMyTargets: false, matchedAlias: null },
+          ],
+          simbad: { state: "off" },
+        }),
+      })
+      renderAt("/targets")
+      await user.type(await screen.findByRole("searchbox", { name: m.targets_filter_search_label() }), "M31")
+      const table = await screen.findByRole("table", { name: m.targets_caption_search({ query: "M31" }) })
+      const catalogueRow = (await within(table).findByText("M 31 (catalogue)")).closest("tr")!
+      expect(within(catalogueRow as HTMLElement).getByText("Bundled catalogue")).toBeInTheDocument()
+      const savedRow = within(table).getByText("M 31").closest("tr")!
+      expect(within(savedRow as HTMLElement).getByText("My targets")).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps the search open after adding a catalogue result and shows that row as saved",
+    async () => {
+      const user = userEvent.setup()
+      let added = false
+      host({
+        planning_target_rows: () => targetsPage(added ? [row(M31), row(M33)] : [row(M31)]),
+        targets_search: () => ({ results: [{ target: M33, source: "catalogue", inMyTargets: added, matchedAlias: null }], simbad: { state: "off" } }),
+        targets_search_result_action: (args) => {
+          added = true
+          return { action: "added", target: { candidate: (args.result as { target: typeof M33 }).target, decisionRevision: 1 } }
+        },
+      })
+      renderAt("/targets")
+      await user.type(await screen.findByRole("searchbox", { name: m.targets_filter_search_label() }), "M33")
+      const table = await screen.findByRole("table", { name: m.targets_caption_search({ query: "M33" }) })
+      await user.click(await within(table).findByText("M 33"))
+      await waitFor(() => expect(within(screen.getByRole("table", { name: m.targets_caption_search({ query: "M33" }) }).querySelector("tbody") as HTMLElement).getByRole("img", { name: m.targets_in_my_targets() })).toBeInTheDocument())
+      expect(screen.getByRole("searchbox", { name: m.targets_filter_search_label() })).toHaveValue("M33")
+    },
+    TEST_MS,
+  )
+
+  it(
     "adds a catalogue result as a favourite with the search still open, and opens a result already in My targets",
     async () => {
       const user = userEvent.setup()
@@ -389,6 +455,9 @@ describe("Targets list", () => {
         expect(button).toHaveAttribute("aria-disabled", "true")
       }
       expect(lib.sent("planning_set_planned")).toEqual([])
+      await userEvent.setup().click(screen.getByRole("button", { name: m.project_search_my_targets() }))
+      expect(await screen.findByText("M 31")).toBeInTheDocument()
+      expect(screen.queryByText(m.targets_planned_empty())).toBeNull()
     },
     TEST_MS,
   )
@@ -1068,19 +1137,23 @@ describe("Targets filter bar", () => {
   )
 
   it(
-    "sends the search to the library, which finds a match past the first page, and counts every match",
+    "sends the search to the library and the catalogues, which finds a match past the first page, and counts every match",
     async () => {
       const user = userEvent.setup()
       // 1,001 rows: the only NGC 7000 is the last, past the 1,000-row page.
-      const lib = host({ planning_target_rows: library((q) => (q.text ? targetsPage([row(NGC7000)]) : targetsPage([row(M31)], { total: 1001 }))) })
+      const lib = host({
+        planning_target_rows: library((q) => (q.text ? targetsPage([row(NGC7000)]) : targetsPage([row(M31)], { total: 1001 }))),
+        targets_search: (args: Record<string, unknown>) => ({ results: args.text === "ngc7000" ? [{ target: NGC7000, source: "my_targets", inMyTargets: true, matchedAlias: null }] : [], simbad: { state: "off" } }),
+      })
       renderAt("/targets")
       expect(await listed()).toEqual(["M 31"])
       await user.type(within(await bar()).getByRole("searchbox"), "ngc7000")
-      await waitFor(async () => expect(await listed()).toEqual(["NGC 7000"]))
-      expect(sentQuery(lib)).toMatchObject({ text: "ngc7000", criteria: null })
+      const table = await screen.findByRole("table", { name: m.targets_caption_search({ query: "ngc7000" }) })
+      expect(await within(table).findByText("NGC 7000")).toBeInTheDocument()
       expect(within(await bar()).getByText(count(1))).toBeInTheDocument()
-      // The bar's search filters the list; it asks for no online lookup.
-      expect(lib.sent("targets_search")).toEqual([])
+      // The bar's search reads the library and the bundled catalogues; it asks for no online lookup.
+      expect(lib.sent("targets_search")).toHaveLength(1)
+      expect(lib.sent("targets_search")[0]?.args).toMatchObject({ text: "ngc7000" })
       await user.click(within(await bar()).getByRole("button", { name: m.filters_clear() }))
       await waitFor(async () => expect(await listed()).toEqual(["M 31"]))
       expect(sentQuery(lib)).toMatchObject({ text: null })
@@ -1197,7 +1270,8 @@ describe("Targets filter bar", () => {
       host({ planning_target_rows: library((q) => (q.text ? targetsPage([]) : three())) })
       renderAt("/targets")
       await listed()
-      await user.type(within(await bar()).getByRole("searchbox"), "zz")
+      await user.type(within(await bar()).getByRole("searchbox"), "z")
+      // One character is below the catalogue search's minimum, so the list itself says nothing matched.
       expect(await screen.findByText(m.targets_none_suitable())).toBeInTheDocument()
       expect(within(await bar()).getByText(count(0))).toBeInTheDocument()
       const clears = screen.getAllByRole("button", { name: m.filters_clear() })
@@ -1315,6 +1389,215 @@ describe("Targets filter bar", () => {
       renderAt("/targets?view=planned&q=NGC")
       const table = await screen.findByRole("table", { name: m.targets_planned_windows() })
       expect(within(table).getByText("NGC 1001")).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+})
+
+describe("Targets row: Why this guidance and Add to Plan", () => {
+  const curve = (distanceDeg: number, widthDays: number) => ({ distanceDeg, widthDays })
+  const moonAvoidance = { L: curve(120, 14), R: curve(120, 14), G: curve(120, 14), B: curve(120, 14), Ha: curve(60, 7), SII: curve(60, 7), OIII: curve(50, 7) }
+
+  it(
+    "opens Why this guidance from the row without activating it, shows the band's threshold and dismisses it",
+    async () => {
+      const user = userEvent.setup()
+      host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        planning_library_criteria: () => ({ revision: 1, criteria: { minAltitudeDeg: 30, darkness: "astronomical", minDurationMinutes: 60, moon: moonAvoidance } }),
+      })
+      const { history } = renderAt("/targets")
+      const table = await screen.findByRole("table")
+      await user.click(await within(table).findByRole("button", { name: "Why this guidance" }))
+      expect(await screen.findByText("Moon ≥ 60° at full · 7 d")).toBeInTheDocument()
+      expect(history.location.pathname).toBe("/targets")
+      await user.keyboard("{Escape}")
+      await waitFor(() => expect(screen.queryByText("Moon ≥ 60° at full · 7 d")).toBeNull())
+      expect(history.location.pathname).toBe("/targets")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "under a Project, explains the Project's effective curve, not the library's",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        planning_library_criteria: () => ({ revision: 1, criteria: { minAltitudeDeg: 30, darkness: "astronomical", minDurationMinutes: 60, moon: moonAvoidance } }),
+        project_plan_criteria: () => ({
+          projectId: "p-1",
+          override: {},
+          revision: 1,
+          effective: { values: { minAltitudeDeg: 30, darkness: "astronomical", minDurationMinutes: 60, moon: { ...moonAvoidance, Ha: curve(177, 3) } }, libraryRevision: 1, projectId: "p-1", overrideRevision: 1 },
+        }),
+      })
+      renderAt("/targets?project=p-1")
+      const table = await screen.findByRole("table")
+      await user.click(await within(table).findByRole("button", { name: "Why this guidance" }))
+      expect(await screen.findByText("Moon ≥ 177° at full · 3 d")).toBeInTheDocument()
+      expect(screen.queryByText("Moon ≥ 60° at full · 7 d")).toBeNull()
+      expect(lib.sent("project_plan_criteria")[0]?.args).toEqual({ projectId: "p-1" })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "saves an unsaved catalogue row without starring it, plans it, and lists it in Planned",
+    async () => {
+      const user = userEvent.setup()
+      const events: string[] = []
+      const written: string[] = []
+      let starred = false
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M33, { saved: false, favourite: false, inMyTargets: false })], { total: 1 }),
+        planning_plan: () => ({ night: NIGHT, targets: [...written], revision: 3 + written.length, updatedAt: null }),
+        library_save_target: () => {
+          events.push("save")
+          return { candidate: { ...M33, id: "t-m33-saved" }, decisionRevision: 1 }
+        },
+        targets_search_result_action: () => {
+          starred = true
+          return { action: "added", target: { candidate: { ...M33, id: "t-m33-saved" }, decisionRevision: 1 } }
+        },
+        targets_set_favourite: (args) => {
+          events.push(`favourite:${String(args.favourite)}`)
+          starred = args.favourite as boolean
+          return starred
+        },
+        planning_set_planned: (args) => {
+          events.push("plan")
+          written.push(args.targetId as string)
+          return { night: NIGHT, targets: [...written], revision: 4, updatedAt: null }
+        },
+        planning_review_plan_calendar_export: () =>
+          planReview(
+            written.map((targetId) => ({ targetId, designation: "M 33" })),
+            written.map((targetId) => snapshot(targetId, "M 33", [planWindow(targetId, NIGHT, "2026-10-29T21:00:00Z", "2026-10-30T02:00:00Z")])),
+          ),
+      })
+      renderAt("/targets")
+      const table = await screen.findByRole("table")
+      const target = await within(table).findByRole("row", { name: /M 33/ })
+      await waitFor(() => expect(lib.sent("planning_plan")).toHaveLength(1))
+      // The plan read settles before the menu opens, so Add is enabled.
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 200))
+      })
+      fireEvent.contextMenu(within(target).getByRole("rowheader"))
+      const add = await screen.findByRole("menuitem", { name: "Add to Plan" })
+      expect(add).not.toHaveAttribute("aria-disabled", "true")
+      await user.click(add)
+      await waitFor(() => expect(lib.sent("planning_set_planned")).toHaveLength(1))
+      expect(events).toEqual(["save", "plan"])
+      expect(starred).toBe(false)
+      expect(lib.sent("planning_set_planned")[0]?.args).toEqual({ targetId: "t-m33-saved", night: NIGHT, planned: true, expectedRevision: 3 })
+      // Open Planned: the saved Target is listed for the selected night.
+      await user.click(await screen.findByRole("tab", { name: new RegExp(`^${m.targets_view_planned()}`) }))
+      const calendar = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>("[data-night-week]")
+        expect(found).not.toBeNull()
+        return found!
+      })
+      const nights = [...calendar.querySelectorAll<HTMLElement>("[data-week-night]")]
+      expect(nights[0]!.textContent).toContain("M 33")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "leaves the row unstarred when the plan write is refused after the save",
+    async () => {
+      const user = userEvent.setup()
+      let starred = false
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M33, { saved: false, favourite: false, inMyTargets: false })], { total: 1 }),
+        planning_plan: () => ({ night: NIGHT, targets: [], revision: 3, updatedAt: null }),
+        library_save_target: () => ({ candidate: { ...M33, id: "t-m33-saved" }, decisionRevision: 1 }),
+        targets_search_result_action: () => {
+          starred = true
+          return { action: "added", target: { candidate: { ...M33, id: "t-m33-saved" }, decisionRevision: 1 } }
+        },
+        targets_set_favourite: (args) => {
+          starred = args.favourite as boolean
+          return starred
+        },
+        planning_set_planned: () => refuse("conflict"),
+      })
+      renderAt("/targets")
+      const table = await screen.findByRole("table")
+      const target = await within(table).findByRole("row", { name: /M 33/ })
+      await waitFor(() => expect(lib.sent("planning_plan")).toHaveLength(1))
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 200))
+      })
+      fireEvent.contextMenu(within(target).getByRole("rowheader"))
+      await user.click(await screen.findByRole("menuitem", { name: "Add to Plan" }))
+      await waitFor(() => expect(lib.sent("planning_set_planned")).toHaveLength(1))
+      await waitFor(() => expect(lib.sent("library_save_target")).toHaveLength(1))
+      expect(lib.sent("library_save_target")[0]?.args.target).toEqual({ source: "seed", id: "t-m33" })
+      expect(lib.sent("targets_search_result_action")).toEqual([])
+      expect(lib.sent("targets_set_favourite")).toEqual([])
+      expect(starred).toBe(false)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "retries only the plan write after the save succeeded and the plan write failed",
+    async () => {
+      const user = userEvent.setup()
+      let plans = 0
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M33, { saved: false, favourite: false, inMyTargets: false })], { total: 1 }),
+        planning_plan: () => ({ night: NIGHT, targets: [], revision: 3, updatedAt: null }),
+        library_save_target: () => ({ candidate: { ...M33, id: "t-m33-saved" }, decisionRevision: 1 }),
+        planning_set_planned: () => {
+          plans += 1
+          if (plans === 1) refuse("provider_unavailable")
+          return { night: NIGHT, targets: ["t-m33-saved"], revision: 4, updatedAt: null }
+        },
+      })
+      renderAt("/targets")
+      const table = await screen.findByRole("table")
+      const target = await within(table).findByRole("row", { name: /M 33/ })
+      await waitFor(() => expect(lib.sent("planning_plan")).toHaveLength(1))
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 200))
+      })
+      fireEvent.contextMenu(within(target).getByRole("rowheader"))
+      await user.click(await screen.findByRole("menuitem", { name: "Add to Plan" }))
+      await user.click(await screen.findByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(lib.sent("planning_set_planned")).toHaveLength(2))
+      expect(lib.sent("library_save_target")).toHaveLength(1)
+      expect(lib.sent("planning_set_planned")[1]?.args.targetId).toBe("t-m33-saved")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "does not write the plan when saving the catalogue row fails",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M33, { saved: false, favourite: false, inMyTargets: false })], { total: 1 }),
+        planning_plan: () => ({ night: NIGHT, targets: [], revision: 3, updatedAt: null }),
+        library_save_target: () => refuse("unavailable"),
+      })
+      renderAt("/targets")
+      const table = await screen.findByRole("table")
+      const target = await within(table).findByRole("row", { name: /M 33/ })
+      await waitFor(() => expect(lib.sent("planning_plan")).toHaveLength(1))
+      // The plan read settles before the menu opens, so Add is enabled.
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 200))
+      })
+      fireEvent.contextMenu(within(target).getByRole("rowheader"))
+      const add = await screen.findByRole("menuitem", { name: "Add to Plan" })
+      expect(add).not.toHaveAttribute("aria-disabled", "true")
+      await user.click(add)
+      await waitFor(() => expect(lib.sent("library_save_target")).toHaveLength(1))
+      expect(lib.sent("planning_set_planned")).toEqual([])
     },
     TEST_MS,
   )

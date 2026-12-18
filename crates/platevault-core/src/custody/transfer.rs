@@ -133,7 +133,7 @@ fn vacant(path: &Path) -> Result<(), ItemReason> {
 }
 
 /// Whether `path` holds the regular file recorded as `identity`.
-fn holds(path: &Path, identity: &FileIdentity) -> bool {
+pub(crate) fn holds(path: &Path, identity: &FileIdentity) -> bool {
     inventory::probe_fingerprint(path)
         .is_ok_and(|observed| same_identity(&observed.identity, identity))
 }

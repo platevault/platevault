@@ -12,14 +12,15 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { Availability, NativePathWire, ProjectInputs_Serialize, ProjectSuggestion, ProjectSummary } from "@/api/ipc"
-import { createQueryClient } from "@/api/query"
+import { createQueryClient, libraryKey } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
 import { m } from "@/lib/i18n"
-import { formatCount, formatDuration } from "@/lib/format"
+import { formatCount, formatDegrees, formatDuration, numberText } from "@/lib/format"
 import { createShellRouter } from "@/routes"
 import { resetApplyRuns } from "./apply-run"
 import { ProjectPage } from "./project-page"
+import { type PickerAdd, SessionPicker } from "./session-picker"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const G1 = "33333333-3333-3333-3333-333333333333"
@@ -36,18 +37,121 @@ interface Fixture {
   frames: number
   framing: { raDeg: number | null; decDeg: number | null; skyAngleDeg?: number | null } | null
   blockers?: ProjectSuggestion["blockers"]
+  /** What the Library's picker read says of the row. */
+  fov?: "equipment" | "header"
+  separationDeg?: number
+  overlapPercent?: number
+  /** A session of another rig: not a suggestion, and its add brings the rig. */
+  other?: boolean
+  /** A session of another Target: its add brings the Target. */
+  target?: { id: string; designation: string }
 }
 
 const SESSIONS: Fixture[] = [
-  { id: "s-18-ha", night: "2026-09-18", filter: "Ha", frames: 2, framing: { raDeg: 314.8, decDeg: 44.6, skyAngleDeg: 10 } },
-  { id: "s-19-oiii", night: "2026-09-19", filter: "OIII", frames: 3, framing: { raDeg: 315.4, decDeg: 44.9 } },
-  { id: "s-12-off", night: "2026-09-12", filter: "Ha", availability: "offline", frames: 4, framing: { raDeg: 314.78, decDeg: 44.52, skyAngleDeg: 10 } },
+  { id: "s-18-ha", night: "2026-09-18", filter: "Ha", frames: 2, framing: { raDeg: 314.8, decDeg: 44.6, skyAngleDeg: 10 }, fov: "equipment", separationDeg: 0.11, overlapPercent: 82.4 },
+  { id: "s-19-oiii", night: "2026-09-19", filter: "OIII", frames: 3, framing: { raDeg: 315.4, decDeg: 44.9 }, fov: "equipment", separationDeg: 0.7 },
+  { id: "s-12-off", night: "2026-09-12", filter: "Ha", availability: "offline", frames: 4, framing: { raDeg: 314.78, decDeg: 44.52, skyAngleDeg: 10 }, fov: "equipment", separationDeg: 0.03, overlapPercent: 95 },
   { id: "s-20-none", night: "2026-09-20", filter: "OIII", frames: 1, framing: null, blockers: [{ blocker: "calibration_unsettled", kinds: ["flat"] }] },
+  { id: "s-21-esprit", night: "2026-09-21", filter: "Ha", frames: 1, framing: { raDeg: 316, decDeg: 45, skyAngleDeg: 20 }, fov: "header", separationDeg: 1.3, other: true },
 ]
+
+/** A settled session with no pointing, of a Target the Project does not have yet. */
+const NEW_TARGET: Fixture = { id: "s-22-m31", night: "2026-09-22", filter: "Ha", frames: 1, framing: null, target: { id: "t-m31", designation: "M 31" }, other: true }
+let withNewTarget = false
+let pickerFails = false
+let detailFails: string | null = null
+const library = () => (withNewTarget ? [...SESSIONS, NEW_TARGET] : SESSIONS)
+
+/** Reads held open until released, by read: "picker" or a session id. */
+const holds = new Map<string, { promise: Promise<void>; release: () => void }>()
+/** Reads that fail, by the same key. */
+const failing = new Set<string>()
+/** Sessions the next session reads call retired. */
+const retired = new Set<string>()
+/** The basis revision the next picker read carries. */
+let listRevision = 1
+/** Per read: how many are in flight, and how the last one ended. */
+const inflight = new Map<string, number>()
+const last = new Map<string, "ok" | "error">()
+/** What the last picker read that succeeded listed, at which basis revision. */
+let lastList: { revision: number; ids: string[] } = { revision: 0, ids: [] }
+/** The test a read belongs to. */
+let generation = 0
+
+function hold(key: string) {
+  let release!: () => void
+  const promise = new Promise<void>((resolve) => (release = resolve))
+  holds.set(key, { promise, release })
+}
+
+function release(key: string) {
+  holds.get(key)?.release()
+  holds.delete(key)
+}
+
+/** One read through the host: held while its key is held, failed while it fails, and tracked either way. A read
+ *  a finished test left behind no longer counts. */
+async function serve<T>(key: string, produce: () => T): Promise<T> {
+  const mine = generation
+  const count = (by: number) => mine === generation && inflight.set(key, Math.max(0, (inflight.get(key) ?? 0) + by))
+  count(1)
+  try {
+    await holds.get(key)?.promise
+    if (failing.has(key)) throw new Error(`${key} read failed`)
+    const out = produce()
+    if (mine === generation) last.set(key, "ok")
+    return out
+  } catch (e) {
+    if (mine === generation) last.set(key, "error")
+    throw e
+  } finally {
+    count(-1)
+  }
+}
+
+const settledRead = (key: string) => (inflight.get(key) ?? 0) === 0 && last.get(key) === "ok"
+
+/** Why a sent row was not settled and visible when it was sent: an empty list means it was. */
+function unsettled(rows: readonly { sessionId: string; basis: { groupingRevision: number } }[]): string[] {
+  return rows.flatMap((r) => [
+    ...(settledRead("picker") ? [] : [`${r.sessionId}: picker read not settled`]),
+    ...(lastList.ids.includes(r.sessionId) ? [] : [`${r.sessionId}: not in the last picker read`]),
+    ...(r.basis.groupingRevision === lastList.revision ? [] : [`${r.sessionId}: basis of an older picker read`]),
+    ...(settledRead(r.sessionId) ? [] : [`${r.sessionId}: session read not settled`]),
+    ...(retired.has(r.sessionId) ? [`${r.sessionId}: retired`] : []),
+  ])
+}
 
 const suggestion = (f: Fixture): ProjectSuggestion => ({ sessionId: f.id, subjectId: "sub", targetId: "t-ngc7000", rigId: "rig-redcat", basis: { groupingRevision: 1, calibrationGeneration: 2 }, blockers: f.blockers ?? [] })
 
-/** Sessions the next `project_inputs` read leaves out of the suggestions. */
+/** The Library's picker row: the Project's suggestions first, then other rigs, each in geometry order. */
+const readRow = (f: Fixture) => ({
+  sessionId: f.id,
+  targetId: f.target?.id ?? "t-ngc7000",
+  targetDesignation: f.target?.designation ?? "NGC 7000",
+  rigId: f.other ? "rig-esprit" : "rig-redcat",
+  rigName: f.other ? "Esprit" : "RedCat",
+  suggested: !f.other,
+  addsTarget: f.target !== undefined,
+  addsRig: f.other === true,
+  basis: { groupingRevision: listRevision, calibrationGeneration: 2 },
+  blockers: f.blockers ?? [],
+  fov: f.fov ? { field: { widthDeg: 5.38, heightDeg: 3.6 }, provenance: f.fov } : null,
+  separationDeg: f.separationDeg ?? null,
+  overlapPercent: f.overlapPercent ?? null,
+  joins: f.other ? { groupId: null, name: "Esprit · Framing 1", framingUnknown: f.framing === null } : { groupId: G1, name: "RedCat · Framing 1", framingUnknown: f.framing === null },
+})
+
+/** The read's order: suggestions, then the rest; footprint, then pointing only, then Position unknown. */
+function pickerRead() {
+  const tier = (f: Fixture) => (f.other ? 10 : 0) + (f.overlapPercent !== undefined ? 0 : f.separationDeg !== undefined ? 1 : 2)
+  const live = library().filter((f) => !withdrawn.includes(f.id))
+  const rows = [...live].sort((a, b) => tier(a) - tier(b) || (b.overlapPercent ?? 0) - (a.overlapPercent ?? 0) || (a.separationDeg ?? 0) - (b.separationDeg ?? 0)).map(readRow)
+  lastList = { revision: listRevision, ids: rows.map((r) => r.sessionId) }
+  return { projectId: P, rows }
+}
+
+/** Sessions the next `project_inputs` and picker reads leave out. */
 let withdrawn: string[] = []
 let client: ReturnType<typeof createQueryClient> | null = null
 
@@ -65,7 +169,7 @@ function inputs(): ProjectInputs_Serialize {
     keywords: { group: "GROUP", panel: "PANEL" },
     folders: [],
     pending: [],
-    suggestions: SESSIONS.filter((f) => !withdrawn.includes(f.id)).map(suggestion),
+    suggestions: SESSIONS.filter((f) => !f.other && !withdrawn.includes(f.id)).map(suggestion),
     panels: [],
     panelOffers: [],
     heldFrames: [],
@@ -75,8 +179,8 @@ function inputs(): ProjectInputs_Serialize {
 const key = (f: Fixture) => `capture-v1|type=light|night=${f.night}|filter=${f.filter}|exposure_s=300`
 
 function session(id: string) {
-  const f = SESSIONS.find((s) => s.id === id)!
-  const availability = f.availability ?? "available"
+  const f = [...SESSIONS, NEW_TARGET].find((s) => s.id === id)!
+  const availability = retired.has(id) ? "retired" : (f.availability ?? "available")
   const assets = Array.from({ length: f.frames }, (_, i) => ({ id: `${id}-a${i}`, availability, effective: { object: "NGC 7000", width: 6248, height: 4176, binningX: 1, gain: 100, offset: 50, setTemperatureC: -10, dateObs: `${f.night}T21:00:00Z` } }))
   return {
     detail: {
@@ -115,8 +219,16 @@ function host() {
         return inputs()
       case "project_progress":
         return { projectId: P, revision: 4, goals: [], warnings: [] }
+      case "project_session_picker":
+        return serve("picker", () => {
+          if (pickerFails) throw new Error("picker read failed")
+          return pickerRead()
+        })
       case "library_session":
-        return session(String(fields.sessionId))
+        return serve(String(fields.sessionId), () => {
+          if (fields.sessionId === detailFails) throw new Error("detail read failed")
+          return session(String(fields.sessionId))
+        })
       case "rig_filters_get":
         return rig
       case "targets_get":
@@ -154,6 +266,17 @@ afterEach(() => {
   cleanup()
   clearMocks()
   withdrawn = []
+  withNewTarget = false
+  pickerFails = false
+  detailFails = null
+  for (const key of [...holds.keys()]) release(key)
+  generation += 1
+  failing.clear()
+  retired.clear()
+  inflight.clear()
+  last.clear()
+  listRevision = 1
+  lastList = { revision: 0, ids: [] }
   resetApplyRuns()
   act(() => setLocale("en-GB"))
 })
@@ -168,26 +291,81 @@ async function openPicker() {
 
 const rowNames = (dialog: HTMLElement) => within(dialog).getAllByRole("rowheader").map((r) => r.textContent ?? "")
 
+/** The picker on its own, with the rows each Add sends and why any of them was not settled and visible. */
+function renderPicker() {
+  const sends: string[][] = []
+  const violations: string[] = []
+  const add = (rows: PickerAdd[]) => {
+    violations.push(...unsettled(rows))
+    sends.push(rows.map((r) => r.sessionId))
+    return Promise.resolve({ ok: true as const, data: null })
+  }
+  const history = createMemoryHistory({ initialEntries: ["/picker"] })
+  const Page = () => <SessionPicker projectId={P} projectName="NGC 7000 HOO" unavailable={null} add={add} onClose={() => {}} />
+  const pages = (appWindow: AnyRoute): AnyRoute[] => [createRoute({ getParentRoute: () => appWindow, path: "/picker", component: Page })]
+  client = createQueryClient()
+  render(<AppRoot router={createShellRouter(history, pages)} client={client} />)
+  return { sends, violations }
+}
+
+const ADD_NAMES = new Set<string>(Array.from({ length: 10 }, (_, k) => m.project_add_confirm({ count: k, n: formatCount(k) })))
+const addButton = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: (name) => ADD_NAMES.has(name) })
+const selectMatchingButton = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: m.project_add_select_matching() })
+
+/** Refetch a read now, without waiting for it: a held read would never let the wait end. */
+function refetch(key: string) {
+  act(() => void client!.invalidateQueries({ queryKey: key === "picker" ? libraryKey("projectSessionPicker") : libraryKey("librarySession", key) }))
+}
+
+/** Let a render that follows a read land. */
+const flush = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+
 describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
-  it("lists each suggestion with its reason, footprint first and Position unknown last", async () => {
+  it("lists each suggestion with its reason in the read's order, Position unknown last and another rig after them", async () => {
     host()
     renderSessions()
     const { dialog } = await openPicker()
-    await waitFor(() => expect(rowNames(dialog)).toHaveLength(4))
+    await waitFor(() => expect(rowNames(dialog)).toHaveLength(5))
     const names = rowNames(dialog)
     expect(names[0]).toMatch(/12 Sep/)
     expect(names[1]).toMatch(/18 Sep/)
     expect(names[2]).toMatch(/19 Sep/)
     expect(names[3]).toMatch(/20 Sep/)
+    expect(names[4]).toMatch(/21 Sep/)
     expect(within(dialog).getAllByText(m.domain_candidate_reason({ target: "NGC 7000", rig: "RedCat" })).length).toBe(3)
     expect(within(dialog).getByText(m.domain_join_choose_flats())).toBeInTheDocument()
-    expect(within(dialog).getByText(m.project_search_position_unknown())).toBeInTheDocument()
     expect(within(dialog).getAllByText(m.project_add_fov_equipment()).length).toBeGreaterThan(0)
     expect(within(dialog).getByText(m.project_add_pointing_only())).toBeInTheDocument()
   })
 
-  it("keeps the selection when a filter hides it and Select matching adds the rows shown", async () => {
+  it("reads a session without pointing as Position unknown with no distance, sorted last of the suggestions", async () => {
     host()
+    renderSessions()
+    const { dialog } = await openPicker()
+    const none = within(dialog).getByRole("rowheader", { name: /20 Sep/ }).closest("tr")!
+    expect(within(none).getByText(m.project_search_position_unknown())).toBeInTheDocument()
+    expect(within(none).queryByText(/0\.00/)).toBeNull()
+    expect(within(none).getAllByText("–").length).toBeGreaterThanOrEqual(2)
+    expect(within(none).getByText(new RegExp(m.project_framing_unknown()))).toBeInTheDocument()
+    const named = within(dialog).getByRole("rowheader", { name: /18 Sep/ }).closest("tr")!
+    expect(within(named).getByText(`${numberText(82)} %`)).toBeInTheDocument()
+    expect(within(named).getByText(formatDegrees(0.11, 2))).toBeInTheDocument()
+  })
+
+  it("names the rig an add brings and the new group it joins", async () => {
+    host()
+    renderSessions()
+    const { dialog } = await openPicker()
+    const esprit = within(dialog).getByRole("rowheader", { name: /21 Sep/ }).closest("tr")!
+    expect(within(esprit).getByText(m.project_add_adds_rig({ rig: "Esprit" }))).toBeInTheDocument()
+    expect(within(esprit).getByText(m.project_add_joins_new({ name: "Esprit · Framing 1" }))).toBeInTheDocument()
+    expect(within(esprit).getByText(m.project_add_fov_header())).toBeInTheDocument()
+    const redcat = within(dialog).getByRole("rowheader", { name: /18 Sep/ }).closest("tr")!
+    expect(within(redcat).queryByText(new RegExp(m.project_add_adds_rig({ rig: "" })))).toBeNull()
+  })
+
+  it("keeps the selection when a filter hides it and Select matching adds the rows shown", async () => {
+    const { sent } = host()
     renderSessions()
     const { user, dialog } = await openPicker()
     await user.click(within(dialog).getByRole("checkbox", { name: /18 Sep/ }))
@@ -199,6 +377,10 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     await user.click(within(dialog).getByRole("button", { name: m.project_add_select_matching() }))
     // The blocked 20 Sep session stays out.
     expect(within(dialog).getByText(m.project_sessions_selected({ count: 2 }), { selector: "dd *, dd" })).toBeInTheDocument()
+    // Add sends what the count names: the session the filter hides and the one it shows.
+    await user.click(within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 2, n: "2" }) }))
+    await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
+    expect((sent("project_add_sessions")[0]!.args as { sessions: { sessionId: string }[] }).sessions.map((r) => r.sessionId)).toEqual(["s-18-ha", "s-19-oiii"])
   })
 
   it("links a footprint click to its table row", async () => {
@@ -246,7 +428,8 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     withdrawn = ["s-18-ha"]
     await act(() => client!.invalidateQueries())
     await waitFor(() => expect(within(dialog).queryByRole("rowheader", { name: /18 Sep/ })).toBeNull())
-    const add = within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 1, n: "1" }) })
+    // Nothing selected can be added: the count names what Add would send.
+    const add = within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 0, n: "0" }) })
     expect(add).toHaveAttribute("aria-disabled", "true")
     await user.click(add)
     expect(sent("project_add_sessions")).toEqual([])
@@ -269,5 +452,218 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
         { sessionId: "s-19-oiii", expected: { groupingRevision: 1, calibrationGeneration: 2 } },
       ],
     })
+  })
+
+  it("adds a settled session without pointing of another Target, showing the Target note and Position unknown", async () => {
+    withNewTarget = true
+    const { sent } = host()
+    renderSessions()
+    const { user, dialog } = await openPicker()
+    // The calibration-blocked unpointed session stays disabled; the settled one does not.
+    expect(within(dialog).getByRole("checkbox", { name: /20 Sep/ })).toHaveAttribute("aria-disabled", "true")
+    const row = (await within(dialog).findByRole("rowheader", { name: /22 Sep/ })).closest("tr")!
+    expect(within(row).getByText(m.project_add_adds_target({ target: "M 31" }))).toBeInTheDocument()
+    expect(within(row).getByText(m.project_search_position_unknown())).toBeInTheDocument()
+    expect(within(row).queryByText(/0\.00/)).toBeNull()
+    expect(within(row).getByText(new RegExp(m.project_framing_unknown()))).toBeInTheDocument()
+    const box = within(dialog).getByRole("checkbox", { name: /22 Sep/ })
+    expect(box).not.toHaveAttribute("aria-disabled", "true")
+    await user.click(box)
+    await user.click(within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 1, n: "1" }) }))
+    await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
+    expect(sent("project_add_sessions")[0]!.args).toMatchObject({
+      sessions: [{ sessionId: "s-22-m31", expected: { groupingRevision: 1, calibrationGeneration: 2 }, targetId: "t-m31" }],
+    })
+  })
+
+  it("shows a failed picker read as an error with Retry, not as an empty list, and recovers on Retry", async () => {
+    pickerFails = true
+    host()
+    renderSessions()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: `${m.project_add_sessions()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.project_add_sessions_title({ name: "NGC 7000 HOO" }) })
+    const retry = await within(dialog).findByRole("button", { name: m.verb_retry() })
+    expect(within(dialog).queryByText(m.project_add_none())).toBeNull()
+    pickerFails = false
+    await user.click(retry)
+    await within(dialog).findByRole("rowheader", { name: /18 Sep/ })
+    expect(within(dialog).queryByRole("button", { name: m.verb_retry() })).toBeNull()
+  })
+
+  it("shows a failed session detail read as an error with Retry instead of dropping the row", async () => {
+    detailFails = "s-19-oiii"
+    host()
+    renderSessions()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: `${m.project_add_sessions()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.project_add_sessions_title({ name: "NGC 7000 HOO" }) })
+    const retry = await within(dialog).findByRole("button", { name: m.verb_retry() })
+    expect(within(dialog).queryByRole("rowheader")).toBeNull()
+    detailFails = null
+    await user.click(retry)
+    await within(dialog).findByRole("rowheader", { name: /19 Sep/ })
+  })
+
+  it("offers neither Select matching nor Add while a detail read has failed, and both work after Retry", async () => {
+    detailFails = "s-19-oiii"
+    const { sent } = host()
+    renderSessions()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: `${m.project_add_sessions()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.project_add_sessions_title({ name: "NGC 7000 HOO" }) })
+    const retry = await within(dialog).findByRole("button", { name: m.verb_retry() })
+    const selectMatching = within(dialog).getByRole("button", { name: m.project_add_select_matching() })
+    expect(selectMatching).toHaveAttribute("aria-disabled", "true")
+    await user.click(selectMatching)
+    const add = within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 0, n: "0" }) })
+    expect(add).toHaveAttribute("aria-disabled", "true")
+    await user.click(add)
+    expect(sent("project_add_sessions")).toEqual([])
+    detailFails = null
+    await user.click(retry)
+    await within(dialog).findByRole("rowheader", { name: /19 Sep/ })
+    await user.click(within(dialog).getByRole("button", { name: m.project_add_select_matching() }))
+    await user.click(within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 4, n: "4" }) }))
+    await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
+  })
+
+  it("blocks Add for a selection made before a detail read failed, until Retry", async () => {
+    const { sent } = host()
+    renderSessions()
+    const { user, dialog } = await openPicker()
+    await user.click(within(dialog).getByRole("checkbox", { name: /18 Sep/ }))
+    detailFails = "s-19-oiii"
+    await act(() => client!.invalidateQueries())
+    const retry = await within(dialog).findByRole("button", { name: m.verb_retry() })
+    const add = within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 1, n: "1" }) })
+    expect(add).toHaveAttribute("aria-disabled", "true")
+    await user.click(add)
+    expect(sent("project_add_sessions")).toEqual([])
+    detailFails = null
+    await user.click(retry)
+    await within(dialog).findByRole("rowheader", { name: /19 Sep/ })
+    await user.click(within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 1, n: "1" }) }))
+    await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
+  })
+
+  it("sends nothing while a selected session's detail refetch is held, and sends it once the read lands (review r3)", async () => {
+    const { sent } = host()
+    renderSessions()
+    const { user, dialog } = await openPicker()
+    await user.click(within(dialog).getByRole("checkbox", { name: /18 Sep/ }))
+    hold("s-18-ha")
+    refetch("s-18-ha")
+    await waitFor(() => expect(inflight.get("s-18-ha")).toBe(1))
+    await flush()
+    expect(selectMatchingButton(dialog)).toHaveAttribute("aria-disabled", "true")
+    expect(addButton(dialog)).toHaveAttribute("aria-disabled", "true")
+    await user.click(selectMatchingButton(dialog))
+    await user.click(addButton(dialog))
+    await flush()
+    expect(sent("project_add_sessions")).toEqual([])
+    release("s-18-ha")
+    await waitFor(() => expect(addButton(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 1, n: "1" }) }))
+    await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
+    expect((sent("project_add_sessions")[0]!.args as { sessions: { sessionId: string }[] }).sessions.map((r) => r.sessionId)).toEqual(["s-18-ha"])
+  })
+})
+
+type ReadState = "initial" | "refetch" | "held" | "error" | "success"
+type PickerAct = "select-matching" | "select-all" | "add"
+const READ_STATES: ReadState[] = ["initial", "refetch", "held", "error", "success"]
+const ACTS: PickerAct[] = ["select-matching", "select-all", "add"]
+/** The session whose detail read the matrix drives; `add` selects it and s-19-oiii first. */
+const DETAIL = "s-18-ha"
+
+/**
+ * What an action sends once every read has settled. A held read comes back changed: the picker read at a new
+ * basis revision, the session read retired, so that session can no longer be added.
+ */
+function expectedSend(act: PickerAct, filtered: boolean, detail: ReadState): string[] {
+  const gone = detail === "held" ? [DETAIL] : []
+  if (act === "add") return gone.length > 0 ? [] : [DETAIL, "s-19-oiii"]
+  const ids = filtered ? ["s-19-oiii"] : ["s-12-off", DETAIL, "s-19-oiii", "s-21-esprit"]
+  return ids.filter((id) => !gone.includes(id))
+}
+
+async function perform(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement, act: PickerAct) {
+  if (act === "select-matching") await user.click(selectMatchingButton(dialog))
+  if (act === "select-all") {
+    const all = dialog.querySelector<HTMLElement>("thead [role=checkbox]")
+    if (all) await user.click(all)
+  }
+  await user.click(addButton(dialog))
+  await flush()
+}
+
+const MATRIX = READ_STATES.flatMap((list) => READ_STATES.flatMap((detail) => [false, true].flatMap((filtered) => ACTS.map((act) => ({ list, detail, filtered, act })))))
+
+/**
+ * Every action against every state of the picker read and of one session read (VSEL-FR-06, 09): initial (the
+ * first read held open), refetch (a replacement read held open, then the same answer), held (a replacement
+ * read held open, then a changed answer), error (a replacement read fails, then Retry) and success. Each
+ * case acts while the read is in that state, then once it settles. Whatever Add sends must be in the last
+ * picker read, at its basis, with both reads settled; while any read is in flight or failed it sends nothing.
+ */
+describe("Add sessions… across read states", { timeout: TEST_MS }, () => {
+  it.each(MATRIX)("picker $list × session $detail × filter changed $filtered × $act sends only settled, visible sessions", async ({ list, detail, filtered, act }) => {
+    host()
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    if (list === "initial") hold("picker")
+    if (detail === "initial") hold(DETAIL)
+    const { sends, violations } = renderPicker()
+    const dialog = await screen.findByRole("dialog", { name: m.project_add_sessions_title({ name: "NGC 7000 HOO" }) })
+    // The session read starts once the picker read lands, so the first reads are acted on one at a time.
+    for (const key of [...(list === "initial" ? ["picker"] : []), ...(detail === "initial" ? [DETAIL] : [])]) {
+      await waitFor(() => expect(inflight.get(key)).toBe(1))
+      await flush()
+      await perform(user, dialog, act)
+      expect(sends).toEqual([])
+      release(key)
+    }
+    await within(dialog).findByRole("rowheader", { name: /18 Sep/ })
+    await waitFor(() => expect(selectMatchingButton(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+    if (act === "add") {
+      await user.click(within(dialog).getByRole("checkbox", { name: /18 Sep/ }))
+      await user.click(within(dialog).getByRole("checkbox", { name: /19 Sep/ }))
+    }
+    if (filtered) {
+      await user.type(within(dialog).getByLabelText(m.project_col_session(), { selector: "input" }), "OIII")
+      await waitFor(() => expect(within(dialog).queryByRole("rowheader", { name: /18 Sep/ })).toBeNull())
+    }
+    const later = ([["picker", list], [DETAIL, detail]] as const).filter(([, s]) => s === "refetch" || s === "held" || s === "error")
+    if (later.length > 0) {
+      for (const [key, s] of later) {
+        if (s === "error") failing.add(key)
+        else hold(key)
+        if (s === "held" && key === "picker") listRevision += 1
+        if (s === "held" && key === DETAIL) retired.add(DETAIL)
+      }
+      for (const [key] of later) refetch(key)
+      await waitFor(() => {
+        for (const [key, s] of later) {
+          if (s === "error") expect(last.get(key)).toBe("error")
+          else expect(inflight.get(key)).toBeGreaterThan(0)
+        }
+      })
+      await flush()
+      await perform(user, dialog, act)
+      expect(sends).toEqual([])
+      for (const [key, s] of later) {
+        if (s === "error") failing.delete(key)
+        else release(key)
+      }
+      if (later.some(([, s]) => s === "error")) await user.click(await within(dialog).findByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(later.every(([key]) => settledRead(key))).toBe(true))
+      await flush()
+      await waitFor(() => expect(selectMatchingButton(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+    }
+    const want = expectedSend(act, filtered, detail)
+    await perform(user, dialog, act)
+    if (want.length > 0) await waitFor(() => expect(sends).toHaveLength(1))
+    expect(violations).toEqual([])
+    expect(sends).toEqual(want.length > 0 ? [want] : [])
   })
 })
