@@ -49,43 +49,49 @@ impl Catalog {
     /// `InvalidInput` for invalid optics, a date the rig already has a
     /// version from, or a reused id; `NotFound` for an unknown rig, camera,
     /// telescope or reducer.
+    #[allow(clippy::cognitive_complexity)] // the audit adds branches
     pub async fn add_rig_version(&self, version: &RigVersion) -> Result<RigVersion> {
         version.validate()?;
-        let added = write_txn!(self, |conn| {
-            let rig = load_equipment(conn, version.rig_id).await?;
-            if let Some(camera_id) = version.optics.camera_id {
-                load_camera(conn, camera_id).await?;
-            }
-            if let Some(telescope_id) = version.optics.telescope_id {
-                load_telescope(conn, telescope_id).await?;
-            }
-            if let Some(reducer_id) = version.optics.reducer_id {
-                load_reducer(conn, reducer_id).await?;
-            }
-            let versions = load_rig_versions(conn, version.rig_id).await?;
-            if let Some(saved) = load_rig_version(conn, version.id).await? {
-                if saved == *version {
-                    return Ok(saved);
+        let added = audited_write!(
+            self,
+            &crate::settings_audit::EQUIPMENT,
+            crate::settings_audit::equipment_snapshot,
+            |conn| {
+                let rig = load_equipment(conn, version.rig_id).await?;
+                if let Some(camera_id) = version.optics.camera_id {
+                    load_camera(conn, camera_id).await?;
                 }
-                return Err(LibraryError::InvalidInput(format!(
-                    "rig version {} is already saved with other components",
-                    version.id
-                )));
+                if let Some(telescope_id) = version.optics.telescope_id {
+                    load_telescope(conn, telescope_id).await?;
+                }
+                if let Some(reducer_id) = version.optics.reducer_id {
+                    load_reducer(conn, reducer_id).await?;
+                }
+                let versions = load_rig_versions(conn, version.rig_id).await?;
+                if let Some(saved) = load_rig_version(conn, version.id).await? {
+                    if saved == *version {
+                        return Ok(saved);
+                    }
+                    return Err(LibraryError::InvalidInput(format!(
+                        "rig version {} is already saved with other components",
+                        version.id
+                    )));
+                }
+                if versions.iter().any(|saved| saved.valid_from == version.valid_from) {
+                    return Err(LibraryError::InvalidInput(format!(
+                        "{} already has a version from {}",
+                        rig.name,
+                        date_text(version.valid_from)?
+                    )));
+                }
+                insert_rig_version(conn, version).await?;
+                for session in unversioned_sessions(conn, version.rig_id).await? {
+                    record_session_rig_version(conn, session, version.rig_id).await?;
+                    crate::calibration::rig_recorded(conn, session).await?;
+                }
+                version.clone()
             }
-            if versions.iter().any(|saved| saved.valid_from == version.valid_from) {
-                return Err(LibraryError::InvalidInput(format!(
-                    "{} already has a version from {}",
-                    rig.name,
-                    date_text(version.valid_from)?
-                )));
-            }
-            insert_rig_version(conn, version).await?;
-            for session in unversioned_sessions(conn, version.rig_id).await? {
-                record_session_rig_version(conn, session, version.rig_id).await?;
-                crate::calibration::rig_recorded(conn, session).await?;
-            }
-            version.clone()
-        });
+        );
         Ok(added)
     }
 
