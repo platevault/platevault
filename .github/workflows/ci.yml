@@ -301,7 +301,7 @@ jobs:
   #   changes -+- rust-guards       fmt, grep ratchets, dev-surface guard
   #            +- clippy            both clippy runs
   #            +- release-check     release-only code + context-menu guard
-  #            +- rust-tests (x6)   hash shards, each building its own slice
+  #            +- rust-tests (x3)   hash shards, each building its own slice
   #            +- rust-selection    the whole selection was not empty by accident
   #            +- rust-doctests
   #            +- catalog-xvfb      catalog owner tests under Xvfb
@@ -454,13 +454,13 @@ jobs:
 
   # --- L1 (isolated units) + L2 (real-backend integration) ---
   #
-  # Six hash shards, each building and running its slice. Measured on this PR's
+  # Three hash shards, each building and running its slice. Measured on this PR's
   # first run: compiling every test binary took 13 min cold, and a nextest
   # archive of them was 4.9 GB, so sharing it cost each shard about 5 min to
   # download and extract before it ran a test. Building in the shard instead
   # needs only the shared rust-cache (key ci-rust-tests-v1, filled by main's
   # push run): a warm shard recompiles just the changed crates, a cold one
-  # recompiles everything, in parallel with the other five.
+  # recompiles everything, in parallel with the other two.
   #
   # Scope the run to the changed workspace members plus their
   # reverse-dependency closure (see scripts/ci-affected-crates.sh). Any
@@ -475,7 +475,7 @@ jobs:
   # spread evenly whatever their binary. `count:` round-robins inside each
   # binary and would put every single-test binary in shard 1 (see e2e.yml).
   rust-tests:
-    name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/6)
+    name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/3)
     needs: [changes, select-runner-heavy]
     if: >-
       ${{ !cancelled()
@@ -485,7 +485,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3]
     runs-on: ${{ fromJSON(needs.select-runner-heavy.outputs.runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 45
     steps:
@@ -498,14 +498,14 @@ jobs:
       # Some tests shell out to node for cross-language contract parity
       # (coverage.yml explains why), so the shards need the JS deps too.
       - uses: ./.github/actions/js-setup
-      - name: Rust tests, shard ${{ matrix.shard }}/6
+      - name: Rust tests, shard ${{ matrix.shard }}/3
         shell: bash
         # CHANGED_FILES is passed via env (never interpolated into the script
         # body) so an attacker-crafted filename cannot inject shell commands.
         env:
           CHANGED_FILES: ${{ needs.changes.outputs.all_files }}
           SHARD: ${{ matrix.shard }}
-          SHARDS: '6'
+          SHARDS: '3'
         run: |
           set -euo pipefail
           args=$(printf '%s' "$CHANGED_FILES" | tr ',' '\n' | bash scripts/ci-affected-crates.sh)
@@ -543,7 +543,7 @@ jobs:
           path: rust-count.txt
           retention-days: 1
 
-  # Whether the whole selection was empty, decided once from the six shard counts.
+  # Whether the whole selection was empty, decided once from the three shard counts.
   # An empty partition is normal; an empty selection is not, except for the
   # documented case: a scoped change whose crate set holds no runnable test, for
   # example an e2e_tests-only change, since all of that crate's tests are #[ignore]d
@@ -579,7 +579,7 @@ jobs:
         shell: bash
         env:
           COUNTS_DIR: counts
-          SHARDS: '6'
+          SHARDS: '3'
         run: bash scripts/ci/check-rust-selection.sh
 
   # nextest does not run doctests; keep them in a dedicated job.
@@ -696,7 +696,7 @@ jobs:
   # each pick a runner for the jobs that name them in `needs`:
   #   select-runner-light  frontend-lint, frontend-typecheck, rust-guards,
   #                        contracts-drift, release-scripts   (min-idle 5)
-  #   select-runner-heavy  rust-tests, the six test shards     (min-idle 6)
+  #   select-runner-heavy  rust-tests, the three test shards   (min-idle 3)
   # A class goes to the org's self-hosted x64 pool (labels below) only when at
   # least min-idle runners (the number of jobs in the class) were idle at
   # selection time; otherwise its jobs run on ubuntu-latest, as before. A
@@ -756,7 +756,7 @@ jobs:
           # gh api orgs/platevault/actions/runners lists pool-x86-large runners.
           labels: self-hosted, linux, x64, pool-x86-large
           fallback: ubuntu-latest
-          min-idle: 6
+          min-idle: 3
 
   # Frontend lint gates. Linux-only: Biome, ESLint, stylelint and the token/i18n
   # scripts read `.ts`/`.tsx`/`.css`, all pinned to `eol=lf` in .gitattributes,

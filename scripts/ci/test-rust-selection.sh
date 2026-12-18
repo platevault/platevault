@@ -72,6 +72,7 @@ shards() {
   echo "$tmp/$name"
 }
 sel() { COUNTS_DIR="$1" SHARDS=6 bash scripts/ci/check-rust-selection.sh; }
+sel3() { COUNTS_DIR="$1" SHARDS=3 bash scripts/ci/check-rust-selection.sh; }
 
 expect "selection: tests found, scoped" 0 - -- sel "$(shards a "$SCOPE_CRATES" 3 0 0 2 0 1)"
 expect "selection: tests found, full workspace, empty partitions" 0 - -- sel "$(shards b --workspace 1000 0 0 0 0 0)"
@@ -87,5 +88,29 @@ mkdir -p "$tmp/k"
 shards k "$SCOPE_CRATES" 0 0 0 0 0 0 >/dev/null
 printf '0\n-p other\n' >"$tmp/k/rust-count-3/rust-count.txt"
 expect "selection: the shards disagree on the scope" 1 - -- sel "$tmp/k"
+
+# ci.yml runs three shards: the matrix, both SHARDS values and the shard
+# denominators it prints must name the same number. The cases below run the
+# selection check with that many reports.
+rust_tests_block=$(sed -n '/^  rust-tests:/,/^  rust-selection:/p' .github/workflows/ci.yml)
+matrix_line=$(printf '%s\n' "$rust_tests_block" | grep -m1 -E '^\s+shard: \[[0-9, ]+\]$' | sed -E 's/.*\[(.*)\]/\1/')
+matrix_count=$(printf '%s' "$matrix_line" | tr ',' '\n' | grep -c '[0-9]')
+shards_values=$(sed -n '/^  rust-tests:/,/^  rust-doctests:/p' .github/workflows/ci.yml | grep -E "^\s+SHARDS: '[0-9]+'$" | sed -E "s/.*'([0-9]+)'/\1/" | sort -u)
+denominators=$(printf '%s\n' "$rust_tests_block" | grep -oE 'matrix\.shard \}\}/[0-9]+' | sed 's#.*/##' | sort -u)
+for what in shards_values denominators; do
+  if [ "${!what}" = "$matrix_count" ]; then
+    echo "ok   ci.yml: the rust-tests matrix has $matrix_count shards and its $what agree"
+  else
+    echo "FAIL: ci.yml: the rust-tests matrix has $matrix_count shards but its $what are '${!what}'"
+    fail=1
+  fi
+done
+SCOPE3="-p persistence"
+expect "three shards: tests found, scoped" 0 - -- sel3 "$(shards m "$SCOPE3" 3 0 2)"
+expect "three shards: full workspace, empty partitions" 0 - -- sel3 "$(shards n --workspace 1000 0 0)"
+expect "three shards: three read zeros, scoped crate set: the documented exemption" 0 - -- sel3 "$(shards o "$SCOPE3" 0 0 0)"
+expect "three shards: three read zeros, full workspace" 1 - -- sel3 "$(shards p --workspace 0 0 0)"
+expect "three shards: two reported" 1 - -- sel3 "$(shards q "$SCOPE3" 0 0)"
+expect "three shards: one count unreadable" 1 - -- sel3 "$(shards r "$SCOPE3" 3 - 0)"
 
 exit "$fail"
