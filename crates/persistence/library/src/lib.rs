@@ -297,10 +297,12 @@ mod activity_feed;
 pub use activity_feed::RUNNING_IDS_SQL;
 mod import;
 mod session_filters;
+mod session_quality;
 mod sessions_browse;
+pub use session_quality::{MeasurementColumn, QualityCounts, SessionMeasurements};
 pub use sessions_browse::{
-    GroupTotal, RigCount, RigFacet, SessionBrowse, SessionBrowseQuery, SessionFacets, SessionGroup,
-    SessionRig, SessionSort, SessionSortColumn, StatusCounts,
+    GroupTotal, QualityFacet, RigCount, RigFacet, SessionBrowse, SessionBrowseQuery, SessionFacets,
+    SessionGroup, SessionRig, SessionSort, SessionSortColumn, StatusCounts,
 };
 mod storage;
 mod storage_overview;
@@ -529,6 +531,13 @@ pub struct SessionSummary {
     /// filter, whose frames never count.
     #[serde(default)]
     pub duplicates: Option<SessionDuplicates>,
+    /// Captures in each recorded quality state (VSEL-FR-05).
+    #[serde(default)]
+    pub quality_counts: QualityCounts,
+    /// Median measurements of the session's frames; a column with no value
+    /// is Not measured (VSEL-FR-05).
+    #[serde(default)]
+    pub measurements: SessionMeasurements,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -4933,10 +4942,12 @@ where
     let successors = successors_of(&mut tx, &row).await?;
     let rig = sessions_browse::session_rig(&mut tx, id).await?;
     let duplicates = storage_overview::session_duplicates(&mut tx, &[id]).await?.remove(&id);
-    tx.commit().await?;
     let mut summary = view.summary(row, &assets, successors, Members::Live);
     summary.rig = rig;
     summary.duplicates = duplicates;
+    let full = view.full_copies();
+    view.fill_quality(&mut tx, &mut summary, &assets, Members::Live, &full).await?;
+    tx.commit().await?;
     Ok(SessionDetail { summary, assets, members, associations, lineage })
 }
 
@@ -5779,11 +5790,18 @@ async fn summarize_rows(
         Members::Trashed => HashMap::new(),
     };
     let mut summaries = Vec::with_capacity(rows.len());
+    // Quality and measurements read the copies' decisions and fingerprints.
+    let full: HashMap<Uuid, Asset> = load_copies::<Asset>(conn, &view.copy_ids())
+        .await?
+        .into_iter()
+        .map(|asset| (asset.id, asset))
+        .collect();
     for (row, span) in rows.into_iter().zip(spans) {
         let successors = successors_of(conn, &row).await?;
-        let mut summary = view.summary(row, &all[span], successors, members);
+        let mut summary = view.summary(row, &all[span.clone()], successors, members);
         summary.rig = sessions_browse::session_rig(conn, summary.session.id).await?;
         summary.duplicates = duplicates.remove(&summary.session.id);
+        view.fill_quality(conn, &mut summary, &all[span], members, &full).await?;
         summaries.push(summary);
     }
     Ok(summaries)
@@ -7115,11 +7133,55 @@ impl<T: CaptureCopy> CaptureView<T> {
             session: row.session,
             rig: None,
             duplicates: None,
+            quality_counts: QualityCounts::default(),
+            measurements: SessionMeasurements::default(),
         }
+    }
+
+    /// Every copy the view read, across its captures.
+    fn copy_ids(&self) -> BTreeSet<Uuid> {
+        self.copies.values().flatten().map(CaptureCopy::id).collect()
+    }
+
+    /// A summary's quality counts and measurements over the copies it counts
+    /// as captures, each capture judged over all of its copies in `full`. The
+    /// browse rows and the session detail both read them here.
+    async fn fill_quality(
+        &self,
+        conn: &mut SqliteConnection,
+        summary: &mut SessionSummary,
+        assets: &[T],
+        members: Members,
+        full: &HashMap<Uuid, Asset>,
+    ) -> Result<()> {
+        let counted: Vec<&T> = assets
+            .iter()
+            .filter(|asset| asset.availability() != Availability::Retired && members.holds(*asset))
+            .collect();
+        summary.quality_counts = session_quality::quality_counts(counted.iter().map(|asset| {
+            let key = self.key(asset);
+            let copies: Vec<&Asset> = self
+                .copies
+                .get(key)
+                .into_iter()
+                .flatten()
+                .filter_map(|copy| full.get(&copy.id()))
+                .collect();
+            (key, capture_quality(&copies))
+        }));
+        let measured: Vec<&Asset> =
+            counted.iter().filter_map(|asset| full.get(&asset.id())).collect();
+        summary.measurements = session_quality::session_measurements(conn, &measured).await?;
+        Ok(())
     }
 }
 
 impl CaptureView {
+    /// Every copy the view read, by id.
+    fn full_copies(&self) -> HashMap<Uuid, Asset> {
+        self.copies.values().flatten().map(|copy| (copy.id, copy.clone())).collect()
+    }
+
     /// These assets grouped by logical capture.
     fn group<'a>(&self, assets: &'a [Asset]) -> BTreeMap<String, Vec<&'a Asset>> {
         let mut groups: BTreeMap<String, Vec<&Asset>> = BTreeMap::new();
@@ -7195,6 +7257,47 @@ fn capture_quality(copies: &[&Asset]) -> ApplicableQuality {
         }
         quality => quality,
     }
+}
+
+/// Each session's capture states over its live copies and over its Trashed
+/// ones, each capture judged as the session's members judge it (D16).
+async fn session_quality_states(
+    conn: &mut SqliteConnection,
+) -> Result<(HashMap<Uuid, HashSet<Quality>>, HashMap<Uuid, HashSet<Quality>>)> {
+    let rows = sqlx::query(
+        "SELECT id, session_id FROM assets WHERE session_id IS NOT NULL \
+         AND availability <> 'retired'",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut session_of = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
+        session_of.insert(id, parse_uuid(&row.try_get::<String, _>("session_id")?)?);
+    }
+    let ids: BTreeSet<Uuid> = session_of.keys().copied().collect();
+    let assets: Vec<Asset> = load_copies(conn, &ids).await?;
+    let (key_of, copies) = logical_captures(conn, &assets).await?;
+    let mut quality_of: HashMap<&str, ApplicableQuality> = HashMap::new();
+    let (mut live, mut trashed): (HashMap<Uuid, HashSet<Quality>>, HashMap<_, _>) =
+        (HashMap::new(), HashMap::new());
+    for asset in &assets {
+        let key = key_of.get(&asset.id).map_or("", String::as_str);
+        let quality = *quality_of.entry(key).or_insert_with(|| {
+            capture_quality(
+                &copies.get(key).map(|found| found.iter().collect::<Vec<_>>()).unwrap_or_default(),
+            )
+        });
+        let (Some(state), Some(session)) =
+            (session_quality::counted_state(quality), session_of.get(&asset.id))
+        else {
+            continue;
+        };
+        let held =
+            if asset.availability == Availability::Trashed { &mut trashed } else { &mut live };
+        held.entry(*session).or_default().insert(state);
+    }
+    Ok((live, trashed))
 }
 
 /// Each D16 copy query, read as full assets (`$full`) and as copy briefs
