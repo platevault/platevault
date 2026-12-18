@@ -201,7 +201,7 @@ const ADD_FILES: Record<PinKind, (m: Messages) => string> = {
 }
 
 /** A cautioned source the user chose, waiting for Confirm, as the dialog shows it; `changed` once its cautions changed while open. */
-interface Reviewing {
+export interface Reviewing {
   row: CalibrationChoiceRow
   offer: CalibrationOffer
   changed?: boolean
@@ -218,7 +218,7 @@ const sameCautions = (a: CalibrationOffer, b: CalibrationOffer) => keyOf(a) === 
  * changed while the dialog was open, Confirm writes nothing: the dialog shows
  * the new cautions and waits for another Confirm.
  */
-function ReviewPick({ reviewing, rows, name, onReview, onClose, onPick, table }: { reviewing: Reviewing | null; rows: CalibrationChoiceRow[]; name: (r: CalibrationChoiceRow) => string; onReview: (reviewing: Reviewing) => void; onClose: () => void; onPick: CalibrationChoicesProps["onPick"]; table: RefObject<HTMLDivElement | null> }) {
+export function ReviewPick({ reviewing, rows, name, onReview, onClose, onPick, table }: { reviewing: Reviewing | null; rows: CalibrationChoiceRow[]; name: (r: CalibrationChoiceRow) => string; onReview: (reviewing: Reviewing) => void; onClose: () => void; onPick: CalibrationChoicesProps["onPick"]; table: RefObject<HTMLDivElement | null> }) {
   const m = useMessages()
   // Back to the row it was chosen on: the menu item that opened the review is gone once the menu closes.
   // Row ids are unique only within one table: look in the table it was chosen in.

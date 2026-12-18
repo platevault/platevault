@@ -147,7 +147,7 @@ function Choices() {
   const [oneRows, oneActions] = useLocalChoices(ONE_SESSION_ROWS)
   const addFiles = () => follow({ to: "/import" })
   return (
-    <ComponentSection components={["CalibrationChoices"]} description={m.catalogue_f4_choices_desc()} level={3}>
+    <ComponentSection components={["CalibrationChoices", "ReviewPick"]} description={m.catalogue_f4_choices_desc()} level={3}>
       <div className="space-y-4">
         <Specimen caption={m.catalogue_f4_choices_live()}>
           <div className="w-full space-y-2">
