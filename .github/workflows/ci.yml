@@ -12,6 +12,12 @@ name: CI
 # desktop_shell under the `e2e` feature flag — no external per-OS WebDriver
 # binary required. WebdriverIO has been retired.
 #
+# Pull requests run only the fast gates (guards, clippy, drift, lint, typecheck,
+# cargo-deny, copy). The heavy lanes (Rust test shards, vitest, Playwright, perf)
+# run in the merge queue and on main, against the real merge result (`heavy`
+# output of `changes`). Required contexts still report on a PR because the
+# aggregates run under `always()` and a skipped job counts as passing.
+#
 # Path-aware gating (see the `changes` job): work that a change cannot affect is
 # skipped. Full-suite triggers (workflows, Cargo/lockfiles, package manifests,
 # justfile, scripts) force everything to run via `force_full`.
@@ -126,6 +132,12 @@ jobs:
       scripts: ${{ steps.filter.outputs.scripts }}
       spec_contracts: ${{ steps.filter.outputs.spec_contracts }}
       all_files: ${{ steps.filter.outputs.all_files }}
+      # Heavy lanes (Rust test shards, vitest, Playwright, perf) run only in the
+      # merge queue and on main. A pull request keeps the fast gates, so the same
+      # suite is not paid for on every push and again in the queue. Required
+      # contexts still report: skipped jobs count as passing, and the two
+      # aggregates (check-gates.sh) expect the heavy jobs only when this is true.
+      heavy: ${{ github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v4
@@ -421,7 +433,7 @@ jobs:
   release-check:
     name: Release desktop_shell check
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -462,7 +474,7 @@ jobs:
   rust-tests:
     name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/6)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -535,7 +547,7 @@ jobs:
   rust-selection:
     name: Rust test selection
     needs: [changes, rust-tests]
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -557,7 +569,7 @@ jobs:
   rust-doctests:
     name: Rust doctests
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -574,7 +586,7 @@ jobs:
   catalog-xvfb:
     name: Catalog owner tests (Xvfb)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -600,7 +612,7 @@ jobs:
   mcp-bridge:
     name: MCP bridge endpoint tests (Xvfb)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -755,7 +767,7 @@ jobs:
   frontend-tests:
     name: Frontend unit tests (${{ matrix.shard }}/4)
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -850,7 +862,7 @@ jobs:
   frontend-workspace-tests:
     name: Frontend workspace tests (${{ matrix.shard }}/4)
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -913,6 +925,7 @@ jobs:
           GATE: integration
           NEEDS: ${{ toJSON(needs) }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
+          HEAVY: ${{ needs.changes.outputs.heavy }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}
@@ -983,7 +996,7 @@ jobs:
   perf-gate:
     name: Perf baseline (perf-bench scenarios)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -1038,7 +1051,7 @@ jobs:
   ui-e2e:
     name: UI mock-mode (Playwright) — shard ${{ matrix.shard }}/3
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -1056,7 +1069,7 @@ jobs:
   ui-e2e-desktop-ui:
     name: UI mock-mode (Playwright) — desktop-ui drivers and census
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1156,6 +1169,7 @@ jobs:
           GATE: ui
           NEEDS: ${{ toJSON(needs) }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
+          HEAVY: ${{ needs.changes.outputs.heavy }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}

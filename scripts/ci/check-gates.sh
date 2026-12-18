@@ -29,6 +29,9 @@
 #   RUST FRONTEND SCRIPTS SPEC_CONTRACTS
 #                   needs.changes.outputs.{rust,frontend,scripts,spec_contracts}
 #   ALL_FILES       needs.changes.outputs.all_files (CSV of changed paths)
+#   HEAVY           needs.changes.outputs.heavy: 'false' on a pull request, where
+#                   the heavy jobs (tests, Playwright) are idle by design; they run
+#                   in the merge queue and on main. Unset means 'true' (fail closed).
 # Exit: 0 pass, 1 fail, 2 bad input.
 set -euo pipefail
 
@@ -40,17 +43,22 @@ FRONTEND="${FRONTEND:-}"
 SCRIPTS="${SCRIPTS:-}"
 SPEC_CONTRACTS="${SPEC_CONTRACTS:-}"
 ALL_FILES="${ALL_FILES:-}"
+HEAVY="${HEAVY:-true}"
 
 # 0 when `job` is needed by this change.
 expected() {
   case "$1" in
     rust-guards) [ "$RUST" = true ] || [ "$SCRIPTS" = true ] ;;
-    clippy | release-check | rust-tests | rust-selection | rust-doctests | catalog-xvfb | mcp-bridge | generated-drift)
+    clippy | generated-drift)
       [ "$RUST" = true ] ;;
+    release-check | rust-tests | rust-selection | rust-doctests | catalog-xvfb | mcp-bridge)
+      [ "$RUST" = true ] && [ "$HEAVY" = true ] ;;
     contracts-drift)
       [ "$RUST" != true ] && { [ "$FRONTEND" = true ] || [ "$SPEC_CONTRACTS" = true ]; } ;;
-    frontend-lint | frontend-typecheck | frontend-tests | frontend-workspace-tests | ui-e2e | ui-e2e-desktop-ui)
+    frontend-lint | frontend-typecheck)
       [ "$FRONTEND" = true ] ;;
+    frontend-tests | frontend-workspace-tests | ui-e2e | ui-e2e-desktop-ui)
+      [ "$FRONTEND" = true ] && [ "$HEAVY" = true ] ;;
     release-scripts)
       # Actions `contains()` ignores case, and this must decide exactly as the job's
       # own `if:` does, so both sides are lowercased before matching.
