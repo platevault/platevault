@@ -12,6 +12,7 @@ when the file is clean. Rules:
 * a job with a runner selector anywhere upstream has a status function (`!cancelled()`
   or `always()`) in its job-level `if:`, because Actions skips a job without one when
   an ancestor failed or was skipped;
+* the six routed jobs named in ROUTED read their selector in `runs-on:`;
 * each selector's `if:` runs it on every event the routing contract names (merge queue
   included);
 * `integration` and `ui-e2e-gate` never read or need a selector.
@@ -99,6 +100,18 @@ SELECTOR_EVENTS = {
 }
 
 
+# The jobs that must run on the pool-or-hosted fallback, and the selector each one reads.
+# Dropping one of these back to a literal `runs-on:` would switch its routing off.
+ROUTED = {
+    "rust-guards": "select-runner-light",
+    "contracts-drift": "select-runner-light",
+    "frontend-lint": "select-runner-light",
+    "frontend-typecheck": "select-runner-light",
+    "release-scripts": "select-runner-light",
+    "rust-tests": "select-runner-heavy",
+}
+
+
 def eval_selector_if(expr, event):
     py = expr.strip()
     if py.startswith("${{") and py.endswith("}}"):
@@ -151,6 +164,11 @@ def check(path):
             bad.append("%s needs a selector job" % name)
         if any(dep.startswith("select-runner-") for dep in upstream(name)) and not guarded(name):
             bad.append("%s has a runner selector upstream but no !cancelled() in its if:" % name)
+    for job, sel in ROUTED.items():
+        if job not in texts:
+            bad.append("%s: routed job not found in the workflow" % job)
+        elif not re.search(r"needs\.%s\.outputs\.runs-on" % sel, job_key(texts[job], "runs-on") or ""):
+            bad.append("%s runs-on does not read %s" % (job, sel))
     for sel, want in SELECTOR_EVENTS.items():
         if sel not in texts:
             continue

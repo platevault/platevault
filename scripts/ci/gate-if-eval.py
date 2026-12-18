@@ -107,7 +107,8 @@ def evaluate(expr, outputs, declared=None):
     py = strip_routing_guard(expr)
     # Inputs besides the lane outputs: the draft flag and the `changes` result.
     py = re.sub(r"!github\.event\.pull_request\.draft", "(o['draft'] != 'true')", py)
-    py = re.sub(r"needs\.changes\.result", "o['changes_result']", py)
+    py = re.sub(r"needs\.changes\.result",
+                "o['changes_result']" if declared is None or "changes" in declared else "''", py)
     py = re.sub(r"needs\.([\w-]+)\.result",
                 lambda m: "o.get('result.%s', 'success')" % m.group(1)
                 if declared is None or m.group(1) in declared else "''", py)
