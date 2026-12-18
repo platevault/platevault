@@ -130,6 +130,8 @@ const labelsOf = (line: string): string[] => {
   const body = line.slice(`${m.view_stale_blockers()}: `.length)
   return body.split(" → ").flatMap((side) => side.split(", "))
 }
+/** The two sides of a changed-copies line. */
+const copySides = (line: string): string[] => line.slice(`${m.view_changed_copies()}: `.length).split(" → ")
 
 describe("stale labels tell different blockers apart (#2396 r4)", () => {
   it("two sessions with the same name add their dates", () => {
@@ -197,7 +199,48 @@ describe("stale labels tell different blockers apart (#2396 r4)", () => {
 
   it("a Windows path with an unpaired surrogate reads it as an escape", () => {
     const at: NativePathWire = { encoding: "windows-utf16", payload: [0x43, 0x3a, 0x5c, 0xd800], display: "C:\\\uFFFD" }
-    expect(applyBlocker(m, { blocker: "building_occupied", path: at }, sessionName, { to: "/settings/locations" }).label).toBe(m.apply_blocker_building_occupied({ path: "C:\\\\u{D800}" }))
+    expect(applyBlocker(m, { blocker: "building_occupied", path: at }, sessionName, { to: "/settings/locations" }).label).toBe(m.apply_blocker_building_occupied({ path: "C:\\\\\\u{D800}" }))
+  })
+
+  it("a changed copy replaced by a file named like its escape reads apart, as does one replaced by a file with a byte-order mark (#2396 r7)", () => {
+    const literal = path("/\\xFE")
+    expect(lines({ ...plan, changedCopies: [bytes(0x2f, 0xfe)] }, next({ changedCopies: [literal] }))).toEqual([count(m.view_changed_copies(), "/\\xFE", "/\\\\xFE")])
+    const marked = bytes(0x2f, 0xef, 0xbb, 0xbf, 0xfe)
+    const [before, after] = copySides(lines({ ...plan, changedCopies: [bytes(0x2f, 0xfe)] }, next({ changedCopies: [marked] }))[0]!)
+    expect(before).toBe("/\\xFE")
+    expect(after).toBe("/\\u{FEFF}\\xFE")
+    setLocale("pt-BR")
+    try {
+      const [ptBefore, ptAfter] = copySides(lines({ ...plan, changedCopies: [bytes(0x2f, 0xfe)] }, next({ changedCopies: [literal] }))[0]!)
+      expect(ptBefore).not.toBe(ptAfter)
+    } finally {
+      setLocale(DEFAULT_LOCALE)
+    }
+  })
+
+  it.each(["en-GB", "pt-BR"] as const)("property: any two different Unix paths read apart as changed copies in %s", (locale) => {
+    setLocale(locale)
+    try {
+      const alphabet = [0x2f, 0x5c, 0x78, 0x46, 0x45, 0xfe, 0xff, 0xef, 0xbb, 0xbf]
+      let state = 7
+      const draw = () => alphabet[(state = (Math.imul(state, 1103515245) + 12345) >>> 0) % alphabet.length]!
+      for (let i = 0; i < 400; i++) {
+        const one = bytes(0x2f, ...Array.from({ length: 1 + (i % 5) }, draw))
+        const two = bytes(0x2f, ...Array.from({ length: 1 + ((i >> 2) % 5) }, draw))
+        if (one.payload.join() === two.payload.join()) continue
+        const [before, after] = copySides(lines({ ...plan, changedCopies: [one] }, next({ changedCopies: [two] }))[0]!)
+        expect(before).not.toBe(after)
+      }
+    } finally {
+      setLocale(DEFAULT_LOCALE)
+    }
+  })
+
+  it("changed copies that read the same text in two encodings are told apart by their payload", () => {
+    const unix: NativePathWire = { encoding: "unix-bytes", payload: [0x41], display: "A" }
+    const windows: NativePathWire = { encoding: "windows-utf16", payload: [0x41], display: "A" }
+    const [before, after] = copySides(lines({ ...plan, changedCopies: [unix] }, next({ changedCopies: [windows] }))[0]!)
+    expect(before).not.toBe(after)
   })
 
   describe("property: blockers that differ in any field word differently", () => {

@@ -18,6 +18,7 @@ import { formatCount, formatDateTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { availabilityBadge } from "./session-picker"
 import { type FrameDecision, frameDecision, type LiveQuality } from "./sessions-tab-count"
+import { pathText } from "@/lib/path-text"
 
 export type FrameChoice = "exclude" | "include" | "follow_library"
 /** Saves each batch in order, one write per batch; `onSaved` hears each batch that landed, so a later failure never hides it. */
@@ -69,7 +70,7 @@ export function HeldCaptures({ projectName, sessionId, sessionLabel, captures, l
     const asset = detail?.assets.find((a) => capture.copies.some((c) => c.assetId === a.id))
     const choice = pending.find((p) => p.key === capture.captureKey)?.choice ?? saved.get(capture.captureKey)
     const inclusion = choice ? inclusionOf(choice) : capture.inclusion
-    return { capture, inclusion, decision: frameDecision({ ...capture, inclusion }, live?.(capture)), name: asset?.relativePath.display ?? capture.captureKey, at: asset?.effective.dateObs ?? null, availability: asset?.availability ?? null }
+    return { capture, inclusion, decision: frameDecision({ ...capture, inclusion }, live?.(capture)), name: asset ? pathText(asset.relativePath) : capture.captureKey, at: asset?.effective.dateObs ?? null, availability: asset?.availability ?? null }
   })
   const keyOf = (r: FrameRow) => r.capture.captureKey
   const columns: Column<FrameRow>[] = [

@@ -49,6 +49,7 @@ import { fileName, formatDateTime, formatNight, zoneAbbreviation } from "@/lib/f
 import type { Messages } from "@/lib/i18n"
 import { readFailure, windowText } from "./parts"
 import { libraryQueryWhen, reminderLeadTimeQuery, reminderStatusQuery, sitesQuery, targetsWrite } from "./queries"
+import { pathText } from "@/lib/path-text"
 
 type LeadUnit = "minutes" | "hours" | "days"
 const UNIT_MINUTES: Record<LeadUnit, number> = { minutes: 1, hours: 60, days: 1440 }
@@ -388,7 +389,7 @@ export function ExportCalendarDialog({ selection, open, onOpenChange }: { select
         run: async () => {
           if (!reviewed) return
           const result = await targetsWrite(client, () => library.planningExportCalendar(selection, reviewed.snapshotDigest))
-          if (result.ok && result.data?.saved) toast({ message: m.plan_exported_calendar({ file: fileName(result.data.path.display) }) })
+          if (result.ok && result.data?.saved) toast({ message: m.plan_exported_calendar({ file: fileName(pathText(result.data.path)) }) })
           return result
         },
       }}
@@ -429,7 +430,7 @@ export function ExportPlanCalendarDialog({ query, open, onOpenChange }: { query:
         run: async () => {
           if (!reviewed) return
           const result = await targetsWrite(client, () => library.planningExportPlanCalendar(query, reviewed.snapshotDigest))
-          if (result.ok && result.data?.saved) toast({ message: m.plan_exported_calendar({ file: fileName(result.data.path.display) }) })
+          if (result.ok && result.data?.saved) toast({ message: m.plan_exported_calendar({ file: fileName(pathText(result.data.path)) }) })
           return result
         },
       }}

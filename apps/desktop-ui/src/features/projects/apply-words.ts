@@ -342,12 +342,10 @@ export type StaleReason =
   | { reason: "mode"; from: ApplyPreview_Serialize["mode"]; to: ApplyPreview_Serialize["mode"] }
   | { reason: "plan" }
 
-/** A path by its `display` when that is lossless, else by its payload; a blocker by every field but its log-only `detail`. */
+/** A path by its encoding and `pathText`, which is injective; a blocker by every field but its log-only `detail`. */
 const itemKey = (item: StaleItem): string =>
   item.item === "path"
-    ? item.path.display.includes("\uFFFD")
-      ? `r:${item.path.encoding}:${item.path.payload.join(",")}`
-      : `p:${item.path.display}`
+    ? `p:${item.path.encoding}:${pathText(item.path)}`
     : `b:${JSON.stringify(item.blocker, (key, value: unknown) => (key === "detail" || key === "display" ? undefined : value))}`
 
 /** A part's reason when its members differ; one Set per side keeps this linear in the list sizes (10k entries). A reorder alone gives none. */
@@ -427,7 +425,7 @@ export function staleText(m: Messages, reason: StaleReason, sessionName: (id: st
       }
       const words = distinctLabels(
         shown.map(word),
-        shown.map((item) => (item.item === "blocker" ? blockerFacts(m, item.blocker, sessionDate) : [])),
+        shown.map((item) => (item.item === "blocker" ? blockerFacts(m, item.blocker, sessionDate) : [rawPath(item.path)])),
         (label, where) => m.view_stale_blocker({ label, where }),
       )
       const leftShown = Math.min(reason.left.length, 3)

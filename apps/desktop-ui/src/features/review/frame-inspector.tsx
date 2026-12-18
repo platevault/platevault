@@ -11,6 +11,7 @@ import { useMessages } from "@/app/preferences"
 import { KeyValueList, type KeyValueItem } from "@/components/app/data"
 import { formatDateTime, formatDecimal, formatExposure } from "@/lib/format"
 import { QualityLabel } from "./columns"
+import { pathText } from "@/lib/path-text"
 
 const DASH = "–"
 
@@ -20,7 +21,7 @@ export function FrameInspector({ frame, stars }: { frame: ReviewFrame_Serialize;
   const num = (value: number | null | undefined, digits = 0) => (value === null || value === undefined ? DASH : formatDecimal(value, digits))
   const items: KeyValueItem[] = [
     { label: m.review_col_quality(), value: <QualityLabel frame={frame} /> },
-    { label: m.location_path(), value: frame.display.path.display, mono: true },
+    { label: m.location_path(), value: pathText(frame.display.path), mono: true },
     { label: m.session_column_sha(), value: frame.asset.fingerprint.contentSha256 ?? DASH, mono: true },
     { label: m.review_col_time(), value: meta.dateObs ? formatDateTime(meta.dateObs) : DASH },
     { label: m.session_filter(), value: meta.filter ?? DASH },

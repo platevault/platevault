@@ -234,14 +234,14 @@ describe("Settings › Locations scan recovery", () => {
     async () => {
       const captures = location("loc-cap", "Astro-T7 captures", "captures")
       const unix = (payload: number[], display: string): NativePathWire => ({ encoding: "unix-bytes", payload, display })
-      // Two names that are not valid UTF-8 both display as U+FFFD; each is its own folder.
+      // Two names that are not valid UTF-8 both display as U+FFFD; each is its own folder and reads its own escape.
       const fe = unix([0xfe], "\uFFFD")
       const ff = unix([0xff], "\uFFFD")
       const { settle, sent } = serve({ locations: [captures], scans: [partial("scan-1", "loc-cap", [fe, ff])], unread: { "loc-cap": [fe, ff] } })
       const { user } = await open()
       const row = await rowOf("Astro-T7 captures")
       await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
-      const buttons = await screen.findAllByRole("button", { name: m.location_scope_retry({ path: "\uFFFD" }) })
+      const buttons = [await screen.findByRole("button", { name: m.location_scope_retry({ path: "\\xFE" }) }), await screen.findByRole("button", { name: m.location_scope_retry({ path: "\\xFF" }) })]
       expect(buttons).toHaveLength(2)
       await user.click(buttons[1]!)
       await waitFor(() => expect(sent("library_retry_scope")).toEqual([{ locationId: "loc-cap", scope: ff }]))

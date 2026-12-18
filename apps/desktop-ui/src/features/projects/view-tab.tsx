@@ -239,7 +239,7 @@ function openRefusal(m: Messages, failure: LibraryFailure, projectId: string, pr
   if (code !== "identity_conflict" || identity !== projectId) return null
   if (!drift || drift.entries.length === 0) return { reason: m.view_open_not_confirmed({ name }), blockers: [] }
   const count = drift.entries.length + drift.more
-  const blockers: Blocker[] = drift.entries.map((entry) => ({ label: entry.display }))
+  const blockers: Blocker[] = drift.entries.map((entry) => ({ label: pathText(entry) }))
   if (drift.more > 0) blockers.push({ label: m.view_open_changed_more({ n: formatCount(drift.more) }) })
   return { reason: m.view_open_entries_changed({ count, n: formatCount(count) }), blockers }
 }

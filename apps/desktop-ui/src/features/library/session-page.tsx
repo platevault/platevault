@@ -37,6 +37,7 @@ import { INTAKE_STEPS, type IntakeStep, SessionIntake, confirmedTarget, expected
 import { SessionCalibration } from "./session-calibration"
 import { admissionReadiness } from "./words"
 import { sessionLabel } from "@/components/domain/session-label"
+import { pathText } from "@/lib/path-text"
 
 function stepOf(value: string | undefined): IntakeStep | null {
   return INTAKE_STEPS.find((step) => step === value) ?? null
@@ -154,7 +155,7 @@ const QUALITY: Record<Asset_Serialize["quality"], "unreviewed" | "usable" | "unu
 function FramesTable({ assets }: { assets: Asset_Serialize[] }) {
   const m = useMessages()
   const columns: Column<Asset_Serialize>[] = [
-    { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (a) => a.relativePath.display, cell: (a) => fileName(a.relativePath.display) },
+    { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (a) => pathText(a.relativePath), cell: (a) => fileName(pathText(a.relativePath)) },
     { id: "filter", header: m.run_field_filter(), sortValue: (a) => a.effective.filter, cell: (a) => a.effective.filter ?? "–" },
     { id: "exposure", header: m.session_column_exposure(), align: "right", sortValue: (a) => a.effective.exposureSeconds, cell: (a) => (a.effective.exposureSeconds !== null ? formatExposure(a.effective.exposureSeconds) : "–") },
     { id: "quality", header: m.session_column_quality(), sortValue: (a) => a.quality, cell: (a) => <StatusBadge kind="quality" value={QUALITY[a.quality]} /> },

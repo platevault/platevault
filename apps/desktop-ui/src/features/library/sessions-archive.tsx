@@ -21,7 +21,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
-import { type ActionResult, type ArchiveFile, type ArchiveMove, type ArchiveProgress, type ArchiveSessionOffer, type KeptViewLink, library, type NativePathWire } from "@/api/ipc"
+import { type ActionResult, type ArchiveFile, type ArchiveMove, type ArchiveProgress, type ArchiveSessionOffer, type KeptViewLink, library } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -36,12 +36,11 @@ import { LocationFreeSpace } from "@/components/domain/location-space"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { formatBytes } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { pathText } from "@/lib/path-text"
 import { homeWrite } from "./queries"
 import { reasonText } from "./words"
 
 // shortcut: mirrors Wrap up's Archive step (projects/wrap-up.tsx), kept local so this PR leaves Wrap up untouched; move both into one module when they next change together.
-/** A native path as the OS shows it. */
-const pathText = (path: NativePathWire) => path.display
 
 const movable = (s: ArchiveSessionOffer) => s.keptBy.length === 0 && s.hold === null && s.files.length > 0
 

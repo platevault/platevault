@@ -298,7 +298,7 @@ function CopyToOutputDialog({ projectId, onClose, run }: { projectId: string; on
     else if (picked.data) {
       setPickFailed(null)
       setSource(picked.data)
-      if (name.trim() === "") setName(picked.data.display.split(/[\\/]/).pop() ?? "")
+      if (name.trim() === "") setName(pathText(picked.data).split(/[\\/]/).pop() ?? "")
     }
   }
   const label = m.project_copy_to_output()

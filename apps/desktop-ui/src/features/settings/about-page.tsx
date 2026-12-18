@@ -11,6 +11,7 @@ import { KeyValueList, PathText } from "@/components/app/data"
 import { UnknownValue } from "@/components/app/feedback"
 import { Section } from "@/components/app/page"
 import { SettingsPage } from "@/components/templates/settings-page"
+import { pathText } from "@/lib/path-text"
 
 export function AboutPage() {
   const m = useMessages()
@@ -26,7 +27,7 @@ export function AboutPage() {
           items={[
             {
               label: m.about_stored_in(),
-              value: dataLocation.data ? <PathText path={dataLocation.data.display} /> : <UnknownValue reason={dataLocation.isError ? m.home_read_failed() : m.common_loading()} />,
+              value: dataLocation.data ? <PathText path={pathText(dataLocation.data)} /> : <UnknownValue reason={dataLocation.isError ? m.home_read_failed() : m.common_loading()} />,
               mono: true,
             },
           ]}

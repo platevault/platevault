@@ -39,6 +39,7 @@ import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { pendingSessionIds } from "./pending-work"
 import { allSessionsQuery, dashboardQuery, filterCountsQuery, lastScanQuery, locationsQuery, SESSION_PAGE, type SessionFilter, sessionQuery, sessionsQuery, trashedAssetsQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
+import { pathText } from "@/lib/path-text"
 
 /** The Status facet's values, as `?filter=` carries them. */
 const FILTERS = { "needs-target": "needs_target", "not-in-project": "not_in_any_project", "needs-calibration": "needs_calibration", trashed: "trashed" } as const satisfies Record<string, SessionFilter>
@@ -220,9 +221,9 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
     ...(filter === "not-in-project" ? [{ id: "project", header: m.nav_projects(), sortValue: () => 0, cell: () => m.sessions_no_project() } satisfies Column<SessionSummary>] : []),
     { id: "provisional", header: m.status_provisional(), hideable: true, defaultHidden: true, sortValue: (s) => (s.provisional ? 1 : 0), cell: (s) => (s.provisional ? m.status_provisional() : "") },
   ]
-  const trashedRows = (trashed.data ?? []).filter((t) => needle === "" || t.asset.relativePath.display.toLowerCase().includes(needle))
+  const trashedRows = (trashed.data ?? []).filter((t) => needle === "" || pathText(t.asset.relativePath).toLowerCase().includes(needle))
   const trashedColumns: Column<TrashedAsset_Serialize>[] = [
-    { id: "file", header: m.sessions_trashed_file(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (t) => t.asset.relativePath.display, cell: (t) => t.asset.relativePath.display },
+    { id: "file", header: m.sessions_trashed_file(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (t) => pathText(t.asset.relativePath), cell: (t) => pathText(t.asset.relativePath) },
     { id: "filter", header: m.run_field_filter(), sortValue: (t) => t.asset.observed.filter ?? "", cell: (t) => t.asset.observed.filter ?? "–" },
     { id: "exposure", header: m.run_field_exposure(), align: "right", sortValue: (t) => t.asset.observed.exposureSeconds ?? 0, cell: (t) => (t.asset.observed.exposureSeconds !== null ? formatExposure(t.asset.observed.exposureSeconds) : "–") },
     { id: "observed", header: m.sessions_trashed_observed(), sortValue: (t) => t.asset.lastObservedAt, cell: (t) => formatDateTime(t.asset.lastObservedAt) },
@@ -248,7 +249,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
           columns: trashedColumns,
           columnsId: "sessions-trashed",
           getRowId: (t) => t.asset.id,
-          rowLabel: (t) => t.asset.relativePath.display,
+          rowLabel: (t) => pathText(t.asset.relativePath),
           loading: trashed.isPending,
           error: trashed.error ? { message: readError(m, trashed.error), onRetry: () => void trashed.refetch() } : undefined,
           toolbar: {

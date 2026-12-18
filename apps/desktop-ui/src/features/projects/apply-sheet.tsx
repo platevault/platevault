@@ -565,8 +565,8 @@ function footprintText(m: Messages, footprint: ApplyPreview_Serialize["footprint
 
 /** The entries' paths under `View/`: an absolute entry path is cut at the Project folder's `View/`. */
 function relativeParts(entry: ViewPlanEntry, preview: ApplyPreview_Serialize): string[] {
-  const parts = entry.path.display.split(/[\\/]/).filter((p) => p !== "")
-  const root = preview.projectFolder ? preview.projectFolder.display.split(/[\\/]/).filter((p) => p !== "") : []
+  const parts = pathText(entry.path).split(/[\\/]/).filter((p) => p !== "")
+  const root = preview.projectFolder ? pathText(preview.projectFolder).split(/[\\/]/).filter((p) => p !== "") : []
   const inside = root.length > 0 && root.every((p, i) => parts[i] === p) ? parts.slice(root.length) : parts
   return inside[0] === "View" ? inside.slice(1) : inside
 }

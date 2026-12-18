@@ -313,11 +313,11 @@ function cleanUpReview(m: Messages, entries: CleanUpEntry[], selected: string[])
 /** The Project-relative folder (`View` or `View (previous)`) a kept entry sits in, under the Project folder, in its encoding. */
 function keptFolder(project: NativePathWire, entry: NativePathWire): NativePathWire {
   // The first segment is `View` or `View (previous)` (ASCII), appended to the Project folder's own units.
-  const top = entry.display.split(/[\\/]/)[0] ?? ""
+  const top = entry.display.split(/[\\/]/)[0] ?? "" // pathtext-ok: names the first segment of a wire it builds
   const units = (text: string) => (project.encoding === "windows-utf16" ? Array.from(text, (c) => c.charCodeAt(0)) : [...new TextEncoder().encode(text)])
   const sep = project.encoding === "windows-utf16" ? "\\" : "/"
-  const base = project.display.endsWith(sep) ? project.payload : [...project.payload, ...units(sep)]
-  return { ...project, payload: [...base, ...units(top)], display: `${project.display.replace(/[\\/]+$/, "")}${sep}${top}` }
+  const base = project.display.endsWith(sep) ? project.payload : [...project.payload, ...units(sep)] // pathtext-ok: builds a wire
+  return { ...project, payload: [...base, ...units(top)], display: `${project.display.replace(/[\\/]+$/, "")}${sep}${top}` } // pathtext-ok: builds a wire
 }
 
 /** Each processed entry once Clean up ran: its path and what happened to it, kept ones with why (STO-FR-05, J27 S8). */
@@ -513,7 +513,7 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
               <Notice tone="info" title={m.wrapup_protected_masters({ count: data.protectedMasters.length })}>
                 <ul>
                   {data.protectedMasters.map((p, i) => (
-                    <li key={i}>{p.display}</li>
+                    <li key={i}>{pathText(p)}</li>
                   ))}
                 </ul>
               </Notice>

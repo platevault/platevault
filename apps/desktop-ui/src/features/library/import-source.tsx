@@ -37,6 +37,7 @@ import { failureMessage } from "@/components/app/run-result"
 import { readError } from "./parts"
 import { devicesQuery, sourcesQuery } from "./queries"
 import { deviceKind, deviceNote, folderName } from "./words"
+import { pathText } from "@/lib/path-text"
 
 /** The source the user picked, with what names it on screen. Whether it is online is read from the current sources, never kept from the pick. */
 export interface ChosenSource {
@@ -45,7 +46,7 @@ export interface ChosenSource {
 }
 
 export function folderSource(path: NativePathWire): ChosenSource {
-  return { spec: { kind: "folder", path }, label: path.display }
+  return { spec: { kind: "folder", path }, label: pathText(path) }
 }
 
 /** Whether a saved source's folder is absent now, by the current `import_sources_list` read (STO-IMP-AC-15); a folder or device is never offline here. */
@@ -77,7 +78,7 @@ export function SourceStep({ chosen, onChoose, editable }: { chosen: ChosenSourc
   ]
   const sourceColumns: Column<SavedSourceView>[] = [
     { id: "name", header: m.import_source_name(), rowHeader: true, truncate: true, sortValue: (s) => s.name, cell: (s) => s.name },
-    { id: "path", header: m.import_column_folder(), truncate: true, sortValue: (s) => s.path.display, cell: (s) => s.path.display },
+    { id: "path", header: m.import_column_folder(), truncate: true, sortValue: (s) => pathText(s.path), cell: (s) => pathText(s.path) },
     {
       id: "availability",
       header: m.session_column_availability(),
@@ -93,7 +94,7 @@ export function SourceStep({ chosen, onChoose, editable }: { chosen: ChosenSourc
           label={m.import_removable_devices()}
           rows={devices.data ?? []}
           columns={deviceColumns}
-          getRowId={(d) => d.root.display}
+          getRowId={(d) => pathText(d.root)}
           rowLabel={(d) => d.name}
           primaryRowAction={(d) => {
             const source: ChosenSource = { spec: { kind: "folder", path: d.root }, label: d.name }
@@ -156,7 +157,7 @@ function ChooseFolder({ chosen, onChoose, editable }: { chosen: ChosenSource | n
       />
       {folder ? (
         <>
-          <KeyValueList items={[{ label: m.import_chosen_folder(), value: folder.display }]} />
+          <KeyValueList items={[{ label: m.import_chosen_folder(), value: pathText(folder) }]} />
           <TextField
             label={m.import_source_name()}
             value={name}
@@ -217,7 +218,7 @@ function LibraryFolder() {
       />
       {folder ? (
         <>
-          <KeyValueList items={[{ label: m.import_chosen_folder(), value: folder.display }]} />
+          <KeyValueList items={[{ label: m.import_chosen_folder(), value: pathText(folder) }]} />
           <TextField
             label={m.location_display_name()}
             value={name}

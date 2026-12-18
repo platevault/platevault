@@ -60,6 +60,7 @@ import type { Messages } from "@/lib/i18n"
 import { useMakeDefault } from "./archive-default"
 import { readError } from "./parts"
 import { footprintsQuery, invalidateSettingsReads, isConflict, locationsQuery, type ScanHistory, scanHistoryQuery, scopeKey, settingsWrite } from "./queries"
+import { pathText } from "@/lib/path-text"
 
 export const ROLES: readonly LocationRole[] = ["captures", "calibration", "results"]
 
@@ -227,11 +228,11 @@ function FailureDetail({ row }: { row: LocationRow }) {
                   <ul>
                     {scopes.map((scope, index) => (
                       <li key={scopeKey(scope)}>
-                        <PathText path={scope.display} truncate />
+                        <PathText path={pathText(scope)} truncate />
                         <ActionButton
                           action={{
                             id: `retry-scope-${index}`,
-                            label: m.location_scope_retry({ path: scope.display }),
+                            label: m.location_scope_retry({ path: pathText(scope) }),
                             icon: RotateCw,
                             run: async () => {
                               const started = await settingsWrite(client, () => library.libraryRetryScope(location.id, scope))
@@ -316,7 +317,7 @@ export function locationColumns(m: Messages, { role, space = false, frames = fal
   return [
     { id: "name", header: m.location_col_name(), rowHeader: true, truncate: true, sortValue: (r) => r.state.location.name, cell: (r) => r.state.location.name },
     ...(role ? [{ id: "role", className: TIGHT, header: m.location_role(), sortValue: (r: LocationRow) => ROLES.indexOf(r.state.location.role), cell: (r: LocationRow) => <StatusBadge kind="role" value={r.state.location.role} /> }] : []),
-    { id: "path", className: TIGHT, header: m.location_path(), truncate: true, sortValue: (r) => r.state.location.path.display, cell: (r) => <PathText path={r.state.location.path.display} truncate /> },
+    { id: "path", className: TIGHT, header: m.location_path(), truncate: true, sortValue: (r) => pathText(r.state.location.path), cell: (r) => <PathText path={pathText(r.state.location.path)} truncate /> },
     { id: "volume", className: WRAP, header: m.location_volume(), sortValue: (r) => r.state.location.volumeKind, cell: (r) => volumeText(m, r.state.location.volumeKind) },
     { id: "state", className: TIGHT, header: m.location_col_state(), sortValue: (r) => r.state.location.availability, cell: (r) => <AvailabilityBadge availability={r.state.location.lifecycle === "retired" ? "retired" : r.state.location.availability} /> },
     ...(frames
@@ -339,8 +340,8 @@ export function locationColumns(m: Messages, { role, space = false, frames = fal
 
 /** The last segment of a picked folder: the display name it suggests. */
 function folderName(path: NativePathWire): string {
-  const parts = path.display.split(/[\\/]/).filter(Boolean)
-  return parts.at(-1) ?? path.display
+  const parts = pathText(path).split(/[\\/]/).filter(Boolean)
+  return parts.at(-1) ?? pathText(path)
 }
 
 /** Run the native folder picker; Cancel resolves `null` and nothing else happens. */
@@ -473,7 +474,7 @@ export function AddLocationDialog({ role, open, onOpenChange }: { role: Location
     >
       {role ? null : <SelectField<LocationRole> label={m.location_role()} value={values.role} options={ROLES.map((value) => ({ value, label: roleTitle(m, value).title }))} onChange={(next) => set({ role: next })} />}
       <FieldGroup label={m.location_folder()} action={<ActionButton action={choose} />}>
-        {values.path ? <PathText path={values.path.display} /> : m.status_not_set()}
+        {values.path ? <PathText path={pathText(values.path)} /> : m.status_not_set()}
       </FieldGroup>
       <TextField label={m.location_display_name()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} />
     </FormDialog>
@@ -562,7 +563,7 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
   }
   // Each View entry placing a copy here, by the entry's own path in the View and the Project whose View it is.
   const viewEntries = (reviewed?.references.filter((r) => r.kind === "view") ?? []).flatMap((r) =>
-    (r.entries ?? []).map((e) => ({ key: `${r.id}:${e.path.display}`, path: e.path.display, project: r.name })),
+    (r.entries ?? []).map((e) => ({ key: `${r.id}:${pathText(e.path)}`, path: pathText(e.path), project: r.name })),
   )
   const viewEntriesValue = !reviewed ? (
     review.isError ? m.home_read_failed() : "–"
@@ -610,7 +611,7 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
       {review.isError && !review.isFetching ? <ActionError message={readError(m, review.error)} onRetry={() => void review.refetch()} /> : null}
       <KeyValueList
         items={[
-          { label: m.location_path(), value: <PathText path={(reviewed?.root ?? location.path).display} /> },
+          { label: m.location_path(), value: <PathText path={pathText(reviewed?.root ?? location.path)} /> },
           { label: m.location_availability(), value: <AvailabilityBadge availability={reviewed?.availability ?? location.availability} /> },
           {
             label: m.nav_sessions(),
@@ -634,7 +635,7 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
                 {m.location_copies_count({ count: reviewed.assets.length, n: formatCount(reviewed.assets.length) })}
                 <ul>
                   {reviewed.assets.map((a) => (
-                    <li key={a.assetId}>{copyText(a.assetId, a.relativePath.display)}</li>
+                    <li key={a.assetId}>{copyText(a.assetId, pathText(a.relativePath))}</li>
                   ))}
                 </ul>
               </>
@@ -703,7 +704,7 @@ function framesBlockText(m: Messages, reason: RemapBlockReason, count: number, p
 
 /** What blocks a remap: each root block, then one line per reason with the frames it holds back. */
 function blockLines(m: Messages, review: RemapReview_Serialize): string[] {
-  const path = review.proposedRoot.display
+  const path = pathText(review.proposedRoot)
   const lines: string[] = []
   const frames = new Map<RemapBlockReason, number>()
   for (const block of review.blocked) {
@@ -753,13 +754,13 @@ function RemapLocationDialog({
     <FormDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={m.location_remap_title({ name: location.name, path: review.proposedRoot.display })}
+      title={m.location_remap_title({ name: location.name, path: pathText(review.proposedRoot) })}
       confirm={{ id: "remap-location", label, kind: "primary", unavailable, run: apply }}
     >
       <KeyValueList
         items={[
-          { label: m.location_from(), value: <PathText path={location.path.display} /> },
-          { label: m.location_to(), value: <PathText path={review.proposedRoot.display} /> },
+          { label: m.location_from(), value: <PathText path={pathText(location.path)} /> },
+          { label: m.location_to(), value: <PathText path={pathText(review.proposedRoot)} /> },
           { label: m.location_col_frames(), value: m.location_remap_same_bytes({ count: matched, frames: formatCount(matched) }) },
           ...(blocked.length > 0
             ? [

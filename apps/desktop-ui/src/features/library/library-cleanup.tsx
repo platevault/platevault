@@ -30,17 +30,18 @@ import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
 import { homeWrite } from "./queries"
 import { reasonText } from "./words"
+import { pathText } from "@/lib/path-text"
 
 // shortcut: mirrors Wrap up's Trash step file rows and kept-in-place notice (projects/wrap-up.tsx), kept local because a feature may not import another; move both into components/domain when they next change together.
 /** Each file an item moves, with the copy a duplicate keeps. */
 function trashRows(m: Messages, items: TrashCandidate[]): FileRow[] {
   return items.flatMap((item) =>
     item.files.map((f): FileRow => ({
-      file: f.display,
-      from: f.display,
+      file: pathText(f),
+      from: pathText(f),
       action: "trash",
       size: item.files.length > 0 ? Math.round(item.sizeBytes / item.files.length) : 0,
-      status: item.kept ? { label: m.wrapup_keeps_copy({ name: item.kept.display }) } : undefined,
+      status: item.kept ? { label: m.wrapup_keeps_copy({ name: pathText(item.kept) }) } : undefined,
     })),
   )
 }
@@ -63,7 +64,7 @@ function KeptNotice({ kept }: { kept: { path: string; reason: string }[] }) {
 
 const GROUPS = ["rejected_frames", "duplicate_copies"] as const satisfies TrashGroup[]
 
-const pickId = (group: TrashGroup, item: TrashCandidate) => `${group}:${item.id ?? item.files[0]?.display ?? ""}`
+const pickId = (group: TrashGroup, item: TrashCandidate) => `${group}:${item.id ?? (item.files[0] ? pathText(item.files[0]) : undefined) ?? ""}`
 
 function groupTitle(m: Messages, offer: TrashGroupOffer | undefined, group: TrashGroup): string {
   const n = offer?.items.length ?? 0
@@ -116,13 +117,13 @@ export function LibraryCleanupDialog({ open, onOpenChange, onReport }: { open: b
     return result
   }
   const columns = (group: TrashGroup): Column<TrashCandidate>[] => [
-    { id: "file", header: m.dialog_col_file(), cell: (c) => c.files[0]?.display ?? "–", sortValue: (c) => c.files[0]?.display ?? "", rowHeader: true, truncate: true },
+    { id: "file", header: m.dialog_col_file(), cell: (c) => (c.files[0] ? pathText(c.files[0]) : undefined) ?? "–", sortValue: (c) => (c.files[0] ? pathText(c.files[0]) : undefined) ?? "", rowHeader: true, truncate: true },
     group === "rejected_frames"
       ? { id: "copies", header: m.wrapup_col_detail(), cell: (c) => m.wrapup_items({ count: c.files.length }), sortValue: (c) => c.files.length, align: "right" }
-      : { id: "kept", header: m.dialog_col_status(), cell: (c) => (c.kept ? m.wrapup_keeps_copy({ name: c.kept.display }) : "–"), sortValue: (c) => c.kept?.display ?? "", truncate: true },
+      : { id: "kept", header: m.dialog_col_status(), cell: (c) => (c.kept ? m.wrapup_keeps_copy({ name: pathText(c.kept) }) : "–"), sortValue: (c) => (c.kept ? pathText(c.kept) : undefined) ?? "", truncate: true },
     { id: "size", header: m.dialog_col_size(), cell: (c) => formatBytes(c.sizeBytes), sortValue: (c) => c.sizeBytes, align: "right" },
   ]
-  const refused = (review?.groups.flatMap((g) => g.refused) ?? []).map((r) => ({ path: r.path.display, reason: reasonText(m, r.reason.code) }))
+  const refused = (review?.groups.flatMap((g) => g.refused) ?? []).map((r) => ({ path: pathText(r.path), reason: reasonText(m, r.reason.code) }))
   const files = chosen.reduce((n, p) => n + p.item.files.length, 0)
   return (
     <FormDialog open={open} onOpenChange={onOpenChange} size="lg" title={m.library_cleanup_title()} confirm={{ id: "library-cleanup", label, kind: "destructive", unavailable, run }}>
@@ -147,7 +148,7 @@ export function LibraryCleanupDialog({ open, onOpenChange, onReport }: { open: b
                   selection={{
                     selected: ticked.filter((k) => keys.includes(k)),
                     onChange: (inGroup) => setTicked([...ticked.filter((k) => !keys.includes(k)), ...inGroup]),
-                    rowLabel: (item) => item.files[0]?.display ?? "",
+                    rowLabel: (item) => (item.files[0] ? pathText(item.files[0]) : undefined) ?? "",
                     isSelectable: (item) => item.id !== null,
                   }}
                   empty={m.wrapup_nothing_to_trash()}
@@ -179,7 +180,7 @@ const pathKey = (path: NativePathWire) => `${path.encoding}:${path.payload.join(
 export function useCleanupReport(report: LibraryCleanupReport | null, onDismiss: () => void): PageNotice | null {
   const m = useMessages()
   if (!report) return null
-  const row = (outcome: string) => (r: TrashRefusal) => ({ key: pathKey(r.path), path: r.path.display, outcome: `${outcome} · ${reasonText(m, r.reason.code)}` })
+  const row = (outcome: string) => (r: TrashRefusal) => ({ key: pathKey(r.path), path: pathText(r.path), outcome: `${outcome} · ${reasonText(m, r.reason.code)}` })
   // A move whose record the catalog refused is still a move: one row, worded unrecorded.
   // Matched by native bytes: display text is lossy, so two files can display alike.
   const unrecorded = new Set(report.unrecorded.map((r) => pathKey(r.path)))
@@ -187,11 +188,11 @@ export function useCleanupReport(report: LibraryCleanupReport | null, onDismiss:
   // `trash_failed` is not a refusal: the move may have completed, so it reads as not confirmed.
   const uncertain = (r: TrashRefusal) => ({
     key: pathKey(r.path),
-    path: r.path.display,
+    path: pathText(r.path),
     outcome: `${m.library_cleanup_uncertain()} · ${r.reason.code === "trash_failed" ? m.reason_trash_unconfirmed() : reasonText(m, r.reason.code)} · ${r.reason.detail}`,
   })
   const rows = [
-    ...report.moved.map((p) => ({ key: pathKey(p), path: p.display, outcome: unrecorded.has(pathKey(p)) ? m.library_cleanup_unrecorded() : m.wrapup_cleanup_outcome_trashed() })),
+    ...report.moved.map((p) => ({ key: pathKey(p), path: pathText(p), outcome: unrecorded.has(pathKey(p)) ? m.library_cleanup_unrecorded() : m.wrapup_cleanup_outcome_trashed() })),
     ...report.refused.map(row(m.wrapup_refused())),
     ...report.partial.map(row(m.library_cleanup_partial())),
     ...report.uncertain.map(uncertain),

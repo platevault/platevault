@@ -13,6 +13,7 @@ import { type MessageRef, msg, verbatim } from "@/lib/i18n"
 import { calibrationSourceLink } from "./calibration-choices"
 import type { DiagramCalibration, DiagramGroup, DiagramNight } from "./calibration-diagram"
 import type { CalibrationSource, MatchCriterion, MatchCriterionName, MatchEvidence, PinHealth, PinKind } from "./calibration-model"
+import { pathText } from "@/lib/path-text"
 
 /** The kinds in the order a light set reads them. */
 const ORDER: readonly PinKind[] = ["flat", "dark", "bias"]
@@ -46,7 +47,7 @@ export interface DiagramWords {
  * Project's group and panel keywords are, or empty when the View has none.
  */
 function folders(entry: ViewPlanEntry): { place: string | null; night: string | null } {
-  const parts = entry.path.display.split(/[\\/]/)
+  const parts = pathText(entry.path).split(/[\\/]/)
   const view = parts.lastIndexOf("View")
   const below = view >= 0 ? parts.slice(view + 1) : parts
   const at = below.findIndex((p) => p.startsWith("NIGHT_"))

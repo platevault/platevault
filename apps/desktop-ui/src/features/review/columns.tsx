@@ -14,6 +14,7 @@ import { NoteMarker } from "@/components/app/tips"
 import { useMessages } from "@/app/preferences"
 import { formatCount, formatDateTime, formatDecimal, formatExposure, formatTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { pathText } from "@/lib/path-text"
 
 type Frame = ReviewFrame_Serialize
 
@@ -211,7 +212,7 @@ export function frameColumns(m: Messages, saving: ReadonlySet<string> = NONE_SAV
   return [
     { id: "frame", header: m.review_col_frame(), rowHeader: true, sortValue: (f) => f.display.name, cell: (f) => (
         // The path shows on hover whether or not the name is cut (PIX-FR-16); titleWhenCut would set it only when cut.
-        <span onPointerEnter={(event) => (event.currentTarget.title = f.display.path.display)}>
+        <span onPointerEnter={(event) => (event.currentTarget.title = pathText(f.display.path))}>
           <FrameName m={m} display={f.display} />
         </span>
       ),

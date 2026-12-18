@@ -40,6 +40,7 @@ import type { Messages } from "@/lib/i18n"
 import { importWrite } from "./queries"
 import { SplitLimitsFields, useSplitDraft } from "./import-split-limits"
 import { blockText, duplicateText, folderName, frameTypeText, itemType, leftOutText, phaseText } from "./words"
+import { pathText } from "@/lib/path-text"
 
 /** A Ready dark or bias the library cannot tie to one camera: Start refuses it until the user picks (LIB-FR-26). */
 const needsCamera = (i: ImportItem) => !i.excluded && i.phase === "ready" && i.camera != null && i.camera.chosen === null
@@ -92,7 +93,7 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
   }
   return (
     <>
-      {op.sourceAvailability !== "available" ? <Notice tone="offline" title={m.import_source_disconnected({ name: op.sourcePath.display })} /> : null}
+      {op.sourceAvailability !== "available" ? <Notice tone="offline" title={m.import_source_disconnected({ name: pathText(op.sourcePath) })} /> : null}
       <Section
         title={m.import_preview()}
         actions={editable ? <ActionBar actions={[{ id: "recheck", label: m.apps_check_again(), run: () => write(() => library.importRecheck(op.id, op.revision)) }]} /> : undefined}
@@ -131,7 +132,7 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
               ) : undefined
             }
           >
-            {op.items.filter(needsCamera).map((i) => i.relativePath.display).join(", ")}
+            {op.items.filter(needsCamera).map((i) => pathText(i.relativePath)).join(", ")}
           </Notice>
         ) : null}
         <Items op={op} editable={editable} write={write} locationName={locationName} />
@@ -265,9 +266,9 @@ function Items({ op, editable, write, locationName }: { op: ImportOperation_Seri
   const [selected, setSelected] = useState<string[]>([])
   const state = (item: ImportItem) => (item.block ? blockText(m, item.block, locationName) : item.duplicate ? duplicateText(m, item.duplicate) : phaseText(m, item.phase))
   const columns: Column<ImportItem>[] = [
-    { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (i) => i.relativePath.display, cell: (i) => fileName(i.relativePath.display) },
+    { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (i) => pathText(i.relativePath), cell: (i) => fileName(pathText(i.relativePath)) },
     { id: "type", header: m.import_column_type(), sortValue: (i) => frameTypeText(m, itemType(i)), cell: (i) => (i.userType ? m.import_type_typed({ type: frameTypeText(m, i.userType) }) : frameTypeText(m, i.classification)) },
-    { id: "into", header: m.import_column_into(), truncate: true, sortValue: (i) => i.destinationPath?.display ?? null, cell: (i) => <NamedPath m={m} path={i.destinationPath?.display} omitted={i.omitted} /> },
+    { id: "into", header: m.import_column_into(), truncate: true, sortValue: (i) => (i.destinationPath ? pathText(i.destinationPath) : undefined) ?? null, cell: (i) => <NamedPath m={m} path={(i.destinationPath ? pathText(i.destinationPath) : undefined)} omitted={i.omitted} /> },
     { id: "size", header: m.import_column_size(), align: "right", sortValue: (i) => i.sizeBytes, cell: (i) => formatBytes(i.sizeBytes) },
     { id: "camera", header: m.import_column_camera(), truncate: true, sortValue: (i) => (i.camera ? cameraText(m, i) : null), cell: (i) => cameraText(m, i) },
     {
@@ -323,9 +324,9 @@ function Items({ op, editable, write, locationName }: { op: ImportOperation_Seri
       rows={op.items}
       columns={columns}
       getRowId={(i) => String(i.seq)}
-      rowLabel={(i) => fileName(i.relativePath.display)}
+      rowLabel={(i) => fileName(pathText(i.relativePath))}
       rowActions={rowActions}
-      selection={editable ? { selected, onChange: setSelected, rowLabel: (i) => fileName(i.relativePath.display) } : undefined}
+      selection={editable ? { selected, onChange: setSelected, rowLabel: (i) => fileName(pathText(i.relativePath)) } : undefined}
       batchActions={(ids) => [{ submenu: m.import_type_as(), items: TYPES.map((t) => ({ id: `batch-type-${t}`, label: frameTypeText(m, t), run: () => typeAll(ids, t) })) }, ...cameraBatch(ids)]}
       scroll="frame"
       empty={m.import_nothing_to_import()}

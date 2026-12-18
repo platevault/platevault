@@ -32,6 +32,7 @@ import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
 import { homeWrite, importListQuery, importWrite, lastScanQuery, locationsQuery, newCapturesQuery, PENDING_IMPORT_STATES } from "./queries"
+import { pathText } from "@/lib/path-text"
 
 /** Rows a Home section shows before "All N ›" (C8). */
 export const ROWS = 5
@@ -136,7 +137,7 @@ export function IngestionsTable({ ingestions }: { ingestions: ReturnType<typeof 
   const follow = useFollowLink()
   const client = useQueryClient()
   const { rows, loading, error, hasCaptures, refetch } = ingestions
-  const rowName = (r: IngestionRow) => (r.kind === "location" ? r.location.name : r.entry.sourcePath.display)
+  const rowName = (r: IngestionRow) => (r.kind === "location" ? r.location.name : pathText(r.entry.sourcePath))
   const columns: Column<IngestionRow>[] = [
     { id: "location", header: m.home_column_location(), rowHeader: true, truncate: true, sortValue: rowName, cell: rowName },
     {

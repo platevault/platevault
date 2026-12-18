@@ -28,6 +28,7 @@ import { failureMessage } from "@/components/app/run-result"
 import { formatCount, formatExposure, formatTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import type { useReviewWrites } from "./queries"
+import { pathText } from "@/lib/path-text"
 
 const NONE = "none"
 const DASH = "–"
@@ -60,7 +61,7 @@ export function heldReason(m: Messages, row: ImportRow_Serialize, changed: Reado
 function candidateLabel(m: Messages, frame: ReviewFrame_Serialize | undefined): string {
   if (!frame) return m.importdlg_outside()
   const { dateObs, exposureSeconds } = frame.asset.effective
-  return [frame.display.name, frame.display.path.display, dateObs ? formatTime(dateObs) : null, exposureSeconds !== null ? formatExposure(exposureSeconds) : null].filter(Boolean).join(" · ")
+  return [frame.display.name, pathText(frame.display.path), dateObs ? formatTime(dateObs) : null, exposureSeconds !== null ? formatExposure(exposureSeconds) : null].filter(Boolean).join(" · ")
 }
 
 function matchWord(m: Messages, row: ImportRow_Serialize): string {
@@ -250,7 +251,7 @@ export function ImportMeasurementsDialog({ open, onOpenChange, frames, writes, h
         <>
           <KeyValueList
             items={[
-              { label: m.importdlg_export_file(), value: <PathText path={review.source.path.display} truncate /> },
+              { label: m.importdlg_export_file(), value: <PathText path={pathText(review.source.path)} truncate /> },
               { label: m.importdlg_method(), value: m.review_note_source_imported(), source: [review.moduleVersion, review.psfType].filter(Boolean).join(" · ") || undefined },
               { label: m.importdlg_rows(), value: m.importdlg_attach_none({ count: unattached }) },
             ]}
