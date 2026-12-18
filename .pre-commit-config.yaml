@@ -38,7 +38,8 @@ repos:
         exclude: '^(apps/desktop/src/bindings/|apps/desktop/src/styles/themes\.css\.ts$|assets/seed/|\.beads/dolt-backup[^/]*\.json$)'
       - id: trailing-whitespace
         # bd writes these tracked backup JSON files; preserve tool-owned bytes.
-        exclude: '^(apps/desktop/src/bindings/|assets/seed/|\.beads/dolt-backup[^/]*\.json$)'
+        # smbutil fixtures keep the field padding macOS prints.
+        exclude: '^(apps/desktop/src/bindings/|assets/seed/|\.beads/dolt-backup[^/]*\.json$|crates/platevault-core/src/inventory/testdata/smbutil/)'
 
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.24.3

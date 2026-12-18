@@ -691,9 +691,7 @@ fn mac_volume(
         let smb_server_file_ids = || {
             let mut statshares = Command::new("/usr/bin/smbutil");
             statshares.args(["statshares", "-m"]).arg(mount_point);
-            run_bounded(statshares, TIMEOUT).map_or(Ok(false), |listing| {
-                smb_file_ids(&String::from_utf8_lossy(&listing), &source)
-            })
+            smb_answer(run_bounded(statshares, TIMEOUT), &source)
         };
         let volume = mac_share(&fstype, &source, smb_server_file_ids)?
             .ok_or_else(|| format!("the {fstype} network volume has no remount-stable identity"))?;
@@ -775,32 +773,74 @@ fn mac_share(
     }))
 }
 
-/// Whether `smbutil statshares -m` reports that the server keeps file IDs,
-/// taken only when the listing is about the share `source` (the mount's
-/// `f_mntfromname`) names: one share, whose `SERVER_NAME` and name give the
-/// same address, compared without user, case or percent-escapes.
+/// The file-ID answer of one `smbutil statshares -m` run about the mount
+/// `source` names. A run that failed (no start, a timeout, a non-zero exit)
+/// answers nothing about the held share, so it refuses the probe; only a
+/// listing of that share can say it has no file IDs.
 ///
 /// # Errors
-/// The listing names another share, or none.
+/// The run failed, or [`smb_file_ids`] refuses its listing.
+#[cfg(any(target_os = "macos", test))]
+fn smb_answer(run: Result<Vec<u8>, String>, source: &str) -> Result<bool, String> {
+    let listing = run.map_err(|why| format!("smbutil {why}"))?;
+    smb_file_ids(&String::from_utf8_lossy(&listing), source)
+}
+
+/// Apple's `statshares` table, as smbutil prints it (`SMBClient`
+/// `smbutil/statshares.c`: `print_header`, `print_footer`, `print_delimiter`
+/// and `interpret_and_display`): a rule of 98 `=`, the column titles and
+/// another rule above the shares; a share's name in a 30-column field on its
+/// own line; each attribute after 30 spaces, its name in a 30-column field
+/// before its value; shares apart by a rule of 98 `-`; and that rule last.
+#[cfg(any(target_os = "macos", test))]
+const STATSHARES_COLUMN: usize = 30;
+#[cfg(any(target_os = "macos", test))]
+const STATSHARES_RULE: usize = 98;
+
+/// Whether `smbutil statshares -m` reports that the server keeps file IDs,
+/// taken only when the listing is about the share `source` (the mount's
+/// `f_mntfromname`) names: one share, whose `SERVER_NAME` and name are the
+/// held server and share, compared without case. smbutil prints the share
+/// name with its escapes decoded once (`get_share_name`), so the held name is
+/// decoded once to compare, and the printed one is taken as it reads.
+///
+/// # Errors
+/// The listing is not Apple's table, or names another share, or none.
 #[cfg(any(target_os = "macos", test))]
 fn smb_file_ids(listing: &str, source: &str) -> Result<bool, String> {
+    let rule = |line: &str, mark: char| {
+        line.len() == STATSHARES_RULE && line.chars().all(|found| found == mark)
+    };
+    let title =
+        format!("{:<width$}{:<width$}VALUE", "SHARE", "ATTRIBUTE TYPE", width = STATSHARES_COLUMN);
+    let lines: Vec<&str> = listing.lines().filter(|line| !line.is_empty()).collect();
+    let [top, titles, under, body @ .., bottom] = lines.as_slice() else {
+        return Err("smbutil printed no share table".into());
+    };
+    if !rule(top, '=') || *titles != title || !rule(under, '=') || !rule(bottom, '-') {
+        return Err("smbutil printed no share table".into());
+    }
+    let indent = " ".repeat(STATSHARES_COLUMN);
     let mut shares = Vec::new();
     let (mut server, mut file_ids) = (None, false);
-    for line in listing.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('=') || trimmed.starts_with("SHARE ") {
+    for line in body {
+        if rule(line, '-') {
             continue;
         }
-        if !line.starts_with(char::is_whitespace) {
-            shares.push(trimmed.to_owned());
+        let Some(attribute) = line.strip_prefix(&indent) else {
+            // shortcut: a share name's own trailing spaces read as the
+            // field's padding; Windows and Samba refuse such names anyway.
+            shares.push(line.trim_end_matches(' '));
             continue;
+        };
+        if shares.is_empty() {
+            return Err("smbutil lists an attribute before any share".into());
         }
-        let mut words = trimmed.split_whitespace();
-        match words.next() {
-            Some("SERVER_NAME") => server = Some(words.collect::<Vec<_>>().join(" ")),
-            Some("FILE_IDS_SUPPORTED") => {
-                file_ids = words.next().is_some_and(|value| value.eq_ignore_ascii_case("true"));
-            }
+        let (name, value) = attribute.split_once(' ').unwrap_or((attribute, ""));
+        let value = value.trim();
+        match name {
+            "SERVER_NAME" => server = Some(value),
+            "FILE_IDS_SUPPORTED" => file_ids = value.eq_ignore_ascii_case("true"),
             _ => {}
         }
     }
@@ -808,38 +848,57 @@ fn smb_file_ids(listing: &str, source: &str) -> Result<bool, String> {
         return Err(format!("smbutil lists {} shares for the mount", shares.len()));
     };
     let server = server.ok_or("smbutil names no server for the mount")?;
-    let listed =
-        share_address("smb", &format!("//{}/{}", percent_decoded(&server), percent_decoded(share)));
-    let held = share_address("smb", &percent_decoded(source));
-    if listed.is_none() || listed != held {
+    let listed = (server.to_lowercase(), share.to_lowercase());
+    let held = held_smb_share(source);
+    if held.as_ref() != Some(&listed) {
+        let (server, share) = held.unwrap_or_default();
         return Err(format!(
-            "smbutil describes {}, the held mount is {}",
-            listed.as_deref().unwrap_or("?"),
-            held.as_deref().unwrap_or("?")
+            "smbutil describes //{}/{}, the held mount is //{server}/{share}",
+            listed.0, listed.1
         ));
     }
     Ok(file_ids)
 }
 
-/// `text` with its `%XX` escapes decoded; an invalid escape stays as it is.
+/// The server and share an SMB mount's `f_mntfromname`
+/// (`//user;domain@server/share/submount`) names, lower case, as smbutil
+/// reads them: the share is the path's first part, its escapes decoded once.
+#[cfg(any(target_os = "macos", test))]
+fn held_smb_share(source: &str) -> Option<(String, String)> {
+    let (authority, path) = source.strip_prefix("//")?.split_once('/')?;
+    let server = authority.rsplit_once('@').map_or(authority, |(_, server)| server);
+    let share = path.split('/').next()?;
+    if server.is_empty() || share.is_empty() {
+        return None;
+    }
+    Some((
+        percent_decoded(server).to_lowercase(),
+        percent_decoded(share).trim_end_matches(' ').to_lowercase(),
+    ))
+}
+
+/// `text` with its `%XX` escapes decoded, as `CFURLCreateStringByReplacingPercentEscapes`
+/// decodes them for smbutil: when an escape is invalid or the bytes are not
+/// UTF-8, it decodes nothing, and smbutil keeps the name as it was.
 #[cfg(any(target_os = "macos", test))]
 fn percent_decoded(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        let hex = bytes.get(i + 1..i + 3).and_then(|pair| std::str::from_utf8(pair).ok());
-        if let Some(byte) =
-            hex.filter(|_| bytes[i] == b'%').and_then(|pair| u8::from_str_radix(pair, 16).ok())
-        {
-            out.push(byte);
-            i += 3;
-        } else {
+        if bytes[i] != b'%' {
             out.push(bytes[i]);
             i += 1;
+            continue;
         }
+        let hex = bytes.get(i + 1..i + 3).and_then(|pair| std::str::from_utf8(pair).ok());
+        let Some(byte) = hex.and_then(|pair| u8::from_str_radix(pair, 16).ok()) else {
+            return text.to_owned();
+        };
+        out.push(byte);
+        i += 3;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
 }
 
 /// An external, ejectable or removable-media disk reads removable. A mounted
@@ -1528,29 +1587,88 @@ mod tests {
         assert_eq!(share_address("smb", "//@/x"), None);
     }
 
-    const STATSHARES: &str = "==========\nSHARE   ATTRIBUTE TYPE   VALUE\n==========\n\
-                              My Captures\n  SERVER_NAME   NAS.local\n  \
-                              FILE_IDS_SUPPORTED   TRUE\n";
+    /// `smbutil statshares` as Apple prints it (`SMBClient` `smbutil/statshares.c`
+    /// @ 99da2d9a, `print_header`, `interpret_and_display`, `print_footer`);
+    /// the first share's attributes are a real capture,
+    /// lists.samba.org/archive/samba/2017-November/212000.html.
+    /// Field padding included; see testdata/smbutil/README.md.
+    const STATSHARES: &str = include_str!("testdata/smbutil/statshares-m-footer.txt");
+    const STATSHARES_TWO: &str = include_str!("testdata/smbutil/statshares-a-two-shares.txt");
+    const STATSHARES_SPACE: &str = include_str!("testdata/smbutil/statshares-m-space.txt");
+    const STATSHARES_PERCENT: &str = include_str!("testdata/smbutil/statshares-m-percent.txt");
 
     #[test]
     fn smb_servers_qualify_folders_only_when_they_report_file_ids() {
-        let source = "//astro@nas.local/my%20captures";
-        assert_eq!(smb_file_ids(STATSHARES, source), Ok(true));
-        assert_eq!(smb_file_ids(&STATSHARES.replace("TRUE", "FALSE"), source), Ok(false));
-        assert_eq!(smb_file_ids("My Captures\n  SERVER_NAME nas.local\n", source), Ok(false));
+        // Apple's footer closes every listing; it is not another share.
+        assert_eq!(smb_file_ids(STATSHARES, "//astro@Server.lan/test-share"), Ok(true));
+        assert_eq!(smb_file_ids(STATSHARES_SPACE, "//astro@nas.local/my%20captures"), Ok(true));
+        assert_eq!(
+            smb_file_ids(STATSHARES_SPACE, "//guest;WORK@NAS.local/My%20Captures/sub"),
+            Ok(true),
+            "user, domain, case and a submount do not change the share"
+        );
+        assert_eq!(
+            smb_file_ids(STATSHARES_PERCENT, "//astro@nas.local/Flats%2525"),
+            Ok(false),
+            "no FILE_IDS_SUPPORTED line is a server without file IDs"
+        );
+    }
+
+    #[test]
+    fn smb_share_names_are_decoded_once_on_the_held_side() {
+        // The share is literally `Flats%25`: the mount spells it `Flats%2525`,
+        // smbutil prints it decoded once.
+        assert_eq!(smb_file_ids(STATSHARES_PERCENT, "//nas.local/Flats%2525"), Ok(false));
+        let refused = smb_file_ids(STATSHARES_PERCENT, "//nas.local/Flats%25").unwrap_err();
+        assert!(refused.contains("describes //nas.local/flats%25"), "{refused}");
+        assert!(refused.contains("held mount is //nas.local/flats%"), "{refused}");
+        // The review's case: a share literally named `My%20Captures`.
+        let literal = STATSHARES_SPACE.replace("My Captures  ", "My%20Captures");
+        assert_eq!(smb_file_ids(&literal, "//nas.local/My%2520Captures"), Ok(true));
+        assert!(smb_file_ids(&literal, "//nas.local/My%20Captures").is_err());
+        assert!(smb_file_ids(STATSHARES_SPACE, "//nas.local/My%2520Captures").is_err());
+        // smbutil keeps a name whose escapes do not decode as it is.
+        assert_eq!(percent_decoded("a%20b"), "a b");
+        assert_eq!(percent_decoded("a%20b%zz"), "a%20b%zz");
+        assert_eq!(percent_decoded("a%2"), "a%2");
+        assert_eq!(percent_decoded("a%ff"), "a%ff", "not UTF-8");
     }
 
     #[test]
     fn an_smb_answer_about_another_share_is_refused() {
         // The mount name now holds another server's share, or another share.
         for held in ["//astro@other.local/My%20Captures", "//astro@nas.local/Darks"] {
-            let refused = smb_file_ids(STATSHARES, held).unwrap_err();
-            assert!(refused.contains("smbutil describes smb://nas.local/my captures"), "{refused}");
+            let refused = smb_file_ids(STATSHARES_SPACE, held).unwrap_err();
+            assert!(refused.contains("smbutil describes //nas.local/my captures"), "{refused}");
         }
-        assert!(smb_file_ids("  SERVER_NAME nas.local\n", "//nas.local/x").is_err(), "no share");
-        let two = format!("{STATSHARES}Darks\n  SERVER_NAME nas.local\n");
-        assert!(smb_file_ids(&two, "//nas.local/My%20Captures").is_err(), "two shares");
-        assert_eq!(percent_decoded("a%20b%zz%4"), "a b%zz%4");
+        let two = smb_file_ids(STATSHARES_TWO, "//server.lan/test-share").unwrap_err();
+        assert_eq!(two, "smbutil lists 2 shares for the mount");
+        assert!(smb_file_ids(STATSHARES, "server.lan:/test-share").is_err(), "not an SMB name");
+    }
+
+    #[test]
+    fn a_failed_or_unreadable_smb_answer_refuses_the_probe() {
+        let held = "//server.lan/test-share";
+        for why in ["did not answer within 10 s", "could not start: denied", "exited with 64"] {
+            assert_eq!(smb_answer(Err(why.into()), held), Err(format!("smbutil {why}")));
+        }
+        assert_eq!(smb_answer(Ok(STATSHARES.into()), held), Ok(true));
+        // Not Apple's table: no header, no footer, cut short, attributes first.
+        let (half, _) = STATSHARES.split_at(STATSHARES.len() / 2);
+        let bare = "test-share\n  SERVER_NAME server.lan\n  FILE_IDS_SUPPORTED TRUE\n";
+        let rules = STATSHARES
+            .lines()
+            .filter(|line| !line.starts_with("test-share"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for listing in ["", "garbage\n", bare, half, rules.as_str()] {
+            assert!(smb_answer(Ok(listing.into()), held).is_err(), "{listing:?}");
+        }
+        let orphan = STATSHARES.replacen("test-share", &" ".repeat(STATSHARES_COLUMN), 1);
+        assert!(smb_file_ids(&orphan, held).is_err(), "an attribute before any share");
+        // A share named like the column titles is still a share.
+        let titled = STATSHARES.replacen("test-share", "SHARE X", 1);
+        assert_eq!(smb_file_ids(&titled, "//server.lan/SHARE%20X"), Ok(true));
     }
 
     #[test]
