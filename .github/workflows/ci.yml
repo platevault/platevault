@@ -743,9 +743,8 @@ jobs:
           # gh-runner-pool-select App (Self-hosted runners: read)
           app-client-id: Iv23liL0O77mmlrJuQgw
           app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
-          # No pool-x86-large runner is registered in this org yet, so the heavy
-          # class uses pool-x86 too (gh api orgs/platevault/actions/runners).
-          labels: self-hosted, linux, x64, pool-x86
+          # gh api orgs/platevault/actions/runners lists pool-x86-large runners.
+          labels: self-hosted, linux, x64, pool-x86-large
           fallback: ubuntu-latest
           min-idle: 6
 
