@@ -205,7 +205,7 @@ async fn rescan_never_reports_trashed_missing() {
     let partial = scan_with(&catalog, &fx, &location, &[], vec![issue], ScanState::Partial).await;
     assert_eq!(partial.state, ScanState::Partial);
     assert_eq!(catalog.asset(rejected.id).await.unwrap().availability, Availability::Trashed);
-    let frames = catalog.trashed_assets(&TrashedQuery::default()).await.unwrap();
+    let frames = catalog.trashed_assets(&TrashedQuery::default()).await.unwrap().rows;
     assert_eq!(frames.iter().map(|frame| frame.asset.id).collect::<Vec<_>>(), [rejected.id]);
     catalog.close().await.unwrap();
 }
@@ -241,7 +241,7 @@ async fn put_back_and_rescan_returns_unusable_and_keeps_episode() {
     assert_eq!(returned.availability, Availability::Available);
     assert_eq!(returned.applicable_quality(), ApplicableQuality::Unusable);
     assert_eq!(returned.quality, Quality::Unusable);
-    assert!(catalog.trashed_assets(&TrashedQuery::default()).await.unwrap().is_empty());
+    assert!(catalog.trashed_assets(&TrashedQuery::default()).await.unwrap().rows.is_empty());
     assert!(sessions(&catalog, &trashed_filter()).await.is_empty());
 
     let history = catalog.trash_episodes(rejected.id).await.unwrap();
@@ -284,7 +284,7 @@ async fn different_bytes_after_put_back_read_changed_content() {
         ApplicableQuality::ChangedContent { previous: Quality::Unusable }
     );
     assert_eq!(returned.observation_revision, rejected.observation_revision + 1);
-    assert!(catalog.trashed_assets(&TrashedQuery::default()).await.unwrap().is_empty());
+    assert!(catalog.trashed_assets(&TrashedQuery::default()).await.unwrap().rows.is_empty());
     let history = catalog.trash_episodes(rejected.id).await.unwrap();
     assert_eq!(history.len(), 1);
     assert!(history[0].put_back_at.is_some());
@@ -374,7 +374,7 @@ async fn sessions_trashed_filter_lists_last_observed_metadata_and_operation() {
     let latest = [&first.last_observed_at, &second.last_observed_at].into_iter().max().cloned();
     assert_eq!(listed[0].last_observed_at, latest);
 
-    let frames = catalog.trashed_assets(&TrashedQuery::default()).await.unwrap();
+    let frames = catalog.trashed_assets(&TrashedQuery::default()).await.unwrap().rows;
     assert_eq!(frames.len(), 2, "{frames:?}");
     for (decided, sha256) in [(&first, &shas[0]), (&second, &shas[1])] {
         let frame = frames.iter().find(|frame| frame.asset.id == decided.id).unwrap();
@@ -390,14 +390,18 @@ async fn sessions_trashed_filter_lists_last_observed_metadata_and_operation() {
         assert_eq!(frame.episode.put_back_at, None);
     }
     let of_session = TrashedQuery { session_id: Some(session.id), ..TrashedQuery::default() };
-    assert_eq!(catalog.trashed_assets(&of_session).await.unwrap().len(), 2);
+    assert_eq!(catalog.trashed_assets(&of_session).await.unwrap().rows.len(), 2);
     let other = TrashedQuery { session_id: Some(Uuid::new_v4()), ..TrashedQuery::default() };
-    assert!(catalog.trashed_assets(&other).await.unwrap().is_empty());
-    let paged = TrashedQuery { offset: 1, limit: 1, ..TrashedQuery::default() };
-    assert_eq!(catalog.trashed_assets(&paged).await.unwrap().len(), 1);
-    // `every` ignores the page: the whole set from one read.
-    let every = TrashedQuery { every: true, ..paged };
-    assert_eq!(catalog.trashed_assets(&every).await.unwrap().len(), 2);
+    assert!(catalog.trashed_assets(&other).await.unwrap().rows.is_empty());
+    // A page of one, then the cursor reads the other: newest trash first.
+    let paged = TrashedQuery { limit: 1, ..TrashedQuery::default() };
+    let first_page = catalog.trashed_assets(&paged).await.unwrap();
+    assert_eq!(first_page.rows.len(), 1);
+    let rest = TrashedQuery { after: first_page.next, ..paged };
+    let second_page = catalog.trashed_assets(&rest).await.unwrap();
+    assert_eq!(second_page.rows.len(), 1);
+    assert_eq!(second_page.next, None);
+    assert_ne!(first_page.rows[0].asset.id, second_page.rows[0].asset.id);
 
     let live = sessions(&catalog, &SessionQuery::default()).await;
     assert_eq!(live[0].asset_count, 1);

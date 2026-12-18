@@ -343,12 +343,9 @@ async fn the_page_is_cut_after_every_narrowing() {
     let first = w.browse(esprit.clone()).await;
     assert_eq!(w.indexes(&first), [9, 8]);
     assert_eq!(first.total, 3);
-    let second = w.browse(SessionBrowseQuery { offset: 2, ..esprit.clone() }).await;
+    let second = w.browse(SessionBrowseQuery { after: first.next.clone(), ..esprit.clone() }).await;
     assert_eq!(w.indexes(&second), [7]);
-    // `every` reads the whole matched set in order, whatever the page asks.
-    let every = w.browse(SessionBrowseQuery { every: true, offset: 1, ..esprit }).await;
-    assert_eq!(w.indexes(&every), [9, 8, 7]);
-    assert_eq!(every.total, 3);
+    assert_eq!((second.total, second.next), (3, None), "the cursor reads on to the end");
 }
 
 #[tokio::test]

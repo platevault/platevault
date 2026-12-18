@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use contracts_core::captures::NewCaptures;
 use persistence_library::{
-    CorrectionPreview, LocationFailure, SessionFilter, SessionQuery, SessionSummary, TrashedAsset,
+    CorrectionPreview, LocationFailure, SessionFilter, SessionQuery, SessionSummary, TrashedPage,
     TrashedQuery,
 };
 use platevault_core::library::{ConfirmedCorrection, InventoryProbe, Library, LibrarySession};
@@ -203,20 +203,23 @@ pub async fn library_list_sessions(
         .map_err(fail(location_id))
 }
 
-/// One session's Trashed frames, newest trash first, all from one snapshot:
-/// each kept record with its last-observed metadata and the operation that
-/// trashed it (LIB-FR-18, LIB-AC-19).
+/// One page of a session's Trashed frames, newest trash first, from one
+/// snapshot: each kept record with its last-observed metadata and the
+/// operation that trashed it (LIB-FR-18, LIB-AC-19). `after` is the page
+/// before's `next` cursor; `limit` is capped at the library's page cap.
 ///
 /// # Errors
-/// `PersistenceFailure` when the catalog cannot be read.
+/// `InvalidInput` for an unknown cursor; `PersistenceFailure` when the catalog
+/// cannot be read.
 #[tauri::command]
 #[specta::specta]
 pub async fn library_trashed_assets(
     library: State<'_, Arc<Library>>,
     session_id: Uuid,
-) -> Reply<Vec<TrashedAsset>> {
-    let query =
-        TrashedQuery { session_id: Some(session_id), every: true, ..TrashedQuery::default() };
+    after: Option<String>,
+    limit: u32,
+) -> Reply<TrashedPage> {
+    let query = TrashedQuery { session_id: Some(session_id), after, limit };
     library.catalog().trashed_assets(&query).await.map_err(fail(Some(session_id)))
 }
 

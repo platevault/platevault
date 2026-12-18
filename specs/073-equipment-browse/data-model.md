@@ -35,8 +35,8 @@ The browse read derives session-owned issues in its own transaction (EQB-FR-16).
 | `search` | `String \| null` | Trimmed, case-insensitive substring (EQB-FR-10). Blank is no search. |
 | `sort` | `SessionSort` | Column and direction. Default: `night`, descending, today's order. |
 | `group` | `SessionGroup` | `none`, `night` or `rig`. |
-| `offset`, `limit` | `u32` | Cut after every narrowing, the group order and the sort (EQB-FR-03). `limit` is capped at `MAX_PAGE` (`lib.rs:146`). |
-| `every` | `bool` (default `false`) | Every match, in order, from the one read transaction; `offset` and `limit` are ignored. Pending work and the rows' Library membership read this way, so a write between two page reads cannot skip a match. |
+| `after` | `String \| null` (default `null`) | Keyset cursor: the `next` of the page before; `null` reads the first page. See Paging below. |
+| `limit` | `u32` | Page size, cut after every narrowing, the group order and the sort (EQB-FR-03). `0`, or past `MAX_PAGE` (`lib.rs:184`), reads `MAX_PAGE`. |
 
 ### `RigFacet` (new)
 
@@ -59,7 +59,22 @@ The browse read derives session-owned issues in its own transaction (EQB-FR-16).
 - `session` orders by night, filter, exposure, then framing ordinal. These are the parts of the label, never its localized text.
 - `rig` orders by current name, then id. No rig comes last in both directions.
 
-Every tie falls back to the default order (newest night first), then session id, so a page boundary is stable.
+Every tie falls back to the default order (newest night first, then the listing order: `date_basis` newest first, then the capture key), then session id. That is a total order, so a page boundary is stable.
+
+### Paging
+
+The browse pages by keyset cursor, never by offset. A page is the matches strictly after the cursor in the total order, at most `limit`. `next` is the cursor of the page's last row, `null` on the last page. The cursor is opaque and belongs to the query that returned it; an unknown cursor is `InvalidInput`.
+
+The contract of a walk (first page, then `next` until `null`):
+
+- A session matched for the whole walk is read exactly once.
+- A session that leaves the set after it was read shifts nothing.
+- A session that joins ahead of the cursor shows on the next walk; one that joins behind it shows on this one.
+- A session whose own sort value changes mid-walk may cross the cursor.
+
+Whole-set readers (Pending work, the rows' Library membership, Home's and Sessions' needs-calibration list, the Needs review queue) walk every page. Their `total` is the rows they read; `groups` and `facets` are the last page's. A write that lands mid-walk refreshes these reads, so the next walk picks up what this one missed.
+
+`library_trashed_assets(sessionId, after, limit)` pages one session's Trashed frames the same way, over (`trashed_at`, episode id) newest first, and returns `TrashedPage { rows, next }`. A frame trashed mid-walk sorts first, so it shows on the next walk.
 
 ## Response
 
@@ -71,8 +86,9 @@ Every tie falls back to the default order (newest night first), then session id,
 | `total` | `u64` | Size of the matched set. |
 | `groups` | `GroupTotal[]` | Empty for `group = none`. One entry per group in the matched set, in group order, each counted over the whole matched set. |
 | `facets` | `SessionFacets` | Every facet count (EQB-FR-04). |
+| `next` | `String \| null` | The cursor of the page after this one; `null` on the last page. |
 
-All four fields come from one read transaction on `Catalog::reader` (EQB-FR-16).
+`rows`, `total`, `groups` and `facets` come from one read transaction on `Catalog::reader` (EQB-FR-16).
 
 ### `GroupTotal` (new)
 

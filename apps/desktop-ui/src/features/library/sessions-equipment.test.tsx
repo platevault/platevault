@@ -90,9 +90,12 @@ function browseOf(fixtures: Fixture[], query: SessionBrowseQuery): SessionBrowse
   }
   const inScope = (f: Fixture) => found(f) && listed(f) && issued(f)
   const rigCount = (rig: SessionRig | null) => selected.filter((f) => inScope(f) && (rig ? f.rig?.equipmentId === rig.equipmentId : f.rig === null)).length
+  const start = query.after ? ordered.findIndex((f) => f.id === query.after) + 1 : 0
+  const page = ordered.slice(start, start + (query.limit === 0 ? 1000 : query.limit))
   return {
-    rows: (query.every ? ordered : ordered.slice(query.offset, query.offset + query.limit)).map(summary),
+    rows: page.map(summary),
     total: ordered.length,
+    next: start + page.length < ordered.length ? (page.at(-1)?.id ?? null) : null,
     groups,
     facets: {
       status: { all: count(null), needsReview: count("needs_review"), needsTarget: count("needs_target"), notInAnyProject: count("not_in_any_project"), needsCalibration: count("needs_calibration"), trashed: count("trashed") },
@@ -252,17 +255,17 @@ describe("Sessions › Rig facet (EQB US1)", () => {
 
   it("shows every row the library returns and narrows none itself (EQB-FR-03)", async () => {
     // The answer ignores the search: the page still lists both rows, and sends the text.
-    library([], () => ({ rows: [summary(fx("one", RED)), summary(fx("two", ESP))], total: 2, groups: [], facets: { status: { all: 2, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0 }, rig: [{ equipmentId: "11111111-1111-4111-8111-111111111111", name: "RedCat 51", count: 2 }, { equipmentId: "22222222-2222-4222-8222-222222222222", name: "Esprit 100", count: 0 }], withIssues: 0 } }))
+    library([], () => ({ rows: [summary(fx("one", RED)), summary(fx("two", ESP))], total: 2, groups: [], facets: { status: { all: 2, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0 }, rig: [{ equipmentId: "11111111-1111-4111-8111-111111111111", name: "RedCat 51", count: 2 }, { equipmentId: "22222222-2222-4222-8222-222222222222", name: "Esprit 100", count: 0 }], withIssues: 0 }, next: null }))
     renderAt("/sessions?q=zzz&rig=11111111-1111-4111-8111-111111111111")
     await waitFor(() => expect(dataRows()).toHaveLength(2))
     expect(main()).toMatchObject({ search: "zzz", rig: { equipmentIds: ["11111111-1111-4111-8111-111111111111"] } })
   })
 
   it("asks the library for a rig's sessions, first page, and shows what it returns (EQB-AC-03)", async () => {
-    library([], () => ({ rows: Array.from({ length: 12 }, (_, i) => summary(fx(`esp-${i}`, ESP))), total: 40, groups: [], facets: { status: { all: 40, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0 }, rig: [{ equipmentId: "22222222-2222-4222-8222-222222222222", name: "Esprit 100", count: 40 }], withIssues: 0 } }))
+    library([], () => ({ rows: Array.from({ length: 12 }, (_, i) => summary(fx(`esp-${i}`, ESP))), total: 40, groups: [], facets: { status: { all: 40, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0 }, rig: [{ equipmentId: "22222222-2222-4222-8222-222222222222", name: "Esprit 100", count: 40 }], withIssues: 0 }, next: null }))
     renderAt("/sessions?rig=22222222-2222-4222-8222-222222222222")
     await waitFor(() => expect(dataRows()).toHaveLength(12))
-    expect(main()).toMatchObject({ rig: { equipmentIds: ["22222222-2222-4222-8222-222222222222"] }, offset: 0, limit: 500 })
+    expect(main()).toMatchObject({ rig: { equipmentIds: ["22222222-2222-4222-8222-222222222222"] }, after: null, limit: 500 })
   })
 })
 
@@ -314,7 +317,7 @@ describe("Sessions › Rig column and sort (EQB US2)", () => {
   })
 
   it("keeps the library's order when the rows arrive in an order the column's own values would reorder", async () => {
-    library([], () => ({ rows: [summary(fx("z", RED)), summary(fx("a", ESP))], total: 2, groups: [], facets: { status: { all: 2, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0 }, rig: [], withIssues: 0 } }))
+    library([], () => ({ rows: [summary(fx("z", RED)), summary(fx("a", ESP))], total: 2, groups: [], facets: { status: { all: 2, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0 }, rig: [], withIssues: 0 }, next: null }))
     const { user } = renderAt("/sessions")
     await waitFor(() => expect(dataRows()).toHaveLength(2))
     await user.click(within(screen.getByRole("columnheader", { name: new RegExp(m.sessions_column_rig()) })).getByRole("button"))
@@ -342,6 +345,7 @@ describe("Sessions › Group by Rig and search (EQB US2)", () => {
         { key: null, count: 19 },
       ],
       facets: { status: { all: 620, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0 }, rig: [], withIssues: 0 },
+      next: null,
     }))
     const { user, router } = renderAt("/sessions")
     await waitFor(() => expect(dataRows()).toHaveLength(3))
@@ -384,6 +388,7 @@ describe("Sessions › Group by Rig and search (EQB US2)", () => {
       total: 1,
       groups: [{ key: "11111111-1111-4111-8111-111111111111", count: 1 }],
       facets: { status: { all: 1, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0 }, rig: [{ equipmentId: "11111111-1111-4111-8111-111111111111", name: "RedCat 51 v2", count: 1 }], withIssues: 0 },
+      next: null,
     }))
     const { user } = renderAt("/sessions?group=rig")
     const table = await screen.findByRole("table")
@@ -535,16 +540,16 @@ describe("Sessions › nothing is cut at 500 or lost from Trashed (r3)", () => {
     expect(await screen.findByRole("menuitem", { name: /^Restore issue/ })).toBeInTheDocument()
   })
 
-  it("lists all 501 Pending work matches from one whole-set read", async () => {
+  it("lists all 501 Pending work matches by walking the library's cursor", async () => {
     const all = Array.from({ length: 501 }, (_, i) => fx(uuid(i + 1), RED))
     const pending = (f: Fixture) => ({ session: summary(f), actions: [] })
     library(all, undefined, (command) => (command === "home_dashboard" ? { topLine: { needsTarget: 501, notInAnyProject: 0, needsCalibration: 0 }, newSessions: { needsTarget: all.map(pending), notInProject: [], unreviewed: [], readyToAdd: [] } } : undefined))
     renderAt("/sessions?pending=1")
     expect(await screen.findByText(new RegExp(m.sessions_light_count({ count: 501 })))).toBeInTheDocument()
-    // The table is virtualised: the summary and the one whole-set read prove all 501 were read.
+    // The table is virtualised: the summary and the cursor walk prove all 501 were read.
     const table = sent.filter((q) => q.sort !== undefined)
-    expect(table.some((q) => q.every === true)).toBe(true)
-    expect(table.some((q) => q.offset > 0)).toBe(false)
+    expect(table.some((q) => typeof q.after === "string")).toBe(true)
+    expect(table.some((q) => "offset" in q || "every" in q)).toBe(false)
   })
 
   it("shows a Trashed session's frames with their last-observed metadata and trashing operations, and no other rig's", async () => {
@@ -557,7 +562,7 @@ describe("Sessions › nothing is cut at 500 or lost from Trashed (r3)", () => {
     library([fx("t", RED, { trashedOnly: true }), fx("te", ESP, { trashedOnly: true })], undefined, (command, args) => {
       if (command !== "library_trashed_assets") return undefined
       const { sessionId } = args as { sessionId: string }
-      return frames.filter((f) => f.sessionId === sessionId)
+      return { rows: frames.filter((f) => f.sessionId === sessionId), next: null }
     })
     const { user } = renderAt(`/sessions?filter=trashed&rig=${RED.equipmentId}`)
     await waitFor(() => expect(dataRows()).toHaveLength(1))

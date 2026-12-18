@@ -22,7 +22,7 @@
  * is the one.
  */
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query"
+import { keepPreviousData, useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { Layers } from "lucide-react"
 import type { ArchiveProgress, ExpectedSession, IssueSeverity, LibraryCleanupReport, SessionBrowseQuery, SessionSortColumn, SessionSummary, TrashedAsset_Serialize } from "@/api/ipc"
@@ -46,7 +46,7 @@ import { readError } from "./parts"
 import { LibraryCleanupDialog, useCleanupReport } from "./library-cleanup"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { pendingSessionIds } from "./pending-work"
-import { allSessionsBrowseQuery, dashboardQuery, lastScanQuery, locationsQuery, type SessionsBrowse, sessionsBrowseQuery, sessionQuery, trashedAssetsQuery } from "./queries"
+import { allSessionsBrowseQuery, dashboardQuery, lastScanQuery, locationsQuery, type SessionsBrowse, sessionsBrowseQuery, sessionQuery, trashedFramesQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 
 /** The Status facet's values, as `?filter=` carries them, and the library filter each reads. */
@@ -103,10 +103,11 @@ const SORT_COLUMNS: readonly SessionSortColumn[] = ["session", "night", "filter"
 /** Newest night first: the library's own default order. */
 const DEFAULT_SORT: TableSort = { columnId: "night", direction: "desc" }
 
-/** One session's Trashed frames (LIB-AC-19): the file, its last-observed metadata and the operation that trashed it. */
+/** One session's Trashed frames (LIB-AC-19): the file, its last-observed metadata and the operation that trashed it. A page at a time; More reads the next. */
 function TrashedFrames({ sessionId, label }: { sessionId: string; label: string }) {
   const m = useMessages()
-  const read = useQuery(trashedAssetsQuery(sessionId))
+  const read = useInfiniteQuery(trashedFramesQuery(sessionId))
+  const frames = read.data?.pages.flatMap((page) => page.rows) ?? []
   const columns: Column<TrashedAsset_Serialize>[] = [
     { id: "file", header: m.sessions_trashed_file(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (t) => t.asset.relativePath.display, cell: (t) => t.asset.relativePath.display },
     { id: "filter", header: m.run_field_filter(), sortValue: (t) => t.asset.observed.filter ?? "", cell: (t) => t.asset.observed.filter ?? "–" },
@@ -116,15 +117,18 @@ function TrashedFrames({ sessionId, label }: { sessionId: string; label: string 
     { id: "operation", header: m.sessions_trashed_operation(), truncate: true, sortValue: (t) => t.episode.storageOperationId, cell: (t) => t.episode.storageOperationId },
   ]
   return (
-    <DataTable
-      label={label}
-      rows={read.data ?? []}
-      columns={columns}
-      getRowId={(t) => t.asset.id}
-      scroll="none"
-      loading={read.isPending}
-      error={read.error ? { message: readError(m, read.error), onRetry: () => void read.refetch() } : undefined}
-    />
+    <>
+      <DataTable
+        label={label}
+        rows={frames}
+        columns={columns}
+        getRowId={(t) => t.asset.id}
+        scroll="none"
+        loading={read.isPending}
+        error={read.error ? { message: readError(m, read.error), onRetry: () => void read.refetch() } : undefined}
+      />
+      {read.hasNextPage ? <ActionButton size="xs" action={{ id: `trashed-more-${sessionId}`, label: m.common_more(), run: () => void read.fetchNextPage() }} /> : null}
+    </>
   )
 }
 
@@ -178,7 +182,10 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
     sort: { column: SORT_COLUMNS.find((c) => c === sort.columnId) ?? "night", descending: sort.direction === "desc" },
     group: groupBy,
   }
-  const browse = useQuery({ ...(pending ? allSessionsBrowseQuery(browseArgs) : sessionsBrowseQuery(browseArgs)), enabled: !pending || pendingIds !== null, placeholderData: keepPreviousData })
+  // Pending work walks every page of its set; any other view reads its first page.
+  const firstPage = useQuery({ ...sessionsBrowseQuery(browseArgs), enabled: !pending, placeholderData: keepPreviousData })
+  const walked = useQuery({ ...allSessionsBrowseQuery(browseArgs), enabled: pending && pendingIds !== null, placeholderData: keepPreviousData })
+  const browse = pending ? walked : firstPage
   const issues = useRowIssues()
   const read = browse.data
   // The rows, total, group totals and facet counts are the library's, whatever link narrowed them.

@@ -282,7 +282,7 @@ extern crate self as persistence_library;
 #[path = "../tests/support/mod.rs"]
 mod test_support;
 mod trash;
-pub use trash::{TrashEpisode, TrashedAsset, TrashedFrame, TrashedQuery};
+pub use trash::{TrashEpisode, TrashedAsset, TrashedFrame, TrashedPage, TrashedQuery};
 mod frame_thumbnails;
 mod measurements;
 mod projects;

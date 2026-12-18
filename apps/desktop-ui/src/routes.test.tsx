@@ -16,6 +16,7 @@ import { AppRoot } from "@/app/root"
 import { commandsSent, type ReviewHost, reviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
 import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
+import { browseReply } from "@/test/browse-host"
 
 const TEST_MS = 20_000
 
@@ -78,6 +79,7 @@ function installHost(review: ReviewHost, readiness: () => Readiness) {
     if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
     if (command === "library_list_locations") return []
     if (command === "library_list_sessions") return []
+    if (command === "library_sessions_browse") return browseReply([])
     if (command === "rig_filters_get") return null
     if (command.startsWith("pix_")) return review.handle(command, payload)
     return null

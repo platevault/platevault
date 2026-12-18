@@ -84,14 +84,16 @@ export const commands = {
  */
 "needs_calibration" | null, offset: number, limit: number) => typedError<SessionSummary[], ErrorResponse>(__TAURI_INVOKE("library_list_sessions", { locationId, includeSuperseded, filter, offset, limit })),
 	/**
-	 *  One session's Trashed frames, newest trash first, all from one snapshot:
-	 *  each kept record with its last-observed metadata and the operation that
-	 *  trashed it (LIB-FR-18, LIB-AC-19).
+	 *  One page of a session's Trashed frames, newest trash first, from one
+	 *  snapshot: each kept record with its last-observed metadata and the
+	 *  operation that trashed it (LIB-FR-18, LIB-AC-19). `after` is the page
+	 *  before's `next` cursor; `limit` is capped at the library's page cap.
 	 * 
 	 *  # Errors
-	 *  `PersistenceFailure` when the catalog cannot be read.
+	 *  `InvalidInput` for an unknown cursor; `PersistenceFailure` when the catalog
+	 *  cannot be read.
 	 */
-	libraryTrashedAssets: (sessionId: string) => typedError<TrashedAsset_Serialize[], ErrorResponse>(__TAURI_INVOKE("library_trashed_assets", { sessionId })),
+	libraryTrashedAssets: (sessionId: string, after: string | null, limit: number) => typedError<TrashedPage_Serialize, ErrorResponse>(__TAURI_INVOKE("library_trashed_assets", { sessionId, after, limit })),
 	/**
 	 *  Session assets, observed/effective metadata, associations, lineage and
 	 *  offline target assessments.
@@ -11239,6 +11241,8 @@ export type SessionBrowse = {
 	total: number,
 	groups: GroupTotal[],
 	facets: SessionFacets,
+	/**  The cursor of the page after this one; `None` on the last page. */
+	next: string | null,
 };
 
 /**
@@ -11270,13 +11274,18 @@ export type SessionBrowseQuery = {
 	sort?: SessionSort,
 	group?: SessionGroup,
 	/**
-	 *  Every match, in order, from this one snapshot: `offset` and `limit`
-	 *  are ignored. A reader that needs the whole set (Pending work, the rows'
-	 *  Library membership) asks for it here, because pages read in separate
-	 *  transactions can skip a match that a write moves across a page edge.
+	 *  Keyset paging: the `next` cursor of the page before, `None` for the
+	 *  first page. The page holds the matches strictly after the cursor in the
+	 *  browse's total order (the group, the sort, the default order, then the
+	 *  session id), at most `limit`. A cursor belongs to the query that
+	 *  returned it. There is no offset: a session that leaves the set after it
+	 *  was read never shifts the ones not yet read, so a session matched for
+	 *  the whole walk is read exactly once; one that joins the set ahead of the
+	 *  cursor shows on the next walk, one that joins behind it on this one. A
+	 *  session whose own sort value changes mid-walk may move across the
+	 *  cursor.
 	 */
-	every?: boolean,
-	offset: number,
+	after?: string | null,
 	limit: number,
 };
 
@@ -12899,6 +12908,21 @@ export type TrashedAsset_Serialize = {
 	sessionId: string | null,
 	/**  The open episode. */
 	episode: TrashEpisode,
+};
+
+/**  One page of Trashed frames; `next` reads the page after it, `None` at the end. */
+export type TrashedPage = TrashedPage_Serialize | TrashedPage_Deserialize;
+
+/**  One page of Trashed frames; `next` reads the page after it, `None` at the end. */
+export type TrashedPage_Deserialize = {
+	rows: TrashedAsset_Deserialize[],
+	next: string | null,
+};
+
+/**  One page of Trashed frames; `next` reads the page after it, `None` at the end. */
+export type TrashedPage_Serialize = {
+	rows: TrashedAsset_Serialize[],
+	next: string | null,
 };
 
 /**  Why notification permission is unavailable. */

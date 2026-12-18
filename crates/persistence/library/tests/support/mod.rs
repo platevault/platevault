@@ -21,6 +21,26 @@ use platevault_model::{
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+/// A seeded xorshift64 generator for the paging property tests: no dependency,
+/// and a failing seed replays.
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn next(&mut self) -> u64 {
+        let mut x = self.0.max(1);
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    /// A value in `0..n`; `n` must be above 0.
+    pub fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.next() % u64::try_from(n).unwrap()).unwrap()
+    }
+}
+
 pub fn volume() -> VolumeIdentity {
     VolumeIdentity {
         filesystem: "apfs".into(),

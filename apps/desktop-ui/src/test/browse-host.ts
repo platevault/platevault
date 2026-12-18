@@ -19,43 +19,32 @@ function listed(answer: Answer, query: SessionBrowseQuery, offset: number, limit
   return ((answer("library_list_sessions", { locationId: null, includeSuperseded: false, filter: query.status ?? null, offset, limit }) as SessionSummary[] | null | undefined) ?? []).slice(0, limit)
 }
 
+/** The page after `after` (the last row id read, as a keyset cursor) in `rows`, with the cursor of the page after it. */
+function pageAfter(rows: SessionSummary[], after: string | null | undefined, limit: number): { rows: SessionSummary[]; next: string | null } {
+  const start = after ? rows.findIndex((s) => s.session.id === after) + 1 : 0
+  const page = rows.slice(start, start + (limit === 0 ? PAGE : limit))
+  return { rows: page, next: start + page.length < rows.length ? (page.at(-1)?.session.id ?? null) : null }
+}
+
 /** The `library_sessions_browse` reply for `query`, from `answer`'s `library_list_sessions` and `library_session_filter_counts`. */
 export function browseFrom(answer: Answer, query: SessionBrowseQuery): SessionBrowse {
   const needle = query.search?.trim().toLowerCase() ?? ""
   const picked = query.rig ?? null
   const only = query.sessionIds ?? null
-  const narrowed = needle !== "" || picked !== null || only !== null
   const keep = (s: SessionSummary) =>
     (only === null || only.includes(s.session.id)) &&
     (needle === "" || s.session.key.toLowerCase().includes(needle) || (s.rig?.name.toLowerCase().includes(needle) ?? false)) &&
     (picked === null || (s.rig ? (picked.equipmentIds ?? []).includes(s.rig.equipmentId) : (picked.includeNoRig ?? false)))
-  let rows: SessionSummary[]
-  let total: number
-  if (narrowed) {
-    // A search or a rig narrows the whole list, so every page is read first.
-    const all: SessionSummary[] = []
-    for (;;) {
-      const page = listed(answer, query, all.length, PAGE)
-      all.push(...page)
-      if (page.length < PAGE) break
-    }
-    const matched = all.filter(keep)
-    total = matched.length
-    rows = query.every === true ? matched : matched.slice(query.offset, query.offset + query.limit)
-  } else if (query.every === true) {
-    // One whole-set read: every row the list holds.
-    rows = []
-    for (;;) {
-      const page = listed(answer, query, rows.length, PAGE)
-      rows.push(...page)
-      if (page.length < PAGE) break
-    }
-    total = rows.length
-  } else {
-    rows = listed(answer, query, query.offset, query.limit)
-    // A full page may have more behind it: say so, so a paging reader asks for the next one.
-    total = query.offset + rows.length + (rows.length === query.limit ? 1 : 0)
+  // The whole list, read in the list's own pages, then narrowed and cut after the cursor.
+  const all: SessionSummary[] = []
+  for (;;) {
+    const page = listed(answer, query, all.length, PAGE)
+    all.push(...page)
+    if (page.length < PAGE) break
   }
+  const matched = all.filter(keep)
+  const total = matched.length
+  const { rows, next } = pageAfter(matched, query.after, query.limit)
   const counts = (answer("library_session_filter_counts", {}) ?? {}) as Partial<Record<"needsTarget" | "needsReview" | "notInAnyProject" | "needsCalibration", number>>
   const groups: { key: string | null; count: number }[] = []
   if (query.group === "night" || query.group === "rig") {
@@ -82,6 +71,7 @@ export function browseFrom(answer: Answer, query: SessionBrowseQuery): SessionBr
       rig: [...rigs.values()],
       withIssues: 0,
     },
+    next,
   }
 }
 
@@ -89,7 +79,7 @@ const NO_STATUS = { all: 0, needsTarget: 0, needsReview: 0, notInAnyProject: 0, 
 
 /** A `library_sessions_browse` reply of exactly `rows`, with `over` set on it: what a test says the library answered. */
 export function browseReply(rows: readonly object[], over: Partial<SessionBrowse> = {}): SessionBrowse {
-  return { rows: rows as SessionSummary[], total: rows.length, groups: [], facets: { status: { ...NO_STATUS, all: rows.length }, rig: [], withIssues: 0 }, ...over }
+  return { rows: rows as SessionSummary[], total: rows.length, groups: [], facets: { status: { ...NO_STATUS, all: rows.length }, rig: [], withIssues: 0 }, next: null, ...over }
 }
 
 /** `answer`, with `library_sessions_browse` answered from its `library_list_sessions`. */

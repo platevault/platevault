@@ -11,12 +11,14 @@
  * never from the reply to the write, so a start or a Retry settles from the
  * durable status.
  */
-import { type QueryClient, type QueryKey } from "@tanstack/react-query"
-import { type ActionResult, type ImportListState, type LibraryCommand, type SessionBrowseQuery } from "@/api/ipc"
+import { infiniteQueryOptions, queryOptions, type QueryClient, type QueryKey } from "@tanstack/react-query"
+import { type ActionResult, data, type ImportListState, library, type LibraryCommand, type SessionBrowse, type SessionBrowseQuery } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 
 /** How many sessions one Sessions read lists; the page names the rest it does not show. */
 export const SESSION_PAGE = 500
+/** How many Trashed frames one read lists; More reads the next page. */
+export const TRASHED_PAGE = 500
 
 /** The Sessions filters the library computes (LIB-FR-17, LIB-FR-18), `null` for all light sessions. */
 export type SessionFilter = "needs_target" | "not_in_any_project" | "needs_calibration" | "trashed"
@@ -30,13 +32,37 @@ export const filterCountsQuery = () => libraryQuery("librarySessionFilterCounts"
 export const sessionsPageQuery = (filter: SessionFilter | null, offset: number) => libraryQuery("libraryListSessions", null, false, filter, offset, SESSION_PAGE)
 export const sessionsQuery = (filter: SessionFilter | null) => sessionsPageQuery(filter, 0)
 /** What one Sessions browse read narrows, sorts and groups by: everything but the page (EQB-FR-03). */
-export type SessionsBrowse = Omit<SessionBrowseQuery, "offset" | "limit" | "every">
+export type SessionsBrowse = Omit<SessionBrowseQuery, "after" | "limit">
 /** The Sessions page's one read (EQB-FR-16): its first page, the matched-set total, group totals and every facet count. */
-export const sessionsBrowseQuery = (browse: SessionsBrowse) => libraryQuery("librarySessionsBrowse", { ...browse, offset: 0, limit: SESSION_PAGE })
-/** Every match of `browse`, from one library read (one catalogue snapshot): Pending work and the rows' Library membership hold the whole set, its total, groups and facets agreeing. Pages read one by one could skip a match a write moves across a page edge. */
-export const allSessionsBrowseQuery = (browse: SessionsBrowse) => libraryQuery("librarySessionsBrowse", { ...browse, every: true, offset: 0, limit: 0 })
-/** Every Trashed frame of one session (LIB-AC-19), from one library read. */
-export const trashedAssetsQuery = (sessionId: string) => libraryQuery("libraryTrashedAssets", sessionId)
+export const sessionsBrowseQuery = (browse: SessionsBrowse) => libraryQuery("librarySessionsBrowse", { ...browse, after: null, limit: SESSION_PAGE })
+/**
+ * Every match of `browse`, walked page by page on the library's keyset cursor
+ * (073 data-model, Paging): a session matched for the whole walk is read
+ * exactly once, and one that leaves the set after it was read shifts nothing.
+ * The total is the rows read; groups and facets are the last page's. A write
+ * mid-walk refreshes this read, which picks up what the walk missed.
+ */
+export async function walkSessionsBrowse(browse: SessionsBrowse): Promise<SessionBrowse> {
+  const rows: SessionBrowse["rows"] = []
+  let after: string | null = null
+  for (;;) {
+    const page: SessionBrowse = await data(library.librarySessionsBrowse({ ...browse, after, limit: SESSION_PAGE }))
+    rows.push(...page.rows)
+    if (!page.next) return { ...page, rows, total: rows.length, next: null }
+    after = page.next
+  }
+}
+/** Pending work, the rows' Library membership and the needs-calibration list: every match of `browse` (`walkSessionsBrowse`). */
+export const allSessionsBrowseQuery = (browse: SessionsBrowse) =>
+  queryOptions({ queryKey: [...libraryKey("librarySessionsBrowse"), "walk", browse] as const, queryFn: () => walkSessionsBrowse(browse) })
+/** One session's Trashed frames (LIB-AC-19), a page at a time on the library's keyset cursor; More reads the next. */
+export const trashedFramesQuery = (sessionId: string) =>
+  infiniteQueryOptions({
+    queryKey: libraryKey("libraryTrashedAssets", sessionId),
+    queryFn: ({ pageParam }) => data(library.libraryTrashedAssets(sessionId, pageParam, TRASHED_PAGE)),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.next,
+  })
 export const sessionQuery = (sessionId: string) => libraryQuery("librarySession", sessionId)
 export const admissionQuery = (sessionId: string) => libraryQuery("pixSessionIntake", sessionId)
 export const rigQuery = (equipmentId: string) => libraryQuery("rigFiltersGet", equipmentId)

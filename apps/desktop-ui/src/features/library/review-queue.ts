@@ -6,7 +6,7 @@
  */
 import type { QueryClient } from "@tanstack/react-query"
 import type { SessionSummary } from "@/api/ipc"
-import { admissionQuery, SESSION_PAGE, sessionsPageQuery } from "./queries"
+import { admissionQuery, walkSessionsBrowse } from "./queries"
 import { admissionReadiness } from "./words"
 
 /** Ids in the queue, from the sessions listed and the readiness each one reads; unread ones are not in it. */
@@ -17,19 +17,14 @@ export function queueIds(sessions: readonly SessionSummary[], readiness: readonl
 /** How many admission reads run at once: the queue reads every session, so it does not open them all together. */
 const READ_AT_ONCE = 16
 
-/** Every light session in Sessions order: pages of `SESSION_PAGE` until one comes back short. */
-async function readAllSessions(client: QueryClient): Promise<SessionSummary[]> {
-  const all: SessionSummary[] = []
-  for (;;) {
-    const page = await client.fetchQuery({ ...sessionsPageQuery(null, all.length), staleTime: 0 })
-    all.push(...page)
-    if (page.length < SESSION_PAGE) return all
-  }
+/** Every light session in Sessions order, walked on the library's keyset cursor: one read and removed after it shifts none not yet read (r4 finding 2). */
+async function readAllSessions(): Promise<SessionSummary[]> {
+  return (await walkSessionsBrowse({})).rows
 }
 
 /** The whole queue and the sessions it was read from. A session that cannot be read rejects the read: it is never left out. */
 async function readQueue(client: QueryClient): Promise<{ sessions: SessionSummary[]; ids: string[] }> {
-  const sessions = await readAllSessions(client)
+  const sessions = await readAllSessions()
   const readiness: string[] = []
   for (let i = 0; i < sessions.length; i += READ_AT_ONCE) {
     const chunk = sessions.slice(i, i + READ_AT_ONCE)

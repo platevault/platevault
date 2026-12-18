@@ -135,13 +135,18 @@ pub struct SessionBrowseQuery {
     pub sort: SessionSort,
     #[serde(default)]
     pub group: SessionGroup,
-    /// Every match, in order, from this one snapshot: `offset` and `limit`
-    /// are ignored. A reader that needs the whole set (Pending work, the rows'
-    /// Library membership) asks for it here, because pages read in separate
-    /// transactions can skip a match that a write moves across a page edge.
+    /// Keyset paging: the `next` cursor of the page before, `None` for the
+    /// first page. The page holds the matches strictly after the cursor in the
+    /// browse's total order (the group, the sort, the default order, then the
+    /// session id), at most `limit`. A cursor belongs to the query that
+    /// returned it. There is no offset: a session that leaves the set after it
+    /// was read never shifts the ones not yet read, so a session matched for
+    /// the whole walk is read exactly once; one that joins the set ahead of the
+    /// cursor shows on the next walk, one that joins behind it on this one. A
+    /// session whose own sort value changes mid-walk may move across the
+    /// cursor.
     #[serde(default)]
-    pub every: bool,
-    pub offset: u32,
+    pub after: Option<String>,
     pub limit: u32,
 }
 
@@ -196,6 +201,8 @@ pub struct SessionBrowse {
     pub total: u64,
     pub groups: Vec<GroupTotal>,
     pub facets: SessionFacets,
+    /// The cursor of the page after this one; `None` on the last page.
+    pub next: Option<String>,
 }
 
 impl Catalog {
@@ -302,9 +309,7 @@ where
     let issued = Narrowing { with_issues: true, dismissed: false, ..narrow.clone() };
     let with_issues = count(&members, |s| issued.holds(&facts, s));
 
-    let order: HashMap<Uuid, usize> =
-        selected.iter().enumerate().map(|(index, id)| (*id, index)).collect();
-    let mut matched: Vec<Uuid> = members.into_iter().filter(|s| narrow.holds(&facts, *s)).collect();
+    let matched: Vec<Uuid> = members.into_iter().filter(|s| narrow.holds(&facts, *s)).collect();
     let summary_member = Members::of(query.status);
     let sort_by_summary = matches!(
         query.sort.column,
@@ -316,20 +321,14 @@ where
     if sort_by_summary {
         summaries = summarize(&mut tx, &matched, summary_member).await?;
     }
-    let keys = SortKeys { facts: &facts, order: &order, summaries: &summaries };
-    matched.sort_by(|a, b| keys.compare(query.group, query.sort, *a, *b));
+    let keys = SortKeys { facts: &facts, summaries: &summaries };
+    let mut keyed: Vec<(SortKey, Uuid)> =
+        matched.iter().map(|id| (keys.key(query.group, query.sort, *id), *id)).collect();
+    keyed.sort_by(compare_keys);
+    let matched: Vec<Uuid> = keyed.iter().map(|(_, id)| *id).collect();
     let groups = group_totals(&facts, query.group, &matched);
     let total = u64::try_from(matched.len()).unwrap_or(u64::MAX);
-    let limit = if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) };
-    let page: Vec<Uuid> = if query.every {
-        matched
-    } else {
-        matched
-            .into_iter()
-            .skip(usize::try_from(query.offset).unwrap_or(usize::MAX))
-            .take(usize::try_from(limit).unwrap_or(usize::MAX))
-            .collect()
-    };
+    let (page, next) = page_after(&keyed, query.after.as_deref(), query.limit)?;
     let rows = if sort_by_summary {
         page.iter().filter_map(|id| summaries.remove(id)).collect()
     } else {
@@ -342,7 +341,30 @@ where
         total,
         groups,
         facets: SessionFacets { status, rig: rig_counts, with_issues },
+        next,
     })
+}
+
+/// The page of `keyed` (sorted by [`compare_keys`]) strictly after `after`,
+/// at most `limit` (0 or past the cap reads [`MAX_PAGE`]), with the cursor of
+/// the page after it.
+fn page_after(
+    keyed: &[(SortKey, Uuid)],
+    after: Option<&str>,
+    limit: u32,
+) -> Result<(Vec<Uuid>, Option<String>)> {
+    let limit = usize::try_from(if limit == 0 { MAX_PAGE } else { limit.min(MAX_PAGE) })
+        .unwrap_or(usize::MAX);
+    let start = match after {
+        None => 0,
+        Some(cursor) => {
+            let cursor = decode_cursor(cursor)?;
+            keyed.partition_point(|row| compare_keys(row, &cursor) != std::cmp::Ordering::Greater)
+        }
+    };
+    let end = keyed.len().min(start.saturating_add(limit));
+    let next = (end < keyed.len()).then(|| encode_cursor(&keyed[end - 1]));
+    Ok((keyed[start..end].iter().map(|(_, id)| *id).collect(), next))
 }
 
 fn count(ids: &[Uuid], keep: impl Fn(Uuid) -> bool) -> u64 {
@@ -505,7 +527,7 @@ impl Facts {
         let listed: BTreeSet<Uuid> = live.iter().chain(trashed).copied().collect();
         let mut key_of = HashMap::with_capacity(listed.len());
         let mut text = HashMap::with_capacity(listed.len());
-        let rows = sqlx::query("SELECT id, capture_key, framing FROM sessions")
+        let rows = sqlx::query("SELECT id, capture_key, framing, date_basis FROM sessions")
             .fetch_all(&mut *conn)
             .await?;
         for row in &rows {
@@ -516,9 +538,10 @@ impl Facts {
             let key = CaptureKey(row.try_get("capture_key")?);
             let framing: Option<String> = row.try_get("framing")?;
             let framing: Option<SessionFraming> = framing.as_deref().map(from_json).transpose()?;
-            let parts = KeyParts::of(&key, framing.as_ref());
+            let mut parts = KeyParts::of(&key, framing.as_ref());
+            parts.date_basis = row.try_get("date_basis")?;
             // Fields apart, so a search never matches across two of them.
-            let mut fields = vec![key.0.clone()];
+            let mut fields = vec![key.0];
             fields.extend(parts.values.iter().cloned());
             fields.extend(framing_label(framing.as_ref()));
             fields.extend(rig_of.get(&id).map(|rig| rig.name.clone()));
@@ -707,6 +730,9 @@ struct KeyParts {
     filter: Option<String>,
     exposure: Option<f64>,
     ordinal: u32,
+    /// The listing order's own keys (`date_basis` newest first, then the key).
+    date_basis: Option<String>,
+    key: String,
     /// Every decoded key value, for search.
     values: Vec<String>,
 }
@@ -730,29 +756,124 @@ impl KeyParts {
             filter: fields.get("filter").cloned(),
             exposure: fields.get("exposure_s").and_then(|value| value.parse().ok()),
             ordinal: framing.map_or(1, |framing| framing.ordinal),
+            date_basis: None,
+            key: key.0.clone(),
             values,
         }
     }
 }
 
+/// One value of a row's place in the browse order: text, or a number kept
+/// as its `f64` bits so a cursor carries it exactly (`total_cmp` order).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Part {
+    Text(String),
+    Number(u64),
+}
+
+impl Part {
+    fn number(value: f64) -> Self {
+        Self::Number(value.to_bits())
+    }
+}
+
+impl Ord for Part {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Text(a), Self::Text(b)) => a.cmp(b),
+            (Self::Number(a), Self::Number(b)) => f64::from_bits(*a).total_cmp(&f64::from_bits(*b)),
+            (Self::Text(_), Self::Number(_)) => std::cmp::Ordering::Less,
+            (Self::Number(_), Self::Text(_)) => std::cmp::Ordering::Greater,
+        }
+    }
+}
+
+impl PartialOrd for Part {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A row's place in the browse order, its session id aside: each value with
+/// whether it sorts descending; an unknown (`None`) comes last either way.
+type SortKey = Vec<(Option<Part>, bool)>;
+
+/// The browse's total order: the key's values in turn, then the session id.
+fn compare_keys(a: &(SortKey, Uuid), b: &(SortKey, Uuid)) -> std::cmp::Ordering {
+    a.0.iter()
+        .zip(&b.0)
+        .map(|((x, descending), (y, _))| last_none(x.as_ref(), y.as_ref(), *descending))
+        .find(|ordering| ordering.is_ne())
+        .unwrap_or_else(|| a.0.len().cmp(&b.0.len()))
+        .then_with(|| a.1.cmp(&b.1))
+}
+
+fn encode_cursor(row: &(SortKey, Uuid)) -> String {
+    serde_json::to_string(row).unwrap_or_default()
+}
+
+fn decode_cursor(cursor: &str) -> Result<(SortKey, Uuid)> {
+    serde_json::from_str(cursor).map_err(|_| {
+        platevault_model::LibraryError::InvalidInput(format!("unknown Sessions cursor {cursor:?}"))
+    })
+}
+
 struct SortKeys<'a> {
     facts: &'a Facts,
-    order: &'a HashMap<Uuid, usize>,
     summaries: &'a HashMap<Uuid, SessionSummary>,
 }
 
 impl SortKeys<'_> {
-    fn compare(
-        &self,
-        group: SessionGroup,
-        sort: SessionSort,
-        a: Uuid,
-        b: Uuid,
-    ) -> std::cmp::Ordering {
-        self.group(group, a, b)
-            .then_with(|| self.column(sort, a, b))
-            .then_with(|| self.default_order(a, b))
-            .then_with(|| a.cmp(&b))
+    /// The group, then the sort column, then the default order.
+    fn key(&self, group: SessionGroup, sort: SessionSort, id: Uuid) -> SortKey {
+        let mut key = SortKey::new();
+        let night = || self.night(id).map(|n| Part::Text(n.to_owned()));
+        let rig = |key: &mut SortKey, descending: bool| {
+            let rig = self.facts.rig(id);
+            key.push((rig.map(|r| Part::Text(r.name.clone())), descending));
+            key.push((rig.map(|r| Part::Text(r.equipment_id.to_string())), descending));
+        };
+        // Group order: newest night first, or rig name then id with No rig last.
+        match group {
+            SessionGroup::None => {}
+            SessionGroup::Night => key.push((night(), true)),
+            SessionGroup::Rig => rig(&mut key, false),
+        }
+        let d = sort.descending;
+        let parts = self.parts(id);
+        let filter = || parts.and_then(|p| p.filter.clone()).map(Part::Text);
+        let exposure = || parts.and_then(|p| p.exposure).map(Part::number);
+        let summary = self.summaries.get(&id);
+        match sort.column {
+            SessionSortColumn::Night => key.push((night(), d)),
+            SessionSortColumn::Filter => key.push((filter(), d)),
+            SessionSortColumn::Exposure => key.push((exposure(), d)),
+            // Each field on its own, so an unknown comes last in both directions.
+            SessionSortColumn::Session => key.extend([
+                (night(), d),
+                (filter(), d),
+                (exposure(), d),
+                (parts.map(|p| Part::number(f64::from(p.ordinal))), d),
+            ]),
+            SessionSortColumn::Frames => {
+                #[allow(clippy::cast_precision_loss)] // a frame count is far below 2^53
+                let frames = summary.map(|s| Part::number(s.capture_count as f64));
+                key.push((frames, d));
+            }
+            SessionSortColumn::Availability => {
+                key.push((summary.map(|s| Part::Text(format!("{:?}", s.availability))), d));
+            }
+            SessionSortColumn::Provisional => {
+                key.push((summary.map(|s| Part::number(if s.provisional { 1.0 } else { 0.0 })), d));
+            }
+            SessionSortColumn::Rig => rig(&mut key, d),
+        }
+        // Default order: newest night first, then the listing order
+        // (`date_basis` newest first, then the capture key); the id ends it.
+        key.push((night(), true));
+        key.push((parts.and_then(|p| p.date_basis.clone()).map(Part::Text), true));
+        key.push((parts.map(|p| Part::Text(p.key.clone())), false));
+        key
     }
 
     fn parts(&self, id: Uuid) -> Option<&KeyParts> {
@@ -761,66 +882,6 @@ impl SortKeys<'_> {
 
     fn night(&self, id: Uuid) -> Option<&str> {
         self.parts(id).and_then(|p| p.night.as_deref())
-    }
-
-    /// Newest night first, an unknown night last; ties by listing order.
-    fn default_order(&self, a: Uuid, b: Uuid) -> std::cmp::Ordering {
-        last_none(self.night(a), self.night(b), true).then_with(|| {
-            self.order.get(&a).unwrap_or(&usize::MAX).cmp(self.order.get(&b).unwrap_or(&usize::MAX))
-        })
-    }
-
-    /// Group order: newest night first, or rig name then id with No rig last.
-    fn group(&self, group: SessionGroup, a: Uuid, b: Uuid) -> std::cmp::Ordering {
-        match group {
-            SessionGroup::None => std::cmp::Ordering::Equal,
-            SessionGroup::Night => last_none(self.night(a), self.night(b), true),
-            SessionGroup::Rig => self.rig_order(a, b, false),
-        }
-    }
-
-    fn rig_order(&self, a: Uuid, b: Uuid, descending: bool) -> std::cmp::Ordering {
-        let key = |id| self.facts.rig(id).map(|rig| (rig.name.as_str(), rig.equipment_id));
-        last_none(key(a), key(b), descending)
-    }
-
-    fn column(&self, sort: SessionSort, a: Uuid, b: Uuid) -> std::cmp::Ordering {
-        let flip = |ordering: std::cmp::Ordering| {
-            if sort.descending {
-                ordering.reverse()
-            } else {
-                ordering
-            }
-        };
-        let d = sort.descending;
-        let (pa, pb) = (self.parts(a), self.parts(b));
-        let filter = |p: Option<&KeyParts>| p.and_then(|p| p.filter.clone());
-        let exposure = |p: Option<&KeyParts>| p.and_then(|p| p.exposure);
-        let summary = |id| self.summaries.get(&id);
-        match sort.column {
-            SessionSortColumn::Night => last_none(self.night(a), self.night(b), d),
-            SessionSortColumn::Filter => last_none(filter(pa), filter(pb), d),
-            SessionSortColumn::Exposure => {
-                last_none(exposure(pa).map(OrdF64), exposure(pb).map(OrdF64), d)
-            }
-            // Each field on its own, so an unknown comes last in both directions.
-            SessionSortColumn::Session => last_none(self.night(a), self.night(b), d)
-                .then_with(|| last_none(filter(pa), filter(pb), d))
-                .then_with(|| last_none(exposure(pa).map(OrdF64), exposure(pb).map(OrdF64), d))
-                .then_with(|| flip(pa.map(|p| p.ordinal).cmp(&pb.map(|p| p.ordinal)))),
-            SessionSortColumn::Frames => {
-                flip(summary(a).map(|s| s.capture_count).cmp(&summary(b).map(|s| s.capture_count)))
-            }
-            SessionSortColumn::Availability => flip(
-                summary(a)
-                    .map(|s| format!("{:?}", s.availability))
-                    .cmp(&summary(b).map(|s| format!("{:?}", s.availability))),
-            ),
-            SessionSortColumn::Provisional => {
-                flip(summary(a).map(|s| s.provisional).cmp(&summary(b).map(|s| s.provisional)))
-            }
-            SessionSortColumn::Rig => self.rig_order(a, b, sort.descending),
-        }
     }
 }
 
@@ -834,24 +895,6 @@ fn last_none<T: Ord>(a: Option<T>, b: Option<T>, descending: bool) -> std::cmp::
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (None, None) => Ordering::Equal,
-    }
-}
-
-/// An `f64` ordered by `total_cmp`.
-#[derive(PartialEq)]
-struct OrdF64(f64);
-
-impl Eq for OrdF64 {}
-
-impl PartialOrd for OrdF64 {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for OrdF64 {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.0.total_cmp(&other.0)
     }
 }
 
@@ -966,40 +1009,141 @@ mod tests {
         .await;
     }
 
-    /// An `every` read returns past the page cap from one snapshot: 1,001
-    /// sessions in the capped pages' order, and a session trashed while the
-    /// read runs is still there, the set as it stood when the read began.
+    async fn set_trashed(catalog: &Catalog, session: Uuid, trashed: bool) {
+        let mut writer = catalog.writer().await.unwrap();
+        sqlx::query("UPDATE assets SET availability = ?1 WHERE session_id = ?2")
+            .bind(if trashed { "trashed" } else { "available" })
+            .bind(session.to_string())
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+    }
+
+    /// A cursor walk reads past the page cap: 1,001 sessions in pages of
+    /// 1,000 and 1, the cursor ending the walk. A session read on page 1 and
+    /// trashed before page 2 shifts nothing (r1-r3 shape: a write between
+    /// pages).
     #[tokio::test]
-    async fn an_every_read_holds_the_whole_set_from_one_snapshot() {
+    async fn a_cursor_walk_reads_past_the_page_cap_and_a_removal_shifts_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let catalog = indexed_catalog(dir.path(), 1001).await;
         let ids = |rows: &[SessionSummary]| rows.iter().map(|s| s.session.id).collect::<Vec<_>>();
-        let mut paged = Vec::new();
-        for offset in [0, 1000] {
-            let page = SessionBrowseQuery { offset, limit: 1000, ..Default::default() };
-            paged.extend(catalog.sessions_browse(&page).await.unwrap().rows);
+        let first = SessionBrowseQuery { limit: 1000, ..Default::default() };
+        let page1 = catalog.sessions_browse(&first).await.unwrap();
+        assert_eq!((page1.rows.len(), page1.total), (1000, 1001));
+        let whole: Vec<Uuid> = ids(&page1.rows);
+        set_trashed(&catalog, whole[0], true).await;
+        let after = SessionBrowseQuery { after: page1.next.clone(), ..first.clone() };
+        let page2 = catalog.sessions_browse(&after).await.unwrap();
+        assert_eq!((page2.rows.len(), page2.total, page2.next.as_deref()), (1, 1000, None));
+        assert!(!whole.contains(&page2.rows[0].session.id));
+        let bad = SessionBrowseQuery { after: Some("nope".into()), ..first };
+        assert!(catalog.sessions_browse(&bad).await.is_err(), "an unknown cursor is refused");
+    }
+
+    /// How a browse walk reads its next page.
+    #[derive(Clone, Copy, Debug)]
+    enum Pager {
+        Keyset,
+        /// The control: a fresh read skipped by the count read so far.
+        Offset,
+    }
+
+    /// One seeded walk under `sort`: sessions trashed (removed) and put back
+    /// (inserted, ahead of or behind the cursor) between pages. Returns why it
+    /// broke the contract, or `None`: each session listed for the whole walk
+    /// read exactly once, none read twice.
+    async fn walk(pager: Pager, seed: u64, sort: SessionSort) -> Option<String> {
+        let mut rng = crate::test_support::Rng(seed);
+        let dir = tempfile::tempdir().unwrap();
+        let size = 20 + rng.below(25);
+        let catalog = indexed_catalog(dir.path(), size).await;
+        let all: Vec<Uuid> = catalog
+            .sessions_browse(&SessionBrowseQuery::default())
+            .await
+            .unwrap()
+            .rows
+            .iter()
+            .map(|s| s.session.id)
+            .collect();
+        let (mut shown, mut hidden) = (Vec::new(), Vec::new());
+        for id in all {
+            if rng.below(3) == 0 {
+                set_trashed(&catalog, id, true).await;
+                hidden.push(id);
+            } else {
+                shown.push(id);
+            }
         }
-        assert_eq!(paged.len(), 1001);
-        let moved = paged[0].session.id;
-        let every = SessionBrowseQuery { every: true, ..Default::default() };
-        let mut conn = catalog.reader().await.unwrap();
-        let read = read_browse(&mut conn, &every, || async {
-            let mut writer = catalog.writer().await.unwrap();
-            sqlx::query("UPDATE assets SET availability = 'trashed' WHERE session_id = ?1")
-                .bind(moved.to_string())
-                .execute(&mut *writer)
-                .await
-                .unwrap();
-            drop(writer);
-        })
-        .await
-        .unwrap();
-        drop(conn);
-        assert_eq!((read.rows.len(), read.total), (1001, 1001));
-        assert_eq!(ids(&read.rows), ids(&paged));
-        let after = catalog.sessions_browse(&every).await.unwrap();
-        assert_eq!(after.total, 1000);
-        assert!(!ids(&after.rows).contains(&moved));
+        let stable: BTreeSet<Uuid> = shown.iter().copied().collect();
+        let mut removed = BTreeSet::new();
+        let limit = 1 + u32::try_from(rng.below(6)).unwrap();
+        let query = SessionBrowseQuery { sort, limit, ..Default::default() };
+        let mut read_ids: Vec<Uuid> = Vec::new();
+        let mut after = None;
+        loop {
+            let more = match pager {
+                Pager::Keyset => {
+                    let page = SessionBrowseQuery { after: after.clone(), ..query.clone() };
+                    let page = catalog.sessions_browse(&page).await.unwrap();
+                    read_ids.extend(page.rows.iter().map(|s| s.session.id));
+                    after = page.next;
+                    after.is_some()
+                }
+                Pager::Offset => {
+                    let fresh = SessionBrowseQuery {
+                        limit: u32::try_from(read_ids.len()).unwrap() + limit,
+                        ..query.clone()
+                    };
+                    let read = catalog.sessions_browse(&fresh).await.unwrap();
+                    let page: Vec<Uuid> =
+                        read.rows.iter().skip(read_ids.len()).map(|s| s.session.id).collect();
+                    let more = page.len() == usize::try_from(limit).unwrap();
+                    read_ids.extend(page);
+                    more
+                }
+            };
+            if !more {
+                break;
+            }
+            for _ in 0..rng.below(4) {
+                if rng.below(2) == 0 && !hidden.is_empty() {
+                    let back = hidden.swap_remove(rng.below(hidden.len()));
+                    set_trashed(&catalog, back, false).await;
+                    shown.push(back);
+                } else if !shown.is_empty() {
+                    let gone = shown.swap_remove(rng.below(shown.len()));
+                    set_trashed(&catalog, gone, true).await;
+                    removed.insert(gone);
+                    hidden.push(gone);
+                }
+            }
+        }
+        let unique: BTreeSet<Uuid> = read_ids.iter().copied().collect();
+        if unique.len() != read_ids.len() {
+            return Some(format!("seed {seed} {sort:?}: a session read twice"));
+        }
+        let missed = stable.difference(&removed).find(|id| !unique.contains(id));
+        missed.map(|id| format!("seed {seed} {sort:?}: {id} listed throughout, never read"))
+    }
+
+    /// The keyset contract under random interleavings, over the default order
+    /// and a descending column; the offset control breaks it on the same seeds.
+    #[tokio::test]
+    async fn a_browse_walk_reads_each_session_listed_throughout_exactly_once() {
+        let sorts = [
+            SessionSort::default(),
+            SessionSort { column: SessionSortColumn::Filter, descending: true },
+        ];
+        let (mut keyset, mut offset) = (Vec::new(), Vec::new());
+        for seed in 1..=20 {
+            for sort in sorts {
+                keyset.extend(walk(Pager::Keyset, seed, sort).await);
+                offset.extend(walk(Pager::Offset, seed, sort).await);
+            }
+        }
+        assert!(keyset.is_empty(), "{keyset:?}");
+        assert!(!offset.is_empty(), "the offset control keeps the contract on every seed");
     }
 
     #[tokio::test]
@@ -1037,15 +1181,19 @@ mod tests {
             (known, "light|filter=Ha|exposure_s=300|night=2026-09-01"),
             (unknown, "light"),
         ]);
-        let (order, summaries) = (HashMap::new(), HashMap::new());
-        let keys = SortKeys { facts: &facts, order: &order, summaries: &summaries };
+        let summaries = HashMap::new();
+        let keys = SortKeys { facts: &facts, summaries: &summaries };
         for column in
             [SessionSortColumn::Night, SessionSortColumn::Filter, SessionSortColumn::Exposure]
         {
             for descending in [false, true] {
                 let sort = SessionSort { column, descending };
-                let mut ids = vec![unknown, known];
-                ids.sort_by(|a, b| keys.compare(SessionGroup::None, sort, *a, *b));
+                let mut ids: Vec<(SortKey, Uuid)> = [unknown, known]
+                    .into_iter()
+                    .map(|id| (keys.key(SessionGroup::None, sort, id), id))
+                    .collect();
+                ids.sort_by(compare_keys);
+                let ids: Vec<Uuid> = ids.into_iter().map(|(_, id)| id).collect();
                 assert_eq!(ids, [known, unknown], "{column:?} descending {descending}");
             }
         }
