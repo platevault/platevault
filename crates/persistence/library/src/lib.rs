@@ -6821,6 +6821,26 @@ async fn effective_metadata(
     apply_corrections(observed, &corrections)
 }
 
+/// A correction is the user's write: the sessions its frames are in keep
+/// their decisions while an import job holds them ([`SessionWrite::User`]).
+async fn guard_corrected_sessions(
+    conn: &mut SqliteConnection,
+    corrections: &[CorrectionInput],
+) -> Result<()> {
+    for correction in corrections {
+        let session: Option<String> =
+            sqlx::query_scalar("SELECT session_id FROM assets WHERE id = ?1")
+                .bind(correction.asset_id.to_string())
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten();
+        if let Some(session) = session {
+            import::guard_session_write(conn, parse_uuid(&session)?, SessionWrite::User).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn correct_in_txn<G>(
     conn: &mut SqliteConnection,
     expected: &[ExpectedAsset],
@@ -6833,6 +6853,7 @@ where
     G: Grouping,
 {
     check_expected_assets(conn, expected).await?;
+    guard_corrected_sessions(conn, corrections).await?;
     let created_at = now()?;
     let mut by_asset: BTreeMap<Uuid, Vec<(usize, &CorrectionInput)>> = BTreeMap::new();
     for (index, correction) in corrections.iter().enumerate() {

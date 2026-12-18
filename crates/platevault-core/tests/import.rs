@@ -6759,3 +6759,146 @@ async fn an_edit_of_a_started_job_is_a_conflict_before_its_arguments() {
         .map(|view| view.revision);
     assert!(matches!(split, Err(LibraryError::Conflict { .. })), "split: {split:?}");
 }
+
+// The r11 red team's second pass: each failed on b24ad8089.
+
+/// A review session of two lights whose second copy is gone at indexing:
+/// the library session holds one light, not the two the review showed, so
+/// the No flats must not reach it and is recorded unapplied.
+#[tokio::test]
+async fn a_decision_never_reaches_a_subset_of_the_reviewed_lights() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    light(&fixture.card.join("ha_002.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:05:00");
+    let preview = fixture.preview().await;
+    assert_eq!(preview.sessions.len(), 1, "premise: one review session of two lights");
+    let seq = preview.sessions[0].items[0];
+    let no = Some(ImportCalibrationChoice::No);
+    let answered = library
+        .choose_import_calibration(preview.id, preview.revision, seq, InputKind::Flat, no, None)
+        .await
+        .unwrap();
+    let started =
+        library.start_import(answered.id, answered.revision, ImportMode::Move).await.unwrap();
+    let gone = fixture.destination(item(&started, "ha_002.fits"));
+    let mut trash = FakeTrash::new(&fixture.temp.path().join("bin"));
+    trash.after_move = Some(Box::new(move |_| {
+        let _ = fs::remove_file(&gone);
+    }));
+    let done = library.run_import(started.id, as_dyn(&Arc::new(trash))).await.unwrap();
+    assert!(!item(&done, "ha_002.fits").indexed, "premise: the second copy is not indexed");
+    assert_eq!(catalog_flats(&fixture).await, [(1, false)], "the one-light session is untouched");
+    let kind = ImportDecisionKind::Calibration { input: InputKind::Flat };
+    assert_eq!(unapplied(&fixture, done.id, "ha_001.fits").await, [kind]);
+}
+
+/// A metadata correction of a light in a session a started job holds is the
+/// user's write: it regroups the session (its successors start their
+/// calibration afresh), so it must be Conflict while the job runs.
+#[tokio::test]
+async fn a_correction_of_a_held_sessions_light_conflicts() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (session_id, _, _started) = Box::pin(repin_started(&fixture)).await;
+    let (_, calibration) = session_flat(&fixture).await;
+    let at = [(session_id, calibration.generation)];
+    let refused = library.catalog().decline_calibration(&at, InputKind::Dark).await.map(drop);
+    assert!(matches!(refused, Err(LibraryError::Conflict { .. })), "premise: held {refused:?}");
+    let detail = library.catalog().session(session_id).await.unwrap();
+    let asset = &detail.assets[0];
+    let expected = ExpectedAsset {
+        asset_id: asset.id,
+        decision_revision: asset.decision_revision,
+        fingerprint: asset.fingerprint.clone(),
+    };
+    let correction = CorrectionInput {
+        asset_id: asset.id,
+        field: "filter".into(),
+        value: serde_json::json!("OIII"),
+    };
+    let preview = library.preview_correction(std::slice::from_ref(&expected), &[correction]).await;
+    let confirmed = match preview {
+        Ok(preview) => library.confirm_correction(preview.id, &[expected]).await.map(drop),
+        Err(error) => Err(error),
+    };
+    let sessions = light_sessions(&fixture).await;
+    let ids: Vec<Uuid> = sessions.iter().map(|session| session.id).collect();
+    assert!(
+        matches!(confirmed, Err(LibraryError::Conflict { .. })),
+        "a held session was regrouped while the job runs: {confirmed:?} sessions={ids:?} held={session_id}"
+    );
+}
+
+/// Adding a rig version is the user's write: a held session confirmed to
+/// the rig records the version, and the camera's "Don't use darks" must not
+/// write No darks on it while the job runs.
+#[tokio::test]
+async fn a_rig_version_never_declines_darks_of_a_held_session() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let card = &fixture.card;
+    light(&card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let first = fixture.preview().await;
+    fixture.run(&first, ImportMode::Move, &fixture.trash()).await;
+    let redcat = library
+        .catalog()
+        .save_equipment(
+            &Equipment {
+                id: Uuid::new_v4(),
+                name: "RedCat".into(),
+                camera: Some("ZWO ASI2600MM Pro".into()),
+                telescope: Some("RedCat 51".into()),
+                focal_length_mm: Some(250.0),
+                pixel_size_um: Some(3.76),
+                sensor_width_px: Some(6248),
+                sensor_height_px: Some(4176),
+                color_kind: Some(ColorKind::Mono),
+                decision_revision: 0,
+                state: AssociationState::Confirmed,
+                provenance: Provenance::User,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+    let session = &sessions[0].session;
+    let expected = ExpectedSession {
+        session_id: session.id,
+        grouping_revision: session.grouping_revision,
+        decision_revision: session.decision_revision,
+    };
+    library.catalog().confirm_equipment(&[expected], redcat.id).await.unwrap();
+    let (session_id, calibration) = session_flat(&fixture).await;
+    assert!(!matches!(calibration.dark, PinState::Declined { .. }), "premise: darks waiting");
+    let declined = [(session_id, calibration.generation)];
+    library.catalog().decline_calibration(&declined, InputKind::Flat).await.unwrap();
+    flat(&card.join("flat_Ha_001.fits"), "Ha", "2026-04-12T21:00:00");
+    let second = fixture.preview().await;
+    let lead = second.receiving[0].items[0];
+    let ticked = library
+        .choose_import_repin(second.id, second.revision, lead, session_id, true)
+        .await
+        .unwrap();
+    library.start_import(ticked.id, ticked.revision, ImportMode::Move).await.unwrap();
+    let (_, held) = session_flat(&fixture).await;
+
+    let mut no_darks = camera("ZWO ASI2600MM Pro", Some("main"));
+    no_darks.no_darks = true;
+    let saved = library.catalog().save_cameras(&[no_darks]).await.unwrap();
+    let version = RigVersion {
+        id: Uuid::new_v4(),
+        rig_id: redcat.id,
+        valid_from: time::macros::date!(2026 - 01 - 01),
+        optics: OpticsSignature::new(Some(saved[0].id), None, Some(250.0), None).unwrap(),
+        rotator: RotatorPresence::Absent,
+    };
+    let added = library.catalog().add_rig_version(&version).await.map(drop);
+    let (_, after) = session_flat(&fixture).await;
+    assert_eq!(
+        (after.generation, &after.dark),
+        (held.generation, &held.dark),
+        "a held session's darks changed while the job runs: add_rig_version={added:?}"
+    );
+}

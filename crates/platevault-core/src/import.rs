@@ -2173,11 +2173,12 @@ impl Library {
         }
         self.record_decisions(&decisions, &margins).await?;
         // Each indexed light's session as the review showed it: the assets of
-        // the lights it was shown with (its `shown` binding), all of them
-        // indexed so far. A decision reaches only a library session holding
-        // exactly these.
-        let reviewed = reviewed_members(&record.items, &indexed);
+        // every light it was shown with (its `shown` binding). A decision
+        // reaches only a library session holding exactly these, once all of
+        // them are indexed.
+        let (reviewed, never) = reviewed_members(&record.items, &indexed, &offline);
         let mut unapplied = self.file_under_targets(&filed, &reviewed).await?;
+        unapplied.extend(never);
         self.record_indexed(id, &indexed, skipped, &decisions).await?;
         // The review's frame types regroup the frames: match the sessions
         // that regroup made, after its commit. Import never waits on it.
@@ -3099,35 +3100,87 @@ pub(crate) fn classify(
 }
 
 /// Each indexed light's session as the review showed it: the assets of every
-/// indexed light shown with it (the same `shown` binding), from `items` as
-/// recorded and `indexed` just now. A light shown alone, or a frame shown in
-/// no session, is its own.
+/// light the job imports that was shown with it (the same `shown` binding),
+/// from `items` as recorded and `indexed` just now. A light shown alone, or a
+/// frame shown in no session, is its own.
+///
+/// Only a session whose every imported light is indexed is returned: one
+/// still waiting on a light (to transfer, or on an offline destination) is
+/// left to the pass that indexes it. One a light will never join (it failed,
+/// or its copy changed) is returned as not applied: each decision its
+/// indexed lights carry (`unapplied`), never a decision on the subset.
 fn reviewed_members(
     items: &[ImportItemRecord],
     indexed: &[ImportItemRecord],
-) -> HashMap<Uuid, BTreeSet<Uuid>> {
+    offline: &HashSet<Uuid>,
+) -> (HashMap<Uuid, BTreeSet<Uuid>>, Vec<(u32, ImportDecisionKind)>) {
+    #[derive(Default)]
+    struct Group {
+        members: BTreeSet<Uuid>,
+        waiting: bool,
+        never: bool,
+    }
     let now: HashMap<u32, Uuid> = indexed
         .iter()
         .filter_map(|record| record.indexed_asset.map(|asset| (record.item.seq, asset)))
         .collect();
     let asset_of =
         |record: &ImportItemRecord| now.get(&record.item.seq).copied().or(record.indexed_asset);
-    let mut by_shown: HashMap<&DecisionBinding, BTreeSet<Uuid>> = HashMap::new();
-    for record in items {
-        if let (Some(shown), Some(asset)) = (&record.shown, asset_of(record)) {
-            by_shown.entry(shown).or_default().insert(asset);
+    // Whether the job imports the item at all: Start made it Pending.
+    let imported = |record: &ImportItemRecord| {
+        matches!(
+            record.item.phase,
+            ImportItemPhase::Pending
+                | ImportItemPhase::Landed
+                | ImportItemPhase::Copied
+                | ImportItemPhase::Moved
+                | ImportItemPhase::SourceKept
+                | ImportItemPhase::Failed
+                | ImportItemPhase::Uncertain
+        )
+    };
+    let waiting = |record: &ImportItemRecord| {
+        record.item.phase == ImportItemPhase::Pending
+            || (record.item.landed
+                && record.item.destination_location_id.is_some_and(|at| offline.contains(&at)))
+    };
+    let mut by_shown: HashMap<&DecisionBinding, Group> = HashMap::new();
+    for record in items.iter().filter(|record| imported(record)) {
+        let Some(shown) = &record.shown else { continue };
+        let group = by_shown.entry(shown).or_default();
+        match asset_of(record) {
+            Some(asset) => {
+                group.members.insert(asset);
+            }
+            None if waiting(record) => group.waiting = true,
+            None => group.never = true,
         }
     }
     let mut reviewed = HashMap::new();
+    let mut unapplied = Vec::new();
     for record in items {
         let Some(asset) = asset_of(record) else { continue };
-        let members = match &record.shown {
-            Some(shown) => by_shown.get(shown).cloned().unwrap_or_default(),
-            None => BTreeSet::from([asset]),
+        let Some(shown) = &record.shown else {
+            reviewed.insert(asset, BTreeSet::from([asset]));
+            continue;
         };
-        reviewed.insert(asset, members);
+        let Some(group) = by_shown.get(shown) else { continue };
+        if group.never {
+            let seq = record.item.seq;
+            for choice in &record.item.calibration_choice {
+                if choice.choice != ImportCalibrationChoice::Later {
+                    let kind = ImportDecisionKind::Calibration { input: choice.kind };
+                    unapplied.push((seq, kind));
+                }
+            }
+            if record.item.target_id.is_some() {
+                unapplied.push((seq, ImportDecisionKind::Target));
+            }
+        } else if !group.waiting {
+            reviewed.insert(asset, group.members.clone());
+        }
     }
-    reviewed
+    (reviewed, unapplied)
 }
 
 /// A landed copy indexing found missing or replaced at its destination,

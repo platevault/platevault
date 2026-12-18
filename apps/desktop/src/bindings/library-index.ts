@@ -1827,8 +1827,8 @@ export const commands = {
 	 *  background; poll [`import_status`] for progress and outcomes.
 	 * 
 	 *  # Errors
-	 *  `Conflict` when the preview changed since it was shown; `InvalidInput`
-	 *  when nothing is Ready or the import already started.
+	 *  `Conflict` when the preview changed since it was shown or the import
+	 *  already started; `InvalidInput` when nothing is Ready.
 	 */
 	importStart: (id: string, expectedRevision: number, mode: ImportMode) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_start", { id, expectedRevision, mode })),
 	/**
