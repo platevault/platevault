@@ -682,12 +682,14 @@ jobs:
   # ubuntu-latest as before. merge_group never uses the pool: the selector is
   # skipped and the job runs on ubuntu-latest, so a busy pool can never hold up
   # a queue entry. The choice is best-effort: another run can take the runner
-  # between selection and dispatch, and a pull-request lint then waits for it.
-  # shortcut: timeout-minutes bounds the run, not the queue wait, so that wait
-  # has no workflow-side bound (GitHub fails a job still queued after 24 hours).
-  # min-idle stays 1 because the pool size is not known here. Upgrade to
-  # min-idle: 2, or a watchdog that cancels and reruns on ubuntu-latest, if a
-  # stuck wait is ever seen. A pool-routed run gets the shorter timeout below.
+  # between selection and dispatch. The pool is only chosen with at least two
+  # idle runners (min-idle below), so one such race cannot leave a pull-request
+  # lint waiting for a label no runner serves.
+  # shortcut: timeout-minutes bounds the run, not the queue wait, and the idle
+  # check reserves nothing, so two simultaneous races could still leave a wait
+  # (GitHub fails a job still queued after 24 hours). Upgrade to a watchdog that
+  # cancels and reruns on ubuntu-latest if a stuck wait is ever seen. A
+  # pool-routed run gets the shorter timeout below.
   # The host runs one job per org and two across all orgs, so this workflow
   # sends it only this job. Fork pull requests and Dependabot always get
   # ubuntu-latest, with no API call and no key. The select step never fails the
@@ -714,6 +716,11 @@ jobs:
           app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
           labels: self-hosted, linux, x64, pool-x86
           fallback: ubuntu-latest
+          # Two idle runners, so one other job taking a runner between selection
+          # and dispatch still leaves one for this job. That bounds the wait the
+          # workflow cannot time out. If the pool has fewer than two runners
+          # for these labels, lint simply stays on ubuntu-latest.
+          min-idle: 2
 
   frontend-lint:
     name: Frontend lint

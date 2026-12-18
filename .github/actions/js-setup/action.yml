@@ -29,7 +29,9 @@ runs:
       env:
         PNPM_VERSION: 11.17.0
         PNPM_SHA256: bdb1db01bf0f757495405a59a09c5c287f315889dc98d3b14bc374b9fe43a0bf
-      run: | # zizmor: ignore[github-env] PATH gets a fixed $RUNNER_TEMP dir holding only the sha256-verified pnpm release; no untrusted input reaches the file
+      # PATH gets a fixed $RUNNER_TEMP dir that holds only the sha256-verified
+      # pnpm release, and no untrusted input reaches the file.
+      run: | # zizmor: ignore[github-env]
         set -euo pipefail
         dest="$RUNNER_TEMP/pnpm-bin"
         mkdir -p "$dest"
