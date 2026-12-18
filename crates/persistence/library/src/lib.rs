@@ -308,7 +308,7 @@ pub use sessions_browse::{
 };
 mod storage;
 mod storage_overview;
-pub use storage_overview::{ArchiveOwner, DuplicateCopy, VerifiedTransfer};
+pub use storage_overview::{ArchiveOwner, DuplicateCopy, SessionDuplicates, VerifiedTransfer};
 mod location_inventory;
 pub use location_inventory::LocationFootprint;
 pub mod footprint;
@@ -491,6 +491,9 @@ pub enum SessionFilter {
     /// The calibration queue: sessions with a kind neither pinned nor No,
     /// Ready or not, and sessions whose pinned file changed or went missing.
     NeedsCalibration,
+    /// Sessions with a live frame whose SHA-256 more than one live copy in
+    /// registered locations holds (LIB-FR-22); see [`SessionSummary::duplicates`].
+    Duplicates,
 }
 
 /// A page of Sessions: light sessions of Captures locations (LIB-FR-16), newest
@@ -525,6 +528,11 @@ pub struct SessionSummary {
     /// The confirmed rig as named now; `None` is No rig (EQB-FR-05).
     #[serde(default)]
     pub rig: Option<SessionRig>,
+    /// Copies of the session's live frames beyond one per content, and their
+    /// bytes (LIB-FR-22); `None` when there are none, and under the Trashed
+    /// filter, whose frames never count.
+    #[serde(default)]
+    pub duplicates: Option<SessionDuplicates>,
     /// Captures in each recorded quality state (VSEL-FR-05).
     #[serde(default)]
     pub quality_counts: QualityCounts,
@@ -1703,7 +1711,8 @@ impl Members {
                 SessionFilter::NeedsTarget
                 | SessionFilter::NeedsReview
                 | SessionFilter::NotInAnyProject
-                | SessionFilter::NeedsCalibration,
+                | SessionFilter::NeedsCalibration
+                | SessionFilter::Duplicates,
             ) => Self::Live,
             Some(SessionFilter::Trashed) => Self::Trashed,
         }
@@ -5313,8 +5322,10 @@ where
     let lineage = session_lineage(&mut tx, id).await?;
     let successors = successors_of(&mut tx, &row).await?;
     let rig = sessions_browse::session_rig(&mut tx, id).await?;
+    let duplicates = storage_overview::session_duplicates(&mut tx, &[id]).await?.remove(&id);
     let mut summary = view.summary(row, &assets, successors, Members::Live);
     summary.rig = rig;
+    summary.duplicates = duplicates;
     let full = view.full_copies();
     view.fill_quality(&mut tx, &mut summary, &assets, Members::Live, &full).await?;
     tx.commit().await?;
@@ -6155,6 +6166,10 @@ async fn summarize_rows(
     }
     let sessions: Vec<Uuid> = rows.iter().map(|row| row.session.id).collect();
     let view = CaptureView::read(conn, &sessions, &all).await?;
+    let mut duplicates = match members {
+        Members::Live => storage_overview::session_duplicates(conn, &sessions).await?,
+        Members::Trashed => HashMap::new(),
+    };
     let mut summaries = Vec::with_capacity(rows.len());
     // Quality and measurements read the copies' decisions and fingerprints.
     let full: HashMap<Uuid, Asset> = load_copies::<Asset>(conn, &view.copy_ids())
@@ -6166,6 +6181,7 @@ async fn summarize_rows(
         let successors = successors_of(conn, &row).await?;
         let mut summary = view.summary(row, &all[span.clone()], successors, members);
         summary.rig = sessions_browse::session_rig(conn, summary.session.id).await?;
+        summary.duplicates = duplicates.remove(&summary.session.id);
         view.fill_quality(conn, &mut summary, &all[span], members, &full).await?;
         summaries.push(summary);
     }
@@ -7510,6 +7526,7 @@ impl<T: CaptureCopy> CaptureView<T> {
             location_ids: location_ids.into_iter().collect(),
             session: row.session,
             rig: None,
+            duplicates: None,
             quality_counts: QualityCounts::default(),
             measurements: SessionMeasurements::default(),
         }
