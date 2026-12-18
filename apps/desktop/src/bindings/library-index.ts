@@ -2624,14 +2624,14 @@ export const commands = {
 	 */
 	libraryPickFileIn: (projectId: string) => typedError<{ encoding: "unix-bytes"; payload: number[]; display: string } | { encoding: "windows-utf16"; payload: number[]; display: string } | null, ErrorResponse>(__TAURI_INVOKE("library_pick_file_in", { projectId })),
 	/**
-	 *  Show `path` in the file manager with it selected (`target`) or, on Linux
-	 *  when that fails, its folder opened (`directory_only`). The same reveal as
-	 *  the legacy shell's; the library catalog keeps no legacy audit events.
+	 *  Show `path` in the file manager with it selected, through
+	 *  tauri-plugin-opener. The same reveal as the legacy shell's; the library
+	 *  catalog keeps no legacy audit events.
 	 * 
 	 *  # Errors
-	 *  `NotFound` for a missing path; `SourceUnavailable` when it cannot be read
-	 *  or the file manager could not show it; `InvalidInput` for a path that is
-	 *  not an absolute local path.
+	 *  `SourceUnavailable` for a missing path, one that cannot be read, or one the
+	 *  file manager could not show; `InvalidInput` for a path that is not an
+	 *  absolute local path.
 	 */
 	libraryReveal: (path: NativePathWire) => typedError<RevealSelection, ErrorResponse>(__TAURI_INVOKE("library_reveal", { path })),
 	/**

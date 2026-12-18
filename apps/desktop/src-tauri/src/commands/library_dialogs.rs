@@ -571,7 +571,7 @@ mod tests {
         }
     }
 
-    /// A missing file is source_unavailable, naming the path; the opener is
+    /// A missing file is `source_unavailable`, naming the path; the opener is
     /// never asked.
     #[test]
     fn a_missing_path_is_source_unavailable_naming_it() {
