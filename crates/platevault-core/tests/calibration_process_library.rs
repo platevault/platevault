@@ -1994,6 +1994,28 @@ async fn a_process_registered_without_a_header_kind_is_held_for_good() {
     assert!(fx.raws_untouched(), "the read and the refused Stack move no raw");
 }
 
+/// Review r2: blockers read before Stack and Register are not permanent.
+/// The same process, once it has stacked and registered a master, reports
+/// neither of them.
+#[tokio::test]
+async fn pre_registration_blockers_clear_on_registration() {
+    let before = fixture().await;
+    let process = before.dark_process().await;
+    let (_, rows) = blockers_of(&before, process.id).await;
+    assert!(rows.contains(&(RetirementBlock::NotRegistered, None, false)), "{rows:?}");
+    assert!(rows.contains(&(RetirementBlock::NoHandedRaws, None, false)), "{rows:?}");
+    let stacked = before.stack().await;
+    assert_eq!(stacked.id, process.id, "the same process goes on to Stack");
+    let (read, rows) = blockers_of(&before, stacked.id).await;
+    assert_eq!(read.handed, 2);
+    assert!(!rows.iter().any(|row| row.0 == RetirementBlock::NoHandedRaws), "{rows:?}");
+    let after = fixture().await;
+    let id = registered_dark(&after, "master_dark_300s.fits", &DARK_MASTER).await;
+    let (_, rows) = blockers_of(&after, id).await;
+    assert!(!rows.iter().any(|row| row.0 == RetirementBlock::NotRegistered), "{rows:?}");
+    assert!(!rows.iter().any(|row| row.0 == RetirementBlock::NoHandedRaws), "{rows:?}");
+}
+
 /// A process still stacking has no registered master, no header kind and
 /// no stack count.
 #[tokio::test]

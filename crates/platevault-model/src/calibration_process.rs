@@ -225,10 +225,14 @@ pub struct RetirementBlocker {
     pub block: RetirementBlock,
     /// The value, for `ValueUnknown`.
     pub field: Option<crate::EvidenceField>,
-    /// Whether the user's explicit confirmation clears it. Any other
-    /// blocker has no remedy on this process: a registered process
-    /// refuses a new Stack, so its raw frames stay where they are. A
-    /// process registered before Detect recorded `headerKind` reads
+    /// Whether the user's explicit confirmation clears it. `false` means
+    /// confirmation cannot clear it, not that nothing can. `NotRegistered`
+    /// and `NoHandedRaws` read before Stack and Register clear once the
+    /// process stacks and registers its master (CAL-FR-27, Raws runs only
+    /// after Register is done; `specs/068-calibration-inputs/spec.md:106`).
+    /// Only on an already registered process is there no re-Stack, since a
+    /// registered process refuses a new Stack and its raw frames stay where
+    /// they are. One registered before Detect recorded `headerKind` reads
     /// `KindNotInHeader` the same way; the kind is never taken from the
     /// file name.
     pub confirmable: bool,
