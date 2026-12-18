@@ -3014,6 +3014,7 @@
     }
   ],
   "review_mark_announcement": "{mark}: {what}. Escopo da biblioteca.",
+  "review_mark_undo_notice": "{what} marcado como {mark}.",
   "review_name": "Nome",
   "review_name_file": "Nome do arquivo",
   "review_name_filter_night": "Filtro, noite",
@@ -8164,6 +8165,8 @@
   "import_camera_none": "Nenhuma câmera {model}",
   "import_camera_needed_title": "Câmera necessária",
   "import_leave_out": "Deixar de fora",
+  "import_left_out_notice": "{name} deixado de fora da importação.",
+  "import_taken_back_notice": "{name} incluído de novo na importação.",
   "import_interrupted": "Importação interrompida",
   "import_failed_verification": "Falha na verificação",
   "import_sources_trashed": "Origens na Lixeira",

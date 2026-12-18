@@ -2826,6 +2826,7 @@
     }
   ],
   "review_mark_announcement": "{mark}: {what}. Library scope.",
+  "review_mark_undo_notice": "Marked {what} as {mark}.",
   "review_name": "Name",
   "review_name_file": "File name",
   "review_name_filter_night": "Filter, night",
@@ -7652,6 +7653,8 @@
   "import_camera_none": "No {model} camera",
   "import_camera_needed_title": "Camera needed",
   "import_leave_out": "Leave out",
+  "import_left_out_notice": "{name} left out of the import.",
+  "import_taken_back_notice": "{name} taken back into the import.",
   "import_interrupted": "Import interrupted",
   "import_failed_verification": "Failed verification",
   "import_sources_trashed": "Sources in the OS Trash",
