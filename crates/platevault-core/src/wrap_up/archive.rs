@@ -666,15 +666,13 @@ impl Library {
         // Copied once the copy verifies: its references move after that.
         let copied = item.outcome == Some(ItemOutcome::Copied);
         if item.outcome.is_some() && !copied {
-            return self.settle_move(storage, step.repointed, &item, None).await;
+            return self.settle_move(storage, step.repointed, &item).await;
         }
         if (copied || item.phase == ItemPhase::DestinationVerified)
             && self.move_references(run, index, &item, control, locations).await?.is_break()
         {
             return Ok(());
         }
-        // The link the retirement's final check refused, from this invocation.
-        let refused_link: Arc<Mutex<Option<KeptViewLink>>> = Arc::default();
         let item = loop {
             let item = self.journal_item(storage, step.seq).await?;
             if item.outcome.is_some() {
@@ -708,13 +706,20 @@ impl Library {
                 ))
             })?;
             let held = locations.clone();
-            let stash = Arc::clone(&refused_link);
+            // The check records the link it refused before the journal
+            // settles the item, so a restart between that write and the
+            // move's settlement still finds it.
+            let (catalog, handle) = (self.catalog_shared(), tokio::runtime::Handle::current());
+            let (operation, seq) = (storage, step.seq);
             let check: RetireCheck = Box::new(move || {
-                links_read_archive(&records, &held, &to).map_err(|refusal| {
-                    *stash.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(refusal.link);
-                    refusal.reason
-                })
+                let checked = links_read_archive(&records, &held, &to);
+                let refused = checked.as_ref().err().map(|refusal| &refusal.link);
+                handle
+                    .block_on(catalog.record_archive_link_check(operation, seq, refused))
+                    .map_err(|error| {
+                        ItemReason::new(ReasonCode::Interrupted, format!("{error}"))
+                    })?;
+                checked.map_err(|refusal| refusal.reason)
             });
             self.step_storage_item_checked(
                 storage,
@@ -725,8 +730,7 @@ impl Library {
             )
             .await?;
         };
-        let refused = refused_link.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-        self.settle_move(storage, true, &item, refused.as_ref()).await
+        self.settle_move(storage, true, &item).await
     }
 
     /// Move a verified file's catalog record, then each of its kept-View
@@ -866,7 +870,6 @@ impl Library {
         storage: Uuid,
         repointed: bool,
         item: &StorageItem,
-        refused_link: Option<&KeptViewLink>,
     ) -> Result<(), LibraryError> {
         let journal = item.outcome.unwrap_or(ItemOutcome::Uncertain);
         let outcome = match (journal, repointed) {
@@ -883,16 +886,11 @@ impl Library {
                 )
             })
         });
-        let link = refused_link.filter(|_| outcome != ArchiveMoveOutcome::Archived);
-        let refused = (outcome != ArchiveMoveOutcome::Archived).then(|| {
-            if link.is_some() {
-                ViewLink
-            } else {
-                journal_refusal(item)
-            }
-        });
+        // A link the retirement check refused is recorded with the catalog
+        // and settles the move as refused at it.
+        let refused = (outcome != ArchiveMoveOutcome::Archived).then(|| journal_refusal(item));
         self.catalog()
-            .settle_archive_move(storage, item.seq, outcome, reason.as_ref(), refused, link)
+            .settle_archive_move(storage, item.seq, outcome, reason.as_ref(), refused, None)
             .await
     }
 

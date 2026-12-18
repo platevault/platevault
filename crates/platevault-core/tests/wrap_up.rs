@@ -3586,3 +3586,102 @@ async fn a_keep_archive_checks_a_fresh_swap_against_the_records_the_swap_wrote()
     assert_eq!(reference.state, ArchiveReferenceState::Blocked, "{first:#?}");
     assert!(trash.moved().is_empty(), "{:?}", trash.moved());
 }
+
+/// A restart between the journal settling a refused retirement and the
+/// move's settlement still settles the move refused at the changed link:
+/// the original stays, the reference reads Blocked and Activity names the
+/// kept View link. (A trigger fails the move's settlement once, standing in
+/// for the stop between the two writes.)
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)] // The test retargets with std::os::unix::fs::symlink.
+async fn a_restart_between_the_journal_and_the_move_keeps_the_refused_link() {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let request = close_all(&world, &archive, &review).await;
+    let dies: Arc<dyn platevault_core::custody::trash::OsTrash> = Arc::new(DiesAtRetire);
+    assert!(world.library.close_project(&request, dies, &Unattended).await.is_err());
+    let storage = world.library.catalog().unsettled_storage_operations().await.unwrap();
+    let item = storage.iter().flat_map(|operation| operation.items.iter()).next().unwrap();
+    assert_eq!(item.phase, ItemPhase::Retiring, "{storage:#?}");
+    let (original, seq, id) = (item.source.path.to_path_buf().unwrap(), item.seq, storage[0].id);
+    let asset = world.library.catalog().archive_run(id).await.unwrap().moves[0].asset_id;
+    let link = review.links.iter().find(|link| link.asset_id == asset).unwrap();
+    let link = link.link.to_path_buf().unwrap();
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&original, &link).unwrap();
+    world
+        .sql(
+            "CREATE TRIGGER pv_test_stop_before_settlement BEFORE INSERT ON \
+             archive_move_settlements BEGIN SELECT RAISE(ABORT, 'stopped'); END",
+            &[],
+        )
+        .await;
+
+    world.reopen().await;
+    assert!(world.library.recover_wrap_up(trash.dyn_trash()).await.is_err());
+    let journal = world.catalog().storage_operation(id).await.unwrap();
+    let held = journal.items.iter().find(|item| item.seq == seq).unwrap();
+    assert_eq!(held.outcome, Some(ItemOutcome::Blocked), "the journal settled first: {held:#?}");
+    world.sql("DROP TRIGGER pv_test_stop_before_settlement", &[]).await;
+
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    let [progress] = settled.as_slice() else { panic!("{settled:#?}") };
+    let kept = progress.moves.iter().find(|step| step.seq == seq).unwrap();
+    assert!(original.exists(), "the original stays");
+    assert!(!trash.moved().contains(&original), "{:?}", trash.moved());
+    assert_eq!(kept.outcome, Some(ArchiveMoveOutcome::SourceRetained), "{kept:#?}");
+    let [reference] = kept.references.as_slice() else { panic!("{kept:#?}") };
+    assert_eq!(reference.state, ArchiveReferenceState::Blocked, "{kept:#?}");
+    let row = activity_row(&world, id).await;
+    assert_eq!(
+        row.reasons,
+        ["1 of 4 items were archived, but a kept View link to them could not be repaired"]
+    );
+}
+
+/// A Keep retry that settles blocked again (the archive folder is still
+/// unavailable) is a new attempt: the request made before it conflicts, one
+/// with the new revision succeeds, and no original goes to Trash.
+#[tokio::test]
+#[cfg(unix)] // The test replaces the archive folder.
+async fn a_failed_keep_retry_retires_the_request_it_answered() {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    let (_, progress) = stopped_keep_archive(&world, &archive, &trash, 22).await;
+    assert!(progress.moves.last().unwrap().repointed, "{progress:#?}");
+    replace_folder(&archive_root);
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    let [progress] = settled.as_slice() else { panic!("{settled:#?}") };
+    let last = progress.moves.last().unwrap().clone();
+    assert!(last.retryable, "{last:#?}");
+    let old = retry_of(progress, &last);
+
+    let failed =
+        world.library.retry_archive_move(&old, trash.dyn_trash(), &Unattended).await.unwrap();
+    let again = failed.moves.last().unwrap().clone();
+    assert_ne!(again.outcome, Some(ArchiveMoveOutcome::Archived), "{again:#?}");
+    assert!(again.retryable, "{again:#?}");
+    assert_ne!(again.item_revision, last.item_revision, "{again:#?}");
+
+    fs::remove_dir(&archive_root).unwrap();
+    fs::rename(archive_root.with_file_name("Archive-T7 (old)"), &archive_root).unwrap();
+    let replayed =
+        world.library.retry_archive_move(&old, trash.dyn_trash(), &Unattended).await.unwrap_err();
+    assert!(matches!(replayed, LibraryError::Conflict { .. }), "{replayed}");
+    let after = world
+        .library
+        .retry_archive_move(&retry_of(&failed, &again), trash.dyn_trash(), &Unattended)
+        .await
+        .unwrap();
+    let done = after.moves.last().unwrap();
+    assert_eq!(done.outcome, Some(ArchiveMoveOutcome::Archived), "{done:#?}");
+    assert!(trash.moved().is_empty(), "{:?}", trash.moved());
+}

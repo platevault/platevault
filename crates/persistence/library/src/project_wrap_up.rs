@@ -2076,6 +2076,46 @@ impl Catalog {
         Ok(())
     }
 
+    /// Record, before the journal settles a file's retirement, the kept-View
+    /// link its final check refused (`None`: the check passed, so none is
+    /// held). A restart between the journal's write and the move's
+    /// settlement then still settles the move refused at that link.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for a move that does not exist.
+    pub async fn record_archive_link_check(
+        &self,
+        storage_operation_id: Uuid,
+        seq: u32,
+        refused: Option<&KeptViewLink>,
+    ) -> Result<()> {
+        write_txn!(self, |conn| {
+            sqlx::query(
+                "DELETE FROM archive_move_refused_links \
+                 WHERE storage_operation_id = ?1 AND seq = ?2",
+            )
+            .bind(storage_operation_id.to_string())
+            .bind(i64::from(seq))
+            .execute(&mut *conn)
+            .await?;
+            if let Some(link) = refused {
+                sqlx::query(
+                    "INSERT INTO archive_move_refused_links \
+                     (storage_operation_id, seq, project_id, generation, entry_seq) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )
+                .bind(storage_operation_id.to_string())
+                .bind(i64::from(seq))
+                .bind(link.project_id.to_string())
+                .bind(super::db_revision(link.generation)?)
+                .bind(i64::from(link.seq))
+                .execute(&mut *conn)
+                .await?;
+            }
+        });
+        Ok(())
+    }
+
     /// Settle archive move `seq` with its outcome, and what it was refused at.
     /// `link` is the kept-View link a [`ArchiveRefused::ViewLink`] refusal
     /// names.
@@ -2180,7 +2220,20 @@ impl Catalog {
                 )));
             }
             let at = now()?;
-            if resume != ItemPhase::Settled {
+            if resume == ItemPhase::Settled {
+                // The journal item stays Copied, but this retry is a new
+                // attempt: a request made against the earlier revision no
+                // longer applies.
+                sqlx::query(
+                    "UPDATE storage_items SET revision = revision + 1, updated_at = ?3 \
+                     WHERE op_id = ?1 AND seq = ?2 AND phase = 'settled'",
+                )
+                .bind(storage_operation_id.to_string())
+                .bind(i64::from(seq))
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+            } else {
                 sqlx::query(
                     "UPDATE storage_items SET phase = ?3, outcome = NULL, reason = NULL, \
                      written = ?4, revision = revision + 1, updated_at = ?5 \
@@ -2688,6 +2741,32 @@ async fn settle_move(
     refused: Option<ArchiveRefused>,
     link: Option<&KeptViewLink>,
 ) -> Result<()> {
+    // A final link check that refused the file recorded its link before the
+    // journal settled the item, so a restart between the two writes still
+    // finds it: the move is refused at that link.
+    let recorded: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM archive_move_refused_links \
+         WHERE storage_operation_id = ?1 AND seq = ?2",
+    )
+    .bind(storage_operation_id.to_string())
+    .bind(i64::from(seq))
+    .fetch_one(&mut *conn)
+    .await?;
+    let refused = match outcome {
+        ArchiveMoveOutcome::Archived => None,
+        _ if recorded > 0 || link.is_some() => Some(ArchiveRefused::ViewLink),
+        _ => refused,
+    };
+    if outcome == ArchiveMoveOutcome::Archived && recorded > 0 {
+        sqlx::query(
+            "DELETE FROM archive_move_refused_links \
+             WHERE storage_operation_id = ?1 AND seq = ?2",
+        )
+        .bind(storage_operation_id.to_string())
+        .bind(i64::from(seq))
+        .execute(&mut *conn)
+        .await?;
+    }
     sqlx::query(
         "UPDATE archive_moves SET outcome = ?3, reason = ?4 \
          WHERE storage_operation_id = ?1 AND seq = ?2",
