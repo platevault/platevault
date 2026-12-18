@@ -42,7 +42,7 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { BellRing, CalendarArrowDown, CalendarClock, Check, Crosshair, MoonStar, Search, Star, Telescope } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
-import { type ActionResult, library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCalendarReview_Serialize, type PlanCriteria, type PlanCriteriaValues, type PlanMoonAvoidance, type ProjectPlanning_Serialize, type Recommendation, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
+import { type ActionResult, library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCalendarReview_Serialize, type PlanCriteriaValues, type PlanMoonAvoidance, type ProjectPlanning_Serialize, type Recommendation, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { ListOperationRow, ListPopover, ListRows } from "@/components/app/status-bar"
@@ -90,7 +90,7 @@ import {
   targetsQuery,
   viewSearch,
 } from "./targets-model"
-import { initialCriteria, sameCriteria, valuesOf } from "./targets-filter"
+import { initialCriteria, sameCriteria } from "./targets-filter"
 import { TargetsFilterBar, useCriteriaFilter } from "./targets-filter-bar"
 import { activePreset, parsePresetId, presetItems, RenamePresetDialog, usePresetWrites } from "./targets-presets"
 
@@ -126,14 +126,19 @@ export function TargetsPage() {
   const planned = state.view === "planned"
   // The Planned view reads the page too, for its site, night and criteria.
   // The bar's search, Catalogues and edited criteria filter in the library, before it pages (PLAN-TGT-FR-15).
-  const criteriaEdits = useCriteriaFilter()
   // The criteria the bar started from, from the last unedited response: edits equal to them filter nothing.
-  const startedFrom = useRef<PlanCriteria | null>(null)
-  // The values the page planned under: edited criteria change the bar's three fields and keep the Moon curves.
-  const pageValues = useRef<PlanCriteriaValues | null>(null)
-  const edited = criteriaEdits.whole && !sameCriteria(criteriaEdits.whole, startedFrom.current) ? criteriaEdits.whole : null
+  const [startedFrom, setStartedFrom] = useState<PlanCriteriaValues | null>(null)
+  const criteria = useCriteriaFilter(startedFrom)
+  const edited = criteria.whole && !sameCriteria(criteria.whole, startedFrom) ? criteria.whole : null
+  // Another Project's list starts from its own criteria: edits made over the last one go, and the start is read again.
+  const [seenProject, setSeenProject] = useState(state.projectId)
+  if (seenProject !== state.projectId) {
+    setSeenProject(state.projectId)
+    setStartedFrom(null)
+    criteria.reset()
+  }
   // The Planned view reads every match: its windows are intersected with these rows, so a paged list would drop matches past the cap. Only the library table is paged.
-  const listQuery: TargetsQuery_Deserialize = { ...targetsQuery(state), catalogues: state.catalogues, text: query || null, criteria: edited && pageValues.current ? valuesOf(edited, pageValues.current) : null, ...(planned ? { limit: null, favourite: null } : {}) }
+  const listQuery: TargetsQuery_Deserialize = { ...targetsQuery(state), catalogues: state.catalogues, text: query || null, criteria: edited, ...(planned ? { limit: null, favourite: null } : {}) }
   // The previous page stays while a filter change reads the next one.
   const page = useQuery({ ...libraryQueryWhen("planningTargetRows", asked ? null : [listQuery]), placeholderData: keepPreviousData })
   // From two characters the bundled catalogues are searched beside My targets, without waiting for "Search online" (PLAN-TGT-AC-03, FR-03).
@@ -181,9 +186,7 @@ export function TargetsPage() {
   const rows = data?.rows ?? []
   const initial = initialCriteria({ page: data ?? null })
   // Only an unedited, current response names the starting criteria: a filtered one echoes the edits and would pass them off as the baseline.
-  if (initial && listQuery.criteria === null && !page.isPlaceholderData) startedFrom.current = initial
-  pageValues.current = data?.criteria.values ?? null
-  const criteria = criteriaEdits.bind(startedFrom.current)
+  if (initial && listQuery.criteria === null && !page.isPlaceholderData && !sameCriteria(initial, startedFrom)) setStartedFrom(initial)
   const searchBox = useSearchBox(search.q ?? "", (q) => setParams({ q: q || undefined }))
   const shown: RowView[] = rows.map((row, position) => ({ row, position }))
   const projectId = state.projectId
