@@ -29,9 +29,10 @@ use platevault_model::{
     CalibrationInputUse, CalibrationNeed, CalibrationRules, Camera, CameraBasis, CameraLink,
     CameraResolution, CaptureEvidence, CaptureKey, DeclineOrigin, InputForm, InputKind, InputRef,
     LibraryError, LibraryErrorCode, LightRig, MasterRefusal, MasterRefusalReason, MatchCamera,
-    ObservationFingerprint, PendingChange, PinHealth, PinOrigin, PinState, PinTarget, PinnedFile,
-    ProcessingMasterOffer, ProjectBasis, ProjectLifecycle, Revision, SessionCalibration,
-    SessionCalibrationStatus, SessionInput, SessionLight, SessionNeeds, WorkflowSettings,
+    MatchCaution, MatchOffer, ObservationFingerprint, PendingChange, PinHealth, PinOrigin,
+    PinState, PinTarget, PinnedFile, ProcessingMasterOffer, ProjectBasis, ProjectLifecycle,
+    Revision, SessionCalibration, SessionCalibrationStatus, SessionInput, SessionLight,
+    SessionNeeds, WorkflowSettings,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -70,11 +71,14 @@ const DATE: &[time::format_description::BorrowedFormatItem<'static>] =
 /// Digests hashed for matching, by asset, with the observation they hashed.
 type Digests = HashMap<Uuid, (String, ObservationFingerprint)>;
 
-/// One light session a Project holds, with the subject it joined on and its
-/// group's rig.
+/// One light session a Project holds, with the Target it joined on, that
+/// Target's subject while it is still one, and its group's rig. A held
+/// session keeps its Target and group when its subject or rig is removed or
+/// re-pointed (PRJ-FR-02).
 #[derive(Clone, Debug)]
 pub struct HeldLight {
-    pub subject_id: Uuid,
+    pub target_id: Uuid,
+    pub subject_id: Option<Uuid>,
     pub rig_id: Uuid,
     pub light: SessionLight,
 }
@@ -400,7 +404,9 @@ impl Catalog {
     }
 
     /// The light sessions Project `project_id` holds and every dark they may
-    /// use, for its exposure-mismatch warning (PRJ-FR-11). Nothing is hashed:
+    /// use, for its exposure-mismatch warning (PRJ-FR-11). Every held session
+    /// counts, whether or not its Target is still a subject and its rig still
+    /// listed; those without come after the rest. Nothing is hashed:
     /// a dark frame without a recorded digest reads an empty one. Read-only.
     ///
     /// # Errors
@@ -417,12 +423,15 @@ impl Catalog {
         let (settings, _) = read_workflow_settings(&mut snapshot).await?;
         let cameras = load_cameras(&mut snapshot).await?;
         let rows = sqlx::query(
-            "SELECT ps.session_id, s.id AS subject_id, g.rig_id FROM project_sessions ps \
-             JOIN project_subjects s ON s.project_id = ps.project_id AND s.target_id = ps.target_id \
+            "SELECT ps.session_id, ps.target_id, s.id AS subject_id, g.rig_id \
+             FROM project_sessions ps \
              JOIN project_groups g ON g.project_id = ps.project_id AND g.id = ps.group_id \
+             LEFT JOIN project_subjects s \
+               ON s.project_id = ps.project_id AND s.target_id = ps.target_id \
              LEFT JOIN project_rigs r ON r.project_id = ps.project_id AND r.equipment_id = g.rig_id \
              WHERE ps.project_id = ?1 \
-             ORDER BY s.position, r.position, ps.added_at, ps.session_id",
+             ORDER BY s.position IS NULL, s.position, r.position IS NULL, r.position, \
+               ps.added_at, ps.session_id",
         )
         .bind(project_id.to_string())
         .fetch_all(&mut *snapshot)
@@ -433,8 +442,10 @@ impl Catalog {
             let Some(light) = session_light(&mut snapshot, session_id, &cameras).await? else {
                 continue;
             };
+            let subject_id: Option<String> = row.try_get("subject_id")?;
             lights.push(HeldLight {
-                subject_id: parse_uuid(&row.try_get::<String, _>("subject_id")?)?,
+                target_id: parse_uuid(&row.try_get::<String, _>("target_id")?)?,
+                subject_id: subject_id.as_deref().map(parse_uuid).transpose()?,
                 rig_id: parse_uuid(&row.try_get::<String, _>("rig_id")?)?,
                 light,
             });
@@ -471,7 +482,7 @@ impl Catalog {
         pause::before_confirm_write(session_id).await;
         let confirmed = write_txn!(self, |conn| {
             let calibration = require_generation(conn, session_id, expected).await?;
-            let PinState::Suggested { target } = calibration.kind(kind) else {
+            let PinState::Suggested { target, .. } = calibration.kind(kind) else {
                 return Err(LibraryError::InvalidInput(format!(
                     "session {session_id} has no {} suggestion to confirm",
                     kind.as_str()
@@ -527,12 +538,17 @@ impl Catalog {
     /// check refuses, or a master whose library copy is missing or drifted
     /// (rehashed first); `SourceUnavailable` when a frame to hash can't be
     /// read.
+    /// With `reviewed`, the cautions the user reviewed for this input: when
+    /// the input's cautions now differ, the write is refused as `Conflict`
+    /// and the old pin stays.
+    #[allow(clippy::too_many_arguments)]
     pub async fn reassign_calibration<R, P>(
         &self,
         session_id: Uuid,
         kind: InputKind,
         input: InputRef,
         expected: Revision,
+        reviewed: Option<&[MatchCaution]>,
         rules: &R,
         probe: P,
     ) -> Result<SessionCalibration>
@@ -557,7 +573,8 @@ impl Catalog {
                 &Digests::new(),
                 &checked,
             )
-            .await?;
+            .await?
+            .target;
             let work = frames_to_hash(&mut snapshot, &target).await?;
             snapshot.rollback().await?;
             work
@@ -573,8 +590,16 @@ impl Catalog {
         let reassigned = write_txn!(self, |conn| {
             require_generation(conn, session_id, expected).await?;
             self.require_current_master(conn, &input, revision).await?;
-            let target =
+            let offer =
                 reassigned(conn, rules, session_id, kind, input, &digests, &checked).await?;
+            if reviewed.is_some_and(|reviewed| !same_cautions(reviewed, &offer.cautions)) {
+                return Err(LibraryError::Conflict {
+                    id: input.id(),
+                    current: input.revision(),
+                    successors: Vec::new(),
+                });
+            }
+            let target = offer.target;
             if !hashed(&target) {
                 return Err(LibraryError::Conflict {
                     id: input.id(),
@@ -680,6 +705,70 @@ impl Catalog {
         }
         found.retain(|better| !better.better.is_empty());
         Ok(found)
+    }
+
+    /// Every input matching offers one kind of a light session, best first,
+    /// each with its evaluation and cautions (CAL-FR-05): what Reassign
+    /// offers, the top one included. Read-only; no pin changes.
+    ///
+    /// Frames with no recorded digest are hashed for the read, not recorded;
+    /// an offer whose files can't be read can't be pinned and is left out.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown session; `InvalidInput` for one that is not
+    /// a light session; `PersistenceFailure` for an unreadable catalog.
+    pub async fn calibration_candidates<R, P>(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+        rules: &R,
+        probe: P,
+    ) -> Result<Vec<MatchOffer>>
+    where
+        R: CalibrationRules + ?Sized,
+        P: SourceProbe,
+    {
+        let mut offers = self.candidates_with(session_id, kind, rules, &Digests::new()).await?;
+        let work = {
+            let mut conn = self.reader().await?;
+            let mut snapshot = conn.begin().await?;
+            let mut work = Vec::new();
+            let mut seen = BTreeSet::new();
+            for offer in &offers {
+                for frame in frames_to_hash(&mut snapshot, &offer.target).await? {
+                    if seen.insert(frame.asset_id) {
+                        work.push(frame);
+                    }
+                }
+            }
+            snapshot.rollback().await?;
+            work
+        };
+        if !work.is_empty() {
+            let digests = hash_frames(work, std::sync::Arc::new(probe)).await?;
+            offers = self.candidates_with(session_id, kind, rules, &digests).await?;
+        }
+        offers.retain(|offer| offer.target.validate().is_ok());
+        Ok(offers)
+    }
+
+    async fn candidates_with<R: CalibrationRules + ?Sized>(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+        rules: &R,
+        digests: &Digests,
+    ) -> Result<Vec<MatchOffer>> {
+        let mut conn = self.reader().await?;
+        let mut snapshot = conn.begin().await?;
+        load_session_row(&mut snapshot, session_id).await?;
+        let facts = Facts::read(&mut snapshot, rules, digests, &self.master_checks()).await?;
+        let light =
+            session_light(&mut snapshot, session_id, &facts.cameras).await?.ok_or_else(|| {
+                LibraryError::InvalidInput(format!("session {session_id} is not a light session"))
+            })?;
+        snapshot.rollback().await?;
+        Ok(rules.match_session(kind, &light, &facts.inputs, &facts.settings).offers)
     }
 
     async fn better_matches_with<R: CalibrationRules + ?Sized>(
@@ -1612,9 +1701,20 @@ async fn require_usable_master(
     Err(LibraryError::InvalidInput(format!("the library copy of {} {problem}", input_label(input))))
 }
 
-/// The pin a reassignment writes: `input` evaluated against the session,
-/// refused when a hard check fails or its master's copy is missing or
-/// drifted.
+/// Whether the cautions the user reviewed are the input's cautions now, in
+/// full: any caution added, removed or changed, a ranking tie included, is a
+/// difference. Order is not.
+fn same_cautions(reviewed: &[MatchCaution], now: &[MatchCaution]) -> bool {
+    let mut left: Vec<&MatchCaution> = now.iter().collect();
+    reviewed.len() == now.len()
+        && reviewed.iter().all(|caution| {
+            left.iter().position(|other| *other == caution).map(|at| left.swap_remove(at)).is_some()
+        })
+}
+
+/// The offer a reassignment writes: `input` as the session's ranking offers
+/// it among every input of its kind, so its cautions include a tie; refused
+/// when a hard check fails or its master's copy is missing or drifted.
 async fn reassigned<R: CalibrationRules + ?Sized>(
     conn: &mut SqliteConnection,
     rules: &R,
@@ -1623,7 +1723,7 @@ async fn reassigned<R: CalibrationRules + ?Sized>(
     input: InputRef,
     digests: &Digests,
     checked: &MasterChecks,
-) -> Result<PinTarget> {
+) -> Result<MatchOffer> {
     load_session_row(conn, session_id).await?;
     require_usable_master(conn, &input, checked).await?;
     let facts = Facts::read(conn, rules, digests, checked).await?;
@@ -1650,9 +1750,8 @@ async fn reassigned<R: CalibrationRules + ?Sized>(
     let light = session_light(conn, session_id, &facts.cameras).await?.ok_or_else(|| {
         LibraryError::InvalidInput(format!("session {session_id} is not a light session"))
     })?;
-    let offered =
-        rules.match_session(kind, &light, std::slice::from_ref(candidate), &facts.settings);
-    offered.offers.into_iter().next().map(|offer| offer.target).ok_or_else(|| {
+    let offered = rules.match_session(kind, &light, &facts.inputs, &facts.settings);
+    offered.offers.into_iter().find(|offer| offer.target.input == input).ok_or_else(|| {
         LibraryError::InvalidInput(format!(
             "{} fails a hard {} check for session {session_id}",
             input_label(&input),

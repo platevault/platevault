@@ -23,7 +23,7 @@ function site(id: string, name: string): ObservingSite {
 }
 
 function operation(over: Partial<ActivityOperation>): ActivityOperation {
-  return { id: "op-1", kind: "project_archive", status: "running", startedAt: "2026-12-11T08:00:00Z", settledAt: null, itemOutcomes: [], progress: null, reasons: [], action: null, subject: { kind: "project", id: "p1", label: "NGC 7000" }, retry: null, change: null, actor: null, ...over }
+  return { id: "op-1", kind: "project_archive", status: "running", startedAt: "2026-12-11T08:00:00Z", settledAt: null, itemOutcomes: [], progress: null, reasons: [], action: null, subject: { kind: "project", id: "p1", label: "NGC 7000" }, retry: null, lineage: null, change: null, actor: null, ...over }
 }
 
 const status: ReminderStatus_Serialize = {
@@ -181,7 +181,15 @@ describe("Activity and running work", () => {
           { windowKey: "w1", targetId: "t", siteId: "s", siteName: "Backyard", windowStartUtc: "2026-12-11T20:00:00Z", windowEndUtc: "2026-12-11T23:00:00Z", night: "2026-12-11", dueAt: "2026-12-11T08:00:00Z", state: "submitted", reason: null, createdAt: "2026-12-11T08:00:00Z", updatedAt: "2026-12-11T08:01:00Z" },
         ],
       }
-      serve({ feed: [operation({}), interrupted], reminders })
+      const regroup = operation({
+        id: "op-3",
+        kind: "regroup",
+        status: "succeeded",
+        settledAt: "2026-12-11T08:00:00Z",
+        subject: null,
+        lineage: { predecessors: ["s"], successors: ["s1", "s2"], movedAssets: ["a", "b", "c", "d"], moves: [{ from: "s", to: "s1", assets: ["a", "b"] }, { from: "s", to: "s2", assets: ["c", "d"] }] },
+      })
+      serve({ feed: [operation({}), interrupted, regroup], reminders })
       renderAt("/activity")
 
       const bar = await screen.findByRole("contentinfo")
@@ -196,6 +204,10 @@ describe("Activity and running work", () => {
       const transfer = (await screen.findByText(m.activity_transfer())).closest("tr") as HTMLElement
       expect(within(transfer).getByText(m.status_interrupted())).toBeInTheDocument()
       expect(within(transfer).getByText(m.activity_item_counts({ done: "1", failed: "1", skipped: "1" }))).toBeInTheDocument()
+
+      // LIB-AC-37: Activity records where a confirmed regroup moved frames from.
+      const regrouped = (await screen.findByText(m.activity_regroup())).closest("tr") as HTMLElement
+      expect(within(regrouped).getByText("s → s1 · 2 (a, b); s → s2 · 2 (c, d)")).toBeInTheDocument()
 
       const reminder = (await screen.findByText(new RegExp(m.activity_reminder()))).closest("tr") as HTMLElement
       expect(within(reminder).getByText(m.activity_reminder_submitted())).toBeInTheDocument()
@@ -308,8 +320,10 @@ describe("Settings › Observing sites › reminders", () => {
       const user = renderAt("/settings/sites")
       expect(await screen.findByText(m.plan_lead_hours({ count: 12 }))).toBeInTheDocument()
       expect(screen.getByText(m.targets_permission_denied())).toBeInTheDocument()
-      const off = screen.getByText(m.status_off())
+      const off = screen.getByText("Subscriptions off")
       expect(off.nextElementSibling?.textContent ?? off.parentElement?.textContent).toContain("1")
+      for (const label of ["Subscriptions on", "Subscriptions blocked", "Subscriptions to confirm again", "Not sent"]) expect(screen.getByText(label)).toBeInTheDocument()
+      expect(screen.queryByText(/asks when you enable|run only while/i)).toBeNull()
       const reminders = screen.getByRole("heading", { name: m.plan_reminders() }).closest("section") as HTMLElement
       await user.click(within(reminders).getByRole("button", { name: new RegExp(`^${m.settings_edit()}`) }))
       const dialog = await screen.findByRole("dialog")

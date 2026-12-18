@@ -10,12 +10,19 @@
 
 use app_core::projects::group_queries as uc;
 use app_core::projects::matching_settings as ms;
+use app_core::projects::proposal_accept as pa;
+use app_core::projects::proposal_commands as pc;
+use app_core::projects::proposal_manual as pm;
+use app_core::projects::proposals as pq;
 use contracts_core::ipc_request::IpcRequest;
 use contracts_core::sessions::heterogeneity::relations::{
-    MosaicEdgeListPage, MosaicObjectEvidenceListPage, MosaicPanelListPage, MosaicQueryRequest,
-    MosaicQueryResponse, MosaicRevisionPageRequest, PanelGroupListPage,
-    PanelGroupMembershipListPage, PanelGroupQueryRequest, PanelGroupQueryResponse,
-    PanelGroupRevisionPageRequest, PanelListRequest,
+    ManualRelationCreateRequest, ManualRelationCreateResponse, MosaicEdgeListPage,
+    MosaicObjectEvidenceListPage, MosaicPanelListPage, MosaicQueryRequest, MosaicQueryResponse,
+    MosaicRevisionPageRequest, PanelGroupListPage, PanelGroupMembershipListPage,
+    PanelGroupQueryRequest, PanelGroupQueryResponse, PanelGroupRevisionPageRequest,
+    PanelListRequest, ProposalAcceptRequest, ProposalAcceptResponse, ProposalListRequest,
+    ProposalQueryRequest, ProposalRejectRequest, ProposalRejectResponse, RelationProposal,
+    RelationProposalPage,
 };
 use contracts_core::sessions::heterogeneity::settings::{
     MatchingSettings, MatchingSettingsGetRequest, MatchingSettingsUpdateRequest,
@@ -215,4 +222,86 @@ pub async fn matching_settings_update(
     let actor = CanonicalId::try_new(ms::LOCAL_ACTOR_ID)
         .map_err(|e| ContractError::internal(e.reason_code))?;
     ms::matching_settings_update(state.repo.pool(), &actor, &request).await
+}
+
+/// `relation_proposal.list`.
+///
+/// # Errors
+///
+/// Returns the `ContractError` from [`pq::relation_proposal_list`].
+#[tauri::command]
+#[specta::specta]
+pub async fn relation_proposal_list(
+    state: State<'_, AppState>,
+    request: IpcArg<ProposalListRequest>,
+) -> Result<RelationProposalPage, ContractError> {
+    let request = request.into_inner()?;
+    pq::relation_proposal_list(state.repo.pool(), &request).await.map(RelationProposalPage)
+}
+
+/// `relation_proposal.query`.
+///
+/// # Errors
+///
+/// Returns the `ContractError` from [`pq::relation_proposal_query`].
+#[tauri::command]
+#[specta::specta]
+pub async fn relation_proposal_query(
+    state: State<'_, AppState>,
+    request: IpcArg<ProposalQueryRequest>,
+) -> Result<RelationProposal, ContractError> {
+    let request = request.into_inner()?;
+    pq::relation_proposal_query(state.repo.pool(), &request).await
+}
+
+/// `relation_proposal.reject`.
+///
+/// # Errors
+///
+/// Returns the `ContractError` from [`pc::relation_proposal_reject`].
+#[tauri::command]
+#[specta::specta]
+pub async fn relation_proposal_reject(
+    state: State<'_, AppState>,
+    request: IpcArg<ProposalRejectRequest>,
+) -> Result<ProposalRejectResponse, ContractError> {
+    let request = request.into_inner()?;
+    // The desktop has one local principal; transport input cannot set it.
+    let actor = CanonicalId::try_new(ms::LOCAL_ACTOR_ID)
+        .map_err(|e| ContractError::internal(e.reason_code))?;
+    pc::relation_proposal_reject(state.repo.pool(), &actor, &request).await
+}
+
+/// `relation_proposal.manual.create`.
+///
+/// # Errors
+///
+/// Returns the `ContractError` from [`pm::relation_proposal_manual_create`].
+#[tauri::command]
+#[specta::specta]
+pub async fn relation_proposal_manual_create(
+    state: State<'_, AppState>,
+    request: IpcArg<ManualRelationCreateRequest>,
+) -> Result<ManualRelationCreateResponse, ContractError> {
+    let request = request.into_inner()?;
+    let actor = CanonicalId::try_new(ms::LOCAL_ACTOR_ID)
+        .map_err(|e| ContractError::internal(e.reason_code))?;
+    pm::relation_proposal_manual_create(state.repo.pool(), &actor, &request).await
+}
+
+/// `relation_proposal.accept`.
+///
+/// # Errors
+///
+/// Returns the `ContractError` from [`pa::relation_proposal_accept`].
+#[tauri::command]
+#[specta::specta]
+pub async fn relation_proposal_accept(
+    state: State<'_, AppState>,
+    request: IpcArg<ProposalAcceptRequest>,
+) -> Result<ProposalAcceptResponse, ContractError> {
+    let request = request.into_inner()?;
+    let actor = CanonicalId::try_new(ms::LOCAL_ACTOR_ID)
+        .map_err(|e| ContractError::internal(e.reason_code))?;
+    pa::relation_proposal_accept(state.repo.pool(), &actor, &request).await
 }

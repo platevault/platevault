@@ -28,14 +28,18 @@ export function libraryQueryWhen<C extends LibraryCommand>(command: C, args: Lib
 }
 
 /**
- * The Moon curves a Targets read graded under: the Project's effective ones (library defaults under its
- * override) when the read is scoped to a Project, else the library's. `null` until they are read, so a
- * guidance popover never shows the other scope's curve while it waits.
+ * The criteria a Targets read plans under when it sends none of its own: the Project's effective ones (library
+ * defaults under its override) when the read is scoped to a Project, else the library's. `null` until they are read.
  */
-export function useGuidanceCurves(projectId: string | null | undefined): PlanMoonAvoidance | null {
+export function useEffectiveCriteria(projectId: string | null | undefined): PlanCriteriaValues | null {
   const home = useQuery(libraryQueryWhen("planningLibraryCriteria", projectId ? null : []))
   const project = useQuery(libraryQueryWhen("projectPlanCriteria", projectId ? [projectId] : null))
-  return projectId ? (project.data?.effective.values.moon ?? null) : (home.data?.criteria.moon ?? null)
+  return projectId ? (project.data?.effective.values ?? null) : (home.data?.criteria ?? null)
+}
+
+/** The Moon curves of `useEffectiveCriteria`; `null` until read, so a guidance popover never shows the other scope's curve while it waits. */
+export function useGuidanceCurves(projectId: string | null | undefined): PlanMoonAvoidance | null {
+  return useEffectiveCriteria(projectId)?.moon ?? null
 }
 
 /** How many rows one Targets page reads; the summary says when the list holds more. */

@@ -6,25 +6,25 @@
  * edited criteria, so the chosen darkness level and a match past the first
  * page both count.
  */
-import type { PlanCriteria, PlanCriteriaValues, TargetsPage_Serialize } from "@/api/ipc"
+import type { PlanCriteriaValues, TargetsPage_Serialize } from "@/api/ipc"
+import { MOON_BANDS } from "@/components/domain/moon-curve"
 
 /**
  * The criteria the bar starts from: the ones the library planned the page
  * under (`criteria`: the Project's effective criteria with `?project=`, else
- * the library's). The bar edits the three scalar fields; the Moon curves are
- * the effective ones and are edited in the Moon limits dialog.
+ * the library's). The bar edits all of them: altitude, darkness, each band's
+ * Moon curve and the shortest window.
  */
-export function initialCriteria(input: { page: Pick<TargetsPage_Serialize, "criteria"> | null }): PlanCriteria | null {
-  const values = input.page?.criteria.values
-  if (!values) return null
-  return { minAltitudeDeg: values.minAltitudeDeg, darkness: values.darkness, moon: { kind: "none" }, minDurationMinutes: values.minDurationMinutes }
+export function initialCriteria(input: { page: Pick<TargetsPage_Serialize, "criteria"> | null }): PlanCriteriaValues | null {
+  return input.page?.criteria.values ?? null
 }
 
-/** The list request's criteria: the bar's edited fields over the page's effective values, whose Moon curves stay. */
-export function valuesOf(edited: PlanCriteria, page: PlanCriteriaValues): PlanCriteriaValues {
-  return { minAltitudeDeg: edited.minAltitudeDeg ?? page.minAltitudeDeg, darkness: edited.darkness, moon: page.moon, minDurationMinutes: edited.minDurationMinutes }
+export function sameCriteria(a: PlanCriteriaValues | null, b: PlanCriteriaValues | null): boolean {
+  return fingerprint(a) === fingerprint(b)
 }
 
-export function sameCriteria(a: PlanCriteria | null, b: PlanCriteria | null): boolean {
-  return JSON.stringify(a) === JSON.stringify(b)
+/** The values in a fixed order, so objects that differ only in key order are the same criteria. */
+function fingerprint(values: PlanCriteriaValues | null): string {
+  if (!values) return ""
+  return JSON.stringify([values.minAltitudeDeg, values.darkness, values.minDurationMinutes, MOON_BANDS.map((band) => [values.moon[band].distanceDeg, values.moon[band].widthDays])])
 }
