@@ -196,7 +196,8 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const everySession = pending || filter === "duplicates"
   // Pending's set is Home's, so its rows stay hidden until that set is known: no earlier or cached walk stands in for it.
   const awaitingPending = pending && pendingIds === null
-  const firstPage = useQuery({ ...sessionsBrowseQuery(browseArgs), enabled: !everySession, placeholderData: keepPreviousData })
+  // No placeholder: the previous first page may belong to another filter, and its rows would stay actionable while this one loads.
+  const firstPage = useQuery({ ...sessionsBrowseQuery(browseArgs), enabled: !everySession })
   const walked = useQuery({ ...allSessionsBrowseQuery(browseArgs), enabled: everySession && !awaitingPending })
   const browse = everySession ? walked : firstPage
   const issues = useRowIssues()

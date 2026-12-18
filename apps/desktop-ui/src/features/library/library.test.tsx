@@ -2381,7 +2381,9 @@ describe("Sessions list: verified duplicates (LIB-FR-22)", () => {
     const sorts: unknown[] = []
     mockIPC((command, args) => {
       if (command !== "library_sessions_browse") return null
-      sorts.push((args as { query: { sort: unknown } }).query.sort)
+      const { query } = args as { query: SessionBrowseQuery }
+      // Membership reads carry no sort; only the page's own read does.
+      if (query.sort) sorts.push(query.sort)
       return browseReply([many, none])
     })
     const { user } = renderAt("/sessions")
@@ -2405,6 +2407,27 @@ describe("Sessions list: verified duplicates (LIB-FR-22)", () => {
     expect(calls).not.toContain("home_dashboard")
     await act(() => router.navigate({ to: "/sessions", search: { pending: "1" } }))
     await waitFor(() => expect(calls).toContain("home_dashboard"))
+    expect(screen.queryByRole("button", { name: "2 copies · 104 MB" })).toBeNull()
+  })
+
+  it("Trashed hides the All and Duplicates rows while its own read is unanswered", async () => {
+    const base = summary()
+    const trashed = new Promise<never>(() => {})
+    mockIPC((command, args) => {
+      if (command !== "library_sessions_browse") return command === "plugin:event|listen" ? 1 : null
+      const { query } = args as { query: SessionBrowseQuery }
+      // Membership reads (rows' ids) answer empty; each filter's own read answers its row, Trashed never does.
+      if (query.sessionIds) return browseReply([])
+      if (query.status === "trashed") return trashed
+      return browseReply([{ ...base, duplicates: query.status === "duplicates" ? { copies: 2, bytes: 104_000_000 } : { copies: 7, bytes: 104_000_000 } }])
+    })
+    const { router } = renderAt("/sessions")
+    expect(await screen.findByRole("button", { name: "7 copies · 104 MB" })).toBeInTheDocument()
+    await act(() => router.navigate({ to: "/sessions", search: { filter: "duplicates" } }))
+    expect(await screen.findByRole("button", { name: "2 copies · 104 MB" })).toBeInTheDocument()
+    await act(() => router.navigate({ to: "/sessions", search: { filter: "trashed" } }))
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ filter: "trashed" }))
+    expect(screen.queryByRole("button", { name: "7 copies · 104 MB" })).toBeNull()
     expect(screen.queryByRole("button", { name: "2 copies · 104 MB" })).toBeNull()
   })
 
