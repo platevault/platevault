@@ -282,7 +282,7 @@ Counts: 19 Built (17 ids and both edge rows), 7 Partial, 1 Missing, 0 Withdrawn.
 5. **Network-source hash progress and resume during Import preview (STO-IMP-FR-06)** (astro_plan-mtee1)
    - Layer: backend.
    - Owned files: `crates/platevault-core/src/import.rs`, `crates/platevault-core/tests/import.rs`.
-   - Acceptance: a test unmounts the source while preview hashes, then resumes without rehashing finished files whose size, mtime, file ID and change time are unchanged; a finished file rewritten while the source was away, size and mtime kept, is rehashed. On a volume that keeps no change time across a remount (FAT, exFAT, WebDAV, SMB without server file IDs), files finished before an observed unmount are rehashed. Progress is reported while hashing.
+   - Acceptance: a test unmounts the source while preview hashes, then resumes without rehashing finished files whose size, mtime, file ID and change time are unchanged; a finished file rewritten while the source was away, size and mtime kept, is rehashed. On a volume that keeps no change time (FAT, exFAT, WebDAV, SMB without server file IDs), finished files whose size, mtime and file ID are unchanged are not rehashed either (LIB-AC-20); execution verifies their bytes before anything moves. Progress is reported while hashing.
    - Schema migration: no. IPC and `library-index.ts`: only if a progress event is added.
 
 "Add existing library folder" beside Import (old task 4) shipped in `39c6ded32`; its bead astro_plan-1yssk is closed.

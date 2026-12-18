@@ -35,6 +35,8 @@ const CHECK: ImportCheck = ImportCheck {
     between_checks: None,
     after_hash: None,
     before_listing: None,
+    change_time: None,
+    after_offline: None,
 };
 
 type Hook = Box<dyn Fn(&Path) + Send + Sync>;
@@ -500,6 +502,8 @@ async fn growing_file_waits_to_settle() {
         between_checks: Some(grow),
         after_hash: None,
         before_listing: None,
+        change_time: None,
+        after_offline: None,
     };
     let check = growing_check;
 
@@ -889,6 +893,67 @@ async fn network_source_unmount_resumes() {
     assert_eq!(trash.moved(), sources.to_vec());
     let landed = files_below(&fixture.captures);
     assert_eq!(landed.len(), 3, "one copy each and no partial copy left behind: {landed:?}");
+}
+
+/// Bring the share back, once it was dropped.
+#[cfg(unix)]
+fn return_card(root: &Path) {
+    let away = root.with_file_name("card (unmounted)");
+    if away.exists() {
+        fs::rename(away, root).unwrap();
+    }
+}
+
+/// #2407 r8 (R19), from the subagent's path: the share drops mid-Move and the
+/// run's next step looks and finds it gone; the share is back before that
+/// look's stop is recorded. The loss that look saw still reaches another
+/// preview of the folder, which then holds its digests.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_loss_the_runs_journal_step_saw_is_recorded() {
+    let fixture = Fixture::new().await;
+    let card = fixture.card.clone();
+    for (name, at) in [("light_001", "22:00"), ("light_002", "22:05"), ("light_003", "22:10")] {
+        light(
+            &card.join(format!("{name}.fits")),
+            Some("NGC7000"),
+            "Ha",
+            &format!("2026-04-12T{at}:00"),
+        );
+    }
+    let unmounted = card.with_file_name("card (unmounted)");
+    let mut trash = FakeTrash::new(&fixture.temp.path().join("bin"));
+    {
+        let (card, unmounted) = (card.clone(), unmounted.clone());
+        let dropped = AtomicBool::new(false);
+        trash.after_move = Some(Box::new(move |_| {
+            if !dropped.swap(true, Ordering::AcqRel) {
+                fs::rename(&card, &unmounted).unwrap();
+            }
+        }));
+    }
+    let trash = Arc::new(trash);
+    let preview = fixture.preview().await;
+    let other = fixture.preview().await;
+    let started =
+        fixture.library.start_import(preview.id, preview.revision, ImportMode::Move).await.unwrap();
+    let returning = ImportCheck { after_offline: Some(return_card), ..CHECK };
+
+    let ran =
+        fixture.library.run_import_checked(started.id, as_dyn(&trash), returning).await.unwrap();
+
+    assert!(!unmounted.exists(), "the share is back");
+    assert_eq!(ran.state, ImportState::Interrupted, "stopped on the look that saw it gone");
+    let shown = fixture.library.import_operation(other.id).await.unwrap();
+    for relative in ["light_001.fits", "light_002.fits", "light_003.fits"] {
+        assert_eq!(
+            item(&shown, relative).block,
+            Some(ImportBlock::SourceMissing),
+            "{relative}: the loss the run saw is recorded"
+        );
+    }
+    let resumed = fixture.library.run_import(started.id, as_dyn(&trash)).await.unwrap();
+    assert_eq!(resumed.state, ImportState::Settled, "{:?}", resumed.summary);
 }
 
 #[cfg(unix)]

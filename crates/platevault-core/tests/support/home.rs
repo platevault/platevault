@@ -262,6 +262,8 @@ pub async fn running_import(world: &World) -> ImportOperation {
         between_checks: None,
         after_hash: None,
         before_listing: None,
+        change_time: None,
+        after_offline: None,
     };
     let preview = world
         .library

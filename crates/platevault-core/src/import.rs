@@ -95,6 +95,13 @@ pub struct ImportCheck {
     /// Test seam: called with the source folder right before it is listed,
     /// so a test can drop the source between the look and the listing.
     pub before_listing: Option<fn(&Path)>,
+    /// Test seam: reads a file's change time in place of the OS, so a test
+    /// can stand for a volume that keeps none (`|_| None`).
+    pub change_time: Option<fn(&Path) -> Option<i64>>,
+    /// Test seam: called with the source folder after a run's look found the
+    /// source or a destination offline and before the run records it, so a
+    /// test can bring the source back in between.
+    pub after_offline: Option<fn(&Path)>,
 }
 
 impl Default for ImportCheck {
@@ -104,7 +111,16 @@ impl Default for ImportCheck {
             between_checks: None,
             after_hash: None,
             before_listing: None,
+            change_time: None,
+            after_offline: None,
         }
+    }
+}
+
+impl ImportCheck {
+    /// The change time of the file at `path`, through the seam when set.
+    fn change_time(&self, path: &Path) -> Option<i64> {
+        self.change_time.map_or_else(|| change_time(path), |seam| seam(path))
     }
 }
 
@@ -757,6 +773,19 @@ impl Library {
         id: Uuid,
         trash: Arc<dyn OsTrash>,
     ) -> Result<ImportOperation, LibraryError> {
+        self.run_import_checked(id, trash, ImportCheck::default()).await
+    }
+
+    /// [`Self::run_import`] with the test seams of `check`.
+    ///
+    /// # Errors
+    /// As [`Self::run_import`].
+    pub async fn run_import_checked(
+        self: &Arc<Self>,
+        id: Uuid,
+        trash: Arc<dyn OsTrash>,
+        check: ImportCheck,
+    ) -> Result<ImportOperation, LibraryError> {
         let _runner = Runner::claim(id)?;
         let record = self.catalog().import_record(id).await?;
         let mode = match (record.state, record.mode) {
@@ -773,7 +802,7 @@ impl Library {
                 )));
             }
         };
-        match self.drive_import(id, mode, &record, &trash).await {
+        match self.drive_import(id, mode, &record, &trash, check).await {
             Ok(view) => Ok(view),
             Err(error) => {
                 self.fail_import(id, &error).await;
@@ -845,16 +874,19 @@ impl Library {
         mode: ImportMode,
         record: &ImportRecord,
         trash: &Arc<dyn OsTrash>,
+        check: ImportCheck,
     ) -> Result<ImportOperation, LibraryError> {
         let roots = self.roots(record).await?;
-        if !roots.online(record).await? {
+        let sighting = roots.online(record).await?;
+        if !sighting.online {
+            self.sighted(&record.source_path, &sighting, check).await?;
             return self.interrupt(id).await;
         }
         if record.state == ImportState::Interrupted {
             self.catalog().set_import_state(id, ImportState::Running).await?;
         }
         loop {
-            match self.advance_import(id, mode, &roots, trash).await? {
+            match self.advance_import(id, mode, &roots, trash, check).await? {
                 Advance::Continue => {}
                 Advance::Offline => return self.interrupt(id).await,
                 Advance::Done => break,
@@ -877,9 +909,17 @@ impl Library {
         mode: ImportMode,
         roots: &Roots,
         trash: &Arc<dyn OsTrash>,
+        check: ImportCheck,
     ) -> Result<Advance, LibraryError> {
         let record = self.catalog().import_record(id).await?;
-        let online = roots.online(&record).await?;
+        let sighting = roots.online(&record).await?;
+        let online = sighting.online;
+        if !online {
+            // Recorded before anything acts on it: the journal step below
+            // can go on without stopping, and a later look may find the
+            // source back (R19).
+            self.sighted(&record.source_path, &sighting, check).await?;
+        }
         if let Some(storage_id) = record.items.iter().find_map(|item| item.storage) {
             let operation = self.catalog().storage_operation(storage_id.operation_id).await?;
             let changes = journal_changes(&record, &operation, online)?;
@@ -1365,7 +1405,7 @@ impl Library {
         record: &mut ImportItemRecord,
         pass: &mut HashPass<'_>,
     ) -> Result<(), LibraryError> {
-        let Some((observed, _)) = probe(record).await? else {
+        let Some((observed, _)) = probe(record, &pass.check).await? else {
             pass.failed = true;
             return Ok(());
         };
@@ -1390,7 +1430,8 @@ impl Library {
         pass: &mut HashPass<'_>,
     ) -> Result<(), LibraryError> {
         let stamped = record.item.source_path.to_path_buf()?;
-        let before = blocking(move || Ok(change_time(&stamped))).await?;
+        let check = pass.check;
+        let before = blocking(move || Ok(check.change_time(&stamped))).await?;
         let evidence = match self.review_storage_entry(record.item.source_path.clone()).await {
             Ok(evidence) => evidence,
             Err(error) => {
@@ -1419,7 +1460,7 @@ impl Library {
         let header = blocking(move || {
             let header = read_header(&path);
             let after = inventory::probe_fingerprint(&path);
-            Ok((header, after, change_time(&path)))
+            Ok((header, after, check.change_time(&path)))
         })
         .await?;
         let (header, after, changed) = header;
@@ -1779,11 +1820,28 @@ impl Library {
         })
     }
 
+    /// Record the source look of a run's `sighting` that found it offline,
+    /// before the run acts on it (STO-IMP-FR-06, R19): that look, not a later
+    /// one, so a source that is back by then still leaves its loss for every
+    /// preview. A sighting stopped by a destination alone records the source
+    /// as it saw it there, which keeps its epoch.
+    async fn sighted(
+        &self,
+        path: &NativePath,
+        sighting: &Sighting,
+        check: ImportCheck,
+    ) -> Result<(), LibraryError> {
+        if let Some(hook) = check.after_offline {
+            hook(&path.to_path_buf()?);
+        }
+        if let Some(look) = &sighting.source {
+            self.catalog().observe_import_source(path, look.seen.as_ref()).await?;
+        }
+        Ok(())
+    }
+
     async fn interrupt(self: &Arc<Self>, id: Uuid) -> Result<ImportOperation, LibraryError> {
         let record = self.catalog().import_record(id).await?;
-        // The run found the source or a destination offline: record what the
-        // source looks like now, so a loss it saw reaches every preview (R3').
-        self.source_epoch(&record.source_path).await?;
         let roots = self.roots(&record).await?;
         self.index_landed(id, &roots).await?;
         let record = self.catalog().set_import_state(id, ImportState::Interrupted).await?;
@@ -2403,8 +2461,8 @@ impl Roots {
     /// While an approved item is unsettled, the source folder is the one the
     /// preview observed and each such item's destination is its location's
     /// registered folder. With nothing left to transfer or retire, the source
-    /// is not needed.
-    async fn online(&self, record: &ImportRecord) -> Result<bool, LibraryError> {
+    /// is not needed and not looked at.
+    async fn online(&self, record: &ImportRecord) -> Result<Sighting, LibraryError> {
         let mut unsettled = false;
         let mut destinations: Vec<Location> = Vec::new();
         for item in &record.items {
@@ -2419,12 +2477,22 @@ impl Roots {
         }
         let source = unsettled.then(|| (self.source.clone(), self.source_identity.clone()));
         blocking(move || {
-            Ok(source.is_none_or(|(root, identity)| {
-                source_state(&root, &identity) == Availability::Available
-            }) && destinations.iter().all(|location| mounted_root(location).is_ok()))
+            let source = source.map(|(root, identity)| (look_at(&root), identity));
+            let online = source
+                .as_ref()
+                .is_none_or(|(look, identity)| look.against(identity) == Availability::Available)
+                && destinations.iter().all(|location| mounted_root(location).is_ok());
+            Ok(Sighting { online, source: source.map(|(look, _)| look) })
         })
         .await
     }
+}
+
+/// What one look of a run saw: whether it can go on, and the source look
+/// that decided it (none when the source was not needed).
+struct Sighting {
+    online: bool,
+    source: Option<Look>,
 }
 
 /// What one execution step left to do.
@@ -2455,19 +2523,24 @@ fn now_ms() -> i64 {
 }
 
 /// The first check of a pass reading under availability epoch `epoch`: keep
-/// a file on evidence its stats still match only when that evidence was read
-/// under `epoch` (STO-IMP-FR-06), or, where the volume keeps a change time,
-/// when that time has not moved since the read: a finished digest then
-/// stands across an unmount and return (plan task 5, LIB-FR-19, LIB-AC-20)
-/// and is confirmed under `epoch`. A change time that moved reads the file
-/// again, whatever its size and mtime say (STO-AC-15).
+/// a file on evidence its stats (size, mtime, file ID) still match. Where the
+/// volume keeps a change time, that time must also be as it was read: one
+/// that moved reads the file again, whatever its size and mtime say
+/// (STO-AC-15), and so does evidence read before change times were kept.
+/// Where the volume keeps none, matching stats keep the finished digest
+/// across an unmount and return, as LIB-AC-20 (064:54) states: hashing
+/// resumes and "does not rehash completed ones"; execution verifies the
+/// bytes against it before anything moves (STO-AC-15, STO-IMP-FR-04). A kept
+/// digest is confirmed under `epoch`.
 async fn first_check(
     record: &mut ImportItemRecord,
     check: &ImportCheck,
     epoch: u64,
     returning: &mut HashMap<u32, (Option<String>, Option<Uuid>)>,
 ) -> Result<FirstCheck, LibraryError> {
-    let Some((observed, changed)) = probe(record).await? else { return Ok(FirstCheck::Failed) };
+    let Some((observed, changed)) = probe(record, check).await? else {
+        return Ok(FirstCheck::Failed);
+    };
     record.item.size_bytes = observed.size_bytes;
     let proven = record
         .evidence
@@ -2476,7 +2549,8 @@ async fn first_check(
     let current = record.read_epoch == Some(epoch);
     let unchanged = match (record.change_ns, kept_change_time(&observed, changed)) {
         (Some(read), Some(now)) => read == now,
-        _ => current,
+        (None, Some(_)) => false,
+        (_, None) => true,
     };
     if proven && record.metadata.is_some() && unchanged {
         record.read_epoch = Some(epoch);
@@ -2675,10 +2749,13 @@ fn intake_failure(record: &mut ImportItemRecord, error: &LibraryError) {
 /// item.
 async fn probe(
     record: &mut ImportItemRecord,
+    check: &ImportCheck,
 ) -> Result<Option<(ObservationFingerprint, Option<i64>)>, LibraryError> {
     let path = record.item.source_path.to_path_buf()?;
+    let check = *check;
     let probed =
-        blocking(move || Ok((inventory::probe_fingerprint(&path), change_time(&path)))).await?;
+        blocking(move || Ok((inventory::probe_fingerprint(&path), check.change_time(&path))))
+            .await?;
     match probed {
         (Ok(observed), changed) => {
             record.item.block = None;
@@ -2701,9 +2778,10 @@ fn change_time(path: &Path) -> Option<i64> {
     meta.ctime().checked_mul(1_000_000_000)?.checked_add(meta.ctime_nsec())
 }
 
-/// shortcut: std exposes no change time off Unix, so a digest there is read
-/// again after a loss (R15); read `ChangeTime` through
-/// `GetFileInformationByHandleEx` to reuse it on Windows too.
+/// shortcut: std exposes no change time off Unix, so a digest there is kept
+/// on its stats alone (LIB-AC-20) and a write that keeps size and mtime
+/// shows only at execution; read `ChangeTime` through
+/// `GetFileInformationByHandleEx` to see it on Check again too.
 #[cfg(not(unix))]
 fn change_time(_path: &Path) -> Option<i64> {
     None
@@ -2712,8 +2790,8 @@ fn change_time(_path: &Path) -> Option<i64> {
 /// `changed` where the file's volume keeps its change time across a remount:
 /// a volume whose file IDs are stable (ext4, xfs, btrfs, APFS, NFS, SMB with
 /// server file IDs). FAT, exFAT and `WebDAV` keep none worth trusting (FAT
-/// reports the creation time), so there a digest read before a loss is read
-/// again (R15).
+/// reports the creation time), so there a digest stands on its stats alone
+/// (LIB-AC-20).
 fn kept_change_time(fingerprint: &ObservationFingerprint, changed: Option<i64>) -> Option<i64> {
     changed.filter(|_| fingerprint.identity.volume.file_ids_stable)
 }
@@ -2946,14 +3024,6 @@ fn folder_availability(root: &Path) -> Availability {
         }
         Err(_) => Availability::Offline,
     }
-}
-
-/// Whether the folder at the source path is the source the preview observed
-/// (LIB-FR-19). The mount point an unmounted share leaves is on another volume
-/// and reads Offline; another folder on the same volume reads as an identity
-/// conflict.
-fn source_state(root: &Path, recorded: &FileIdentity) -> Availability {
-    look_at(root).against(recorded)
 }
 
 /// A location's folder, only while it is the registered volume and folder

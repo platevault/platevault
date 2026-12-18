@@ -27,6 +27,8 @@ const CHECK: ImportCheck = ImportCheck {
     between_checks: None,
     after_hash: Some(pause_seam),
     before_listing: None,
+    change_time: None,
+    after_offline: None,
 };
 
 const SOURCES: usize = 2;
