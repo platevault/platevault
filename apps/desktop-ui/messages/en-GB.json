@@ -6210,22 +6210,28 @@
     }
   ],
   "session_open_pending": "Open pending changes",
-  "duplicates_badge": [
+  "sessions_empty_duplicates": "No session has duplicate copies",
+  "sessions_column_duplicates": "Duplicates",
+  "sessions_duplicates_cell": [
     {
       "declarations": [
         "input count",
+        "input size",
         "local countPlural = count: plural"
       ],
       "selectors": [
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{count} duplicate copy",
-        "countPlural=*": "{count} duplicate copies"
+        "countPlural=one": "{count} copy · {size}",
+        "countPlural=*": "{count} copies · {size}"
       }
     }
   ],
-  "sessions_empty_duplicates": "No session has duplicate copies",
+  "duplicates_review_page": "Duplicates review",
+  "duplicates_column_location": "Location",
+  "duplicates_column_path": "Path",
+  "duplicates_column_size": "Size",
   "sessions_confirm_suggestions": "Confirm suggestions",
   "sessions_confirm_calibration_title": [
     {

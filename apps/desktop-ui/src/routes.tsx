@@ -10,7 +10,8 @@
  * page lights up its row, key and links by adding its route here. Paths
  * follow HARNESS-V5-IA § Screens: `/`, `/projects`, `/projects/$projectId`,
  * `/targets`, `/targets/$targetId`, `/sessions`, `/sessions/$sessionId`
- * (`?step=` is session intake), `/calibration`, `/activity`,
+ * (`?step=` is session intake), `/sessions/$sessionId/duplicates` (its
+ * Duplicates review), `/calibration`, `/activity`,
  * `/settings/<section>` and `/setup`. Bare `/settings` opens the
  * first section: the source-list row and `G ,` open that path.
  * An owning page filters its rows to those with issues on
@@ -38,6 +39,7 @@ import { ImportSheet, importSheetRedirect } from "@/features/library/import-shee
 import { CalibrationPage } from "@/features/library/calibration-page"
 import { SessionPage } from "@/features/library/session-page"
 import { SessionsPage } from "@/features/library/sessions-page"
+import { DuplicatesReviewPage } from "@/features/library/duplicates-review"
 import { SessionReview } from "@/features/review/review-workspace"
 import { ProjectPage } from "@/features/projects/project-page"
 import { DeveloperModeCheck } from "@/features/settings/developer-mode"
@@ -163,6 +165,7 @@ function appPages(appWindow: AnyRoute, behind: () => AnyRouter["state"]["resolve
     createRoute({ getParentRoute: () => appWindow, path: "/", component: HomePage, validateSearch: routeSearch("/") }),
     createRoute({ getParentRoute: () => appWindow, path: "/sessions", component: SessionsWithNewProject, validateSearch: routeSearch("/sessions") }),
     createRoute({ getParentRoute: () => appWindow, path: "/sessions/$sessionId", component: () => <SessionPage review={SessionReview} />, validateSearch: routeSearch("/sessions/$sessionId") }),
+    createRoute({ getParentRoute: () => appWindow, path: "/sessions/$sessionId/duplicates", component: DuplicatesReviewPage, validateSearch: routeSearch("/sessions/$sessionId/duplicates") }),
     importRoute(appWindow, behind),
     createRoute({ getParentRoute: () => appWindow, path: "/projects", component: ProjectsPage, validateSearch: routeSearch("/projects") }),
     createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: () => <ProjectPage developerMode={DeveloperModeCheck} />, validateSearch: routeSearch("/projects/$projectId") }),
