@@ -2748,6 +2748,8 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
 "refusal" | 
 /**  A save that did not commit. */
 "failed_save" | 
+/**  A confirmed metadata correction that regrouped sessions (LIB-FR-12). */
+"regroup" | 
 /**
  *  The kept-View links of one Closed or Archived Project that an archive
  *  repointed to its verified copies (STO-FR-06).
@@ -2755,6 +2757,25 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
 "view_repoint" | 
 /**  A settings save that committed a changed value. */
 "settings_edit";
+
+/**
+ *  The sessions a confirmed regroup replaced, the sessions that stand in for
+ *  them, and the frames whose capture key or framing moved them (LIB-FR-12).
+ */
+export type ActivityLineage = {
+	predecessors: string[],
+	successors: string[],
+	movedAssets: string[],
+	/**  The moved frames grouped by the session they left and the one they joined. */
+	moves?: ActivityMove[],
+};
+
+/**  Frames that one regroup moved from one session to another. */
+export type ActivityMove = {
+	from: string,
+	to: string,
+	assets: string[],
+};
 
 export type ActivityOperation = {
 	id: string,
@@ -2768,6 +2789,7 @@ export type ActivityOperation = {
 	action: string | null,
 	subject: ActivitySubject | null,
 	retry: ActivityRetry | null,
+	lineage: ActivityLineage | null,
 	change: ActivityChange | null,
 	actor: ActivityActor | null,
 };
