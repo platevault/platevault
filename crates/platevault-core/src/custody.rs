@@ -637,7 +637,7 @@ fn held_link_holds(
     if NativePath::from_path(Path::new(&read)) != *target {
         return HeldCheck::Different(format!("{shown} points somewhere else now"));
     }
-    let volume = match inventory::held_volume(path, meta) {
+    let volume = match inventory::held_volume(path, held, meta) {
         Ok(volume) => volume,
         Err(error) => return HeldCheck::Unread(error.to_string()),
     };

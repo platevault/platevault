@@ -384,8 +384,8 @@ pub fn file_id(
 
 /// [`file_id`] of the entry `held` keeps open: the inode from `meta`, which
 /// the caller read through `held`, and the kernel file handle read through
-/// `held` itself, never by a path.
-#[cfg(target_os = "linux")]
+/// `held` itself, never by a path (macOS and the other Unixes encode none).
+#[cfg(unix)]
 pub fn held_file_id(
     held: &std::fs::File,
     meta: &Metadata,
@@ -563,6 +563,45 @@ pub(super) fn volume_of(
     volumes.probe(path, meta).map(|probed| probed.volume)
 }
 
+/// [`volume_of`] for the entry `held` keeps open, whose metadata `meta` was
+/// read through `held`. The volume comes from the handle, never from a second
+/// look at `path` (which only names the entry, for errors):
+///
+/// - Linux qualifies `meta`'s own device, which names no path.
+/// - macOS reads `fstatfs` on `held` and ties the mount it names to `meta`'s
+///   device.
+/// - Windows reads the volume serial from `held` and requires the volume the
+///   path's drive names to have it.
+///
+/// # Errors
+/// As [`volume_of`].
+pub(super) fn held_volume_of(
+    path: &Path,
+    held: &std::fs::File,
+    meta: &Metadata,
+) -> Result<VolumeIdentity, LibraryError> {
+    #[cfg(target_os = "macos")]
+    let probed = {
+        let stat = rustix::fs::fstatfs(held)
+            .map_err(|error| unqualified(path, &format!("fstatfs {error}")))?;
+        probe_volume_of(path, meta, &stat)?
+    };
+    #[cfg(windows)]
+    let probed = {
+        let _ = meta;
+        probe_volume_with(path, || {
+            windows_handle::held_information(held).map(|info| info.volume_serial_number())
+        })?
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let probed = {
+        let _ = held;
+        OsVolumes.probe(path, meta)?
+    };
+    probed.volume.validate().map_err(|error| scoped(error, path))?;
+    Ok(probed.volume)
+}
+
 /// Refuse an observed root that is not the registered volume and folder.
 ///
 /// A network location whose folder now resolves onto a volume that is not a
@@ -619,6 +658,21 @@ const MNT_LOCAL: u32 = 0x0000_1000;
 
 #[cfg(target_os = "macos")]
 fn probe_volume(root: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
+    let stat =
+        rustix::fs::statfs(root).map_err(|error| unqualified(root, &format!("statfs {error}")))?;
+    probe_volume_of(root, meta, &stat)
+}
+
+/// [`probe_volume`] from `stat`, the file system statistics of the entry
+/// `meta` describes. A held entry passes `fstatfs` on its own descriptor, so
+/// no path is looked up again; `root` only names it, for errors. The mount
+/// the statistics name must hold `meta`'s device, which ties them to it.
+#[cfg(target_os = "macos")]
+fn probe_volume_of(
+    root: &Path,
+    meta: &Metadata,
+    stat: &rustix::fs::StatFs,
+) -> Result<Probed, LibraryError> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use std::process::Command;
@@ -629,8 +683,6 @@ fn probe_volume(root: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
         field.iter().map(|byte| byte.to_ne_bytes()[0]).take_while(|byte| *byte != 0).collect()
     }
 
-    let stat =
-        rustix::fs::statfs(root).map_err(|error| unqualified(root, &format!("statfs {error}")))?;
     let fstype = String::from_utf8_lossy(&text(&stat.f_fstypename)).to_ascii_lowercase();
     let source = String::from_utf8_lossy(&text(&stat.f_mntfromname)).into_owned();
     let mount_point = text(&stat.f_mntonname);
@@ -1133,6 +1185,20 @@ const fn windows_kind(drive_type: u32) -> Option<VolumeKind> {
 /// the entry reports.
 #[cfg(windows)]
 fn probe_volume(root: &Path, _meta: &Metadata) -> Result<Probed, LibraryError> {
+    probe_volume_with(root, || {
+        windows_handle::information(root).map(|info| info.volume_serial_number())
+    })
+}
+
+/// [`probe_volume`], taking the entry's volume serial from `serial`. A held
+/// entry reads it from its own handle, so the entry is not opened again; the
+/// drive and volume lookups below name volumes by `root`'s drive and must
+/// agree with that serial, or the probe is refused.
+#[cfg(windows)]
+fn probe_volume_with(
+    root: &Path,
+    serial: impl FnOnce() -> std::io::Result<u64>,
+) -> Result<Probed, LibraryError> {
     use std::path::{Component, Prefix};
 
     /// `GetDriveTypeW` for a mapped share.
@@ -1181,9 +1247,9 @@ fn probe_volume(root: &Path, _meta: &Metadata) -> Result<Probed, LibraryError> {
     // The volume root's answer must describe the volume the entry itself is
     // on: the no-follow handle's serial has to agree with it. A mapped network
     // drive reports the serial its server gives the share.
-    let info = windows_handle::information(root)
-        .map_err(|error| unqualified(root, &format!("volume handle {error}")))?;
-    if u64::from(volume.serial) != info.volume_serial_number() {
+    let entry_serial =
+        serial().map_err(|error| unqualified(root, &format!("volume handle {error}")))?;
+    if u64::from(volume.serial) != entry_serial {
         return Err(unqualified(
             root,
             &format!("the volume at {} does not hold the entry", volume.root.display()),
@@ -1205,7 +1271,7 @@ fn probe_volume(root: &Path, _meta: &Metadata) -> Result<Probed, LibraryError> {
         volume: VolumeIdentity {
             file_ids_stable: filesystem == "ntfs",
             filesystem,
-            stable_id: Some(windows_handle::serial(&info)),
+            stable_id: Some(format!("{entry_serial:08X}")),
             case,
             normalization,
         },

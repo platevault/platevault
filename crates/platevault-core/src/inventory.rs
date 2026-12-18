@@ -240,15 +240,20 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// The qualified volume of the entry whose metadata `meta` was read through
-/// the reference that holds it: the volume of that metadata's own device,
-/// never of a folder a path names. `path` names the entry, for errors.
+/// The qualified volume of the entry `held` keeps open, whose metadata
+/// `meta` was read through `held`: taken from the handle (see
+/// [`identity::held_volume_of`]), never from a folder or entry a path names.
+/// `path` names the entry, for errors.
 ///
 /// # Errors
 /// As [`probe_fingerprint`]'s volume probe.
-#[cfg(any(target_os = "linux", windows))]
-pub(crate) fn held_volume(path: &Path, meta: &Metadata) -> Result<VolumeIdentity, LibraryError> {
-    identity::volume_of(path, meta, &OsVolumes)
+#[cfg(any(unix, windows))]
+pub(crate) fn held_volume(
+    path: &Path,
+    held: &fs::File,
+    meta: &Metadata,
+) -> Result<VolumeIdentity, LibraryError> {
+    identity::held_volume_of(path, held, meta)
 }
 
 /// [`probe_fingerprint`] of the entry `held` keeps open, from `meta`, its
@@ -258,7 +263,7 @@ pub(crate) fn held_volume(path: &Path, meta: &Metadata) -> Result<VolumeIdentity
 ///
 /// # Errors
 /// As [`probe_fingerprint`].
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(unix, windows))]
 pub(crate) fn held_fingerprint(
     path: &Path,
     held: &fs::File,
@@ -270,7 +275,7 @@ pub(crate) fn held_fingerprint(
             path,
         ));
     }
-    let volume = held_volume(path, meta)?;
+    let volume = held_volume(path, held, meta)?;
     let file_id = identity::held_file_id(held, meta, &volume)
         .map_err(|error| identity::file_id_error(path, &error))?;
     let modified_ns = meta.modified().ok().and_then(nanos_since_epoch).ok_or_else(|| {
@@ -332,36 +337,23 @@ fn open_no_follow(path: &Path) -> std::io::Result<fs::File> {
     fs::File::open(path)
 }
 
-/// The fingerprint of the file `held` keeps open, read through `held`.
-#[cfg(any(target_os = "linux", windows))]
+/// The fingerprint of the file `held` keeps open, read through `held`: its
+/// metadata (`fstat`, or the handle's information), its volume and its file
+/// ID all come from that one handle.
+#[cfg(any(unix, windows))]
 fn held_observation(path: &Path, held: &fs::File) -> Result<ObservationFingerprint, LibraryError> {
     let meta = held.metadata().map_err(|error| LibraryError::from_io(path, &error))?;
     held_fingerprint(path, held, &meta)
 }
 
-/// shortcut: no file ID can be read through a handle here, so the fingerprint
-/// is read by path and the entry it saw must be the one held, checked after
-/// it; upgrade with a handle-based file ID on this platform.
-#[cfg(not(any(target_os = "linux", windows)))]
-fn held_observation(path: &Path, held: &fs::File) -> Result<ObservationFingerprint, LibraryError> {
-    let observed = probe_fingerprint(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let same = match (held.metadata(), fs::symlink_metadata(path)) {
-            (Ok(held), Ok(named)) => (held.dev(), held.ino()) == (named.dev(), named.ino()),
-            _ => false,
-        };
-        if !same {
-            return Err(identity::scoped(
-                LibraryError::IdentityConflict("the entry changed while it was opened".into()),
-                path,
-            ));
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = held;
-    Ok(observed)
+/// shortcut: no platform that ships lacks both, and none can be fingerprinted
+/// without a path lookup; upgrade with a handle-based read when one does.
+#[cfg(not(any(unix, windows)))]
+fn held_observation(path: &Path, _held: &fs::File) -> Result<ObservationFingerprint, LibraryError> {
+    Err(identity::scoped(
+        LibraryError::IdentityConflict("no handle-based fingerprint on this platform".into()),
+        path,
+    ))
 }
 
 #[cfg(test)]
@@ -1556,6 +1548,23 @@ mod single_handle_probe {
         assert_eq!(probed.modified_ns, before.modified_ns);
         assert_eq!(probed.identity, before.identity);
         assert_eq!(fs::metadata(&original).unwrap().len(), 5, "the swap did happen");
+    }
+
+    /// Linux, macOS and Windows each qualify the volume from the handle
+    /// (`statx` device, `fstatfs`, the handle's serial), and agree with what
+    /// the path names while nothing is swapped.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn the_volume_read_from_the_handle_is_the_one_the_path_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Ha_001.fits");
+        fs::write(&path, vec![1_u8; 100]).unwrap();
+        let held = open_no_follow(&path).unwrap();
+        let meta = held.metadata().unwrap();
+
+        let from_handle = held_volume(&path, &held, &meta).unwrap();
+
+        assert_eq!(from_handle, probe_fingerprint(&path).unwrap().identity.volume);
     }
 
     #[cfg(unix)]
