@@ -12,7 +12,7 @@
 import { useNavigate } from "@tanstack/react-router"
 import { useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
-import { type CorrectionPreview_Serialize, type ExpectedAsset_Deserialize, type JsonValueWire, type LibrarySession_Serialize, library } from "@/api/ipc"
+import { type Asset_Serialize, type CorrectionPreview_Serialize, type ExpectedAsset_Deserialize, type JsonValueWire, type LibrarySession_Serialize, library } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { StepFlow } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
@@ -44,7 +44,12 @@ function fieldLabel(m: Messages, field: Field): string {
 
 /** The frames as the correction must name them: each with the revision and fingerprint the session read. */
 export function expectedAssets(session: LibrarySession_Serialize): ExpectedAsset_Deserialize[] {
-  return session.detail.assets.filter((a) => a.availability !== "trashed").map((a) => ({ assetId: a.id, decisionRevision: a.decisionRevision, fingerprint: a.fingerprint }))
+  return expectedFrom(session.detail.assets)
+}
+
+/** [`expectedAssets`] for the frames as read. */
+export function expectedFrom(assets: Asset_Serialize[]): ExpectedAsset_Deserialize[] {
+  return assets.filter((a) => a.availability !== "trashed").map((a) => ({ assetId: a.id, decisionRevision: a.decisionRevision, fingerprint: a.fingerprint }))
 }
 
 /** The typed value as the library takes it: blank clears the field; a numeric field takes a finite number. */

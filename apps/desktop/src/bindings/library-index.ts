@@ -1612,6 +1612,22 @@ export const commands = {
 	 */
 	suggestFrameType: (sessionId: string) => typedError<SessionFrameSuggestions, ErrorResponse>(__TAURI_INVOKE("suggest_frame_type", { sessionId })),
 	/**
+	 *  Record the frame types the user accepted for frames of `session_id` (spec
+	 *  053 FR-007, FR-009, FR-010): each chosen frame gets the type it is
+	 *  suggested as, re-measured now, with source `heuristic_suggestion` and the
+	 *  suggestion's confidence. A frame that already records a type is replaced
+	 *  only for a choice with `replaceRecorded`. The type regroups the frames like
+	 *  a metadata correction; the files are not written, and every choice is
+	 *  applied or none.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown session; `InvalidInput` for no choices, a frame
+	 *  outside the session, a type the measurement does not propose, a recorded
+	 *  type replaced without `replaceRecorded`, or a regroup that replaces a
+	 *  session an open Project holds; `Conflict` for stale `expected`.
+	 */
+	applyFrameTypeSuggestion: (sessionId: string, expected: ExpectedAsset_Deserialize[], choices: FrameTypeChoice[]) => typedError<ConfirmedCorrection_Serialize, ErrorResponse>(__TAURI_INVOKE("apply_frame_type_suggestion", { sessionId, expected, choices })),
+	/**
 	 *  Every handoff profile by name.
 	 * 
 	 *  # Errors
@@ -2748,6 +2764,8 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
 "refusal" | 
 /**  A save that did not commit. */
 "failed_save" | 
+/**  A confirmed metadata correction that regrouped sessions (LIB-FR-12). */
+"regroup" | 
 /**
  *  The kept-View links of one Closed or Archived Project that an archive
  *  repointed to its verified copies (STO-FR-06).
@@ -2755,6 +2773,25 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
 "view_repoint" | 
 /**  A settings save that committed a changed value. */
 "settings_edit";
+
+/**
+ *  The sessions a confirmed regroup replaced, the sessions that stand in for
+ *  them, and the frames whose capture key or framing moved them (LIB-FR-12).
+ */
+export type ActivityLineage = {
+	predecessors: string[],
+	successors: string[],
+	movedAssets: string[],
+	/**  The moved frames grouped by the session they left and the one they joined. */
+	moves?: ActivityMove[],
+};
+
+/**  Frames that one regroup moved from one session to another. */
+export type ActivityMove = {
+	from: string,
+	to: string,
+	assets: string[],
+};
 
 export type ActivityOperation = {
 	id: string,
@@ -2768,6 +2805,7 @@ export type ActivityOperation = {
 	action: string | null,
 	subject: ActivitySubject | null,
 	retry: ActivityRetry | null,
+	lineage: ActivityLineage | null,
 	change: ActivityChange | null,
 	actor: ActivityActor | null,
 };
@@ -6051,7 +6089,13 @@ disagreesWithImagetyp: boolean } |
 /**  One frame of a session with its recorded `IMAGETYP` and its suggestion. */
 export type FrameSuggestionRow = {
 	assetId: string,
+	/**  The header's `IMAGETYP`, as the file records it. */
 	imagetyp: RecordedImageType,
+	/**
+	 *  The type the catalog records now, a correction overlaid on the header:
+	 *  what an Accept replaces.
+	 */
+	recorded: RecordedImageType,
 	suggestion: FrameSuggestion,
 };
 
@@ -6089,6 +6133,15 @@ export type FrameThumbnail_Serialize = {
 	fingerprint: ObservationFingerprint_Serialize,
 	image: PreviewTile,
 	decodedAt: string,
+};
+
+/**  The user's explicit accept of one frame's suggested type (FR-007). */
+export type FrameTypeChoice = {
+	assetId: string,
+	/**  One of the types the frame's suggestion proposes. */
+	frameType: SuggestedFrameType,
+	/**  The user knowingly replaces the type the frame already records (FR-007). */
+	replaceRecorded: boolean,
 };
 
 /**
@@ -10423,12 +10476,15 @@ export type ProjectWait =
  */
 export type ProjectWarning = 
 /**
- *  The Project's light sessions on the subject on `rig_id` in `channel`
- *  find darks that differ from them only in exposure: every dark not
- *  incompatible on another criterion has another exposure. Exposures are
- *  canonical decimal seconds, ascending.
+ *  The Project's light sessions joined on `target_id` on `rig_id` in
+ *  `channel` find darks that differ from them only in exposure: every
+ *  dark not incompatible on another criterion has another exposure.
+ *  `subject_id` is that Target's subject, `None` once it is no longer a
+ *  subject: a held session keeps counting after its subject or rig is
+ *  removed or re-pointed (PRJ-FR-02). Exposures are canonical decimal
+ *  seconds, ascending.
  */
-{ kind: "exposure_mismatch"; subjectId: string; rigId: string; channel: string | null; lightExposures: string[]; darkExposures: string[] };
+{ kind: "exposure_mismatch"; targetId: string; subjectId: string | null; rigId: string; channel: string | null; lightExposures: string[]; darkExposures: string[] };
 
 /**  An open Project's pending changes and Next action. */
 export type ProjectWork = {
@@ -10647,9 +10703,10 @@ export type RecordedAssociation = {
 };
 
 /**
- *  The `IMAGETYP` a frame's header records, as the shared normalization table
- *  reads it: what the user would call unknown, unmapped or labeled (FR-001).
- *  A catalog correction never changes it.
+ *  The `IMAGETYP` a frame records, as the shared normalization table reads
+ *  it: what the user would call unknown, unmapped or labeled (FR-001). On
+ *  `FrameSuggestionRow::imagetyp` it is the header's, which a catalog
+ *  correction never changes.
  */
 export type RecordedImageType = { kind: "absent" } | { kind: "blank" } | 
 /**  A normalized type: `light`, `dark`, `bias` or `flat`. */
