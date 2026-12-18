@@ -39,11 +39,12 @@ use tokio::sync::{watch, Notify};
 use tokio::task::JoinHandle;
 
 use crate::notifier::{Clock, NoticeOpens, Notifier, ReminderNotice, SubmitOutcome};
-use crate::planning::{compute_windows, night_of};
+use crate::planning::{self, night_of};
+use crate::targets_list::library_band_curves;
 use crate::{
-    LibraryError, ObservingSite, ObservingWindow, PlanCriteria, ReminderInput,
-    ReminderSubscription, Revision, SubscriptionState, UpcomingReminder, WindowQuery, WindowSet,
-    MAX_LEAD_MINUTES,
+    EffectivePlanCriteria, LibraryError, ObservingSite, ObservingWindow, ReminderCriteria,
+    ReminderInput, ReminderSubscription, Revision, SubscriptionState, TargetRecord,
+    UpcomingReminder, WindowQuery, WindowSet, MAX_LEAD_MINUTES,
 };
 use uuid::Uuid;
 
@@ -158,7 +159,7 @@ pub fn startup_queries(
     last_recorded: Option<OffsetDateTime>,
     now: OffsetDateTime,
 ) -> Result<Vec<WindowQuery>, LibraryError> {
-    let scheduled = schedule_query(subscription.target_id, site, subscription.criteria, now)?;
+    let scheduled = schedule_query(subscription.target_id, site, now)?;
     let from =
         activation(subscription, now).max(last_recorded.unwrap_or(OffsetDateTime::UNIX_EPOCH));
     let mut first_night = night_of(from.min(now), site)?.min(scheduled.first_night);
@@ -210,6 +211,7 @@ pub fn upcoming_reminders(
 #[must_use]
 pub fn prospective_reminders(
     input: &ReminderInput,
+    criteria: &ReminderCriteria,
     site: &ObservingSite,
     windows: &WindowSet,
     now: OffsetDateTime,
@@ -218,7 +220,7 @@ pub fn prospective_reminders(
         target_id: input.target_id,
         site_id: site.id,
         site_revision: site.revision,
-        criteria: &input.criteria,
+        criteria,
         lead_minutes: input.lead_minutes,
     }
     .upcoming(windows, now)
@@ -233,7 +235,6 @@ pub fn prospective_reminders(
 pub fn schedule_query(
     target_id: Uuid,
     site: &ObservingSite,
-    criteria: PlanCriteria,
     now: OffsetDateTime,
 ) -> Result<WindowQuery, LibraryError> {
     let first_night = night_of(now, site)?.previous_day().ok_or_else(|| {
@@ -244,9 +245,35 @@ pub fn schedule_query(
         site_id: site.id,
         first_night,
         nights: SCHEDULED_NIGHTS,
-        criteria,
+        criteria: None,
+        project_id: None,
         moon_curves: None,
     })
+}
+
+/// The windows of `query` under a subscription's stored criteria: a legacy
+/// value by the fixed-criterion calculator, a curves value under its stored
+/// curves of all seven bands. Nothing reads the library's or a Project's
+/// current criteria.
+///
+/// # Errors
+/// As [`planning::compute_windows_under`].
+pub fn compute_for(
+    target: &TargetRecord,
+    site: &ObservingSite,
+    query: &WindowQuery,
+    criteria: &ReminderCriteria,
+) -> Result<WindowSet, LibraryError> {
+    match criteria {
+        ReminderCriteria::FixedMoon { criteria } => {
+            planning::compute_windows_fixed(target, site, query, criteria)
+        }
+        ReminderCriteria::MoonCurves { criteria } => {
+            let curves = library_band_curves(&criteria.values.moon);
+            planning::compute_windows_under(target, site, query, criteria, &curves)
+                .map(|(set, ..)| set)
+        }
+    }
 }
 
 /// The notification for one window: the Target at the site, the local start
@@ -272,12 +299,20 @@ pub fn notice(
     }
 }
 
+/// The basis criteria a window set computed for `criteria` carries.
+fn stored_basis(criteria: &ReminderCriteria) -> EffectivePlanCriteria {
+    match criteria {
+        ReminderCriteria::MoonCurves { criteria } => *criteria,
+        ReminderCriteria::FixedMoon { criteria } => planning::fixed_basis(criteria),
+    }
+}
+
 /// The values a schedule is computed from.
 struct Schedule<'a> {
     target_id: Uuid,
     site_id: Uuid,
     site_revision: Revision,
-    criteria: &'a PlanCriteria,
+    criteria: &'a ReminderCriteria,
     lead_minutes: u32,
 }
 
@@ -301,7 +336,7 @@ impl<'a> Schedule<'a> {
             && basis.target_id == self.target_id
             && basis.site.id == self.site_id
             && basis.site.revision == self.site_revision
-            && basis.criteria == *self.criteria
+            && basis.criteria == stored_basis(self.criteria)
     }
 
     fn lead(&self) -> Duration {
@@ -487,10 +522,13 @@ pub async fn scheduled_windows(
 ) -> Result<WindowSet, LibraryError> {
     let target = catalog.target(subscription.target_id).await?;
     let site = catalog.site(subscription.site_id).await?;
-    let query = schedule_query(subscription.target_id, &site, subscription.criteria, now)?;
-    tokio::task::spawn_blocking(move || compute_windows(&target, &site, &query)).await.map_err(
-        |error| LibraryError::SourceUnavailable(format!("reminder schedule interrupted: {error}")),
-    )?
+    let query = schedule_query(subscription.target_id, &site, now)?;
+    let criteria = subscription.criteria;
+    tokio::task::spawn_blocking(move || compute_for(&target, &site, &query, &criteria))
+        .await
+        .map_err(|error| {
+            LibraryError::SourceUnavailable(format!("reminder schedule interrupted: {error}"))
+        })?
 }
 
 /// A subscription's windows for its start-up reconciliation, one set per
@@ -509,8 +547,9 @@ pub async fn startup_windows(
     let last =
         catalog.last_reminder_window_end(subscription.target_id, subscription.site_id).await?;
     let queries = startup_queries(subscription, &site, last, now)?;
+    let criteria = subscription.criteria;
     tokio::task::spawn_blocking(move || {
-        queries.iter().map(|query| compute_windows(&target, &site, query)).collect()
+        queries.iter().map(|query| compute_for(&target, &site, query, &criteria)).collect()
     })
     .await
     .map_err(|error| {

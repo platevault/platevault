@@ -244,6 +244,10 @@ pub struct InsertProposal<'a> {
     pub config_revision_row_id: i64,
     pub created_sequence: i64,
     pub created_at: &'a str,
+    /// The `relation_evidence` envelope, write-once.
+    pub evidence_row_id: Option<i64>,
+    /// The creating `spec062_actor`.
+    pub created_by_actor_row_id: Option<i64>,
 }
 
 pub async fn insert_proposal(
@@ -253,8 +257,9 @@ pub async fn insert_proposal(
     sqlx::query(
         "INSERT OR IGNORE INTO relation_proposal
              (public_id, proposal_revision, kind, basis_digest, evidence_digest,
-              config_revision_row_id, state, created_sequence, created_at)
-         VALUES (?, 1, ?, ?, ?, ?, 'pending', ?, ?)",
+              config_revision_row_id, state, created_sequence, created_at,
+              evidence_row_id, created_by_actor_row_id)
+         VALUES (?, 1, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
     )
     .bind(input.public_id)
     .bind(input.kind)
@@ -263,6 +268,8 @@ pub async fn insert_proposal(
     .bind(input.config_revision_row_id)
     .bind(input.created_sequence)
     .bind(input.created_at)
+    .bind(input.evidence_row_id)
+    .bind(input.created_by_actor_row_id)
     .execute(&mut *conn)
     .await?;
 
@@ -686,4 +693,45 @@ pub async fn is_automatic_proposal_suppressed(
     .await?;
 
     Ok(count > 0)
+}
+
+/// One `audit_event` row about a proposal.
+pub struct ProposalAudit<'a> {
+    pub public_id: &'a str,
+    pub command_row_id: i64,
+    pub proposal_row_id: i64,
+    pub actor_row_id: i64,
+    /// `relation_proposal.created`, `.rejected`, ...
+    pub action: &'a str,
+    /// `applied` or `refused`.
+    pub outcome: &'a str,
+    pub reason_code: &'a str,
+    pub payload_json: &'a str,
+    pub created_sequence: i64,
+    pub occurred_at: &'a str,
+}
+
+/// Insert an `audit_event` about a proposal; returns its row ID.
+pub async fn insert_proposal_audit(
+    conn: &mut SqliteConnection,
+    input: &ProposalAudit<'_>,
+) -> DbResult<i64> {
+    Ok(sqlx::query_scalar(
+        "INSERT INTO audit_event
+             (public_id, command_row_id, proposal_row_id, actor_row_id, action, outcome,
+              reason_code, payload_json, created_sequence, occurred_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING row_id",
+    )
+    .bind(input.public_id)
+    .bind(input.command_row_id)
+    .bind(input.proposal_row_id)
+    .bind(input.actor_row_id)
+    .bind(input.action)
+    .bind(input.outcome)
+    .bind(input.reason_code)
+    .bind(input.payload_json)
+    .bind(input.created_sequence)
+    .bind(input.occurred_at)
+    .fetch_one(&mut *conn)
+    .await?)
 }

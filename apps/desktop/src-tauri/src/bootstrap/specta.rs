@@ -127,7 +127,9 @@ use crate::commands::search::search_global;
 use crate::commands::sessions::groups::{
     matching_settings_get, matching_settings_update, matching_settings_validate, mosaic_edge_list,
     mosaic_object_evidence_list, mosaic_panel_list, mosaic_query, panel_group_list,
-    panel_group_membership_list, panel_group_query,
+    panel_group_membership_list, panel_group_query, relation_proposal_accept,
+    relation_proposal_list, relation_proposal_manual_create, relation_proposal_query,
+    relation_proposal_reject,
 };
 use crate::commands::sessions::{
     sessions_calendar, sessions_get, sessions_list, sessions_merge, sessions_split,
@@ -259,6 +261,11 @@ macro_rules! app_commands {
             matching_settings_get,
             matching_settings_validate,
             matching_settings_update,
+            relation_proposal_list,
+            relation_proposal_query,
+            relation_proposal_reject,
+            relation_proposal_manual_create,
+            relation_proposal_accept,
             // calibration (spec 029 stubs)
             calibration_masters_list,
             calibration_masters_get,

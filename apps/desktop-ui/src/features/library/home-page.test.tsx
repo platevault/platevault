@@ -17,6 +17,7 @@ import { LOCALES, m } from "@/lib/i18n"
 import { withBrowse } from "@/test/browse-host"
 import { HomePage } from "./home-page"
 import { SessionsPage } from "./sessions-page"
+import { EFFECTIVE, VALUES } from "@/test/plan-criteria"
 
 const loose = (search: Record<string, unknown>) => search as Record<string, string>
 
@@ -36,7 +37,7 @@ function renderHome() {
   return { router, user: userEvent.setup() }
 }
 
-const tonight = { site: null, timeZone: null, night: null, criteria: null, goals: [], nextGoodNight: null, windows: [], moon: null, darkness: null, method: "skymath", unavailableReason: "no_criteria" }
+const tonight = { site: null, timeZone: null, night: null, criteria: EFFECTIVE, goals: [], nextGoodNight: null, windows: [], moon: null, darkness: null, method: "skymath", unavailableReason: "no_criteria" }
 
 function dashboard(over: Record<string, unknown> = {}): HomeDashboard_Serialize {
   return {
@@ -71,7 +72,7 @@ function host(answer: (command: string, payload?: unknown) => unknown) {
     if (command.startsWith("plugin:event|")) return command === "plugin:event|listen" ? 1 : null
     const given = withBrowse(answer)(command, payload)
     if (given !== undefined) return given
-    if (command === "planning_home_criteria") return { criteria: null, revision: 0 }
+    if (command === "planning_library_criteria") return { criteria: VALUES, revision: 1 }
     if (command === "library_new_captures") return { locations: [] }
     if (["library_list_locations", "library_list_operations", "library_list_sessions", "import_list"].includes(command)) return []
     if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
