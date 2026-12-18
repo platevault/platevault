@@ -8175,6 +8175,8 @@ export type MasterRefusalReason =
 "settings_differ" | "no_capture_date" | 
 /**  Several cameras of this model; name the camera first. */
 "camera_ambiguous" | 
+/**  The records of its bytes chose different cameras; name the camera first. */
+"camera_conflict" | 
 /**  Hide of a master that is already hidden. */
 "already_hidden" | 
 /**  Hide of a master a Project uses; `projects` names them. */

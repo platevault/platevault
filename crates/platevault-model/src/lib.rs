@@ -483,6 +483,8 @@ pub enum MasterRefusalReason {
     NoCaptureDate,
     /// Several cameras of this model; name the camera first.
     CameraAmbiguous,
+    /// The records of its bytes chose different cameras; name the camera first.
+    CameraConflict,
     /// Hide of a master that is already hidden.
     AlreadyHidden,
     /// Hide of a master a Project uses; `projects` names them.

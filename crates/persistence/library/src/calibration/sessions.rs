@@ -461,14 +461,16 @@ impl Catalog {
     /// Confirm a kind's suggestion: it is pinned as the user confirmed it,
     /// with any unknown criterion recorded in its evaluation (CAL-FR-05).
     /// The adopted masters' copies are rehashed first: a suggested master
-    /// whose copy is missing or drifted is refused, never pinned (CAL-FR-08).
+    /// whose copy is missing or drifted is refused, never pinned (CAL-FR-08),
+    /// and so is one whose bytes' records chose different cameras.
     ///
     /// # Errors
     /// `NotFound` for an unknown session; `Conflict` (with successors for a
     /// superseded session) when the generation is not `expected`, and with
     /// none when a rehash changed the master checks after they were read;
     /// `InvalidInput` when the kind has no suggestion or its master's copy
-    /// is missing or drifted.
+    /// is missing or drifted; `MasterRefused` (`CameraConflict`) for a
+    /// master whose bytes' records chose different cameras.
     pub async fn confirm_calibration<P: SourceProbe>(
         &self,
         session_id: Uuid,
@@ -1736,6 +1738,16 @@ async fn require_usable_master(
     checked: &MasterChecks,
 ) -> Result<()> {
     let InputRef::Master { master_id, .. } = *input else { return Ok(()) };
+    if camera_conflict(conn, master_id).await? {
+        return Err(refused(
+            MasterRefusalReason::CameraConflict,
+            master_id,
+            format!(
+                "the records of the bytes of {} chose different cameras; name the camera",
+                input_label(input)
+            ),
+        ));
+    }
     let problem = match inventory::copy_states(conn, checked).await?.get(&master_id) {
         Some(CopyCheck::Missing) => "is missing",
         Some(CopyCheck::Drifted) => "holds other bytes than it was adopted with",
@@ -1956,7 +1968,9 @@ async fn session_light(
 }
 
 /// Every raw set and adopted master a light session may use. Superseded raw
-/// sets, drifted or missing masters and detected candidates are never inputs. A frame
+/// sets, drifted or missing masters, masters whose bytes' records chose
+/// different cameras ([`camera_conflict`]) and detected candidates are never
+/// inputs. A frame
 /// with no recorded digest takes the one matching hashed, if its
 /// observation is unchanged, and otherwise an empty digest that keeps a
 /// target from being written.
@@ -1981,7 +1995,7 @@ async fn session_inputs<R: CalibrationRules + ?Sized>(
         }
         let Some(input) = summary.input.input() else { continue };
         if let InputRef::Master { master_id, .. } = input {
-            if !master_verified(checked, master_id) {
+            if !master_verified(checked, master_id) || camera_conflict(conn, master_id).await? {
                 continue;
             }
         }
@@ -2004,6 +2018,23 @@ async fn session_inputs<R: CalibrationRules + ?Sized>(
         });
     }
     Ok(inputs)
+}
+
+/// Whether the records of a master's bytes chose different cameras
+/// (`camera_for` is Conflict, astro_plan-00yon). The one check for every
+/// path that offers or pins a master: [`session_inputs`] leaves such a
+/// master out of the candidate set, so no match, suggestion, auto-assign or
+/// better match names it, and [`require_usable_master`] refuses to pin it
+/// (`MasterRefused` with `CameraConflict`).
+async fn camera_conflict(conn: &mut SqliteConnection, master_id: Uuid) -> Result<bool> {
+    use super::adoption::camera::{camera_for, CameraFor};
+
+    let sha256: String =
+        sqlx::query_scalar("SELECT content_sha256 FROM adopted_masters WHERE id = ?1")
+            .bind(master_id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+    Ok(camera_for(conn, &sha256).await? == CameraFor::Conflict)
 }
 
 /// The pinned side of a pin, ranked as recorded, never as the set is now. A

@@ -5295,43 +5295,27 @@ fn rewrite(path: &Path) {
     );
 }
 
-/// Astra r6 finding 3 (r7): the records of a digest chose A and B. Adoption
-/// refuses, and matching leaves the master out: after A's model changes so
-/// its header names only B, a light of B is never matched to it on B, even
-/// though the master row itself stores a camera.
+/// Astra r6 finding 3 and r7 (r8, conductor 22:49Z): the records of a digest
+/// chose A and B. After A's model changes so its header names only B, a
+/// light of B is matched: the master is never suggested, pinned or offered
+/// for Reassign, even though its row stores a camera.
 #[cfg(unix)]
 // shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
 #[tokio::test]
-async fn a_digest_in_conflict_is_left_out_of_matching() {
+async fn a_digest_in_conflict_is_never_offered() {
     // Astra's probe stored B on the master row; a second import choosing B is
     // the same conflict reached another way.
     for on_master_row in [true, false] {
-        Box::pin(conflict_left_out_of_matching(on_master_row)).await;
+        Box::pin(conflict_never_offered(on_master_row)).await;
     }
 }
 
 #[cfg(unix)]
-async fn conflict_left_out_of_matching(on_master_row: bool) {
-    use sqlx::Connection;
+async fn conflict_never_offered(on_master_row: bool) {
     let fixture = Fixture::new().await;
     let library = Arc::clone(&fixture.library);
-    let (a, b, calibration, original) = imported_master_on_a(&fixture).await;
-    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
-    let adopted = Box::pin(adopt_master_file(&library, calibration)).await.unwrap();
-    let master_id = adopted.master_id.expect("registered");
-    assert_eq!(stored_camera(&fixture, master_id).await, Some(a.id));
-    if on_master_row {
-        let mut conn = raw_catalog(&fixture).await;
-        sqlx::query("UPDATE adopted_masters SET camera_id = ?1 WHERE id = ?2")
-            .bind(b.id.to_string())
-            .bind(master_id.to_string())
-            .execute(&mut conn)
-            .await
-            .unwrap();
-        conn.close().await.unwrap();
-    } else {
-        second_choice(&fixture, &digest(&original), b.id).await;
-    }
+    let (a, b, master_id) =
+        Box::pin(adopted_master_in_conflict(&fixture, on_master_row, false)).await;
     retire_model(&library, &a).await;
     light(
         &fixture.captures.join("lights/light_1.fits"),
@@ -5340,42 +5324,128 @@ async fn conflict_left_out_of_matching(on_master_row: bool) {
         "2026-10-14T22:00:00",
     );
     scan_support::scan_to_end(&library, fixture.captures_id).await;
-    let cameras = master_camera_reads(&fixture, master_id).await;
-    assert_eq!(cameras.len(), 1, "row={on_master_row}: matched against the master");
-    assert_ne!(cameras[0], Some(b.id.to_string()), "a conflict never reads B");
-    assert_ne!(cameras[0], Some(a.id.to_string()), "a conflict never reads A");
+    let lights = light_sessions(&fixture).await;
+    assert!(!lights.is_empty());
+    for light in lights {
+        assert_eq!(dark_target(&fixture, light.id).await, None, "row={on_master_row} b={b:?}");
+        assert_not_offered(&fixture, light.id, master_id).await;
+    }
 }
 
-/// The camera input of every light whose dark candidate is `master_id`,
-/// asserting none is pinned to it.
+/// r8: a suggestion made before the records of its master's bytes came to
+/// disagree is refused on confirm with the typed `CameraConflict`, and the
+/// kind stays a suggestion.
 #[cfg(unix)]
-async fn master_camera_reads(fixture: &Fixture, master_id: Uuid) -> Vec<Option<String>> {
-    let mut reads = Vec::new();
-    for light in light_sessions(fixture).await {
-        let status = fixture
-            .library
-            .catalog()
-            .session_calibration(light.id, InventoryProbe::default())
-            .await
-            .unwrap();
-        let (PinState::Pinned { target, .. } | PinState::Suggested { target, .. }) =
-            &status.calibration.dark
-        else {
-            continue;
-        };
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn confirm_refuses_a_master_whose_digest_conflicts() {
+    for on_master_row in [true, false] {
+        Box::pin(confirm_refuses_conflict(on_master_row)).await;
+    }
+}
+
+#[cfg(unix)]
+async fn confirm_refuses_conflict(on_master_row: bool) {
+    let fixture = Fixture::new().await;
+    let (_a, _b, master_id) =
+        Box::pin(adopted_master_in_conflict(&fixture, on_master_row, true)).await;
+    let catalog = fixture.library.catalog();
+    let mut refused = 0;
+    for light in light_sessions(&fixture).await {
+        let status =
+            catalog.session_calibration(light.id, InventoryProbe::default()).await.unwrap();
+        let PinState::Suggested { target, .. } = &status.calibration.dark else { continue };
         if !matches!(target.input, InputRef::Master { master_id: id, .. } if id == master_id) {
             continue;
         }
-        assert!(!matches!(status.calibration.dark, PinState::Pinned { .. }), "{status:?}");
-        let camera = target
-            .evaluation
-            .criteria
-            .iter()
-            .find(|criterion| criterion.criterion == CriterionId::Camera)
-            .expect("a camera check");
-        reads.push(camera.input_value.clone());
+        let error = catalog
+            .confirm_calibration(
+                light.id,
+                InputKind::Dark,
+                status.calibration.generation,
+                InventoryProbe::default(),
+            )
+            .await
+            .expect_err("a conflicted master is never pinned");
+        let LibraryError::MasterRefused { refusal, .. } = unscoped(&error) else {
+            panic!("row={on_master_row}: {error:?}");
+        };
+        assert_eq!(refusal.reason, MasterRefusalReason::CameraConflict);
+        assert_eq!(refusal.master, master_id);
+        let after = catalog.session_calibration(light.id, InventoryProbe::default()).await.unwrap();
+        assert!(matches!(after.calibration.dark, PinState::Suggested { .. }), "{after:?}");
+        assert_not_offered(&fixture, light.id, master_id).await;
+        refused += 1;
     }
-    reads
+    assert_eq!(refused, 1, "row={on_master_row}: the suggestion was made before the conflict");
+}
+
+/// A master imported and adopted on A, whose bytes' records then name B too:
+/// on the master row, or by a second import. With `light_first`, a light is
+/// matched while the master still reads A, before the conflict.
+#[cfg(unix)]
+async fn adopted_master_in_conflict(
+    fixture: &Fixture,
+    on_master_row: bool,
+    light_first: bool,
+) -> (Camera, Camera, Uuid) {
+    use sqlx::Connection;
+    let library = Arc::clone(&fixture.library);
+    let (a, b, calibration, original) = imported_master_on_a(fixture).await;
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+    let adopted = Box::pin(adopt_master_file(&library, calibration)).await.unwrap();
+    let master_id = adopted.master_id.expect("registered");
+    assert_eq!(stored_camera(fixture, master_id).await, Some(a.id));
+    if light_first {
+        light(
+            &fixture.captures.join("lights/light_1.fits"),
+            Some("NGC7000"),
+            "Ha",
+            "2026-10-14T22:00:00",
+        );
+        scan_support::scan_to_end(&library, fixture.captures_id).await;
+    }
+    if on_master_row {
+        let mut conn = raw_catalog(fixture).await;
+        sqlx::query("UPDATE adopted_masters SET camera_id = ?1 WHERE id = ?2")
+            .bind(b.id.to_string())
+            .bind(master_id.to_string())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+    } else {
+        second_choice(fixture, &digest(&original), b.id).await;
+    }
+    (a, b, master_id)
+}
+
+/// The master a light's dark kind is suggested or pinned to, if any.
+#[cfg(unix)]
+async fn dark_target(fixture: &Fixture, light: Uuid) -> Option<Uuid> {
+    let status =
+        fixture.library.catalog().session_calibration(light, InventoryProbe::default()).await;
+    match &status.unwrap().calibration.dark {
+        PinState::Pinned { target, .. } | PinState::Suggested { target, .. } => {
+            match target.input {
+                InputRef::Master { master_id, .. } => Some(master_id),
+                InputRef::RawSet { .. } => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Reassign offers no dark of `master_id` to `light`.
+#[cfg(unix)]
+async fn assert_not_offered(fixture: &Fixture, light: Uuid, master_id: Uuid) {
+    let offers = fixture.library.calibration_candidates(light, InputKind::Dark).await.unwrap();
+    assert!(
+        offers.iter().all(
+            |offer| !matches!(offer.target.input, InputRef::Master { master_id: id, .. } if id == master_id)
+        ),
+        "{offers:?}"
+    );
 }
 
 /// Who chose a camera for the imported bytes.
