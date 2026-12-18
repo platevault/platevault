@@ -19,7 +19,6 @@ use platevault_core::{
     ApplyStatus, DetectedApplication, NativePath, Profile, ProfileCheck, ProfileInput, Revision,
     ViewStatus,
 };
-use tauri::AppHandle;
 use tauri::State;
 use uuid::Uuid;
 
@@ -187,12 +186,11 @@ pub async fn project_apply_latest(
 #[tauri::command]
 #[specta::specta]
 pub async fn project_view_reveal(
-    app: AppHandle,
     library: State<'_, Arc<Library>>,
     project_id: Uuid,
 ) -> Reply<RevealSelection> {
     let view: NativePath = library.view_folder(project_id).await.map_err(fail(Some(project_id)))?;
-    let opener = TauriRevealOpener(app);
+    let opener = TauriRevealOpener;
     tauri::async_runtime::spawn_blocking(move || reveal(&opener, &view))
         .await
         .map_err(|error| {

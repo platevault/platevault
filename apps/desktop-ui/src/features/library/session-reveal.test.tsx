@@ -1,7 +1,7 @@
 /**
- * The session page's Reveal command (J04 S6): one entry that opens the first
- * frame's folder in the file manager, or the owning root for a top-level
- * frame. Against a mocked library host.
+ * The session page's Reveal command (J04 S6): one entry that selects the first
+ * frame's file in the file manager, or the owning root folder when that frame
+ * is missing. Against a mocked library host.
  */
 import { QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router"
@@ -42,16 +42,16 @@ const admission = {
   blockers: [],
 } as unknown as SessionAdmission_Serialize
 
-function renderSession(session: LibrarySession_Serialize, locations: unknown[], openFolder: () => unknown = () => null) {
+function renderSession(session: LibrarySession_Serialize, locations: unknown[], reveal: () => unknown = () => "target") {
   const revealed: { path: { display: string; payload: number[] } }[] = []
   mockIPC((command, args) => {
     if (command === "library_session") return session
     if (command === "pix_session_intake") return admission
     if (command === "project_holding_session") return []
     if (command === "library_list_locations") return locations
-    if (command === "library_open_folder") {
+    if (command === "library_reveal") {
       revealed.push(args as never)
-      return openFolder()
+      return reveal()
     }
     return null
   })
@@ -88,33 +88,33 @@ async function openMenu(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("Session › Reveal (J04 S6)", () => {
-  it("reveals the folder holding the frames", async () => {
+  it("selects the first frame file", async () => {
     const user = userEvent.setup()
     const revealed = renderSession(sessionOf([asset("a1", "L1", "NGC 7000/2026-09-12/a1.fits"), asset("a2", "L1", "NGC 7000/2026-09-12/a2.fits")]), [location("L1", "/Volumes/Captures")])
     await openMenu(user)
     await user.click(await screen.findByRole("menuitem", { name: m.session_reveal() }))
     await waitFor(() => expect(revealed).toHaveLength(1))
     const sent = revealed[0]!.path
-    expect(sent.display).toBe("/Volumes/Captures/NGC 7000/2026-09-12")
-    expect(new TextDecoder().decode(new Uint8Array(sent.payload))).toBe("/Volumes/Captures/NGC 7000/2026-09-12")
+    expect(sent.display).toBe("/Volumes/Captures/NGC 7000/2026-09-12/a1.fits")
+    expect(new TextDecoder().decode(new Uint8Array(sent.payload))).toBe("/Volumes/Captures/NGC 7000/2026-09-12/a1.fits")
   })
 
-  it("reveals the location root for frames at its top level", async () => {
+  it("selects a top-level frame file", async () => {
     const user = userEvent.setup()
     const revealed = renderSession(sessionOf([asset("a1", "L1", "a1.fits")]), [location("L1", "/Volumes/Captures")])
     await openMenu(user)
     await user.click(await screen.findByRole("menuitem", { name: m.session_reveal() }))
-    await waitFor(() => expect(revealed.map((r) => r.path.display)).toEqual(["/Volumes/Captures"]))
+    await waitFor(() => expect(revealed.map((r) => r.path.display)).toEqual(["/Volumes/Captures/a1.fits"]))
   })
 
-  it("offers one Reveal for a session spanning two folders, opening the first frame's", async () => {
+  it("offers one Reveal for a session spanning two folders, selecting the first frame's", async () => {
     const user = userEvent.setup()
     const revealed = renderSession(sessionOf([asset("a1", "L1", "n1/a1.fits"), asset("a2", "L2", "n1/a2.fits"), asset("a3", "L1", "n1/a3.fits")]), [location("L1", "/Volumes/A"), location("L2", "/Volumes/B")])
     await openMenu(user)
     const items = await screen.findAllByRole("menuitem", { name: new RegExp(m.session_reveal()) })
     expect(items).toHaveLength(1)
     await user.click(items[0]!)
-    await waitFor(() => expect(revealed.map((r) => r.path.display)).toEqual(["/Volumes/A/n1"]))
+    await waitFor(() => expect(revealed.map((r) => r.path.display)).toEqual(["/Volumes/A/n1/a1.fits"]))
   })
 
   it.each(["offline", "identity_conflict"])("offers no Reveal when the root is %s", async (availability) => {
@@ -124,15 +124,15 @@ describe("Session › Reveal (J04 S6)", () => {
     expect(screen.queryByRole("menuitem", { name: m.session_reveal() })).toBeNull()
   })
 
-  it("still offers Reveal when the first frame is missing", async () => {
+  it("selects the owning root when the first frame is missing", async () => {
     const user = userEvent.setup()
     const revealed = renderSession(sessionOf([asset("a1", "L1", "n1/a1.fits", "missing")]), [location("L1", "/Volumes/Captures")])
     await openMenu(user)
     await user.click(await screen.findByRole("menuitem", { name: m.session_reveal() }))
-    await waitFor(() => expect(revealed.map((r) => r.path.display)).toEqual(["/Volumes/Captures/n1"]))
+    await waitFor(() => expect(revealed.map((r) => r.path.display)).toEqual(["/Volumes/Captures"]))
   })
 
-  it("shows the failure when the folder is gone after the page rendered", async () => {
+  it("shows the failure when the file is gone after the page rendered", async () => {
     const user = userEvent.setup()
     const failure = { code: "not_found", identity: null, scope: null, retry: "none", currentRevision: null, successors: [] }
     renderSession(

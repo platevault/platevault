@@ -16,7 +16,6 @@ use contracts_core::native::{
 };
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_opener::OpenerExt;
 
 use crate::commands::lifecycle::AppState;
 use contracts_core::ContractError;
@@ -102,8 +101,9 @@ pub async fn native_file_pick(
 
 /// `native.reveal` — reveal a path in the OS file browser.
 ///
-/// Uses `tauri_plugin_opener::reveal_item_in_dir`. On Linux, if the opener
-/// plugin fails, falls back to `xdg-open` on the parent directory and
+/// Selects the path with the platform helper (`open -R`, `explorer.exe
+/// /select,`, D-Bus `ShowItems`). On Linux, if that fails, falls back to
+/// `xdg-open` on the parent directory and
 /// returns `selection: "directory_only"`.
 ///
 /// # Errors
@@ -111,12 +111,11 @@ pub async fn native_file_pick(
 #[tauri::command]
 #[specta::specta]
 pub async fn native_reveal(
-    app: tauri::AppHandle,
     state: State<'_, AppState>,
     request: RevealRequest,
 ) -> Result<RevealResponse, ContractError> {
     tracing::debug!("native.reveal request_id={} path={}", request.request_id, request.path);
-    let selection = reveal_with_audit(&app, &state, &request).await?;
+    let selection = reveal_with_audit(&state, &request).await?;
     Ok(native::reveal_success(selection))
 }
 
@@ -132,99 +131,43 @@ pub async fn native_reveal(
 /// Returns `ContractError` (`path.not_exists`, `os.command_failed` or
 /// `internal.error`) on failure.
 pub(crate) async fn reveal_with_audit(
-    app: &tauri::AppHandle,
     state: &AppState,
     request: &RevealRequest,
 ) -> Result<RevealSelection, ContractError> {
-    native::reveal_path_with_audit(&state.bus, &TauriRevealOpener(app.clone()), request).await
+    native::reveal_path_with_audit(&state.bus, &TauriRevealOpener, request).await
 }
 
-/// The desktop OS behind [`native::RevealOpener`]: tauri-plugin-opener, and
-/// `xdg-open` for the Linux fallback. The legacy and library reveals share it.
-pub(crate) struct TauriRevealOpener(pub(crate) tauri::AppHandle);
+/// The desktop OS behind [`native::RevealOpener`]: one helper per reveal
+/// (`open -R`, `explorer.exe /select,`, D-Bus `ShowItems`), and `xdg-open` on
+/// the parent folder for the Linux fallback. The legacy and library reveals
+/// share it. Each helper is waited for, up to [`native::HELPER_TIMEOUT`].
+pub(crate) struct TauriRevealOpener;
 
 impl native::RevealOpener for TauriRevealOpener {
     fn reveal_item(&self, path: &Path) -> Result<(), String> {
-        self.0.opener().reveal_item_in_dir(path).map_err(|error| error.to_string())
-    }
-
-    /// tauri-plugin-opener canonicalizes before it reveals, which would show a
-    /// link's target. Per platform: macOS `open -R` and Windows `explorer
-    /// /select,` select the link entry itself; Linux asks the file manager over
-    /// D-Bus (`FileManager1.ShowItems`) with the unresolved `file://` URI.
-    fn reveal_link(&self, path: &Path) -> Result<(), String> {
-        if cfg!(target_os = "macos") {
-            // `open -R` returns once Finder has been asked: its status is the
-            // helper's answer, not Finder's lifetime.
-            let shown = std::process::Command::new("open")
-                .arg("-R")
-                .arg(path)
-                .output()
-                .map_err(|error| error.to_string())?;
-            return if shown.status.success() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "Finder did not select the link: {}",
-                    String::from_utf8_lossy(&shown.stderr).trim()
-                ))
-            };
-        }
-        if cfg!(windows) {
-            let mut arg = std::ffi::OsString::from("/select,");
-            arg.push(path);
-            return std::process::Command::new("explorer.exe")
-                .arg(arg)
-                .spawn()
-                .map(drop)
-                .map_err(|error| error.to_string());
-        }
-        // Wait for the reply: a file manager that can't select the item
-        // answers with an error, and the caller then opens the folder.
-        let shown = std::process::Command::new("dbus-send")
-            .args(native::show_items_args(path))
-            .output()
-            .map_err(|error| error.to_string())?;
-        if shown.status.success() {
-            Ok(())
-        } else {
-            Err(format!(
-                "the file manager did not select the link: {}",
-                String::from_utf8_lossy(&shown.stderr).trim()
-            ))
-        }
+        run_helper(&native::reveal_command(native::OpenPlatform::current(), path), native::HELPER_TIMEOUT)
     }
 
     fn open_directory(&self, directory: &Path) -> Result<(), String> {
-        let command = native::folder_open_command(native::OpenPlatform::current(), directory)?;
-        run_helper(command.program, &command.args, command.exit_status_counts, HELPER_SETTLE)
+        run_helper(&native::directory_open_command(directory), native::HELPER_TIMEOUT)
     }
 }
 
-/// How long a file-manager helper may run before it counts as the open being
-/// accepted: some `xdg-open` backends stay up until the file manager closes.
-const HELPER_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// Start `program` and report its failure: a spawn error, or a non-zero exit
-/// within `settle` (when `exit_status_counts`). A helper still running after
-/// `settle` is the open in progress; a thread reaps it.
-fn run_helper(
-    program: &str,
-    args: &[std::ffi::OsString],
-    exit_status_counts: bool,
-    settle: std::time::Duration,
-) -> Result<(), String> {
+/// Run `command` and wait for it to exit. A spawn error, a timeout (the helper
+/// is killed) or, where the exit status counts, a non-zero exit is an error.
+fn run_helper(command: &native::HelperCommand, timeout: std::time::Duration) -> Result<(), String> {
+    let program = command.program;
     let mut child = std::process::Command::new(program)
-        .args(args)
+        .args(&command.args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|error| format!("{program}: {error}"))?;
-    let deadline = std::time::Instant::now() + settle;
+    let deadline = std::time::Instant::now() + timeout;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() || !exit_status_counts => return Ok(()),
+            Ok(Some(status)) if status.success() || !command.exit_status_counts => return Ok(()),
             Ok(Some(status)) => {
                 let mut stderr = String::new();
                 if let Some(mut pipe) = child.stderr.take() {
@@ -236,10 +179,9 @@ fn run_helper(
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             Ok(None) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return Ok(());
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{program} did not finish within {}s", timeout.as_secs()));
             }
             Err(error) => return Err(format!("{program}: {error}")),
         }
@@ -249,38 +191,58 @@ fn run_helper(
 #[cfg(all(test, unix))]
 mod tests {
     use super::run_helper;
-    use std::ffi::OsString;
+    use app_core::native::HelperCommand;
     use std::time::Duration;
 
-    fn sh(script: &str) -> Vec<OsString> {
-        vec!["-c".into(), script.into()]
+    fn sh(script: &str, exit_status_counts: bool) -> HelperCommand {
+        HelperCommand {
+            program: "sh",
+            args: vec!["-c".into(), script.into()],
+            exit_status_counts,
+        }
     }
 
     #[test]
     fn a_helper_that_exits_zero_is_opened() {
-        assert!(run_helper("sh", &sh("exit 0"), true, Duration::from_secs(5)).is_ok());
+        assert!(run_helper(&sh("exit 0", true), Duration::from_secs(5)).is_ok());
     }
 
     #[test]
     fn a_helper_that_exits_nonzero_is_a_failure_with_its_message() {
         let error =
-            run_helper("sh", &sh("echo no handler >&2; exit 3"), true, Duration::from_secs(5))
+            run_helper(&sh("echo no handler >&2; exit 3", true), Duration::from_secs(5))
                 .unwrap_err();
         assert!(error.contains("no handler"), "{error}");
     }
 
     #[test]
     fn a_nonzero_exit_is_ignored_where_the_helper_always_exits_nonzero() {
-        assert!(run_helper("sh", &sh("exit 1"), false, Duration::from_secs(5)).is_ok());
+        assert!(run_helper(&sh("exit 1", false), Duration::from_secs(5)).is_ok());
     }
 
     #[test]
     fn a_missing_helper_is_a_failure() {
-        assert!(run_helper("pv-no-such-helper", &[], true, Duration::from_secs(5)).is_err());
+        let command = HelperCommand { program: "pv-no-such-helper", args: vec![], exit_status_counts: true };
+        assert!(run_helper(&command, Duration::from_secs(5)).is_err());
+    }
+
+    /// The helper exits 7 after 4 s, inside the production timeout: the
+    /// reveal waits for it and reports the failure.
+    #[test]
+    fn a_helper_that_fails_after_a_delay_is_a_failure() {
+        let started = std::time::Instant::now();
+        let error =
+            run_helper(&sh("sleep 4; exit 7", true), app_core::native::HELPER_TIMEOUT)
+                .unwrap_err();
+        assert!(error.contains("exit status: 7"), "{error}");
+        assert!(started.elapsed() >= Duration::from_secs(4));
     }
 
     #[test]
-    fn a_helper_still_running_after_the_settle_time_is_accepted() {
-        assert!(run_helper("sh", &sh("sleep 2"), true, Duration::from_millis(100)).is_ok());
+    fn a_helper_that_outlives_the_timeout_is_killed_and_fails() {
+        let started = std::time::Instant::now();
+        let error = run_helper(&sh("sleep 30", true), Duration::from_millis(200)).unwrap_err();
+        assert!(error.contains("did not finish"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

@@ -8,8 +8,8 @@
  * session's darks, flats and bias pins
  * with the evidence each was matched on (session-calibration.tsx),
  * its frames and their effective values. The Session ▾ menu offers Correct
- * metadata… (correct-metadata.tsx), Add to Project… and Reveal (the folder
- * of the first frame). A session a
+ * metadata… (correct-metadata.tsx), Add to Project… and Reveal (selects the
+ * first frame). A session a
  * regroup replaced reads so, with links to its successors: it takes no
  * write, since every write names the revision it read.
  */
@@ -36,7 +36,7 @@ import { CorrectMetadataDialog } from "./correct-metadata"
 import { EditSessionDialog } from "./edit-session"
 import { readError } from "./parts"
 import { admissionQuery, holdingProjectsQuery, locationsQuery, rigQuery, sessionQuery } from "./queries"
-import { sessionFolder } from "./session-folders"
+import { sessionRevealTarget } from "./session-folders"
 import { INTAKE_STEPS, type IntakeStep, SessionIntake, confirmedTarget, expectedSession } from "./session-intake"
 import { SessionCalibration } from "./session-calibration"
 import { sessionFacts } from "./session-facts"
@@ -105,9 +105,9 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
   const trashed = summary.availability === "trashed"
   const superseded = admission.intake.superseded || summary.successors.length > 0
   const readiness = admissionReadiness(admission)
-  // J04 S6: one Reveal opens the first frame's folder; a Trashed session's frames sit in the OS Trash, and a root known offline or in identity conflict is no source.
-  const folder = trashed ? null : sessionFolder(assets, (locations ?? []).map((state) => state.location))
-  const revealItems: MenuItem[] = folder ? [{ id: "reveal", label: m.session_reveal(), run: () => library.libraryOpenFolder(folder) }] : []
+  // J04 S6: one Reveal selects the first frame's file (its root when that frame is missing); a Trashed session's frames sit in the OS Trash, and a root known offline or in identity conflict is no source.
+  const revealTarget = trashed ? null : sessionRevealTarget(assets, (locations ?? []).map((state) => state.location))
+  const revealItems: MenuItem[] = revealTarget ? [{ id: "reveal", label: m.session_reveal(), run: () => library.libraryReveal(revealTarget) }] : []
   const intakeLink = (step: IntakeStep) => ({ to: "/sessions/$sessionId", params: { sessionId: summary.session.id }, search: { step } })
   const review: Action = { id: "review", label: m.session_review_frames(), icon: ListChecks, kind: readiness === "needs_review" ? "primary" : "standard", run: () => follow(intakeLink("review")) }
   const menu: MenuItem[] = [

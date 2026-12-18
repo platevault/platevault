@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use app_core::native::{open_folder_path, reveal_path, RevealOpener};
+use app_core::native::{reveal_path, RevealOpener};
 use contracts_core::error_code::ErrorCode;
 use contracts_core::native::RevealSelection;
 use platevault_core::library::Library;
@@ -451,11 +451,8 @@ pub async fn library_pick_file_in(
 /// not an absolute local path.
 #[tauri::command]
 #[specta::specta]
-pub async fn library_reveal(
-    app: AppHandle,
-    path: NativePath,
-) -> Result<RevealSelection, ErrorResponse> {
-    let opener = TauriRevealOpener(app);
+pub async fn library_reveal(path: NativePath) -> Result<RevealSelection, ErrorResponse> {
+    let opener = TauriRevealOpener;
     // The OS reveal can block its caller, so it never runs on an async worker.
     tauri::async_runtime::spawn_blocking(move || reveal(&opener, &path))
         .await
@@ -464,53 +461,6 @@ pub async fn library_reveal(
         })
         .and_then(|revealed| revealed)
         .map_err(fail(None))
-}
-
-/// Open the folder `path` in the file manager, so its contents are shown:
-/// nothing is selected and no parent is opened (J04 S6 Reveal).
-///
-/// # Errors
-/// `NotFound` for a missing folder; `SourceUnavailable` when it is not a
-/// readable folder or the file manager could not open it; `InvalidInput` for a
-/// path that is not an absolute local path.
-#[tauri::command]
-#[specta::specta]
-pub async fn library_open_folder(app: AppHandle, path: NativePath) -> Result<(), ErrorResponse> {
-    let opener = TauriRevealOpener(app);
-    tauri::async_runtime::spawn_blocking(move || open_folder(&opener, &path))
-        .await
-        .map_err(|error| {
-            LibraryError::SourceUnavailable(format!("the folder open was interrupted: {error}"))
-        })
-        .and_then(|opened| opened)
-        .map_err(fail(None))
-}
-
-/// [`open_folder_path`] for a library path: refused unless it is absolute, and
-/// its failure in the library vocabulary, scoped to `path`.
-pub(crate) fn open_folder(
-    opener: &impl RevealOpener,
-    path: &NativePath,
-) -> Result<(), LibraryError> {
-    let local = path.to_path_buf()?;
-    if !local.is_absolute() {
-        return Err(LibraryError::InvalidInput(format!(
-            "opening a folder needs an absolute path, not {}",
-            local.display()
-        )));
-    }
-    open_folder_path(opener, &local).map_err(|error| {
-        let failure = if error.code == ErrorCode::PathNotExists {
-            LibraryError::NotFound(error.message)
-        } else {
-            LibraryError::SourceUnavailable(error.message)
-        };
-        LibraryError::Context {
-            error: Box::new(failure),
-            scope: Some(path.clone()),
-            identity: None,
-        }
-    })
 }
 
 /// [`reveal_path`] for a library path: refused unless it is absolute, and its
@@ -597,10 +547,6 @@ mod tests {
             }
         }
 
-        fn reveal_link(&self, path: &Path) -> Result<(), String> {
-            self.reveal_item(path)
-        }
-
         fn open_directory(&self, directory: &Path) -> Result<(), String> {
             self.reveal_item(directory)
         }
@@ -613,19 +559,14 @@ mod tests {
         assert_eq!(reveal(&Opener { fails: false }, &path).unwrap(), RevealSelection::Target);
     }
 
-    /// `library_reveal` hands the opener the link path as given: the opener
-    /// records which entry point it got and what path.
+    /// `library_reveal` hands the opener the link path as given.
     #[cfg(unix)]
     #[test]
     fn a_symlink_reaches_the_opener_uncanonicalized() {
-        struct Recording(std::cell::RefCell<Vec<(&'static str, std::path::PathBuf)>>);
+        struct Recording(std::cell::RefCell<Vec<std::path::PathBuf>>);
         impl RevealOpener for Recording {
             fn reveal_item(&self, path: &Path) -> Result<(), String> {
-                self.0.borrow_mut().push(("item", path.to_path_buf()));
-                Ok(())
-            }
-            fn reveal_link(&self, path: &Path) -> Result<(), String> {
-                self.0.borrow_mut().push(("link", path.to_path_buf()));
+                self.0.borrow_mut().push(path.to_path_buf());
                 Ok(())
             }
             fn open_directory(&self, _directory: &Path) -> Result<(), String> {
@@ -641,7 +582,7 @@ mod tests {
 
         reveal(&opener, &NativePath::from_path(&link)).unwrap();
 
-        assert_eq!(*opener.0.borrow(), vec![("link", link)]);
+        assert_eq!(*opener.0.borrow(), vec![link]);
     }
 
     #[test]
@@ -674,50 +615,5 @@ mod tests {
         let malformed = NativePath::WindowsUtf16("C:\\master\0dark.fit".encode_utf16().collect());
         let error = reveal(&Opener { fails: false }, &malformed).unwrap_err();
         assert_eq!(error.code(), LibraryErrorCode::InvalidInput);
-    }
-
-    /// The path the command hands the OS is the folder itself: the opener
-    /// records what it was asked to open and to reveal.
-    #[test]
-    fn open_folder_hands_the_os_the_folder_and_selects_nothing() {
-        #[derive(Default)]
-        struct Recording {
-            opened: std::cell::RefCell<Vec<std::path::PathBuf>>,
-            revealed: std::cell::RefCell<Vec<std::path::PathBuf>>,
-        }
-        impl RevealOpener for Recording {
-            fn reveal_item(&self, path: &Path) -> Result<(), String> {
-                self.revealed.borrow_mut().push(path.to_path_buf());
-                Ok(())
-            }
-            fn reveal_link(&self, path: &Path) -> Result<(), String> {
-                self.reveal_item(path)
-            }
-            fn open_directory(&self, directory: &Path) -> Result<(), String> {
-                self.opened.borrow_mut().push(directory.to_path_buf());
-                Ok(())
-            }
-        }
-        let scratch = tempfile::tempdir().unwrap();
-        let folder = scratch.path().join("night1");
-        std::fs::create_dir(&folder).unwrap();
-        let opener = Recording::default();
-
-        open_folder(&opener, &NativePath::from_path(&folder)).unwrap();
-
-        assert_eq!(*opener.opened.borrow(), vec![folder]);
-        assert!(opener.revealed.borrow().is_empty());
-    }
-
-    #[test]
-    fn open_folder_refuses_a_relative_path_and_names_a_missing_one() {
-        let relative = NativePath::from_path(Path::new("night1"));
-        let error = open_folder(&Opener { fails: false }, &relative).unwrap_err();
-        assert_eq!(error.code(), LibraryErrorCode::InvalidInput);
-
-        let scratch = tempfile::tempdir().unwrap();
-        let gone = NativePath::from_path(&scratch.path().join("gone"));
-        let error = open_folder(&Opener { fails: false }, &gone).unwrap_err();
-        assert_eq!(error.code(), LibraryErrorCode::NotFound);
     }
 }
