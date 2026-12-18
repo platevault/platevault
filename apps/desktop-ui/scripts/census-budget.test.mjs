@@ -106,12 +106,22 @@ describe("census route budgets", () => {
   })
 
   it("fails the fixture run when the centre measure misses a displaced empty state", () => {
-    const cards = (centred, displaced) => ({ cards: [{ id: "fixture-centred", emptyOffsets: centred }, { id: "fixture-displaced", emptyOffsets: displaced }] })
-    assert.deepEqual(checkFixtureCentre(cards([0], [4])), [])
-    assert.deepEqual(checkFixtureCentre(cards([0], [2])), ["fixture displaced card reads [2] expected [4]"])
-    assert.deepEqual(checkFixtureCentre(cards([0], [])), ["fixture displaced card reads [] expected [4]"])
-    assert.equal(checkFixtureCentre(cards([3], [4])).length, 1)
-    assert.equal(checkFixtureCentre({}).length, 2)
+    const reads = (centred, displaced, header = [4], floating = [4]) => ({
+      cards: [
+        { id: "fixture-centred", emptyOffsets: centred },
+        { id: "fixture-displaced", emptyOffsets: displaced },
+        { id: "fixture-table-header", emptyOffsets: header },
+        { id: "fixture-floating", emptyOffsets: floating },
+      ],
+    })
+    assert.deepEqual(checkFixtureCentre(reads([0], [4])), [])
+    assert.deepEqual(checkFixtureCentre(reads([0], [2])), ["fixture fixture-displaced reads [2] expected [4]"])
+    assert.deepEqual(checkFixtureCentre(reads([0], [])), ["fixture fixture-displaced reads [] expected [4]"])
+    // An absolute table header counted as a sibling masks 4px as 2px.
+    assert.deepEqual(checkFixtureCentre(reads([0], [4], [2])), ["fixture fixture-table-header reads [2] expected [4]"])
+    assert.equal(checkFixtureCentre(reads([0], [4], [4], [0])).length, 1)
+    assert.equal(checkFixtureCentre(reads([3], [4])).length, 1)
+    assert.equal(checkFixtureCentre({}).length, 4)
   })
 
   it("pins the fixture's table counts to main's dt=1, raw=0 and marks the fixture table", () => {
@@ -119,7 +129,7 @@ describe("census route budgets", () => {
     const { expected } = JSON.parse(readFileSync(join(dir, "census-budget-baseline.json"), "utf8")).fixture
     assert.equal(expected.dt, 1)
     assert.equal(expected.raw, 0)
-    assert.match(readFileSync(join(dir, "census-fixture.tsx"), "utf8"), /createElement\("table", \{ "data-datatable": "" \}/)
+    assert.match(readFileSync(join(dir, "census-fixture.tsx"), "utf8"), /createElement\("table", \{ "data-datatable": ""/)
   })
 })
 describe("census mock host", () => {
