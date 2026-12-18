@@ -9,7 +9,7 @@
  * and Projects tests seed. Every answer is fixed, so a run measures the same
  * records on every machine.
  */
-import type { CleanUpReview, DuplicateCandidate, Profile, HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize, WrapUpStatus, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
+import type { CleanUpReview, DuplicateCandidate, Profile, HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectPlanCriteria, ProjectSummary, SessionAdmission_Serialize, WrapUpStatus, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
 import { reviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
 import { catalog, refusal, settingsHost } from "@/features/settings/__fixtures__/settings-host"
 import { candidate, DARKNESS, EFFECTIVE, NIGHT, row, SITE, targetDetail, targetsPage, host as targetsHost } from "@/features/targets/__fixtures__/targets-host"
@@ -188,6 +188,7 @@ const ANSWERS: LibraryAnswers = {
   project_rows: () => [{ ...PROJECT, work: null }],
   project_inputs: () => INPUTS,
   project_holding_session: () => [],
+  project_plan_criteria: () => ({ projectId: PROJECT_ID, override: { minAltitudeDeg: null, darkness: null, moon: {}, minDurationMinutes: null }, revision: 0, effective: { ...EFFECTIVE, projectId: PROJECT_ID } }) satisfies ProjectPlanCriteria,
   project_progress: () => ({ projectId: PROJECT_ID, revision: 4, goals: [], warnings: [], deadlines: [] }),
   // Wrap up… in the Project menu (D-W180): an open Project at its first step.
   project_wrap_up_status: () => ({ projectId: PROJECT_ID, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up", transitions: [] }) satisfies WrapUpStatus,
