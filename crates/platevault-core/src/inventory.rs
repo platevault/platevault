@@ -38,6 +38,10 @@ pub(crate) use identity::inode_only::{reads_inode_only, with_inode_only_ids};
 mod browse;
 pub use browse::{browse_folder, browse_roots};
 
+#[path = "inventory/held.rs"]
+mod held;
+pub(crate) use held::HeldFile;
+
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata};
@@ -59,8 +63,6 @@ use crate::{
 
 #[cfg(unix)]
 pub(crate) use identity::file_id;
-#[cfg(target_os = "linux")]
-pub(crate) use identity::held_file_id;
 #[cfg(target_os = "macos")]
 pub(crate) use identity::run_bounded;
 pub use identity::FolderId;
@@ -240,120 +242,24 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// The qualified volume of the entry `held` keeps open, whose metadata
-/// `meta` was read through `held`: taken from the handle (see
-/// [`identity::held_volume_of`]), never from a folder or entry a path names.
-/// `path` names the entry, for errors.
-///
-/// # Errors
-/// As [`probe_fingerprint`]'s volume probe.
-#[cfg(any(unix, windows))]
-pub(crate) fn held_volume(
-    path: &Path,
-    held: &fs::File,
-    meta: &Metadata,
-) -> Result<VolumeIdentity, LibraryError> {
-    identity::held_volume_of(path, held, meta)
-}
-
-/// [`probe_fingerprint`] of the entry `held` keeps open, from `meta`, its
-/// metadata read through `held` ([`held_metadata`]), and its file ID read
-/// through `held` itself, never by a path: the answer is about that object
-/// whatever `path` names by then. `path` only names it, for errors.
-///
-/// # Errors
-/// As [`probe_fingerprint`].
-#[cfg(any(unix, windows))]
-pub(crate) fn held_fingerprint(
-    path: &Path,
-    held: &fs::File,
-    meta: &Metadata,
-) -> Result<ObservationFingerprint, LibraryError> {
-    if fs_pathsafe::is_link_or_junction_metadata(meta) || !meta.is_file() {
-        return Err(identity::scoped(
-            LibraryError::InvalidInput("not a regular file; links are not followed".into()),
-            path,
-        ));
-    }
-    let volume = held_volume(path, held, meta)?;
-    let file_id = identity::held_file_id(held, meta, &volume)
-        .map_err(|error| identity::file_id_error(path, &error))?;
-    let modified_ns = meta.modified().ok().and_then(nanos_since_epoch).ok_or_else(|| {
-        identity::scoped(
-            LibraryError::SourceUnavailable("modification time unavailable".into()),
-            path,
-        )
-    })?;
-    Ok(fingerprint(file_id, meta, &volume, modified_ns))
-}
-
-/// An original's fingerprint, proven readable, from one no-follow handle:
-/// the file is opened once without following a link, its fingerprint is
-/// taken through that handle, and one read through it proves the user can
-/// read it. A path swapped after the open changes nothing the answer is
-/// about: the fingerprint and the readability are those of the one file
-/// held. Apply's copy step re-verifies the file against the same recorded
-/// fingerprint (`apply::files::snapshot`).
+/// An original's fingerprint, proven readable, from one no-follow handle
+/// ([`HeldFile`]): the file is opened once without following a link, its
+/// fingerprint is taken through that handle, and one read through it proves
+/// the user can read it. A path swapped after the open changes nothing the
+/// answer is about: the fingerprint and the readability are those of the one
+/// file held. Apply's copy step re-verifies the file against the same
+/// recorded fingerprint (`apply::files::snapshot`).
 ///
 /// # Errors
 /// The open's or read's I/O error (`NotFound` when it is absent), as
 /// [`probe_fingerprint`] for what the handle holds.
 pub fn probe_readable_fingerprint(path: &Path) -> Result<ObservationFingerprint, LibraryError> {
-    let held = open_no_follow(path).map_err(|error| LibraryError::from_io(path, &error))?;
+    let held = HeldFile::open(path)?;
     #[cfg(test)]
     run_after_open_hook();
-    let observed = held_observation(path, &held)?;
-    std::io::Read::read(&mut &held, &mut [0_u8; 1])
-        .map_err(|error| LibraryError::from_io(path, &error))?;
+    let observed = held.fingerprint()?;
+    held.check_readable()?;
     Ok(observed)
-}
-
-/// `path` opened for reading without following a link, and without waiting
-/// on a pipe.
-#[cfg(unix)]
-fn open_no_follow(path: &Path) -> std::io::Result<fs::File> {
-    use rustix::fs::{open, Mode, OFlags};
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    Ok(fs::File::from(open(path, flags, Mode::empty())?))
-}
-
-/// `path` opened for reading as the entry itself: a reparse point is opened,
-/// not followed, and [`held_fingerprint`] refuses it.
-#[cfg(windows)]
-fn open_no_follow(path: &Path) -> std::io::Result<fs::File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-}
-
-/// shortcut: a platform with neither opens by path and follows a link; no
-/// such platform ships, upgrade when one does.
-#[cfg(not(any(unix, windows)))]
-fn open_no_follow(path: &Path) -> std::io::Result<fs::File> {
-    fs::File::open(path)
-}
-
-/// The fingerprint of the file `held` keeps open, read through `held`: its
-/// metadata (`fstat`, or the handle's information), its volume and its file
-/// ID all come from that one handle.
-#[cfg(any(unix, windows))]
-fn held_observation(path: &Path, held: &fs::File) -> Result<ObservationFingerprint, LibraryError> {
-    let meta = held.metadata().map_err(|error| LibraryError::from_io(path, &error))?;
-    held_fingerprint(path, held, &meta)
-}
-
-/// shortcut: no platform that ships lacks both, and none can be fingerprinted
-/// without a path lookup; upgrade with a handle-based read when one does.
-#[cfg(not(any(unix, windows)))]
-fn held_observation(path: &Path, _held: &fs::File) -> Result<ObservationFingerprint, LibraryError> {
-    Err(identity::scoped(
-        LibraryError::IdentityConflict("no handle-based fingerprint on this platform".into()),
-        path,
-    ))
 }
 
 #[cfg(test)]
@@ -1551,20 +1457,61 @@ mod single_handle_probe {
     }
 
     /// Linux, macOS and Windows each qualify the volume from the handle
-    /// (`statx` device, `fstatfs`, the handle's serial), and agree with what
-    /// the path names while nothing is swapped.
-    #[cfg(any(unix, windows))]
+    /// (`fstat` device and `fstatfs`, `fstatfs`, the handle's volume
+    /// information), and agree with what the path names while nothing is
+    /// swapped.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
     fn the_volume_read_from_the_handle_is_the_one_the_path_names() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Ha_001.fits");
         fs::write(&path, vec![1_u8; 100]).unwrap();
-        let held = open_no_follow(&path).unwrap();
-        let meta = held.metadata().unwrap();
 
-        let from_handle = held_volume(&path, &held, &meta).unwrap();
+        let from_handle = HeldFile::open(&path).unwrap().volume().unwrap();
 
         assert_eq!(from_handle, probe_fingerprint(&path).unwrap().identity.volume);
+    }
+
+    /// The name a held file was opened by cannot supply its volume: once the
+    /// name is gone, or the name given for it is on another drive or file
+    /// system, the volume and the fingerprint are still those of the file the
+    /// handle holds.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn the_volume_does_not_come_from_the_name_the_file_was_opened_by() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Ha_001.fits");
+        fs::write(&path, vec![1_u8; 100]).unwrap();
+        let before = probe_fingerprint(&path).unwrap();
+
+        let held = HeldFile::open(&path).unwrap();
+        fs::rename(&path, dir.path().join("moved.fits")).unwrap();
+        assert!(fs::symlink_metadata(&path).is_err(), "the name names nothing now");
+
+        assert_eq!(held.volume().unwrap(), before.identity.volume);
+        assert_eq!(held.fingerprint().unwrap().identity, before.identity);
+        held.check_readable().unwrap();
+    }
+
+    /// [`the_volume_does_not_come_from_the_name_the_file_was_opened_by`] with
+    /// the name on another volume: a drive letter that holds nothing on
+    /// Windows, the device file system on Unix. A probe that asked the name
+    /// for the volume would fail or answer for that other volume.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn a_held_file_named_on_another_volume_keeps_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Ha_001.fits");
+        fs::write(&path, vec![1_u8; 100]).unwrap();
+        let before = probe_fingerprint(&path).unwrap();
+        let open = fs::File::open(&path).unwrap();
+        let meta = open.metadata().unwrap();
+        let elsewhere = if cfg!(windows) { r"Q:\nowhere\Ha_001.fits" } else { "/dev/null" };
+
+        let held = HeldFile::adopt(Path::new(elsewhere), open, meta);
+
+        assert_eq!(held.volume().unwrap(), before.identity.volume);
+        assert_eq!(held.fingerprint().unwrap().identity, before.identity);
     }
 
     #[cfg(unix)]
