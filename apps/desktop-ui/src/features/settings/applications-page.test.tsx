@@ -47,7 +47,7 @@ const SIRIL: DetectedApplication = { name: "Siril", kind: "siril", executable: n
 const PIXINSIGHT: DetectedApplication = { name: "PixInsight", kind: "wbpp", executable: nativePath("/Applications/PixInsight.app") }
 
 /** The settings host plus profile create and detection; `detect` is the detection answer, or "fail". */
-function serve(opts: { detect?: DetectedApplication[] | "fail"; profiles?: Profile[]; detectAfterMs?: number } = {}) {
+function serve(opts: { detect?: DetectedApplication[] | "fail"; profiles?: Profile[]; detectAfterMs?: number; profilesAfterMs?: number } = {}) {
   const host = settingsHost(catalog(opts.profiles ? { profiles: opts.profiles } : {}))
   const created: ProfileInput[] = []
   mockIPC((command, args) => {
@@ -56,6 +56,9 @@ function serve(opts: { detect?: DetectedApplication[] | "fail"; profiles?: Profi
       if (opts.detect === "fail") throw refusal("persistence_failure")
       if (opts.detectAfterMs) return new Promise((resolve) => setTimeout(() => resolve(opts.detect ?? []), opts.detectAfterMs))
       return opts.detect ?? []
+    }
+    if (command === "prepare_profiles" && opts.profilesAfterMs) {
+      return new Promise((resolve) => setTimeout(() => resolve(host.handler(command, args)), opts.profilesAfterMs))
     }
     if (command === "prepare_profile_create") {
       const answer = host.handler(command, args)
@@ -116,6 +119,22 @@ describe("Settings › Applications", () => {
       const detected = await screen.findByRole("table", { name: m.apps_detected() })
       const row = within(detected).getByRole("row", { name: /Siril/ })
       expect(within(row).queryByRole("button")).not.toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers no Add for a detected application while the profile list has not been read",
+    async () => {
+      // Detection answers first; the list that holds the application is still pending.
+      const siril: Profile = { ...catalog().profiles[0]!, id: "prof-siril", name: "Siril", kind: "siril", executable: SIRIL.executable, args: [] }
+      serve({ detect: [SIRIL], profiles: [siril], profilesAfterMs: 400 })
+      renderAt("/settings/applications")
+      const detected = await screen.findByRole("table", { name: m.apps_detected() })
+      const row = within(detected).getByRole("row", { name: /Siril/ })
+      expect(within(row).queryByRole("button")).not.toBeInTheDocument()
+      await screen.findByRole("table", { name: m.apps_list_title() })
+      expect(within(within(await screen.findByRole("table", { name: m.apps_detected() })).getByRole("row", { name: /Siril/ })).queryByRole("button")).not.toBeInTheDocument()
     },
     TEST_MS,
   )

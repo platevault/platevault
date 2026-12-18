@@ -145,6 +145,145 @@ async fn a_file_replaced_at_the_same_path_drops_the_correction_facts() {
 }
 
 #[tokio::test]
+async fn a_rename_that_echoes_the_old_observation_does_not_restore_the_facts() {
+    let world = world(ViewMode::Copies).await;
+    let catalog = world.catalog();
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("tool");
+    std::fs::write(&exe, b"v1").unwrap();
+    let path = exe.to_str().unwrap();
+    let saved = catalog
+        .create_profile(&input("Tool", Some(path), facts(Capability::Layout)))
+        .await
+        .unwrap();
+    assert_eq!(saved.capability_evidence.unsupported, vec![Capability::Layout]);
+
+    // Settings holds `saved`; the executable is replaced before the user saves a new name.
+    std::fs::write(&exe, b"version two").unwrap();
+    assert_eq!(
+        catalog.profile(saved.id).await.unwrap().capability_evidence.unsupported,
+        Vec::<Capability>::new()
+    );
+    let renamed = catalog
+        .update_profile(
+            saved.id,
+            saved.revision,
+            &input("Renamed", Some(path), saved.capability_evidence.clone()),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(renamed.capability_evidence.unsupported, Vec::<Capability>::new());
+    assert_eq!(renamed.capability_evidence.correction_route, CorrectionRoute::PatchedCopies);
+    let read = catalog.profile(saved.id).await.unwrap();
+    assert_eq!(read.capability_evidence.unsupported, Vec::<Capability>::new());
+
+    // Facts the update itself records for the replaced file are kept.
+    let recorded = catalog
+        .update_profile(
+            read.id,
+            read.revision,
+            &input("Renamed", Some(path), facts(Capability::RecognizedOutput)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recorded.capability_evidence.unsupported, vec![Capability::RecognizedOutput]);
+}
+
+#[tokio::test]
+async fn a_file_replaced_with_the_same_size_and_modification_time_drops_the_facts() {
+    let world = world(ViewMode::Copies).await;
+    let catalog = world.catalog();
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("tool");
+    std::fs::write(&exe, b"ab").unwrap();
+    let modified = std::fs::metadata(&exe).unwrap().modified().unwrap();
+    let path = exe.to_str().unwrap();
+    let saved = catalog
+        .create_profile(&input("Tool", Some(path), facts(Capability::Layout)))
+        .await
+        .unwrap();
+    assert_eq!(catalog.profile(saved.id).await.unwrap(), saved);
+
+    std::fs::write(&exe, b"cd").unwrap();
+    std::fs::File::options().write(true).open(&exe).unwrap().set_modified(modified).unwrap();
+    let meta = std::fs::metadata(&exe).unwrap();
+    assert_eq!((meta.len(), meta.modified().unwrap()), (2, modified), "the probe keeps both");
+
+    let read = catalog.profile(saved.id).await.unwrap();
+    assert_eq!(read.capability_evidence.correction_route, CorrectionRoute::PatchedCopies);
+    assert_eq!(read.capability_evidence.unsupported, Vec::<Capability>::new());
+    let listed = catalog.profiles().await.unwrap();
+    assert_eq!(listed[0].capability_evidence.unsupported, Vec::<Capability>::new());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlink_repointed_at_another_file_drops_the_facts() {
+    let world = world(ViewMode::Copies).await;
+    let catalog = world.catalog();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two, link) =
+        (dir.path().join("one"), dir.path().join("two"), dir.path().join("link"));
+    std::fs::write(&one, b"ab").unwrap();
+    std::fs::write(&two, b"cd").unwrap();
+    let modified = std::fs::metadata(&one).unwrap().modified().unwrap();
+    std::fs::File::options().write(true).open(&two).unwrap().set_modified(modified).unwrap();
+    std::os::unix::fs::symlink(&one, &link).unwrap();
+    let saved = catalog
+        .create_profile(&input("Tool", Some(link.to_str().unwrap()), facts(Capability::Layout)))
+        .await
+        .unwrap();
+    assert_eq!(catalog.profile(saved.id).await.unwrap(), saved);
+
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&two, &link).unwrap();
+
+    let read = catalog.profile(saved.id).await.unwrap();
+    assert_eq!(read.capability_evidence.unsupported, Vec::<Capability>::new());
+}
+
+#[tokio::test]
+async fn a_file_renamed_away_and_back_unchanged_keeps_the_facts_and_a_missing_one_drops_them() {
+    let world = world(ViewMode::Copies).await;
+    let catalog = world.catalog();
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("tool");
+    let away = dir.path().join("away");
+    std::fs::write(&exe, b"v1").unwrap();
+    let saved = catalog
+        .create_profile(&input("Tool", Some(exe.to_str().unwrap()), facts(Capability::Layout)))
+        .await
+        .unwrap();
+
+    std::fs::rename(&exe, &away).unwrap();
+    let missing = catalog.profile(saved.id).await.unwrap();
+    assert_eq!(missing.capability_evidence.unsupported, Vec::<Capability>::new());
+
+    std::fs::rename(&away, &exe).unwrap();
+    let back = catalog.profile(saved.id).await.unwrap();
+    assert_eq!(back.capability_evidence.unsupported, vec![Capability::Layout]);
+}
+
+#[tokio::test]
+async fn two_adds_of_one_executable_race_to_one_profile_and_add_after_delete_succeeds() {
+    let world = world(ViewMode::Copies).await;
+    let catalog = world.catalog();
+    let one = input("One", Some(SIRIL), CapabilityEvidence::default());
+    let two = input("Two", Some(SIRIL), CapabilityEvidence::default());
+
+    let (a, b) = tokio::join!(catalog.create_profile(&one), catalog.create_profile(&two));
+
+    let wins = [a.is_ok(), b.is_ok()].into_iter().filter(|won| *won).count();
+    assert_eq!(wins, 1, "exactly one Add wins: {a:?} {b:?}");
+    assert_eq!(catalog.profiles().await.unwrap().len(), 1);
+    let winner = a.or(b).unwrap();
+    catalog.delete_profile(winner.id, winner.revision).await.unwrap();
+    let again = catalog.create_profile(&one).await.unwrap();
+    assert_eq!(catalog.profiles().await.unwrap(), vec![again]);
+}
+
+#[tokio::test]
 async fn a_profile_saved_before_the_route_existed_reads_patched_copies() {
     let world = world(ViewMode::Copies).await;
     let catalog = world.catalog();

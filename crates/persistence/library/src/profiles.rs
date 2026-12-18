@@ -10,6 +10,7 @@ use platevault_model::{
     Capability, CapabilityEvidence, CorrectionRoute, DetectedApplication, InputBehavior,
     LibraryError, LibraryErrorCode, NativePath, Profile, ProfileInput, Revision,
 };
+use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
 use uuid::Uuid;
@@ -108,12 +109,14 @@ impl Catalog {
             };
             // The correction facts belong to one executable: another path, or
             // the same path holding another file, keeps none of them unless
-            // this update records new ones.
+            // this update records new ones. What the update echoes is compared
+            // with what the catalog stored, not with `current`: a read already
+            // dropped the facts of a replaced file, so an echo of the old
+            // observation would otherwise look new.
+            let stored = stored_evidence(conn, id).await?;
             let observed = observe(input.executable.as_ref());
-            if current.executable != input.executable
-                || current.capability_evidence.observed_on != observed
-            {
-                renewed_for_executable(&current.capability_evidence, &mut evidence);
+            if current.executable != input.executable || stored.observed_on != observed {
+                renewed_for_executable(&stored, &mut evidence);
             }
             evidence.observed_on = observed;
             sqlx::query(
@@ -257,6 +260,16 @@ pub async fn load_profile(conn: &mut SqliteConnection, id: Uuid) -> Result<Profi
     profile_row(&row)
 }
 
+/// The evidence as stored for profile `id`, before a read drops the facts of
+/// a replaced executable.
+async fn stored_evidence(conn: &mut SqliteConnection, id: Uuid) -> Result<CapabilityEvidence> {
+    let text: String = sqlx::query_scalar("SELECT capability_evidence FROM profiles WHERE id = ?1")
+        .bind(id.to_string())
+        .fetch_one(&mut *conn)
+        .await?;
+    from_json(&text)
+}
+
 fn profile_row(row: &SqliteRow) -> Result<Profile> {
     let executable: Option<String> = row.try_get("executable")?;
     let executable: Option<NativePath> = executable.as_deref().map(from_json).transpose()?;
@@ -281,10 +294,13 @@ fn profile_row(row: &SqliteRow) -> Result<Profile> {
     })
 }
 
-/// The path, size and modification time of `executable` as one token, or
-/// `None` when it has no readable file. Evidence is keyed on it.
-// shortcut: size and mtime, not a hash, and a macOS `.app` folder reports its
-// own; upgrade to a digest if a replaced file keeps both.
+/// The path, size, modification time and SHA-256 of `executable` as one
+/// token, or `None` when it has no readable file. Evidence is keyed on it, and
+/// the digest is read on every use, so a replacement that keeps the size and
+/// the modification time still changes the token.
+// shortcut: a macOS `.app` folder, which has no bytes to hash, reports its own
+// size and modification time with no digest; upgrade to hashing its main
+// executable if a bundle is replaced in place without touching them.
 fn observe(executable: Option<&NativePath>) -> Option<String> {
     let path = executable?.to_path_buf().ok()?;
     let meta = std::fs::metadata(&path).ok()?;
@@ -293,7 +309,14 @@ fn observe(executable: Option<&NativePath>) -> Option<String> {
         .ok()
         .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |since| since.as_nanos());
-    Some(format!("{}|{}|{modified}", path.display(), meta.len()))
+    let digest = if meta.is_file() {
+        let mut hasher = Sha256::new();
+        std::io::copy(&mut std::fs::File::open(&path).ok()?, &mut hasher).ok()?;
+        format!("{:x}", hasher.finalize())
+    } else {
+        "-".to_owned()
+    };
+    Some(format!("{}|{}|{modified}|{digest}", path.display(), meta.len()))
 }
 
 /// `evidence` for a replaced executable: the route and unsupported list only
