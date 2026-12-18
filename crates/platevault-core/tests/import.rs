@@ -2953,6 +2953,101 @@ async fn a_master_adopted_during_its_move_is_refused_or_keeps_its_camera() {
     library.catalog().delete_camera(b.id, b.revision).await.unwrap();
 }
 
+/// astro_plan-00yon round 4 (r3 finding 1): a hard link to the copy an
+/// Import Move landed, made under another name while the item is not
+/// indexed. One inode under two paths is one file: adopting the link is
+/// refused while the Import runs, and once it settles the link adopts on A,
+/// never with no camera.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hard_link_to_a_landing_import_waits_then_keeps_its_camera() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b) = two_cameras(&library).await;
+    frame(
+        &fixture.card.join("masters/master_dark_300s.fits"),
+        &[
+            ("IMAGETYP", "'Master Dark'"),
+            ("NCOMBINE", "20"),
+            ("EXPTIME", "300"),
+            ("DATE-OBS", "'2026-10-14T12:00:00'"),
+            ("INSTRUME", CAMERA),
+        ],
+    );
+    let preview = fixture.preview().await;
+    let master = seqs(&preview, &["masters/master_dark_300s.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &master, a.id).await.unwrap();
+    let started = library.start_import(chosen.id, chosen.revision, ImportMode::Move).await.unwrap();
+    let calibration = fixture.calibration_id.unwrap();
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+    fs::create_dir_all(fixture.calibration.join("alias")).unwrap();
+
+    let attempt: Arc<Mutex<Option<Option<Result<AdoptionOperation, LibraryError>>>>> =
+        Arc::default();
+    let mut trash = FakeTrash::new(&fixture.temp.path().join("bin"));
+    {
+        let (library, attempt) = (Arc::clone(&library), Arc::clone(&attempt));
+        let root = fixture.calibration.clone();
+        let handle = tokio::runtime::Handle::current();
+        trash.on_support = Some(Box::new(move |_| {
+            let landed = find_named(&root, "master_dark_300s.fits").expect("the copy landed");
+            fs::hard_link(&landed, root.join("alias/linked.fits")).unwrap();
+            tokio::task::block_in_place(|| {
+                handle.block_on(async {
+                    *attempt.lock() = Some(
+                        Box::pin(adopt_file_where(
+                            &library,
+                            calibration,
+                            |path| path.contains("alias/"),
+                            "adopted/linked_early.fits",
+                        ))
+                        .await,
+                    );
+                });
+            });
+        }));
+    }
+    let done = library.run_import(started.id, as_dyn(&Arc::new(trash))).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+
+    let attempted = attempt.lock().take().expect("the hook ran").expect("the link is indexed");
+    let error = attempted.expect_err("adopting a link to an unindexed landing must refuse");
+    assert_eq!(error.code(), LibraryErrorCode::SourceUnavailable, "{error}");
+
+    let adopted = Box::pin(adopt_file_where(
+        &library,
+        calibration,
+        |path| path.contains("alias/"),
+        "adopted/linked.fits",
+    ))
+    .await
+    .expect("the link is indexed")
+    .unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+    assert_adopted_on(&library, &a, &b).await;
+}
+
+/// The first file named `name` below `root`, outside `alias/` and `adopted/`.
+#[cfg(unix)]
+fn find_named(root: &Path, name: &str) -> Option<PathBuf> {
+    for entry in fs::read_dir(root).ok()? {
+        let path = entry.ok()?.path();
+        if path.ends_with("alias") || path.ends_with("adopted") {
+            continue;
+        }
+        if path.is_dir() {
+            if let Some(found) = find_named(&path, name) {
+                return Some(found);
+            }
+        } else if path.file_name().is_some_and(|file| file == name) {
+            return Some(path);
+        }
+    }
+    None
+}
+
 /// Scan the Calibration location, then review and adopt the master imported
 /// as `master_dark_300s.fits` into `adopted/`.
 #[cfg(unix)]
