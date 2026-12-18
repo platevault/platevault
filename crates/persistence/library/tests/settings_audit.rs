@@ -603,6 +603,7 @@ const ROW_WRITERS: &[(&str, &str)] = &[
     ("write_filter", "row writer under the audited filter record saves"),
     ("apply_filter_edit", "applies a filter record edit inside the audited rig filter save"),
     ("insert_rig_version", "row writer under the audited rig version add"),
+    ("insert_profile", "row writer under the audited profile add and detection"),
 ];
 
 /// Writers that run at open or observe state, called from no save: the schema
