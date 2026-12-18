@@ -149,6 +149,7 @@ export const ROUTE_SEARCH = {
   "/settings/targets": {},
   "/settings/goal-templates": {},
   "/settings/applications": {},
+  "/settings/updates": {},
   "/settings/about": {},
   "/setup": {},
 } as const satisfies Record<string, Schema>
