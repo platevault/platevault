@@ -100,6 +100,25 @@ window.__censusResult = (() => {
   const route = location.hash.slice(1) || "/"
   const opaque = (el) => !/^(transparent|rgba\(0, 0, 0, 0\))$|\/\s*0\)$/.test(getComputedStyle(el).backgroundColor)
   const px = (n) => Math.round(n * 100) / 100
+  // Out-of-flow boxes (absolute, fixed), or boxes inside one, take no room in their parent's flow: they are never a sibling or a reference edge.
+  const flowless = (el) => /^(absolute|fixed)$/.test(getComputedStyle(el).position)
+  const outOfFlow = (el, stop) => {
+    for (let node = el; node && node !== stop; node = node.parentElement) if (flowless(node)) return true
+    return false
+  }
+  // The edges of the containing block a box is measured against: the content edge for an in-flow box, the padding edge for an out-of-flow one (its containing block is the nearest positioned ancestor's padding box).
+  const containingEdges = (el, stop) => {
+    let block = el.parentElement
+    if (flowless(el)) while (block && block !== stop && getComputedStyle(block).position === "static") block = block.parentElement
+    block = block ?? stop
+    const b = block.getBoundingClientRect()
+    const s = getComputedStyle(block)
+    const inFlow = !flowless(el)
+    return {
+      top: b.top + parseFloat(s.borderTopWidth) + (inFlow ? parseFloat(s.paddingTop) : 0),
+      bottom: b.bottom - parseFloat(s.borderBottomWidth) - (inFlow ? parseFloat(s.paddingBottom) : 0),
+    }
+  }
   const cards =
     route !== "/" && !route.startsWith("/targets/")
       ? []
@@ -116,23 +135,26 @@ window.__censusResult = (() => {
           const lowest = Math.max(...surfaces.map((el) => el.getBoundingClientRect().bottom), -Infinity)
           const emptyOffsets = [...box.querySelectorAll("[data-slot=empty]")].filter(visible).map((empty) => {
             const e = empty.getBoundingClientRect()
-            const above = [header, ...box.querySelectorAll("thead")].filter((el) => el && el.getBoundingClientRect().bottom <= e.top + 1)
+            const above = [header, ...box.querySelectorAll("thead")].filter((el) => el && !outOfFlow(el, box) && el.getBoundingClientRect().bottom <= e.top + 1)
             const top = Math.max(r.top, ...above.map((el) => el.getBoundingClientRect().bottom))
+            // An out-of-flow empty state centres in its own containing block, with no sibling or header taking room from it.
+            if (outOfFlow(empty, box)) {
+              const own = containingEdges(empty, box)
+              return px(Math.abs((e.top + e.bottom) / 2 - (own.top + own.bottom) / 2))
+            }
             // A block above the empty state in normal flow and in its column (Tonight's darkness and Moon list) takes room too: the state centres in what is left.
             // Out-of-flow siblings (absolute, fixed) and blocks in another column take none, and the room stays inside the containing block's content box.
             const inColumn = (el) => {
               const b = el.getBoundingClientRect()
-              return b.right > e.left + 1 && b.left < e.right - 1 && b.bottom <= e.top + 1 && !/^(absolute|fixed)$/.test(getComputedStyle(el).position)
+              return b.right > e.left + 1 && b.left < e.right - 1 && b.bottom <= e.top + 1 && !outOfFlow(el, box)
             }
             const before = []
             for (let el = empty; el && el !== box; el = el.parentElement) for (let s = el.previousElementSibling; s; s = s.previousElementSibling) if (visible(s) && inColumn(s)) before.push(s)
-            const container = empty.parentElement.getBoundingClientRect()
-            const containerStyle = getComputedStyle(empty.parentElement)
-            const content = { top: container.top + parseFloat(containerStyle.borderTopWidth) + parseFloat(containerStyle.paddingTop), bottom: container.bottom - parseFloat(containerStyle.borderBottomWidth) - parseFloat(containerStyle.paddingBottom) }
+            const content = containingEdges(empty, box)
             const roomTop = Math.max(top, content.top, ...before.map((el) => el.getBoundingClientRect().bottom))
             // The room ends at the containing block's content box, or where the body's next in-flow block (a notice under the table) starts.
             const holder = [...body.children].find((child) => child.contains(empty))
-            const after = holder ? [...body.children].slice([...body.children].indexOf(holder) + 1).filter((el) => visible(el) && !/^(absolute|fixed)$/.test(getComputedStyle(el).position)) : []
+            const after = holder ? [...body.children].slice([...body.children].indexOf(holder) + 1).filter((el) => visible(el) && !outOfFlow(el, box)) : []
             const bottom = Math.min(inner.bottom, content.bottom, ...after.map((el) => el.getBoundingClientRect().top))
             return px(Math.abs((e.top + e.bottom) / 2 - (roomTop + bottom) / 2))
           })
@@ -142,7 +164,7 @@ window.__censusResult = (() => {
             const range = document.createRange()
             range.selectNodeContents(empty)
             const t = range.getBoundingClientRect()
-            const above = [header, ...box.querySelectorAll("thead")].filter((el) => el && el.getBoundingClientRect().bottom <= t.top + 1)
+            const above = [header, ...box.querySelectorAll("thead")].filter((el) => el && !outOfFlow(el, box) && el.getBoundingClientRect().bottom <= t.top + 1)
             const top = Math.max(r.top, ...above.map((el) => el.getBoundingClientRect().bottom))
             return { dx: px(Math.abs((t.left + t.right) / 2 - (inner.left + inner.right) / 2)), dy: px(Math.abs((t.top + t.bottom) / 2 - (top + inner.bottom) / 2)) }
           })

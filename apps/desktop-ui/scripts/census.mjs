@@ -189,17 +189,16 @@ export function checkHost(misses) {
 }
 
 /**
- * The fixture's two cards prove the centre measure: one empty state centred, one 4px down beside an
- * out-of-flow sibling. The displaced one must read 4px, so the home rule (over 2px) fails it.
+ * The fixture's cards prove the centre measure: one empty state centred, and three 4px down, beside an
+ * out-of-flow sibling, beside an out-of-flow table header, and itself out of flow. Each displaced one must
+ * read 4px, so the home rule (over 2px) fails it.
  */
+const FIXTURE_CENTRES = { "fixture-centred": 0, "fixture-displaced": 4, "fixture-table-header": 4, "fixture-floating": 4 }
 export function checkFixtureCentre(result) {
-  const offsets = (id) => result?.cards?.find((card) => card.id === id)?.emptyOffsets ?? []
-  const failures = []
-  const centred = offsets("fixture-centred")
-  if (centred.length !== 1 || centred[0] > 0.5) failures.push(`fixture centred card reads ${JSON.stringify(centred)} expected [0]`)
-  const displaced = offsets("fixture-displaced")
-  if (displaced.length !== 1 || Math.abs(displaced[0] - 4) > 0.5) failures.push(`fixture displaced card reads ${JSON.stringify(displaced)} expected [4]`)
-  return failures
+  return Object.entries(FIXTURE_CENTRES).flatMap(([id, want]) => {
+    const offsets = result?.cards?.find((card) => card.id === id)?.emptyOffsets ?? []
+    return offsets.length === 1 && Math.abs(offsets[0] - want) <= 0.5 ? [] : [`fixture ${id} reads ${JSON.stringify(offsets)} expected [${want}]`]
+  })
 }
 
 /** The fixture's known contents prove the census script still counts what it claims. */
