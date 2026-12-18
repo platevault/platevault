@@ -39,10 +39,7 @@ function setStoredChoice(choice: string): void {
  * a fixed number of `Promise.resolve()` flushes settle it.
  */
 async function waitForCall(fn: ReturnType<typeof vi.fn>): Promise<void> {
-  for (let i = 0; i < 50; i++) {
-    if (fn.mock.calls.length > 0) return;
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
+  await vi.waitFor(() => expect(fn).toHaveBeenCalled(), { timeout: 5000 });
 }
 
 function stubOsTheme(prefersDark: boolean): void {

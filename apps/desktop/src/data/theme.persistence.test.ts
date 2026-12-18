@@ -39,9 +39,12 @@ vi.mock('@/bindings/index', () => ({
   },
 }));
 
-/** Wait for an async mock to have been called: the write-through loads its
- * modules afresh after `vi.resetModules()`, which can outlast a fixed number
- * of ticks under load. */
+/**
+ * Wait for an async mock to have been called. Bounded by time, not by a count
+ * of zero-delay ticks: a cold `await import('./theme')` on a loaded runner can
+ * outlast 50 ticks, and a call that lands after the test ends leaks into the
+ * next test's `not.toHaveBeenCalled()`.
+ */
 async function waitForCall(fn: ReturnType<typeof vi.fn>): Promise<void> {
   await vi.waitFor(() => expect(fn).toHaveBeenCalled(), { timeout: 5000 });
 }
