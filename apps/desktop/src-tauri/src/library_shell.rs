@@ -135,6 +135,7 @@ macro_rules! library_commands {
             ipc::library_register_location,
             ipc::library_list_locations,
             ipc::library_start_scan,
+            ipc::library_start_content_verify_scan,
             ipc::library_scan_status,
             ipc::library_cancel_scan,
             ipc::library_list_sessions,
@@ -306,6 +307,7 @@ macro_rules! library_commands {
             crate::commands::calibration_process::calibration_detect_now,
             crate::commands::calibration_process::calibration_cancel_stack,
             crate::commands::calibration_process::calibration_retry,
+            crate::commands::calibration_process::calibration_raws_retirement,
             // frame-type suggestion (053)
             crate::commands::frame_type_suggestion::suggest_frame_type,
             // profiles

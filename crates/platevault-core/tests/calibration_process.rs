@@ -55,6 +55,7 @@ impl ProcessEffects for Fake {
             stack_count: Some(20),
             sha256: None,
             fingerprint: None,
+            header_kind: Some(InputKind::Dark),
         }))
     }
     async fn import(&self, _: &mut CalibrationProcess) -> Result<NativePath, StepFailure> {

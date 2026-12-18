@@ -1845,3 +1845,220 @@ async fn a_dropped_recovery_keeps_its_worker_fenced() {
     assert_eq!(mode_of(&target), 0o644);
     pacing::set_volume_lacks(&fx.world.calibration.path.to_path_buf().unwrap(), 0);
 }
+
+// ── Raw retirement gates (astro_plan-pq6ad) ─────────────────────────────────
+
+/// What the retirement read of `process` reports, as (block, field,
+/// confirmable) rows.
+async fn blockers_of(
+    fx: &Fixture,
+    id: Uuid,
+) -> (RawsRetirement, Vec<(RetirementBlock, Option<EvidenceField>, bool)>) {
+    let read = fx.library().calibration_raws_retirement(id).await.unwrap();
+    let rows = read.blockers.iter().map(|b| (b.block, b.field, b.confirmable)).collect();
+    (read, rows)
+}
+
+/// Stack the dark set, write `keywords` as its master named `name` and
+/// watch it through Register.
+async fn registered_dark(fx: &Fixture, name: &str, keywords: &[(&str, &str)]) -> Uuid {
+    let id = fx.stack().await.id;
+    let folder = fx.dark_process().await.output_folder.unwrap().to_path_buf().unwrap();
+    settled_fits(&folder.join(name), keywords);
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let done = fx.dark_process().await;
+    assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.steps);
+    id
+}
+
+/// Finding 1 and 4: NCOMBINE 20 for 2 handed darks and no set temperature
+/// on either side are both reported, each for the user to confirm; the read
+/// moves nothing.
+#[tokio::test]
+async fn a_count_off_the_hand_off_and_an_unknown_value_need_confirmation() {
+    let fx = fixture().await;
+    let id = registered_dark(&fx, "master_dark_300s.fits", &DARK_MASTER).await;
+    let (read, rows) = blockers_of(&fx, id).await;
+    assert_eq!((read.handed, read.stack_count), (2, Some(20)));
+    assert_eq!(
+        rows,
+        vec![
+            (RetirementBlock::CountDiffers, None, true),
+            (RetirementBlock::ValueUnknown, Some(EvidenceField::SetTemperature), true),
+        ]
+    );
+    assert!(fx.raws_untouched(), "the read moves no raw");
+}
+
+/// The control: a master whose count is the hand-off and whose every
+/// matching value is recorded leaves nothing in the way.
+#[tokio::test]
+async fn a_matching_count_and_known_values_leave_nothing_in_the_way() {
+    let fx = fixture().await;
+    fx.world
+        .sql(
+            "UPDATE assets SET effective = json_set(effective, '$.setTemperatureC', -10.0) \
+             WHERE json_extract(effective, '$.imageType') = 'DARK'",
+            &[],
+        )
+        .await;
+    let keywords = dark_master_with(&[], &[("NCOMBINE", "2"), ("SET-TEMP", "-10.0")]);
+    let id = registered_dark(&fx, "master_dark_300s.fits", &keywords).await;
+    let (read, rows) = blockers_of(&fx, id).await;
+    assert_eq!((read.handed, read.stack_count), (2, Some(2)));
+    assert_eq!(rows, vec![]);
+}
+
+/// Finding 2: a master with no IMAGETYP, named as a dark master, is a
+/// master by its count, but its kind came from the name: it blocks
+/// retirement outright, and no count stands in for a missing one.
+#[tokio::test]
+async fn a_kind_read_from_the_name_blocks_retirement() {
+    let fx = fixture().await;
+    let keywords = dark_master_with(&["IMAGETYP"], &[("NCOMBINE", "2")]);
+    let id = registered_dark(&fx, "masterDark_300s.fits", &keywords).await;
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert!(rows.contains(&(RetirementBlock::KindNotInHeader, None, false)), "{rows:?}");
+    assert!(!rows.iter().any(|row| row.0 == RetirementBlock::CountDiffers), "{rows:?}");
+}
+
+/// Review r1, finding 1: a set read before Stack has handed nothing over,
+/// so retirement is held outright: the hard blocker is reported beside
+/// the unregistered one, whatever else is unknown.
+#[tokio::test]
+async fn an_empty_hand_off_holds_retirement() {
+    let fx = fixture().await;
+    let process = fx.dark_process().await;
+    assert!(process.raws_frozen.is_empty(), "the process is read before Stack");
+    let (read, rows) = blockers_of(&fx, process.id).await;
+    assert_eq!(read.handed, 0);
+    assert!(rows.contains(&(RetirementBlock::NoHandedRaws, None, false)), "{rows:?}");
+    assert!(rows.contains(&(RetirementBlock::NotRegistered, None, false)), "{rows:?}");
+}
+
+/// Review r1, finding 1: a registered master whose hand-off is empty is held
+/// by the hard blocker even when its count is recorded and confirmable.
+#[tokio::test]
+async fn a_registered_master_with_an_empty_hand_off_stays_held() {
+    let fx = fixture().await;
+    let id = registered_dark(&fx, "master_dark_300s.fits", &DARK_MASTER).await;
+    let mut process = fx.library().catalog().calibration_process(id).await.unwrap();
+    process.raws_frozen.clear();
+    fx.library().catalog().save_calibration_process(&mut process).await.unwrap();
+    let (read, rows) = blockers_of(&fx, id).await;
+    assert_eq!((read.handed, read.stack_count), (0, Some(20)));
+    assert!(rows.contains(&(RetirementBlock::NoHandedRaws, None, false)), "{rows:?}");
+    assert!(!rows.iter().any(|row| row.0 == RetirementBlock::NotRegistered), "{rows:?}");
+}
+
+/// Review r1, finding 1: a registered master with every matching value
+/// known but neither NCOMBINE nor STACKCNT is held on the count alone, for
+/// the user to confirm.
+#[tokio::test]
+async fn a_missing_count_alone_needs_confirmation() {
+    let fx = fixture().await;
+    fx.world
+        .sql(
+            "UPDATE assets SET effective = json_set(effective, '$.setTemperatureC', -10.0) \
+             WHERE json_extract(effective, '$.imageType') = 'DARK'",
+            &[],
+        )
+        .await;
+    let keywords = dark_master_with(&["NCOMBINE"], &[("SET-TEMP", "-10.0")]);
+    let id = registered_dark(&fx, "master_dark_300s.fits", &keywords).await;
+    let (read, rows) = blockers_of(&fx, id).await;
+    assert_eq!((read.handed, read.stack_count), (2, None));
+    assert_eq!(rows, vec![(RetirementBlock::CountUnknown, None, true)]);
+}
+
+/// Review r1, finding 2: a process registered before Detect recorded the
+/// header kind has no `headerKind` in its journal. It reads as a hard
+/// blocker, never a kind taken from the file name, and a new Stack on it is
+/// refused: the raws stay and the blocker names no remedy on this process.
+#[tokio::test]
+async fn a_process_registered_without_a_header_kind_is_held_for_good() {
+    let fx = fixture().await;
+    let id = registered_dark(&fx, "master_dark_300s.fits", &DARK_MASTER).await;
+    fx.world
+        .sql(
+            "UPDATE calibration_processes \
+             SET process = json_remove(process, '$.detected.headerKind') WHERE id = ?1",
+            &[&id.to_string()],
+        )
+        .await;
+    let stored = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(stored.detected.as_ref().unwrap().header_kind, None, "the field is omitted");
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert!(rows.contains(&(RetirementBlock::KindNotInHeader, None, false)), "{rows:?}");
+    let output = NativePath::from_path(&fx.output);
+    let again = fx.library().calibration_stack(id, fx.profile, output, &fx.host).await;
+    assert!(again.is_err(), "a registered process refuses a new Stack");
+    assert!(fx.raws_untouched(), "the read and the refused Stack move no raw");
+}
+
+/// Review r2 and r4: the blockers read before Stack and Register clear as
+/// one process steps through its states. `NoHandedRaws` clears at Stack;
+/// `NotRegistered` clears only once the master is registered and Raws is
+/// Done (CAL-FR-27). One fixture and one process id throughout.
+#[tokio::test]
+async fn pre_registration_blockers_clear_on_registration() {
+    let fx = fixture().await;
+    let has = |rows: &[(RetirementBlock, Option<EvidenceField>, bool)], block| {
+        rows.iter().any(|row| row.0 == block)
+    };
+    // Not registered: both blockers hold.
+    let id = fx.dark_process().await.id;
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert!(has(&rows, RetirementBlock::NotRegistered), "{rows:?}");
+    assert!(has(&rows, RetirementBlock::NoHandedRaws), "{rows:?}");
+    // Stacked: the hand-off is known, no master yet.
+    assert_eq!(fx.stack().await.id, id, "the same process goes on to Stack");
+    let (read, rows) = blockers_of(&fx, id).await;
+    assert_eq!(read.handed, 2);
+    assert!(!has(&rows, RetirementBlock::NoHandedRaws), "{rows:?}");
+    assert!(has(&rows, RetirementBlock::NotRegistered), "{rows:?}");
+    // Registered, Raws not Done (the runner saves Register Done, then Raws
+    // Running, then Raws Done): still blocked.
+    fx.write_master().await;
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let catalog = fx.library().catalog();
+    let mut process = catalog.calibration_process(id).await.unwrap();
+    assert_eq!(process.steps.register.state, StepState::Done, "{:?}", process.steps);
+    assert_eq!(process.steps.raws.state, StepState::Done, "{:?}", process.steps);
+    assert!(process.master_id.is_some());
+    // Registered, Raws To do (the first state the runner saves after Register
+    // Done): still blocked. Outcome unset, as before Raws completes.
+    process.raws = None;
+    process.steps.raws = StepRecord::todo();
+    catalog.save_calibration_process(&mut process).await.unwrap();
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert_eq!(process.id, id, "the same process id throughout");
+    assert!(has(&rows, RetirementBlock::NotRegistered), "{rows:?}");
+    assert!(!has(&rows, RetirementBlock::NoHandedRaws), "{rows:?}");
+    // Raws Running: still blocked.
+    process.steps.raws = StepRecord { state: StepState::Running, ..StepRecord::todo() };
+    catalog.save_calibration_process(&mut process).await.unwrap();
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert!(has(&rows, RetirementBlock::NotRegistered), "{rows:?}");
+    assert!(!has(&rows, RetirementBlock::NoHandedRaws), "{rows:?}");
+    // The watch finishes Raws on the same process: both blockers clear.
+    fx.library().calibration_watch(&fx.host, true).await.unwrap();
+    let done = catalog.calibration_process(id).await.unwrap();
+    assert_eq!(done.steps.raws.state, StepState::Done, "{:?}", done.steps);
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert!(!has(&rows, RetirementBlock::NotRegistered), "{rows:?}");
+    assert!(!has(&rows, RetirementBlock::NoHandedRaws), "{rows:?}");
+}
+
+/// A process still stacking has no registered master, no header kind and
+/// no stack count.
+#[tokio::test]
+async fn an_unregistered_process_is_not_retirable() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    let (read, rows) = blockers_of(&fx, id).await;
+    assert_eq!((read.handed, read.stack_count), (2, None));
+    assert!(rows.contains(&(RetirementBlock::NotRegistered, None, false)), "{rows:?}");
+    assert!(rows.contains(&(RetirementBlock::KindNotInHeader, None, false)), "{rows:?}");
+    assert!(rows.contains(&(RetirementBlock::CountUnknown, None, true)), "{rows:?}");
+}

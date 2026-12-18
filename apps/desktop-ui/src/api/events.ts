@@ -34,7 +34,19 @@ import {
   type NativeQuitRequest,
   REMINDER_OPEN_EVENT,
   type RemovableDevice,
+  type UpdateOffer,
+  type UpdateStatus,
 } from "./ipc"
+
+/**
+ * The update flow's status push (`updater::UPDATE_STATUS_EVENT` in
+ * apps/desktop/src-tauri/src/updater.rs). shortcut: the generated client does
+ * not export this name yet; take it from there once the library shell does.
+ */
+export const UPDATE_STATUS_EVENT = "update:status" as const
+
+/** Where the offer for the release a check found was made (`updater::UPDATE_OFFER_EVENT`); same shortcut as above. */
+export const UPDATE_OFFER_EVENT = "update:offer" as const
 
 /** The payload each library event carries, as the host serialises it. */
 export interface LibraryEventPayloads {
@@ -45,6 +57,8 @@ export interface LibraryEventPayloads {
   [NATIVE_QUIT_CONFIRM_EVENT]: NativeQuitRequest
   /** The whole removable-device list after each change, as `import_devices_list` returns it. */
   [IMPORT_DEVICES_EVENT]: RemovableDevice[]
+  [UPDATE_STATUS_EVENT]: UpdateStatus
+  [UPDATE_OFFER_EVENT]: UpdateOffer
   /** A reminder click left a page to open; `library_reminder_open_take` reads it. */
   [REMINDER_OPEN_EVENT]: null
 }
