@@ -15,8 +15,8 @@ use platevault_model::{
     camera_choice_state, camera_question, CameraChoiceState, CaptureMetadata, EntryEvidence,
     ExpectedSession, FileIdentity, ImportBlock, ImportCameraQuestion, ImportChoice, ImportDraft,
     ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportKindChoice, ImportMode,
-    ImportRecord, ImportRepinOptIn, ImportRig, ImportState, ImportTargetChoice, IssueKind,
-    ItemReason, LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
+    ImportRecord, ImportRepinOptIn, ImportRig, ImportRoot, ImportState, ImportTargetChoice,
+    IssueKind, ItemReason, LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
     ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SplitLimits,
     StorageRef, UnknownFilter,
 };
@@ -68,6 +68,8 @@ struct StoredDetail {
     written: Option<FileIdentity>,
     #[serde(default)]
     indexed_asset: Option<Uuid>,
+    #[serde(default)]
+    added_root: Option<ImportRoot>,
 }
 
 impl Catalog {
@@ -677,6 +679,7 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         metadata: record.metadata.clone(),
         written: record.written.clone(),
         indexed_asset: record.indexed_asset,
+        added_root: record.added_root.clone(),
     }
 }
 
@@ -890,6 +893,7 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
         storage,
         written: detail.written,
         indexed_asset: detail.indexed_asset,
+        added_root: detail.added_root,
     })
 }
 

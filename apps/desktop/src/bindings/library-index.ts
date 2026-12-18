@@ -1651,6 +1651,15 @@ export const commands = {
 	 *  `Conflict` for a stale revision; `SourceUnavailable` while offline.
 	 */
 	importRecheck: (id: string, expectedRevision: number) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_recheck", { id, expectedRevision })),
+	/**
+	 *  Add the frames of another folder to a preview, so missing calibration
+	 *  can come from outside the source.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a folder inside the source or one with no new frame;
+	 *  `Conflict` for a stale revision; `SourceUnavailable` while either folder is
+	 *  offline.
+	 */
 	importAddFolder: (id: string, expectedRevision: number, path: NativePathWire) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_add_folder", { id, expectedRevision, path })),
 	/**
 	 *  Set or clear a preview item's frame type.

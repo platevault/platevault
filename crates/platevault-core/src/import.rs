@@ -69,7 +69,7 @@ use crate::{
     StorageRef, TargetCandidate, TransferDestination, UnknownFilter, Writability,
     FRAMING_LABEL_FIELD,
 };
-use platevault_model::{camera_choice_state, camera_question};
+use platevault_model::{camera_choice_state, camera_question, ImportRoot};
 
 /// How far apart the two settle checks of a source file are, at least.
 pub const DEFAULT_SETTLE_INTERVAL: Duration = Duration::from_secs(2);
@@ -243,10 +243,22 @@ impl Library {
     ) -> Result<ImportOperation, LibraryError> {
         let record = self.preview_record(id, expected_revision).await?;
         let (root, source_identity) = observe_source(&record.source_path).await?;
-        let (extra, _) = observe_source(&folder).await?;
-        if extra.starts_with(&root) {
+        let (extra, extra_identity) = observe_source(&folder).await?;
+        let mut included = vec![root.clone()];
+        for added in record.items.iter().filter_map(|item| item.added_root.as_ref()) {
+            included.push(added.path.to_path_buf()?);
+        }
+        let candidate = extra.clone();
+        let alias = blocking(move || {
+            let resolved =
+                |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            let candidate = resolved(&candidate);
+            Ok(included.iter().any(|folder| candidate.starts_with(resolved(folder))))
+        })
+        .await?;
+        if alias || extra.starts_with(&root) {
             return Err(LibraryError::InvalidInput(format!(
-                "{} is already part of the import source",
+                "{} is already part of the import",
                 folder.display()
             )));
         }
@@ -255,7 +267,8 @@ impl Library {
         let margins = self.import_margins(&record).await?;
         let mut items = record.items;
         let known = items.len();
-        add_listed(&mut items, &extra, &listed)?;
+        let approved = ImportRoot { path: folder.clone(), identity: extra_identity };
+        add_listed(&mut items, &extra, &listed, Some(&approved))?;
         if items.len() == known {
             return Err(LibraryError::InvalidInput(format!(
                 "{} holds no frame the import does not have",
@@ -1182,7 +1195,7 @@ impl Library {
         let listed = blocking(move || list_frames(&listing)).await?;
         let listed_paths: HashSet<NativePath> =
             listed.iter().map(|relative| NativePath::from_path(&root.join(relative))).collect();
-        add_listed(&mut items, root, &listed)?;
+        add_listed(&mut items, root, &listed, None)?;
         let started = Instant::now();
         let mut second = Vec::new();
         for (index, record) in items.iter_mut().enumerate() {
@@ -2234,15 +2247,22 @@ impl Roots {
     }
 
     /// While an approved item is unsettled, the source folder is the one the
-    /// preview observed and each such item's destination is its location's
-    /// registered folder. With nothing left to transfer or retire, the source
-    /// is not needed.
+    /// preview observed, each folder added to the import is the one the user
+    /// approved, and each such item's destination is its location's
+    /// registered folder. With nothing left to transfer or retire, the
+    /// sources are not needed.
     async fn online(&self, record: &ImportRecord) -> Result<bool, LibraryError> {
         let mut unsettled = false;
         let mut destinations: Vec<Location> = Vec::new();
+        let mut added: Vec<ImportRoot> = Vec::new();
         for item in &record.items {
             if matches!(item.item.phase, ImportItemPhase::Pending | ImportItemPhase::Landed) {
                 unsettled = true;
+                if let Some(root) = &item.added_root {
+                    if !added.contains(root) {
+                        added.push(root.clone());
+                    }
+                }
                 if let Some(location_id) = item.item.destination_location_id {
                     if !destinations.iter().any(|known| known.id == location_id) {
                         destinations.push(self.destination(location_id)?.clone());
@@ -2252,9 +2272,16 @@ impl Roots {
         }
         let source = unsettled.then(|| (self.source.clone(), self.source_identity.clone()));
         blocking(move || {
-            Ok(source.is_none_or(|(root, identity)| {
-                source_state(&root, &identity) == Availability::Available
-            }) && destinations.iter().all(|location| mounted_root(location).is_ok()))
+            let added_online = added.iter().all(|root| {
+                root.path.to_path_buf().is_ok_and(|path| {
+                    source_state(&path, &root.identity) == Availability::Available
+                })
+            });
+            Ok(added_online
+                && source.is_none_or(|(root, identity)| {
+                    source_state(&root, &identity) == Availability::Available
+                })
+                && destinations.iter().all(|location| mounted_root(location).is_ok()))
         })
         .await
     }
@@ -2303,11 +2330,12 @@ fn import_margins(defaults: &FramingMargins, record: &ImportRecord) -> FramingMa
 }
 
 /// Add an item for each of `listed` (paths below `root`) the import does not
-/// hold yet.
+/// hold yet. `added` is the approved folder of a folder added to the import.
 fn add_listed(
     items: &mut Vec<ImportItemRecord>,
     root: &Path,
     listed: &[PathBuf],
+    added: Option<&ImportRoot>,
 ) -> Result<(), LibraryError> {
     let known: HashSet<NativePath> =
         items.iter().map(|record| record.item.source_path.clone()).collect();
@@ -2316,7 +2344,9 @@ fn add_listed(
         if !known.contains(&source_path) {
             let seq = u32::try_from(items.len())
                 .map_err(|_| LibraryError::InvalidInput("too many source files".into()))?;
-            items.push(new_record(seq, source_path, NativePath::from_path(relative)));
+            let mut record = new_record(seq, source_path, NativePath::from_path(relative));
+            record.added_root = added.cloned();
+            items.push(record);
         }
     }
     Ok(())
@@ -2361,6 +2391,7 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
         storage: None,
         written: None,
         indexed_asset: None,
+        added_root: None,
     }
 }
 

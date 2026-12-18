@@ -555,6 +555,19 @@ pub struct ImportItemRecord {
     /// bytes is another asset.
     #[serde(default)]
     pub indexed_asset: Option<Uuid>,
+    /// For a frame of a folder added to the import: that folder as the user
+    /// approved it, so Start, transfer and retirement hold it to the same
+    /// identity as the source. `None` for the source's own frames.
+    #[serde(default)]
+    pub added_root: Option<ImportRoot>,
+}
+
+/// A folder an import reads from, with the identity it must still have.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportRoot {
+    pub path: NativePath,
+    pub identity: FileIdentity,
 }
 
 /// The location chosen for a role that has several.

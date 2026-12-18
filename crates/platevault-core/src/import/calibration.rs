@@ -82,59 +82,74 @@ fn incoming(
     group_frames(&frames, &[], margins)
         .sessions
         .into_iter()
-        .filter_map(|candidate| {
-            let members: Vec<usize> =
-                candidate.asset_ids.iter().filter_map(|id| by_id.get(id).copied()).collect();
-            let &lead = members.first()?;
-            let (lead_record, kind, metadata) = &raw[lead];
-            let camera_choice = camera_choice_state(lead_record, cameras).camera_id();
+        .flat_map(|candidate| {
             let night = key_night(&candidate.key);
-            let mut files = Vec::new();
-            let mut rotator_deg = Vec::new();
-            for &index in &members {
-                let (record, _, metadata) = &raw[index];
-                let fingerprint = record.observation.as_ref()?.fingerprint.clone();
-                files.push(PinnedFile {
-                    asset_id: None,
-                    sha256: record.item.sha256.clone().unwrap_or_default(),
-                    fingerprint,
-                });
-                rotator_deg.push(metadata.mechanical_rotation_deg);
+            // A night's darks of one model may belong to different cameras:
+            // each frame matches on its own resolved alias, so the set splits
+            // by camera before it is matched.
+            let mut by_camera: Vec<(Option<Uuid>, Vec<usize>)> = Vec::new();
+            for index in candidate.asset_ids.iter().filter_map(|id| by_id.get(id).copied()) {
+                let camera = camera_choice_state(raw[index].0, cameras).camera_id();
+                match by_camera.iter_mut().find(|(known, _)| *known == camera) {
+                    Some((_, members)) => members.push(index),
+                    None => by_camera.push((camera, vec![index])),
+                }
             }
-            let seqs: Vec<u32> = members.iter().map(|&index| raw[index].0.item.seq).collect();
-            let captured = night
-                .as_deref()
-                .and_then(|night| night.split('@').next())
-                .and_then(|date| time::Date::parse(date, DATE).ok());
-            Some(Incoming {
-                kind: *kind,
-                draft: DraftInput {
-                    input: SessionInput {
-                        input: InputRef::RawSet {
-                            session_id: draft_id(seqs[0]),
-                            grouping_revision: 0,
-                        },
-                        kind: *kind,
-                        capture: CaptureEvidence::from_metadata(
-                            metadata,
-                            &BTreeSet::new(),
-                            night.as_deref(),
-                            None,
-                        ),
-                        captured,
-                        camera: MatchCamera::Unlinked,
-                        rig_version_id: None,
-                        rotator_deg,
-                        files,
-                        available: true,
-                    },
-                    camera_model: metadata.camera.clone(),
-                    camera_choice,
-                },
-                items: seqs,
-            })
+            by_camera
+                .into_iter()
+                .filter_map(|(camera_choice, members)| {
+                    incoming_set(&raw, &members, camera_choice, night.as_deref())
+                })
+                .collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// One incoming raw set of `members` (indexes into `raw`) on one resolved
+/// camera.
+fn incoming_set(
+    raw: &[(&ImportItemRecord, InputKind, CaptureMetadata)],
+    members: &[usize],
+    camera_choice: Option<Uuid>,
+    night: Option<&str>,
+) -> Option<Incoming> {
+    let &lead = members.first()?;
+    let (_, kind, metadata) = &raw[lead];
+    let mut files = Vec::new();
+    let mut rotator_deg = Vec::new();
+    for &index in members {
+        let (record, _, metadata) = &raw[index];
+        let fingerprint = record.observation.as_ref()?.fingerprint.clone();
+        files.push(PinnedFile {
+            asset_id: None,
+            sha256: record.item.sha256.clone().unwrap_or_default(),
+            fingerprint,
+        });
+        rotator_deg.push(metadata.mechanical_rotation_deg);
+    }
+    let seqs: Vec<u32> = members.iter().map(|&index| raw[index].0.item.seq).collect();
+    let captured = night
+        .and_then(|night| night.split('@').next())
+        .and_then(|date| time::Date::parse(date, DATE).ok());
+    Some(Incoming {
+        kind: *kind,
+        draft: DraftInput {
+            input: SessionInput {
+                input: InputRef::RawSet { session_id: draft_id(seqs[0]), grouping_revision: 0 },
+                kind: *kind,
+                capture: CaptureEvidence::from_metadata(metadata, &BTreeSet::new(), night, None),
+                captured,
+                camera: MatchCamera::Unlinked,
+                rig_version_id: None,
+                rotator_deg,
+                files,
+                available: true,
+            },
+            camera_model: metadata.camera.clone(),
+            camera_choice,
+        },
+        items: seqs,
+    })
 }
 
 const DATE: &[time::format_description::BorrowedFormatItem<'static>] =

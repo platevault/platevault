@@ -3977,6 +3977,83 @@ async fn the_chosen_alias_decides_which_darks_and_bias_each_night_is_offered() {
     }
 }
 
+/// The import items of the raw set a session's kind is offered, if any.
+fn offered_items(session: &ImportSession, kind: InputKind) -> Option<Vec<u32>> {
+    match &kind_review(session, kind).state {
+        ImportKindState::Pinned { input } | ImportKindState::Suggested { input, .. } => {
+            Some(input.items.clone())
+        }
+        _ => None,
+    }
+}
+
+/// STO-IMP-AC-11: two same-night darks of one model, answered for different
+/// cameras, are two incoming sets. Each night's light is offered only the
+/// dark of its own camera, by item id.
+#[tokio::test]
+async fn same_night_darks_on_different_cameras_are_offered_to_their_own_night() {
+    let fixture = Fixture::new().await;
+    let rig_id = confirmed_redcat(&fixture).await;
+    let (a, b) = two_cameras(&fixture.library).await;
+    for (from, camera) in
+        [(time::macros::date!(2026 - 01 - 01), &a), (time::macros::date!(2026 - 04 - 13), &b)]
+    {
+        let version = RigVersion {
+            id: Uuid::new_v4(),
+            rig_id,
+            valid_from: from,
+            optics: OpticsSignature::new(Some(camera.id), None, Some(250.0), None).unwrap(),
+            rotator: RotatorPresence::Absent,
+        };
+        fixture.library.catalog().add_rig_version(&version).await.unwrap();
+    }
+    let card = &fixture.card;
+    let full = |path: &str, kind: &str, start: &str| {
+        let (kind, start) = (format!("'{kind}'"), format!("'{start}'"));
+        let mut keywords = vec![
+            ("IMAGETYP", kind.as_str()),
+            ("EXPTIME", "300"),
+            ("GAIN", "100"),
+            ("DATE-OBS", start.as_str()),
+            ("INSTRUME", CAMERA),
+            ("XBINNING", "1"),
+            ("YBINNING", "1"),
+        ];
+        if kind == "'LIGHT'" {
+            keywords.extend([
+                ("FILTER", "'Ha'"),
+                ("OBJECT", "'NGC7000'"),
+                ("TELESCOP", TELESCOPE),
+                ("FOCALLEN", "250"),
+                ("ROTATANG", "0.0"),
+            ]);
+        }
+        frame(&card.join(path), &keywords);
+    };
+    full("lights/first.fits", "LIGHT", "2026-04-12T22:00:00");
+    full("lights/second.fits", "LIGHT", "2026-04-14T22:00:00");
+    full("darks/dark_a.fits", "DARK", "2026-04-13T12:00:00");
+    full("darks/dark_b.fits", "DARK", "2026-04-13T12:10:00");
+
+    let preview = fixture.preview().await;
+    let (dark_a, dark_b) =
+        (item(&preview, "darks/dark_a.fits").seq, item(&preview, "darks/dark_b.fits").seq);
+    let chosen = fixture
+        .library
+        .choose_import_camera(preview.id, preview.revision, &[dark_a], a.id)
+        .await
+        .unwrap();
+    let chosen = fixture
+        .library
+        .choose_import_camera(chosen.id, chosen.revision, &[dark_b], b.id)
+        .await
+        .unwrap();
+    let (first, second) =
+        (session_of(&chosen, "lights/first.fits"), session_of(&chosen, "lights/second.fits"));
+    assert_eq!(offered_items(first, InputKind::Dark), Some(vec![dark_a]), "night A: A's dark");
+    assert_eq!(offered_items(second, InputKind::Dark), Some(vec![dark_b]), "night B: B's dark");
+}
+
 /// STO-IMP-FR-03: a flat from another folder joins the same import, and a No
 /// answered for flats before it stays recorded.
 #[tokio::test]
@@ -4044,6 +4121,68 @@ async fn flats_from_another_folder_join_the_same_import() {
     assert!(fixture.destination(landed).is_file());
     let (_, calibration) = session_flat(&fixture).await;
     assert!(matches!(calibration.flat, PinState::Declined { .. }), "{:?}", calibration.flat);
+}
+
+/// STO-IMP-FR-06: a folder added to the import that goes offline after Start
+/// interrupts the import with its items pending, like the source; they land
+/// on Retry once it is back.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_added_folder_going_offline_interrupts_the_import_until_it_returns() {
+    let fixture = Fixture::new().await;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let elsewhere = fixture.temp.path().join("flats-elsewhere");
+    flat(&elsewhere.join("flat_Ha_001.fits"), "Ha", "2026-04-12T21:00:00");
+    let preview = fixture.preview().await;
+    let added = fixture
+        .library
+        .add_import_folder(preview.id, preview.revision, native(&elsewhere), CHECK)
+        .await
+        .unwrap();
+
+    let started =
+        fixture.library.start_import(added.id, added.revision, ImportMode::Copy).await.unwrap();
+    let gone = fixture.temp.path().join("flats-unmounted");
+    fs::rename(&elsewhere, &gone).unwrap();
+    let trash = fixture.trash();
+    let interrupted = fixture.library.run_import(started.id, as_dyn(&trash)).await.unwrap();
+    assert_eq!(interrupted.state, ImportState::Interrupted);
+    let waiting = item(&interrupted, "flat_Ha_001.fits");
+    assert_eq!(waiting.phase, ImportItemPhase::Pending, "{waiting:?}");
+
+    fs::rename(&gone, &elsewhere).unwrap();
+    let done = fixture.library.run_import(started.id, as_dyn(&trash)).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    let landed = item(&done, "flat_Ha_001.fits");
+    assert!(landed.landed && landed.indexed, "{landed:?}");
+}
+
+/// An alias of the source or of an added folder (a path through `..`) is
+/// already part of the import, and is refused.
+#[tokio::test]
+async fn an_alias_of_an_included_folder_is_not_added_again() {
+    let fixture = Fixture::new().await;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let elsewhere = fixture.temp.path().join("flats-elsewhere");
+    flat(&elsewhere.join("flat_Ha_001.fits"), "Ha", "2026-04-12T21:00:00");
+    let preview = fixture.preview().await;
+    let spare = fixture.temp.path().join("spare");
+    fs::create_dir_all(&spare).unwrap();
+    let alias = spare.join("..").join("share").join("card");
+    let refused = fixture
+        .library
+        .add_import_folder(preview.id, preview.revision, native(&alias), CHECK)
+        .await;
+    assert!(matches!(refused, Err(LibraryError::InvalidInput(_))), "{refused:?}");
+    let added = fixture
+        .library
+        .add_import_folder(preview.id, preview.revision, native(&elsewhere), CHECK)
+        .await
+        .unwrap();
+    let again = spare.join("..").join("flats-elsewhere");
+    let refused =
+        fixture.library.add_import_folder(added.id, added.revision, native(&again), CHECK).await;
+    assert!(matches!(refused, Err(LibraryError::InvalidInput(_))), "{refused:?}");
 }
 
 #[tokio::test]
