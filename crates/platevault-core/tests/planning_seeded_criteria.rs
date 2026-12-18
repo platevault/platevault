@@ -19,13 +19,8 @@ use time::Date;
 
 const NIGHT: Date = date!(2026 - 10 - 10);
 
-/// The seed as Home's flat criteria: 30°, astronomical, no flat Moon rule, 60 minutes.
-const SEED: PlanCriteria = PlanCriteria {
-    min_altitude_deg: 30.0,
-    darkness: Darkness::Astronomical,
-    moon: MoonCriterion::None,
-    min_duration_minutes: 60,
-};
+/// The seed: 30°, astronomical, the spec 047 curves, 60 minutes.
+const SEED: PlanCriteriaValues = PlanCriteriaValues::SEED;
 
 async fn default_site(library: &Library) {
     let input = SiteInput {
@@ -53,14 +48,15 @@ async fn tonight_and_the_calendar_plan_under_the_seed_without_a_criteria_step() 
 
     let tonight = library.tonight(&TonightQuery { night: Some(NIGHT) }).await.unwrap();
     assert_eq!(tonight.unavailable_reason, None);
-    assert_eq!(tonight.criteria, Some(SEED));
+    assert_eq!(tonight.criteria.values, SEED);
+    assert_eq!(tonight.criteria.sources, CriteriaSources::all(CriteriaSource::Library));
     assert!(tonight.has_window(m31.id), "M 31 is up in October darkness");
     assert!(tonight.windows.iter().all(|w| w.window.duration_minutes >= 60));
 
     let calendar =
         library.planning_calendar(&CalendarQuery { first_night: NIGHT, nights: 7 }).await.unwrap();
     assert_eq!(calendar.unavailable_reason, None);
-    assert_eq!(calendar.criteria, Some(SEED));
+    assert_eq!(calendar.criteria.values, SEED);
     assert_eq!(calendar.nights.len(), 7);
     assert!(calendar.nights.iter().any(|night| night.dark_seconds > 0));
 }
@@ -91,6 +87,9 @@ async fn a_corrupt_row_is_a_typed_reason_and_never_the_seed() {
 
     let home = library.home_dashboard(&tonight).await.unwrap();
     assert_eq!(home.tonight.unavailable_reason, Some(HomePlanningUnavailable::CriteriaUnreadable));
-    assert_eq!(home.tonight.criteria, None, "no seed fallback");
+    // Nothing is computed under the placeholder: it names the corrupt row's
+    // revision, which a repairing save is checked against.
+    assert_eq!(home.tonight.criteria.library_revision, 1, "the corrupt row's revision");
+    assert!(home.tonight.goals.is_empty() && home.tonight.moon.is_none());
     assert!(home.tonight.site.is_some() && home.tonight.windows.is_empty());
 }

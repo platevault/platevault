@@ -545,6 +545,10 @@ pub struct Project {
     pub rig_ids: Vec<Uuid>,
     /// In order.
     pub goals: Vec<ProjectGoal>,
+    /// The planning criteria this Project plans under, with each field's
+    /// source: its overrides over the library default (D-W175).
+    #[cfg_attr(feature = "wire", specta(type = crate::plan_criteria_ts::Effective))]
+    pub plan_criteria: crate::EffectivePlanCriteria,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
