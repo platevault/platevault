@@ -922,10 +922,16 @@ pub async fn add_members(
             group.name.as_str()
         )));
     }
+    // Every add is validated before any write: a decision that moved since
+    // the preview and a session now on another Target are typed errors here,
+    // never masked by an insert error or left to roll back.
+    session_filters::require_current_decisions(conn, adds).await?;
+    for add in adds {
+        session_filters::require_current_target(conn, add.session_id, add.target_id).await?;
+    }
     for group in groups {
         insert_group(conn, project, group).await?;
     }
-    session_filters::require_current_decisions(conn, adds).await?;
     for add in adds {
         add_session(conn, project, add).await?;
     }
@@ -1454,6 +1460,7 @@ pub async fn read_desired(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
                 .transpose()?,
             position: u32::try_from(group.try_get::<i64, _>("position")?)
                 .map_err(|_| LibraryError::PersistenceFailure("corrupt group position".into()))?,
+            subject_ids: Vec::new(),
         });
     }
     let mut sessions = Vec::new();
@@ -1475,6 +1482,13 @@ pub async fn read_desired(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
             calibration_generation: revision(member.try_get("calibration_generation")?)?,
             added_at: member.try_get("added_at")?,
         });
+    }
+    for member in &sessions {
+        if let Some(group) = groups.iter_mut().find(|group| group.id == member.group_id) {
+            if !group.subject_ids.contains(&member.target_id) {
+                group.subject_ids.push(member.target_id);
+            }
+        }
     }
     let captures = read_captures(conn, id).await?.into_values().flatten().collect();
     Ok(ProjectDesired {

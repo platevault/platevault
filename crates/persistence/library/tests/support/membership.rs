@@ -87,8 +87,8 @@ pub async fn add_at(
 }
 
 /// Where `session` goes among a Project's `groups`, as core places it: the
-/// group on `rig`, or a new group for it, on the Target the user saw, at the
-/// decision revision the session has now.
+/// group on `rig` that holds only `target`'s sessions, or a new group for
+/// it, on the Target the user saw, at the decision revision the session has now.
 pub async fn place(
     catalog: &Catalog,
     groups: &[ProjectGroup],
@@ -98,7 +98,12 @@ pub async fn place(
     expected: Option<AdmissionBasis>,
 ) -> (Vec<NewGroup>, [SessionAdd; 1]) {
     let mut new = Vec::new();
-    let group_id = if let Some(group) = groups.iter().find(|group| group.rig_id == rig) {
+    let fits = |group: &&ProjectGroup| {
+        group.rig_id == rig
+            && group.subject_ids.iter().all(|subject| *subject == target)
+            && !group.subject_ids.is_empty()
+    };
+    let group_id = if let Some(group) = groups.iter().find(fits) {
         group.id
     } else {
         let id = Uuid::new_v4();

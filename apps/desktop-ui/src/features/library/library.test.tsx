@@ -2215,7 +2215,7 @@ describe("Sessions › Add to Project reads each session's current Target", () =
   const [S4, S5] = ids
 
   /** Two listed sessions: `current` names each one's resolved Target; only S5 has a stored confirmed association. */
-  function host(current: Record<string, string | null>) {
+  function host(current: Record<string, string | null>, detailRevision: number | null = null) {
     const base = librarySession().detail
     const summaries = ids.map((id, i) => ({ ...base.summary, session: { ...base.summary.session, id, key: base.summary.session.key.replace("Ha", ["Ha", "OIII"][i] ?? "Ha") } }))
     const added: Record<string, unknown>[] = []
@@ -2225,7 +2225,8 @@ describe("Sessions › Add to Project reads each session's current Target", () =
         const id = (args as { sessionId: string }).sessionId
         const summary = summaries.find((s) => s.session.id === id)
         const associations = id === S5 ? [{ sessionId: id, kind: "target", subjectId: T_CONFIRMED, state: "confirmed" }] : []
-        return summary ? { ...librarySession(), detail: { ...base, summary, associations }, currentTarget: current[id] ?? null } : null
+        const shown = summary && detailRevision !== null ? { ...summary, session: { ...summary.session, decisionRevision: detailRevision } } : summary
+        return summary ? { ...librarySession(), detail: { ...base, summary: shown, associations }, currentTarget: current[id] ?? null } : null
       }
       if (command === "project_list") return [{ id: "p-1", name: "Cygnus", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }]
       if (command === "project_add_sessions") {
@@ -2254,6 +2255,47 @@ describe("Sessions › Add to Project reads each session's current Target", () =
     await user.click(add)
     await waitFor(() => expect(added).toHaveLength(1))
     expect(added[0]).toMatchObject({ projectId: "p-1", expectedRevision: 3, sessions: [{ sessionId: S4, targetId: T_CONTAINED }, { sessionId: S5, targetId: T_CONFIRMED }] })
+  })
+
+  it("sends the decision revision the list row shows, not a newer one a detail read returns", async () => {
+    const listed = librarySession().detail.summary.session.decisionRevision
+    const added = host({ [S4]: T_CONTAINED, [S5]: T_CONFIRMED }, listed + 1)
+    const { user, add } = await openAdd()
+    await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(add)
+    await waitFor(() => expect(added).toHaveLength(1))
+    expect(added[0]).toMatchObject({ sessions: [{ sessionId: S4, decisionRevision: listed }, { sessionId: S5, decisionRevision: listed }] })
+  })
+
+  it("follows the list after the preview moved on: a row's Add is enabled again and sends the refreshed revision", async () => {
+    let decision = 7
+    const added: Record<string, unknown>[] = []
+    const base = librarySession().detail
+    const row = () => ({ ...base.summary, session: { ...base.summary.session, id: S4, decisionRevision: decision } })
+    eventHost((command, args) => {
+      if (command === "library_list_sessions") return [row()]
+      if (command === "library_session") return confirmedSession("t-m81", "M 81", 8)
+      if (command === "project_list") return [{ id: "p-1", name: "Cygnus", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }]
+      if (command === "project_preview_session_addition") {
+        // A decision made since the list read: the next list read shows it.
+        decision = 8
+        return { projectId: "p-1", projectRevision: 3, session: { sessionId: S4, groupingRevision: base.summary.session.groupingRevision, decisionRevision: 8 }, targetId: "t-m81", addsSubject: false, addedRig: null, note: null }
+      }
+      if (command === "project_add_session") {
+        added.push(args)
+        return { project: {}, addition: {} }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/sessions?filter=not-in-project")
+    await user.click(await screen.findByRole("button", { name: /^Actions for/ }))
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.session_add_to_project()}`) }))
+    await screen.findByRole("dialog")
+    const add = () => screen.getByRole("button", { name: m.session_add_session() })
+    await waitFor(() => expect(add()).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(add())
+    await waitFor(() => expect(added).toHaveLength(1))
+    expect(added[0]).toMatchObject({ session: { sessionId: S4, decisionRevision: 8 } })
   })
 
   it("keeps Add unavailable while a selected session has no Target at all", async () => {

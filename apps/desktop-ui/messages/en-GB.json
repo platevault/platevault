@@ -1667,7 +1667,6 @@
   "target_no_available_session": "No session is available: every copy is offline",
   "target_select_session": "Select a session",
   "target_session_moved": "A picked session is no longer on this Target. Pick again.",
-  "target_sessions_partial": "Added: {added}. Not added: {remaining}.",
   "target_subject_added": "Added to {project}",
   "target_add_sessions": [
     {
@@ -2053,6 +2052,12 @@
   "calibration_filter_label": "Filter masters",
   "calibration_filter_placeholder": "Filter",
   "calibration_no_masters": "No masters",
+  "calibration_assign_to_session": "Assign to session",
+  "calibration_assign": "Assign",
+  "calibration_unassign": "Remove",
+  "calibration_current": "Current",
+  "calibration_none_assigned": "None",
+  "calibration_column_kind": "Kind",
   "targets_browse_named": "Browse {catalogues}",
   "targets_band_ok_tonight": "{band} ok tonight",
   "targets_sorted_by": "sorted by {sort}",

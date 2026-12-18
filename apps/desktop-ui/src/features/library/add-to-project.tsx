@@ -166,7 +166,12 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
         onOpenChange={(open) => !open && onClose()}
         onCreated={(id, revision, name) => {
           void addTo(id, revision, name, committed.current).then((result) => {
-            if (!result.ok) toast({ message: failureMessage(m, result.failure) })
+            if (result.ok) return
+            // The Project exists: back to the choice with it selected and the reads refreshed, so Add retries on what is shown now.
+            toast({ message: failureMessage(m, result.failure) })
+            handingOver.current = false
+            set({ projectId: id, projectName: name })
+            setCreating(false)
           })
         }}
       />
@@ -185,11 +190,13 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
           ? { action: m.actions_blocked({ action: label }), reason: unread, blockers: [] }
           : sessions.some((s) => s.targetId === null)
             ? { action: m.actions_blocked({ action: label }), reason: m.session_no_target(), blockers: [] }
-            : projects.isError
-              ? { action: m.actions_blocked({ action: label }), reason: m.projects_read_failed(), blockers: [] }
-              : projects.isPending
-                ? { action: m.actions_blocked({ action: label }), reason: m.home_reading(), blockers: [] }
-                : undefined,
+            : sessions.some((s) => s.decisionRevision === null)
+              ? { action: m.actions_blocked({ action: label }), reason: m.home_reading(), blockers: [] }
+              : projects.isError
+                ? { action: m.actions_blocked({ action: label }), reason: m.projects_read_failed(), blockers: [] }
+                : projects.isPending
+                  ? { action: m.actions_blocked({ action: label }), reason: m.home_reading(), blockers: [] }
+                  : undefined,
         run: async () => {
           if (!commit()) return
           if (isNew) {

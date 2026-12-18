@@ -62,6 +62,8 @@ let pickerFails = false
 let detailFails: string | null = null
 /** The next `project_add_sessions` is refused as a conflict: a decision moved since the read. */
 let refuseAdd = false
+/** The decision revision the picker's rows carry; a refused add moves it on, as a decision made since the read. */
+let rowRevision = 3
 const library = () => (withNewTarget ? [...SESSIONS, NEW_TARGET] : SESSIONS)
 
 /** Reads held open until released, by read: "picker" or a session id. */
@@ -137,7 +139,7 @@ const readRow = (f: Fixture) => ({
   addsTarget: f.target !== undefined,
   addsRig: f.other === true,
   basis: { groupingRevision: listRevision, calibrationGeneration: 2 },
-  decisionRevision: 3,
+  decisionRevision: rowRevision,
   blockers: f.blockers ?? [],
   fov: f.fov ? { field: { widthDeg: 5.38, heightDeg: 3.6 }, provenance: f.fov } : null,
   separationDeg: f.separationDeg ?? null,
@@ -165,7 +167,7 @@ function inputs(): ProjectInputs_Serialize {
       revision: 4,
       lifecycle: "open",
       settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
-      groups: [{ id: G1, rigId: "rig-redcat", name: "RedCat · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
+      groups: [{ id: G1, rigId: "rig-redcat", name: "RedCat · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0, subjectIds: [] }],
       sessions: [],
       captures: [],
     },
@@ -237,7 +239,11 @@ function host() {
       case "targets_get":
         return target
       case "project_add_sessions":
-        if (refuseAdd) throw { code: "conflict", identity: "s-18-ha", scope: null, retry: "review", currentRevision: 4, successors: [], window: null, correction: null }
+        if (refuseAdd) {
+          refuseAdd = false
+          rowRevision = 4
+          throw { code: "conflict", identity: "s-18-ha", scope: null, retry: "review", currentRevision: 4, successors: [], window: null, correction: null }
+        }
         return { ...inputs().desired, revision: 5 }
       default:
         return null
@@ -273,6 +279,7 @@ afterEach(() => {
   withNewTarget = false
   pickerFails = false
   refuseAdd = false
+  rowRevision = 3
   detailFails = null
   for (const key of [...holds.keys()]) release(key)
   generation += 1
@@ -471,6 +478,11 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     expect(within(dialog).getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
     expect(within(dialog).getByRole("checkbox", { name: /18 Sep/ })).toBeChecked()
     expect((sent("project_add_sessions")[0]!.args as { sessions: { decisionRevision: number }[] }).sessions).toMatchObject([{ decisionRevision: 3 }])
+    // Retry re-reads the picker: the next Add carries the revision of the row now shown, never the refused one.
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: m.verb_retry() })).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+    await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(2))
+    expect((sent("project_add_sessions")[1]!.args as { sessions: { decisionRevision: number }[] }).sessions).toMatchObject([{ decisionRevision: 4 }])
   })
 
   it("adds a settled session without pointing of another Target, showing the Target note and Position unknown", async () => {

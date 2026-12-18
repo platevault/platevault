@@ -20,7 +20,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { Layers } from "lucide-react"
-import type { ArchiveProgress, ExpectedSession, LibraryCleanupReport, SessionSummary, TrashedAsset_Serialize } from "@/api/ipc"
+import type { ArchiveProgress, LibraryCleanupReport, SessionSummary, TrashedAsset_Serialize } from "@/api/ipc"
 import type { IssueKind } from "@/components/app/issue-copy"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -110,7 +110,8 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const addReads = useQueries({ queries: (adding ?? []).map((id) => sessionQuery(id)) })
   const addFailed = addReads.find((r) => r.error)
   const addUnread = addFailed ? readError(m, addFailed.error) : addReads.some((r) => r.isPending) ? m.home_reading() : undefined
-  const [addingOne, setAddingOne] = useState<{ session: ExpectedSession; name: string } | null>(null)
+  // The row's session is read from the list while the dialog is open, so a refresh after a refused add shows the row as it is now.
+  const [addingOne, setAddingOne] = useState<{ id: string; name: string } | null>(null)
   const [report, setReport] = useState<ArchiveProgress | null>(null)
   const reportNotice = useArchiveReport(report, () => setReport(null))
   const [cleaning, setCleaning] = useState(false)
@@ -139,7 +140,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   ] as const
   const memberOf = (s: SessionSummary): IssueKind[] => members.filter(([, rows]) => rows?.some((r) => r.session.id === s.session.id)).map(([kind]) => kind)
   const issuesOf = (s: SessionSummary) => issues.ofSession(s.session.id, memberOf(s))
-  const addTo = (s: SessionSummary) => setAddingOne({ session: { sessionId: s.session.id, groupingRevision: s.session.groupingRevision, decisionRevision: s.session.decisionRevision }, name: sessionLabel(m, s.session) })
+  const addTo = (s: SessionSummary) => setAddingOne({ id: s.session.id, name: sessionLabel(m, s.session) })
   const issueRun = (s: SessionSummary, kind: IssueKind) => {
     const to = "/sessions/$sessionId"
     const params = { sessionId: s.session.id }
@@ -251,6 +252,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   // `?open=` is the row whose detail is docked beside the list (063 FR-028); closing it only drops the param.
   const openId = search.open || null
   const openRow = rows.find((s) => s.session.id === openId)
+  const addingRow = addingOne ? rows.find((s) => s.session.id === addingOne.id) : undefined
   const open = useSessionDetail(openId, openRow ? sessionLabel(m, openRow.session) : "–", () => setParams({ open: "" }))
   if (filter === "trashed") {
     return (
@@ -348,9 +350,11 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
     {open.dialogs}
     {adding ? <AddSessionsToProjectDialog sessions={adding.map((sessionId, i) => {
       const read = addReads[i]?.data
-      return { sessionId, targetId: read?.currentTarget ?? null, decisionRevision: read?.detail.summary.session.decisionRevision ?? null }
+      // The revision is the one the list row shows, never the detail read's: the Target comes from the detail, the decision seen is the row's.
+      const shown = rows.find((s) => s.session.id === sessionId)?.session.decisionRevision ?? null
+      return { sessionId, targetId: read?.currentTarget ?? null, decisionRevision: shown }
     })} unread={addUnread} newProject={newProject} onClose={() => setAdding(null)} /> : null}
-    {addingOne ? <AddToProjectDialog session={addingOne.session} target={null} sessionName={addingOne.name} open onOpenChange={(open) => !open && setAddingOne(null)} /> : null}
+    {addingOne && addingRow ? <AddToProjectDialog session={{ sessionId: addingRow.session.id, groupingRevision: addingRow.session.groupingRevision, decisionRevision: addingRow.session.decisionRevision }} target={null} sessionName={addingOne.name} open onOpenChange={(open) => !open && setAddingOne(null)} /> : null}
     {cleaning ? (
       <LibraryCleanupDialog
         open

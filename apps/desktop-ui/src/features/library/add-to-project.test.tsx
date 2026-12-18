@@ -22,6 +22,9 @@ const BOTH = [
   { sessionId: S2, targetId: T2, decisionRevision: 5 },
 ]
 
+/** How many next `project_add_sessions` calls are refused as a conflict. */
+let refuseAdds = 0
+
 function host(projects: () => unknown[]) {
   const calls: [string, Record<string, unknown>][] = []
   mockIPC((command, args) => {
@@ -34,6 +37,10 @@ function host(projects: () => unknown[]) {
     }
     if (command === "project_add_sessions") {
       calls.push([command, fields])
+      if (refuseAdds > 0) {
+        refuseAdds -= 1
+        throw { code: "conflict", identity: S1, scope: null, retry: "review", currentRevision: 4, successors: [], window: null, correction: null, field: null, drift: null }
+      }
       return {}
     }
     return null
@@ -55,6 +62,7 @@ afterAll(() => {
 afterEach(() => {
   cleanup()
   clearMocks()
+  refuseAdds = 0
 })
 
 /** The Projects feature's sheet, as the route hands it in: Create reports the new Project's id, revision and name; Cancel closes it. */
@@ -147,6 +155,29 @@ describe("Add selected Sessions to a Project", () => {
     await user.click(screen.getByRole("button", { name: "Create" }))
     await waitFor(() => expect(calls.map(([c]) => c)).toEqual(["project_create", "project_add_sessions"]))
     expect(calls[1]![1]).toMatchObject({ sessions: [{ sessionId: S1, targetId: T1, decisionRevision: 3 }, { sessionId: S2, targetId: T2, decisionRevision: 5 }] })
+  })
+
+  it("New Project… refused after the Project exists returns to the choice with it selected, and Add sends the refreshed revisions", async () => {
+    refuseAdds = 1
+    const created = { id: "p-new", name: "Cygnus", lifecycle: "open", revision: 8, subjects: [], rigCount: 0, goalCount: 0 }
+    const calls: ReturnType<typeof host> = host(() => (calls.some(([c]) => c === "project_create") ? [created] : []))
+    const user = userEvent.setup()
+    const { rerender } = view()
+    await openNewProject(user)
+    await screen.findByRole("dialog", { name: "New Project sheet" })
+    await user.click(screen.getByRole("button", { name: "Create" }))
+    await waitFor(() => expect(calls.map(([c]) => c)).toEqual(["project_create", "project_add_sessions"]))
+    // The list re-reads after the refusal: the rows now show the decisions made since.
+    rerender(
+      <QueryClientProvider client={client}>
+        <AddSessionsToProjectDialog sessions={[{ ...BOTH[0]!, decisionRevision: 4 }, { ...BOTH[1]!, decisionRevision: 6 }]} newProject={NewProjectStub} onClose={() => undefined} />
+      </QueryClientProvider>,
+    )
+    const add = () => screen.getByRole("button", { name: m.sessions_add_count({ count: 2 }) })
+    await waitFor(() => expect(add()).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(add())
+    await waitFor(() => expect(calls.map(([c]) => c)).toEqual(["project_create", "project_add_sessions", "project_add_sessions"]))
+    expect(calls[2]![1]).toMatchObject({ projectId: "p-new", expectedRevision: 8, sessions: [{ sessionId: S1, decisionRevision: 4 }, { sessionId: S2, decisionRevision: 6 }] })
   })
 
   it("cancelling New Project… sends no add", async () => {

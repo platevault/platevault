@@ -1045,6 +1045,30 @@ async fn add_sessions_refuses_all_when_one_decision_changed_since_the_preview() 
     world.catalog.close().await.unwrap();
 }
 
+/// PRJ-FR-08: the stale decision is the refusal even where a new group also
+/// fails to insert (two groups with one name): every session is validated
+/// before any group is written, so the typed Conflict is never masked.
+#[tokio::test]
+async fn add_sessions_names_the_stale_decision_before_any_group_is_written() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let project = world.project("NGC 7000", &[&world.ngc7000], &[world.redcat.id]).await;
+    let (mut groups, adds) = picked(&world).await;
+    groups[1].name = groups[0].name.clone();
+    let stale = adds[2].clone();
+    world.confirm(RC_L, Some(world.m81.candidate.id), None).await;
+    let before = dump(&world.fx.db, &PROJECT_TABLES).await;
+
+    let error = catalog.add_project_sessions(project.id, 1, &groups, &adds).await.unwrap_err();
+
+    assert!(
+        matches!(&error, LibraryError::Conflict { id, .. } if *id == stale.session_id),
+        "{error:?}"
+    );
+    assert_eq!(dump(&world.fx.db, &PROJECT_TABLES).await, before, "nothing is written");
+    world.catalog.close().await.unwrap();
+}
+
 /// PRJ-FR-08: a picked session that is gone by the write refuses the whole
 /// add and none of the others joins.
 #[tokio::test]
