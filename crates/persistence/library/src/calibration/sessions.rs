@@ -2202,13 +2202,13 @@ async fn require_generation(
     Ok(calibration)
 }
 
-/// Version 38 to 39 (J11 S6): a catalog whose `session_calibration_history`
+/// Version 39 to 40 (J11 S6): a catalog whose `session_calibration_history`
 /// predates the `actor` column gains it, each saved row marked "legacy" (its
 /// actor was never recorded) and kept as it is. The trigger that wrote rows
 /// without an actor is dropped; the schema creates the one that writes it. A
 /// catalog with no history table, or one that already has the column, is
 /// left to the schema, so the step is safe on any catalog.
-pub async fn upgrade_from_38(conn: &mut SqliteConnection) -> Result<()> {
+pub async fn upgrade_from_39(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::query("DROP TRIGGER IF EXISTS session_calibration_kinds_history")
         .execute(&mut *conn)
         .await?;

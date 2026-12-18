@@ -1,10 +1,10 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Version 39 (J11 S6): `session_calibration_history` records who changed a
+//! Version 40 (J11 S6): `session_calibration_history` records who changed a
 //! pin. Every catalog from version 32 on opens at the current version, through
 //! each version's own step, and a second open changes nothing. A history table
-//! without the actor column (#2354 at 330d9a752, on a version 38 catalog) keeps
+//! without the actor column (#2354 at 330d9a752, on a version 39 catalog) keeps
 //! each saved row, marked "legacy".
 #![cfg(unix)]
 
@@ -17,9 +17,9 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
 use support::Fixture;
 
-/// Every version a catalog is upgraded from on the way to 39, each as that
+/// Every version a catalog is upgraded from on the way to 40, each as that
 /// version created it.
-const FIXTURES: [(i64, &str); 7] = [
+const FIXTURES: [(i64, &str); 8] = [
     (32, include_str!("fixtures/catalog_v32.sql")),
     (33, include_str!("fixtures/catalog_v33.sql")),
     (34, include_str!("fixtures/catalog_v34.sql")),
@@ -27,13 +27,14 @@ const FIXTURES: [(i64, &str); 7] = [
     (36, include_str!("fixtures/catalog_v36.sql")),
     (37, include_str!("fixtures/catalog_v37.sql")),
     (38, include_str!("fixtures/catalog_v38.sql")),
+    (39, include_str!("fixtures/catalog_v39.sql")),
 ];
 
-/// The fixture of version 38, the catalog the actor step upgrades.
-const V38: &str = FIXTURES[6].1;
+/// The fixture of version 39, the catalog the actor step upgrades.
+const V39: &str = FIXTURES[7].1;
 
 /// The history table and trigger as #2354 created them before the actor
-/// column: additive DDL on a version 38 catalog, with one saved row.
+/// column: additive DDL on a version 39 catalog, with one saved row.
 const HISTORY_WITHOUT_ACTOR: &str = "
 CREATE TABLE session_calibration_history (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -120,9 +121,9 @@ async fn every_catalog_from_version_32_opens_at_the_current_version() {
 #[tokio::test]
 async fn a_history_without_the_actor_keeps_its_saved_row_as_legacy() {
     let fx = Fixture::new();
-    create(&fx.db, &[V38, HISTORY_WITHOUT_ACTOR]).await;
+    create(&fx.db, &[V39, HISTORY_WITHOUT_ACTOR]).await;
     let before = state(&fx.db).await;
-    assert_eq!(before.0, 38);
+    assert_eq!(before.0, 39);
     assert!(!before.1.iter().any(|column| column == "actor"));
 
     Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
@@ -161,7 +162,7 @@ VALUES ('00000000-0000-0000-0000-000000000001', 'dark', '\"unresolved\"', '\"pin
 #[tokio::test]
 async fn a_history_with_the_narrow_actor_check_takes_a_direct_pin_change() {
     let fx = Fixture::new();
-    create(&fx.db, &[V38, HISTORY_WITH_NARROW_ACTOR]).await;
+    create(&fx.db, &[V39, HISTORY_WITH_NARROW_ACTOR]).await;
     Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
 
     let mut conn = raw(&fx.db).await;
@@ -204,7 +205,7 @@ async fn a_history_with_the_narrow_actor_check_takes_a_direct_pin_change() {
 #[tokio::test]
 async fn a_deleted_highest_history_row_keeps_its_number_issued() {
     let fx = Fixture::new();
-    create(&fx.db, &[V38, HISTORY_WITH_NARROW_ACTOR]).await;
+    create(&fx.db, &[V39, HISTORY_WITH_NARROW_ACTOR]).await;
     let mut conn = raw(&fx.db).await;
     sqlx::raw_sql(
         "INSERT INTO session_calibration_history \

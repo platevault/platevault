@@ -42,7 +42,7 @@ pub use adoption::{
 pub use process::StoredMaster;
 pub use sessions::{
     calibration_arrived, calibration_queue, master_adopted, read_observations, rig_recorded,
-    session_ingested, session_needs, sessions_needs, upgrade_from_38, CalibrationPreview,
+    session_ingested, session_needs, sessions_needs, upgrade_from_39, CalibrationPreview,
     DraftInput, DraftKind, DraftLight, HeldLight, ProjectDarkBasis, Receiver, Receiving,
 };
 

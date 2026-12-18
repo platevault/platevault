@@ -121,7 +121,7 @@ CREATE INDEX IF NOT EXISTS session_calibration_history_session
 -- Who makes the pin change in progress: `write_kind` names "user" for a
 -- decision the user made or "system" for matching, and clears it after the
 -- change. A change made any other way finds no row and is recorded as
--- "unknown"; "legacy" marks a row recorded before the actor was (version 39
+-- "unknown"; "legacy" marks a row recorded before the actor was (version 40
 -- upgrade).
 CREATE TABLE IF NOT EXISTS session_calibration_actor (
     id INTEGER PRIMARY KEY CHECK (id = 1),
