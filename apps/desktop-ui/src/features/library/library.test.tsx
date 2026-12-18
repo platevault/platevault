@@ -2374,6 +2374,40 @@ describe("Sessions list: verified duplicates (LIB-FR-22)", () => {
     expect(router.state.location.pathname).toBe("/sessions")
   })
 
+  it("sorts the Duplicates column on the library's browse: the sort goes to the read and the rows keep the library's order", async () => {
+    const base = summary()
+    const many = { ...base, duplicates: { copies: 3, bytes: 4_200_000 } }
+    const none = { ...base, session: { ...base.session, id: "22222222-2222-2222-2222-222222222222", key: "capture-v1|type=light|night=2026-09-13@date-loc-noon|filter=OIII|exposure_s=300" }, duplicates: null }
+    const sorts: unknown[] = []
+    mockIPC((command, args) => {
+      if (command !== "library_sessions_browse") return null
+      sorts.push((args as { query: { sort: unknown } }).query.sort)
+      return browseReply([many, none])
+    })
+    const { user } = renderAt("/sessions")
+    await screen.findAllByRole("rowheader")
+    await user.click(within(screen.getByRole("columnheader", { name: "Duplicates" })).getByRole("button"))
+    await waitFor(() => expect(sorts.at(-1)).toMatchObject({ column: "duplicates" }))
+    const rows = screen.getAllByRole("rowheader").map((r) => r.closest("tr") as HTMLElement)
+    expect(within(rows[0]!).getByRole("button", { name: "3 copies · 4.2 MB" })).toBeInTheDocument()
+  })
+
+  it("Pending work hides the Duplicates rows it replaces until its own set is known", async () => {
+    const base = summary()
+    const { calls } = eventHost((command, args) => {
+      // Home's read never answers, so Pending's membership stays unknown.
+      if (command === "home_dashboard") return new Promise(() => {})
+      if (command === "library_list_sessions") return (args as { filter: string | null }).filter === "duplicates" ? [{ ...base, duplicates: { copies: 2, bytes: 104_000_000 } }] : []
+      return emptyHome(command)
+    })
+    const { router } = renderAt("/sessions?filter=duplicates")
+    expect(await screen.findByRole("button", { name: "2 copies · 104 MB" })).toBeInTheDocument()
+    expect(calls).not.toContain("home_dashboard")
+    await act(() => router.navigate({ to: "/sessions", search: { pending: "1" } }))
+    await waitFor(() => expect(calls).toContain("home_dashboard"))
+    expect(screen.queryByRole("button", { name: "2 copies · 104 MB" })).toBeNull()
+  })
+
   it("the Duplicates filter reads the duplicates list and counts it", async () => {
     const base = summary()
     const { calls } = eventHost((command, args) => {

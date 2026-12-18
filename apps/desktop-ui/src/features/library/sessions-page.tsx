@@ -109,7 +109,7 @@ const NO_RIG = "none"
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SEVERITIES: readonly IssueSeverity[] = ["danger", "warning", "info"]
 /** The columns the library sorts by; any other column has no order. */
-const SORT_COLUMNS: readonly SessionSortColumn[] = ["session", "night", "filter", "exposure", "frames", "availability", "provisional", "rig"]
+const SORT_COLUMNS: readonly SessionSortColumn[] = ["session", "night", "filter", "exposure", "frames", "duplicates", "availability", "provisional", "rig"]
 /** Newest night first: the library's own default order. */
 const DEFAULT_SORT: TableSort = { columnId: "night", direction: "desc" }
 
@@ -194,11 +194,13 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   }
   // Pending work and the Duplicates filter (LIB-FR-22) walk every page of their set; any other view reads its first page.
   const everySession = pending || filter === "duplicates"
+  // Pending's set is Home's, so its rows stay hidden until that set is known: no earlier or cached walk stands in for it.
+  const awaitingPending = pending && pendingIds === null
   const firstPage = useQuery({ ...sessionsBrowseQuery(browseArgs), enabled: !everySession, placeholderData: keepPreviousData })
-  const walked = useQuery({ ...allSessionsBrowseQuery(browseArgs), enabled: everySession && (!pending || pendingIds !== null), placeholderData: keepPreviousData })
+  const walked = useQuery({ ...allSessionsBrowseQuery(browseArgs), enabled: everySession && !awaitingPending })
   const browse = everySession ? walked : firstPage
   const issues = useRowIssues()
-  const read = browse.data
+  const read = awaitingPending ? undefined : browse.data
   // The rows, total, group totals and facet counts are the library's, whatever link narrowed them.
   const rows = read?.rows ?? []
   const total = read?.total ?? 0
@@ -279,7 +281,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
     { id: "filter", header: m.run_field_filter(), sortValue: (s) => keyParts(s.session.key).filter, cell: (s) => keyParts(s.session.key).filter ?? "–" },
     { id: "exposure", header: m.run_field_exposure(), align: "right", sortValue: (s) => keyParts(s.session.key).exposure, cell: (s) => (keyParts(s.session.key).exposure !== null ? formatExposure(keyParts(s.session.key).exposure!) : "–") },
     { id: "frames", header: m.sessions_column_frames(), align: "right", sortValue: (s) => s.captureCount, cell: (s) => formatCount(s.captureCount) },
-    { id: "duplicates", header: m.sessions_column_duplicates(), align: "right", static: true, cell: (s) => <DuplicatesBadge summary={s} /> },
+    { id: "duplicates", header: m.sessions_column_duplicates(), align: "right", sortValue: (s) => s.duplicates?.copies ?? 0, cell: (s) => <DuplicatesBadge summary={s} /> },
     // The rig is its confirmed one by name; a suggested or needs-review rig reads No rig (EQB-FR-20).
     { id: "rig", header: m.sessions_column_rig(), hideable: true, truncate: true, sortValue: (s) => s.rig?.name ?? null, cell: (s) => s.rig?.name ?? m.session_no_rig() },
     { id: "location", header: m.home_column_location(), truncate: true, static: true, cell: (s) => namesOf(s).join(", ") || "–" },
@@ -378,7 +380,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
                     ? m.sessions_group_rig_count({ rig: key ? (group[0]?.rig?.name ?? "–") : m.session_no_rig(), count: groupCount(key, group) })
                     : m.sessions_group_night_count({ night: key ? formatNight(key, true) : "–", count: groupCount(key, group) }),
               },
-        loading: browse.isPending && !failed,
+        loading: (browse.isPending || awaitingPending) && !failed,
         // A failed page of any paged read (sessions, calibration, dashboard) is an error with Retry, never "No light sessions".
         error: failed ? { message: readError(m, failed.error), onRetry: () => void failed.refetch() } : undefined,
         toolbar: {

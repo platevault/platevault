@@ -12065,8 +12065,11 @@ export type SessionSort = {
 	descending: boolean,
 };
 
-/**  A Sessions sort column; `rig` puts No rig last in both directions. */
-export type SessionSortColumn = "session" | "night" | "filter" | "exposure" | "frames" | "availability" | "provisional" | "rig";
+/**
+ *  A Sessions sort column; `rig` puts No rig last in both directions.
+ *  `duplicates` orders by the extra copies a session holds (LIB-FR-22), none as 0.
+ */
+export type SessionSortColumn = "session" | "night" | "filter" | "exposure" | "frames" | "duplicates" | "availability" | "provisional" | "rig";
 
 export type SessionSummary = {
 	session: Session,

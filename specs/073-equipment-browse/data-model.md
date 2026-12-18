@@ -54,7 +54,9 @@ The browse read derives session-owned issues in its own transaction (EQB-FR-16).
 | `column` | `SessionSortColumn` | See the values below. |
 | `descending` | `bool` | |
 
-`SessionSortColumn` values: `session`, `night`, `filter`, `exposure`, `frames`, `availability`, `provisional`, `rig`.
+`SessionSortColumn` values: `session`, `night`, `filter`, `exposure`, `frames`, `duplicates`, `availability`, `provisional`, `rig`.
+
+- `duplicates` orders by the extra copies a session holds (LIB-FR-22); a session with none counts 0.
 
 - `session` orders by night, filter, exposure, then framing ordinal. These are the parts of the label, never its localized text.
 - `rig` orders by current name, then id. No rig comes last in both directions.

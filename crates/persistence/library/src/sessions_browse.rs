@@ -62,6 +62,7 @@ impl RigFacet {
 }
 
 /// A Sessions sort column; `rig` puts No rig last in both directions.
+/// `duplicates` orders by the extra copies a session holds (LIB-FR-22), none as 0.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -72,6 +73,7 @@ pub enum SessionSortColumn {
     Filter,
     Exposure,
     Frames,
+    Duplicates,
     Availability,
     Provisional,
     Rig,
@@ -334,6 +336,7 @@ where
     let sort_by_summary = matches!(
         query.sort.column,
         SessionSortColumn::Frames
+            | SessionSortColumn::Duplicates
             | SessionSortColumn::Availability
             | SessionSortColumn::Provisional
     );
@@ -993,6 +996,13 @@ impl SortKeys<'_> {
                 #[allow(clippy::cast_precision_loss)] // a frame count is far below 2^53
                 let frames = summary.map(|s| Part::number(s.capture_count as f64));
                 key.push((frames, d));
+            }
+            SessionSortColumn::Duplicates => {
+                // A session with no extra copy holds none: 0, never unknown.
+                #[allow(clippy::cast_precision_loss)] // a copy count is far below 2^53
+                let copies =
+                    summary.map(|s| Part::number(s.duplicates.map_or(0, |d| d.copies) as f64));
+                key.push((copies, d));
             }
             SessionSortColumn::Availability => {
                 key.push((summary.map(|s| Part::Text(format!("{:?}", s.availability))), d));

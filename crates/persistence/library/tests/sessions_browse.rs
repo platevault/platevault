@@ -620,3 +620,33 @@ async fn session_ids_narrow_before_the_page_is_cut_and_every_count_follows() {
     let none = w.browse(SessionBrowseQuery { session_ids: Some(Vec::new()), ..Default::default() });
     assert_eq!(none.await.total, 0);
 }
+
+/// The copy-count sort with no session holding a copy: every key ties, so
+/// each direction walks the default order (newest night first), page by page,
+/// each session once.
+#[tokio::test]
+async fn the_copy_count_sort_ties_fall_back_to_the_default_order_across_pages() {
+    let w = world().await;
+    for descending in [false, true] {
+        let sort = SessionSort { column: SessionSortColumn::Duplicates, descending };
+        let mut walked = Vec::new();
+        let mut after = None;
+        loop {
+            let page = w
+                .browse(SessionBrowseQuery {
+                    sort,
+                    limit: 5,
+                    after: after.clone(),
+                    ..Default::default()
+                })
+                .await;
+            walked.extend(w.indexes(&page));
+            if page.next.is_none() {
+                break;
+            }
+            after = page.next;
+        }
+        let newest_first: Vec<usize> = (0..NIGHTS).rev().collect();
+        assert_eq!(walked, newest_first, "descending {descending}");
+    }
+}
