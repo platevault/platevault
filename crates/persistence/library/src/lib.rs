@@ -635,9 +635,19 @@ struct ScanMarks {
     verify_content: bool,
     /// Set by the scan's supervisor to stop content hashing between files.
     canceled: Option<Arc<AtomicBool>>,
-    /// The frames `arm_verification` counted kept, by asset id: the only frames
-    /// whose keep `revoke_stale_keep` may revoke, each for its own observation.
+    /// The frames the operation's rehash progress counts (`RunCounts`).
+    counts: RunCounts,
+}
+
+/// The frames one operation's rehash progress counts, by asset id. `kept` are
+/// the frames the arm counted kept that no read of this scan has revoked;
+/// `owed` every frame it counted owed, from the arm, a revoked keep or a read
+/// of a return the arm left out. Each frame counts once: `rehash_kept` is
+/// `kept`, `rehash_total` is `owed`, and `rehashed` the frames of `owed` it read.
+#[derive(Clone, Default)]
+struct RunCounts {
     kept: HashSet<Uuid>,
+    owed: HashSet<Uuid>,
 }
 
 pub struct Catalog {
@@ -1166,8 +1176,8 @@ impl Catalog {
             let location = load_location(conn, location_id).await?;
             if location.availability == Availability::Available {
                 let op = load_operation_row(conn, operation_id).await?;
-                if let Some(kept) = arm_verification(conn, &op, true).await? {
-                    self.record_kept(op.id, kept);
+                if let Some(counts) = arm_verification(conn, &op, true).await? {
+                    self.record_counts(op.id, counts);
                 }
             }
             load_operation(conn, operation_id).await?
@@ -1193,17 +1203,17 @@ impl Catalog {
         self.marks().get(&operation_id).and_then(|marks| marks.canceled.clone())
     }
 
-    /// The frames the operation's arm counted kept. An arm whose transaction rolls
-    /// back runs again and replaces them.
-    fn record_kept(&self, operation_id: Uuid, kept: HashSet<Uuid>) {
-        self.marks().entry(operation_id).or_default().kept = kept;
+    /// The frames the operation's progress counts. An arm or batch whose
+    /// transaction rolls back leaves them as they were; the arm then runs again.
+    fn record_counts(&self, operation_id: Uuid, counts: RunCounts) {
+        self.marks().entry(operation_id).or_default().counts = counts;
     }
 
     /// shortcut: held in memory with the other scan marks, so a catalog reopened
-    /// mid-scan revokes no keep (its counts may then be off, never another frame's
-    /// keep); persist it if a scan ever outlives its catalog.
-    fn kept_frames(&self, operation_id: Uuid) -> HashSet<Uuid> {
-        self.marks().get(&operation_id).map(|marks| marks.kept.clone()).unwrap_or_default()
+    /// mid-scan revokes no keep and may count a return twice (never another
+    /// frame's keep); persist it if a scan ever outlives its catalog.
+    fn run_counts(&self, operation_id: Uuid) -> RunCounts {
+        self.marks().get(&operation_id).map(|marks| marks.counts.clone()).unwrap_or_default()
     }
 
     /// The operation reached a terminal state: its marks end.
@@ -1255,12 +1265,13 @@ impl Catalog {
             drop(writer);
             return Err(scoped(error, location.path, Some(location.id)));
         }
-        if let Some(kept) = arm_verification(&mut txn, &op, self.verifies_content(op.id)).await? {
-            self.record_kept(op.id, kept);
-        }
-        let kept = self.kept_frames(op.id);
+        let mut counts = match arm_verification(&mut txn, &op, self.verifies_content(op.id)).await?
+        {
+            Some(armed) => armed,
+            None => self.run_counts(op.id),
+        };
         let changed =
-            observe_batch(&mut txn, &op, &location, &files, &issues, &digests, &kept).await?;
+            observe_batch(&mut txn, &op, &location, &files, &issues, &digests, &mut counts).await?;
         let recorded = load_operation_row(&mut txn, op.id).await?.progress;
         record_progress(&mut txn, op.id, &walked_progress(&recorded, &batch.progress)).await?;
         regroup(&mut txn, &changed.regroup, &changed.before, &mut grouping, Cause::Scan(op.id))
@@ -1270,6 +1281,7 @@ impl Catalog {
         let status = load_operation(&mut txn, op.id).await?;
         txn.commit().await?;
         drop(writer);
+        self.record_counts(op.id, counts);
         Ok(status)
     }
 
@@ -1323,7 +1335,7 @@ impl Catalog {
                     pending: &pending,
                     digests: &digests,
                     verify_content: self.verifies_content(op.id),
-                    kept: self.kept_frames(op.id),
+                    counts: self.run_counts(op.id),
                     proven,
                 };
                 finish_verified(&mut txn, &op, &location, finish, &mut grouping).await?;
@@ -3878,7 +3890,7 @@ async fn arm_verification(
     conn: &mut SqliteConnection,
     op: &OperationRow,
     verify_content: bool,
-) -> Result<Option<HashSet<Uuid>>> {
+) -> Result<Option<RunCounts>> {
     let armed = sqlx::query(
         "UPDATE scan_operations SET verification_armed = 1 WHERE id = ?1 AND verification_armed = 0",
     )
@@ -3919,7 +3931,7 @@ async fn arm_verification(
     .await?;
     let mut progress =
         ScanProgress { rehash_total: 0, rehashed: 0, rehash_kept: 0, ..op.progress.clone() };
-    let mut kept = HashSet::new();
+    let mut counts = RunCounts::default();
     for row in &rows {
         if !within(&path_from_key(&row.try_get::<Vec<u8>, _>("path_key")?)?, &op.scope) {
             continue;
@@ -3929,23 +3941,24 @@ async fn arm_verification(
         let verified_at: Option<String> = row.try_get("last_verified_at")?;
         let stored: Availability = from_text(&row.try_get::<String, _>("availability")?)?;
         let verified = verified_since(verified_at.as_deref(), run);
-        // Provisional: the walk has not observed the frame yet (`revoke_stale_keep`).
-        let observation = Observation::Unwalked;
-        if rehash_arm(pending, digest.is_some(), stored, verified, observation) == RehashArm::Kept {
+        let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
+        // Provisional: a read of this scan revokes it (`revoke_keep`).
+        if rehash_arm(pending, digest.is_some(), stored, verified) == RehashArm::Kept {
             progress.rehash_kept += 1;
-            kept.insert(parse_uuid(&row.try_get::<String, _>("id")?)?);
+            counts.kept.insert(id);
             continue;
         }
         progress.rehash_total += 1;
+        counts.owed.insert(id);
         if !pending {
             sqlx::query("UPDATE assets SET verification_pending = 1 WHERE id = ?1")
-                .bind(row.try_get::<String, _>("id")?)
+                .bind(id.to_string())
                 .execute(&mut *conn)
                 .await?;
         }
     }
     record_progress(conn, op.id, &progress).await?;
-    Ok(Some(kept))
+    Ok(Some(counts))
 }
 
 /// When the location's unfinished rehash run began: some of its assets are still
@@ -4075,37 +4088,21 @@ fn held_for_read(stored: Availability, digest_bound: bool) -> bool {
         )
 }
 
-/// How a rehash run counts one frame it covers. The run's progress is a pure
-/// function of these outcomes: `rehash_kept` counts `Kept`, `rehash_total` counts
-/// `Owed` plus each returning frame the scan reads without having armed it (a
-/// Missing one), and `rehashed` counts every read that settles one of those. A
-/// frame is never both kept and read.
+/// How a rehash run's arm counts one frame it covers (`RunCounts`). A frame is
+/// never both kept and read.
 ///
 /// A scan arms its frames before the walk observes them, so the arm's `Kept` is
-/// provisional: it stands for the bytes the run hashed. When the walk observes the
-/// frame changed (its length grew or shrank, or another stat moved, while the
-/// location was Offline or not), the frame is a remaining file of the run, not a
-/// completed hash (LIB-FR-19, LIB-AC-20): `revoke_stale_keep` makes it `Owed`, and
-/// its read counts once, as the rehash it settles.
+/// provisional: it stands for the bytes the run hashed. When the walk reads the
+/// frame anyway (its stats moved while the location was Offline or not, or it
+/// was put back from the Trash), the frame is a remaining file of the run, not a
+/// completed hash (LIB-FR-19, LIB-AC-20): `revoke_keep` makes it `Owed`, and its
+/// read counts once, as the rehash it settles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RehashArm {
-    /// Verified since the run began, not held by the restore predicate, and
-    /// observed unchanged since.
+    /// Verified since the run began and not held by the restore predicate.
     Kept,
     /// Owed a read in this scan.
     Owed,
-}
-
-/// What the scan knows of a frame's current stats when it counts it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Observation {
-    /// Not walked yet: the arm counts before the walk, so its `Kept` is provisional.
-    Unwalked,
-    /// The walk observed the recorded evidence (`unchanged_observation`).
-    Unchanged,
-    /// The walk observed other stats: a length that grew or shrank, or another
-    /// stat that moved.
-    Changed,
 }
 
 fn rehash_arm(
@@ -4113,14 +4110,8 @@ fn rehash_arm(
     digest_bound: bool,
     stored: Availability,
     verified_since_run: bool,
-    observation: Observation,
 ) -> RehashArm {
-    if !pending
-        && digest_bound
-        && verified_since_run
-        && observation != Observation::Changed
-        && !held_for_read(stored, digest_bound)
-    {
+    if !pending && digest_bound && verified_since_run && !held_for_read(stored, digest_bound) {
         RehashArm::Kept
     } else {
         RehashArm::Owed
@@ -4160,8 +4151,8 @@ struct FinishInput<'a> {
     digests: &'a DigestMap,
     /// The operation also verifies the content of unreviewed frames with a bound digest.
     verify_content: bool,
-    /// The frames the operation's arm counted kept (`ScanMarks::kept`).
-    kept: HashSet<Uuid>,
+    /// The frames the operation's progress counts (`ScanMarks::counts`).
+    counts: RunCounts,
     proven: bool,
 }
 
@@ -4231,7 +4222,8 @@ where
     G: Grouping,
 {
     let observation = input.observation;
-    let kept = arm_verification(conn, op, input.verify_content).await?.unwrap_or(input.kept);
+    let mut counts =
+        arm_verification(conn, op, input.verify_content).await?.unwrap_or(input.counts);
     let changed = observe_batch(
         conn,
         op,
@@ -4239,7 +4231,7 @@ where
         &input.pending.files,
         &input.pending.issues,
         input.digests,
-        &kept,
+        &mut counts,
     )
     .await?;
     regroup(conn, &changed.regroup, &changed.before, grouping, Cause::Scan(op.id)).await?;
@@ -4357,7 +4349,7 @@ async fn observe_batch(
     files: &[&ScanFile],
     issues: &[&ScanIssue],
     digests: &DigestMap,
-    kept: &HashSet<Uuid>,
+    counts: &mut RunCounts,
 ) -> Result<BatchChanges> {
     let observed_at = now()?;
     // Runs after `arm_verification`, so the operation has begun or resumed its run.
@@ -4366,7 +4358,7 @@ async fn observe_batch(
     for file in files.iter().copied() {
         let read = digests.get(&path_key(&file.relative_path));
         if read.is_some() {
-            revoke_stale_keep(conn, op, location, file, run, kept).await?;
+            revoke_keep(conn, op, location, file, counts).await?;
         }
         match read {
             Some(Err(error)) => {
@@ -4379,7 +4371,7 @@ async fn observe_batch(
             }
             digest => {
                 let digest = digest.and_then(|digest| digest.as_ref().ok()).cloned();
-                let observed = ObservedFile { file, digest, run };
+                let observed = ObservedFile { file, digest, run, counts: &mut *counts };
                 match observe_file(conn, op, location, observed, &observed_at).await? {
                     Change::Unchanged => {}
                     Change::Inserted(id) => {
@@ -4409,6 +4401,7 @@ struct ObservedFile<'a> {
     digest: Option<String>,
     /// When the rehash run this operation takes part in began.
     run: Option<time::OffsetDateTime>,
+    counts: &'a mut RunCounts,
 }
 
 enum Change {
@@ -4434,50 +4427,28 @@ struct BatchChanges {
     before: BTreeMap<Uuid, Asset>,
 }
 
-/// The walk read a frame (`decided_digests` put it in its work). A keep the arm
-/// counted for that frame stood for the bytes the run hashed; when the walk
-/// observes the frame changed, that hash is not of its current bytes, so the
-/// frame is a remaining file of the run (LIB-FR-19): it becomes owed, and the
-/// read that follows settles it once in `clear_verified`. A failed read leaves it
-/// owed. Only a frame in `kept`, the identities the arm counted, gives up a keep:
-/// a frame the arm left out (Trashed, Missing, outside the filter) never takes
-/// another frame's.
-async fn revoke_stale_keep(
+/// The walk reads a frame (`decided_digests` put it in its work). A keep the arm
+/// counted for it stood for the bytes the run hashed, and a frame read is never
+/// also kept: its stats moved or it came back from the Trash, so it is a remaining
+/// file of the run (LIB-FR-19). It becomes owed, and the read that follows settles
+/// it once in `clear_verified`; a failed read leaves it owed. Only a frame of
+/// `counts.kept` gives up a keep, so a frame the arm left out (Trashed, Missing,
+/// outside the filter) never takes another frame's.
+async fn revoke_keep(
     conn: &mut SqliteConnection,
     op: &OperationRow,
     location: &Location,
     file: &ScanFile,
-    run: Option<time::OffsetDateTime>,
-    kept: &HashSet<Uuid>,
+    counts: &mut RunCounts,
 ) -> Result<()> {
     let matched = find_asset(conn, location, &file.relative_path, &file.fingerprint, op.id).await?;
     let AssetMatch::Existing(stored) = matched else {
         return Ok(());
     };
-    if !kept.contains(&stored.id) {
+    if !counts.kept.remove(&stored.id) {
         return Ok(());
     }
-    let verified_at = stored.last_verified_at.as_deref();
-    // The arm counted reads of earlier scans of the run, never this scan's own.
-    let verified =
-        verified_since(verified_at, run) && !verified_since(verified_at, instant(&op.started_at));
-    let arm = |observation| {
-        rehash_arm(
-            stored.verification_pending,
-            stored.fingerprint.content_sha256.is_some(),
-            stored.availability,
-            verified,
-            observation,
-        )
-    };
-    let walked = if unchanged_observation(&stored, file) {
-        Observation::Unchanged
-    } else {
-        Observation::Changed
-    };
-    if arm(Observation::Unwalked) == RehashArm::Owed || arm(walked) == RehashArm::Kept {
-        return Ok(());
-    }
+    counts.owed.insert(stored.id);
     sqlx::query("UPDATE assets SET verification_pending = 1 WHERE id = ?1")
         .bind(stored.id.to_string())
         .execute(&mut *conn)
@@ -4524,7 +4495,8 @@ async fn observe_file(
     fingerprint.content_sha256 = observed.digest;
     match find_asset(conn, location, &file.relative_path, &fingerprint, op.id).await? {
         AssetMatch::Existing(stored) if stored.availability == Availability::Trashed => {
-            observe_trashed(conn, op, *stored, file, fingerprint, observed_at).await
+            observe_trashed(conn, op, *stored, file, fingerprint, observed_at, observed.counts)
+                .await
         }
         // A rehash the resumed run already completed stands for these unchanged
         // bytes: they are not hashed again (LIB-FR-19).
@@ -4533,7 +4505,7 @@ async fn observe_file(
                 && rehash_kept(&stored, observed.run)
                 && unchanged_observation(&stored, file) =>
         {
-            refresh_asset(conn, op, &stored, file, fingerprint, observed_at).await
+            refresh_asset(conn, op, &stored, file, fingerprint, observed_at, observed.counts).await
         }
         // A frame `restore_needs_read` holds is refused by `refresh_asset` instead.
         AssetMatch::Existing(stored)
@@ -4550,7 +4522,7 @@ async fn observe_file(
             Ok(Change::Unchanged)
         }
         AssetMatch::Existing(stored) => {
-            refresh_asset(conn, op, &stored, file, fingerprint, observed_at).await
+            refresh_asset(conn, op, &stored, file, fingerprint, observed_at, observed.counts).await
         }
         AssetMatch::Unproven(candidates) => {
             let reason = "path is a case/normalization variant of a catalog record \
@@ -4595,6 +4567,7 @@ async fn observe_trashed(
     file: &ScanFile,
     fingerprint: ObservationFingerprint,
     observed_at: &str,
+    counts: &mut RunCounts,
 ) -> Result<Change> {
     if fingerprint.content_sha256.is_none() {
         let issue = ScanIssue {
@@ -4610,7 +4583,7 @@ async fn observe_trashed(
     }
     trash::close_episode(conn, stored.id, observed_at).await?;
     // The session holding the record regains a live member either way.
-    match refresh_asset(conn, op, &stored, file, fingerprint, observed_at).await? {
+    match refresh_asset(conn, op, &stored, file, fingerprint, observed_at, counts).await? {
         Change::Unchanged => Ok(Change::Refreshed { id: stored.id, regroup: None }),
         changed => Ok(changed),
     }
@@ -4692,6 +4665,7 @@ async fn refresh_asset(
     file: &ScanFile,
     fingerprint: ObservationFingerprint,
     observed_at: &str,
+    counts: &mut RunCounts,
 ) -> Result<Change> {
     // The restore invariant is enforced here, at the one scan write that makes a
     // frame Available: a held frame whose bytes were not read keeps its state.
@@ -4709,16 +4683,14 @@ async fn refresh_asset(
         mark_scope_incomplete(conn, op.id, &file.relative_path).await?;
         return Ok(Change::Unchanged);
     }
-    let returned = match stored.availability {
-        Availability::Trashed => Return::Trashed,
-        _ if returning => Return::Held,
-        _ => Return::No,
-    };
+    // A return from a state the arm leaves out: held by the restore predicate,
+    // or put back from the Trash (LIB-FR-18).
+    let returned = returning || stored.availability == Availability::Trashed;
     let unchanged = fingerprint_matches(&stored.fingerprint, &fingerprint)
         && stored.format == file.format
         && stored.observed == file.metadata;
     if unchanged {
-        clear_verified(conn, op.id, stored.id, &fingerprint, observed_at, returned).await?;
+        clear_verified(conn, op.id, stored.id, &fingerprint, observed_at, returned, counts).await?;
         let mut retained = stored.fingerprint.clone();
         if retained.content_sha256.is_none() {
             retained.content_sha256 = fingerprint.content_sha256;
@@ -4769,35 +4741,25 @@ async fn refresh_asset(
     .execute(&mut *conn)
     .await?;
     insert_observation(conn, stored.id, op.id, sequence, &fingerprint, file, observed_at).await?;
-    clear_verified(conn, op.id, stored.id, &fingerprint, observed_at, returned).await?;
+    clear_verified(conn, op.id, stored.id, &fingerprint, observed_at, returned, counts).await?;
     let regroup = (effective != stored.effective).then(|| Box::new(stored.clone()));
     Ok(Change::Refreshed { id: stored.id, regroup })
 }
 
-/// Whether a frame the scan reads returns from a state the run's arm left out.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Return {
-    No,
-    /// Held by the restore predicate (Missing, Unreadable, identity conflict): the
-    /// arm counted it only when it was already owed.
-    Held,
-    /// Put back from the Trash: the arm never counts a Trashed frame (LIB-FR-18),
-    /// so its read is always one more owed and read.
-    Trashed,
-}
-
 /// A content digest taken in this scan finishes the asset's pending rehash and
-/// is its last completed verification. Each pending rehash it finishes counts in
-/// the operation's progress. A returning frame that was never armed (Missing, or
-/// Unreadable and not owed, or put back from the Trash) counts its read as both
-/// owed and done; an armed one counts once, as the rehash it finishes.
+/// is its last completed verification. A read that finishes a pending rehash or
+/// returns the frame (`returned`) counts once in `rehashed`. It counts in
+/// `rehash_total` too only when the scan had not counted the frame owed yet
+/// (`RunCounts::owed`): a return the arm left out, Missing or Trashed, and not a
+/// frame the arm counted owed and that was trashed and put back before the walk.
 async fn clear_verified(
     conn: &mut SqliteConnection,
     operation_id: Uuid,
     id: Uuid,
     fingerprint: &ObservationFingerprint,
     verified_at: &str,
-    returned: Return,
+    returned: bool,
+    counts: &mut RunCounts,
 ) -> Result<()> {
     if fingerprint.content_sha256.is_none() {
         return Ok(());
@@ -4818,24 +4780,21 @@ async fn clear_verified(
             .execute(&mut *conn)
             .await?;
     }
-    if returned == Return::Trashed || (returned == Return::Held && finished == 0) {
-        sqlx::query(
-            "UPDATE scan_operations SET progress = json_set(progress, '$.rehashTotal', \
-             coalesce(json_extract(progress, '$.rehashTotal'), 0) + 1, '$.rehashed', \
-             coalesce(json_extract(progress, '$.rehashed'), 0) + 1) WHERE id = ?1",
-        )
-        .bind(operation_id.to_string())
-        .execute(&mut *conn)
-        .await?;
-    } else if finished > 0 {
-        sqlx::query(
-            "UPDATE scan_operations SET progress = json_set(progress, '$.rehashed', \
-             coalesce(json_extract(progress, '$.rehashed'), 0) + 1) WHERE id = ?1",
-        )
-        .bind(operation_id.to_string())
-        .execute(&mut *conn)
-        .await?;
+    if finished == 0 && !returned {
+        return Ok(());
     }
+    // A pending frame was counted owed when it was marked, by this scan's arm or
+    // revoke or, after a reopen lost `counts`, by the arm that marked it.
+    let newly_owed = counts.owed.insert(id) && finished == 0;
+    sqlx::query(
+        "UPDATE scan_operations SET progress = json_set(progress, '$.rehashTotal', \
+         coalesce(json_extract(progress, '$.rehashTotal'), 0) + ?2, '$.rehashed', \
+         coalesce(json_extract(progress, '$.rehashed'), 0) + 1) WHERE id = ?1",
+    )
+    .bind(operation_id.to_string())
+    .bind(i64::from(newly_owed))
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
@@ -8964,21 +8923,11 @@ mod tests {
 
     use super::*;
 
-    /// Whether the walk observed the frame's length unchanged, grown or shrunk
-    /// since the run hashed it, Offline or not.
-    #[derive(Clone, Copy, Debug)]
-    enum Length {
-        Same,
-        Grew,
-        Shrank,
-    }
-
-    /// `rehash_arm` over every combination of its inputs and every length change:
-    /// a frame the restore predicate holds is never kept, a settled frame the run
-    /// verified is kept only while its observation is unchanged, and a keep the
-    /// arm counted before the walk is revoked exactly when the length changed.
+    /// `rehash_arm` over every combination of its inputs: a frame the restore
+    /// predicate holds is never kept, and a settled frame the run verified is.
+    /// The walk's revocation of a keep is covered by `tests/content_verify_model.rs`.
     #[test]
-    fn rehash_arm_never_keeps_a_held_or_changed_frame() {
+    fn rehash_arm_never_keeps_a_held_frame() {
         let states = [
             Availability::Available,
             Availability::Offline,
@@ -8990,29 +8939,15 @@ mod tests {
         for stored in states {
             for bits in 0..8 {
                 let (pending, bound, verified) = (bits & 1 == 1, bits & 2 == 2, bits & 4 == 4);
-                for length in [Length::Same, Length::Grew, Length::Shrank] {
-                    let unchanged = matches!(length, Length::Same);
-                    let observation =
-                        if unchanged { Observation::Unchanged } else { Observation::Changed };
-                    let armed = rehash_arm(pending, bound, stored, verified, Observation::Unwalked);
-                    let walked = rehash_arm(pending, bound, stored, verified, observation);
-                    let settled = !pending && bound && verified;
-                    let keepable =
-                        matches!(stored, Availability::Available | Availability::Offline);
-                    let cell = format!("{stored:?} {pending} {bound} {verified} {length:?}");
-                    assert_eq!(armed == RehashArm::Kept, settled && keepable, "{cell}");
-                    assert_eq!(
-                        walked == RehashArm::Kept,
-                        settled && keepable && unchanged,
-                        "{cell}"
-                    );
-                    let revoked = armed == RehashArm::Kept && walked == RehashArm::Owed;
-                    assert_eq!(revoked, settled && keepable && !unchanged, "{cell}");
-                    cells += 1;
-                }
+                let armed = rehash_arm(pending, bound, stored, verified);
+                let settled = !pending && bound && verified;
+                let keepable = matches!(stored, Availability::Available | Availability::Offline);
+                let cell = format!("{stored:?} {pending} {bound} {verified}");
+                assert_eq!(armed == RehashArm::Kept, settled && keepable, "{cell}");
+                cells += 1;
             }
         }
-        assert_eq!(cells, 120);
+        assert_eq!(cells, 40);
     }
 
     fn large_target() -> TargetCandidate {

@@ -1354,3 +1354,72 @@ async fn a_change_to_one_frame_never_moves_another_frames_keep() {
     wrong.sort();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+// ---------------------------------------------------------------------------
+// Review round 7: A is trashed and put back after the resumed verify armed, so
+// the arm had already counted it. Its read counts it once, as owed, whether the
+// arm counted it kept or owed. `content_verify_model.rs` checks every sequence
+// of up to five operations; these are the reviewer's cases as named probes.
+// ---------------------------------------------------------------------------
+
+/// An interrupted verify reads `read_first`; the resumed verify arms, then A is
+/// trashed and put back with `bytes` (`None` leaves them) before its one batch.
+/// Returns the resumed verify's counts, after checking A was read and B kept.
+async fn trashed_after_the_arm(read_first: &[&str], bytes: Option<&[u8]>) -> (u64, u64, u64) {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    interrupted_verify(&catalog, &fx, &location, read_first).await;
+    let b_before = asset_named(&catalog, &location, B).await;
+    let operation = catalog.begin_content_verify_scan(location.id, None).await.unwrap();
+    let target = asset_named(&catalog, &location, TARGET).await;
+    trash_target(&catalog, &fx, &target).await;
+    std::fs::rename(trash_bin(&fx).join(TARGET), fx.root.join(TARGET)).unwrap();
+    if let Some(bytes) = bytes {
+        fx.write(TARGET, bytes);
+    }
+    let files: Vec<_> = NAMES.iter().map(|name| fx.scan_file(name)).collect();
+    let root = DiskProbe.root_identity(&location).unwrap();
+    let batch = ScanBatch { files: files.clone(), ..ScanBatch::default() };
+    catalog.apply_scan_batch(operation.id, &root, &batch, group).await.unwrap();
+    let observation = ScanObservation {
+        location_id: location.id,
+        root_identity: root,
+        files,
+        issues: Vec::new(),
+        complete_scopes: vec![root_scope()],
+        incomplete_scopes: Vec::new(),
+        progress: ScanProgress::default(),
+        state: ScanState::Completed,
+    };
+    let check = |location: &Location| DiskProbe.root_identity(location);
+    let finished = catalog.finish_scan(operation.id, &observation, check, group).await.unwrap();
+    assert_all_match_disk(&catalog, &fx, &location).await;
+    let a_after = catalog.asset(target.id).await.unwrap();
+    assert_ne!(a_after.last_verified_at, target.last_verified_at, "A is read");
+    if read_first.contains(&B) {
+        let b_after = asset_named(&catalog, &location, B).await;
+        assert_eq!(b_after.last_verified_at, b_before.last_verified_at, "B keeps its hash");
+    }
+    let progress = finished.progress;
+    (progress.rehash_total, progress.rehashed, progress.rehash_kept)
+}
+
+/// Review round 7: the arm kept A and B, then A was trashed and put back longer.
+/// A's revoked keep and its read are one owed frame: `(2, 2, 1)`, not `(3, 2, 1)`.
+#[tokio::test]
+async fn a_kept_frame_trashed_after_the_arm_and_put_back_longer_counts_once() {
+    assert_eq!(trashed_after_the_arm(&[TARGET, B], Some(GREW)).await, (2, 2, 1));
+}
+
+/// The same with A put back unchanged: it is read, so it is not also kept.
+#[tokio::test]
+async fn a_kept_frame_trashed_after_the_arm_and_put_back_unchanged_is_not_also_kept() {
+    assert_eq!(trashed_after_the_arm(&[TARGET, B], None).await, (2, 2, 1));
+}
+
+/// The other side of the arm: it counted A owed, the Trash cleared A's pending
+/// mark, and A came back longer. Its read settles that owed frame once.
+#[tokio::test]
+async fn an_owed_frame_trashed_after_the_arm_counts_once() {
+    assert_eq!(trashed_after_the_arm(&[B], Some(GREW)).await, (2, 2, 1));
+}
