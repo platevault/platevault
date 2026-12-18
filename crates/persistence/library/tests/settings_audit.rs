@@ -479,6 +479,7 @@ const NOT_SETTINGS: &[&str] = &[
     "apply_foreign_items",
     "apply_kept_moves",
     "apply_operations",
+    "archive_move_refused_links",
     "archive_move_settlements",
     "archive_moves",
     "asset_trash_episodes",
