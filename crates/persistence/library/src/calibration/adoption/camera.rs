@@ -1,20 +1,26 @@
 //! The camera a master is registered on (LIB-FR-26, astro_plan-00yon).
 //!
-//! The store write takes a [`MasterCamera`], never an optional camera. Its one
-//! variant without a camera carries a [`NoCameraRecord`], which only
-//! [`prove`] can build: the field is private to this module, so no other code
-//! can register a master with no camera without the proof that no record
-//! names, or could name, a camera for the file.
+//! One rule over the bytes' handling history, [`history`], decides when a
+//! master may have no camera, for adoption and for matching alike:
+//!
+//! - adoption stores a camera only where [`prove`] proves it. Where it
+//!   cannot, and the library has any import, copy, move or other write of
+//!   these bytes (by digest, or by the file's identity), adoption refuses with
+//!   a typed `SourceUnavailable` and stores nothing. Bytes the library never
+//!   handled (a scanned candidate, a Processing offer, a process's stored
+//!   output) are adopted with no camera (CAL-FR-06);
+//! - matching resolves a master with no camera by its header model only
+//!   while no import of its bytes chose a camera (LIB-FR-26); otherwise it
+//!   stays unmatched until the user names the camera (CAL-FR-05).
 //!
 //! A camera is bound only through exact evidence: the asset an indexed import
 //! landed, or a chain of settled writes whose every hop is the same stable
 //! file identity (volume and file ID where the volume's IDs tell files apart).
 //! A record that may name the file but cannot prove it (a path, a case
 //! variant, a path below a reselected root, a volume without stable IDs)
-//! refuses; it never binds and never leaves the master unbound. While any
-//! operation on these bytes or on a record that may be this file has not
-//! settled, adoption refuses: a hard link is the same bytes, so one inode
-//! under several paths is one file for that wait.
+//! refuses. While any operation on these bytes or on a record that may be
+//! this file has not settled, adoption refuses: a hard link is the same
+//! bytes, so one inode under several paths is one file for that wait.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -42,13 +48,14 @@ pub(super) struct MasterCamera {
 enum Camera {
     /// The camera its bytes were imported with, proven exactly.
     Confirmed(Uuid),
-    /// No camera: the master matches by its header model.
-    HeaderModel(NoCameraRecord),
+    /// Bytes the library never handled: stored with no camera.
+    NeverHandled(NoHistory),
 }
 
-/// Proof that no record names or could name a camera for the file.
+/// Proof, read by [`history`] in the writer, that no import, copy, move or
+/// other write of these bytes or this file exists.
 #[derive(Debug)]
-struct NoCameraRecord(());
+struct NoHistory(());
 
 impl MasterCamera {
     fn for_source(camera: Camera, source: &ReviewedSource) -> Self {
@@ -68,17 +75,88 @@ impl MasterCamera {
         }
         Ok(match &self.camera {
             Camera::Confirmed(camera) => (Some(camera.to_string()), Some("confirmed")),
-            Camera::HeaderModel(NoCameraRecord(())) => (None, None),
+            Camera::NeverHandled(NoHistory(())) => (None, None),
         })
     }
 }
 
+/// What the library recorded about a file's bytes: whether any import, copy,
+/// move or other write handled them, matched by digest or by the file's
+/// identity, and whether any import of them chose a camera.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::calibration) struct History {
+    handled: bool,
+    camera_chosen: bool,
+}
+
+impl History {
+    /// CAL-FR-06: bytes the library never handled may be adopted with no
+    /// camera; handled bytes need a proven camera.
+    fn adoptable_without_camera(self) -> bool {
+        !self.handled
+    }
+
+    /// LIB-FR-26: a master with no camera matches by its header model only
+    /// while no import of its bytes chose a camera.
+    pub(in crate::calibration) fn matches_by_model(self) -> bool {
+        !self.camera_chosen
+    }
+}
+
+/// The handling history of the bytes `sha256`, and of the file `identity`
+/// where given: every storage item (Move, Copy, Copy to Output, archive,
+/// Import transfer) that wrote a copy or is running, and every import item
+/// that started (not one only previewed, excluded, duplicate or held), that
+/// carried these bytes or names this file as its source or as the copy it
+/// wrote. The one rule adoption and matching read (astro_plan-00yon).
+pub(in crate::calibration) async fn history(
+    conn: &mut SqliteConnection,
+    sha256: &str,
+    identity: Option<&FileIdentity>,
+) -> Result<History> {
+    let (file_id, volume) = identity
+        .and_then(|identity| Some((identity.file_id.clone()?, identity.volume.stable_id.clone()?)))
+        .unzip();
+    let row = sqlx::query(
+        "SELECT \
+         EXISTS (SELECT 1 FROM storage_items i JOIN storage_operations o ON o.id = i.op_id \
+            WHERE (i.written IS NOT NULL OR o.state = 'running' \
+                   OR i.outcome IN ('copied', 'moved', 'source_kept') \
+                   OR EXISTS (SELECT 1 FROM storage_verified_copies v \
+                              WHERE v.op_id = i.op_id AND v.seq = i.seq)) \
+            AND (i.sha256 = ?1 \
+            OR (?2 IS NOT NULL AND ( \
+                (json_extract(i.identity, '$.fingerprint.identity.fileId') = ?2 \
+                 AND json_extract(i.identity, '$.fingerprint.identity.volume.stableId') = ?3) \
+             OR (json_extract(i.written, '$.identity.fileId') = ?2 \
+                 AND json_extract(i.written, '$.identity.volume.stableId') = ?3))))) \
+         OR EXISTS (SELECT 1 FROM import_items i WHERE i.phase NOT IN \
+               ('ready', 'unclassified', 'settling', 'duplicate', 'blocked', 'excluded') \
+            AND (i.sha256 = ?1 \
+            OR (?2 IS NOT NULL AND ( \
+                (json_extract(i.detail, '$.evidence.fingerprint.identity.fileId') = ?2 \
+                 AND json_extract(i.detail, \
+                     '$.evidence.fingerprint.identity.volume.stableId') = ?3) \
+             OR (json_extract(i.detail, '$.written.fileId') = ?2 \
+                 AND json_extract(i.detail, '$.written.volume.stableId') = ?3))))) \
+         AS handled, \
+         EXISTS (SELECT 1 FROM import_items i WHERE i.sha256 = ?1 \
+                 AND json_extract(i.detail, '$.camera.chosen') IS NOT NULL) AS camera_chosen",
+    )
+    .bind(sha256)
+    .bind(file_id)
+    .bind(volume)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(History { handled: row.try_get("handled")?, camera_chosen: row.try_get("camera_chosen")? })
+}
+
 /// Decide the camera of the file under review, or refuse with a typed
 /// `SourceUnavailable` while an operation on it has not settled or its
-/// records cannot prove which camera applies. Called inside the writer that
+/// records do not prove which camera applies. Called inside the writer that
 /// reviews, starts or registers, so no operation can start between this read
-/// and the write. An offer or a stored process output names no asset and no
-/// import record, so it has no camera.
+/// and the write. A source with no asset (an offer, a stored process output)
+/// has no import record to prove a camera from, so only [`history`] decides.
 pub(super) async fn prove(
     conn: &mut SqliteConnection,
     source: &ReviewedSource,
@@ -90,8 +168,11 @@ pub(super) async fn prove(
             source.asset_id,
         )
     };
-    let (Some(asset_id), Some(location_id)) = (source.asset_id, source.location_id) else {
-        return Ok(MasterCamera::for_source(Camera::HeaderModel(NoCameraRecord(())), source));
+    let Some(asset_id) = source.asset_id else {
+        return unproven(conn, source).await;
+    };
+    let Some(location_id) = source.location_id else {
+        return Err(refuse("the reviewed asset names no location".to_owned()));
     };
     let archive: Option<String> = sqlx::query_scalar(
         "SELECT storage_operation_id FROM archive_moves \
@@ -115,12 +196,28 @@ pub(super) async fn prove(
     let landings = landings(conn, &source.sha256).await?;
     match decide(&file, &direct, &writes, &landings) {
         Decision::Bind(camera) => Ok(MasterCamera::for_source(Camera::Confirmed(camera), source)),
-        Decision::Unbound => {
-            Ok(MasterCamera::for_source(Camera::HeaderModel(NoCameraRecord(())), source))
-        }
+        Decision::NoProof => unproven(conn, source).await,
         Decision::Refuse(reason) => Err(refuse(reason)),
     }
 }
+
+/// No record proves a camera for `source`: with no camera where the library
+/// never handled its bytes (CAL-FR-06), refused otherwise.
+async fn unproven(conn: &mut SqliteConnection, source: &ReviewedSource) -> Result<MasterCamera> {
+    let history = history(conn, &source.sha256, Some(&source.fingerprint.identity)).await?;
+    if history.adoptable_without_camera() {
+        return Ok(MasterCamera::for_source(Camera::NeverHandled(NoHistory(())), source));
+    }
+    Err(scoped(
+        LibraryError::SourceUnavailable(UNPROVEN.to_owned()),
+        source.relative_path.clone(),
+        source.asset_id,
+    ))
+}
+
+const UNPROVEN: &str = "PlateVault imported, copied or moved these bytes, and no record proves \
+                        which camera they were taken with; a copy that cannot be traced to its \
+                        import is not adopted";
 
 fn in_flight(what: &str) -> String {
     format!("{what} is still relocating this master; adopt it once the operation settles")
@@ -226,16 +323,20 @@ pub(super) struct Landing {
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum Decision {
     Bind(Uuid),
-    Unbound,
+    /// No record proves a camera, and none that may be this file refused:
+    /// [`history`] decides.
+    NoProof,
     Refuse(String),
 }
 
-/// The state model of the report (slot-00yon-r4.md): an unsettled operation
+/// The state model of the report (slot-00yon-r5.md): an unsettled operation
 /// on these bytes or on a file that may be this one refuses; the asset an
 /// indexed import landed binds its camera; otherwise only a chain of settled
 /// writes proven hop by hop by stable identity reaches an import's landed
 /// copy, and any record that may be a hop or the landing without proof
-/// refuses. Different cameras refuse. No record at all leaves it unbound.
+/// refuses. Different cameras refuse, among them any import of these bytes
+/// on another camera. With no proof the bytes' [`history`] decides: handled
+/// bytes refuse, never-handled bytes have no camera.
 pub(super) fn decide(
     file: &FileRef,
     direct: &BTreeSet<Uuid>,
@@ -262,6 +363,17 @@ pub(super) fn decide(
             Ok(origins) => origins,
             Err(reason) => return Decision::Refuse(reason),
         };
+        // An import still landing a file that may be one this master was
+        // copied from waits, whatever bytes it carries.
+        for landing in landings.iter().filter(|landing| landing.in_flight) {
+            let touches = |origin: &FileRef| {
+                landing.source.touches(origin)
+                    || landing.landed.as_ref().is_some_and(|landed| landed.touches(origin))
+            };
+            if origins.iter().any(touches) {
+                return Decision::Refuse(in_flight(&format!("import {}", landing.op_id)));
+            }
+        }
         for landing in landings {
             let (Some(camera), Some(landed)) = (landing.camera, &landing.landed) else { continue };
             for origin in &origins {
@@ -277,9 +389,22 @@ pub(super) fn decide(
             }
         }
     }
+    // The same bytes imported on another camera make the camera of any copy
+    // of them ambiguous, whatever lineage was proven. They never bind one: a
+    // digest is no proof of lineage.
+    let other = landings
+        .iter()
+        .filter(|landing| landing.same_bytes)
+        .filter_map(|landing| landing.camera)
+        .find(|camera| !cameras.is_empty() && !cameras.contains(camera));
+    if other.is_some() {
+        return Decision::Refuse(
+            "these bytes were also imported on another camera; name the camera".to_owned(),
+        );
+    }
     let mut each = cameras.iter();
     match (each.next(), each.next()) {
-        (None, _) => Decision::Unbound,
+        (None, _) => Decision::NoProof,
         (Some(one), None) => Decision::Bind(*one),
         (Some(_), Some(_)) => {
             Decision::Refuse("the imports of this master chose different cameras".to_owned())

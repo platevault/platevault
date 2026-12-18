@@ -32,7 +32,7 @@ use crate::{
     SourceRoot, MAX_PAGE,
 };
 
-mod camera;
+pub(super) mod camera;
 
 impl Catalog {
     /// Durably review adopting one detected master into a Calibration location.

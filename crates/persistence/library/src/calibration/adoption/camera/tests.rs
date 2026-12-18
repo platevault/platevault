@@ -1,6 +1,6 @@
-//! The state model of slot-00yon-r4.md, cell by cell: operation state x how
+//! The state model of slot-00yon-r5.md, cell by cell: operation state x how
 //! the record names the reviewed file x whether the volume's file IDs are
-//! stable.
+//! stable. Every cell that does not prove a camera refuses.
 
 use platevault_model::{PathSensitivity, VolumeIdentity};
 
@@ -76,12 +76,13 @@ fn may_be(names: Names, stable: bool) -> bool {
 
 /// What a settled record that wrote, or an indexed landing, decides: bind
 /// through a stable exact identity, refuse where it may be the file without
-/// proof, and otherwise leave the master unbound.
+/// proof (`None`), and otherwise prove nothing; the bytes' `history` then
+/// refuses, since this record handled them.
 fn settled_outcome(names: Names, stable: bool) -> Option<Decision> {
     match names {
         Names::Exact if stable => Some(Decision::Bind(A)),
         _ if may_be(names, stable) => None,
-        _ => Some(Decision::Unbound),
+        _ => Some(Decision::NoProof),
     }
 }
 
@@ -151,8 +152,9 @@ fn an_unsettled_operation_of_other_bytes_refuses_only_where_it_may_be_the_file()
             open.same_bytes = false;
             let mut moving = landing(true, None, named(names, stable));
             moving.same_bytes = false;
-            let writes = decide(&file, &BTreeSet::new(), &[open], &[]);
-            let imports = decide(&file, &BTreeSet::new(), &[], &[moving]);
+            // The asset answer proves A, so only the wait can refuse.
+            let writes = decide(&file, &BTreeSet::from([A]), &[open], &[]);
+            let imports = decide(&file, &BTreeSet::from([A]), &[], &[moving]);
             let cell = format!("{names:?} stable={stable}");
             assert_eq!(refused(&writes), may_be(names, stable), "write {cell}");
             assert_eq!(refused(&imports), may_be(names, stable), "import {cell}");
@@ -174,14 +176,14 @@ fn a_settled_write_binds_only_through_a_stable_exact_hop() {
 }
 
 #[test]
-fn a_settled_item_that_wrote_nothing_is_no_evidence() {
+fn a_settled_item_that_wrote_nothing_proves_nothing() {
     for stable in [true, false] {
         let file = file(stable);
         for names in ALL {
             let writes = [write(false, false, origin(), named(names, stable))];
             let landings = [landing(false, Some(A), origin())];
             let decision = decide(&file, &BTreeSet::new(), &writes, &landings);
-            assert_eq!(decision, Decision::Unbound, "{names:?} stable={stable}");
+            assert_eq!(decision, Decision::NoProof, "{names:?} stable={stable}");
         }
     }
 }
@@ -207,7 +209,12 @@ fn the_asset_answer_binds_and_disagreeing_cameras_refuse() {
         [landing(false, Some(A), origin()), landing(false, Some(B), named(Names::Exact, true))];
     let writes = [write(false, true, origin(), named(Names::Exact, true))];
     assert!(refused(&decide(&file, &BTreeSet::new(), &writes, &landings)));
-    assert_eq!(decide(&file, &BTreeSet::new(), &[], &[]), Decision::Unbound);
+    assert_eq!(decide(&file, &BTreeSet::new(), &[], &[]), Decision::NoProof, "no record");
+    let elsewhere = [landing(false, Some(B), at("/cal", "other/n.fits", identity(true, 6)))];
+    assert!(
+        refused(&decide(&file, &BTreeSet::from([A]), &[], &elsewhere)),
+        "the same bytes imported on another camera"
+    );
 }
 
 /// r3 finding 2: X written from A's import on a volume with no stable IDs,
@@ -262,7 +269,7 @@ fn a_reviewed_operation_of_these_bytes_waits_only_where_it_may_be_the_file() {
         for names in ALL {
             let mut reviewed = write(true, false, origin(), named(names, stable));
             reviewed.state = OpState::Reviewed;
-            let decision = decide(&file, &BTreeSet::new(), &[reviewed], &[]);
+            let decision = decide(&file, &BTreeSet::from([A]), &[reviewed], &[]);
             assert_eq!(refused(&decision), may_be(names, stable), "{names:?} stable={stable}");
         }
     }
@@ -277,8 +284,57 @@ fn an_unindexed_settled_landing_binds_its_exact_copy() {
     assert_eq!(decide(&file(true), &BTreeSet::new(), &[], &landings), Decision::Bind(A));
 }
 
+/// r4 finding: A's import landed a stable copy; a managed Copy wrote it to X
+/// on a volume without stable IDs; X was hard-linked (same inode) or renamed
+/// (same inode, new path) to Z; a second managed Copy wrote Z to Y on a
+/// stable volume. Z cannot be proven to be X, so nothing proves A: the
+/// bytes' `history` (an import and two copies of them) then refuses, so Y is
+/// never stored without a camera and never bound to A by its digest.
 #[test]
-fn only_the_proof_stores_no_camera_and_only_for_its_file() {
+fn a_link_or_rename_on_an_unstable_volume_between_two_copies_proves_nothing() {
+    let x = at("/shm", "x.fits", identity(false, 20));
+    let z = at("/shm", "z.fits", identity(false, 20));
+    let renamed = at("/shm", "sub/renamed.fits", identity(false, 20));
+    for intermediate in [z, renamed] {
+        let writes = [
+            write(false, true, origin(), x.clone()),
+            write(false, true, intermediate, named(Names::Exact, true)),
+        ];
+        let landings = [landing(false, Some(A), origin())];
+        let decision = decide(&file(true), &BTreeSet::new(), &writes, &landings);
+        assert_eq!(decision, Decision::NoProof);
+    }
+    // The control: the same chain with stable IDs at every hop binds A.
+    let x = at("/shm", "x.fits", identity(true, 20));
+    let z = at("/shm", "z.fits", identity(true, 20));
+    let writes =
+        [write(false, true, origin(), x), write(false, true, z, named(Names::Exact, true))];
+    let landings = [landing(false, Some(A), origin())];
+    assert_eq!(decide(&file(true), &BTreeSet::new(), &writes, &landings), Decision::Bind(A));
+}
+
+/// Red-team r5 m1: an unindexed Import of other bytes still landing a file
+/// this master was copied from waits, so its camera is never bound through
+/// that origin.
+#[test]
+fn an_import_still_landing_an_origin_waits() {
+    let writes = [write(false, true, origin(), named(Names::Exact, true))];
+    let mut moving = landing(true, Some(B), origin());
+    moving.same_bytes = false;
+    let decision = decide(&file(true), &BTreeSet::new(), &writes, &[moving]);
+    assert!(refused(&decision), "{decision:?}");
+}
+
+/// A copy the library never recorded (an external copy of an imported master)
+/// shares only the digest: it proves nothing, so `history` refuses it.
+#[test]
+fn the_digest_alone_binds_no_camera() {
+    let landings = [landing(false, Some(A), origin())];
+    assert_eq!(decide(&file(true), &BTreeSet::new(), &[], &landings), Decision::NoProof);
+}
+
+#[test]
+fn only_never_handled_bytes_store_no_camera_and_only_for_their_file() {
     let source = |sha: &str| ReviewedSource {
         asset_id: None,
         location_id: None,
@@ -295,7 +351,7 @@ fn only_the_proof_stores_no_camera_and_only_for_its_file() {
     let (mine, other) = (source("a"), source("b"));
     let confirmed = MasterCamera::for_source(Camera::Confirmed(A), &mine);
     assert_eq!(confirmed.columns(&mine).unwrap(), (Some(A.to_string()), Some("confirmed")));
-    let none = MasterCamera::for_source(Camera::HeaderModel(NoCameraRecord(())), &mine);
+    let none = MasterCamera::for_source(Camera::NeverHandled(NoHistory(())), &mine);
     assert_eq!(none.columns(&mine).unwrap(), (None, None));
     assert!(none.columns(&other).is_err(), "a proof for another file");
 }

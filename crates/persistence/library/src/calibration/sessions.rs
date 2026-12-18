@@ -2605,16 +2605,21 @@ async fn record_input_use(
 }
 
 /// The camera a master names (LIB-FR-26), resolved as matching resolves it.
+/// A master stored with no camera matches by its header model only while no
+/// import of its bytes chose a camera (`adoption::camera::history`); otherwise
+/// it waits for the user to name the camera (astro_plan-00yon).
 pub(super) async fn master_camera(
     conn: &mut SqliteConnection,
     master_id: Uuid,
     cameras: &[Camera],
 ) -> Result<MatchCamera> {
     let master = load_master(conn, master_id).await?;
-    let row = sqlx::query("SELECT camera_id, camera_basis FROM adopted_masters WHERE id = ?1")
-        .bind(master_id.to_string())
-        .fetch_one(&mut *conn)
-        .await?;
+    let row = sqlx::query(
+        "SELECT camera_id, camera_basis, content_sha256 FROM adopted_masters WHERE id = ?1",
+    )
+    .bind(master_id.to_string())
+    .fetch_one(&mut *conn)
+    .await?;
     let link = match (
         row.try_get::<Option<String>, _>("camera_id")?,
         row.try_get::<Option<String>, _>("camera_basis")?,
@@ -2624,7 +2629,15 @@ pub(super) async fn master_camera(
         }
         _ => None,
     };
-    Ok(match_camera(cameras, link, master.observed.camera.as_deref()))
+    if let Some(link) = link {
+        return Ok(match_camera(cameras, Some(link), None));
+    }
+    let sha256: String = row.try_get("content_sha256")?;
+    Ok(if super::adoption::camera::history(conn, &sha256, None).await?.matches_by_model() {
+        match_camera(cameras, None, master.observed.camera.as_deref())
+    } else {
+        MatchCamera::Ambiguous
+    })
 }
 
 async fn release_input(conn: &mut SqliteConnection, input: &InputRef) -> Result<Vec<Uuid>> {

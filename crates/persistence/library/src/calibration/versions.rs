@@ -156,8 +156,9 @@ async fn require_same_camera(
                 MasterRefusalReason::CameraAmbiguous,
                 ambiguous,
                 format!(
-                    "the rigs hold several cameras of this model; name the camera of \
-                     {master_id} and {version_id} before adding a version"
+                    "the camera of a master is not known, or the rigs hold several cameras \
+                     of its model; name the camera of {master_id} and {version_id} before \
+                     adding a version"
                 ),
             ));
         }
