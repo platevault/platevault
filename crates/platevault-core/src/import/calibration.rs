@@ -49,6 +49,16 @@ fn key_night(key: &CaptureKey) -> Option<String> {
     key.0.split('|').find_map(|field| field.strip_prefix("night=")).map(str::to_owned)
 }
 
+/// The camera a dark or bias matches on, as the run indexes it: once
+/// `started`, the camera Start recorded on the frame, whatever the cameras
+/// read since; in a preview, its answer against the cameras now.
+fn frame_camera(record: &ImportItemRecord, cameras: &[Camera], started: bool) -> Option<Uuid> {
+    if started {
+        return record.item.camera.as_ref().and_then(|question| question.chosen);
+    }
+    camera_choice_state(record, cameras).camera_id()
+}
+
 /// The raw calibration frames the import brings in, grouped as intake will
 /// group them. Masters are adopted, never matched as imported, and are left
 /// out.
@@ -56,6 +66,7 @@ fn incoming(
     items: &[ImportItemRecord],
     margins: &FramingMargins,
     cameras: &[Camera],
+    started: bool,
 ) -> Vec<Incoming> {
     let raw: Vec<(&ImportItemRecord, InputKind, CaptureMetadata)> = items
         .iter()
@@ -89,7 +100,7 @@ fn incoming(
             // by camera before it is matched.
             let mut by_camera: Vec<(Option<Uuid>, Vec<usize>)> = Vec::new();
             for index in candidate.asset_ids.iter().filter_map(|id| by_id.get(id).copied()) {
-                let camera = camera_choice_state(raw[index].0, cameras).camera_id();
+                let camera = frame_camera(raw[index].0, cameras, started);
                 match by_camera.iter_mut().find(|(known, _)| *known == camera) {
                     Some((_, members)) => members.push(index),
                     None => by_camera.push((camera, vec![index])),
@@ -230,14 +241,16 @@ pub(super) struct Shown {
 
 impl Library {
     /// The calibration import review shows for `items` (LIB-FR-24,
-    /// LIB-FR-25, LIB-FR-29). Read-only.
+    /// LIB-FR-25, LIB-FR-29), from the cameras Start recorded once
+    /// `started`. Read-only.
     pub(super) async fn import_calibration(
         &self,
         items: &[ImportItemRecord],
         formed: &[Formed],
         margins: &FramingMargins,
+        started: bool,
     ) -> Result<Shown, LibraryError> {
-        let incoming = incoming(items, margins, &self.catalog().cameras().await?);
+        let incoming = incoming(items, margins, &self.catalog().cameras().await?, started);
         let drafts: Vec<Option<DraftLight>> =
             formed.iter().map(|formed| draft_light(items, formed)).collect();
         let lights: Vec<DraftLight> = drafts.iter().flatten().cloned().collect();

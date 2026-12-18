@@ -226,14 +226,17 @@ impl Library {
     /// Add the frames of another folder to this preview, so calibration the
     /// review found missing can come from outside the source (STO-IMP-FR-03,
     /// STO-IMP-AC-11). The folder's frames join the same import, settle and
-    /// route like the source's own, and the review reads them at once. A
-    /// recheck keeps them; it does not list their folder again.
+    /// route like the source's own, and the review reads them at once.
+    /// Selecting an added folder again, by the path it was added with, lists
+    /// it again: a frame that arrived in it since joins under the identity
+    /// the folder was approved with. A recheck keeps the folder's frames; it
+    /// does not list it again.
     ///
     /// # Errors
     /// `Conflict` for a stale revision; `InvalidInput` once started, for a
-    /// folder inside the source or one with no new frame;
-    /// `SourceUnavailable` while either folder is offline.
-    // shortcut: the folder's frames are listed once; a file added to it later is not seen, add the folder again.
+    /// folder inside the source or an added folder, another folder now at an
+    /// added folder's path, or one with no new frame; `SourceUnavailable`
+    /// while either folder is offline.
     pub async fn add_import_folder(
         &self,
         id: Uuid,
@@ -244,30 +247,29 @@ impl Library {
         let record = self.preview_record(id, expected_revision).await?;
         let (root, source_identity) = observe_source(&record.source_path).await?;
         let (extra, extra_identity) = observe_source(&folder).await?;
-        let mut included = vec![root.clone()];
-        for added in record.items.iter().filter_map(|item| item.added_root.as_ref()) {
-            included.push(added.path.to_path_buf()?);
-        }
-        let candidate = extra.clone();
-        let alias = blocking(move || {
-            let resolved =
-                |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-            let candidate = resolved(&candidate);
-            Ok(included.iter().any(|folder| candidate.starts_with(resolved(folder))))
-        })
-        .await?;
-        if alias || extra.starts_with(&root) {
-            return Err(LibraryError::InvalidInput(format!(
-                "{} is already part of the import",
-                folder.display()
-            )));
-        }
+        let reselected = record
+            .items
+            .iter()
+            .filter_map(|item| item.added_root.as_ref())
+            .find(|added| added.path == folder);
+        let approved = match reselected {
+            Some(added) if same_identity(&extra_identity, &added.identity) => added.clone(),
+            Some(_) => {
+                return Err(LibraryError::InvalidInput(format!(
+                    "{} is another folder than the one added to the import",
+                    folder.display()
+                )));
+            }
+            None => {
+                refuse_included(&record, &root, &extra, &folder).await?;
+                ImportRoot { path: folder.clone(), identity: extra_identity }
+            }
+        };
         let listing = extra.clone();
         let listed = blocking(move || list_frames(&listing)).await?;
         let margins = self.import_margins(&record).await?;
         let mut items = record.items;
         let known = items.len();
-        let approved = ImportRoot { path: folder.clone(), identity: extra_identity };
         add_listed(&mut items, &extra, &listed, Some(&approved))?;
         if items.len() == known {
             return Err(LibraryError::InvalidInput(format!(
@@ -604,7 +606,8 @@ impl Library {
         limits.validate()?;
         let record = self.catalog().import_record(id).await?;
         let margins = FramingMargins { split: *limits, ..self.framing_margins().await? };
-        Ok(self.reviewed_sessions(&record.items, &margins).await?.0)
+        let started = record.state != ImportState::Previewed;
+        Ok(self.reviewed_sessions(&record.items, &margins, started).await?.0)
     }
 
     /// Merge sessions of the import's lights into one before the import
@@ -1141,14 +1144,16 @@ impl Library {
 
     /// The formed sessions as import review shows them, each with its Target,
     /// any recommendation and its calibration, and each incoming raw set's
-    /// receivers.
+    /// receivers. Once `started`, calibration reads the cameras Start
+    /// recorded, as the run does.
     async fn reviewed_sessions(
         &self,
         items: &[ImportItemRecord],
         margins: &FramingMargins,
+        started: bool,
     ) -> Result<(Vec<ImportSession>, Vec<ImportReceiving>), LibraryError> {
         let formed = review::sessions(items, margins, review::imported_light);
-        let shown = self.import_calibration(items, &formed, margins).await?;
+        let shown = self.import_calibration(items, &formed, margins, started).await?;
         let mut sessions = self.targeted(formed).await?;
         for (session, calibration) in sessions.iter_mut().zip(shown.calibration) {
             session.calibration = calibration;
@@ -2121,7 +2126,9 @@ impl Library {
     async fn import_view(&self, record: ImportRecord) -> Result<ImportOperation, LibraryError> {
         let locations = self.active_locations().await?;
         let margins = self.import_margins(&record).await?;
-        let (sessions, receiving) = self.reviewed_sessions(&record.items, &margins).await?;
+        let previewed = record.state == ImportState::Previewed;
+        let (sessions, receiving) =
+            self.reviewed_sessions(&record.items, &margins, !previewed).await?;
         let source = record.source_path.to_path_buf();
         let identity = record.source_identity.clone();
         let probes = locations.clone();
@@ -2139,7 +2146,6 @@ impl Library {
         })
         .await?;
         let cameras = self.catalog().cameras().await?;
-        let previewed = record.state == ImportState::Previewed;
         let items: Vec<ImportItem> = record
             .items
             .into_iter()
@@ -2327,6 +2333,35 @@ fn trimmed(value: Option<&str>) -> Option<String> {
 /// An import's margins: `defaults` with the import's own split limits.
 fn import_margins(defaults: &FramingMargins, record: &ImportRecord) -> FramingMargins {
     FramingMargins { split: record.split_override.unwrap_or(defaults.split), ..*defaults }
+}
+
+/// Refuse `extra` (the folder at `folder`) when it is the source or an added
+/// folder of `record`, or inside one, by resolved path: an alias such as
+/// `x/../card` is part of the import already.
+async fn refuse_included(
+    record: &ImportRecord,
+    root: &Path,
+    extra: &Path,
+    folder: &NativePath,
+) -> Result<(), LibraryError> {
+    let mut included = vec![root.to_path_buf()];
+    for added in record.items.iter().filter_map(|item| item.added_root.as_ref()) {
+        included.push(added.path.to_path_buf()?);
+    }
+    let candidate = extra.to_path_buf();
+    let alias = blocking(move || {
+        let resolved = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let candidate = resolved(&candidate);
+        Ok(included.iter().any(|folder| candidate.starts_with(resolved(folder))))
+    })
+    .await?;
+    if alias || extra.starts_with(root) {
+        return Err(LibraryError::InvalidInput(format!(
+            "{} is already part of the import",
+            folder.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Add an item for each of `listed` (paths below `root`) the import does not

@@ -4460,3 +4460,270 @@ async fn a_camera_an_imported_master_chose_is_not_deleted_before_adoption() {
     refused_for_import(&error, chosen.id);
     assert!(library.catalog().camera(a.id).await.is_ok());
 }
+
+/// A change the frozen-plan matrix makes, and when: before Start (in the
+/// preview) or after it.
+#[derive(Clone, Copy, Debug)]
+enum Mutation {
+    /// B's model edited so the dark's header names only A.
+    CameraModel,
+    /// B renamed.
+    CameraAlias,
+    /// A flat arrives in the added folder, which is selected again.
+    Reselect { started: bool },
+    /// A flat arrives in the added folder; its parent folder is added.
+    ParentFolder { started: bool },
+    /// The added folder goes offline, then comes back.
+    OfflineOnline,
+    /// A flat arrives in the added folder after Start.
+    LateFlat,
+}
+
+/// The file names of the frames an import landed and indexed.
+fn imported_names(done: &ImportOperation) -> BTreeSet<String> {
+    done.items
+        .iter()
+        .filter(|item| item.landed && item.indexed)
+        .filter_map(|item| {
+            item.source_path.to_path_buf().ok()?.file_name()?.to_str().map(str::to_owned)
+        })
+        .collect()
+}
+
+/// STO-IMP-FR-03, STO-IMP-FR-06, LIB-AC-28: Start freezes the plan. Each
+/// dark keeps the camera Start recorded, so the import view offers it to
+/// that camera's night whatever the cameras read later, as the run indexes
+/// it; the approved members are the only frames imported; each added folder
+/// is held to the identity it was approved with. In the preview, selecting
+/// an added folder again, or adding its parent, brings in a flat that
+/// arrived in it since. Each row: the change, the frames imported, and the
+/// state the first run leaves.
+const FROZEN_PLAN: [(Mutation, &[&str], ImportState); 8] = {
+    use Mutation::*;
+    const BASE: &[&str] = &["dark_b.fits", "first.fits", "flat_Ha_001.fits", "second.fits"];
+    const LATE: &[&str] =
+        &["dark_b.fits", "first.fits", "flat_Ha_001.fits", "flat_Ha_002.fits", "second.fits"];
+    [
+        (CameraModel, BASE, ImportState::Settled),
+        (CameraAlias, BASE, ImportState::Settled),
+        (Reselect { started: false }, LATE, ImportState::Settled),
+        (Reselect { started: true }, BASE, ImportState::Settled),
+        (ParentFolder { started: false }, LATE, ImportState::Settled),
+        (ParentFolder { started: true }, BASE, ImportState::Settled),
+        (OfflineOnline, BASE, ImportState::Interrupted),
+        (LateFlat, BASE, ImportState::Settled),
+    ]
+};
+
+macro_rules! frozen_plan_rows {
+    ($($name:ident: $row:expr,)*) => {$(
+        #[tokio::test]
+        async fn $name() {
+            frozen_plan_row($row).await;
+        }
+    )*};
+}
+
+frozen_plan_rows! {
+    frozen_plan_camera_model_edit: 0,
+    frozen_plan_camera_alias_edit: 1,
+    frozen_plan_reselect_before_start: 2,
+    frozen_plan_reselect_after_start: 3,
+    frozen_plan_parent_folder_before_start: 4,
+    frozen_plan_parent_folder_after_start: 5,
+    frozen_plan_added_folder_offline_then_online: 6,
+    frozen_plan_late_flat_after_start: 7,
+}
+
+/// One row's import: a rig of camera A, then B from 2026-04-13; lights on
+/// 04-12 (A) and 04-14 (B); a dark of 04-13 answered B; an added folder
+/// `elsewhere/flats` holding one flat.
+struct FrozenPlan {
+    fixture: Fixture,
+    b: Camera,
+    dark_b: u32,
+    parent: PathBuf,
+    added: PathBuf,
+    gone: PathBuf,
+}
+
+impl FrozenPlan {
+    /// The preview, with the dark answered B and the flats folder added.
+    async fn new() -> (Self, ImportOperation) {
+        let fixture = Fixture::new().await;
+        let library = &fixture.library;
+        let rig_id = confirmed_redcat(&fixture).await;
+        let (a, b) = two_cameras(library).await;
+        for (from, camera) in
+            [(time::macros::date!(2026 - 01 - 01), &a), (time::macros::date!(2026 - 04 - 13), &b)]
+        {
+            let version = RigVersion {
+                id: Uuid::new_v4(),
+                rig_id,
+                valid_from: from,
+                optics: OpticsSignature::new(Some(camera.id), None, Some(250.0), None).unwrap(),
+                rotator: RotatorPresence::Absent,
+            };
+            library.catalog().add_rig_version(&version).await.unwrap();
+        }
+        let full = |path: &Path, kind: &str, start: &str| {
+            let (kind, start) = (format!("'{kind}'"), format!("'{start}'"));
+            let mut keywords = vec![
+                ("IMAGETYP", kind.as_str()),
+                ("EXPTIME", "300"),
+                ("GAIN", "100"),
+                ("DATE-OBS", start.as_str()),
+                ("INSTRUME", CAMERA),
+                ("XBINNING", "1"),
+                ("YBINNING", "1"),
+            ];
+            if kind == "'LIGHT'" {
+                keywords.extend([
+                    ("FILTER", "'Ha'"),
+                    ("OBJECT", "'NGC7000'"),
+                    ("TELESCOP", TELESCOPE),
+                    ("FOCALLEN", "250"),
+                    ("ROTATANG", "0.0"),
+                ]);
+            }
+            frame(path, &keywords);
+        };
+        full(&fixture.card.join("lights/first.fits"), "LIGHT", "2026-04-12T22:00:00");
+        full(&fixture.card.join("lights/second.fits"), "LIGHT", "2026-04-14T22:00:00");
+        full(&fixture.card.join("darks/dark_b.fits"), "DARK", "2026-04-13T12:00:00");
+        let parent = fixture.temp.path().join("elsewhere");
+        let added = parent.join("flats");
+        flat(&added.join("flat_Ha_001.fits"), "Ha", "2026-04-12T21:00:00");
+
+        let preview = fixture.preview().await;
+        let dark_b = item(&preview, "darks/dark_b.fits").seq;
+        let chosen = library
+            .choose_import_camera(preview.id, preview.revision, &[dark_b], b.id)
+            .await
+            .unwrap();
+        let shown = library
+            .add_import_folder(chosen.id, chosen.revision, native(&added), CHECK)
+            .await
+            .unwrap();
+        let gone = fixture.temp.path().join("unmounted");
+        (Self { fixture, b, dark_b, parent, added, gone }, shown)
+    }
+
+    /// A flat arriving in the added folder.
+    fn late_flat(&self) {
+        flat(&self.added.join("flat_Ha_002.fits"), "Ha", "2026-04-12T21:10:00");
+    }
+
+    /// Apply a before-Start `mutation` to `shown`.
+    async fn before_start(&self, mutation: Mutation, shown: ImportOperation) -> ImportOperation {
+        let folder = match mutation {
+            Mutation::Reselect { started: false } => &self.added,
+            Mutation::ParentFolder { started: false } => &self.parent,
+            _ => return shown,
+        };
+        self.late_flat();
+        self.fixture
+            .library
+            .add_import_folder(shown.id, shown.revision, native(folder), CHECK)
+            .await
+            .unwrap()
+    }
+
+    /// Apply an after-Start `mutation` to `started`.
+    async fn after_start(&self, mutation: Mutation, started: &ImportOperation) {
+        let library = &self.fixture.library;
+        let folder = match mutation {
+            Mutation::CameraModel => {
+                let edited = Camera { model: "ZWO ASI294MM Pro".into(), ..self.b.clone() };
+                library.catalog().save_cameras(&[edited]).await.unwrap();
+                return;
+            }
+            Mutation::CameraAlias => {
+                let renamed = Camera { alias: Some("2600 Renamed".into()), ..self.b.clone() };
+                library.catalog().save_cameras(&[renamed]).await.unwrap();
+                return;
+            }
+            Mutation::OfflineOnline => {
+                fs::rename(&self.added, &self.gone).unwrap();
+                return;
+            }
+            Mutation::LateFlat => {
+                self.late_flat();
+                return;
+            }
+            Mutation::Reselect { started: true } => &self.added,
+            Mutation::ParentFolder { started: true } => &self.parent,
+            Mutation::Reselect { started: false } | Mutation::ParentFolder { started: false } => {
+                return;
+            }
+        };
+        self.late_flat();
+        let refused =
+            library.add_import_folder(started.id, started.revision, native(folder), CHECK).await;
+        assert!(matches!(refused, Err(LibraryError::InvalidInput(_))), "{mutation:?}: {refused:?}");
+    }
+}
+
+async fn frozen_plan_row(row: usize) {
+    let (mutation, imported, first_run) = FROZEN_PLAN[row];
+    let (plan, shown) = FrozenPlan::new().await;
+    let (library, b, dark_b) = (&plan.fixture.library, &plan.b, plan.dark_b);
+    let shown = plan.before_start(mutation, shown).await;
+    let started = library.start_import(shown.id, shown.revision, ImportMode::Copy).await.unwrap();
+    plan.after_start(mutation, &started).await;
+    let view = library.import_operation(started.id).await.unwrap();
+    let (first, second) =
+        (session_of(&view, "lights/first.fits"), session_of(&view, "lights/second.fits"));
+    assert_eq!(offered_items(first, InputKind::Dark), None, "{mutation:?}: night A");
+    assert_eq!(
+        offered_items(second, InputKind::Dark),
+        Some(vec![dark_b]),
+        "{mutation:?}: night B keeps B's dark"
+    );
+    assert_eq!(
+        item(&view, "darks/dark_b.fits").camera.as_ref().and_then(|q| q.chosen),
+        Some(b.id),
+        "{mutation:?}: the camera Start recorded"
+    );
+
+    let trash = plan.fixture.trash();
+    let ran = library.run_import(started.id, as_dyn(&trash)).await.unwrap();
+    assert_eq!(ran.state, first_run, "{mutation:?}");
+    let done = if ran.state == ImportState::Interrupted {
+        let waiting = item(&ran, "flat_Ha_001.fits");
+        assert_eq!(waiting.phase, ImportItemPhase::Pending, "{mutation:?}: retryable");
+        fs::rename(&plan.gone, &plan.added).unwrap();
+        library.run_import(started.id, as_dyn(&trash)).await.unwrap()
+    } else {
+        ran
+    };
+    assert_eq!(done.state, ImportState::Settled, "{mutation:?}");
+    let expected: BTreeSet<String> = imported.iter().map(|name| (*name).to_owned()).collect();
+    assert_eq!(imported_names(&done), expected, "{mutation:?}: the frames imported");
+    let sets = raw_set_sessions(library).await;
+    assert!(
+        sets.iter().any(|(_, camera)| *camera == Some(b.id)),
+        "{mutation:?}: the dark's raw set reads B: {sets:?}"
+    );
+}
+
+/// STO-IMP-FR-03: another folder now at an added folder's path is not the
+/// folder the import approved, and selecting it again is refused.
+#[tokio::test]
+async fn a_replaced_added_folder_is_not_listed_again() {
+    let fixture = Fixture::new().await;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let added = fixture.temp.path().join("flats-elsewhere");
+    flat(&added.join("flat_Ha_001.fits"), "Ha", "2026-04-12T21:00:00");
+    let preview = fixture.preview().await;
+    let shown = fixture
+        .library
+        .add_import_folder(preview.id, preview.revision, native(&added), CHECK)
+        .await
+        .unwrap();
+    fs::rename(&added, fixture.temp.path().join("flats-old")).unwrap();
+    flat(&added.join("flat_Ha_002.fits"), "Ha", "2026-04-12T21:10:00");
+    let refused =
+        fixture.library.add_import_folder(shown.id, shown.revision, native(&added), CHECK).await;
+    assert!(matches!(refused, Err(LibraryError::InvalidInput(_))), "{refused:?}");
+}
