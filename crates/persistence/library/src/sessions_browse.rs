@@ -373,26 +373,36 @@ fn fill_page(
     mut summaries: HashMap<Uuid, SessionSummary>,
 ) -> Result<SessionBrowse> {
     let mut budget = ReplyBudget::new(&browse)?;
-    // `read` counts the matches the page has passed, sent or not summarized.
+    // `read` counts the matches the page has passed, sent or not summarized;
+    // `last_sent` is the index in `keyed` of the last row sent.
     let mut read = start;
+    let mut last_sent = None;
     for id in page {
         if let Some(mut row) = summaries.remove(id) {
             row.session.asset_ids.truncate(MEMBER_PREVIEW);
-            if !budget.take(&row)? {
+            let cursor = (read + 1 < keyed.len()).then(|| encode_cursor(&keyed[read]));
+            if !budget.take(&row, cursor.as_deref())? {
                 break;
             }
             browse.rows.push(row);
+            last_sent = Some(read);
         }
         read += 1;
     }
     if read < keyed.len() {
-        browse.next = read.checked_sub(1).map(|last| encode_cursor(&keyed[last]));
+        // After the last row sent, so the cursor is the one the budget counted;
+        // with none sent, after the last match passed.
+        let last = last_sent.or_else(|| read.checked_sub(1));
+        browse.next = last.map(|last| encode_cursor(&keyed[last]));
     }
     Ok(browse)
 }
 
 /// The range of `keyed` (sorted by [`compare_keys`]) strictly after `after`,
-/// at most `limit` (0 or past the cap reads [`MAX_PAGE`]).
+/// at most `limit` (0 or past the cap reads [`MAX_PAGE`]). A cursor whose key
+/// was cut resumes at its own row when that row is still listed with the same
+/// key; otherwise at the first row whose cut key is not before it, which can
+/// read a row of that tie twice but never skips one.
 fn page_range(
     keyed: &[(SortKey, Uuid)],
     after: Option<&str>,
@@ -404,7 +414,25 @@ fn page_range(
         None => 0,
         Some(cursor) => {
             let cursor = decode_cursor(cursor)?;
-            keyed.partition_point(|row| compare_keys(row, &cursor) != std::cmp::Ordering::Greater)
+            match &cursor.hash {
+                None => {
+                    let at = (cursor.key.clone(), cursor.id);
+                    keyed.partition_point(|row| {
+                        compare_keys(row, &at) != std::cmp::Ordering::Greater
+                    })
+                }
+                Some(hash) => keyed
+                    .iter()
+                    .position(|(key, id)| *id == cursor.id && key_hash(key) == *hash)
+                    .map_or_else(
+                        || {
+                            keyed.partition_point(|(key, _)| {
+                                key_order(&cut_key(key), &cursor.key) == std::cmp::Ordering::Less
+                            })
+                        },
+                        |at| at + 1,
+                    ),
+            }
         }
     };
     Ok((start, keyed.len().min(start.saturating_add(limit))))
@@ -883,21 +911,80 @@ type SortKey = Vec<(Option<Part>, bool)>;
 
 /// The browse's total order: the key's values in turn, then the session id.
 fn compare_keys(a: &(SortKey, Uuid), b: &(SortKey, Uuid)) -> std::cmp::Ordering {
-    a.0.iter()
-        .zip(&b.0)
+    key_order(&a.0, &b.0).then_with(|| a.1.cmp(&b.1))
+}
+
+/// The order of two keys, their session ids aside.
+fn key_order(a: &SortKey, b: &SortKey) -> std::cmp::Ordering {
+    a.iter()
+        .zip(b)
         .map(|((x, descending), (y, _))| last_none(x.as_ref(), y.as_ref(), *descending))
         .find(|ordering| ordering.is_ne())
-        .unwrap_or_else(|| a.0.len().cmp(&b.0.len()))
-        .then_with(|| a.1.cmp(&b.1))
+        .unwrap_or_else(|| a.len().cmp(&b.len()))
+}
+
+/// The most characters of a text value a cursor keeps. A cut is a prefix of
+/// the code points, which compare as the text does (UTF-8 keeps code point
+/// order), so it never puts two values in the opposite order; it can only tie
+/// them. 24 characters of at most 6 JSON bytes each, in at most 9 values, keep
+/// a cursor under [`MAX_CURSOR_BYTES`].
+const CURSOR_TEXT_CHARS: usize = 24;
+
+/// The most bytes a Sessions cursor takes: the cut key, the session id and the
+/// hash of the full key.
+#[cfg(test)]
+const MAX_CURSOR_BYTES: usize = 2048;
+
+/// A Sessions cursor: a compact keyset. `key` is the row's key with long text
+/// cut to [`CURSOR_TEXT_CHARS`]; `hash` is set only when a cut happened and
+/// names the full key, so the row can be found again exactly.
+#[derive(Serialize, Deserialize)]
+struct Cursor {
+    #[serde(rename = "k")]
+    key: SortKey,
+    #[serde(rename = "i")]
+    id: Uuid,
+    #[serde(rename = "h", default, skip_serializing_if = "Option::is_none")]
+    hash: Option<String>,
+}
+
+/// `key` with each text value cut to [`CURSOR_TEXT_CHARS`].
+fn cut_key(key: &SortKey) -> SortKey {
+    key.iter()
+        .map(|(part, descending)| {
+            let part = match part {
+                Some(Part::Text(text)) => Some(Part::Text(cut_text(text).to_owned())),
+                other => other.clone(),
+            };
+            (part, *descending)
+        })
+        .collect()
+}
+
+fn cut_text(text: &str) -> &str {
+    text.char_indices().nth(CURSOR_TEXT_CHARS).map_or(text, |(end, _)| &text[..end])
+}
+
+/// A short name for the full `key`: its SHA-256, 8 bytes in hex.
+fn key_hash(key: &SortKey) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(key).unwrap_or_default();
+    hex::encode(&Sha256::digest(bytes)[..8])
 }
 
 fn encode_cursor(row: &(SortKey, Uuid)) -> String {
-    serde_json::to_string(row).unwrap_or_default()
+    let cut = cut_key(&row.0);
+    let hash = (cut != row.0).then(|| key_hash(&row.0));
+    let cursor = Cursor { key: cut, id: row.1, hash };
+    serde_json::to_string(&cursor).unwrap_or_default()
 }
 
-fn decode_cursor(cursor: &str) -> Result<(SortKey, Uuid)> {
+fn decode_cursor(cursor: &str) -> Result<Cursor> {
     serde_json::from_str(cursor).map_err(|_| {
-        platevault_model::LibraryError::InvalidInput(format!("unknown Sessions cursor {cursor:?}"))
+        platevault_model::LibraryError::InvalidInput(format!(
+            "unknown Sessions cursor {:?}",
+            cursor.chars().take(64).collect::<String>()
+        ))
     })
 }
 
@@ -1499,6 +1586,177 @@ mod tests {
             assert!(browse.total > 100, "{column:?} {status:?}");
             assert_eq!(browse.facets.status.needs_review, browse.facets.status.all);
             assert!(elapsed.as_millis() < 500, "{column:?} {status:?} browse took {elapsed:?}");
+        }
+    }
+
+    /// Gives each session a note of `notes[i % len]` bytes and a capture key
+    /// whose filter is `keys[i % len]` characters of a shared prefix (at
+    /// least 30, so a cut cursor ties) and the index. Returns the sessions
+    /// in Filter-ascending order.
+    async fn shape(catalog: &Catalog, notes: &[usize], keys: &[usize]) -> Vec<Uuid> {
+        let mut reader = catalog.reader().await.unwrap();
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM sessions ORDER BY id")
+            .fetch_all(&mut *reader)
+            .await
+            .unwrap();
+        drop(reader);
+        let mut filters = Vec::new();
+        let mut writer = catalog.writer().await.unwrap();
+        for (n, id) in ids.iter().enumerate() {
+            let filter = format!("{}{n:04}", "f".repeat(keys[n % keys.len()].max(30)));
+            let key = format!("k|night=2026-09-18|filter={filter}|exposure_s=60");
+            sqlx::query("UPDATE sessions SET notes = ?1, capture_key = ?2 WHERE id = ?3")
+                .bind("n".repeat(notes[n % notes.len()]))
+                .bind(key)
+                .bind(id)
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            filters.push((filter, parse_uuid(id).unwrap()));
+        }
+        drop(writer);
+        filters.sort();
+        filters.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// A whole walk under `query`: each session read, and each page's rows,
+    /// reply bytes and cursor bytes.
+    async fn walk_pages(
+        catalog: &Catalog,
+        query: &SessionBrowseQuery,
+    ) -> (Vec<Uuid>, Vec<(usize, usize, usize)>) {
+        let (mut read, mut pages, mut after) = (Vec::new(), Vec::new(), None);
+        loop {
+            let page = SessionBrowseQuery { after, ..query.clone() };
+            let page = catalog.sessions_browse(&page).await.unwrap();
+            let bytes = serde_json::to_vec(&page).unwrap().len();
+            pages.push((page.rows.len(), bytes, page.next.as_ref().map_or(0, String::len)));
+            read.extend(page.rows.iter().map(|s| s.session.id));
+            after = page.next;
+            assert!(pages.len() < 10_000, "the walk does not end");
+            if after.is_none() {
+                return (read, pages);
+            }
+        }
+    }
+
+    fn filter_sort() -> SessionSort {
+        SessionSort { column: SessionSortColumn::Filter, descending: false }
+    }
+
+    /// r6 review: 75 sessions whose filter and capture key are 4.5 KB each
+    /// give a 9 KB cursor. Whatever the row size, so wherever the byte budget
+    /// cuts the page, the reply with its cursor stays within the cap, the
+    /// cursor stays compact, and the walk reads every session once in order.
+    #[tokio::test]
+    async fn a_page_with_a_nine_kb_cursor_stays_within_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 75).await;
+        for step in 0..14 {
+            let note = 2500 + step * 331;
+            let order = shape(&catalog, &[note], &[4500]).await;
+            let query =
+                SessionBrowseQuery { sort: filter_sort(), limit: 1000, ..Default::default() };
+            let (read, pages) = walk_pages(&catalog, &query).await;
+            assert_eq!(read, order, "note {note}: each session once, in order");
+            assert!(pages.len() > 1, "note {note}: the budget ends a page early");
+            for (rows, bytes, cursor) in pages {
+                assert!(bytes <= crate::MAX_REPLY_BYTES, "note {note}: {rows} rows, {bytes} bytes");
+                assert!(cursor <= MAX_CURSOR_BYTES, "note {note}: a {cursor} byte cursor");
+            }
+        }
+    }
+
+    /// A row larger than the whole budget goes alone on its own page, and the
+    /// walk moves on past it.
+    #[tokio::test]
+    async fn a_row_over_the_budget_goes_alone_and_the_walk_moves_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 6).await;
+        let order = shape(&catalog, &[100, 100, 600_000], &[40]).await;
+        let query = SessionBrowseQuery { sort: filter_sort(), limit: 1000, ..Default::default() };
+        let (read, pages) = walk_pages(&catalog, &query).await;
+        assert_eq!(read, order);
+        let huge: Vec<_> = pages.iter().filter(|p| p.1 > crate::MAX_REPLY_BYTES).collect();
+        assert_eq!(huge.len(), 2, "two rows are over the budget");
+        assert!(huge.iter().all(|p| p.0 == 1), "each goes alone");
+    }
+
+    /// A cursor whose key was cut finds its row again by the key's hash. When
+    /// that row is gone it resumes at the first row not before it, so no
+    /// session is skipped; a tied one may be read twice.
+    #[tokio::test]
+    async fn a_cut_cursor_whose_row_is_gone_skips_no_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 8).await;
+        let order = shape(&catalog, &[100], &[200]).await;
+        let query = SessionBrowseQuery { sort: filter_sort(), limit: 3, ..Default::default() };
+        let first = catalog.sessions_browse(&query).await.unwrap();
+        let cursor = first.next.clone().unwrap();
+        assert!(cursor.contains("\"h\""), "the long key was cut and hashed");
+        let seen: Vec<Uuid> = first.rows.iter().map(|s| s.session.id).collect();
+        set_trashed(&catalog, *seen.last().unwrap(), true).await;
+        let (rest, _) =
+            walk_pages(&catalog, &SessionBrowseQuery { after: Some(cursor), ..query }).await;
+        let mut read = seen.clone();
+        read.extend(rest);
+        for id in &order {
+            assert!(read.contains(id) || id == seen.last().unwrap(), "{id} skipped");
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            cases: 12,
+            failure_persistence: None,
+            ..proptest::prelude::ProptestConfig::default()
+        })]
+
+        /// Random row sizes and key lengths, a random page limit, sort and
+        /// group: no reply of more than one row passes the cap, no cursor
+        /// passes its bound, and the walk reads every session once, in the
+        /// order of a walk in pages of one.
+        #[test]
+        fn a_walk_stays_within_the_cap_and_loses_nothing(
+            notes in proptest::collection::vec(0usize..40_000, 1..8),
+            keys in proptest::collection::vec(0usize..6_000, 1..8),
+            sessions in 3usize..30,
+            limit in 1u32..1000,
+            column in proptest::sample::select(vec![
+                SessionSortColumn::Filter,
+                SessionSortColumn::Session,
+                SessionSortColumn::Night,
+            ]),
+            descending in proptest::bool::ANY,
+            group in proptest::sample::select(vec![SessionGroup::None, SessionGroup::Night]),
+        ) {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let catalog = indexed_catalog(dir.path(), sessions).await;
+                let order = shape(&catalog, &notes, &keys).await;
+                let sort = SessionSort { column, descending };
+                let query = SessionBrowseQuery { sort, group, limit, ..Default::default() };
+                let (read, pages) = walk_pages(&catalog, &query).await;
+                for (rows, bytes, cursor) in pages {
+                    assert!(rows == 1 || bytes <= crate::MAX_REPLY_BYTES, "{rows} rows, {bytes} bytes");
+                    assert!(cursor <= MAX_CURSOR_BYTES, "a {cursor} byte cursor");
+                }
+                let singly = SessionBrowseQuery { limit: 1, ..query };
+                let (control, _) = walk_pages(&catalog, &singly).await;
+                assert_eq!(read, control, "the walk matches a walk in pages of one");
+                let unique: BTreeSet<Uuid> = read.iter().copied().collect();
+                assert_eq!(unique, order.iter().copied().collect::<BTreeSet<_>>());
+                assert_eq!(read.len(), unique.len());
+                if column == SessionSortColumn::Filter && group == SessionGroup::None {
+                    let expected: Vec<Uuid> = if descending {
+                        order.iter().rev().copied().collect()
+                    } else {
+                        order.clone()
+                    };
+                    assert_eq!(read, expected, "in Filter order");
+                }
+            });
         }
     }
 }

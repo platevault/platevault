@@ -36,6 +36,7 @@ fs_file_handle_linux = { path = "../../fs/file-handle-linux" }
 
 [dev-dependencies]
 parking_lot = "0.12"
+proptest.workspace = true
 
 [lints]
 workspace = true

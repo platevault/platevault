@@ -76,7 +76,7 @@ Whole-set readers (Pending work, the rows' Library membership, Home's and Sessio
 
 `library_trashed_assets(sessionId, after, limit)` pages one session's Trashed frames the same way, over (`trashed_at`, episode id) newest first, and returns `TrashedPage { rows, next }`. A frame trashed mid-walk sorts first, so it shows on the next walk.
 
-Both reads also bound a page by bytes. A page stops before the row that would take its JSON reply past 512 KiB, and `next` resumes after the last row sent. A page always holds one row. The specs name no reply size. 512 KiB is an implementation figure: `MAX_REPLY_BYTES` in `crates/persistence/library/src/lib.rs`.
+Both reads also bound a page by bytes. A page stops before the row that would take its JSON reply, `next` cursor included, past 512 KiB, and `next` resumes after the last row sent. The Sessions cursor is compact: the sort key with each text value cut to 24 characters, the session id, and a hash of the full key when a value was cut. A page always holds one row, so a row larger than the budget goes alone on its own page and that reply passes 512 KiB. The envelope (group totals, facets) is never cut; if it alone passes the budget, a page holds its one row. The specs name no reply size. 512 KiB is an implementation figure: `MAX_REPLY_BYTES` in `crates/persistence/library/src/lib.rs`.
 
 ## Response
 

@@ -231,15 +231,17 @@ where
     }
     let more = kept.len() > limit;
     kept.truncate(limit);
-    // The page stops at the byte budget too; `next` then resumes after the
-    // last frame it holds.
+    // The page stops at the byte budget too, the `next` cursor counted; `next`
+    // then resumes after the last frame it holds.
     let mut page = TrashedPage { rows: Vec::with_capacity(kept.len()), next: None };
     let mut budget = ReplyBudget::new(&page)?;
     let (mut cut, mut last) = (false, None);
-    for (episode, session_id, at, id) in kept {
+    let held = kept.len();
+    for (index, (episode, session_id, at, id)) in kept.into_iter().enumerate() {
         let asset = load_asset(&mut snapshot, episode.asset_id).await?;
         let row = TrashedAsset { asset, session_id, episode };
-        if !budget.take(&row)? {
+        let cursor = (more || index + 1 < held).then(|| trashed_cursor(&at, id));
+        if !budget.take(&row, cursor.as_deref())? {
             cut = true;
             break;
         }
