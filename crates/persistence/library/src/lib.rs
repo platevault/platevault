@@ -155,14 +155,18 @@ const SCHEMA: &str = schema_modules![
 /// (`adoption_reviews.spent_at`, CAL-AC-09) and each Move to Trash of an
 /// adoption's own leftover copy (`own_copy_trash_attempts`); a version 37
 /// catalog is upgraded to it (`calibration::upgrade_from_37`), spending each
-/// open review an earlier source-drift failure left. Every schema
+/// open review an earlier source-drift failure left. Version 39 records who
+/// decided each correction (`corrections.source`, `corrections.confidence`,
+/// spec 053 FR-010): a version 38 catalog is upgraded to it
+/// (`upgrade_from_38`), every existing correction a `manual_override` with no
+/// confidence. Every schema
 /// change takes the next version, and an older catalog is upgraded one
 /// version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 38;
+pub const SCHEMA_VERSION: i64 = 39;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -1887,9 +1891,15 @@ impl Catalog {
         let proposal = {
             let mut writer = self.writer().await?;
             let mut txn = writer.begin_with("BEGIN IMMEDIATE").await?;
-            let proposal =
-                correct_in_txn(&mut txn, expected, corrections, &mut grouping, Uuid::new_v4())
-                    .await?;
+            let proposal = correct_in_txn(
+                &mut txn,
+                expected,
+                corrections,
+                &BTreeMap::new(),
+                &mut grouping,
+                Uuid::new_v4(),
+            )
+            .await?;
             txn.rollback().await?;
             drop(writer);
             proposal
@@ -1954,9 +1964,15 @@ impl Catalog {
                 ));
             }
             let revisions = project_revisions(conn).await?;
-            let outcome =
-                correct_in_txn(conn, expected, &preview.corrections, &mut grouping, correction_id)
-                    .await?;
+            let outcome = correct_in_txn(
+                conn,
+                expected,
+                &preview.corrections,
+                &BTreeMap::new(),
+                &mut grouping,
+                correction_id,
+            )
+            .await?;
             if let Some(project) = changed_project(
                 &preview.proposal.project_consequences,
                 &outcome.project_consequences,
@@ -2003,7 +2019,97 @@ impl Catalog {
         validate_correction_request(expected, corrections)?;
         let correction_id = Uuid::new_v4();
         let outcome = write_txn!(self, |conn| {
-            correct_in_txn(conn, expected, corrections, &mut grouping, correction_id).await?
+            correct_in_txn(
+                conn,
+                expected,
+                corrections,
+                &BTreeMap::new(),
+                &mut grouping,
+                correction_id,
+            )
+            .await?
+        });
+        Ok(outcome)
+    }
+
+    /// Record the user's explicit accept of measured frame types (spec 053
+    /// FR-007, FR-010): `corrections` are applied and regrouped in one
+    /// transaction like [`Self::apply_correction_and_regroup`], each recorded
+    /// with source `heuristic_suggestion` and the confidence `confidence` holds
+    /// for its frame.
+    ///
+    /// A regroup that would replace a session an open Project holds is refused
+    /// with `InvalidInput` and nothing changes: that consequence is reviewed in
+    /// the correction preview, not accepted in passing. A closing, closed or
+    /// archived Project keeps its session and does not block.
+    ///
+    /// `session_id` is the session the user reviewed: it must still be current
+    /// and still hold every corrected frame when the write runs.
+    ///
+    /// # Errors
+    /// `Conflict` for stale input, a superseded `session_id` (with its
+    /// successors) or a frame no longer in it; `InvalidInput` for an invalid
+    /// correction, a frame without a confidence, or the Project consequence
+    /// above.
+    pub async fn apply_suggested_corrections<G>(
+        &self,
+        session_id: Uuid,
+        expected: &[ExpectedAsset],
+        corrections: &[CorrectionInput],
+        confidence: &BTreeMap<Uuid, f64>,
+        mut grouping: G,
+    ) -> Result<CorrectionOutcome>
+    where
+        G: Grouping,
+    {
+        validate_correction_request(expected, corrections)?;
+        if let Some(missing) =
+            corrections.iter().find(|item| !confidence.contains_key(&item.asset_id))
+        {
+            return Err(LibraryError::invalid_field(
+                "confidence",
+                format!("no confidence for asset {}", missing.asset_id),
+            ));
+        }
+        let correction_id = Uuid::new_v4();
+        let outcome = write_txn!(self, |conn| {
+            let row = load_session_row(conn, session_id).await?;
+            if let Some(lineage) = row.superseded_by {
+                return Err(LibraryError::Conflict {
+                    id: session_id,
+                    current: row.session.grouping_revision,
+                    successors: lineage_successors(conn, lineage).await?,
+                });
+            }
+            let members: BTreeSet<Uuid> = current_member_assets(conn, session_id)
+                .await?
+                .into_iter()
+                .map(|asset| asset.id)
+                .collect();
+            if corrections.iter().any(|item| !members.contains(&item.asset_id)) {
+                return Err(conflict(session_id, row.session.decision_revision));
+            }
+            let outcome = correct_in_txn(
+                conn,
+                expected,
+                corrections,
+                confidence,
+                &mut grouping,
+                correction_id,
+            )
+            .await?;
+            if outcome
+                .project_consequences
+                .iter()
+                .any(|consequence| consequence.outcome != ProjectOutcome::Kept)
+            {
+                return Err(LibraryError::InvalidInput(
+                    "accepting these frame types would replace a session an open Project holds; \
+                     review it with Correct metadata"
+                        .into(),
+                ));
+            }
+            outcome
         });
         Ok(outcome)
     }
@@ -3185,6 +3291,20 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
 /// Upgrade a catalog at schema version `from` to `from + 1`, in the schema
 /// transaction, and record the new version. Each version has exactly one
 /// step; a version with none is refused, never skipped.
+/// Version 38 to 39: every correction so far was the user's own edit.
+async fn upgrade_from_38(conn: &mut SqliteConnection) -> Result<()> {
+    for statement in [
+        "ALTER TABLE corrections ADD COLUMN source TEXT NOT NULL DEFAULT 'manual_override' \
+         CHECK (source IN ('manual_override', 'heuristic_suggestion'))",
+        "ALTER TABLE corrections ADD COLUMN confidence REAL CHECK (\
+         (confidence IS NULL) = (source <> 'heuristic_suggestion') \
+         AND (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)))",
+    ] {
+        sqlx::query(statement).execute(&mut *conn).await?;
+    }
+    Ok(())
+}
+
 async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
     match from {
         30 => plan_criteria::upgrade_from_30(conn).await?,
@@ -3199,6 +3319,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         35 => rigs::cameras::upgrade_from_35(conn).await?,
         36 => projects::upgrade_from_36(conn).await?,
         37 => calibration::upgrade_from_37(conn).await?,
+        38 => upgrade_from_38(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
@@ -6674,6 +6795,7 @@ async fn correct_in_txn<G>(
     conn: &mut SqliteConnection,
     expected: &[ExpectedAsset],
     corrections: &[CorrectionInput],
+    suggested: &BTreeMap<Uuid, f64>,
     grouping: &mut G,
     correction_id: Uuid,
 ) -> Result<CorrectionOutcome>
@@ -6692,10 +6814,14 @@ where
         let asset = load_asset(conn, *asset_id).await?;
         let decision_revision = asset.decision_revision + 1;
         for (_, item) in items {
+            // `suggested` names the frames whose value is an accepted
+            // suggestion, with the confidence it carried; any other
+            // correction is the user's own edit.
+            let confidence = suggested.get(asset_id).copied();
             sqlx::query(
                 "INSERT INTO corrections (correction_id, asset_id, field, value, \
-                 decision_revision, observation_basis, created_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 decision_revision, observation_basis, created_at, source, confidence) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )
             .bind(correction_id.to_string())
             .bind(asset_id.to_string())
@@ -6704,6 +6830,8 @@ where
             .bind(db_revision(decision_revision)?)
             .bind(to_json(&asset.fingerprint)?)
             .bind(created_at.as_str())
+            .bind(if confidence.is_some() { "heuristic_suggestion" } else { "manual_override" })
+            .bind(confidence)
             .execute(&mut *conn)
             .await?;
         }

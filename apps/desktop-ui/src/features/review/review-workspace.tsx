@@ -40,7 +40,7 @@ import { DisplayMenu, type DisplayGroup } from "@/components/app/display-menu"
 import { announce, EmptyState, toast, UnknownValue } from "@/components/app/feedback"
 import { FilterControls } from "@/components/app/filter-bar"
 import { Pill } from "@/components/app/pill"
-import { readFailureMessage } from "@/components/app/run-result"
+import { failureMessage, readFailureMessage } from "@/components/app/run-result"
 import type { CornerOverlay } from "@/components/domain/corner-grid"
 import { type FrameThumbnail, FrameThumbnails, type Thumbnail } from "@/components/domain/frame-thumbnails"
 import { type PlateView, STRETCH_LABEL, STRETCHES, type Stretch, ZOOM_LABEL, ZOOMS, type Zoom } from "@/components/domain/plate"
@@ -57,7 +57,7 @@ import { admitted, afterHeightKey, bucketOf, countOf, currentAfterMark, currentI
 import { namePresetLabel, NAME_PRESETS, type NamePreset } from "./name-presets"
 import { setReviewPrefs, useReviewPrefs } from "./prefs"
 import { grayBmpUrl, grayTile } from "./pixels"
-import { useMeasurement, useReviewWrites, useSessionReview, useThumbnails } from "./queries"
+import { type Restore, useMeasurement, useReviewWrites, useSessionReview, useThumbnails } from "./queries"
 import { ImportMeasurementsDialog } from "./import-measurements"
 import { StarDetails } from "./star-details"
 import { type ThresholdChoice, ThresholdDialog } from "./threshold-dialog"
@@ -74,6 +74,11 @@ function popupOpen(): boolean {
 }
 
 const withKey = (m: Messages, label: string, shortcut: string) => m.shell_with_shortcut({ label, shortcut })
+
+/** A key pressed inside a toast (Undo, close) belongs to the toast, not to Review. */
+function inToaster(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("[data-slot=toast], [data-slot=toaster]") !== null
+}
 
 function filterLabel(m: Messages, filter: ReviewFilter): string {
   return filter === "all" ? m.review_filter_all() : filter === "picked" ? m.review_picked() : filter === "rejected" ? m.review_rejected() : filter === "changed_content" ? m.status_changed_content() : m.status_unreviewed()
@@ -195,17 +200,31 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     select(id)
   }
 
+  /** The Undo notice of written marks: each frame goes back to the quality it held, if nothing else wrote it since. */
+  function offerUndo(written: Restore[], message: string) {
+    const revert = () => void writes.restore(written).then((undone) => (undone.ok ? undefined : toast({ message: failureMessage(m, undone.failure) })))
+    toast({ message, action: { id: "undo", label: m.wrapup_undo(), run: revert } })
+  }
+
   async function mark(quality: Quality, list: readonly Frame[], always: boolean, rest?: { announce: (count: number) => string; changed: (said: { count: number; marked: number }) => string }) {
     const before = { ordered: orderedIds, current: currentId, stored: storedCurrent, filter, autoAdvance: prefs.autoAdvance }
     const ids = list.map((f) => f.asset.id)
     setSaving((was) => [...was, ...ids])
-    const { marked, failed, saved: held, result } = await writes.mark(list, quality, rest !== undefined).finally(() => {
+    const { marked, written, failed, saved: held, result } = await writes.mark(list, quality, rest !== undefined).finally(() => {
       setSaving((was) => {
         const left = [...was]
         for (const id of ids) left.splice(left.indexOf(id), 1)
         return left
       })
     })
+    // The footer's own error is generic: a refusal names the frame the library refused and what did save.
+    // The list read again after the refusal, not the one this mark started from: a frame already marked then would count twice.
+    const refusal = result.ok || !failed ? null : m.review_mark_refused({ name: name(failed), saved: formatCount(held ?? frames.filter((f) => f.label !== "unreviewed").length + marked), total: formatCount(frames.length) })
+    // Every mark that was written can be undone: a confirmed one and a partly written batch too (063 FR-029).
+    if (written.length > 0 && (result.ok || refusal !== null)) {
+      const what = written.length === 1 ? name(list.find((f) => f.asset.id === written[0]!.assetId) ?? list[0]!) : m.review_frames_count({ count: written.length })
+      offerUndo(written, refusal ?? m.review_mark_undo_notice({ mark: qualityName(m, quality), what }))
+    } else if (refusal !== null) toast({ message: refusal })
     if (result.ok && rest && marked < list.length) toast({ message: rest.changed({ count: list.length, marked }) })
     if (result.ok && rest && marked === 0) return result
     if (result.ok) {
@@ -213,11 +232,6 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       const next = currentAfterMark({ ...before, marked: list.map((f) => f.asset.id), quality, always })
       // A frame the user moved to while the mark was under way stays current.
       if (next !== null && storedRef.current === before.stored) select(next)
-    } else if (failed) {
-      // The footer's own error is generic: this names the frame the library refused and what did save.
-      // The list read again after the refusal, not the one this mark started from: a frame already marked then would count twice.
-      const saved = held ?? frames.filter((f) => f.label !== "unreviewed").length + marked
-      toast({ message: m.review_mark_refused({ name: name(failed), saved: formatCount(saved), total: formatCount(frames.length) }) })
     }
     return result
   }
@@ -574,7 +588,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   // ⌘↩ is Finish review.
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || isTyping(event.target) || popupOpen() || goSequenceWouldClaim(event)) return
+      if (event.defaultPrevented || isTyping(event.target) || inToaster(event.target) || popupOpen() || goSequenceWouldClaim(event)) return
       const target = event.target instanceof Element ? event.target : null
       const key = reviewKey(event, { singleKeys: getPreferences().singleKeyShortcuts, target, zoomedPlate: handlers.current.zoomed })
       if (key && handlers.current.run(key)) {
