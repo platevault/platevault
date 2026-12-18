@@ -3,19 +3,22 @@
  * added session brings (VSEL-FR-14).
  */
 import { describe, expect, it } from "vitest"
+import { setLocale } from "@/app/preferences"
 import type { ApplyBlocker, ApplyPreview_Serialize, NativePathWire, SessionReadiness } from "@/api/ipc"
-import { m } from "@/lib/i18n"
-import { includedFrames, plannedFrames, type StaleReason, staleDiff, staleText } from "./apply-words"
+import { DEFAULT_LOCALE, m } from "@/lib/i18n"
+import { applyBlocker, includedFrames, plannedFrames, type StaleReason, staleDiff, staleText } from "./apply-words"
 import { kindText } from "./words"
 
 const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
+/** A Unix path whose bytes are no UTF-8: the library's `display` reads U+FFFD for each. */
+const bytes = (...payload: number[]): NativePathWire => ({ encoding: "unix-bytes", payload, display: new TextDecoder().decode(new Uint8Array(payload)) })
 const plan: ApplyPreview_Serialize = { projectId: "p", desiredRevision: 4, appliedGeneration: 1, basisDigest: "a", projectFolder: path("/p"), mode: "copies", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, installedFootprint: { frames: 0, bytes: 0, cloned: 0 }, freeBytes: null, freeUnreadable: false, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [] }
 const capture = (captureKey: string, sessionId: string, state: "included" | "excluded") => ({ captureKey, sessionId, copies: [], inclusion: state === "included" ? ({ state, basis: "usable" } as const) : ({ state, basis: "unusable" } as const), qualityWhenAdded: "usable" as const })
 
 const entry = (name: string) => ({ path: path(`/p/View/${name}.fits`), source: { source: "light" as const, captureKey: name, assetId: name }, placement: { kind: "copy" as const }, sizeBytes: 1 })
 const entries = (...names: string[]) => names.map(entry)
 const foreign = (name: string) => ({ path: path(name), evidence: undefined }) as unknown as ApplyPreview_Serialize["foreign"][number]
-const changed = (name: string): ApplyBlocker => ({ blocker: "original_changed", path: path(name), detail: "" })
+const changed = (name: string): ApplyBlocker => ({ blocker: "original_changed", path: path(name), change: "changed" })
 const pin = (sessionId: string, kind: "flat" | "dark" = "flat", health: "missing" | "changed" = "missing"): ApplyBlocker => ({ blocker: "pin_drift", sessionId, kind, path: null, health })
 
 const SESSIONS: Record<string, string> = { A: "18 Sep 2026 · Ha", B: "19 Sep 2026 · Ha", C: "20 Sep 2026 · OIII" }
@@ -158,11 +161,43 @@ describe("stale labels tell different blockers apart (#2396 r4)", () => {
     expect(staleText(m, swap([notReady("needs_target")], [notReady("needs_rig")]), sessionName)).toBe(count(m.view_stale_blockers(), tag(label, m.sessions_filter_needs_target()), tag(label, m.sessions_rig_needs_review())))
   })
 
-  it("a folder clash that moves to other groups adds which groups and folder (#2396 r5)", () => {
-    const clash = (detail: string): ApplyBlocker => ({ blocker: "folder_clash", detail })
-    const ha = "the groups 'Ha' and 'HA' would share the folder Ha; rename one"
-    const oiii = "the groups 'Oiii' and 'OIII' would share the folder Oiii; rename one"
-    expect(staleText(m, swap([clash(ha)], [clash(oiii)]), sessionName)).toBe(count(m.view_stale_blockers(), tag(m.apply_blocker_folder_clash(), ha), tag(m.apply_blocker_folder_clash(), oiii)))
+  it("a folder clash that moves to other groups names the groups (#2396 r5, r6)", () => {
+    const clash = (name: string, other: string): ApplyBlocker => ({ blocker: "folder_clash", clash: "shared_folder", name, other, folder: `GROUP_${name}` })
+    const shared = (name: string, other: string) => m.apply_blocker_folder_clash({ name, other })
+    expect(staleText(m, swap([clash("Ha", "HA")], [clash("Oiii", "OIII")]), sessionName)).toBe(count(m.view_stale_blockers(), shared("Ha", "HA"), shared("Oiii", "OIII")))
+  })
+
+  it("a folder clash reads in Portuguese with no log line (#2396 r6)", () => {
+    const clash: ApplyBlocker = { blocker: "folder_clash", clash: "shared_folder", name: "Ha", other: "HA", folder: "GROUP_Ha" }
+    setLocale("pt-BR")
+    try {
+      expect(applyBlocker(m, clash, sessionName, { to: "/settings/locations" }).label).toBe("Ha e HA usariam a mesma pasta: renomeie um")
+    } finally {
+      setLocale(DEFAULT_LOCALE)
+    }
+  })
+
+  it("two paths whose bytes are no UTF-8 read differently, though the library displays both as U+FFFD (#2396 r6)", () => {
+    const occupied = (at: NativePathWire): ApplyBlocker => ({ blocker: "building_occupied", path: at })
+    expect(bytes(0x2f, 0xfe).display).toBe(bytes(0x2f, 0xff).display)
+    expect(staleText(m, swap([occupied(bytes(0x2f, 0xfe))], [occupied(bytes(0x2f, 0xff))]), sessionName)).toBe(
+      count(m.view_stale_blockers(), m.apply_blocker_building_occupied({ path: "/\\xFE" }), m.apply_blocker_building_occupied({ path: "/\\xFF" })),
+    )
+  })
+
+  it("a valid path spelled like an escape still reads apart from the bytes it spells", () => {
+    const occupied = (at: NativePathWire): ApplyBlocker => ({ blocker: "building_occupied", path: at })
+    const [before, after] = labelsOf(staleText(m, swap([occupied(path("/\\xFE"))], [occupied(bytes(0x2f, 0xfe))]), sessionName))
+    expect(before).not.toBe(after)
+  })
+
+  it("a changed copy replaced by another the library displays alike is a change, worded apart", () => {
+    expect(lines({ ...plan, changedCopies: [bytes(0x2f, 0xfe)] }, next({ changedCopies: [bytes(0x2f, 0xff)] }))).toEqual([count(m.view_changed_copies(), "/\\xFE", "/\\xFF")])
+  })
+
+  it("a Windows path with an unpaired surrogate reads it as an escape", () => {
+    const at: NativePathWire = { encoding: "windows-utf16", payload: [0x43, 0x3a, 0x5c, 0xd800], display: "C:\\\uFFFD" }
+    expect(applyBlocker(m, { blocker: "building_occupied", path: at }, sessionName, { to: "/settings/locations" }).label).toBe(m.apply_blocker_building_occupied({ path: "C:\\\\u{D800}" }))
   })
 
   describe("property: blockers that differ in any field word differently", () => {
@@ -176,8 +211,12 @@ describe("stale labels tell different blockers apart (#2396 r4)", () => {
     }
     const pick = <T,>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!
     const ids = ["s-1", "s-2", "s-3"]
-    const at = () => path(pick(["/c/one.fit", "/c/two.fit", "/d/one.fit"]))
-    const detail = () => pick(["", "the groups 'Ha' and 'HA' would share the folder Ha; rename one", "the groups 'Oiii' and 'OIII' would share the folder Oiii; rename one"])
+    // Two raw-byte paths the library displays alike, and a valid one spelled like their escape.
+    const at = () => pick([path("/c/one.fit"), path("/c/two.fit"), path("/d/one.fit"), bytes(0x2f, 0xfe), bytes(0x2f, 0xff), path("/\\xFE")])
+    /** The library's English log line: never shown, so it is no part of a blocker's identity. */
+    const LOG = "BACKEND-ENGLISH the processing location is unavailable"
+    const detail = () => pick(["", LOG])
+    const group = () => pick(["Ha", "HA", "Oiii"])
     // Every tag with every field it carries, each drawn from a small pool of valid wire values.
     const make: Record<ApplyBlocker["blocker"], () => ApplyBlocker> = {
       project_locked: () => ({ blocker: "project_locked", lifecycle: pick(["open", "closing", "closed", "archived"] as const) }),
@@ -189,10 +228,13 @@ describe("stale labels tell different blockers apart (#2396 r4)", () => {
       links_unsupported: () => ({ blocker: "links_unsupported", path: at() }),
       input_write_risk: () => ({ blocker: "input_write_risk", profileId: pick(["pf-1", "pf-2"]), inputBehavior: pick(["read_only", "write_prone", "unknown"] as const) }),
       original_offline: () => ({ blocker: "original_offline", path: at(), locationId: pick(["loc-1", "loc-2"]) }),
-      original_changed: () => ({ blocker: "original_changed", path: at(), detail: detail() }),
+      original_changed: () => ({ blocker: "original_changed", path: at(), change: pick(["changed", "unreadable"] as const) }),
       pin_drift: () => ({ blocker: "pin_drift", sessionId: pick(ids), kind: pick(["bias", "dark", "flat"] as const), path: random() < 0.3 ? null : at(), health: pick(["intact", "changed", "missing"] as const) }),
       calibration_unsettled: () => ({ blocker: "calibration_unsettled", sessionId: pick(ids), kinds: pick([["flat"], ["dark"], ["bias"], ["flat", "dark"]] as const).slice() }),
-      folder_clash: () => ({ blocker: "folder_clash", detail: detail() }),
+      folder_clash: () => {
+        const clash = pick(["shared_folder", "group_name", "filter_name"] as const)
+        return clash === "shared_folder" ? { blocker: "folder_clash", clash, name: group(), other: group(), folder: pick(["GROUP_Ha", "PANEL_Ha"]) } : { blocker: "folder_clash", clash, name: group(), other: null, folder: null }
+      },
       entry_name_refused: () => ({ blocker: "entry_name_refused", path: at(), name: pick(["CON.fits", "NUL.fits"]) }),
       leftovers_pending: () => ({ blocker: "leftovers_pending", count: pick([1, 2, 3]) }),
       building_occupied: () => ({ blocker: "building_occupied", path: at() }),
@@ -207,8 +249,8 @@ describe("stale labels tell different blockers apart (#2396 r4)", () => {
       session_not_ready: () => ({ blocker: "session_not_ready", sessionId: pick(ids), readiness: pick(["needs_target", "needs_rig", "needs_review", "ready"] as const) }),
     }
     const tags = Object.keys(make) as ApplyBlocker["blocker"][]
-    const key = (b: ApplyBlocker) => JSON.stringify(b)
-    const fieldsOf = (b: ApplyBlocker) => Object.keys(b).filter((k) => k !== "blocker")
+    const key = (b: ApplyBlocker) => JSON.stringify(b, (k, v: unknown) => (k === "detail" || k === "display" ? undefined : v))
+    const fieldsOf = (b: ApplyBlocker) => Object.keys(b).filter((k) => k !== "blocker" && k !== "detail")
     /** `base` with some fields taken from another blocker of its tag: one field alone, or any subset of them. */
     const mutate = (base: ApplyBlocker, alone: boolean): { blocker: ApplyBlocker; changed: string[] } => {
       const other = make[base.blocker]() as Record<string, unknown>
@@ -258,6 +300,23 @@ describe("stale labels tell different blockers apart (#2396 r4)", () => {
         checked++
       }
       expect(checked).toBeGreaterThan(1_500)
+    })
+
+    it("no Portuguese label or stale line carries the library's English (#2396 r6)", () => {
+      // The library's log sentences for the blockers that once carried them in `detail`.
+      const english = [LOG, "would share the folder", "rename one", "leaves no folder name", "changed since it was added", "can't be read"]
+      setLocale("pt-BR")
+      try {
+        for (let run = 0; run < 1_000; run++) {
+          const base = make[tags[run % tags.length]!]()
+          const after = mutate(base, false).blocker
+          const { name, date } = readers()
+          const words = [applyBlocker(m, base, name, { to: "/settings/locations" }).label, staleText(m, swap([base], [after]), name, date)]
+          for (const text of words) for (const phrase of english) expect(text, text).not.toContain(phrase)
+        }
+      } finally {
+        setLocale(DEFAULT_LOCALE)
+      }
     })
   })
 })

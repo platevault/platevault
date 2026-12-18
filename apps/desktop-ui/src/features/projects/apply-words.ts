@@ -50,7 +50,7 @@ export function applyBlocker(m: Messages, blocker: ApplyBlocker, sessionName: (i
     case "original_offline":
       return { label: m.apply_blocker_original_offline({ path: pathText(blocker.path) }), link: LOCATIONS }
     case "original_changed":
-      return { label: m.apply_blocker_original_changed({ path: pathText(blocker.path) }) }
+      return { label: blocker.change === "unreadable" ? m.apply_blocker_original_unreadable({ path: pathText(blocker.path) }) : m.apply_blocker_original_changed({ path: pathText(blocker.path) }) }
     case "pin_drift": {
       const kind = kindText(m, blocker.kind)
       const label = blocker.health === "missing" ? m.project_pin_missing({ kind }) : m.project_pin_changed({ kind })
@@ -59,7 +59,7 @@ export function applyBlocker(m: Messages, blocker: ApplyBlocker, sessionName: (i
     case "calibration_unsettled":
       return { label: m.view_blocker_unsettled({ name: sessionName(blocker.sessionId) }), link: sessionLink(blocker.sessionId) }
     case "folder_clash":
-      return { label: m.apply_blocker_folder_clash() }
+      return { label: folderClashText(m, blocker) }
     case "entry_name_refused":
       return { label: m.apply_blocker_entry_name({ name: blocker.name }) }
     case "leftovers_pending":
@@ -72,6 +72,18 @@ export function applyBlocker(m: Messages, blocker: ApplyBlocker, sessionName: (i
       return { label: m.apply_blocker_view_unreadable({ path: pathText(blocker.path) }) }
     case "session_not_ready":
       return { label: m.view_blocker_not_ready({ name: sessionName(blocker.sessionId) }), link: sessionLink(blocker.sessionId) }
+  }
+}
+
+/** A folder clash in words: the two groups sharing a folder, or the group or filter name that gives none. */
+function folderClashText(m: Messages, blocker: Extract<ApplyBlocker, { blocker: "folder_clash" }>): string {
+  switch (blocker.clash) {
+    case "shared_folder":
+      return m.apply_blocker_folder_clash({ name: blocker.name, other: blocker.other ?? "–" })
+    case "group_name":
+      return m.apply_blocker_group_folder_name({ name: blocker.name })
+    case "filter_name":
+      return m.apply_blocker_filter_folder_name({ name: blocker.name })
   }
 }
 
@@ -244,8 +256,9 @@ const REFUSAL: Record<PatchRefusal, (m: Messages) => string> = {
 
 /**
  * A blocker's identity, field by field, in the order a label adds them: the session's date, each coded field in words, the
- * count, the name, the file name, the full path, the detail (a folder clash's only field names both groups and the folder),
- * then the ids. Two blockers `staleDiff` tells apart differ in at least one of these.
+ * count, the names, the file name, the full path, the folder, then the ids and last the path's raw payload. Two blockers
+ * `staleDiff` tells apart differ in at least one of these. A `detail` is the library's English log line (the wire contract), so
+ * it is never shown and is no part of the identity; a folder clash's kind and an original's change already pick the label.
  */
 const BLOCKER_FACTS = everyField([
   fact("sessionId", (_, id, __, sessionDate) => sessionDate(id)),
@@ -260,14 +273,22 @@ const BLOCKER_FACTS = everyField([
   fact("reason", (m, reason) => reasonText(m, reason)),
   fact("count", (_, count) => formatCount(count)),
   fact("name", (_, name) => name),
+  fact("other", (_, other) => other),
   fact("path", (_, path) => pathText(path).split(/[\\/]/).pop() || null),
   fact("path", (_, path) => pathText(path)),
-  fact("detail", (_, detail) => detail || null),
+  fact("folder", (_, folder) => folder),
+  fact("clash", () => null),
+  fact("change", () => null),
+  fact("detail", () => null),
   fact("sessionId", (_, id) => id),
   fact("operationId", (_, id) => id),
   fact("profileId", (_, id) => id),
   fact("locationId", (_, id) => id),
+  fact("path", (_, path) => rawPath(path)),
 ])
+
+/** A path's payload as its encoding and hex units: what tells apart two paths that read the same. */
+const rawPath = (path: NativePathWire): string => `${path.encoding} ${path.payload.map((unit) => unit.toString(16)).join(" ")}`
 
 /** The blocker's facts in `BLOCKER_FACTS` order; `null` is a field this blocker doesn't have. */
 function blockerFacts(m: Messages, blocker: ApplyBlocker, sessionDate: (id: string) => string | null): (string | null)[] {
@@ -321,7 +342,13 @@ export type StaleReason =
   | { reason: "mode"; from: ApplyPreview_Serialize["mode"]; to: ApplyPreview_Serialize["mode"] }
   | { reason: "plan" }
 
-const itemKey = (item: StaleItem): string => (item.item === "path" ? `p:${pathText(item.path)}` : `b:${JSON.stringify(item.blocker)}`)
+/** A path by its `display` when that is lossless, else by its payload; a blocker by every field but its log-only `detail`. */
+const itemKey = (item: StaleItem): string =>
+  item.item === "path"
+    ? item.path.display.includes("\uFFFD")
+      ? `r:${item.path.encoding}:${item.path.payload.join(",")}`
+      : `p:${item.path.display}`
+    : `b:${JSON.stringify(item.blocker, (key, value: unknown) => (key === "detail" || key === "display" ? undefined : value))}`
 
 /** A part's reason when its members differ; one Set per side keeps this linear in the list sizes (10k entries). A reorder alone gives none. */
 function members(part: StalePart, before: readonly StaleItem[], after: readonly StaleItem[]): StaleReason[] {

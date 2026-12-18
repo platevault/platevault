@@ -69,7 +69,7 @@ use crate::{
     ApplyPreview, ApplyProgress, ApplyReport, ApplyRequest, ApplyStatus, ApplyStop, CorrectedField,
     CorrectedValue, EntryEvidence, EntryPlacement, EntrySource, ErrorResponse, ExpectedTree,
     FileIdentity, ForeignFile, ForeignItem, ForeignItemFailure, ForeignItemState, InputKind,
-    ItemReason, LibraryError, ManifestEntry, NativePath, PinHealth, PreviousItem,
+    ItemReason, LibraryError, ManifestEntry, NativePath, OriginalChange, PinHealth, PreviousItem,
     PreviousItemReview, Profile, ProfileKind, ReasonCode, Revision, SymlinkCapability,
     ViewFootprint, ViewManifest, ViewMode, ViewPlanEntry,
 };
@@ -1239,13 +1239,13 @@ fn choose_copies(
                 Ok(now) if files::same_file(&now, &copy.fingerprint) => {}
                 Ok(_) => blockers.push(ApplyBlocker::OriginalChanged {
                     path: source.path.clone(),
-                    detail: "changed since it was added to the Project".into(),
+                    change: OriginalChange::Changed,
                 }),
                 Err(error) => {
                     tracing::warn!(path = %path.display(), %error, "an original can't be read");
                     blockers.push(ApplyBlocker::OriginalChanged {
                         path: source.path.clone(),
-                        detail: "can't be read".into(),
+                        change: OriginalChange::Unreadable,
                     });
                 }
             }

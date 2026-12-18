@@ -7,9 +7,59 @@
 import type { InputKind, NativePathWire, ReasonCode, ViewMode } from "@/api/ipc"
 import type { Messages } from "@/lib/i18n"
 
-/** A native path as the OS shows it. */
+const hex = (n: number, width: number) => n.toString(16).toUpperCase().padStart(width, "0")
+
+/** UTF-8 bytes as text; a byte that starts no valid sequence reads `\xFE`. */
+function unixText(bytes: readonly number[]): string {
+  const strict = new TextDecoder("utf-8", { fatal: true })
+  let out = ""
+  for (let i = 0; i < bytes.length; ) {
+    const lead = bytes[i]!
+    const size = lead < 0x80 ? 1 : lead >= 0xc2 && lead <= 0xdf ? 2 : lead >= 0xe0 && lead <= 0xef ? 3 : lead >= 0xf0 && lead <= 0xf4 ? 4 : 0
+    let char: string | null = null
+    if (size > 0 && i + size <= bytes.length) {
+      try {
+        char = strict.decode(new Uint8Array(bytes.slice(i, i + size)))
+      } catch {
+        char = null
+      }
+    }
+    if (char === null) {
+      out += `\\x${hex(lead, 2)}`
+      i += 1
+    } else {
+      out += char
+      i += size
+    }
+  }
+  return out
+}
+
+/** UTF-16 units as text; an unpaired surrogate reads `\u{D800}`. */
+function windowsText(units: readonly number[]): string {
+  let out = ""
+  for (let i = 0; i < units.length; i++) {
+    const unit = units[i]!
+    const low = units[i + 1]
+    if (unit >= 0xd800 && unit <= 0xdbff && low !== undefined && low >= 0xdc00 && low <= 0xdfff) {
+      out += String.fromCharCode(unit, low)
+      i++
+    } else if (unit >= 0xd800 && unit <= 0xdfff) {
+      out += `\\u{${hex(unit, 4)}}`
+    } else {
+      out += String.fromCharCode(unit)
+    }
+  }
+  return out
+}
+
+/**
+ * A native path as the OS shows it, from its payload: the library's `display` swaps every byte or unit that is no text for
+ * U+FFFD, so `/\xFE` and `/\xFF` both read `/�`. Those are spelled as escapes instead, so two such paths never read the same.
+ */
 export function pathText(path: NativePathWire): string {
-  return path.display
+  if (!path.display.includes("\uFFFD")) return path.display
+  return path.encoding === "unix-bytes" ? unixText(path.payload) : windowsText(path.payload)
 }
 
 export function kindText(m: Messages, kind: InputKind): string {

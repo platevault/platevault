@@ -2999,8 +2999,11 @@ export type ApplyBlocker =
  *  (VSEL-AC-31, STO-FR-08).
  */
 { blocker: "original_offline"; path: NativePathWire; locationId: string } | 
-/**  A light original is missing or no longer matches its recorded basis. */
-{ blocker: "original_changed"; path: NativePathWire; detail: string } | 
+/**
+ *  A light original is missing, can't be read or no longer matches its
+ *  recorded basis.
+ */
+{ blocker: "original_changed"; path: NativePathWire; change: OriginalChange } | 
 /**
  *  A pinned calibration file changed or went missing; the pin stays and
  *  the session links to Reassign (D-W113). `path` names the first such
@@ -3009,8 +3012,12 @@ export type ApplyBlocker =
 { blocker: "pin_drift"; sessionId: string; kind: InputKind; path: NativePathWire | null; health: PinHealth } | 
 /**  A held session's calibration is no longer settled. */
 { blocker: "calibration_unsettled"; sessionId: string; kinds: InputKind[] } | 
-/**  Two groups or two filter values would share one folder. */
-{ blocker: "folder_clash"; detail: string } | 
+/**
+ *  Two groups would share one folder, or a group or filter name leaves
+ *  no folder name. `name` is the group or filter; for a shared folder
+ *  `other` is the second group and `folder` the folder both would use.
+ */
+{ blocker: "folder_clash"; clash: FolderClashKind; name: string; other: string | null; folder: string | null } | 
 /**
  *  An original's file name is not an entry name on every platform, such
  *  as the Windows device name `CON.fits` (STO-IMP-AC-08). The original
@@ -5546,6 +5553,15 @@ export type FlatRules = {
 	/**  0 is the same night only; the default 1 is the same or the next. */
 	windowNights: number,
 };
+
+/**  Which folder name [`ApplyBlocker::FolderClash`] refuses. */
+export type FolderClashKind = 
+/**  Two groups' folders would read the same, compared without case. */
+"shared_folder" | 
+/**  A group's name leaves no folder name. */
+"group_name" | 
+/**  A filter value leaves no folder name. */
+"filter_name";
 
 /**  One entry directly inside a browsed folder. */
 export type FolderEntry = {
@@ -8457,6 +8473,13 @@ export type OpticsSignature = {
 	focalLengthMm: string | null,
 	reducerId: string | null,
 };
+
+/**  What [`ApplyBlocker::OriginalChanged`] found. */
+export type OriginalChange = 
+/**  The bytes no longer match the basis recorded when it was added. */
+"changed" | 
+/**  The file is missing or can't be read. */
+"unreadable";
 
 /**  One corner of a [`PanelOutline`], in ICRS degrees. */
 export type OutlineCorner = {

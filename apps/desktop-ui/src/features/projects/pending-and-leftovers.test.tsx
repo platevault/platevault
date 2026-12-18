@@ -415,7 +415,7 @@ describe("Apply sheet: leftovers and kept files (VSEL-FR-14, VSEL-FR-21; J25 S7c
   })
 
   it("names the blocker a one-for-one replacement swapped, and compares once per pair of reads", async () => {
-    const changed = (name: string) => ({ blocker: "original_changed" as const, path: path(name), detail: "" })
+    const changed = (name: string) => ({ blocker: "original_changed" as const, path: path(name), change: "changed" as const })
     let reads = 0
     const client = (() => {
       host({ project_apply_preview: () => (reads++ === 0 ? { ...basePreview, blockers: [changed("old-light.fits")] } : { ...basePreview, desiredRevision: 5, basisDigest: "d2", blockers: [changed("new-light.fits")] }) })

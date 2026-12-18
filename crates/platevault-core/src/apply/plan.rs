@@ -47,8 +47,9 @@ use crate::layout::{self, name_key, COMPONENT_LIMIT};
 use crate::patched_copy::HeaderPatch;
 use crate::{
     ApplyBlocker, BasisGroup, BasisSession, CaptureMetadata, EntryInput, EntryName, EntryPlacement,
-    EntrySource, InputKind, InputRef, ManifestEntry, NativePath, ObservationFingerprint, PinTarget,
-    PinnedFile, ProjectBasis, Revision, SettledPin, ViewManifest, ViewMode,
+    EntrySource, FolderClashKind, InputKind, InputRef, ManifestEntry, NativePath,
+    ObservationFingerprint, PinTarget, PinnedFile, ProjectBasis, Revision, SettledPin,
+    ViewManifest, ViewMode,
 };
 
 /// Room a filter token may take in a light folder name, leaving the rest
@@ -195,11 +196,13 @@ impl Names {
                     .or_insert_with(|| raw.to_owned());
             }
         }
-        let clash =
-            |error: crate::LibraryError| ApplyBlocker::FolderClash { detail: error.to_string() };
         let mut filters = BTreeMap::new();
         let mut used = BTreeSet::new();
         for (key, raw) in &raws {
+            let clash = |error: crate::LibraryError| {
+                tracing::debug!(%error, "a filter value leaves no folder name");
+                unusable(FolderClashKind::FilterName, raw)
+            };
             let plain = layout::token("filter", raw, FILTER_ROOM).map_err(clash)?;
             let token = if used.contains(&name_key(&plain)) {
                 layout::token_suffixed("filter", raw, FILTER_ROOM).map_err(clash)?
@@ -279,19 +282,28 @@ fn group_folders(basis: &ProjectBasis) -> Result<BTreeMap<Uuid, Option<String>>,
     let mut folders = BTreeMap::new();
     let mut taken: BTreeMap<String, &str> = BTreeMap::new();
     for group in &basis.groups {
-        let folder = layout::group_folder(&basis.keywords, &group.name, group.panel)
-            .map_err(|error| ApplyBlocker::FolderClash { detail: error.to_string() })?;
+        let folder =
+            layout::group_folder(&basis.keywords, &group.name, group.panel).map_err(|error| {
+                tracing::debug!(%error, "a group name leaves no folder name");
+                unusable(FolderClashKind::GroupName, group.name.as_str())
+            })?;
         if let Some(other) = taken.insert(name_key(&folder), group.name.as_str()) {
             return Err(ApplyBlocker::FolderClash {
-                detail: format!(
-                    "the groups '{other}' and '{}' would share the folder {folder}; rename one",
-                    group.name.as_str()
-                ),
+                clash: FolderClashKind::SharedFolder,
+                name: other.to_owned(),
+                other: Some(group.name.as_str().to_owned()),
+                folder: Some(folder),
             });
         }
         folders.insert(group.id, Some(folder));
     }
     Ok(folders)
+}
+
+/// [`ApplyBlocker::FolderClash`] for a group or filter `name` that leaves no
+/// folder name.
+fn unusable(clash: FolderClashKind, name: &str) -> ApplyBlocker {
+    ApplyBlocker::FolderClash { clash, name: name.to_owned(), other: None, folder: None }
 }
 
 fn night_folder(night: Option<Date>, index: usize) -> String {
@@ -1216,7 +1228,13 @@ mod tests {
             ("Red Cat", vec![session(1, night, &[10], raw(5, &[50], night), SettledPin::Declined)]),
             ("Red_Cat", vec![session(2, night, &[11], raw(5, &[50], night), SettledPin::Declined)]),
         ]);
-        assert!(matches!(plan_paths(&layout), Err(ApplyBlocker::FolderClash { .. })));
+        let Err(ApplyBlocker::FolderClash { clash, name, other, folder }) = plan_paths(&layout)
+        else {
+            panic!("no folder clash");
+        };
+        assert_eq!(clash, FolderClashKind::SharedFolder);
+        assert_eq!((name.as_str(), other.as_deref()), ("Red Cat", Some("Red_Cat")));
+        assert_eq!(folder.as_deref(), Some("GROUP_Red-Cat"));
     }
 
     /// STO-IMP-AC-08: an original named after a Windows device is refused

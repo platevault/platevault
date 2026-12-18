@@ -62,16 +62,24 @@ pub enum ApplyBlocker {
     /// An original the build needs is on a location that is offline now
     /// (VSEL-AC-31, STO-FR-08).
     OriginalOffline { path: NativePath, location_id: Uuid },
-    /// A light original is missing or no longer matches its recorded basis.
-    OriginalChanged { path: NativePath, detail: String },
+    /// A light original is missing, can't be read or no longer matches its
+    /// recorded basis.
+    OriginalChanged { path: NativePath, change: OriginalChange },
     /// A pinned calibration file changed or went missing; the pin stays and
     /// the session links to Reassign (D-W113). `path` names the first such
     /// file, unless the catalog no longer records where it was.
     PinDrift { session_id: Uuid, kind: InputKind, path: Option<NativePath>, health: PinHealth },
     /// A held session's calibration is no longer settled.
     CalibrationUnsettled { session_id: Uuid, kinds: Vec<InputKind> },
-    /// Two groups or two filter values would share one folder.
-    FolderClash { detail: String },
+    /// Two groups would share one folder, or a group or filter name leaves
+    /// no folder name. `name` is the group or filter; for a shared folder
+    /// `other` is the second group and `folder` the folder both would use.
+    FolderClash {
+        clash: FolderClashKind,
+        name: String,
+        other: Option<String>,
+        folder: Option<String>,
+    },
     /// An original's file name is not an entry name on every platform, such
     /// as the Windows device name `CON.fits` (STO-IMP-AC-08). The original
     /// keeps its name and nothing is placed under it.
@@ -99,6 +107,30 @@ pub enum ApplyBlocker {
     /// bytes changed after review. Apply waits until it is Ready again
     /// (FR-034, VSEL-FR-12, LIB-FR-09; D-W100, D-W140).
     SessionNotReady { session_id: Uuid, readiness: SessionReadiness },
+}
+
+/// What [`ApplyBlocker::OriginalChanged`] found.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum OriginalChange {
+    /// The bytes no longer match the basis recorded when it was added.
+    Changed,
+    /// The file is missing or can't be read.
+    Unreadable,
+}
+
+/// Which folder name [`ApplyBlocker::FolderClash`] refuses.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum FolderClashKind {
+    /// Two groups' folders would read the same, compared without case.
+    SharedFolder,
+    /// A group's name leaves no folder name.
+    GroupName,
+    /// A filter value leaves no folder name.
+    FilterName,
 }
 
 /// Why no isolated patched copy can carry a recorded correction
@@ -195,7 +227,12 @@ impl ApplyBlocker {
                  read-only, so symlinks could let it change an original; use copies"
             ),
             Self::OriginalOffline { path, .. } => format!("{} is offline", path.display()),
-            Self::OriginalChanged { path, detail } => format!("{}: {detail}", path.display()),
+            Self::OriginalChanged { path, change: OriginalChange::Changed } => {
+                format!("{} changed since it was added to the Project", path.display())
+            }
+            Self::OriginalChanged { path, change: OriginalChange::Unreadable } => {
+                format!("{} can't be read", path.display())
+            }
             Self::PinDrift { session_id, kind, path: Some(path), health } => format!(
                 "session {session_id}: pinned {kind:?} file {} is {health:?}; reassign it",
                 path.display()
@@ -206,7 +243,19 @@ impl ApplyBlocker {
             Self::CalibrationUnsettled { session_id, kinds } => {
                 format!("session {session_id}: choose its {kinds:?} first")
             }
-            Self::FolderClash { detail } => detail.clone(),
+            Self::FolderClash { clash: FolderClashKind::SharedFolder, name, other, folder } => {
+                format!(
+                    "the groups '{name}' and '{}' would share the folder {}; rename one",
+                    other.as_deref().unwrap_or_default(),
+                    folder.as_deref().unwrap_or_default()
+                )
+            }
+            Self::FolderClash { clash: FolderClashKind::GroupName, name, .. } => {
+                format!("the group name '{name}' leaves no folder name")
+            }
+            Self::FolderClash { clash: FolderClashKind::FilterName, name, .. } => {
+                format!("the filter name '{name}' leaves no folder name")
+            }
             Self::EntryNameRefused { path, name } => {
                 format!("{}: '{name}' can't be an entry name on every platform", path.display())
             }
