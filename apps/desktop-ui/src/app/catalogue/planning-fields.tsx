@@ -11,6 +11,7 @@ import { useState } from "react"
 import type { LibraryPlanCriteria } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { FieldErrors } from "@/components/app/form-dialog"
+import { curveInvalid, type MoonAvoidance } from "@/components/domain/moon-curve"
 import { MoonLimitsDialog } from "@/components/domain/moon-limits"
 import { WhyGuidance } from "@/components/domain/why-guidance"
 import { CriteriaFilterBar } from "@/components/domain/plan-criteria-filter"
@@ -46,6 +47,7 @@ function Criteria({ initial, showErrors }: { initial: CriteriaDraft; showErrors:
 function FilterRow() {
   const m = useMessages()
   const [values, setValues] = useState(draftOf({ minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 60 }))
+  const [moon, setMoon] = useState<MoonAvoidance>(LIBRARY_CRITERIA.criteria.moon)
   return (
     <CriteriaFilterBar
       controls={null}
@@ -53,6 +55,7 @@ function FilterRow() {
       values={values}
       set={(patch) => setValues((v) => ({ ...v, ...patch }))}
       invalid={(field) => criteriaErrors(m, values)[field] !== undefined}
+      moon={{ label: m.criteria_moon(), values: moon, set: (band, field, value) => setMoon((v) => ({ ...v, [band]: { ...v[band], [field]: value } })), invalid: (band, field) => curveInvalid(moon[band])[field] }}
       active
       matchLabel={m.filter_bar_matches({ count: 3, n: "3" })}
       onClear={() => setValues(draftOf(null))}
@@ -65,7 +68,7 @@ export function PlanningFieldsCatalogue() {
   const [open, setOpen] = useState(false)
   const [criteriaOpen, setCriteriaOpen] = useState(false)
   return (
-    <ComponentSection components={["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog", "CriteriaFilterBar", "WhyGuidance"]} description={m.catalogue_planning_fields_desc()}>
+    <ComponentSection components={["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog", "MoonBandFields", "CriteriaFilterBar", "WhyGuidance"]} description={m.catalogue_planning_fields_desc()}>
       <div className="grid max-w-3xl gap-4">
         <Specimen caption={m.catalogue_planning_fields_empty()}>
           <Criteria initial={draftOf(null)} showErrors={false} />
