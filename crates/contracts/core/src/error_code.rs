@@ -528,6 +528,31 @@ pub enum ErrorCode {
     /// (062 contracts/sessions-groups-proposals.md `mosaic.revision_not_found`).
     #[serde(rename = "mosaic.revision_not_found")]
     MosaicRevisionNotFound,
+    /// A proposal ID is unknown
+    /// (062 contracts/sessions-groups-proposals.md `relation_proposal.not_found`).
+    #[serde(rename = "relation_proposal.not_found")]
+    RelationProposalNotFound,
+    /// A decision already exists for the proposal
+    /// (062 contracts/sessions-groups-proposals.md `relation_proposal.not_pending`).
+    #[serde(rename = "relation_proposal.not_pending")]
+    RelationProposalNotPending,
+    /// Evidence, a source head, or a subject revision changed
+    /// (062 contracts/sessions-groups-proposals.md `relation_proposal.stale`).
+    #[serde(rename = "relation_proposal.stale")]
+    RelationProposalStale,
+    /// Membership violates target, uniqueness, or supersession rules
+    /// (062 contracts/sessions-groups-proposals.md `relation_proposal.invalid_membership`).
+    #[serde(rename = "relation_proposal.invalid_membership")]
+    RelationProposalInvalidMembership,
+    /// Proposed lineage would contain a cycle
+    /// (062 contracts/sessions-groups-proposals.md `relation_proposal.lineage_cycle`).
+    #[serde(rename = "relation_proposal.lineage_cycle")]
+    RelationProposalLineageCycle,
+    /// A manual proposal omits a required missing-evidence code
+    /// (062 contracts/sessions-groups-proposals.md
+    /// `relation_proposal.manual_evidence_disclosure_incomplete`).
+    #[serde(rename = "relation_proposal.manual_evidence_disclosure_incomplete")]
+    RelationProposalManualEvidenceDisclosureIncomplete,
     /// A requested matching-settings revision does not exist
     /// (062 contracts/matching-settings.md `matching_settings.revision_not_found`).
     #[serde(rename = "matching_settings.revision_not_found")]
@@ -616,6 +641,28 @@ mod tests {
         assert_eq!(
             wire(ErrorCode::IdempotencyPayloadMismatch),
             r#""idempotency.payload_mismatch""#
+        );
+    }
+
+    #[test]
+    fn exact_wire_strings_for_relation_proposals() {
+        assert_eq!(wire(ErrorCode::RelationProposalNotFound), r#""relation_proposal.not_found""#);
+        assert_eq!(
+            wire(ErrorCode::RelationProposalNotPending),
+            r#""relation_proposal.not_pending""#
+        );
+        assert_eq!(
+            wire(ErrorCode::RelationProposalManualEvidenceDisclosureIncomplete),
+            r#""relation_proposal.manual_evidence_disclosure_incomplete""#
+        );
+        assert_eq!(wire(ErrorCode::RelationProposalStale), r#""relation_proposal.stale""#);
+        assert_eq!(
+            wire(ErrorCode::RelationProposalInvalidMembership),
+            r#""relation_proposal.invalid_membership""#
+        );
+        assert_eq!(
+            wire(ErrorCode::RelationProposalLineageCycle),
+            r#""relation_proposal.lineage_cycle""#
         );
     }
 

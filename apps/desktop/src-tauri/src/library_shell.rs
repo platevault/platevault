@@ -141,6 +141,7 @@ macro_rules! library_commands {
             ipc::library_list_sessions,
             ipc::library_trashed_assets,
             ipc::library_session,
+            ipc::library_session_duplicates,
             ipc::library_session_update,
             ipc::library_preview_metadata,
             ipc::library_confirm_metadata,
@@ -205,6 +206,7 @@ macro_rules! library_commands {
             crate::commands::project_progress::project_progress,
             // project inputs (065 PRJ-FR-07/08/27/29/31, 066 VSEL-FR-02/10/15)
             crate::commands::project_inputs::project_inputs,
+            crate::commands::project_inputs::project_holding_session,
             crate::commands::project_picker::project_session_picker,
             crate::commands::project_inputs::project_add_sessions,
             crate::commands::project_inputs::project_remove_sessions,
@@ -289,6 +291,8 @@ macro_rules! library_commands {
             crate::commands::calibration_inputs::calibration_input,
             crate::commands::calibration_inputs::calibration_review_adoption,
             crate::commands::calibration_inputs::calibration_adopt,
+            crate::commands::calibration_inputs::calibration_review_own_copy_trash,
+            crate::commands::calibration_inputs::calibration_trash_own_copy,
             crate::commands::calibration_inputs::calibration_list_adoptions,
             crate::commands::calibration_inputs::calibration_custody_facts,
             crate::commands::session_calibration::calibration_needs,
@@ -297,6 +301,7 @@ macro_rules! library_commands {
             crate::commands::session_calibration::calibration_decline,
             crate::commands::session_calibration::calibration_hide_master,
             crate::commands::session_calibration::calibration_better_matches,
+            crate::commands::session_calibration::calibration_candidates,
             crate::commands::session_calibration::calibration_restore_master,
             crate::commands::session_calibration::calibration_add_master_version,
             crate::commands::session_calibration::calibration_master_versions,
@@ -310,6 +315,7 @@ macro_rules! library_commands {
             crate::commands::calibration_process::calibration_raws_retirement,
             // frame-type suggestion (053)
             crate::commands::frame_type_suggestion::suggest_frame_type,
+            crate::commands::frame_type_suggestion::apply_frame_type_suggestion,
             // profiles
             crate::commands::profiles::prepare_profiles,
             crate::commands::profiles::prepare_profile_create,
@@ -374,8 +380,6 @@ macro_rules! library_commands {
             crate::commands::observing_plans::planning_save_site,
             crate::commands::observing_plans::planning_set_default_site,
             crate::commands::observing_plans::planning_remove_site,
-            crate::commands::observing_plans::planning_home_criteria,
-            crate::commands::observing_plans::planning_save_home_criteria,
             crate::commands::observing_plans::planning_reminder_lead_time,
             crate::commands::observing_plans::planning_save_reminder_lead_time,
             crate::commands::observing_plans::planning_compute_windows,
@@ -605,6 +609,10 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
         desktop_services::channels::Latest::new(devices.subscribe()),
         |_, error| tracing::error!(%error, "import devices event not delivered"),
     ));
+    // Every audited settings save announces its Activity row after its commit,
+    // whichever command or core path made it.
+    let activity_events = ActivityEvents::emitting(app.handle().clone());
+    library.catalog().on_settings_edit(activity_events.sink());
     app.manage(library);
     app.manage(trash);
     app.manage(output_watch);
@@ -613,7 +621,7 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     // Apply's waiting event and Close's Stop (069 PREP-FR-18, 071 STO-FR-08).
     app.manage(ApplyEvents::emitting(app.handle().clone()));
     app.manage(CloseRuns::default());
-    app.manage(ActivityEvents::emitting(app.handle().clone()));
+    app.manage(activity_events);
     // The menu bar and tray; Quit asks first while work runs (D-W157).
     crate::native_shell_surfaces::install(app.handle())?;
     // The launch splash's stages and its dismissal on boot-ready (057).

@@ -33,9 +33,14 @@ impl Catalog {
         frame_type: NamingFrameType,
         template: Option<&str>,
     ) -> Result<()> {
-        write_txn!(self, |conn| {
-            write_override(conn, frame_type, template).await?;
-        });
+        audited_write!(
+            self,
+            &crate::settings_audit::NAMING,
+            crate::settings_audit::naming_snapshot,
+            |conn| {
+                write_override(conn, frame_type, template).await?;
+            }
+        );
         Ok(())
     }
 
@@ -44,9 +49,14 @@ impl Catalog {
     /// # Errors
     /// `PersistenceFailure` when the write cannot commit.
     pub async fn clear_naming_overrides(&self) -> Result<()> {
-        write_txn!(self, |conn| {
-            sqlx::query("DELETE FROM naming_templates").execute(&mut *conn).await?;
-        });
+        audited_write!(
+            self,
+            &crate::settings_audit::NAMING,
+            crate::settings_audit::naming_snapshot,
+            |conn| {
+                sqlx::query("DELETE FROM naming_templates").execute(&mut *conn).await?;
+            }
+        );
         Ok(())
     }
 }

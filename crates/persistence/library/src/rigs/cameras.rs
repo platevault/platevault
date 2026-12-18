@@ -96,28 +96,37 @@ impl Catalog {
         submission: Option<&crate::Submission>,
     ) -> Result<Vec<Camera>> {
         let edits = normalized(cameras)?;
-        let saved = submitted_txn!(self, submission, |conn| {
-            let mut all: BTreeMap<Uuid, Camera> =
-                load_cameras(conn).await?.into_iter().map(|camera| (camera.id, camera)).collect();
-            let mut saved = Vec::with_capacity(edits.len());
-            for edit in edits {
-                let current = all.get(&edit.id).map(|camera| db_revision(camera.revision));
-                if current.is_none() {
-                    super::refuse_deleted(conn, edit.id).await?;
+        let saved = audited_submitted_write!(
+            self,
+            submission,
+            &crate::settings_audit::EQUIPMENT,
+            crate::settings_audit::equipment_snapshot,
+            |conn| {
+                let mut all: BTreeMap<Uuid, Camera> = load_cameras(conn)
+                    .await?
+                    .into_iter()
+                    .map(|camera| (camera.id, camera))
+                    .collect();
+                let mut saved = Vec::with_capacity(edits.len());
+                for edit in edits {
+                    let current = all.get(&edit.id).map(|camera| db_revision(camera.revision));
+                    if current.is_none() {
+                        super::refuse_deleted(conn, edit.id).await?;
+                    }
+                    let expected = (edit.revision > 0).then_some(edit.revision);
+                    let next = next_revision(edit.id, current.transpose()?, expected, "camera")?;
+                    let camera = Camera { revision: next, ..edit };
+                    all.insert(camera.id, camera.clone());
+                    saved.push(camera);
                 }
-                let expected = (edit.revision > 0).then_some(edit.revision);
-                let next = next_revision(edit.id, current.transpose()?, expected, "camera")?;
-                let camera = Camera { revision: next, ..edit };
-                all.insert(camera.id, camera.clone());
-                saved.push(camera);
+                let saved_ids: BTreeSet<_> = saved.iter().map(|camera| camera.id).collect();
+                all.retain(|id, _| !saved_ids.contains(id));
+                let stored: Vec<_> = all.into_values().collect();
+                Camera::validate_all(&saved, &stored)?;
+                write_cameras(conn, &saved).await?;
+                saved
             }
-            let saved_ids: BTreeSet<_> = saved.iter().map(|camera| camera.id).collect();
-            all.retain(|id, _| !saved_ids.contains(id));
-            let stored: Vec<_> = all.into_values().collect();
-            Camera::validate_all(&saved, &stored)?;
-            write_cameras(conn, &saved).await?;
-            saved
-        });
+        );
         Ok(saved)
     }
 

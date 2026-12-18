@@ -545,6 +545,10 @@ pub struct Project {
     pub rig_ids: Vec<Uuid>,
     /// In order.
     pub goals: Vec<ProjectGoal>,
+    /// The planning criteria this Project plans under, with each field's
+    /// source: its overrides over the library default (D-W175).
+    #[cfg_attr(feature = "wire", specta(type = crate::plan_criteria_ts::Effective))]
+    pub plan_criteria: crate::EffectivePlanCriteria,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -559,6 +563,15 @@ pub struct ProjectSummary {
     pub subjects: Vec<String>,
     pub rig_count: u64,
     pub goal_count: u64,
+}
+
+/// A Project that holds a session, of any lifecycle.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct HoldingProject {
+    pub id: Uuid,
+    pub name: String,
 }
 
 /// A derived candidate session: its confirmed Target is the subject's Target and

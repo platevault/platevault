@@ -26,11 +26,16 @@ impl Catalog {
         input.validate()?;
         let id = Uuid::new_v4();
         let at = now()?;
-        write_txn!(self, |conn| {
-            refuse_duplicate(conn, id, input).await?;
-            insert_profile(conn, id, input, &at).await?;
-            load_profile(conn, id).await
-        })
+        audited_write!(
+            self,
+            &crate::settings_audit::PROFILES,
+            crate::settings_audit::profiles_snapshot,
+            |conn| {
+                refuse_duplicate(conn, id, input).await?;
+                insert_profile(conn, id, input, &at).await?;
+                load_profile(conn, id).await
+            }
+        )
     }
 
     /// Record each detected application as a profile with no launch
@@ -46,35 +51,40 @@ impl Catalog {
         detected: &[DetectedApplication],
     ) -> Result<Vec<Profile>> {
         let at = now()?;
-        write_txn!(self, |conn| {
-            let mut added = Vec::new();
-            for app in detected {
-                let input = ProfileInput {
-                    name: app.name.clone(),
-                    kind: app.kind,
-                    executable: Some(app.executable.clone()),
-                    args: Vec::new(),
-                    capability_evidence: CapabilityEvidence::default(),
-                };
-                let id = Uuid::new_v4();
-                // A detection that can't be a profile, or that the user's own
-                // profiles already cover, is not an error.
-                let skipped = match input.validate() {
-                    Ok(()) => match refuse_duplicate(conn, id, &input).await {
-                        Ok(()) => false,
-                        Err(error) if error.code() == LibraryErrorCode::InvalidInput => true,
-                        Err(error) => return Err(error),
-                    },
-                    Err(_) => true,
-                };
-                if skipped {
-                    continue;
+        audited_write!(
+            self,
+            &crate::settings_audit::PROFILES,
+            crate::settings_audit::profiles_snapshot,
+            |conn| {
+                let mut added = Vec::new();
+                for app in detected {
+                    let input = ProfileInput {
+                        name: app.name.clone(),
+                        kind: app.kind,
+                        executable: Some(app.executable.clone()),
+                        args: Vec::new(),
+                        capability_evidence: CapabilityEvidence::default(),
+                    };
+                    let id = Uuid::new_v4();
+                    // A detection that can't be a profile, or that the user's own
+                    // profiles already cover, is not an error.
+                    let skipped = match input.validate() {
+                        Ok(()) => match refuse_duplicate(conn, id, &input).await {
+                            Ok(()) => false,
+                            Err(error) if error.code() == LibraryErrorCode::InvalidInput => true,
+                            Err(error) => return Err(error),
+                        },
+                        Err(_) => true,
+                    };
+                    if skipped {
+                        continue;
+                    }
+                    insert_profile(conn, id, &input, &at).await?;
+                    added.push(load_profile(conn, id).await?);
                 }
-                insert_profile(conn, id, &input, &at).await?;
-                added.push(load_profile(conn, id).await?);
+                Ok(added)
             }
-            Ok(added)
-        })
+        )
     }
 
     /// Replace a profile at `expected`. A Project keeps naming the profile by
@@ -91,36 +101,41 @@ impl Catalog {
     ) -> Result<Profile> {
         input.validate()?;
         let at = now()?;
-        write_txn!(self, |conn| {
-            let current = load_profile(conn, id).await?;
-            require_revision(id, current.revision, expected)?;
-            refuse_duplicate(conn, id, input).await?;
-            // The input proof qualifies the launch it was observed on: another
-            // executable or other arguments keep none of the old Input proofs.
-            // Only a proof this update adds is evidence for the new launch;
-            // removing proofs or relabelling the behaviour observes nothing.
-            let launch_changed =
-                current.executable != input.executable || current.args != input.args;
-            let evidence = if launch_changed {
-                renewed_for_launch(&current.capability_evidence, &input.capability_evidence)
-            } else {
-                input.capability_evidence.clone()
-            };
-            sqlx::query(
-                "UPDATE profiles SET name = ?2, kind = ?3, executable = ?4, args = ?5, \
+        audited_write!(
+            self,
+            &crate::settings_audit::PROFILES,
+            crate::settings_audit::profiles_snapshot,
+            |conn| {
+                let current = load_profile(conn, id).await?;
+                require_revision(id, current.revision, expected)?;
+                refuse_duplicate(conn, id, input).await?;
+                // The input proof qualifies the launch it was observed on: another
+                // executable or other arguments keep none of the old Input proofs.
+                // Only a proof this update adds is evidence for the new launch;
+                // removing proofs or relabelling the behaviour observes nothing.
+                let launch_changed =
+                    current.executable != input.executable || current.args != input.args;
+                let evidence = if launch_changed {
+                    renewed_for_launch(&current.capability_evidence, &input.capability_evidence)
+                } else {
+                    input.capability_evidence.clone()
+                };
+                sqlx::query(
+                    "UPDATE profiles SET name = ?2, kind = ?3, executable = ?4, args = ?5, \
                  capability_evidence = ?6, revision = revision + 1, updated_at = ?7 WHERE id = ?1",
-            )
-            .bind(id.to_string())
-            .bind(input.name.trim())
-            .bind(to_text(&input.kind)?)
-            .bind(input.executable.as_ref().map(to_json).transpose()?)
-            .bind(to_json(&input.args)?)
-            .bind(to_json(&evidence)?)
-            .bind(&at)
-            .execute(&mut *conn)
-            .await?;
-            load_profile(conn, id).await
-        })
+                )
+                .bind(id.to_string())
+                .bind(input.name.trim())
+                .bind(to_text(&input.kind)?)
+                .bind(input.executable.as_ref().map(to_json).transpose()?)
+                .bind(to_json(&input.args)?)
+                .bind(to_json(&evidence)?)
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+                load_profile(conn, id).await
+            }
+        )
     }
 
     /// Delete a profile no Project names (PREP-FR-02).
@@ -130,27 +145,32 @@ impl Catalog {
     /// `InvalidInput` on field `profile` while a Project's View still opens
     /// in it.
     pub async fn delete_profile(&self, id: Uuid, expected: Revision) -> Result<()> {
-        write_txn!(self, |conn| {
-            let current = load_profile(conn, id).await?;
-            require_revision(id, current.revision, expected)?;
-            let used: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM projects WHERE profile_id = ?1")
+        audited_write!(
+            self,
+            &crate::settings_audit::PROFILES,
+            crate::settings_audit::profiles_snapshot,
+            |conn| {
+                let current = load_profile(conn, id).await?;
+                require_revision(id, current.revision, expected)?;
+                let used: i64 =
+                    sqlx::query_scalar("SELECT count(*) FROM projects WHERE profile_id = ?1")
+                        .bind(id.to_string())
+                        .fetch_one(&mut *conn)
+                        .await?;
+                if used > 0 {
+                    return Err(LibraryError::invalid_field(
+                        "profile",
+                        format!("{used} Project(s) still open their View in {}", current.name),
+                    )
+                    .concerning(id));
+                }
+                sqlx::query("DELETE FROM profiles WHERE id = ?1")
                     .bind(id.to_string())
-                    .fetch_one(&mut *conn)
+                    .execute(&mut *conn)
                     .await?;
-            if used > 0 {
-                return Err(LibraryError::invalid_field(
-                    "profile",
-                    format!("{used} Project(s) still open their View in {}", current.name),
-                )
-                .concerning(id));
+                Ok(())
             }
-            sqlx::query("DELETE FROM profiles WHERE id = ?1")
-                .bind(id.to_string())
-                .execute(&mut *conn)
-                .await?;
-            Ok(())
-        })
+        )
     }
 
     /// # Errors

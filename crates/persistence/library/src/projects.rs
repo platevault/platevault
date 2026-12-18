@@ -16,11 +16,11 @@ use platevault_model::{
     validate_subjects, ApplicableQuality, Asset, AssetReference, Availability, CaptureInclusion,
     CaptureMetadata, ColorKind, DeadlineRule, DuplicateRequest, EntrySource, ExclusionBasis,
     GoalIdentity, GoalInput, GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput,
-    InclusionBasis, LibraryError, MeasurementMethod, MeasurementOutcome, MeasurementRecord,
-    MetricId, MetricState, MetricValue, Microseconds, Project, ProjectCandidate, ProjectDesired,
-    ProjectGoal, ProjectInput, ProjectQuery, ProjectSubject, ProjectSuggestion, ProjectSummary,
-    ProjectViewSettings, QualityCriterion, RecordValidity, ReferenceEntry, ReferenceKind, Revision,
-    SubjectDeadline, SubjectInput, Units,
+    HoldingProject, InclusionBasis, LibraryError, MeasurementMethod, MeasurementOutcome,
+    MeasurementRecord, MetricId, MetricState, MetricValue, Microseconds, Project, ProjectCandidate,
+    ProjectDesired, ProjectGoal, ProjectInput, ProjectQuery, ProjectSubject, ProjectSuggestion,
+    ProjectSummary, ProjectViewSettings, QualityCriterion, RecordValidity, ReferenceEntry,
+    ReferenceKind, Revision, SubjectDeadline, SubjectInput, Units,
 };
 
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -263,6 +263,31 @@ impl Catalog {
         read_project_summaries(&mut conn, query, || async {}).await
     }
 
+    /// Every Project holding `session_id`, whatever its lifecycle, in name then
+    /// id order: one indexed read of `project_sessions`, never capped.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn projects_holding_session(&self, session_id: Uuid) -> Result<Vec<HoldingProject>> {
+        let mut conn = self.reader().await?;
+        sqlx::query(
+            "SELECT p.id, p.name FROM project_sessions ps \
+             JOIN projects p ON p.id = ps.project_id \
+             WHERE ps.session_id = ?1 ORDER BY p.name, p.id",
+        )
+        .bind(session_id.to_string())
+        .fetch_all(&mut *conn)
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(HoldingProject {
+                id: parse_uuid(&row.try_get::<String, _>("id")?)?,
+                name: row.try_get("name")?,
+            })
+        })
+        .collect()
+    }
+
     /// The Project's candidates, derived now: every current session whose Target
     /// counts as confirmed and is a subject's Target, and whose confirmed rig is a
     /// Project rig, with its frames outside the Trash, whether the Project holds it
@@ -375,32 +400,37 @@ impl Catalog {
         let id = input.id.unwrap_or_else(Uuid::new_v4);
         require_user_template(id)?;
         let goals: Vec<GoalSpec> = input.goals.iter().map(GoalSpec::normalized).collect();
-        let saved = write_txn!(self, |conn| {
-            let current: Option<i64> =
-                sqlx::query_scalar("SELECT revision FROM goal_templates WHERE id = ?1")
-                    .bind(id.to_string())
-                    .fetch_optional(&mut *conn)
-                    .await?;
-            let next = match (input.id, current) {
-                (None, _) => 1,
-                (Some(_), current) => next_revision(id, current, expected, "goal template")?,
-            };
-            sqlx::query(
-                "INSERT INTO goal_templates (id, name, goals, revision, updated_at, deadline) \
+        let saved = audited_write!(
+            self,
+            &crate::settings_audit::GOAL_TEMPLATES,
+            crate::settings_audit::goal_templates_snapshot,
+            |conn| {
+                let current: Option<i64> =
+                    sqlx::query_scalar("SELECT revision FROM goal_templates WHERE id = ?1")
+                        .bind(id.to_string())
+                        .fetch_optional(&mut *conn)
+                        .await?;
+                let next = match (input.id, current) {
+                    (None, _) => 1,
+                    (Some(_), current) => next_revision(id, current, expected, "goal template")?,
+                };
+                sqlx::query(
+                    "INSERT INTO goal_templates (id, name, goals, revision, updated_at, deadline) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (id) DO UPDATE SET \
                  name = excluded.name, goals = excluded.goals, revision = excluded.revision, \
                  updated_at = excluded.updated_at, deadline = excluded.deadline",
-            )
-            .bind(id.to_string())
-            .bind(input.name.trim())
-            .bind(to_json(&goals)?)
-            .bind(db_revision(next)?)
-            .bind(now()?)
-            .bind(input.deadline.as_ref().map(to_json).transpose()?)
-            .execute(&mut *conn)
-            .await?;
-            load_template(conn, id).await?
-        });
+                )
+                .bind(id.to_string())
+                .bind(input.name.trim())
+                .bind(to_json(&goals)?)
+                .bind(db_revision(next)?)
+                .bind(now()?)
+                .bind(input.deadline.as_ref().map(to_json).transpose()?)
+                .execute(&mut *conn)
+                .await?;
+                load_template(conn, id).await?
+            }
+        );
         Ok(saved)
     }
 
@@ -411,22 +441,27 @@ impl Catalog {
     /// for a stale revision.
     pub async fn delete_goal_template(&self, id: Uuid, expected: Revision) -> Result<()> {
         require_user_template(id)?;
-        write_txn!(self, |conn| {
-            let current: Option<i64> =
-                sqlx::query_scalar("SELECT revision FROM goal_templates WHERE id = ?1")
+        audited_write!(
+            self,
+            &crate::settings_audit::GOAL_TEMPLATES,
+            crate::settings_audit::goal_templates_snapshot,
+            |conn| {
+                let current: Option<i64> =
+                    sqlx::query_scalar("SELECT revision FROM goal_templates WHERE id = ?1")
+                        .bind(id.to_string())
+                        .fetch_optional(&mut *conn)
+                        .await?;
+                let current = current
+                    .map(revision)
+                    .transpose()?
+                    .ok_or_else(|| LibraryError::NotFound(format!("goal template {id}")))?;
+                require_revision(id, current, expected)?;
+                sqlx::query("DELETE FROM goal_templates WHERE id = ?1")
                     .bind(id.to_string())
-                    .fetch_optional(&mut *conn)
+                    .execute(&mut *conn)
                     .await?;
-            let current = current
-                .map(revision)
-                .transpose()?
-                .ok_or_else(|| LibraryError::NotFound(format!("goal template {id}")))?;
-            require_revision(id, current, expected)?;
-            sqlx::query("DELETE FROM goal_templates WHERE id = ?1")
-                .bind(id.to_string())
-                .execute(&mut *conn)
-                .await?;
-        });
+            }
+        );
         Ok(())
     }
 }
@@ -1002,6 +1037,7 @@ pub async fn load_project(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
         subjects: load_subjects(conn, id).await?,
         rig_ids: rig_ids.iter().map(|rig| parse_uuid(rig)).collect::<Result<_>>()?,
         goals: goal_rows(conn, id).await?.into_iter().map(|row| row.goal).collect(),
+        plan_criteria: crate::plan_criteria::read_project_for_display(conn, id).await?.effective,
     })
 }
 

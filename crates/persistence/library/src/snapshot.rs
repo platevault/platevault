@@ -8,17 +8,17 @@
 //! commit's rows with another's.
 
 use platevault_model::{
-    Equipment, HomeCriteria, LibraryPlanCriteria, MeasurementMethod, MyTargetMarks, ObservingSite,
-    Project, ProjectDesired, ProjectPlanCriteria, ProjectQuery, ProjectSummary, Revision,
-    RigFilters, TargetRecord, WorkflowSettings,
+    EffectivePlanCriteria, Equipment, LibraryPlanCriteria, MeasurementMethod, MyTargetMarks,
+    ObservingSite, PlanCriteriaValues, Project, ProjectDesired, ProjectPlanCriteria, ProjectQuery,
+    ProjectSummary, Revision, RigFilters, TargetRecord, WorkflowSettings,
 };
 use sqlx::{Sqlite, Transaction};
 use time::Date;
 use uuid::Uuid;
 
-use crate::plan_criteria::{read_library, read_project, require_project};
+use crate::plan_criteria::{effective_in, read_library, read_project, require_project};
 use crate::planning::{
-    calendar_inputs_in, load_default_site, load_home_criteria, load_site, CalendarInputs,
+    calendar_inputs_in, load_default_site, load_planned_targets, load_site, CalendarInputs,
 };
 use crate::project_inputs::read_desired;
 use crate::projects::{
@@ -65,16 +65,6 @@ impl ReadSnapshot {
         calendar_inputs_in(&mut self.tx, first, last, || async {}).await
     }
 
-    /// As [`Catalog::home_basis`].
-    ///
-    /// # Errors
-    /// As [`Catalog::home_basis`].
-    pub async fn home_basis(&mut self) -> Result<(Option<ObservingSite>, HomeCriteria)> {
-        let site = load_default_site(&mut self.tx).await?;
-        let criteria = load_home_criteria(&mut self.tx).await?;
-        Ok((site, criteria))
-    }
-
     /// As [`Catalog::default_site`].
     ///
     /// # Errors
@@ -89,14 +79,6 @@ impl ReadSnapshot {
     /// As [`Catalog::site`].
     pub async fn site(&mut self, id: Uuid) -> Result<ObservingSite> {
         load_site(&mut self.tx, id).await
-    }
-
-    /// Home's stored criteria, as [`Catalog::home_basis`] reads them.
-    ///
-    /// # Errors
-    /// `PersistenceFailure` when the recorded criteria cannot be read.
-    pub async fn home_criteria(&mut self) -> Result<HomeCriteria> {
-        load_home_criteria(&mut self.tx).await
     }
 
     /// Every open Project's id in name order, with `target_id` as a subject
@@ -172,6 +154,18 @@ impl ReadSnapshot {
         load_target(&mut self.tx, id).await
     }
 
+    /// As [`Catalog::planned_targets`].
+    ///
+    /// # Errors
+    /// As [`Catalog::planned_targets`].
+    pub async fn planned_targets(
+        &mut self,
+        first: Date,
+        last: Date,
+    ) -> Result<std::collections::BTreeMap<Date, Vec<Uuid>>> {
+        load_planned_targets(&mut self.tx, first, last).await
+    }
+
     /// As [`Catalog::my_target_marks`].
     ///
     /// # Errors
@@ -188,12 +182,32 @@ impl ReadSnapshot {
         read_workflow_settings(&mut self.tx).await
     }
 
+    /// As [`Catalog::effective_plan_criteria`].
+    ///
+    /// # Errors
+    /// As [`Catalog::effective_plan_criteria`].
+    pub async fn effective_plan_criteria(
+        &mut self,
+        project: Option<Uuid>,
+        request: Option<&PlanCriteriaValues>,
+    ) -> Result<EffectivePlanCriteria> {
+        effective_in(&mut self.tx, project, request).await
+    }
+
     /// As [`Catalog::library_plan_criteria`].
     ///
     /// # Errors
     /// As [`Catalog::library_plan_criteria`].
     pub async fn library_plan_criteria(&mut self) -> Result<LibraryPlanCriteria> {
         read_library(&mut self.tx).await
+    }
+
+    /// As [`Catalog::library_plan_criteria_revision`].
+    ///
+    /// # Errors
+    /// As [`Catalog::library_plan_criteria_revision`].
+    pub async fn library_plan_criteria_revision(&mut self) -> Result<Revision> {
+        crate::plan_criteria::library_revision(&mut self.tx).await
     }
 
     /// As [`Catalog::project_plan_criteria`].
