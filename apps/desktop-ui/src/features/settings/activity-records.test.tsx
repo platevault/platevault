@@ -108,6 +108,21 @@ describe("Activity audit records", () => {
   )
 
   it(
+    "lists only one Project's rows with ?project= and clears the scope",
+    async () => {
+      serve(feed)
+      const user = renderAt("/activity?project=p1")
+      await screen.findByText(/· NGC 7000$/)
+      expect(screen.queryByText(/· Naming$/)).toBeNull()
+      expect(screen.queryByText(/· Lookup$/)).toBeNull()
+      await user.click(screen.getByRole("button", { name: "Clear Project" }))
+      await listed()
+      expect(screen.queryByRole("button", { name: "Clear Project" })).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
     "narrows the list to the search text",
     async () => {
       serve(feed)

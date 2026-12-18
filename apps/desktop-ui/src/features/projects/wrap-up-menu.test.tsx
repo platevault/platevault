@@ -489,3 +489,15 @@ describe("Reopen on a locked Project (J12 S1)", { timeout: TEST_MS }, () => {
     expect(screen.queryByRole("menuitem", { name: m.wrapup_action() })).toBeNull()
   })
 })
+
+describe("History on an archived Project (J13 S12)", { timeout: TEST_MS }, () => {
+  it("opens Activity scoped to the Project from the Project menu", async () => {
+    const user = userEvent.setup()
+    host({ project_list: () => [{ ...summary, lifecycle: "archived" }], project_wrap_up_status: () => ({ ...status, lifecycle: "archived", current: null }) })
+    const { history } = renderAt(`/projects/${P}`)
+    await user.click(await screen.findByRole("button", { name: m.project_noun() }))
+    await user.click(await screen.findByRole("menuitem", { name: m.activity_history() }))
+    await waitFor(() => expect(history.location.pathname).toBe("/activity"))
+    expect(history.location.search).toContain(`project=${P}`)
+  })
+})

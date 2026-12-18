@@ -139,7 +139,7 @@ export const ROUTE_SEARCH = {
   "/targets": TARGETS_SEARCH,
   "/targets/$targetId": TARGETS_SEARCH,
   "/calibration": { master: text },
-  "/activity": { issues },
+  "/activity": { issues, project: text },
   "/settings": {},
   "/settings/appearance": {},
   "/settings/help": {},

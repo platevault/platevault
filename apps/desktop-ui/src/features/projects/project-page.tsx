@@ -20,7 +20,7 @@
  */
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
-import { Copy, FolderKanban, Pencil, RefreshCw, Telescope } from "lucide-react"
+import { Copy, FolderKanban, History, Pencil, RefreshCw, Telescope } from "lucide-react"
 import { type ReactNode, useEffect, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -207,6 +207,7 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, wrapUp: Wrap
     icon: Telescope,
     run: () => void navigate({ to: "/targets", search: { project: header.id, rig: "project", view: "planned", ...(planningSite ? { site: planningSite } : {}) } }),
   }
+  const history: Action = { id: "history", label: m.activity_history(), icon: History, run: () => void navigate({ to: "/activity", search: { project: header.id } }) }
   const closedAt = snapshot.data?.takenAt ?? null
   const desired = inputs.data?.desired
   const tabs: PageViews["items"] = [
@@ -221,7 +222,7 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, wrapUp: Wrap
     actions: locked ? [] : [planner, apply],
     menu: {
       label: m.project_noun(),
-      items: withIssueItems(m, [edit, ...(record.state === "failed" ? [{ id: "retry-record", label: m.verb_retry(), run: async () => void (await record.retry()) }] : []), duplicate, ...(wrapUp.item ? [wrapUp.item] : [])], issues.of(header.id), issues.callbacks),
+      items: withIssueItems(m, [edit, ...(record.state === "failed" ? [{ id: "retry-record", label: m.verb_retry(), run: async () => void (await record.retry()) }] : []), duplicate, history, ...(wrapUp.item ? [wrapUp.item] : [])], issues.of(header.id), issues.callbacks),
     },
     notice: locked
       ? {
