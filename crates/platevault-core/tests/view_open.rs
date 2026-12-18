@@ -138,6 +138,43 @@ async fn a_ready_view_opens_in_the_chosen_application() {
     assert_eq!(seen[0].args, ["--dir", view.as_str(), "two words"]);
 }
 
+/// The handoff decision: an executable replaced after Apply keeps no
+/// read-only proof, so the View linking originals no longer opens, a save
+/// echoing the old proof (a rename) restores none, and a missing executable
+/// proves nothing either. A new Symlinks Apply is refused the same way.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_replaced_executable_does_not_open_a_view_linking_originals() {
+    let bin = tempfile::tempdir().unwrap();
+    let program = executable(bin.path());
+    let (world, profile) = opened(ViewMode::Symlinks, Some(&program)).await;
+    let launcher = Recorder::default();
+    world.library.open_view(world.project, &launcher).await.unwrap();
+    assert_eq!(launcher.count(), 1);
+
+    rewrite_in_place(&program);
+    refused_as_risk(&world, &launcher).await;
+    let blocker = ApplyBlocker::InputWriteRisk {
+        profile_id: profile.id,
+        input_behavior: InputBehavior::Unknown,
+    };
+    assert_eq!(world.preview().await.blockers, [blocker]);
+
+    let current = world.catalog().profile(profile.id).await.unwrap();
+    let rename = ProfileInput { name: "Siril 2".into(), ..profile_input("Siril", Some(&program)) };
+    world.catalog().update_profile(profile.id, current.revision, &rename).await.unwrap();
+    refused_as_risk(&world, &launcher).await;
+
+    fs::remove_file(&program).unwrap();
+    refused_as_risk(&world, &launcher).await;
+    assert_eq!(launcher.count(), 1, "nothing launched after the replacement");
+}
+
+async fn refused_as_risk(world: &World, launcher: &Recorder) {
+    let refused = world.library.open_view(world.project, launcher).await.unwrap_err();
+    assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
+}
+
 /// PREP-AC-15: an original overwritten in place with its size and time kept
 /// stops Open and is named; once its bytes return, Open launches.
 #[cfg(unix)]
@@ -245,16 +282,17 @@ async fn a_drift_refusal_names_the_first_entries_and_counts_the_rest() {
 /// A refusal that is not drift names none.
 #[tokio::test]
 async fn a_refusal_without_drift_names_no_entries() {
-    let (world, _) = opened(ViewMode::Symlinks, Some(&missing_program())).await;
+    let (world, _) = opened(ViewMode::Copies, Some(&missing_program())).await;
 
     let refused = world.library.open_view(world.project, &Recorder::default()).await.unwrap_err();
 
     assert_eq!(refused.response(None, None).drift, None);
 }
 /// PREP-AC-10: a missing executable refuses Open, and Reveal View still works.
+/// Copies: a missing executable proves nothing, so no Symlinks View applies.
 #[tokio::test]
 async fn a_missing_executable_refuses_open_but_the_view_can_be_revealed() {
-    let (world, profile) = opened(ViewMode::Symlinks, Some(&missing_program())).await;
+    let (world, profile) = opened(ViewMode::Copies, Some(&missing_program())).await;
     let launcher = Recorder::default();
 
     let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
@@ -336,7 +374,7 @@ async fn a_duplicate_application_is_refused_under_its_field() {
 /// refused, and a stale revision conflicts.
 #[tokio::test]
 async fn a_profile_is_deleted_only_while_no_project_names_it() {
-    let (world, used) = opened(ViewMode::Symlinks, None).await;
+    let (world, used) = opened(ViewMode::Copies, None).await;
     let catalog = world.catalog();
     let spare = catalog.create_profile(&profile_input("Spare", None)).await.unwrap();
 

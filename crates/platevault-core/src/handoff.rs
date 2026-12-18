@@ -76,6 +76,9 @@ struct Stamp {
     generation: Option<crate::Revision>,
     installed_view: Option<FileIdentity>,
     profile: Option<(Uuid, crate::Revision)>,
+    /// The profile's evidence as read, so an executable replaced between the
+    /// check and the launch, which moves no revision, is caught.
+    evidence: Option<crate::CapabilityEvidence>,
 }
 
 impl Stamp {
@@ -85,6 +88,7 @@ impl Stamp {
             generation: inputs.installed.as_ref().map(|manifest| manifest.generation),
             installed_view: inputs.installed_view.clone(),
             profile: inputs.profile.as_ref().map(|profile| (profile.id, profile.revision)),
+            evidence: inputs.profile.as_ref().map(|profile| profile.capability_evidence.clone()),
         }
     }
 }

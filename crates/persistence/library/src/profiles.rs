@@ -102,20 +102,18 @@ impl Catalog {
             // removing proofs or relabelling the behaviour observes nothing.
             let launch_changed =
                 current.executable != input.executable || current.args != input.args;
+            // What the update echoes is compared with what the catalog
+            // stored, not with `current`: a read already dropped the evidence
+            // of a replaced file, so an echo of the old observation would
+            // otherwise look new. See `profile_row` for the evidence model.
+            let stored = stored_evidence(conn, id).await?;
+            let observed = observe(input.executable.as_ref());
             let mut evidence = if launch_changed {
-                renewed_for_launch(&current.capability_evidence, &input.capability_evidence)
+                renewed_for_launch(&stored, &input.capability_evidence)
             } else {
                 input.capability_evidence.clone()
             };
-            // The correction facts belong to one executable: another path, or
-            // the same path holding another file, keeps none of them unless
-            // this update records new ones. What the update echoes is compared
-            // with what the catalog stored, not with `current`: a read already
-            // dropped the facts of a replaced file, so an echo of the old
-            // observation would otherwise look new.
-            let stored = stored_evidence(conn, id).await?;
-            let observed = observe(input.executable.as_ref());
-            if current.executable != input.executable || stored.observed_on != observed {
+            if !holds(stored.observed_on.as_deref(), observed.as_deref()) {
                 renewed_for_executable(&stored, &mut evidence);
             }
             evidence.observed_on = observed;
@@ -274,11 +272,18 @@ fn profile_row(row: &SqliteRow) -> Result<Profile> {
     let executable: Option<String> = row.try_get("executable")?;
     let executable: Option<NativePath> = executable.as_deref().map(from_json).transpose()?;
     let mut evidence: CapabilityEvidence = from_json(row.try_get("capability_evidence")?)?;
-    // Facts recorded against another file than the one at the path now hold
-    // for nothing: stored before the route existed, they read as the default.
-    if evidence.observed_on != observe(executable.as_ref()) {
-        evidence.correction_route = CorrectionRoute::default();
-        evidence.unsupported.clear();
+    // Evidence model (PREP-FR-02/03, D04). One observation: the executable's
+    // token from `observe` (path, whether it is a symlink, the file it
+    // resolves to, that file's identity, size, modification time and
+    // SHA-256, under a format version). Everything in the evidence is derived
+    // from it: the input behaviour and its Input proofs (`inputs_read_only`,
+    // which lets Apply plan and Open hand over a View linking originals), the
+    // Layout, Configuration and RecognizedOutput proofs, the correction route
+    // and the unsupported list. It holds only while the token stored with it
+    // equals one taken now; a mismatch, or no token on either side, holds
+    // nothing, so every derived fact reads as unknown.
+    if !holds(evidence.observed_on.as_deref(), observe(executable.as_ref()).as_deref()) {
+        evidence = CapabilityEvidence::default();
     }
     Ok(Profile {
         id: parse_uuid(row.try_get("id")?)?,
@@ -294,41 +299,94 @@ fn profile_row(row: &SqliteRow) -> Result<Profile> {
     })
 }
 
-/// The path, size, modification time and SHA-256 of `executable` as one
-/// token, or `None` when it has no readable file. Evidence is keyed on it, and
-/// the digest is read on every use, so a replacement that keeps the size and
-/// the modification time still changes the token.
-// shortcut: a macOS `.app` folder, which has no bytes to hash, reports its own
-// size and modification time with no digest; upgrade to hashing its main
-// executable if a bundle is replaced in place without touching them.
-fn observe(executable: Option<&NativePath>) -> Option<String> {
-    let path = executable?.to_path_buf().ok()?;
-    let meta = std::fs::metadata(&path).ok()?;
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |since| since.as_nanos());
-    let digest = if meta.is_file() {
-        let mut hasher = Sha256::new();
-        std::io::copy(&mut std::fs::File::open(&path).ok()?, &mut hasher).ok()?;
-        format!("{:x}", hasher.finalize())
-    } else {
-        "-".to_owned()
-    };
-    Some(format!("{}|{}|{modified}|{digest}", path.display(), meta.len()))
+/// Whether evidence stamped with `stored` holds for the executable observed
+/// as `now`: both tokens present and equal. No observation on either side is
+/// not a match, so two missing files never vouch for each other.
+fn holds(stored: Option<&str>, now: Option<&str>) -> bool {
+    matches!((stored, now), (Some(stored), Some(now)) if stored == now)
 }
 
-/// `evidence` for a replaced executable: the route and unsupported list only
-/// when the update changed them from `current`; an echo of what the old
-/// executable had is not an observation of the new one.
-fn renewed_for_executable(current: &CapabilityEvidence, evidence: &mut CapabilityEvidence) {
-    if evidence.correction_route == current.correction_route {
+/// The format of the token `observe` writes. A token of another format, such
+/// as one stored before the digest was taken, never matches.
+const OBSERVATION: &str = "v3";
+
+/// The executable at `executable` as one token: its path, whether the path is
+/// a symlink, the file it resolves to, that file's identity, size,
+/// modification time and SHA-256, all read from one open handle. `None` when
+/// any part can't be read, the path is not a regular file, or the file
+/// changed while it was read: a partial observation proves nothing. Read on
+/// every use, so a replacement keeping size and modification time still
+/// changes the token.
+// shortcut: a regular file the configured path resolves to is all that is
+// observed; a launcher script that `exec`s another binary, or an interpreter
+// whose script is a launch argument, keeps its token when that other file
+// changes. Upgrade to observing `#!` targets and file arguments when Generic
+// profiles carry read-only proofs for such launches.
+// shortcut: a macOS `.app` folder is not a regular file, so it holds no
+// evidence; upgrade to hashing the bundle's main executable when macOS
+// profiles need read-only proofs.
+fn observe(executable: Option<&NativePath>) -> Option<String> {
+    let path = executable?.to_path_buf().ok()?;
+    let link = std::fs::symlink_metadata(&path).ok()?.file_type().is_symlink();
+    let resolved = std::fs::canonicalize(&path).ok()?;
+    let mut file = std::fs::File::open(&resolved).ok()?;
+    let before = file.metadata().ok()?;
+    if !before.is_file() {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher).ok()?;
+    let after = file.metadata().ok()?;
+    let (size, modified) = (after.len(), modified_at(&after)?);
+    if (before.len(), modified_at(&before)?) != (size, modified) {
+        return None;
+    }
+    Some(format!(
+        "{OBSERVATION}|{}|{link}|{}|{}|{size}|{modified}|{:x}",
+        path.display(),
+        resolved.display(),
+        file_identity(&after),
+        hasher.finalize()
+    ))
+}
+
+fn modified_at(meta: &std::fs::Metadata) -> Option<u128> {
+    Some(meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos())
+}
+
+#[cfg(unix)]
+fn file_identity(meta: &std::fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    format!("{}:{}", meta.dev(), meta.ino())
+}
+
+// shortcut: no stable file id outside unix; the resolved path, size,
+// modification time and digest stand for it.
+#[cfg(not(unix))]
+fn file_identity(_: &std::fs::Metadata) -> String {
+    "-".to_owned()
+}
+
+/// `evidence` for an executable the stored evidence no longer holds for:
+/// only what the update adds to `stored` is an observation of this one. An
+/// echoed proof, route or unsupported list is the old executable's, so it is
+/// dropped, and a claim left without its proof falls back to unknown.
+fn renewed_for_executable(stored: &CapabilityEvidence, evidence: &mut CapabilityEvidence) {
+    // Padding is not an observation: compare the text without it.
+    let inherited: std::collections::BTreeSet<(Capability, &str)> =
+        stored.proofs.iter().map(|proof| (proof.capability, proof.evidence.trim())).collect();
+    evidence.proofs.retain(|proof| !inherited.contains(&(proof.capability, proof.evidence.trim())));
+    let proves = |capability| evidence.proofs.iter().any(|proof| proof.capability == capability);
+    let (input, configuration) = (proves(Capability::Input), proves(Capability::Configuration));
+    if !input {
+        evidence.input_behavior = InputBehavior::default();
+    }
+    if evidence.correction_route == stored.correction_route || !configuration {
         evidence.correction_route = CorrectionRoute::default();
     }
-    if evidence.unsupported == current.unsupported {
-        evidence.unsupported.clear();
-    }
+    // Each listed capability on its own: a list the update trimmed still
+    // echoes the entries it kept.
+    evidence.unsupported.retain(|capability| !stored.unsupported.contains(capability));
 }
 
 /// The evidence a changed launch keeps: every non-Input proof the update

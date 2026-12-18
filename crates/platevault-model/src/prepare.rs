@@ -110,9 +110,10 @@ pub struct CapabilityEvidence {
     /// sheet to name (PREP-AC-07). A capability with a proof is not here.
     #[serde(default)]
     pub unsupported: Vec<Capability>,
-    /// The executable these correction facts were recorded against: its path,
-    /// size and modification time. Owned by the catalog, which stamps it on
-    /// every write and drops the facts when the file no longer matches it.
+    /// The executable observation every fact here is derived from (see
+    /// `observe` in the catalog). Owned by the catalog, which stamps it on
+    /// every write and reads the evidence as unknown unless a fresh
+    /// observation equals it.
     #[serde(default)]
     #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
     pub observed_on: Option<String>,

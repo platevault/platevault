@@ -215,11 +215,12 @@ async fn an_unchanged_dark_keeps_the_folder_the_installed_view_gave_it() {
 }
 
 /// Give the Project a Siril profile, so Apply builds its working sets.
+/// Evidence holds only for an executable on disk: the test binary stands in.
 async fn with_siril(world: &World) {
     let profile = ProfileInput {
         name: "Siril".into(),
         kind: ProfileKind::Siril,
-        executable: None,
+        executable: Some(program()),
         args: Vec::new(),
         capability_evidence: CapabilityEvidence {
             input_behavior: InputBehavior::ReadOnly,
@@ -2022,10 +2023,15 @@ fn generic_profile(evidence: CapabilityEvidence) -> ProfileInput {
     ProfileInput {
         name: "Generic".into(),
         kind: ProfileKind::Generic,
-        executable: None,
+        executable: Some(program()),
         args: Vec::new(),
         capability_evidence: evidence,
     }
+}
+
+/// A regular file that exists for the whole test run.
+fn program() -> NativePath {
+    NativePath::from_path(&std::env::current_exe().unwrap())
 }
 
 /// PREP-AC-11 against the catalog: Apply reads the profile the Project
