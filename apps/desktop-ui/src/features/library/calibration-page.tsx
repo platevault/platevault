@@ -103,6 +103,8 @@ export function CalibrationPage() {
     unavailable: usage.ready ? undefined : { action: m.calibration_hide_master(), reason: usage.error ? readError(m, usage.error) : m.common_loading(), blockers: [] },
     confirm: { title: m.calibration_hide_master_title({ name: masterName(master) }), summary: usage.pinned.length ? usage.pinned.join(", ") : undefined, confirm: { label: m.calibration_hide_master() } },
     run: async () => {
+      // The dialog keeps this action from when it opened, so Confirm and Retry read the usage again and write only on a read that succeeded: a failed read rejects, the dialog shows the error, and nothing is written.
+      await client.fetchQuery({ ...libraryQuery("calibrationMasterUse", masterId(master)), staleTime: 0 })
       const result = await settle(() => library.calibrationHideMaster(masterId(master)))
       setRefusal(!result.ok && result.failure.source === "library" ? (result.failure.error.masterRefusal?.projects.join(", ") ?? null) : null)
       return result

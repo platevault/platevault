@@ -94,11 +94,16 @@ function open(calls: Record<string, unknown>[], world: World = {}, at = "/calibr
     }
     if (command === "calibration_master_use") {
       if (world.use) return world.use(fields.masterId as string)
-      const pinsIt = (id: string) => {
-        const dark = ((world.admission ? world.admission(id) : intake(pinned("m-old"))) as ReturnType<typeof intake>).calibration.dark as ReturnType<typeof pinned>
-        return dark.state === "pinned" && dark.target.input.masterId === fields.masterId
-      }
-      return { projects: [], sessions: (sessions as (typeof summary)[]).filter((s) => pinsIt(s.session.id)).map((s) => s.session.id) }
+      // The usage read is its own IPC: it awaits each admission fixture and counts a rejected one as not pinned, so a rejecting admission fixture is always handled here.
+      return (async () => {
+        const pinsIt = async (id: string) => {
+          const read = await Promise.resolve(world.admission ? world.admission(id) : intake(pinned("m-old"))).catch(() => null)
+          const dark = (read as ReturnType<typeof intake> | null)?.calibration.dark as ReturnType<typeof pinned> | undefined
+          return dark?.state === "pinned" && dark.target.input.masterId === fields.masterId
+        }
+        const pins = await Promise.all((sessions as (typeof summary)[]).map(async (s) => ((await pinsIt(s.session.id)) ? s.session.id : null)))
+        return { projects: [], sessions: pins.filter((id) => id !== null) }
+      })()
     }
     if (command === "library_list_sessions") return page(sessions)
     if (command === "pix_session_intake") return world.admission ? world.admission(fields.sessionId as string) : intake(pinned("m-old"))
@@ -320,6 +325,40 @@ describe("Calibration masters", () => {
     await userEvent.click(hideButton)
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
     expect(calls).toEqual([])
+  })
+
+  // r2 (a): the dialog keeps the action from when it opened, so Confirm and Retry read the usage again and write only on a read that succeeded.
+  it("writes nothing on Confirm when the usage read fails after the dialog opened", async () => {
+    const calls: Record<string, unknown>[] = []
+    const world = { failing: false }
+    open(calls, { use: () => (world.failing ? Promise.reject({ code: "persistence_failure", message: "catalog unreadable" }) : { projects: [], sessions: [SESSION] }) })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    await userEvent.click(await within(panel).findByRole("button", { name: `${m.calibration_hide_master()}…` }))
+    const dialog = await screen.findByRole("alertdialog")
+    world.failing = true
+    await userEvent.click(within(dialog).getByRole("button", { name: m.calibration_hide_master() }))
+    expect(await within(dialog).findByRole("alert")).toBeInTheDocument()
+    expect(within(dialog).getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+    expect(calls).toEqual([])
+  })
+
+  it("writes nothing on Retry when the usage refresh after a retryable Hide failure failed", async () => {
+    const calls: Record<string, unknown>[] = []
+    const world = { failing: false }
+    const retryable = { ...libraryError("persistence_failure"), retry: "retry" }
+    open(calls, {
+      use: () => (world.failing ? Promise.reject({ code: "persistence_failure", message: "catalog unreadable" }) : { projects: [], sessions: [SESSION] }),
+      hideRefusal: retryable,
+      beforeRefusal: () => void (world.failing = true),
+    })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    await userEvent.click(await within(panel).findByRole("button", { name: `${m.calibration_hide_master()}…` }))
+    const dialog = await screen.findByRole("alertdialog")
+    await userEvent.click(within(dialog).getByRole("button", { name: m.calibration_hide_master() }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    await userEvent.click(await within(dialog).findByRole("button", { name: m.verb_retry() }))
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent(m.action_failure_unreachable()))
+    expect(calls).toHaveLength(1)
   })
 
   // r1 (c): a refused repeat reads the lists again, so the row shows what the library holds.
