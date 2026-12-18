@@ -2041,7 +2041,7 @@
   "activity_export": "Exportar",
   "activity_previous": "Anterior",
   "activity_next": "Próxima",
-  "activity_page_range": "{from}–{to} de {total}",
+  "activity_page_range": "{from}-{to} de {total}",
   "activity_entity": "Entidade",
   "activity_actor": "Autor",
   "activity_actor_user": "Usuário",
