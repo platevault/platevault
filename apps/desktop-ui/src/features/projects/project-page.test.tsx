@@ -281,6 +281,38 @@ describe("Apply", { timeout: TEST_MS }, () => {
     expect(sent("project_apply_status")[0]!.args).toEqual({ operationId: OP })
   })
 
+  it("names the running Apply's phase from its durable status", async () => {
+    const user = userEvent.setup()
+    host({ project_apply: () => running({ phase: "new_installed" }), project_apply_status: () => running({ phase: "new_installed" }) })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    await enabled(m.project_apply())
+    await user.click(screen.getByRole("button", { name: m.project_apply() }))
+    expect(await screen.findByText(m.view_apply_phase_new_installed())).toBeInTheDocument()
+  })
+
+  it("names the foreign-transfer phase neutrally, never as files moved", async () => {
+    const user = userEvent.setup()
+    host({ project_apply: () => running({ phase: "foreign_transferred" }), project_apply_status: () => running({ phase: "foreign_transferred" }) })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    await enabled(m.project_apply())
+    await user.click(screen.getByRole("button", { name: m.project_apply() }))
+    expect(await screen.findByText("File transfer check complete")).toBeInTheDocument()
+    expect(m.view_apply_phase_foreign_transferred()).not.toMatch(/moved/i)
+  })
+
+  it.each([
+    ["every entry cloned", { frames: 18, bytes: 3_400_000_000, cloned: 18 }, ` ${m.view_footprint_cloned()}`],
+    ["some entries cloned", { frames: 18, bytes: 3_400_000_000, cloned: 5 }, ` ${m.view_footprint_some_cloned({ count: 5, n: "5" })}`],
+  ])("reads the settled footprint with clone outcome when %s", async (_case, footprint, suffix) => {
+    const user = userEvent.setup()
+    host({ project_apply: () => running(), project_apply_status: () => settled({ footprint }) })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    await enabled(m.project_apply())
+    await user.click(screen.getByRole("button", { name: m.project_apply() }))
+    const value = await screen.findByText(new RegExp(`${m.view_footprint_copied({ count: 18, n: "18" })}.*${suffix.trim().replace(/[()]/g, "\\$&")}$`), undefined, POLLED)
+    expect(value).toBeInTheDocument()
+  })
+
   it("lists a missing pin among the blockers and keeps Apply unavailable", async () => {
     host({ project_apply_preview: () => preview({ blockers: [{ blocker: "pin_drift", sessionId: S1, kind: "dark", path: null, health: "missing" }] }) })
     renderAt(`/projects/${P}?stage=view&apply=open`)
@@ -372,7 +404,7 @@ describe("Apply", { timeout: TEST_MS }, () => {
   })
 
   it("shows an Apply that broke off on an error with its error, never as closed during Apply", async () => {
-    const error = { code: "identity_conflict" as const, identity: P, scope: null, retry: "none" as const, currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, refused: [] }
+    const error = { code: "identity_conflict" as const, identity: P, scope: null, retry: "none" as const, currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
     host({ project_apply: () => running(), project_apply_status: (): ApplyStatus_Serialize => ({ state: "stopped", progress: progress({ phase: "old_moved" }), error }) })
     const { client } = renderAt(`/projects/${P}?stage=view`)
     await screen.findByText(m.project_view_settings())
@@ -477,10 +509,13 @@ const archiveProgress: ArchiveProgress = {
   projectId: P,
   settled: false,
   moves: [
-    { seq: 1, sessionId: S1, file: { assetId: "asset", from: path("light.fit"), to: path("archive/light.fit"), sizeBytes: 1 }, repointed: false, outcome: "archived", reason: null },
-    { seq: 2, sessionId: S1, file: { assetId: "asset-2", from: path("light-2.fit"), to: path("archive/light-2.fit"), sizeBytes: 1 }, repointed: false, outcome: null, reason: null },
+    { seq: 1, sessionId: S1, file: { assetId: "asset", from: path("light.fit"), to: path("archive/light.fit"), sizeBytes: 1 }, repointed: false, outcome: "archived", reason: null, phase: "settled", itemRevision: 5, destinationVerified: true, references: [], retryable: false },
+    { seq: 2, sessionId: S1, file: { assetId: "asset-2", from: path("light-2.fit"), to: path("archive/light-2.fit"), sizeBytes: 1 }, repointed: false, outcome: null, reason: null, phase: "writing", itemRevision: 2, destinationVerified: false, references: [], retryable: false },
   ],
   repointedLinks: [],
+  expectedReclaimBytes: 2,
+  trashedBytes: 1,
+  observedReclaimBytes: null,
 }
 
 describe("Wrap up", { timeout: TEST_MS }, () => {

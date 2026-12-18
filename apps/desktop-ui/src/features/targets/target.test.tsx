@@ -233,6 +233,77 @@ describe("Target page", () => {
   )
 
   it(
+    "adds the Target to the night's plan without a Project, then reads Remove from Plan",
+    async () => {
+      const user = userEvent.setup()
+      let targets: string[] = []
+      const lib = host({
+        targets_get: detail,
+        planning_plan: () => ({ night: NIGHT, targets, revision: 7, updatedAt: null }),
+        planning_set_planned: () => {
+          targets = ["t-m31"]
+          return { night: NIGHT, targets, revision: 8, updatedAt: null }
+        },
+      })
+      renderTarget()
+      const add = await screen.findByRole("button", { name: "Add to Plan" })
+      await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(add)
+      await waitFor(() => expect(lib.sent("planning_set_planned")[0]?.args).toEqual({ targetId: "t-m31", night: NIGHT, planned: true, expectedRevision: 7 }))
+      expect(await screen.findByRole("button", { name: "Remove from Plan" })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "opens Why this guidance with each band's Moon curve",
+    async () => {
+      const user = userEvent.setup()
+      const curve = (distanceDeg: number, widthDays: number) => ({ distanceDeg, widthDays })
+      host({
+        targets_get: detail,
+        planning_library_criteria: () => ({
+          revision: 1,
+          criteria: { minAltitudeDeg: 30, darkness: "astronomical", minDurationMinutes: 60, moon: { L: curve(120, 14), R: curve(120, 14), G: curve(120, 14), B: curve(120, 14), Ha: curve(60, 7), SII: curve(60, 7), OIII: curve(50, 7) } },
+        }),
+      })
+      renderTarget()
+      await user.click(await screen.findByRole("button", { name: "Why this guidance" }))
+      expect(await screen.findByText("Moon ≥ 120° at full · 14 d")).toBeInTheDocument()
+      expect(screen.getByText("Moon ≥ 60° at full · 7 d")).toBeInTheDocument()
+      expect(screen.getByText("Moon ≥ 50° at full · 7 d")).toBeInTheDocument()
+      await user.keyboard("{Escape}")
+      await waitFor(() => expect(screen.queryByText("Moon ≥ 120° at full · 14 d")).toBeNull())
+    },
+    TEST_MS,
+  )
+
+  it(
+    "under a Project, explains the Project's effective curve, not the library's",
+    async () => {
+      const user = userEvent.setup()
+      const curve = (distanceDeg: number, widthDays: number) => ({ distanceDeg, widthDays })
+      const moon = { L: curve(120, 14), R: curve(120, 14), G: curve(120, 14), B: curve(120, 14), Ha: curve(60, 7), SII: curve(60, 7), OIII: curve(50, 7) }
+      const lib = host({
+        targets_get: detail,
+        planning_library_criteria: () => ({ revision: 1, criteria: { minAltitudeDeg: 30, darkness: "astronomical", minDurationMinutes: 60, moon } }),
+        project_plan_criteria: () => ({
+          projectId: "p-1",
+          override: {},
+          revision: 1,
+          effective: { values: { minAltitudeDeg: 30, darkness: "astronomical", minDurationMinutes: 60, moon: { ...moon, Ha: curve(177, 3) } }, libraryRevision: 1, projectId: "p-1", overrideRevision: 1 },
+        }),
+      })
+      renderTarget("/targets/t-m31?project=p-1")
+      await user.click(await screen.findByRole("button", { name: "Why this guidance" }))
+      expect(await screen.findByText("Moon ≥ 177° at full · 3 d")).toBeInTheDocument()
+      expect(screen.queryByText("Moon ≥ 60° at full · 7 d")).toBeNull()
+      expect(lib.sent("project_plan_criteria")[0]?.args).toEqual({ projectId: "p-1" })
+    },
+    TEST_MS,
+  )
+
+  it(
     "enables notifications only after the library's review, sending the reviewed site and revisions",
     async () => {
       const user = userEvent.setup()
@@ -372,7 +443,6 @@ describe("Target page", () => {
       expect(await within(dialog).findByText(m.targets_permission_denied())).toBeInTheDocument()
       expect(within(dialog).getByText(`OIII · ${m.tonight_avoidance({ separation: "110", width: "10" })}`)).toBeInTheDocument()
       expect(lib.sent("planning_enable_reminders")).toEqual([])
-      expect(lib.sent("planning_library_criteria")).toEqual([])
     },
     TEST_MS,
   )

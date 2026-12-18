@@ -64,7 +64,7 @@ The user sets how imported files are named, which goals a new Project starts wit
 - **Do:** In the As text field, change the template to `{rig}/../{date}/` without saving.
 - **Expect:** Typing `{rig}` shows an inline validation error because it is not a listed token, and the template cannot be saved. The `..` in the same template also shows an inline error and cannot be saved. Discard restores `{target}/{date}/{filter}/`.
 - **Expect (negative):** The saved template does not change and no Activity entry is recorded.
-- **Trace:** STO-IMP-FR-07 · templates.ts validateNamingTemplate · settings-naming.tsx (inline refusal)
+- **Trace:** STO-IMP-FR-07 (primary) · LIB-FR-30 (the library's refusal names the field as `template.unknown_token` or `template.path_traversal`; `apps/desktop-ui/src/features/settings/naming-page.tsx` `templateError`) · templates.ts validateNamingTemplate · settings-naming.tsx (inline refusal)
 
 ### S5 — Read the Master bias template {#S5}
 
@@ -140,7 +140,7 @@ The user sets how imported files are named, which goals a new Project starts wit
 - **Do:** Click **Make default** on `Backup archive`. Then open Wrap up… from `IC 1396 Ha`'s Project menu, proceed to Finish, pick Archive and read its destination.
 - **Expect:** The "Default" pill moves to `Backup archive`; `Archive` and `Cold-1 archive` now offer Make default. Activity records `Default archive: Backup archive`. In `IC 1396 Ha`'s Wrap up, the destination still reads `Cold-1 archive`, and the destination picker marks `Backup archive` as the Default.
 - **Expect (negative):** `IC 1396 Ha`'s chosen destination does not change. Nothing is archived or moved; the Archive step stays unapproved.
-- **Trace:** P-ARC1 · settings.ts setDefaultArchiveLocation · projects.ts setProjectArchiveLocation · J34
+- **Trace:** STO-FR-06 (the Default archive, as J28/S1a) · P-ARC1 · settings.ts setDefaultArchiveLocation · projects.ts setProjectArchiveLocation · `apps/desktop-ui/src/features/settings/archive-default.tsx` · J34
 
 ### S15 — Add an application profile and locate PixInsight {#S15}
 

@@ -39,6 +39,7 @@ import {
   type DarknessWindow_Serialize,
   type EffectivePlanCriteria,
   type GoalGap,
+  type PlanMoonAvoidance,
   type NightMoon_Serialize,
   type NightPlan_Serialize,
   type NoWindowReason,
@@ -67,12 +68,13 @@ import { libraryQuery } from "@/api/query"
 import { keyParts, useSessionSummaries } from "@/components/domain/session-label"
 import { formatCount, formatDateTime, formatDec, formatDegrees, formatHours, formatList, formatListParts, formatNight, formatRa, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { WhyGuidance } from "@/components/domain/why-guidance"
 import { AddToProjectDialog, openProjects, openProjectsQuery } from "./add-to-project"
 import { channelCoverageText, coverageByChannel, coverageCopies } from "./coverage"
 import { goalGradesFor } from "./good-tonight"
-import { favouriteAction, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
+import { favouriteAction, planAction as planActionFor, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
 import { ExportCalendarDialog, NotificationsPanel, RemindersDialog } from "./planned-tools"
-import { equipmentQuery, gapsQuery, libraryQueryWhen, PLAN_NIGHTS } from "./queries"
+import { equipmentQuery, gapsQuery, libraryQueryWhen, PLAN_NIGHTS, useGuidanceCurves } from "./queries"
 import { darknessTonight, moonTonight } from "./sky-tonight"
 import { bandGrades, capturedText, fitText, imgTimeText, parseRigs, type SearchParams, targetContext } from "./targets-model"
 
@@ -165,6 +167,9 @@ function TargetBody({
     run: () => setDialog("export"),
     unavailable: keys.length === 0 ? { action: m.actions_blocked({ action: m.plan_export_calendar() }), reason: m.plan_nothing_upcoming(), blockers: [] } : undefined,
   }
+  const plan = useQuery(libraryQueryWhen("planningPlan", basis ? [basis.night] : null))
+  const planAction = planActionFor(m, client, target.id, basis?.night ?? null, plan)
+  const guidanceCurves = useGuidanceCurves(context.projectId)
   // New Project… (J20 S1/S2): Projects opens New Project with this Target as its subject.
   const newProjectAction: Action = {
     id: "new-project",
@@ -187,7 +192,7 @@ function TargetBody({
   const grades = tonight.data && basis && tonight.data.site?.id === basis.site.id ? goalGradesFor(tonight.data, target.id) : null
 
   const sections: DetailSection[] = [
-    { id: "tonight", title: m.target_tonight(), content: <KeyValueList items={tonightItems(m, row, basis, moon, darkness, grades, fits)} /> },
+    { id: "tonight", title: m.target_tonight(), content: <KeyValueList items={tonightItems(m, row, basis, moon, darkness, grades, fits, guidanceCurves)} /> },
     { id: "windows", title: m.tonight_window(), content: windowsContent(m, basis, windows) },
     goalsSection(m, newProjectAction, gaps),
     { id: "notifications", title: m.plan_reminders(), content: <NotificationsPanel targetId={target.id} onEnable={() => setDialog("reminders")} /> },
@@ -233,7 +238,7 @@ function TargetBody({
         title={target.commonName ? `${target.designation} · ${target.commonName}` : target.designation}
         status={<ActionToggle label={m.targets_favourite()} pressed={row.favourite} action={fav} icon={Star} pressedIconClassName="fill-warning text-warning" runner={runner} />}
         statusFeedback={runner.feedback}
-        actions={[addToProjectAction, newProjectAction]}
+        actions={[planAction, addToProjectAction, newProjectAction]}
         menu={{ label: m.target_menu(), items: [exportAction] }}
         sections={sections}
         aside={aside}
@@ -270,6 +275,7 @@ function tonightItems(
   darkness: DarknessWindow_Serialize | null,
   grades: ReturnType<typeof goalGradesFor> | null,
   fits: RigFitRead[],
+  curves: PlanMoonAvoidance | null,
 ): KeyValueItem[] {
   const unknown = <Unknown reason={row.unknownReason} />
   const items: KeyValueItem[] = [
@@ -286,6 +292,7 @@ function tonightItems(
           <>
             <GradeBadges grades={bandGrades(row.bands)} wrap />
             {row.recommendation ? <> <RecommendationBadge recommendation={row.recommendation} /></> : null}
+            {curves ? <> <WhyGuidance m={m} bands={row.bands.map((b) => b.band)} curves={curves} /></> : null}
           </>
         ),
     },
