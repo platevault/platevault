@@ -42,14 +42,14 @@ const admission = {
   blockers: [],
 } as unknown as SessionAdmission_Serialize
 
-function renderSession(session: LibrarySession_Serialize, locations: unknown[], reveal: () => unknown = () => "target") {
+function renderSession(session: LibrarySession_Serialize, locations: unknown[], reveal: () => unknown = () => null) {
   const revealed: { path: { display: string; payload: number[] } }[] = []
   mockIPC((command, args) => {
     if (command === "library_session") return session
     if (command === "pix_session_intake") return admission
     if (command === "project_holding_session") return []
     if (command === "library_list_locations") return locations
-    if (command === "library_reveal") {
+    if (command === "library_reveal_session") {
       revealed.push(args as never)
       return reveal()
     }

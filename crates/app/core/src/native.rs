@@ -142,22 +142,70 @@ pub fn file_pick_selected(path: String, selected_filter: Option<String>) -> File
 
 // ── Reveal ──────────────────────────────────────────────────────────────────
 
-/// The OS operation a reveal needs. The desktop shell supplies
-/// tauri-plugin-opener's `reveal_item_in_dir`; tests supply a fake, so the
-/// path rules run without a desktop.
+/// The OS operations a reveal needs. The shells supply the platform opener;
+/// tests supply a fake, so the path rules run without a desktop.
 pub trait RevealOpener {
-    /// Select `path` in the OS file manager.
+    /// Show `path` in the OS file manager with the item selected.
     ///
     /// # Errors
     /// Returns the OS failure message.
     fn reveal_item(&self, path: &Path) -> Result<(), String>;
+
+    /// Show the symlink `path` itself, selected, in the OS file manager.
+    ///
+    /// [`Self::reveal_item`] may resolve the link first (tauri-plugin-opener
+    /// canonicalizes), which shows the target; a Project View is made of such
+    /// links and the user must see the path they know.
+    ///
+    /// # Errors
+    /// Returns the OS failure message.
+    fn reveal_link(&self, path: &Path) -> Result<(), String>;
+
+    /// Open `directory` in the file manager without selecting anything: the
+    /// Linux fallback when [`Self::reveal_item`] fails.
+    ///
+    /// # Errors
+    /// Returns the OS failure message.
+    fn open_directory(&self, directory: &Path) -> Result<(), String>;
+}
+
+/// The `file://` URI that names `path` exactly: every byte outside the
+/// unreserved set and `/` is percent-encoded, so a space, `#`, `%` or a
+/// non-text byte in a Project or file name reaches the file manager as the
+/// same path rather than a different one.
+#[must_use]
+pub fn file_uri(path: &Path) -> String {
+    use percent_encoding::{percent_encode, AsciiSet, NON_ALPHANUMERIC};
+    const KEEP: &AsciiSet =
+        &NON_ALPHANUMERIC.remove(b'/').remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+    format!("file://{}", percent_encode(path.as_os_str().as_encoded_bytes(), KEEP))
+}
+
+/// The `dbus-send` arguments that ask the Linux file manager to select
+/// `path`. `--print-reply` makes the call wait for the answer, so an error
+/// reply is a failed exit and the caller can fall back to the folder.
+#[must_use]
+pub fn show_items_args(path: &Path) -> Vec<String> {
+    [
+        "--session",
+        "--print-reply",
+        "--dest=org.freedesktop.FileManager1",
+        "--type=method_call",
+        "/org/freedesktop/FileManager1",
+        "org.freedesktop.FileManager1.ShowItems",
+    ]
+    .iter()
+    .map(|arg| (*arg).to_owned())
+    .chain([format!("array:string:{}", file_uri(path)), "string:".to_owned()])
+    .collect()
 }
 
 /// Reveal an existing path in the OS file manager, without auditing.
 ///
 /// The one reveal boundary both shells share: a missing path is refused
-/// before the OS is asked, then the opener reveals the item. The path is
-/// handed over exactly as given.
+/// before the OS is asked, then the opener reveals the item, and on Linux a
+/// failed reveal falls back to opening the parent directory
+/// ([`RevealSelection::DirectoryOnly`]).
 ///
 /// # Errors
 /// `path.not_exists` when the path is missing, `os.command_failed` when its
@@ -167,6 +215,8 @@ pub fn reveal_path(
     opener: &impl RevealOpener,
     path: &Path,
 ) -> Result<RevealSelection, ContractError> {
+    // The entry itself, not what it points to: a link whose original is
+    // offline is still there to select.
     if let Err(error) = std::fs::symlink_metadata(path) {
         let code = if error.kind() == std::io::ErrorKind::NotFound {
             ErrorCode::PathNotExists
@@ -180,10 +230,20 @@ pub fn reveal_path(
             false,
         ));
     }
-    opener
-        .reveal_item(path)
-        .map(|()| RevealSelection::Target)
-        .map_err(|error| ContractError::internal(format!("Failed to reveal path: {error}")))
+    let is_link = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+    let revealed = if is_link { opener.reveal_link(path) } else { opener.reveal_item(path) };
+    let Err(reveal_error) = revealed else {
+        return Ok(RevealSelection::Target);
+    };
+    if cfg!(target_os = "linux") {
+        match opener.open_directory(path.parent().unwrap_or(path)) {
+            Ok(()) => return Ok(RevealSelection::DirectoryOnly),
+            Err(fallback_error) => {
+                tracing::warn!("reveal: xdg-open fallback also failed: {fallback_error}");
+            }
+        }
+    }
+    Err(ContractError::internal(format!("Failed to reveal path: {reveal_error}")))
 }
 
 /// [`reveal_path`] for the legacy shell, which publishes a best-effort
@@ -448,27 +508,46 @@ mod tests {
 
     // ── reveal_path / reveal_path_with_audit ────────────────────────────────
 
-    /// Records what the reveal asked the OS for, failing when told to.
+    /// Records what the reveal asked the OS for: each reveal and each folder
+    /// opened, failing those its flags name.
     #[derive(Default)]
     struct FakeOpener {
         reveal_fails: bool,
+        open_fails: bool,
         revealed: std::cell::RefCell<Vec<std::path::PathBuf>>,
+        linked: std::cell::RefCell<Vec<std::path::PathBuf>>,
+        opened: std::cell::RefCell<Vec<std::path::PathBuf>>,
     }
 
     impl FakeOpener {
+        /// Both the reveal and the Linux fallback fail.
         fn failing() -> Self {
-            Self { reveal_fails: true, ..Self::default() }
+            Self { reveal_fails: true, open_fails: true, ..Self::default() }
+        }
+    }
+
+    fn outcome(fails: bool) -> Result<(), String> {
+        if fails {
+            Err("opener unavailable".to_owned())
+        } else {
+            Ok(())
         }
     }
 
     impl RevealOpener for FakeOpener {
         fn reveal_item(&self, path: &Path) -> Result<(), String> {
             self.revealed.borrow_mut().push(path.to_path_buf());
-            if self.reveal_fails {
-                Err("opener unavailable".to_owned())
-            } else {
-                Ok(())
-            }
+            outcome(self.reveal_fails)
+        }
+
+        fn reveal_link(&self, path: &Path) -> Result<(), String> {
+            self.linked.borrow_mut().push(path.to_path_buf());
+            outcome(self.reveal_fails)
+        }
+
+        fn open_directory(&self, directory: &Path) -> Result<(), String> {
+            self.opened.borrow_mut().push(directory.to_path_buf());
+            outcome(self.open_fails)
         }
     }
 
@@ -514,22 +593,35 @@ mod tests {
 
         assert_eq!(error.code, ErrorCode::PathNotExists);
         assert!(opener.revealed.borrow().is_empty(), "a missing path never reaches the OS");
+        assert!(opener.opened.borrow().is_empty(), "a missing path never reaches the OS");
     }
 
-    /// The path reaches the opener as one unmodified value, whatever it holds:
-    /// a comma, a space, a leading dash.
     #[test]
-    fn reveal_hands_the_opener_the_path_unmodified() {
+    fn reveal_selects_an_existing_path_through_the_opener() {
         let scratch = tempfile::tempdir().unwrap();
         let opener = FakeOpener::default();
-        for name in ["M31, night 1,Light.fits", "-Light 001.fits", "--select,x.fits"] {
-            let file = scratch.path().join(name);
-            std::fs::write(&file, b"frame").unwrap();
 
-            assert_eq!(reveal_path(&opener, &file).unwrap(), RevealSelection::Target);
-            assert_eq!(opener.revealed.borrow().last(), Some(&file));
-        }
-        assert_eq!(opener.revealed.borrow().len(), 3);
+        assert_eq!(reveal_path(&opener, scratch.path()).unwrap(), RevealSelection::Target);
+        assert_eq!(*opener.revealed.borrow(), vec![scratch.path().to_path_buf()]);
+        assert_eq!(*opener.opened.borrow(), Vec::<std::path::PathBuf>::new());
+    }
+
+    /// A symlink is revealed as itself: the opener gets the link path, never
+    /// its target, and never through the resolving `reveal_item`.
+    #[cfg(unix)]
+    #[test]
+    fn reveal_keeps_a_symlink_path_unresolved() {
+        let scratch = tempfile::tempdir().unwrap();
+        let target = scratch.path().join("target.fit");
+        std::fs::write(&target, b"frame").unwrap();
+        let link = scratch.path().join("view").join("link.fit");
+        std::fs::create_dir(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let opener = FakeOpener::default();
+
+        assert_eq!(reveal_path(&opener, &link).unwrap(), RevealSelection::Target);
+        assert_eq!(*opener.linked.borrow(), vec![link]);
+        assert!(opener.revealed.borrow().is_empty(), "the resolving reveal is not used");
     }
 
     #[test]
@@ -539,6 +631,50 @@ mod tests {
         let error = reveal_path(&FakeOpener::failing(), scratch.path()).unwrap_err();
 
         assert_eq!(error.code, ErrorCode::InternalError);
+    }
+
+    /// A link whose original is offline is still an entry to select: only the
+    /// entry itself being missing refuses the reveal.
+    #[cfg(unix)]
+    #[test]
+    fn reveal_selects_a_link_whose_original_is_offline() {
+        let scratch = tempfile::tempdir().unwrap();
+        let link = scratch.path().join("link.fit");
+        std::os::unix::fs::symlink(scratch.path().join("offline").join("target.fit"), &link)
+            .unwrap();
+        let opener = FakeOpener::default();
+
+        assert_eq!(reveal_path(&opener, &link).unwrap(), RevealSelection::Target);
+        assert_eq!(*opener.linked.borrow(), vec![link]);
+        assert_eq!(
+            reveal_path(&opener, &scratch.path().join("gone")).unwrap_err().code,
+            ErrorCode::PathNotExists
+        );
+    }
+
+    /// Linux falls back to opening the parent folder when the reveal fails.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_reveal_opens_the_parent_folder_on_linux() {
+        let scratch = tempfile::tempdir().unwrap();
+        let file = scratch.path().join("masterDark.fit");
+        std::fs::write(&file, b"master").unwrap();
+        let opener = FakeOpener { reveal_fails: true, ..FakeOpener::default() };
+
+        assert_eq!(reveal_path(&opener, &file).unwrap(), RevealSelection::DirectoryOnly);
+        assert_eq!(*opener.revealed.borrow(), vec![file]);
+        assert_eq!(*opener.opened.borrow(), vec![scratch.path().to_path_buf()]);
+    }
+
+    /// Elsewhere a failed reveal is the answer: no folder is opened instead.
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn a_failed_reveal_opens_no_folder_off_linux() {
+        let scratch = tempfile::tempdir().unwrap();
+        let opener = FakeOpener { reveal_fails: true, ..FakeOpener::default() };
+
+        assert!(reveal_path(&opener, scratch.path()).is_err());
+        assert_eq!(*opener.opened.borrow(), Vec::<std::path::PathBuf>::new());
     }
 
     #[tokio::test]
@@ -569,6 +705,28 @@ mod tests {
         let failures = reveal_failures(&pool).await;
         assert_eq!(failures.len(), 1, "one native.reveal.failed event: {failures:?}");
         assert!(failures[0].contains("os.command_failed"), "{failures:?}");
+    }
+
+    /// `native_reveal` and `manifest_reveal_in_os` both reach the OS through
+    /// `reveal_path_with_audit`: the opener gets the link path as given, never
+    /// its canonical target (tauri-plugin-opener would canonicalize).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn audited_reveal_hands_the_opener_the_uncanonicalized_link() {
+        let (bus, _pool) = audit_bus().await;
+        let scratch = tempfile::tempdir().unwrap();
+        let target = scratch.path().join("target.fit");
+        std::fs::write(&target, b"frame").unwrap();
+        let link = scratch.path().join("view-link.fit");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let opener = FakeOpener::default();
+
+        let selection =
+            reveal_path_with_audit(&bus, &opener, &reveal_request("req-link", &link)).await;
+
+        assert_eq!(selection.unwrap(), RevealSelection::Target);
+        assert_eq!(*opener.linked.borrow(), vec![link], "the link itself, not {target:?}");
+        assert!(opener.revealed.borrow().is_empty());
     }
 
     #[tokio::test]
@@ -626,4 +784,24 @@ mod tests {
         assert_eq!(resp.selection, RevealSelection::Target);
     }
 
+    #[test]
+    fn a_file_uri_names_the_path_exactly() {
+        assert_eq!(
+            file_uri(Path::new("/work/NGC 7000 #2/100%/View/Light_001.fits")),
+            "file:///work/NGC%207000%20%232/100%25/View/Light_001.fits"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let odd = Path::new(std::ffi::OsStr::from_bytes(b"/w/Ast\xffro"));
+            assert_eq!(file_uri(odd), "file:///w/Ast%FFro");
+        }
+    }
+
+    #[test]
+    fn the_file_manager_call_waits_for_its_reply_and_selects_the_encoded_link() {
+        let args = show_items_args(Path::new("/w/a b/View/x.fits"));
+        assert!(args.contains(&"--print-reply".to_owned()), "{args:?}");
+        assert!(args.contains(&"array:string:file:///w/a%20b/View/x.fits".to_owned()), "{args:?}");
+    }
 }

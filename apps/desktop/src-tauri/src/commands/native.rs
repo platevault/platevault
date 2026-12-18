@@ -4,7 +4,8 @@
 //! Native filesystem control commands exposed to the Tauri webview (spec 004).
 //!
 //! `native.directory.pick` and `native.file.pick` delegate to
-//! tauri-plugin-dialog. `native.reveal` delegates to tauri-plugin-opener.
+//! tauri-plugin-dialog. `native.reveal` delegates to tauri-plugin-opener with
+//! a Linux xdg-open fallback.
 
 use std::path::Path;
 
@@ -101,7 +102,9 @@ pub async fn native_file_pick(
 
 /// `native.reveal` — reveal a path in the OS file browser.
 ///
-/// Selects the path with `tauri_plugin_opener::reveal_item_in_dir`.
+/// Uses `tauri_plugin_opener::reveal_item_in_dir`. On Linux, if the opener
+/// plugin fails, falls back to `xdg-open` on the parent directory and
+/// returns `selection: "directory_only"`.
 ///
 /// # Errors
 /// Returns `Err(String)` if the path does not exist or the OS command fails.
@@ -121,8 +124,9 @@ pub async fn native_reveal(
 /// Tauri opener, publishing `native.reveal.failed` on any failure.
 ///
 /// #716: `manifest_reveal_in_os` (spec 024) used to reimplement this
-/// independently, with no audit on failure. Both commands now share this
-/// single reveal-with-audit path so they can never drift again.
+/// independently — same opener/xdg-open logic, no audit on failure. Both
+/// commands now share this single reveal-with-audit path so they can never
+/// drift again.
 ///
 /// # Errors
 /// Returns `ContractError` (`path.not_exists`, `os.command_failed` or
@@ -135,12 +139,67 @@ pub(crate) async fn reveal_with_audit(
     native::reveal_path_with_audit(&state.bus, &TauriRevealOpener(app.clone()), request).await
 }
 
-/// The desktop OS behind [`native::RevealOpener`]: tauri-plugin-opener. The
-/// legacy and library reveals share it.
+/// The desktop OS behind [`native::RevealOpener`]: tauri-plugin-opener, and
+/// `xdg-open` for the Linux fallback. The legacy and library reveals share it.
 pub(crate) struct TauriRevealOpener(pub(crate) tauri::AppHandle);
 
 impl native::RevealOpener for TauriRevealOpener {
     fn reveal_item(&self, path: &Path) -> Result<(), String> {
         self.0.opener().reveal_item_in_dir(path).map_err(|error| error.to_string())
+    }
+
+    /// tauri-plugin-opener canonicalizes before it reveals, which would show a
+    /// link's target. Per platform: macOS `open -R` and Windows `explorer
+    /// /select,` select the link entry itself; Linux asks the file manager over
+    /// D-Bus (`FileManager1.ShowItems`) with the unresolved `file://` URI.
+    fn reveal_link(&self, path: &Path) -> Result<(), String> {
+        if cfg!(target_os = "macos") {
+            // `open -R` returns once Finder has been asked: its status is the
+            // helper's answer, not Finder's lifetime.
+            let shown = std::process::Command::new("open")
+                .arg("-R")
+                .arg(path)
+                .output()
+                .map_err(|error| error.to_string())?;
+            return if shown.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Finder did not select the link: {}",
+                    String::from_utf8_lossy(&shown.stderr).trim()
+                ))
+            };
+        }
+        if cfg!(windows) {
+            let mut arg = std::ffi::OsString::from("/select,");
+            arg.push(path);
+            return std::process::Command::new("explorer.exe")
+                .arg(arg)
+                .spawn()
+                .map(drop)
+                .map_err(|error| error.to_string());
+        }
+        // Wait for the reply: a file manager that can't select the item
+        // answers with an error, and the caller then opens the folder.
+        let shown = std::process::Command::new("dbus-send")
+            .args(native::show_items_args(path))
+            .output()
+            .map_err(|error| error.to_string())?;
+        if shown.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "the file manager did not select the link: {}",
+                String::from_utf8_lossy(&shown.stderr).trim()
+            ))
+        }
+    }
+
+    fn open_directory(&self, directory: &Path) -> Result<(), String> {
+        std::process::Command::new("xdg-open")
+            .arg(directory)
+            .spawn()
+            .map(drop)
+            .map_err(|error| error.to_string())
     }
 }

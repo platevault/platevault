@@ -2624,16 +2624,30 @@ export const commands = {
 	 */
 	libraryPickFileIn: (projectId: string) => typedError<{ encoding: "unix-bytes"; payload: number[]; display: string } | { encoding: "windows-utf16"; payload: number[]; display: string } | null, ErrorResponse>(__TAURI_INVOKE("library_pick_file_in", { projectId })),
 	/**
-	 *  Show `path` in the file manager with it selected, through
-	 *  tauri-plugin-opener. The same reveal as the legacy shell's; the library
-	 *  catalog keeps no legacy audit events.
+	 *  Show `path` in the file manager with it selected (`target`) or, on Linux
+	 *  when that fails, its folder opened (`directory_only`). The same reveal as
+	 *  the legacy shell's; the library catalog keeps no legacy audit events.
 	 * 
 	 *  # Errors
-	 *  `SourceUnavailable` for a missing path, one that cannot be read, or one the
-	 *  file manager could not show; `InvalidInput` for a path that is not an
-	 *  absolute local path.
+	 *  `NotFound` for a missing path; `SourceUnavailable` when it cannot be read
+	 *  or the file manager could not show it; `InvalidInput` for a path that is
+	 *  not an absolute local path.
 	 */
 	libraryReveal: (path: NativePathWire) => typedError<RevealSelection, ErrorResponse>(__TAURI_INVOKE("library_reveal", { path })),
+	/**
+	 *  Session Reveal (J04 S6): select the session's first frame in the file
+	 *  manager through tauri-plugin-opener's `reveal_item_in_dir`, which
+	 *  canonicalizes its argument and so would select a link's target. A link
+	 *  entry therefore opens its containing folder instead (the #2035 decision:
+	 *  show the path the user knows, never the target). The path is passed as
+	 *  stored, as one value.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a path that is not absolute; `SourceUnavailable` for a
+	 *  missing path, one that cannot be read, or one the file manager could not
+	 *  show.
+	 */
+	libraryRevealSession: (path: NativePathWire) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_reveal_session", { path })),
 	/**
 	 *  Relabel the menu bar and the tray in the UI's active locale.
 	 * 
