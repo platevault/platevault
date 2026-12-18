@@ -115,6 +115,7 @@ async fn rows(db: &Path, skip: &[&str]) -> BTreeMap<String, Vec<String>> {
 /// and a saved template keeps every row and value on upgrade; only the
 /// version and the new, empty deadline columns change.
 #[tokio::test]
+#[allow(clippy::too_many_lines, reason = "one scenario over every table, with the rollback")]
 async fn an_upgrade_from_version_36_keeps_every_row_and_value() {
     let fx = Fixture::new();
     let names = ["Ha_001.fits", "Ha_002.fits", "OIII_001.fits"];
@@ -177,6 +178,10 @@ async fn an_upgrade_from_version_36_keeps_every_row_and_value() {
     sqlx::raw_sql(
         "ALTER TABLE project_subjects DROP COLUMN deadline; \
          ALTER TABLE goal_templates DROP COLUMN deadline; \
+         CREATE TABLE night_plans (night TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, \
+         updated_at TEXT NOT NULL) STRICT; \
+         CREATE TABLE night_plan_targets (night TEXT NOT NULL, target_id TEXT NOT NULL, \
+         position INTEGER NOT NULL, PRIMARY KEY (night, target_id)) STRICT; \
          UPDATE catalog_meta SET value = 36 WHERE key = 'schema_version'",
     )
     .execute(&mut conn)
@@ -205,6 +210,9 @@ async fn an_upgrade_from_version_36_keeps_every_row_and_value() {
     };
     assert_eq!(version(&after), [format!("'schema_version'|{SCHEMA_VERSION}")]);
     let mut expected = before;
+    // The version 41 step drops the per-night tables the rollback restored.
+    expected.remove("night_plans");
+    expected.remove("night_plan_targets");
     for rows in [&mut expected, &mut after] {
         rows.get_mut("catalog_meta").unwrap().retain(|row| !row.starts_with("'schema_version'"));
     }

@@ -239,17 +239,17 @@ describe("Target page", () => {
       let targets: string[] = []
       const lib = host({
         targets_get: detail,
-        planning_plan: () => ({ night: NIGHT, targets, revision: 7, updatedAt: null }),
+        planning_plan: () => ({ targets, revision: 7, updatedAt: null }),
         planning_set_planned: () => {
           targets = ["t-m31"]
-          return { night: NIGHT, targets, revision: 8, updatedAt: null }
+          return { targets, revision: 8, updatedAt: null }
         },
       })
       renderTarget()
       const add = await screen.findByRole("button", { name: "Add to Plan" })
       await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
       await user.click(add)
-      await waitFor(() => expect(lib.sent("planning_set_planned")[0]?.args).toEqual({ targetId: "t-m31", night: NIGHT, planned: true, expectedRevision: 7 }))
+      await waitFor(() => expect(lib.sent("planning_set_planned")[0]?.args).toEqual({ targetId: "t-m31", planned: true, expectedRevision: 7 }))
       expect(await screen.findByRole("button", { name: "Remove from Plan" })).toBeInTheDocument()
     },
     TEST_MS,

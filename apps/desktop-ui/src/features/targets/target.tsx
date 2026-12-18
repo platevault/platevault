@@ -167,8 +167,8 @@ function TargetBody({
     run: () => setDialog("export"),
     unavailable: keys.length === 0 ? { action: m.actions_blocked({ action: m.plan_export_calendar() }), reason: m.plan_nothing_upcoming(), blockers: [] } : undefined,
   }
-  const plan = useQuery(libraryQueryWhen("planningPlan", basis ? [basis.night] : null))
-  const planAction = planActionFor(m, client, target.id, basis?.night ?? null, plan)
+  const plan = useQuery(libraryQueryWhen("planningPlan", []))
+  const planAction = planActionFor(m, client, target.id, plan)
   const guidanceCurves = useGuidanceCurves(context.projectId)
   // New Project… (J20 S1/S2): Projects opens New Project with this Target as its subject.
   const newProjectAction: Action = {

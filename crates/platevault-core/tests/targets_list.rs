@@ -1730,7 +1730,7 @@ async fn plan_review_gives_each_band_its_own_windows_per_night() {
     let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
     let target = mine(&library, "NGC 7000", Some((314.75, 44.53))).await.candidate.id;
     let night = date!(2026 - 10 - 25);
-    library.catalog().set_night_planned(target, night, true, 0).await.unwrap();
+    library.catalog().set_planned(target, true, 0).await.unwrap();
     // The library's altitude, so the library's curves (saved below) still apply.
     store_criteria(
         &library,

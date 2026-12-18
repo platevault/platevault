@@ -5,7 +5,7 @@
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { CalendarClock, Star } from "lucide-react"
-import { type ActionResult, failureOf, library, type ObservingWindow_Serialize, type PlanRecord_Serialize, type PlanningUnknownReason, type Recommendation } from "@/api/ipc"
+import { type ActionResult, failureOf, library, type ObservingWindow_Serialize, type PlanRecord, type PlanningUnknownReason, type Recommendation } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { Action } from "@/components/app/contracts"
 import { UnknownValue } from "@/components/app/feedback"
@@ -47,10 +47,10 @@ export function readFailure(m: Messages, error: unknown): string {
 }
 
 /**
- * Add to Plan / Remove from Plan (PLAN-AC-09, PLAN-FR-03): one Target in or out of the page's night plan,
+ * Add to Plan / Remove from Plan (PLAN-AC-09, PLAN-FR-03): one Target in or out of the plan, whatever the night (PLAN-TGT-FR-18),
  * written at the revision `plan` was read at. Unavailable while that read is outstanding or failed.
  */
-export function planAction(m: Messages, client: QueryClient, targetId: string, night: string | null, plan: { data?: PlanRecord_Serialize; error: unknown }, saveFirst?: () => Promise<ActionResult<string>>): Action {
+export function planAction(m: Messages, client: QueryClient, targetId: string, plan: { data?: PlanRecord; error: unknown }, saveFirst?: () => Promise<ActionResult<string>>): Action {
   const record = plan.data
   const planned = record?.targets.includes(targetId) ?? false
   const label = planned ? m.targets_remove_from_plan() : m.targets_add_to_plan()
@@ -69,9 +69,9 @@ export function planAction(m: Messages, client: QueryClient, targetId: string, n
           if (!saved.ok) return saved
           savedId = saved.data
         }
-        return library.planningSetPlanned(savedId ?? targetId, night ?? "", !planned, record?.revision ?? 0)
+        return library.planningSetPlanned(savedId ?? targetId, !planned, record?.revision ?? 0)
       }),
-    unavailable: record && night ? undefined : { action: m.actions_blocked({ action: label }), reason, blockers: [] },
+    unavailable: record ? undefined : { action: m.actions_blocked({ action: label }), reason, blockers: [] },
   }
 }
 

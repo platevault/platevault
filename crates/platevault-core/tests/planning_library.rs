@@ -44,8 +44,8 @@ const FILTERS: [&str; 2] = ["Ha", "OIII"];
 const PLANNING_TABLES: [&str; 6] = [
     "reminder_deliveries",
     "reminder_subscriptions",
-    "night_plan_targets",
-    "night_plans",
+    "target_plan_members",
+    "target_plan",
     "planning_settings",
     "observing_sites",
 ];
@@ -696,12 +696,11 @@ async fn a_default_site_change_needs_reconfirmation_and_planned_enables_nothing(
     assert_eq!(status.subscriptions[0].revision, enabled.revision + 1);
 
     let id = worked.target.candidate.id;
-    let night = date!(2026 - 10 - 21);
-    let plan = worked.library.catalog().set_night_planned(id, night, true, 0).await.unwrap();
+    let plan = worked.library.catalog().set_planned(id, true, 0).await.unwrap();
     assert_eq!((plan.targets.clone(), plan.revision), (vec![id], 1));
     let target = worked.library.catalog().target(id).await.unwrap();
     assert_eq!(target.decision_revision, worked.target.decision_revision);
-    let plan = worked.library.catalog().night_plan(night).await.unwrap();
+    let plan = worked.library.catalog().plan().await.unwrap();
     assert_eq!((plan.targets, plan.revision), (vec![id], 1));
     let sites = worked.library.catalog().list_sites().await.unwrap();
     assert_eq!(sites.default_site_id, Some(athens.id));
@@ -890,12 +889,10 @@ async fn a_plan_calendar_export_holds_every_planned_targets_windows_in_one_file(
         library.prepare_plan_calendar_export(&query, &empty.snapshot_digest).await.unwrap_err();
     assert_eq!(kind(&error), "invalid_input", "{error}");
 
-    // Both Targets in both nights' plans.
-    for (night, offset) in [(query.first_night, 0), (query.first_night.next_day().unwrap(), 0)] {
-        for (revision, id) in planned.iter().enumerate() {
-            let expected = offset + u64::try_from(revision).unwrap();
-            library.catalog().set_night_planned(*id, night, true, expected).await.unwrap();
-        }
+    // Both Targets in the plan, which holds them on every night.
+    for (revision, id) in planned.iter().enumerate() {
+        let expected = u64::try_from(revision).unwrap();
+        library.catalog().set_planned(*id, true, expected).await.unwrap();
     }
     let rows = worked.planning_rows().await;
     let review = library.review_plan_calendar_export(&query).await.unwrap();
@@ -929,84 +926,7 @@ async fn a_plan_calendar_export_holds_every_planned_targets_windows_in_one_file(
     assert!(text.contains("X-WR-CALNAME:Observing plan from Backyard"));
 
     // A changed plan makes the reviewed digest stale.
-    library
-        .catalog()
-        .set_night_planned(m31.candidate.id, query.first_night, false, 2)
-        .await
-        .unwrap();
-    let error =
-        library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await.unwrap_err();
-    assert_eq!(kind(&error), "conflict", "{error}");
-    worked.assert_originals();
-}
-
-/// PLAN-FR-04: the export reads each night's own plan. A Target only in
-/// the first night's plan gets that night's windows and none of the
-/// second's; a plan changed after review refuses the reviewed digest.
-#[tokio::test]
-async fn a_plan_calendar_export_gives_a_target_only_the_nights_whose_plan_holds_it() {
-    let worked = Worked::new().await;
-    let library = &worked.library;
-    let (backyard, _athens) = worked.sites().await;
-    let m31 = library.catalog().save_target(&galaxy("M 31", 10.68, 41.27), None).await.unwrap();
-    let first = date!(2026 - 10 - 23);
-    let second = first.next_day().unwrap();
-    let query = PlanCalendarQuery {
-        site_id: backyard.id,
-        first_night: first,
-        nights: 2,
-        criteria: Some(criteria()),
-        moon_curves: None,
-    };
-    let windows = |set: WindowSet, night| -> Vec<ObservingWindow> {
-        set.windows().filter(|window| window.night == night).cloned().collect()
-    };
-    let target = worked.target.candidate.id;
-    let all_target = library.compute_windows(&query.for_target(target)).await.unwrap();
-    let all_m31 = library.compute_windows(&query.for_target(m31.candidate.id)).await.unwrap();
-    let m31_first = windows(all_m31.clone(), first);
-    let m31_second = windows(all_m31, second);
-    assert!(!m31_first.is_empty() && !m31_second.is_empty(), "M 31 has windows both nights");
-    let target_second = windows(all_target, second);
-    assert!(!target_second.is_empty(), "NGC 7000 has a window the second night");
-
-    // M 31 only in the first night's plan; NGC 7000 only in the second's.
-    library.catalog().set_night_planned(m31.candidate.id, first, true, 0).await.unwrap();
-    library.catalog().set_night_planned(target, second, true, 0).await.unwrap();
-    let review = library.review_plan_calendar_export(&query).await.unwrap();
-    let mut expected: Vec<ObservingWindow> =
-        m31_first.iter().chain(target_second.iter()).cloned().collect();
-    expected.sort_by_key(|window| (window.start_utc, window.key));
-    let mut reviewed: Vec<ObservingWindow> =
-        review.snapshots.iter().flat_map(|snapshot| snapshot.windows.iter().cloned()).collect();
-    reviewed.sort_by_key(|window| (window.start_utc, window.key));
-    assert_eq!(
-        reviewed.iter().map(|window| (window.key, window.night)).collect::<Vec<_>>(),
-        expected.iter().map(|window| (window.key, window.night)).collect::<Vec<_>>(),
-        "each Target's windows on the nights whose plan holds it only"
-    );
-
-    let path = worked.temp.path().join("plan.ics");
-    let prepared =
-        library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await.unwrap();
-    library.write_calendar_export(prepared, path.clone()).await.unwrap();
-    let text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap().replace("\r\n ", "");
-    let starts: Vec<&str> = text.lines().filter_map(|line| line.strip_prefix("DTSTART:")).collect();
-    let want: Vec<String> = expected.iter().map(|w| ics_utc(w.start_utc)).collect();
-    assert_eq!(starts, want, "the written file holds the reviewed windows");
-    // Each M 31 event starts at one of its first-night windows.
-    let m31_starts: Vec<String> = text
-        .split("BEGIN:VEVENT")
-        .filter(|event| event.contains("SUMMARY:M 31 observing window"))
-        .filter_map(|event| {
-            event.lines().find_map(|line| line.strip_prefix("DTSTART:")).map(str::to_owned)
-        })
-        .collect();
-    let first_starts: Vec<String> = m31_first.iter().map(|w| ics_utc(w.start_utc)).collect();
-    assert_eq!(m31_starts, first_starts, "no M 31 window on the night whose plan lacks it");
-
-    // NGC 7000 added to the first night after review: the digest is stale.
-    library.catalog().set_night_planned(target, first, true, 1).await.unwrap();
+    library.catalog().set_planned(m31.candidate.id, false, 2).await.unwrap();
     let error =
         library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await.unwrap_err();
     assert_eq!(kind(&error), "conflict", "{error}");
@@ -1050,7 +970,6 @@ async fn clearing_every_reviewed_plan_is_a_conflict_not_an_empty_export() {
     let (backyard, _athens) = worked.sites().await;
     let m31 = library.catalog().save_target(&galaxy("M 31", 10.68, 41.27), None).await.unwrap();
     let first = date!(2026 - 10 - 23);
-    let second = first.next_day().unwrap();
     let query = PlanCalendarQuery {
         site_id: backyard.id,
         first_night: first,
@@ -1059,13 +978,13 @@ async fn clearing_every_reviewed_plan_is_a_conflict_not_an_empty_export() {
         moon_curves: None,
     };
     let target = worked.target.candidate.id;
-    library.catalog().set_night_planned(m31.candidate.id, first, true, 0).await.unwrap();
-    library.catalog().set_night_planned(target, second, true, 0).await.unwrap();
+    library.catalog().set_planned(m31.candidate.id, true, 0).await.unwrap();
+    library.catalog().set_planned(target, true, 1).await.unwrap();
     let review = library.review_plan_calendar_export(&query).await.unwrap();
     assert!(!review.snapshots.is_empty(), "the review has windows");
 
-    library.catalog().set_night_planned(m31.candidate.id, first, false, 1).await.unwrap();
-    library.catalog().set_night_planned(target, second, false, 1).await.unwrap();
+    library.catalog().set_planned(m31.candidate.id, false, 2).await.unwrap();
+    library.catalog().set_planned(target, false, 3).await.unwrap();
     let error =
         library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await.unwrap_err();
     assert_eq!(kind(&error), "conflict", "{error}");
@@ -1218,7 +1137,7 @@ async fn criteria_come_from_the_project_id_and_never_from_the_rig_selection() {
         criteria: None,
         moon_curves: Some(RigSelection::Project { project_id: project }),
     };
-    library.catalog().set_night_planned(worked.target.candidate.id, first, true, 0).await.unwrap();
+    library.catalog().set_planned(worked.target.candidate.id, true, 0).await.unwrap();
     let review = library.review_plan_calendar_export(&plan).await.unwrap();
     assert!(!review.snapshots.is_empty(), "a window at the library's minimum altitude");
     assert_eq!(review.criteria.values.min_altitude_deg, 30.0);
@@ -1235,7 +1154,7 @@ async fn a_planned_target_without_windows_does_not_stale_the_export_review() {
     let library = &worked.library;
     let (backyard, _athens) = worked.sites().await;
     let south = library.catalog().save_target(&galaxy("Octans", 90.0, -85.0), None).await.unwrap();
-    let (first, second) = (date!(2026 - 10 - 21), date!(2026 - 10 - 22));
+    let first = date!(2026 - 10 - 21);
     let query = PlanCalendarQuery {
         site_id: backyard.id,
         first_night: first,
@@ -1244,13 +1163,15 @@ async fn a_planned_target_without_windows_does_not_stale_the_export_review() {
         moon_curves: None,
     };
     let target = worked.target.candidate.id;
-    library.catalog().set_night_planned(target, first, true, 0).await.unwrap();
-    library.catalog().set_night_planned(south.candidate.id, first, true, 1).await.unwrap();
+    library.catalog().set_planned(target, true, 0).await.unwrap();
     let review = library.review_plan_calendar_export(&query).await.unwrap();
-    assert_eq!(review.snapshots.len(), 1, "the circumpolar-south Target has no window");
-    assert_eq!(review.planned.len(), 2);
+    assert_eq!(review.snapshots.len(), 1);
+    assert_eq!(review.planned.len(), 1);
 
-    library.catalog().set_night_planned(south.candidate.id, second, true, 0).await.unwrap();
+    library.catalog().set_planned(south.candidate.id, true, 1).await.unwrap();
+    let after = library.review_plan_calendar_export(&query).await.unwrap();
+    assert_eq!(after.snapshots.len(), 1, "the circumpolar-south Target has no window");
+    assert_eq!(after.planned.len(), 2);
     let prepared = library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await;
     assert!(prepared.is_ok(), "{:?}", prepared.err());
 
@@ -1286,7 +1207,7 @@ async fn a_library_save_during_a_batch_review_leaves_the_batch_at_one_revision()
     let mut planned = [worked.target.candidate.id, m31.candidate.id];
     for (expected, id) in planned.iter().enumerate() {
         let expected = u64::try_from(expected).unwrap();
-        library.catalog().set_night_planned(*id, night, true, expected).await.unwrap();
+        library.catalog().set_planned(*id, true, expected).await.unwrap();
     }
     planned.sort();
     let before = library.catalog().library_plan_criteria().await.unwrap();
@@ -1319,7 +1240,7 @@ async fn one_target_plan_review(worked: &Worked) -> PlanCalendarReview {
     let (backyard, _athens) = worked.sites().await;
     let night = date!(2026 - 10 - 21);
     let target = worked.target.candidate.id;
-    worked.library.catalog().set_night_planned(target, night, true, 0).await.unwrap();
+    worked.library.catalog().set_planned(target, true, 0).await.unwrap();
     let query = PlanCalendarQuery {
         site_id: backyard.id,
         first_night: night,

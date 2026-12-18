@@ -1599,7 +1599,7 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
       let starred = false
       const lib = host({
         planning_target_rows: () => targetsPage([row(M33, { saved: false, favourite: false, inMyTargets: false })], { total: 1 }),
-        planning_plan: () => ({ night: NIGHT, targets: [...written], revision: 3 + written.length, updatedAt: null }),
+        planning_plan: () => ({ targets: [...written], revision: 3 + written.length, updatedAt: null }),
         library_save_target: () => {
           events.push("save")
           return { candidate: { ...M33, id: "t-m33-saved" }, decisionRevision: 1 }
@@ -1616,7 +1616,7 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
         planning_set_planned: (args) => {
           events.push("plan")
           written.push(args.targetId as string)
-          return { night: NIGHT, targets: [...written], revision: 4, updatedAt: null }
+          return { targets: [...written], revision: 4, updatedAt: null }
         },
         planning_review_plan_calendar_export: () =>
           planReview(
@@ -1639,7 +1639,7 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
       await waitFor(() => expect(lib.sent("planning_set_planned")).toHaveLength(1))
       expect(events).toEqual(["save", "plan"])
       expect(starred).toBe(false)
-      expect(lib.sent("planning_set_planned")[0]?.args).toEqual({ targetId: "t-m33-saved", night: NIGHT, planned: true, expectedRevision: 3 })
+      expect(lib.sent("planning_set_planned")[0]?.args).toEqual({ targetId: "t-m33-saved", planned: true, expectedRevision: 3 })
       // Open Planned: the saved Target is listed for the selected night.
       await user.click(await screen.findByRole("tab", { name: new RegExp(`^${m.targets_view_planned()}`) }))
       const calendar = await waitFor(() => {
@@ -1660,7 +1660,7 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
       let starred = false
       const lib = host({
         planning_target_rows: () => targetsPage([row(M33, { saved: false, favourite: false, inMyTargets: false })], { total: 1 }),
-        planning_plan: () => ({ night: NIGHT, targets: [], revision: 3, updatedAt: null }),
+        planning_plan: () => ({ targets: [], revision: 3, updatedAt: null }),
         library_save_target: () => ({ candidate: { ...M33, id: "t-m33-saved" }, decisionRevision: 1 }),
         targets_search_result_action: () => {
           starred = true
@@ -1698,12 +1698,12 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
       let plans = 0
       const lib = host({
         planning_target_rows: () => targetsPage([row(M33, { saved: false, favourite: false, inMyTargets: false })], { total: 1 }),
-        planning_plan: () => ({ night: NIGHT, targets: [], revision: 3, updatedAt: null }),
+        planning_plan: () => ({ targets: [], revision: 3, updatedAt: null }),
         library_save_target: () => ({ candidate: { ...M33, id: "t-m33-saved" }, decisionRevision: 1 }),
         planning_set_planned: () => {
           plans += 1
           if (plans === 1) refuse("provider_unavailable")
-          return { night: NIGHT, targets: ["t-m33-saved"], revision: 4, updatedAt: null }
+          return { targets: ["t-m33-saved"], revision: 4, updatedAt: null }
         },
       })
       renderAt("/targets")
@@ -1729,7 +1729,7 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
       const user = userEvent.setup()
       const lib = host({
         planning_target_rows: () => targetsPage([row(M33, { saved: false, favourite: false, inMyTargets: false })], { total: 1 }),
-        planning_plan: () => ({ night: NIGHT, targets: [], revision: 3, updatedAt: null }),
+        planning_plan: () => ({ targets: [], revision: 3, updatedAt: null }),
         library_save_target: () => refuse("unavailable"),
       })
       renderAt("/targets")

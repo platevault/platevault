@@ -177,7 +177,7 @@ export function TargetsPage() {
   )
 
   const data: TargetsPage_Serialize | undefined = page.data
-  const planRecord = useQuery(libraryQueryWhen("planningPlan", data?.basis?.night ? [data.basis.night] : null))
+  const planRecord = useQuery(libraryQueryWhen("planningPlan", []))
   const rows = data?.rows ?? []
   const initial = initialCriteria({ page: data ?? null })
   // Only an unedited, current response names the starting criteria: a filtered one echoes the edits and would pass them off as the baseline.
@@ -207,7 +207,7 @@ export function TargetsPage() {
           const id = saved.data.candidate.id
           return { ok: true, data: id }
         }
-    const plan = planAction(m, client, row.target.id, data?.basis?.night ?? null, planRecord, saveFirst)
+    const plan = planAction(m, client, row.target.id, planRecord, saveFirst)
     return [...open, fav, plan]
   }
 

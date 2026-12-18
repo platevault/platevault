@@ -804,7 +804,7 @@ async fn window_context(
 struct PlanBatch {
     criteria: EffectivePlanCriteria,
     site: ObservingSite,
-    /// Each planned Target with the nights whose plan holds it, in id order.
+    /// Each planned Target with the nights it has windows on, in id order.
     members: Vec<(TargetRecord, BTreeSet<Date>)>,
     bands: Vec<crate::Band>,
 }

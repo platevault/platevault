@@ -65,6 +65,7 @@ const SCHEMA: &str = schema_modules![
     "rigs.sql",
     "rig_versions.sql",
     "planning.sql",
+    "target_plan.sql",
     "calibration.sql",
     "session_intake.sql",
     "trash.sql",
@@ -151,14 +152,19 @@ const SCHEMA: &str = schema_modules![
 /// optional deadline and a goal template's deadline rule
 /// (`project_subjects.deadline`, `goal_templates.deadline`, PRJ-FR-23); a
 /// version 36 catalog is upgraded to it (`projects::upgrade_from_36`), with
-/// no deadline anywhere. Every schema
+/// no deadline anywhere. Versions 38 to 40 are held by other open changes
+/// (a step each, no-ops here until they land). Version 41 makes the plan global, as PLAN-TGT-FR-18 rules:
+/// a Target is planned or not, whatever the night. `target_plan` and
+/// `target_plan_members` replace the per-night tables, and a version 40
+/// catalog is upgraded to it (`planning::upgrade_from_40`) with every Target
+/// any night's plan held. Every schema
 /// change takes the next version, and an older catalog is upgraded one
 /// version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 37;
+pub const SCHEMA_VERSION: i64 = 41;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -263,8 +269,8 @@ mod session_edit;
 mod snapshot;
 mod submissions;
 pub use planning::{
-    night_plan_id, CalendarInputs, CalendarPlanning, DeliveryClaim, DeliveryOutcome,
-    ReviewedCriteria, SubscriptionWrite, PLANNING_SETTINGS_ID, REMINDER_LEAD_TIME_ID,
+    plan_id, CalendarInputs, CalendarPlanning, DeliveryClaim, DeliveryOutcome, ReviewedCriteria,
+    SubscriptionWrite, PLANNING_SETTINGS_ID, REMINDER_LEAD_TIME_ID,
 };
 pub use snapshot::ReadSnapshot;
 pub use submissions::Submission;
@@ -3126,6 +3132,10 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         34 => session_edit::upgrade_from_34(conn).await?,
         35 => rigs::cameras::upgrade_from_35(conn).await?,
         36 => projects::upgrade_from_36(conn).await?,
+        // shortcut: 37..=39 are held by other open PRs (v38 to v40); no-ops here,
+        // replaced by their steps when those land and this one renumbers.
+        37..=39 => {}
+        40 => planning::upgrade_from_40(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
