@@ -349,6 +349,44 @@ struct Intake {
     rig: Value,
 }
 
+/// Pin `kind` to the one raw set the Calibration scan found, sending the
+/// selected offer's cautions as the UI does.
+fn pin_kind(shell: &Shell, calibration: &Value, session: &Value, kind: &str) {
+    let listed = shell.call(
+        "calibration_list_inputs",
+        &json!({
+            "kind": kind,
+            "form": "raw_set",
+            "locationId": calibration,
+            "offset": 0,
+            "limit": 10,
+        }),
+    );
+    let [raw_set] = listed.as_array().expect("inputs").as_slice() else {
+        panic!("one {kind} raw set: {listed:#}")
+    };
+    let generation = shell.intake(session)["calibration"]["generation"].clone();
+    let offers =
+        shell.call("calibration_candidates", &json!({ "sessionId": session, "kind": kind }));
+    let offer = offers
+        .as_array()
+        .expect("offers")
+        .iter()
+        .find(|offer| offer["target"]["input"] == raw_set["input"])
+        .unwrap_or_else(|| panic!("{kind} offer for the raw set: {offers:#}"));
+    let pinned = shell.call(
+        "calibration_reassign",
+        &json!({
+            "sessionId": session,
+            "kind": kind,
+            "input": raw_set["input"],
+            "expectedGeneration": generation,
+            "cautions": offer["cautions"],
+        }),
+    );
+    assert_eq!(pinned[kind]["state"], "pinned", "{pinned:#}");
+}
+
 /// Scan both locations, then take the light session through its intake:
 /// Target, rig, every calibration kind pinned and its review finished.
 fn intake(shell: &Shell, layout: &Layout) -> Intake {
@@ -408,40 +446,7 @@ fn intake(shell: &Shell, layout: &Layout) -> Intake {
 
     // Each kind pinned to the one raw set the Calibration scan found.
     for kind in ["dark", "flat", "bias"] {
-        let listed = shell.call(
-            "calibration_list_inputs",
-            &json!({
-                "kind": kind,
-                "form": "raw_set",
-                "locationId": calibration,
-                "offset": 0,
-                "limit": 10,
-            }),
-        );
-        let [raw_set] = listed.as_array().expect("inputs").as_slice() else {
-            panic!("one {kind} raw set: {listed:#}")
-        };
-        let generation = shell.intake(&session)["calibration"]["generation"].clone();
-        // The cautions the user reviewed: the selected offer's, as the UI sends them.
-        let offers =
-            shell.call("calibration_candidates", &json!({ "sessionId": session, "kind": kind }));
-        let offer = offers
-            .as_array()
-            .expect("offers")
-            .iter()
-            .find(|offer| offer["target"]["input"] == raw_set["input"])
-            .unwrap_or_else(|| panic!("{kind} offer for the raw set: {offers:#}"));
-        let pinned = shell.call(
-            "calibration_reassign",
-            &json!({
-                "sessionId": session,
-                "kind": kind,
-                "input": raw_set["input"],
-                "expectedGeneration": generation,
-                "cautions": offer["cautions"],
-            }),
-        );
-        assert_eq!(pinned[kind]["state"], "pinned", "{pinned:#}");
+        pin_kind(shell, &calibration, &session, kind);
     }
 
     // Every frame Usable, then Finish review.
