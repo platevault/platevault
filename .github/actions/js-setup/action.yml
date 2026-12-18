@@ -14,6 +14,9 @@ runs:
     - uses: pnpm/action-setup@v6
       with:
         version: 11.17.0
+        # The gh-runner-pool image has Node but no npm, which the default
+        # self-installer runs. The standalone binary needs neither.
+        standalone: ${{ runner.environment == 'self-hosted' }}
 
     - uses: actions/setup-node@v4
       with:
