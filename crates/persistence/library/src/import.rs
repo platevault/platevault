@@ -116,6 +116,11 @@ impl Catalog {
     /// moves when that differs from the folder seen last (STO-IMP-FR-06); the
     /// first observation of a path starts it at 0.
     ///
+    /// Every spelling of one folder shares one epoch: the path is keyed by
+    /// its components ([`source_key`]), and a folder seen gone or replaced
+    /// at one path also moves the epoch of every other path last seen at
+    /// that folder (a link or a case the components do not fold).
+    ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog.
     pub async fn observe_import_source(
@@ -123,11 +128,12 @@ impl Catalog {
         path: &NativePath,
         seen: Option<&FileIdentity>,
     ) -> Result<SourceEpoch> {
+        let key = source_key(path);
         let seen_json = seen.map(to_json).transpose()?;
         let epoch = write_txn!(self, |conn| {
             let row =
                 sqlx::query("SELECT epoch, identity FROM import_source_epochs WHERE path = ?1")
-                    .bind(path_key(path))
+                    .bind(&key)
                     .fetch_optional(&mut *conn)
                     .await?;
             let epoch = match row {
@@ -146,6 +152,9 @@ impl Catalog {
                     if same {
                         return Ok(SourceEpoch { epoch, available: seen.is_some() });
                     }
+                    if let Some(lost) = &last {
+                        move_aliases(conn, &key, lost).await?;
+                    }
                     epoch + 1
                 }
             };
@@ -154,7 +163,7 @@ impl Catalog {
                  ON CONFLICT (path) DO UPDATE SET epoch = excluded.epoch, \
                  identity = excluded.identity",
             )
-            .bind(path_key(path))
+            .bind(&key)
             .bind(i64::try_from(epoch).unwrap_or(i64::MAX))
             .bind(&seen_json)
             .execute(&mut *conn)
@@ -692,13 +701,23 @@ async fn require_epoch(
     read_epoch: u64,
     available: bool,
 ) -> Result<()> {
-    let row = sqlx::query(
-        "SELECT e.epoch, e.identity IS NOT NULL AS available FROM import_operations o \
-         JOIN import_source_epochs e ON e.path = o.source_path WHERE o.id = ?1",
-    )
-    .bind(id.to_string())
-    .fetch_optional(&mut *conn)
-    .await?;
+    let path: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT source_path FROM import_operations WHERE id = ?1")
+            .bind(id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
+    let row = match path {
+        Some(path) => {
+            sqlx::query(
+                "SELECT epoch, identity IS NOT NULL AS available FROM import_source_epochs \
+                 WHERE path = ?1",
+            )
+            .bind(source_key(&path_from_key(&path)?))
+            .fetch_optional(&mut *conn)
+            .await?
+        }
+        None => None,
+    };
     let admitted = row.is_some_and(|row| {
         let epoch = row.try_get::<i64, _>("epoch").ok().and_then(|epoch| u64::try_from(epoch).ok());
         epoch == Some(read_epoch)
@@ -709,6 +728,69 @@ async fn require_epoch(
     } else {
         Err(conflict(id, current))
     }
+}
+
+/// Move the epoch of every source path other than `key` last seen at folder
+/// `lost` (STO-IMP-FR-06): the folder went away or was replaced, so evidence
+/// read through any spelling of it no longer stands.
+async fn move_aliases(conn: &mut SqliteConnection, key: &[u8], lost: &FileIdentity) -> Result<()> {
+    let rows = sqlx::query(
+        "SELECT path, identity FROM import_source_epochs WHERE path <> ?1 AND identity IS NOT NULL",
+    )
+    .bind(key)
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in rows {
+        let identity: FileIdentity = from_json(&row.try_get::<String, _>("identity")?)?;
+        if identity.is_recorded(lost) || lost.is_recorded(&identity) {
+            sqlx::query("UPDATE import_source_epochs SET epoch = epoch + 1 WHERE path = ?1")
+                .bind(row.try_get::<Vec<u8>, _>("path")?)
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// The epoch key of an import source path (STO-IMP-FR-06): its components,
+/// so `card`, `card/`, `card//` and `share/./card` are one source while
+/// `card` and `cardx` stay two. Built once from the path's components, never
+/// by comparing text: empty and `.` components drop, `..` stays (a link may
+/// stand before it). A Windows path also folds ASCII case.
+///
+/// shortcut: non-ASCII case and links are not folded here; the folder
+/// identity in [`move_aliases`] joins those once both spellings were seen.
+fn source_key(path: &NativePath) -> Vec<u8> {
+    let (tag, units): (u8, Vec<u16>) = match path {
+        NativePath::UnixBytes(bytes) => (0, bytes.iter().map(|&byte| u16::from(byte)).collect()),
+        NativePath::WindowsUtf16(units) => (1, units.clone()),
+    };
+    let separator = |unit: u16| unit == u16::from(b'/') || (tag == 1 && unit == u16::from(b'\\'));
+    let push = |key: &mut Vec<u8>, unit: u16| {
+        if tag == 0 {
+            key.push(u8::try_from(unit).unwrap_or(u8::MAX));
+        } else {
+            let folded =
+                if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) { unit + 32 } else { unit };
+            key.extend_from_slice(&folded.to_le_bytes());
+        }
+    };
+    let mut key = vec![tag];
+    if units.first().copied().is_some_and(separator) {
+        push(&mut key, u16::from(b'/'));
+    }
+    let components = units
+        .split(|&unit| separator(unit))
+        .filter(|component| !component.is_empty() && *component != [u16::from(b'.')]);
+    for (index, component) in components.enumerate() {
+        if index > 0 {
+            push(&mut key, u16::from(b'/'));
+        }
+        for &unit in component {
+            push(&mut key, unit);
+        }
+    }
+    key
 }
 
 /// Refuse Start, in its own transaction, while a Ready file still needs a
@@ -1070,5 +1152,24 @@ mod tests {
         assert_eq!(fresh.items[0].item.relative_path, relative);
         assert_eq!(fresh.items[0].item.size_bytes, 5);
         catalog.close().await.unwrap();
+    }
+
+    /// STO-IMP-FR-06: one key per folder spelling, by components, never by
+    /// text prefix.
+    #[test]
+    fn a_source_key_is_its_components() {
+        let unix = |text: &str| source_key(&NativePath::UnixBytes(text.as_bytes().to_vec()));
+        let windows =
+            |text: &str| source_key(&NativePath::WindowsUtf16(text.encode_utf16().collect()));
+        for same in ["/a/card/", "/a//card", "/a/./card", "//a/card//"] {
+            assert_eq!(unix(same), unix("/a/card"), "{same}");
+        }
+        assert_ne!(unix("/a/b"), unix("/a/bc"));
+        assert_ne!(unix("/a/b/"), unix("/a/bc"));
+        assert_ne!(unix("/a/b/../c"), unix("/a/c"), "a link may stand before ..");
+        assert_ne!(unix("/a/Card"), unix("/a/card"), "Unix names keep their case");
+        assert_eq!(windows(r"E:\DCIM\"), windows("e:/dcim"));
+        assert_ne!(windows(r"E:\DCIM"), windows(r"E:\DCIMX"));
+        assert_ne!(windows("/a/card"), unix("/a/card"));
     }
 }

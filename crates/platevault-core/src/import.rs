@@ -115,12 +115,16 @@ struct HashPass<'a> {
     /// Per item seq, the digest and camera answer a file held for a read had:
     /// the answer stands when the read gives the same digest.
     returning: HashMap<u32, (Option<String>, Option<Uuid>)>,
+    /// A file read failed since the source was last looked at.
+    failed: bool,
 }
 
 /// What the first check of a pass found for one file.
 enum FirstCheck {
-    /// Kept on its evidence, or unreadable: nothing to hash.
+    /// Kept on its evidence: nothing to hash.
     Skip,
+    /// It could not be read: nothing to hash, and the source is looked at.
+    Failed,
     /// Held still since an earlier observation: hash it now.
     Read,
     /// Observed now: hash it once a second check agrees.
@@ -223,14 +227,19 @@ impl Library {
             }
             ImportSourceSpec::Folder { path } => (None, path),
         };
-        let start = self.source_epoch(&source_path).await?;
-        let (root, source_identity) = observe_source(&source_path).await?;
-        let (mut items, _) =
-            self.settled_pass(&source_path, &root, None, start, Vec::new(), check).await?;
-        let margins = self.framing_margins().await?;
-        self.route(source_id, Uuid::nil(), &[], &margins, &mut items).await?;
-        let draft = ImportDraft { source_id, source_path, source_identity, items };
-        let record = self.catalog().record_import(&draft).await?;
+        let result = async {
+            let start = self.source_epoch(&source_path).await?;
+            let (root, source_identity) = observe_source(&source_path).await?;
+            let (mut items, _) =
+                self.settled_pass(&source_path, &root, None, start, Vec::new(), check).await?;
+            let margins = self.framing_margins().await?;
+            self.route(source_id, Uuid::nil(), &[], &margins, &mut items).await?;
+            let draft =
+                ImportDraft { source_id, source_path: source_path.clone(), source_identity, items };
+            self.catalog().record_import(&draft).await
+        }
+        .await;
+        let record = self.recording_loss(&source_path, result).await?;
         self.import_view(record).await
     }
 
@@ -254,25 +263,29 @@ impl Library {
         check: ImportCheck,
     ) -> Result<ImportOperation, LibraryError> {
         let record = self.preview_record(id, expected_revision).await?;
-        let start = self.source_epoch(&record.source_path).await?;
-        let (root, source_identity) = observe_source(&record.source_path).await?;
-        let margins = self.import_margins(&record).await?;
-        let (mut items, epoch) = self
-            .settled_pass(&record.source_path, &root, Some(id), start, record.items, check)
-            .await?;
-        self.route(record.source_id, id, &record.choices, &margins, &mut items).await?;
-        let record = self
-            .catalog()
-            .revise_import(
-                id,
-                expected_revision,
-                Some(epoch.epoch),
-                &source_identity,
-                &record.choices,
-                record.split_override.as_ref(),
-                &items,
-            )
-            .await?;
+        let path = record.source_path.clone();
+        let result = async {
+            let start = self.source_epoch(&record.source_path).await?;
+            let (root, source_identity) = observe_source(&record.source_path).await?;
+            let margins = self.import_margins(&record).await?;
+            let (mut items, epoch) = self
+                .settled_pass(&record.source_path, &root, Some(id), start, record.items, check)
+                .await?;
+            self.route(record.source_id, id, &record.choices, &margins, &mut items).await?;
+            self.catalog()
+                .revise_import(
+                    id,
+                    expected_revision,
+                    Some(epoch.epoch),
+                    &source_identity,
+                    &record.choices,
+                    record.split_override.as_ref(),
+                    &items,
+                )
+                .await
+        }
+        .await;
+        let record = self.recording_loss(&path, result).await?;
         self.import_view(record).await
     }
 
@@ -1007,12 +1020,41 @@ impl Library {
     /// Look at the folder at import source `path` and record it
     /// (STO-IMP-FR-06): the epoch moves when it is gone, back, or another
     /// folder since the last look.
+    ///
+    /// A look and its record are two steps, and the folder can change
+    /// between them (another writer holds the catalog, say). So the folder is
+    /// looked at again once the record is in, and recorded again until a
+    /// look after the record agrees with it: the epoch returned was current
+    /// at a look taken after it was written. A folder that changes under
+    /// every attempt is recorded gone.
     async fn source_epoch(&self, path: &NativePath) -> Result<SourceEpoch, LibraryError> {
-        let seen = match path.to_path_buf() {
-            Ok(root) => blocking(move || Ok(seen_folder(&root))).await?,
-            Err(_) => None,
-        };
-        self.catalog().observe_import_source(path, seen.as_ref()).await
+        let mut seen = look(path).await?;
+        for _ in 0..PASS_ATTEMPTS {
+            let epoch = self.catalog().observe_import_source(path, seen.as_ref()).await?;
+            let again = look(path).await?;
+            if same_folder(seen.as_ref(), again.as_ref()) {
+                return Ok(epoch);
+            }
+            seen = again;
+        }
+        self.catalog().observe_import_source(path, None).await
+    }
+
+    /// Record the loss `result` reports before the caller hears of it
+    /// (STO-IMP-FR-06): a call that answers `SourceUnavailable` has seen the
+    /// source gone, so every digest read through it before then stops
+    /// standing, whatever the next look finds.
+    async fn recording_loss<T>(
+        &self,
+        path: &NativePath,
+        result: Result<T, LibraryError>,
+    ) -> Result<T, LibraryError> {
+        if let Err(error) = &result {
+            if reports_loss(error) {
+                self.catalog().observe_import_source(path, None).await?;
+            }
+        }
+        result
     }
 
     /// Settle passes over the source, from availability epoch `start`, until
@@ -1032,7 +1074,7 @@ impl Library {
     ) -> Result<(Vec<ImportItemRecord>, SourceEpoch), LibraryError> {
         let mut passes = 0;
         loop {
-            items = self.settle_source(root, import_id, start.epoch, items, check).await?;
+            items = self.settle_source(path, root, import_id, start.epoch, items, check).await?;
             passes += 1;
             let end = self.source_epoch(path).await?;
             if end == start || !end.available || passes == PASS_ATTEMPTS {
@@ -1217,8 +1259,13 @@ impl Library {
     /// tags each digest it reads with availability epoch `epoch`; a file
     /// whose evidence was read under another epoch is read again, whatever
     /// its stats (STO-IMP-FR-06).
+    ///
+    /// A file read that fails may be the source going away: the source at
+    /// `path` is looked at then and there, so a loss it finds is recorded and
+    /// the pass ends in another epoch than it started in.
     async fn settle_source(
         &self,
+        path: &NativePath,
         root: &Path,
         import_id: Option<Uuid>,
         epoch: u64,
@@ -1252,6 +1299,9 @@ impl Library {
             }
             match first_check(record, &check, epoch, &mut returning).await? {
                 FirstCheck::Skip => {}
+                FirstCheck::Failed => {
+                    self.source_epoch(path).await?;
+                }
                 FirstCheck::Read => read.push(index),
                 FirstCheck::Settle => second.push(index),
             }
@@ -1268,9 +1318,11 @@ impl Library {
             hashed_bytes: 0,
             total_bytes,
             returning,
+            failed: false,
         };
         for index in read {
             self.capture(&mut items[index], &mut pass).await?;
+            self.look_after_failure(path, &mut pass).await?;
         }
         if !second.is_empty() {
             if let Some(hook) = check.between_checks {
@@ -1280,8 +1332,22 @@ impl Library {
         }
         for index in second {
             self.second_check(&mut items[index], &mut pass).await?;
+            self.look_after_failure(path, &mut pass).await?;
         }
         Ok(items)
+    }
+
+    /// Look at the source after a failed file read of `pass`
+    /// (STO-IMP-FR-06): a loss found is recorded now, not at the pass's end.
+    async fn look_after_failure(
+        &self,
+        path: &NativePath,
+        pass: &mut HashPass<'_>,
+    ) -> Result<(), LibraryError> {
+        if std::mem::take(&mut pass.failed) {
+            self.source_epoch(path).await?;
+        }
+        Ok(())
     }
 
     async fn second_check(
@@ -1289,7 +1355,10 @@ impl Library {
         record: &mut ImportItemRecord,
         pass: &mut HashPass<'_>,
     ) -> Result<(), LibraryError> {
-        let Some(observed) = probe(record).await? else { return Ok(()) };
+        let Some(observed) = probe(record).await? else {
+            pass.failed = true;
+            return Ok(());
+        };
         let held = record
             .observation
             .as_ref()
@@ -1314,6 +1383,7 @@ impl Library {
             Ok(evidence) => evidence,
             Err(error) => {
                 intake_failure(record, &error);
+                pass.failed = true;
                 return Ok(());
             }
         };
@@ -1349,6 +1419,7 @@ impl Library {
             }
             Err(error) => {
                 intake_failure(record, &error);
+                pass.failed = true;
                 return Ok(());
             }
         }
@@ -2368,7 +2439,7 @@ async fn first_check(
     epoch: u64,
     returning: &mut HashMap<u32, (Option<String>, Option<Uuid>)>,
 ) -> Result<FirstCheck, LibraryError> {
-    let Some(observed) = probe(record).await? else { return Ok(FirstCheck::Skip) };
+    let Some(observed) = probe(record).await? else { return Ok(FirstCheck::Failed) };
     record.item.size_bytes = observed.size_bytes;
     let proven = record
         .evidence
@@ -2412,6 +2483,32 @@ fn hold_stale(items: &mut [ImportItemRecord], now: SourceEpoch) -> bool {
         }
     }
     held
+}
+
+/// One look at the folder at import source `path` (STO-IMP-FR-06).
+async fn look(path: &NativePath) -> Result<Option<FileIdentity>, LibraryError> {
+    match path.to_path_buf() {
+        Ok(root) => blocking(move || Ok(seen_folder(&root))).await,
+        Err(_) => Ok(None),
+    }
+}
+
+/// Whether two looks found the same folder, or both found none.
+fn same_folder(left: Option<&FileIdentity>, right: Option<&FileIdentity>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => left.is_recorded(right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Whether `error` says the source was seen gone.
+fn reports_loss(error: &LibraryError) -> bool {
+    match error {
+        LibraryError::Context { error, .. } => reports_loss(error),
+        LibraryError::SourceUnavailable(_) => true,
+        _ => false,
+    }
 }
 
 /// The identity of the folder at an import source path now, `None` while

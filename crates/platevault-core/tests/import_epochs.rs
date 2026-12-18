@@ -327,7 +327,7 @@ struct Source {
 }
 
 struct World {
-    _temp: tempfile::TempDir,
+    temp: tempfile::TempDir,
     library: Arc<Library>,
     sources: Vec<Source>,
 }
@@ -387,7 +387,7 @@ impl World {
                 Source { card, unmounted, digests, previews: [None, None], pass: None }
             })
             .collect();
-        Self { _temp: temp, library, sources }
+        Self { temp, library, sources }
     }
 
     fn seen(&self, source: usize, result: Result<ImportOperation, LibraryError>) -> Seen {
@@ -648,4 +648,251 @@ async fn an_unseen_loss_keeps_the_digest_as_the_model_says() {
     let expected = model(&steps).unwrap();
     assert_eq!(expected[3], Seen::Digest(0));
     assert_eq!(run(&steps).await, expected);
+}
+
+// ── Review r4: the probe window and every spelling of a source ──────────────
+
+/// Another writer holding the catalog, as a second process would: every
+/// catalog write waits until [`Busy::release`].
+struct Busy(sqlx::SqliteConnection);
+
+impl Busy {
+    async fn hold(catalog: &Path) -> Self {
+        use sqlx::Connection;
+        let url = format!("sqlite://{}", catalog.display());
+        let mut conn = sqlx::SqliteConnection::connect(&url).await.unwrap();
+        sqlx::query("BEGIN IMMEDIATE").execute(&mut conn).await.unwrap();
+        Self(conn)
+    }
+
+    async fn release(mut self) {
+        sqlx::query("ROLLBACK").execute(&mut self.0).await.unwrap();
+    }
+}
+
+/// When, relative to the observations of Check again in preview A, the
+/// share drops (the file rewritten, size and mtime kept, while it is gone).
+#[derive(Clone, Copy, Debug)]
+enum Timing {
+    /// Check again in A runs while the share is gone.
+    Idle,
+    /// A has looked and found the share, then waits on a busy catalog to
+    /// record that; the share drops before the record is in (r4 finding 1).
+    Busy,
+    /// A's pass is paused right after it hashed the file; the share drops
+    /// and the pass ends while it is gone.
+    MidPass,
+    /// Lost, seen, back, lost again and seen through B this time.
+    Twice,
+}
+
+/// How preview B spells the source folder of preview A (`share-0/card`).
+#[derive(Clone, Copy, Debug)]
+enum Form {
+    Same,
+    /// r4 finding 2.
+    TrailingSeparator,
+    DoubledSeparator,
+    DotComponent,
+    /// Through a link to the share's parent folder.
+    LinkedParent,
+    /// The folder itself is a link: refused, links are not followed.
+    LinkedFolder,
+    /// Another letter case: one folder on a case-folding filesystem.
+    Case,
+    /// `share-0/cardx`: another folder whose path starts with A's.
+    SiblingPrefix,
+}
+
+const TIMINGS: [Timing; 4] = [Timing::Idle, Timing::Busy, Timing::MidPass, Timing::Twice];
+const FORMS: [Form; 8] = [
+    Form::Same,
+    Form::TrailingSeparator,
+    Form::DoubledSeparator,
+    Form::DotComponent,
+    Form::LinkedParent,
+    Form::LinkedFolder,
+    Form::Case,
+    Form::SiblingPrefix,
+];
+
+/// What one cell of the matrix showed.
+#[derive(Debug, PartialEq, Eq)]
+enum Cell {
+    /// After the remount both previews show the digest of the bytes now.
+    Current,
+    /// Preview B could not be made: the spelling names no folder the library
+    /// reads (a link, or another case on a case-sensitive filesystem).
+    NotAFolder,
+}
+
+async fn reread(library: &Library, id: Uuid) -> Result<ImportOperation, LibraryError> {
+    let revision = library.catalog().import_record(id).await.unwrap().revision;
+    library.recheck_import(id, revision, CHECK).await
+}
+
+fn digest_of(operation: &ImportOperation) -> Option<String> {
+    let file = operation
+        .items
+        .iter()
+        .find(|item| item.relative_path == NativePath::from_path(Path::new(FILE)))?;
+    if file.block == Some(ImportBlock::SourceMissing) {
+        return None;
+    }
+    file.sha256.clone()
+}
+
+/// Check again in A while the share is gone, as `timing` says.
+async fn lose(world: &World, timing: Timing, a: Uuid) -> Result<(), String> {
+    let library = Arc::clone(&world.library);
+    let card = world.sources[0].card.clone();
+    let unmounted = world.sources[0].unmounted.clone();
+    let drop_share = || {
+        fs::rename(&card, &unmounted).unwrap();
+        rewrite_keeping_size_and_mtime(&unmounted.join(FILE));
+    };
+    let outcome = match timing {
+        Timing::Idle | Timing::Twice => {
+            drop_share();
+            reread(&library, a).await
+        }
+        Timing::Busy => {
+            let busy = Busy::hold(&world.temp.path().join("catalog.sqlite")).await;
+            let pass = tokio::spawn(async move { reread(&library, a).await });
+            // The look takes microseconds; the record then waits on `busy`.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop_share();
+            busy.release().await;
+            pass.await.unwrap()
+        }
+        Timing::MidPass => {
+            // New stats, so the pass hashes the file and pauses there.
+            let file = fs::OpenOptions::new().write(true).open(card.join(FILE)).unwrap();
+            let modified = file.metadata().unwrap().modified().unwrap();
+            file.set_times(fs::FileTimes::new().set_modified(modified + Duration::from_secs(1)))
+                .unwrap();
+            drop(file);
+            GATES.lock().insert(card.clone(), Gate::Armed);
+            let pass = tokio::spawn(async move { reread(&library, a).await });
+            let started = Instant::now();
+            while gate(&card) != Some(Gate::Paused) {
+                if started.elapsed() > Duration::from_secs(30) || pass.is_finished() {
+                    GATES.lock().remove(&card);
+                    return Err("the pass did not pause".into());
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            drop_share();
+            GATES.lock().insert(card.clone(), Gate::Released);
+            TURN.notify_all();
+            let outcome = pass.await.unwrap();
+            GATES.lock().remove(&card);
+            outcome
+        }
+    };
+    match outcome {
+        Err(error) if matches!(root_error(&error), LibraryError::SourceUnavailable(_)) => Ok(()),
+        Ok(shown) if digest_of(&shown).is_none() => Ok(()),
+        Ok(shown) => Err(format!("A showed {:?} while the share was gone", digest_of(&shown))),
+        Err(error) => Err(format!("A failed: {error:?}")),
+    }
+}
+
+async fn cell(timing: Timing, form: Form) -> Result<Cell, String> {
+    let world = World::new().await;
+    let library = Arc::clone(&world.library);
+    let card = world.sources[0].card.clone();
+    let share = card.parent().unwrap().to_path_buf();
+    let spelled = match form {
+        Form::Same => card.clone(),
+        Form::TrailingSeparator => PathBuf::from(format!("{}/", card.display())),
+        Form::DoubledSeparator => PathBuf::from(format!("{}//card", share.display())),
+        Form::DotComponent => PathBuf::from(format!("{}/./card", share.display())),
+        Form::LinkedParent => {
+            let link = world.temp.path().join("link-to-share");
+            std::os::unix::fs::symlink(&share, &link).unwrap();
+            link.join("card")
+        }
+        Form::LinkedFolder => {
+            let link = share.join("link-to-card");
+            std::os::unix::fs::symlink(&card, &link).unwrap();
+            link
+        }
+        Form::Case => share.join("CARD"),
+        Form::SiblingPrefix => {
+            let sibling = share.join("cardx");
+            fs::create_dir_all(&sibling).unwrap();
+            fs::copy(card.join(FILE), sibling.join(FILE)).unwrap();
+            sibling
+        }
+    };
+    let a = World::create(&library, &card).await.map_err(|error| format!("A: {error:?}"))?.id;
+    let b = match World::create(&library, &spelled).await {
+        Ok(made) => made.id,
+        Err(_) if matches!(form, Form::LinkedFolder | Form::Case) => {
+            world.finish().await;
+            return Ok(Cell::NotAFolder);
+        }
+        Err(error) => return Err(format!("B: {error:?}")),
+    };
+    lose(&world, timing, a).await?;
+    let card_now = card.clone();
+    let unmounted = world.sources[0].unmounted.clone();
+    fs::rename(&unmounted, &card_now).unwrap();
+    if let Timing::Twice = timing {
+        fs::rename(&card_now, &unmounted).unwrap();
+        rewrite_keeping_size_and_mtime(&unmounted.join(FILE));
+        if let Ok(shown) = reread(&library, b).await {
+            if !matches!(form, Form::SiblingPrefix) && digest_of(&shown).is_some() {
+                return Err("B showed a digest while the share was gone".into());
+            }
+        }
+        fs::rename(&unmounted, &card_now).unwrap();
+    }
+    let truth_a = support::digest(&card.join(FILE));
+    let truth_b = support::digest(&spelled.join(FILE));
+    let shown_b = reread(&library, b).await.map_err(|error| format!("B after: {error:?}"))?;
+    let shown_a = reread(&library, a).await.map_err(|error| format!("A after: {error:?}"))?;
+    world.finish().await;
+    if digest_of(&shown_b).as_deref() != Some(truth_b.as_str()) {
+        return Err(format!("B shows {:?}, the bytes hash to {truth_b}", digest_of(&shown_b)));
+    }
+    if digest_of(&shown_a).as_deref() != Some(truth_a.as_str()) {
+        return Err(format!("A shows {:?}, the bytes hash to {truth_a}", digest_of(&shown_a)));
+    }
+    Ok(Cell::Current)
+}
+
+/// STO-IMP-FR-06, review r4 of #2407: a loss seen at any point of A's probe
+/// window, through any spelling of the folder, leaves no preview showing a
+/// digest of bytes that are no longer there. The oracle hashes the files
+/// itself after the remount.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_timing_and_spelling_of_a_loss_rereads() {
+    let mut failures = Vec::new();
+    for timing in TIMINGS {
+        for form in FORMS {
+            let outcome = cell(timing, form).await;
+            eprintln!("availability matrix: {timing:?} x {form:?}: {outcome:?}");
+            if let Err(why) = outcome {
+                failures.push(format!("{timing:?} x {form:?}: {why}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "stale digests:\n{}", failures.join("\n"));
+}
+
+/// Review r4 of #2407, finding 1: Check again finds the share, waits on a
+/// busy catalog, and the share drops before the look is recorded. The call
+/// that answers `SourceUnavailable` records the loss.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r4_probe_loss_while_the_catalog_is_busy_is_recorded() {
+    assert_eq!(cell(Timing::Busy, Form::Same).await, Ok(Cell::Current));
+}
+
+/// Review r4 of #2407, finding 2: `card` and `card/` are one source with one
+/// epoch history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r4_probe_trailing_separator_shares_the_epoch() {
+    assert_eq!(cell(Timing::Idle, Form::TrailingSeparator).await, Ok(Cell::Current));
 }
