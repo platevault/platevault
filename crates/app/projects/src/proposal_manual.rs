@@ -197,6 +197,28 @@ async fn apply(
         refuse_with!(invalid("evidence.evidenceId", "duplicate"));
     }
 
+    // Every reference names the entity type its position takes; the panel
+    // kinds read sources as panel revisions and the rest as sessions.
+    let typed = request
+        .source_revision_refs
+        .iter()
+        .map(|r| ("sourceRevisionRefs", r.entity_type.as_str(), "panel_group"))
+        .chain(
+            request.subject_refs.iter().map(|r| ("subjectRefs", r.entity_type.as_str(), "session")),
+        )
+        .chain(
+            request
+                .proposed_membership_refs
+                .iter()
+                .flat_map(|l| l.iter())
+                .map(|r| ("proposedMembershipRefs", r.entity_type.as_str(), "session")),
+        );
+    for (field, actual, expected) in typed {
+        if let Err(e) = pre::entity_type(field, actual, expected) {
+            refuse_with!(e);
+        }
+    }
+
     // Sources: each names a panel revision of its group at a revision number.
     let mut scoped = Vec::new();
     let mut source_rows = Vec::new();

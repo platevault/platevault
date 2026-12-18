@@ -414,7 +414,35 @@ pub async fn session_resolution_head(
     .await?)
 }
 
-/// Stamp the metadata-resolution head each referenced session has now.
+/// A session's accepted equipment-resolution head row, when it has one.
+pub async fn session_equipment_head(
+    conn: &mut SqliteConnection,
+    session_row_id: i64,
+) -> DbResult<Option<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT head_resolution_row_id FROM session_equipment_resolution_head
+         WHERE session_row_id = ?",
+    )
+    .bind(session_row_id)
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+/// `(public_id, revision_number)` of an equipment resolution.
+pub async fn equipment_resolution_revision(
+    conn: &mut SqliteConnection,
+    resolution_row_id: i64,
+) -> DbResult<Option<(String, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT public_id, revision_number FROM session_equipment_resolution WHERE row_id = ?",
+    )
+    .bind(resolution_row_id)
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+/// Stamp the metadata- and equipment-resolution heads each referenced
+/// session has now.
 pub async fn insert_session_evidence(
     conn: &mut SqliteConnection,
     proposal_row_id: i64,
@@ -423,11 +451,15 @@ pub async fn insert_session_evidence(
     for row in session_rows {
         sqlx::query(
             "INSERT OR IGNORE INTO proposal_session_evidence
-                 (proposal_row_id, session_row_id, resolution_row_id)
-             SELECT ?, ?, (SELECT head_resolution_row_id FROM session_metadata_resolution_head
-                           WHERE session_row_id = ?)",
+                 (proposal_row_id, session_row_id, resolution_row_id, equipment_resolution_row_id)
+             SELECT ?, ?,
+                    (SELECT head_resolution_row_id FROM session_metadata_resolution_head
+                     WHERE session_row_id = ?),
+                    (SELECT head_resolution_row_id FROM session_equipment_resolution_head
+                     WHERE session_row_id = ?)",
         )
         .bind(proposal_row_id)
+        .bind(row)
         .bind(row)
         .bind(row)
         .execute(&mut *conn)
@@ -473,8 +505,9 @@ pub struct ProposalInputs {
     pub subject_sessions: Vec<(i64, String)>,
     /// Proposed member sessions `(row_id, public_id)` in ordinal order.
     pub member_sessions: Vec<(i64, String)>,
-    /// The metadata-resolution head stamped per referenced session.
-    pub session_evidence: Vec<(i64, Option<i64>)>,
+    /// The `(metadata, equipment)` resolution heads stamped per referenced
+    /// session.
+    pub session_evidence: Vec<(i64, Option<i64>, Option<i64>)>,
     /// Canonical target rows of the target scope in ordinal order.
     pub scope_targets: Vec<i64>,
     /// Proposed lineage `(predecessor group row, successor group row)`.
@@ -515,8 +548,8 @@ pub async fn proposal_inputs(
     .fetch_all(&mut *conn)
     .await?;
     let session_evidence = sqlx::query_as(
-        "SELECT session_row_id, resolution_row_id FROM proposal_session_evidence
-         WHERE proposal_row_id = ?",
+        "SELECT session_row_id, resolution_row_id, equipment_resolution_row_id
+         FROM proposal_session_evidence WHERE proposal_row_id = ?",
     )
     .bind(row_id)
     .fetch_all(&mut *conn)

@@ -77,18 +77,25 @@ fn panel_ref(group: &PanelGroupRow, revision: &PanelGroupRevisionRow) -> Value {
 
 // ── manual.create ────────────────────────────────────────────────────────────
 
+/// Guard: a reference names the entity type its position takes, so its ID is
+/// never looked up in another entity's table.
+pub fn entity_type(field: &str, actual: &str, expected: &str) -> Result<(), ContractError> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(invalid(field, "entity_type_unsupported"))
+    }
+}
+
 /// Guard: `expectedMatchingSettingsRevision` equals the accepted settings
-/// revision the envelope is stamped with.
+/// revision the envelope is stamped with. Refuses with the matching-settings
+/// stale error.
 pub fn settings_revision(expected: u64, head_revision: i64) -> Result<(), ContractError> {
-    if u64::try_from(head_revision).ok() == Some(expected) {
+    let actual = u64::try_from(head_revision).map_err(|_| ContractError::internal("revision"))?;
+    if actual == expected {
         return Ok(());
     }
-    Err(blocking(ErrorCode::ConcurrencyStaleRevision, "matching settings revision changed")
-        .with_details(json!({
-            "entityType": "matching_settings",
-            "expectedRevision": expected,
-            "actualRevision": head_revision,
-        })))
+    Err(crate::matching_settings::stale(expected, actual)?)
 }
 
 /// Guard: the allowed residual rotation ranges, in stored micro degrees with
@@ -188,33 +195,38 @@ pub async fn source_head(
     Ok(Ok((group, head)))
 }
 
-/// Guard (FR-048): every referenced session keeps the metadata-resolution
-/// head stamped when the proposal was written. A session with no stamp is
-/// stale too.
+/// Guard (FR-048): every referenced session keeps the metadata- and
+/// equipment-resolution heads stamped when the proposal was written. A
+/// session with no stamp is stale too. The stale ref carries the revision of
+/// the head that moved, metadata first.
 pub async fn session_evidence(
     conn: &mut SqliteConnection,
     proposal_id: &str,
     sessions: &[(i64, String)],
-    stamped: &[(i64, Option<i64>)],
+    stamped: &[(i64, Option<i64>, Option<i64>)],
 ) -> Checked<()> {
     let mut refs = Vec::new();
     for (row, id) in sessions {
-        let current = w::session_resolution_head(conn, *row).await.map_err(storage)?;
-        let stamp = stamped.iter().find(|(s, _)| s == row).map(|(_, r)| *r);
-        if stamp != Some(current) {
-            let revision = match current {
-                Some(resolution) => {
-                    w::resolution_revision(conn, resolution).await.map_err(storage)?
-                }
+        let metadata = w::session_resolution_head(conn, *row).await.map_err(storage)?;
+        let equipment = w::session_equipment_head(conn, *row).await.map_err(storage)?;
+        let stamp = stamped.iter().find(|(s, _, _)| s == row).map(|(_, m, e)| (*m, *e));
+        let revision = match stamp {
+            Some((m, e)) if m == metadata && e == equipment => continue,
+            Some((m, _)) if m == metadata => match equipment {
+                Some(r) => w::equipment_resolution_revision(conn, r).await.map_err(storage)?,
                 None => None,
-            };
-            let mut r = json!({ "entityType": "session", "entityId": id });
-            if let Some((revision_id, number)) = revision {
-                r["revisionId"] = json!(revision_id);
-                r["revisionNumber"] = json!(number);
-            }
-            refs.push(r);
+            },
+            _ => match metadata {
+                Some(r) => w::resolution_revision(conn, r).await.map_err(storage)?,
+                None => None,
+            },
+        };
+        let mut r = json!({ "entityType": "session", "entityId": id });
+        if let Some((revision_id, number)) = revision {
+            r["revisionId"] = json!(revision_id);
+            r["revisionNumber"] = json!(number);
         }
+        refs.push(r);
     }
     if refs.is_empty() {
         Ok(Ok(()))

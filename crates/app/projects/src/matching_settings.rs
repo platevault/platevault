@@ -628,7 +628,9 @@ fn stored_values(s: &MatchingSettings) -> [i64; 13] {
     ]
 }
 
-fn stale(expected: u64, actual: u64) -> Result<ContractError, ContractError> {
+/// `concurrency.stale_revision` for the matching settings, with
+/// [`SETTINGS_ENTITY_ID`].
+pub(crate) fn stale(expected: u64, actual: u64) -> Result<ContractError, ContractError> {
     let entity_id = CanonicalId::try_new(SETTINGS_ENTITY_ID)
         .map_err(|e| ContractError::internal(e.reason_code))?;
     Ok(blocking(ErrorCode::ConcurrencyStaleRevision, "settings revision changed").with_details(

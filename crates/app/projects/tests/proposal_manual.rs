@@ -4,6 +4,7 @@
 
 //! Spec 062 US2 `relation_proposal.manual.create`.
 
+use app_core_projects::matching_settings::SETTINGS_ENTITY_ID;
 use app_core_projects::proposal_commands::relation_proposal_reject;
 use app_core_projects::proposal_manual::relation_proposal_manual_create;
 use app_core_projects::proposals::{relation_proposal_list, relation_proposal_query};
@@ -12,7 +13,7 @@ use contracts_core::sessions::heterogeneity::relations::{
     ManualRelationCreateRequest, ManualTargetScope, ProposalListRequest, ProposalQueryRequest,
     ProposalRejectRequest, RelationProposalKind, RelationProposalState,
 };
-use contracts_core::sessions::heterogeneity::{CanonicalId, PageRequest};
+use contracts_core::sessions::heterogeneity::{CanonicalId, PageRequest, SafeErrorDetails};
 use persistence_core::Database;
 use persistence_topology::repositories::panels::{self, InsertSingletonPanel};
 use persistence_topology::test_support as support;
@@ -724,7 +725,7 @@ async fn accept_refuses_each_violated_invariant_alone_with_its_own_error() {
                     .execute(w.db.pool())
                     .await
                     .unwrap();
-                sqlx::query("INSERT INTO proposal_session_evidence VALUES (?, ?, NULL)")
+                sqlx::query("INSERT INTO proposal_session_evidence VALUES (?, ?, NULL, NULL)")
                     .bind(row)
                     .bind(s)
                     .execute(w.db.pool())
@@ -937,6 +938,144 @@ async fn create_refuses_a_scope_that_owns_none_of_the_references() {
         .collect();
     // The source revision, the subject and the member.
     assert_eq!(refs, [a.revision.as_str(), b.session.as_str(), b.session.as_str()]);
+}
+
+/// Review P2: the stale settings error decodes as `SafeErrorDetails` and
+/// names the settings entity.
+#[tokio::test]
+async fn create_settings_conflict_details_decode_with_the_settings_entity_id() {
+    let w = world(true).await;
+    let (a, b) = (panel(&w).await, panel(&w).await);
+    let mut req = request(&w, &a, &b, evidence(true, &[]), &uid7());
+    req["expectedMatchingSettingsRevision"] = json!(999);
+    let err = refused(&w, req).await;
+    let v = serde_json::to_value(&err).unwrap();
+    let details: SafeErrorDetails = serde_json::from_value(v["details"].clone()).unwrap();
+    let SafeErrorDetails::StaleEntity {
+        entity_type,
+        entity_id,
+        expected_revision,
+        actual_revision,
+    } = details
+    else {
+        panic!("not a stale_entity: {details:?}");
+    };
+    assert_eq!(entity_type.as_str(), "matching_settings");
+    assert_eq!(entity_id.as_str(), SETTINGS_ENTITY_ID);
+    assert_eq!((expected_revision, actual_revision), (999, 1));
+}
+
+/// Review P1: a reference whose entity type is not the one its position
+/// takes is refused, never read as another entity with the same ID.
+#[tokio::test]
+async fn create_refuses_a_reference_of_another_entity_type_and_writes_nothing() {
+    for (field, path) in [
+        ("subjectRefs", "/subjectRefs/0/entityType"),
+        ("proposedMembershipRefs", "/proposedMembershipRefs/0/entityType"),
+        ("sourceRevisionRefs", "/sourceRevisionRefs/0/entityType"),
+    ] {
+        let w = world(true).await;
+        let (a, b) = (panel(&w).await, panel(&w).await);
+        let mut req = request(&w, &a, &b, evidence(true, &[]), &uid7());
+        // The session's ID under a panel revision type, and the reverse.
+        *req.pointer_mut(path).unwrap() =
+            json!(if field == "sourceRevisionRefs" { "session" } else { "panel_group_revision" });
+        let err = refused(&w, req).await;
+        let v = serde_json::to_value(&err).unwrap();
+        assert_eq!(err.code, ErrorCode::ValidationRequestInvalid, "{field}");
+        assert_eq!(v["details"]["fields"][0]["field"], json!(field), "{field}");
+        assert_eq!(which(&err).1, "entity_type_unsupported", "{field}");
+        for sql in [
+            "SELECT COUNT(*) FROM relation_proposal",
+            "SELECT COUNT(*) FROM relation_evidence",
+            "SELECT COUNT(*) FROM proposal_session_input",
+            "SELECT COUNT(*) FROM proposal_session_evidence",
+        ] {
+            assert_eq!(one(&w, sql).await, 0, "{field}: {sql}");
+        }
+    }
+}
+
+/// Insert an accepted equipment resolution for a session and point its head
+/// at it. Returns its row.
+async fn advance_equipment(w: &World, session: &str, focal_mm: i64, severity: &str) -> i64 {
+    let pool = w.db.pool();
+    let row = session_row_of(w, session).await;
+    let seq = support::insert_sequence(pool).await;
+    let previous: Option<i64> = sqlx::query_scalar(
+        "SELECT head_resolution_row_id FROM session_equipment_resolution_head
+         WHERE session_row_id = ?",
+    )
+    .bind(row)
+    .fetch_optional(pool)
+    .await
+    .unwrap();
+    let number = if previous.is_some() { 2 } else { 1 };
+    let next: i64 = sqlx::query_scalar(
+        "INSERT INTO session_equipment_resolution
+             (public_id, session_row_id, revision_number, predecessor_resolution_row_id,
+              focal_length_reported_um, comparison_severity, assignment_mode,
+              config_revision_row_id, actor_row_id, created_sequence, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'reviewed', ?, ?, ?, ?) RETURNING row_id",
+    )
+    .bind(uid7())
+    .bind(row)
+    .bind(number)
+    .bind(previous)
+    .bind(focal_mm * 1000)
+    .bind(severity)
+    .bind(w.cfg)
+    .bind(w.actor_row)
+    .bind(seq)
+    .bind(TS)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO session_equipment_resolution_head (session_row_id, head_resolution_row_id)
+         VALUES (?, ?)
+         ON CONFLICT (session_row_id) DO UPDATE
+         SET head_resolution_row_id = excluded.head_resolution_row_id,
+             head_generation = head_generation + 1",
+    )
+    .bind(row)
+    .bind(next)
+    .execute(pool)
+    .await
+    .unwrap();
+    next
+}
+
+/// Review P1: the joining session's accepted equipment resolution moved
+/// after the proposal was written, while its metadata head and the source
+/// panel head stayed current. Unmoved, the same proposal accepts.
+#[tokio::test]
+async fn accept_refuses_when_a_joining_session_equipment_resolution_moved() {
+    for moved in [false, true] {
+        let w = world(true).await;
+        let (a, b) = (panel(&w).await, panel(&w).await);
+        let first = advance_equipment(&w, &b.session, 500, "normal").await;
+        let id = create(&w, lineage_request(&w, &a, &b, "panel_add")).await;
+        let _ = first;
+        if moved {
+            advance_equipment(&w, &b.session, 900, "red").await;
+        }
+        let before = accept_footprint(&w).await;
+        let result =
+            relation_proposal_accept(w.db.pool(), &actor(), &accept_request(&id, &a, &uid7()))
+                .await;
+        if !moved {
+            result.unwrap();
+            continue;
+        }
+        let err = result.unwrap_err();
+        assert_eq!(which(&err), (ErrorCode::RelationProposalStale, "session".to_owned()));
+        let v = serde_json::to_value(&err).unwrap();
+        assert_eq!(v["details"]["staleRefs"][0]["entityId"], json!(b.session));
+        assert_eq!(v["details"]["staleRefs"][0]["revisionNumber"], json!(2));
+        assert_eq!(accept_footprint(&w).await, before);
+        assert_eq!(one(&w, "SELECT COUNT(*) FROM panel_group WHERE status = 'retired'").await, 0);
+    }
 }
 
 /// Review P1: a caller's settings revision other than the head.

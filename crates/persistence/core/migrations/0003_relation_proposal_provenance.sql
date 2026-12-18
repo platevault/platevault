@@ -36,13 +36,15 @@ BEGIN SELECT RAISE(ABORT, 'relation proposal author is write-once'); END;
 CREATE TRIGGER imm_u_relation_proposal_manual_review BEFORE UPDATE ON relation_proposal_manual_review BEGIN SELECT RAISE(ABORT, 'relation proposal review is append-only'); END;
 CREATE TRIGGER imm_d_relation_proposal_manual_review BEFORE DELETE ON relation_proposal_manual_review BEGIN SELECT RAISE(ABORT, 'relation proposal review is append-only'); END;
 
--- The metadata-resolution head each referenced session (subject or proposed
--- member) had when the proposal was written; NULL when it had none.
--- `relation_proposal.accept` refuses when any head moved since (FR-048).
+-- The metadata- and equipment-resolution heads each referenced session
+-- (subject or proposed member) had when the proposal was written; NULL when
+-- it had none. `relation_proposal.accept` refuses when any head moved since
+-- (FR-048).
 CREATE TABLE proposal_session_evidence (
     proposal_row_id INTEGER NOT NULL REFERENCES relation_proposal(row_id),
     session_row_id INTEGER NOT NULL REFERENCES session(row_id),
     resolution_row_id INTEGER REFERENCES session_metadata_resolution(row_id),
+    equipment_resolution_row_id INTEGER REFERENCES session_equipment_resolution(row_id),
     PRIMARY KEY (proposal_row_id, session_row_id)
 ) STRICT;
 
