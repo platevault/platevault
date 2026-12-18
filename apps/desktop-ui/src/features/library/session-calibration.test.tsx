@@ -155,7 +155,7 @@ describe("Session › Calibration evidence (CAL-FR-03, CAL-FR-08)", () => {
     flat.focus()
     await user.keyboard("{Shift>}{F10}{/Shift}")
     expect(screen.queryByRole("menu")).toBeNull()
-    // Only the two reads, however often they run.
-    expect(new Set(calls)).toEqual(new Set(["library_session", "pix_session_intake"]))
+    // Only these reads, however often they run (the Projects list names any Project that holds the session).
+    expect(new Set(calls)).toEqual(new Set(["library_session", "pix_session_intake", "project_list"]))
   })
 })
