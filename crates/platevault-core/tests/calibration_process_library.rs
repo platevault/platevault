@@ -2024,6 +2024,16 @@ async fn pre_registration_blockers_clear_on_registration() {
     assert_eq!(process.steps.register.state, StepState::Done, "{:?}", process.steps);
     assert_eq!(process.steps.raws.state, StepState::Done, "{:?}", process.steps);
     assert!(process.master_id.is_some());
+    // Registered, Raws To do (the first state the runner saves after Register
+    // Done): still blocked. Outcome unset, as before Raws completes.
+    process.raws = None;
+    process.steps.raws = StepRecord::todo();
+    catalog.save_calibration_process(&mut process).await.unwrap();
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert_eq!(process.id, id, "the same process id throughout");
+    assert!(has(&rows, RetirementBlock::NotRegistered), "{rows:?}");
+    assert!(!has(&rows, RetirementBlock::NoHandedRaws), "{rows:?}");
+    // Raws Running: still blocked.
     process.steps.raws = StepRecord { state: StepState::Running, ..StepRecord::todo() };
     catalog.save_calibration_process(&mut process).await.unwrap();
     let (_, rows) = blockers_of(&fx, id).await;
