@@ -26,9 +26,9 @@ pub enum MatchCamera {
     /// One camera of the rigs: confirmed at import, the camera of the
     /// session's rig version, or the only camera of its model.
     Known { camera_id: Uuid },
-    /// The rigs hold several cameras of its model and none is linked, or a
-    /// master was stored with no camera: the match waits for the camera to
-    /// be named.
+    /// The rigs hold several cameras of its model and none is linked, or the
+    /// records of a master's bytes chose different cameras: the match waits
+    /// for the camera to be named.
     Ambiguous,
     /// The rigs hold no camera of its model: only the headers compare.
     Unlinked,

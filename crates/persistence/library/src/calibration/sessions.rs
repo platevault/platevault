@@ -2614,39 +2614,32 @@ async fn record_input_use(
     Ok(CalibrationInputUse { projects, sessions: sessions.into_iter().collect() })
 }
 
-/// The camera a master names (LIB-FR-26), resolved as matching resolves it.
-/// A master stored with no camera matches by its header model only while no
-/// record of its bytes chose a camera (`adoption::camera::history`); otherwise
-/// it waits for the user to name the camera (astro_plan-00yon).
+/// The camera a master names (LIB-FR-26), resolved as matching resolves it:
+/// by `adoption::camera::camera_for` the master's digest, whatever its row
+/// stores (astro_plan-00yon). A chosen camera is its camera; a conflict
+/// leaves it out until the user names the camera; only with no choice does
+/// it match by its header model.
 pub(super) async fn master_camera(
     conn: &mut SqliteConnection,
     master_id: Uuid,
     cameras: &[Camera],
 ) -> Result<MatchCamera> {
+    use super::adoption::camera::{camera_for, CameraFor};
+
     let master = load_master(conn, master_id).await?;
-    let row = sqlx::query(
-        "SELECT camera_id, camera_basis, content_sha256 FROM adopted_masters WHERE id = ?1",
-    )
-    .bind(master_id.to_string())
-    .fetch_one(&mut *conn)
-    .await?;
-    let link = match (
-        row.try_get::<Option<String>, _>("camera_id")?,
-        row.try_get::<Option<String>, _>("camera_basis")?,
-    ) {
-        (Some(camera_id), Some(basis)) => {
-            Some(CameraLink { camera_id: parse_uuid(&camera_id)?, basis: from_text(&basis)? })
-        }
-        _ => None,
-    };
-    if let Some(link) = link {
-        return Ok(match_camera(cameras, Some(link), None));
-    }
-    let sha256: String = row.try_get("content_sha256")?;
-    Ok(if super::adoption::camera::history(conn, &sha256, None).await?.matches_by_model() {
-        match_camera(cameras, None, master.observed.camera.as_deref())
-    } else {
-        MatchCamera::Ambiguous
+    let sha256: String =
+        sqlx::query_scalar("SELECT content_sha256 FROM adopted_masters WHERE id = ?1")
+            .bind(master_id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+    Ok(match camera_for(conn, &sha256).await? {
+        CameraFor::Chosen(camera_id) => match_camera(
+            cameras,
+            Some(CameraLink { camera_id, basis: CameraBasis::Confirmed }),
+            None,
+        ),
+        CameraFor::Conflict => MatchCamera::Ambiguous,
+        CameraFor::None => match_camera(cameras, None, master.observed.camera.as_deref()),
     })
 }
 
