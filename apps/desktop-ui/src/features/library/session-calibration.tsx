@@ -44,7 +44,7 @@ const inputKey = (input: InputRef) => (input.form === "master" ? `master:${input
 
 /** The offer chosen is no longer one matching makes: refused as stale, for review, the way the library refuses a stale pick. */
 function goneOffer(sessionId: string, generation: number): ActionResult<unknown> {
-  const error: ErrorResponse = { code: "conflict", identity: sessionId, scope: null, retry: "review", currentRevision: generation, successors: [], window: null, correction: null, field: null, drift: null, refused: [] }
+  const error: ErrorResponse = { code: "conflict", identity: sessionId, scope: null, retry: "review", currentRevision: generation, successors: [], window: null, correction: null, field: null, drift: null, refused: [], masterRefusal: null }
   return { ok: false, failure: { source: "library", command: "calibrationReassign", error } }
 }
 
