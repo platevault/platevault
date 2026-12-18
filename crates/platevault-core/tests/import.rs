@@ -1934,6 +1934,7 @@ async fn the_catalog_start_refuses_a_saved_answer_whose_camera_was_deleted() {
             rechecked.revision,
             ImportMode::Move,
             &FramingMargins::default(),
+            &[],
         )
         .await;
     match start {
@@ -5773,6 +5774,85 @@ const fn matrix_kind_of(kind: &ImportDecisionKind) -> Kind {
     }
 }
 
+// ── r11 matrix: each kind before Start, during the job, after it ends ──────────
+//
+// Fresh is the job's current revision, stale an earlier one. Before Start a
+// fresh edit is taken and a stale one conflicts. Once started, the job is
+// frozen: every edit conflicts, fresh or stale, and records nothing, during
+// the job and after it ends (a later change needs a new preview).
+
+fn refused(result: Result<ImportOperation, LibraryError>, cell: &str) {
+    let result = result.map(|view| view.revision);
+    assert!(matches!(result, Err(LibraryError::Conflict { .. })), "{cell}: {result:?}");
+}
+
+async fn phase_cells(kind: Kind) {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let card = &fixture.card;
+    let (receiver, cameras) = kind_fixture(&fixture, kind).await;
+    let margins = FramingMargins { split: kind_margins(kind)[0], ..FramingMargins::default() };
+    save_margins(library, margins).await;
+    let edit = |view| kind_edit(library, view, card, kind, receiver, cameras.as_ref());
+    let preview = fixture.preview().await;
+    let answered =
+        edit(&preview).await.unwrap_or_else(|error| panic!("{kind:?} before, fresh: {error:?}"));
+    assert!(kind_held(&answered, kind), "{kind:?} before, fresh: recorded");
+    refused(edit(&preview).await, &format!("{kind:?} before, stale"));
+
+    let started = library.start_import(answered.id, answered.revision, ImportMode::Copy).await;
+    let started = started.unwrap_or_else(|error| panic!("{kind:?} start: {error:?}"));
+    let at = |revision| ImportOperation { revision, ..answered.clone() };
+    let fresh = at(started.revision);
+    refused(edit(&fresh).await, &format!("{kind:?} during, fresh"));
+    refused(edit(&answered).await, &format!("{kind:?} during, stale"));
+    let record = library.catalog().import_record(started.id).await.unwrap();
+    assert_eq!(record.revision, started.revision, "{kind:?} during: nothing recorded");
+
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled, "{kind:?}");
+    let fresh = at(done.revision);
+    refused(edit(&fresh).await, &format!("{kind:?} after, fresh"));
+    refused(edit(&answered).await, &format!("{kind:?} after, stale"));
+    let record = library.catalog().import_record(done.id).await.unwrap();
+    assert_eq!(record.revision, done.revision, "{kind:?} after: nothing recorded");
+}
+
+#[tokio::test]
+async fn phases_frame_type() {
+    Box::pin(phase_cells(Kind::FrameType)).await;
+}
+
+#[tokio::test]
+async fn phases_leave_out() {
+    Box::pin(phase_cells(Kind::LeaveOut)).await;
+}
+
+#[tokio::test]
+async fn phases_merge() {
+    Box::pin(phase_cells(Kind::Merge)).await;
+}
+
+#[tokio::test]
+async fn phases_camera() {
+    Box::pin(phase_cells(Kind::Camera)).await;
+}
+
+#[tokio::test]
+async fn phases_target() {
+    Box::pin(phase_cells(Kind::Target)).await;
+}
+
+#[tokio::test]
+async fn phases_calibration() {
+    Box::pin(phase_cells(Kind::Calibration)).await;
+}
+
+#[tokio::test]
+async fn phases_repin() {
+    Box::pin(phase_cells(Kind::Repin)).await;
+}
+
 #[test]
 fn the_matrix_covers_every_decision_kind() {
     let covered = [
@@ -6388,4 +6468,168 @@ async fn a_content_verify_scan_drops_the_import_camera_of_a_stat_preserving_rewr
     assert_eq!(raw_set_cameras(library).await, [a.id], "stats alone keep the stale answer");
     scan_support::verify_to_end(library, calibration).await;
     assert_eq!(raw_set_cameras(library).await, Vec::<Uuid>::new(), "the rewritten bytes lose it");
+}
+
+// ── r11: Start freezes the job ───────────────────────────────────────────────────────
+//
+// The r10 review's repros: a light indexed into the session after Start, and
+// before the worker ran, is a light the review never showed. A frozen
+// decision reaches only the session with exactly the reviewed members; the
+// other session is left as it is and the decision is recorded unapplied.
+
+/// The decisions execution recorded as not applied on the item at `relative`.
+async fn unapplied(fixture: &Fixture, id: Uuid, relative: &str) -> Vec<ImportDecisionKind> {
+    let record = fixture.library.catalog().import_record(id).await.unwrap();
+    let path = rel(relative);
+    let found = record.items.iter().find(|record| record.item.relative_path == path).unwrap();
+    found.unapplied.clone()
+}
+
+/// Index a light of the same session next to where `relative` of `started`
+/// lands, before the import's worker runs.
+async fn light_joins_after_start(fixture: &Fixture, started: &ImportOperation, relative: &str) {
+    let landing = fixture.destination(item(started, relative));
+    light(&landing.with_file_name("late.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:05:00");
+    index_captures(fixture).await;
+    assert_eq!(light_sessions(fixture).await.len(), 1, "the premise: the late light is indexed");
+}
+
+#[tokio::test]
+async fn a_no_flats_never_reaches_a_light_indexed_after_start() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let no = Some(ImportCalibrationChoice::No);
+    let answered = library
+        .choose_import_calibration(preview.id, preview.revision, seq, InputKind::Flat, no, None)
+        .await
+        .unwrap();
+    let started =
+        library.start_import(answered.id, answered.revision, ImportMode::Copy).await.unwrap();
+    light_joins_after_start(&fixture, &started, "ha_001.fits").await;
+
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    assert_eq!(catalog_flats(&fixture).await, [(2, false)], "the two-light session is untouched");
+    let kind = ImportDecisionKind::Calibration { input: InputKind::Flat };
+    assert_eq!(unapplied(&fixture, done.id, "ha_001.fits").await, [kind]);
+}
+
+#[tokio::test]
+async fn a_target_never_reaches_a_light_indexed_after_start() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let target = saved_target_north(library, "Zeta Near", 1.0).await;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let chosen = library
+        .choose_import_target(preview.id, preview.revision, seq, Some(target.id))
+        .await
+        .unwrap();
+    let started = library.start_import(chosen.id, chosen.revision, ImportMode::Copy).await.unwrap();
+    light_joins_after_start(&fixture, &started, "ha_001.fits").await;
+
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    let confirmed = confirmed_targets(&fixture).await;
+    assert!(confirmed.iter().all(|(_, id)| *id != Some(target.id)), "{confirmed:?}");
+    assert_eq!(unapplied(&fixture, done.id, "ha_001.fits").await, [ImportDecisionKind::Target]);
+}
+
+/// A library session with flats declined, and a preview of a flat that
+/// offers it, ticked: the import started and the session held by it.
+async fn repin_started(fixture: &Fixture) -> (Uuid, ImportOperation, ImportOperation) {
+    let library = &fixture.library;
+    let card = &fixture.card;
+    light(&card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let first = fixture.preview().await;
+    let done = fixture.run(&first, ImportMode::Move, &fixture.trash()).await;
+    let (session_id, calibration) = session_flat(fixture).await;
+    let declined = [(session_id, calibration.generation)];
+    library.catalog().decline_calibration(&declined, InputKind::Flat).await.unwrap();
+    flat(&card.join("flat_Ha_001.fits"), "Ha", "2026-04-12T21:00:00");
+    let second = fixture.preview().await;
+    let lead = second.receiving[0].items[0];
+    let ticked =
+        library.choose_import_repin(second.id, second.revision, lead, session_id, true).await;
+    let ticked = ticked.unwrap();
+    let started = library.start_import(ticked.id, ticked.revision, ImportMode::Move).await.unwrap();
+    (session_id, done, started)
+}
+
+#[tokio::test]
+async fn a_repin_never_reaches_a_receiver_that_gained_a_light_after_start() {
+    let fixture = Fixture::new().await;
+    let (session_id, first, started) = Box::pin(repin_started(&fixture)).await;
+    let landed = fixture.destination(item(&first, "ha_001.fits"));
+    light(&landed.with_file_name("ha_002.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:05:00");
+    index_captures(&fixture).await;
+    let sessions = light_sessions(&fixture).await;
+    assert_eq!((sessions[0].id, sessions[0].asset_ids.len()), (session_id, 2), "it gained one");
+
+    let done = fixture.library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    let (_, calibration) = session_flat(&fixture).await;
+    assert!(matches!(calibration.flat, PinState::Declined { .. }), "{:?}", calibration.flat);
+    let kind = ImportDecisionKind::Repin { session_id };
+    assert_eq!(unapplied(&fixture, done.id, "flat_Ha_001.fits").await, [kind]);
+}
+
+#[tokio::test]
+async fn a_repin_reaches_its_frozen_receiver() {
+    let fixture = Fixture::new().await;
+    let (_, _, started) = Box::pin(repin_started(&fixture)).await;
+    let done = fixture.library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    let (_, calibration) = session_flat(&fixture).await;
+    assert!(matches!(calibration.flat, PinState::Pinned { .. }), "{:?}", calibration.flat);
+    assert_eq!(unapplied(&fixture, done.id, "flat_Ha_001.fits").await, []);
+}
+
+#[tokio::test]
+async fn a_library_write_on_a_session_a_started_job_holds_conflicts_until_it_ends() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (session_id, _, started) = Box::pin(repin_started(&fixture)).await;
+    let (_, calibration) = session_flat(&fixture).await;
+    let at = [(session_id, calibration.generation)];
+    for kind in [InputKind::Flat, InputKind::Dark] {
+        let refused = library.catalog().decline_calibration(&at, kind).await.map(drop);
+        assert!(matches!(refused, Err(LibraryError::Conflict { .. })), "{refused:?}");
+    }
+    let (_, unchanged) = session_flat(&fixture).await;
+    assert_eq!(unchanged.generation, calibration.generation, "nothing changed");
+
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    let (_, after) = session_flat(&fixture).await;
+    let declined = library
+        .catalog()
+        .decline_calibration(&[(session_id, after.generation)], InputKind::Dark)
+        .await;
+    assert!(declined.is_ok(), "writes work again once the job ended: {declined:?}");
+}
+
+#[tokio::test]
+async fn a_stale_repin_is_a_conflict() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let card = &fixture.card;
+    light(&card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let first = fixture.preview().await;
+    fixture.run(&first, ImportMode::Move, &fixture.trash()).await;
+    let (session_id, calibration) = session_flat(&fixture).await;
+    let declined = [(session_id, calibration.generation)];
+    library.catalog().decline_calibration(&declined, InputKind::Flat).await.unwrap();
+    flat(&card.join("flat_Ha_001.fits"), "Ha", "2026-04-12T21:00:00");
+    let seen = fixture.preview().await;
+    let lead = seen.receiving[0].items[0];
+    // Another editor leaves the flat out after this one saw its offer.
+    library.set_import_excluded(seen.id, seen.revision, lead, true).await.unwrap();
+    let ticked = library.choose_import_repin(seen.id, seen.revision, lead, session_id, true).await;
+    let ticked = ticked.map(|view| view.revision);
+    assert!(matches!(ticked, Err(LibraryError::Conflict { .. })), "{ticked:?}");
 }

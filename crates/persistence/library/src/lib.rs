@@ -338,6 +338,7 @@ mod activity_feed;
 #[doc(hidden)]
 pub use activity_feed::RUNNING_IDS_SQL;
 mod import;
+pub use import::SessionWrite;
 mod session_filters;
 mod session_quality;
 mod sessions_browse;
@@ -2406,7 +2407,22 @@ impl Catalog {
         expected: &[ExpectedSession],
         target_id: Uuid,
     ) -> Result<Vec<Association>> {
-        self.confirm_association(expected, AssociationKind::Target, target_id).await
+        self.confirm_association(expected, AssociationKind::Target, target_id, SessionWrite::User)
+            .await
+    }
+
+    /// [`Self::associate_target`] by `write`: an import job's frozen Target
+    /// reaches only sessions with exactly its members.
+    ///
+    /// # Errors
+    /// As for [`Self::associate_target`]; `Conflict` from the session guard.
+    pub async fn associate_target_as(
+        &self,
+        write: SessionWrite<'_>,
+        expected: &[ExpectedSession],
+        target_id: Uuid,
+    ) -> Result<Vec<Association>> {
+        self.confirm_association(expected, AssociationKind::Target, target_id, write).await
     }
 
     /// [`Self::save_equipment_as`] with no submission.
@@ -2471,7 +2487,13 @@ impl Catalog {
         expected: &[ExpectedSession],
         equipment_id: Uuid,
     ) -> Result<Vec<Association>> {
-        self.confirm_association(expected, AssociationKind::Equipment, equipment_id).await
+        self.confirm_association(
+            expected,
+            AssociationKind::Equipment,
+            equipment_id,
+            SessionWrite::User,
+        )
+        .await
     }
 
     /// Record automatic association evidence. Confirmed associations and the
@@ -2547,10 +2569,14 @@ impl Catalog {
         expected: &[ExpectedSession],
         kind: AssociationKind,
         subject: Uuid,
+        write: SessionWrite<'_>,
     ) -> Result<Vec<Association>> {
         let confirmed = write_txn!(self, |conn| {
             require_subject(conn, kind, subject).await?;
             let sessions = check_expected_sessions(conn, expected).await?;
+            for session in expected {
+                import::guard_session_write(conn, session.session_id, write).await?;
+            }
             let updated_at = now()?;
             let mut confirmed = Vec::with_capacity(sessions.len());
             for session in &sessions {

@@ -43,6 +43,7 @@ use super::inventory::{self, CopyCheck, Listed, MasterChecks};
 use super::versions::{record_of, record_versions, refused};
 use super::{light_capture, load_master, night_of};
 use crate::admission::read_calibration;
+use crate::import::SessionWrite;
 use crate::project_output::require_open;
 use crate::rigs::cameras::{
     link_session_camera_by_model, load_cameras, load_derived_camera, load_session_camera,
@@ -466,12 +467,29 @@ impl Catalog {
         expected: Revision,
         probe: P,
     ) -> Result<SessionCalibration> {
+        self.confirm_calibration_as(SessionWrite::User, session_id, kind, expected, probe).await
+    }
+
+    /// [`Self::confirm_calibration`] by `write`: an import job's frozen
+    /// decision reaches only the session as it froze it.
+    ///
+    /// # Errors
+    /// As for [`Self::confirm_calibration`]; `Conflict` from the session
+    /// guard ([`SessionWrite`]).
+    pub async fn confirm_calibration_as<P: SourceProbe>(
+        &self,
+        write: SessionWrite<'_>,
+        session_id: Uuid,
+        kind: InputKind,
+        expected: Revision,
+        probe: P,
+    ) -> Result<SessionCalibration> {
         self.verify_adopted_masters(probe).await?;
         let revision = self.master_revision();
         #[cfg(feature = "test-counters")]
         pause::before_confirm_write(session_id).await;
         let confirmed = write_txn!(self, |conn| {
-            let calibration = require_generation(conn, session_id, expected).await?;
+            let calibration = require_generation(conn, session_id, expected, write).await?;
             let PinState::Suggested { target, .. } = calibration.kind(kind) else {
                 return Err(LibraryError::InvalidInput(format!(
                     "session {session_id} has no {} suggestion to confirm",
@@ -499,11 +517,25 @@ impl Catalog {
         sessions: &[(Uuid, Revision)],
         kind: InputKind,
     ) -> Result<Vec<SessionCalibration>> {
+        self.decline_calibration_as(SessionWrite::User, sessions, kind).await
+    }
+
+    /// [`Self::decline_calibration`] by `write`.
+    ///
+    /// # Errors
+    /// As for [`Self::decline_calibration`]; `Conflict` from the session
+    /// guard ([`SessionWrite`]).
+    pub async fn decline_calibration_as(
+        &self,
+        write: SessionWrite<'_>,
+        sessions: &[(Uuid, Revision)],
+        kind: InputKind,
+    ) -> Result<Vec<SessionCalibration>> {
         let declined = write_txn!(self, |conn| {
             let at = now()?;
             let mut declined = Vec::with_capacity(sessions.len());
             for &(session_id, expected) in sessions {
-                let calibration = decline_kind(conn, session_id, expected, kind, &at)
+                let calibration = decline_kind(conn, session_id, expected, kind, &at, write)
                     .await
                     .map_err(|error| error.concerning(session_id))?;
                 declined.push(calibration);
@@ -534,6 +566,40 @@ impl Catalog {
     #[allow(clippy::too_many_arguments)]
     pub async fn reassign_calibration<R, P>(
         &self,
+        session_id: Uuid,
+        kind: InputKind,
+        input: InputRef,
+        expected: Revision,
+        reviewed: Option<&[MatchCaution]>,
+        rules: &R,
+        probe: P,
+    ) -> Result<SessionCalibration>
+    where
+        R: CalibrationRules + ?Sized,
+        P: SourceProbe,
+    {
+        self.reassign_calibration_as(
+            SessionWrite::User,
+            session_id,
+            kind,
+            input,
+            expected,
+            reviewed,
+            rules,
+            probe,
+        )
+        .await
+    }
+
+    /// [`Self::reassign_calibration`] by `write`.
+    ///
+    /// # Errors
+    /// As for [`Self::reassign_calibration`]; `Conflict` from the session
+    /// guard ([`SessionWrite`]).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn reassign_calibration_as<R, P>(
+        &self,
+        write: SessionWrite<'_>,
         session_id: Uuid,
         kind: InputKind,
         input: InputRef,
@@ -578,7 +644,7 @@ impl Catalog {
             )));
         }
         let reassigned = write_txn!(self, |conn| {
-            require_generation(conn, session_id, expected).await?;
+            require_generation(conn, session_id, expected, write).await?;
             self.require_current_master(conn, &input, revision).await?;
             let offer =
                 reassigned(conn, rules, session_id, kind, input, &digests, &checked).await?;
@@ -2119,20 +2185,23 @@ async fn decline_kind(
     expected: Revision,
     kind: InputKind,
     at: &str,
+    write: SessionWrite<'_>,
 ) -> Result<SessionCalibration> {
     let state = PinState::Declined { origin: DeclineOrigin::User };
-    let calibration = require_generation(conn, session_id, expected).await?;
+    let calibration = require_generation(conn, session_id, expected, write).await?;
     if *calibration.kind(kind) != state {
         write_kind(conn, session_id, kind, &state, at).await?;
     }
     read_calibration(conn, session_id).await
 }
 
-/// The session's calibration when its generation is `expected`.
+/// The session's calibration when its generation is `expected`, past the
+/// session guard for `write` ([`crate::import::guard_session_write`]).
 async fn require_generation(
     conn: &mut SqliteConnection,
     session_id: Uuid,
     expected: Revision,
+    write: SessionWrite<'_>,
 ) -> Result<SessionCalibration> {
     let row = load_session_row(conn, session_id).await?;
     let calibration = read_calibration(conn, session_id).await?;
@@ -2155,6 +2224,7 @@ async fn require_generation(
             successors: Vec::new(),
         });
     }
+    crate::import::guard_session_write(conn, session_id, write).await?;
     Ok(calibration)
 }
 

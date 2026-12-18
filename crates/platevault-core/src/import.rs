@@ -55,21 +55,24 @@ use crate::inventory;
 use crate::library::{blocking, root_failure, InventoryProbe, Library};
 use crate::naming::{names_no_folder, Rendered};
 use crate::{
-    AssociationKind, AssociationState, Availability, CalibrationRules, Camera, CameraChoiceState,
-    CaptureMetadata, CorrectionInput, EntryKind, EvidenceItem, ExpectedAsset, ExpectedSession,
-    FieldPath, FileIdentity, FramingMargins, ImageTypeEvidence, ImportBlock,
-    ImportCalibrationChoice, ImportCalibrationInput, ImportChoice, ImportDestination, ImportDraft,
-    ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportKindState,
-    ImportListEntry, ImportListState, ImportMode, ImportOperation, ImportRecord, ImportRepinOptIn,
-    ImportRig, ImportSession, ImportSessionTarget, ImportSourceSpec, ImportState, ImportSummary,
-    ImportTargetChoice, InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason, KeptCopy,
-    LibraryError, Location, LocationLifecycle, LocationRole, NamingFrameType, NamingMetadata,
-    NativePath, ObservationFingerprint, Provenance, ReasonCode, RigFilters, SavedSource,
-    SavedSourceView, ScanOperation, ScanState, SettleObservation, SplitLimits, StorageItem,
-    StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState, StorageRef,
-    TargetCandidate, TransferDestination, UnknownFilter, Writability, FRAMING_LABEL_FIELD,
+    Availability, CalibrationRules, Camera, CameraChoiceState, CaptureMetadata, CorrectionInput,
+    EntryKind, EvidenceItem, ExpectedAsset, FieldPath, FileIdentity, FramingMargins,
+    ImageTypeEvidence, ImportBlock, ImportCalibrationChoice, ImportCalibrationInput, ImportChoice,
+    ImportDestination, ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord,
+    ImportKindState, ImportListEntry, ImportListState, ImportMode, ImportOperation, ImportRecord,
+    ImportRepinOptIn, ImportRig, ImportSession, ImportSessionTarget, ImportSourceSpec, ImportState,
+    ImportSummary, ImportTargetChoice, InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason,
+    KeptCopy, LibraryError, Location, LocationLifecycle, LocationRole, NamingFrameType,
+    NamingMetadata, NativePath, ObservationFingerprint, Provenance, ReasonCode, RigFilters,
+    SavedSource, SavedSourceView, ScanOperation, ScanState, SettleObservation, SplitLimits,
+    StorageItem, StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState,
+    StorageRef, TargetCandidate, TransferDestination, UnknownFilter, Writability,
+    FRAMING_LABEL_FIELD,
 };
-use platevault_model::{camera_choice_state, camera_question, ImportDecisionKind, ImportRoot};
+use persistence_library::SessionWrite;
+use platevault_model::{
+    camera_choice_state, camera_question, DecisionBinding, ImportDecisionKind, ImportRoot,
+};
 
 /// How far apart the two settle checks of a source file are, at least.
 pub const DEFAULT_SETTLE_INTERVAL: Duration = Duration::from_secs(2);
@@ -390,20 +393,40 @@ impl Library {
         seq: u32,
         target_id: Option<Uuid>,
     ) -> Result<ImportOperation, LibraryError> {
-        let (_, saved) = self.saved_targets_at().await?;
+        self.checked_view(id, expected_revision).await?;
         let choice = match target_id {
-            Some(target_id) => {
-                if self.known_target(&saved, target_id).is_none() {
-                    return Err(LibraryError::NotFound(format!("target {target_id}")));
-                }
-                ImportTargetChoice::Target { target_id }
-            }
+            Some(target_id) => ImportTargetChoice::Target { target_id },
             None => ImportTargetChoice::Unclassified,
         };
         self.revise_preview(id, expected_revision, |record, token| {
+            // The Target must be one the checked token holds.
+            if let Some(target_id) = target_id {
+                if self.known_target(&token.inputs().saved, target_id).is_none() {
+                    return Err(LibraryError::NotFound(format!("target {target_id}")));
+                }
+            }
             review::choose_target(&mut record.items, seq, token.margins(), choice)
         })
         .await
+    }
+
+    /// The preview as the token of `expected_revision` shows it: `Conflict`
+    /// for another revision or a started import, before anything the edit
+    /// names is resolved against it.
+    async fn checked_view(
+        &self,
+        id: Uuid,
+        expected_revision: u64,
+    ) -> Result<ImportOperation, LibraryError> {
+        let current = self.import_operation(id).await?;
+        if current.revision != expected_revision || current.state != ImportState::Previewed {
+            return Err(LibraryError::Conflict {
+                id,
+                current: current.revision,
+                successors: Vec::new(),
+            });
+        }
+        Ok(current)
     }
 
     /// Answer one calibration kind of the new light session holding `seq`
@@ -435,7 +458,7 @@ impl Library {
                     kind.as_str()
                 ))
             })?;
-            let current = self.import_operation(id).await?;
+            let current = self.checked_view(id, expected_revision).await?;
             let state = current
                 .sessions
                 .iter()
@@ -494,7 +517,7 @@ impl Library {
         session_id: Uuid,
         ticked: bool,
     ) -> Result<ImportOperation, LibraryError> {
-        let current = self.import_operation(id).await?;
+        let current = self.checked_view(id, expected_revision).await?;
         let set =
             current.receiving.iter().find(|set| set.items.contains(&seq)).ok_or_else(|| {
                 LibraryError::InvalidInput(format!(
@@ -555,15 +578,16 @@ impl Library {
         if seqs.is_empty() {
             return Err(LibraryError::InvalidInput("choose the frames the camera took".into()));
         }
-        let cameras = self.catalog().cameras().await?;
-        self.revise_preview(id, expected_revision, |record, _| {
+        self.revise_preview(id, expected_revision, |record, token| {
+            // The candidates the checked token showed, never a later read.
+            let cameras = &token.inputs().cameras;
             for seq in seqs {
                 let record = record
                     .items
                     .iter_mut()
                     .find(|record| record.item.seq == *seq)
                     .ok_or_else(|| LibraryError::InvalidInput(format!("no item {seq}")))?;
-                let offered = match camera_choice_state(record, &cameras) {
+                let offered = match camera_choice_state(record, cameras) {
                     CameraChoiceState::NotNeeded | CameraChoiceState::Resolved { .. } => false,
                     CameraChoiceState::Valid { candidates, .. }
                     | CameraChoiceState::NeedsAnswer { candidates } => {
@@ -675,8 +699,8 @@ impl Library {
     /// SHA-256. Nothing is written until [`Self::run_import`].
     ///
     /// # Errors
-    /// `Conflict` when the preview changed since it was shown; `InvalidInput`
-    /// once started or when nothing is Ready.
+    /// `Conflict` when the preview changed since it was shown, or once
+    /// started; `InvalidInput` when nothing is Ready.
     pub async fn start_import(
         &self,
         id: Uuid,
@@ -685,10 +709,11 @@ impl Library {
     ) -> Result<ImportOperation, LibraryError> {
         let mut shown = self.catalog().import_record(id).await?;
         if shown.revision != expected_revision || shown.state != ImportState::Previewed {
-            // The catalog refuses a stale revision or a started import.
-            let margins = self.import_margins(&shown).await?;
-            let record = self.catalog().start_import(id, expected_revision, mode, &margins).await?;
-            return self.import_view(record).await;
+            return Err(LibraryError::Conflict {
+                id,
+                current: shown.revision,
+                successors: Vec::new(),
+            });
         }
         // Start takes the token of the revision the review showed as its only
         // description of the subjects: the margins it records (which
@@ -698,8 +723,14 @@ impl Library {
         let token = self.token_or_conflict(&mut shown).await?;
         self.require_reviewed_plan(&shown, &token).await?;
         self.require_one_camera(&shown, &token.inputs().cameras).await?;
-        let record =
-            self.catalog().start_import(id, expected_revision, mode, token.margins()).await?;
+        // Start freezes the job in its own transaction: the margins, every
+        // decision on the items (already recorded), and each library session
+        // a repin reaches as the token showed it. Execution reads only these.
+        let frozen = self.frozen_receivers(&shown, &token).await?;
+        let record = self
+            .catalog()
+            .start_import(id, expected_revision, mode, token.margins(), &frozen)
+            .await?;
         self.import_view(record).await
     }
 
@@ -1236,9 +1267,12 @@ impl Library {
             });
         }
         if record.state != ImportState::Previewed {
-            return Err(LibraryError::InvalidInput(
-                "an import that has started is no longer a preview".into(),
-            ));
+            // A started job is frozen: every edit of it is a Conflict.
+            return Err(LibraryError::Conflict {
+                id,
+                current: record.revision,
+                successors: Vec::new(),
+            });
         }
         Ok(record)
     }
@@ -2093,7 +2127,7 @@ impl Library {
         let mut waiting = false;
         let mut indexed = Vec::new();
         let mut decisions = Vec::new();
-        let mut filed: HashMap<Uuid, BTreeSet<Uuid>> = HashMap::new();
+        let mut filed: HashMap<Uuid, BTreeMap<u32, Uuid>> = HashMap::new();
         let mut answered = Vec::new();
         let mut skipped = Vec::new();
         for record in landed {
@@ -2125,7 +2159,7 @@ impl Library {
                 framing_label: record.item.framing_label.clone(),
             });
             if let Some(target_id) = record.item.target_id {
-                filed.entry(target_id).or_default().insert(asset_id);
+                filed.entry(target_id).or_default().insert(record.item.seq, asset_id);
             }
             answered.push((record, asset_id));
             let mut next = record.clone();
@@ -2134,18 +2168,56 @@ impl Library {
             indexed.push(next);
         }
         self.record_decisions(&decisions, &margins).await?;
-        let landed: BTreeSet<Uuid> = decisions.iter().map(|decision| decision.asset_id).collect();
-        self.file_under_targets(&filed, &landed).await?;
+        // Each indexed light's session as the review showed it: the assets of
+        // the lights it was shown with (its `shown` binding), all of them
+        // indexed so far. A decision reaches only a library session holding
+        // exactly these.
+        let reviewed = reviewed_members(&record.items, &indexed);
+        let mut unapplied = self.file_under_targets(&filed, &reviewed).await?;
         self.record_indexed(id, &indexed, skipped, &decisions).await?;
         // The review's frame types regroup the frames: match the sessions
         // that regroup made, after its commit. Import never waits on it.
         self.match_calibration_after_commit().await;
         // Then what the user answered in review: confirmations, Nos and the
         // ticked repins. Import never fails on calibration.
-        if let Err(error) = self.apply_import_calibration(&answered).await {
-            tracing::warn!(%error, "import calibration choices not applied");
+        match self.apply_import_calibration(&answered, &reviewed).await {
+            Ok(refused) => unapplied.extend(refused),
+            Err(error) => tracing::warn!(%error, "import calibration choices not applied"),
         }
+        self.record_unapplied(id, unapplied).await?;
         Ok(waiting)
+    }
+
+    /// Record on its items each decision execution left untouched because
+    /// its library session was not the one the review showed.
+    async fn record_unapplied(
+        &self,
+        id: Uuid,
+        unapplied: Vec<(u32, ImportDecisionKind)>,
+    ) -> Result<(), LibraryError> {
+        if unapplied.is_empty() {
+            return Ok(());
+        }
+        let record = self.catalog().import_record(id).await?;
+        let mut changed = Vec::new();
+        for mut item in record.items {
+            let kinds: Vec<&ImportDecisionKind> = unapplied
+                .iter()
+                .filter(|(seq, _)| *seq == item.item.seq)
+                .map(|(_, kind)| kind)
+                .collect();
+            if kinds.is_empty() {
+                continue;
+            }
+            for kind in kinds {
+                if !item.unapplied.contains(kind) {
+                    item.unapplied.push(kind.clone());
+                }
+            }
+            changed.push(item);
+        }
+        self.catalog().record_import_progress(id, &changed).await?;
+        Ok(())
     }
 
     /// Whether the frame indexing found holds the bytes review approved,
@@ -2158,54 +2230,77 @@ impl Library {
         matches!(&digest, Ok(evidence) if evidence.sha256 == approved)
     }
 
-    /// Confirm each Target on the library sessions its imported lights now
-    /// form: the Target their review session showed, by the user's choice or
-    /// its pointing (D-W129, J31 S6/S7). A bundled Target is saved first.
+    /// Confirm each Target on the library session its imported lights form:
+    /// the Target their review session showed, by the user's choice or its
+    /// pointing (D-W129, J31 S6/S7). A bundled Target is saved first.
     ///
-    /// Lights can rejoin a session already in the catalog (D-W107), so a
-    /// session holding a frame `landed` didn't bring keeps a Target the user
-    /// confirmed on it. A session whose lights were filed under different
-    /// Targets is left as it is: no one choice is the user's.
+    /// Only a session holding exactly the lights the review showed together
+    /// takes it ([`SessionWrite::Frozen`]): a session another frame joined
+    /// since (a standing session they rejoined, a light indexed after Start)
+    /// is left as it is, and the Target is returned as not applied.
     async fn file_under_targets(
         &self,
-        filed: &HashMap<Uuid, BTreeSet<Uuid>>,
-        landed: &BTreeSet<Uuid>,
+        filed: &HashMap<Uuid, BTreeMap<u32, Uuid>>,
+        reviewed: &HashMap<Uuid, BTreeSet<Uuid>>,
+    ) -> Result<Vec<(u32, ImportDecisionKind)>, LibraryError> {
+        let mut unapplied = Vec::new();
+        let mut saved = None;
+        for (target_id, lights) in filed {
+            // The lights under this Target, per session the review showed.
+            let mut by_session: Vec<(&BTreeSet<Uuid>, Vec<u32>)> = Vec::new();
+            for (seq, asset_id) in lights {
+                let Some(members) = reviewed.get(asset_id) else { continue };
+                match by_session.iter_mut().find(|(known, _)| *known == members) {
+                    Some((_, seqs)) => seqs.push(*seq),
+                    None => by_session.push((members, vec![*seq])),
+                }
+            }
+            for (members, seqs) in by_session {
+                let outcome = self.file_session(*target_id, members, &mut saved).await;
+                match outcome {
+                    Ok(()) => {}
+                    Err(LibraryError::Conflict { .. }) => unapplied
+                        .extend(seqs.into_iter().map(|seq| (seq, ImportDecisionKind::Target))),
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(unapplied)
+    }
+
+    /// Confirm `target_id` on the one session holding exactly `members`.
+    async fn file_session(
+        &self,
+        target_id: Uuid,
+        members: &BTreeSet<Uuid>,
+        saved: &mut Option<Arc<Vec<TargetCandidate>>>,
     ) -> Result<(), LibraryError> {
-        let mut holding: BTreeMap<Uuid, (ExpectedSession, BTreeSet<Uuid>)> = BTreeMap::new();
-        for (target_id, assets) in filed {
-            for session in self.catalog().sessions_holding(assets).await? {
-                holding
-                    .entry(session.session_id)
-                    .or_insert_with(|| (session, BTreeSet::new()))
-                    .1
-                    .insert(*target_id);
-            }
-        }
-        let mut by_target: BTreeMap<Uuid, Vec<ExpectedSession>> = BTreeMap::new();
-        for (session_id, (expected, targets)) in holding {
-            let mut targets = targets.into_iter();
-            let (Some(target_id), None) = (targets.next(), targets.next()) else { continue };
-            let detail = self.catalog().session(session_id).await?;
-            let brought = detail.assets.iter().all(|asset| landed.contains(&asset.id));
-            let confirmed = detail.associations.iter().any(|association| {
-                association.kind == AssociationKind::Target
-                    && association.state == AssociationState::Confirmed
+        let held = self.catalog().sessions_holding(members).await?;
+        let [session] = held.as_slice() else {
+            return Err(LibraryError::Conflict {
+                id: target_id,
+                current: 0,
+                successors: Vec::new(),
             });
-            if brought || !confirmed {
-                by_target.entry(target_id).or_default().push(expected);
-            }
+        };
+        if saved.is_none() {
+            *saved = Some(self.saved_targets().await?);
         }
-        if by_target.is_empty() {
+        let Some(target) =
+            self.known_target(saved.as_deref().map_or(&[], |s| s.as_slice()), target_id)
+        else {
             return Ok(());
+        };
+        if matches!(target.provenance, Provenance::Seed { .. }) {
+            self.catalog().record_seed_target(&target).await?;
         }
-        let saved = self.saved_targets().await?;
-        for (target_id, sessions) in by_target {
-            let Some(target) = self.known_target(&saved, target_id) else { continue };
-            if matches!(target.provenance, Provenance::Seed { .. }) {
-                self.catalog().record_seed_target(&target).await?;
-            }
-            self.catalog().associate_target(&sessions, target.id).await?;
-        }
+        self.catalog()
+            .associate_target_as(
+                SessionWrite::Frozen(members),
+                std::slice::from_ref(session),
+                target.id,
+            )
+            .await?;
         Ok(())
     }
 
@@ -2809,6 +2904,8 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
         added_root: None,
         decisions: Vec::new(),
         shown: None,
+        frozen: Vec::new(),
+        unapplied: Vec::new(),
     }
 }
 
@@ -2995,6 +3092,38 @@ pub(crate) fn classify(
     let single = metadata.stack_count.is_none_or(|count| count <= 1);
     (matches!(metadata.image_type_evidence(), ImageTypeEvidence::Known(FrameType::Light)) && single)
         .then_some(NamingFrameType::Light)
+}
+
+/// Each indexed light's session as the review showed it: the assets of every
+/// indexed light shown with it (the same `shown` binding), from `items` as
+/// recorded and `indexed` just now. A light shown alone, or a frame shown in
+/// no session, is its own.
+fn reviewed_members(
+    items: &[ImportItemRecord],
+    indexed: &[ImportItemRecord],
+) -> HashMap<Uuid, BTreeSet<Uuid>> {
+    let now: HashMap<u32, Uuid> = indexed
+        .iter()
+        .filter_map(|record| record.indexed_asset.map(|asset| (record.item.seq, asset)))
+        .collect();
+    let asset_of =
+        |record: &ImportItemRecord| now.get(&record.item.seq).copied().or(record.indexed_asset);
+    let mut by_shown: HashMap<&DecisionBinding, BTreeSet<Uuid>> = HashMap::new();
+    for record in items {
+        if let (Some(shown), Some(asset)) = (&record.shown, asset_of(record)) {
+            by_shown.entry(shown).or_default().insert(asset);
+        }
+    }
+    let mut reviewed = HashMap::new();
+    for record in items {
+        let Some(asset) = asset_of(record) else { continue };
+        let members = match &record.shown {
+            Some(shown) => by_shown.get(shown).cloned().unwrap_or_default(),
+            None => BTreeSet::from([asset]),
+        };
+        reviewed.insert(asset, members);
+    }
+    reviewed
 }
 
 /// A landed copy indexing found missing or replaced at its destination,

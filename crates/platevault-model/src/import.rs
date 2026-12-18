@@ -632,6 +632,26 @@ pub struct ImportItemRecord {
     /// did not see.
     #[serde(default)]
     pub shown: Option<DecisionBinding>,
+    /// Each library session a repin opt-in of this item reaches, as Start
+    /// froze it: the members and calibration generation the review showed.
+    /// Execution writes the repin only to that session as frozen.
+    #[serde(default)]
+    pub frozen: Vec<FrozenSession>,
+    /// Each decision execution did not apply because its library session
+    /// was no longer the one the review showed (its members or generation):
+    /// left untouched, never settled as applied.
+    #[serde(default)]
+    pub unapplied: Vec<ImportDecisionKind>,
+}
+
+/// A library session as an import's Start froze it: the members and the
+/// calibration generation the review showed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrozenSession {
+    pub session_id: Uuid,
+    pub generation: Revision,
+    pub members: std::collections::BTreeSet<Uuid>,
 }
 
 /// A folder an import reads from, with the identity it must still have.

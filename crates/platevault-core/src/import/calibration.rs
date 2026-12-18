@@ -14,7 +14,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use persistence_library::{
-    CalibrationPreview, DraftInput, DraftKind, DraftLight, Receiver, Receiving,
+    CalibrationPreview, DraftInput, DraftKind, DraftLight, Receiver, Receiving, SessionWrite,
 };
 use platevault_model::camera_choice_state;
 use sha2::{Digest, Sha256};
@@ -32,7 +32,7 @@ use crate::{
     ImportSession, InputKind, InputRef, LibraryError, MatchCamera, PinState, PinTarget, PinnedFile,
     SessionInput, SessionLight,
 };
-use platevault_model::ImportDecisionKind;
+use platevault_model::{FrozenSession, ImportDecisionKind};
 
 /// The marker of an incoming raw set's stand-in id: no catalog id carries it.
 const DRAFT_MARK: u128 = 0xD8AF_u128 << 112;
@@ -321,6 +321,63 @@ impl Library {
         Ok(receiving_by_seq(&incoming, &preview.receiving))
     }
 
+    /// The library sessions the repin opt-ins of `items` reach, as Start
+    /// freezes them: read once more and checked against `token`, so they are
+    /// the receivers the review showed. `Conflict` when they moved.
+    pub(super) async fn frozen_receivers(
+        &self,
+        record: &crate::ImportRecord,
+        token: &super::decision::Token,
+    ) -> Result<Vec<FrozenSession>, LibraryError> {
+        let items = &record.items;
+        let opted: BTreeSet<Uuid> = items
+            .iter()
+            .flat_map(|record| record.item.repin_opt_ins.iter().map(|opt| opt.session_id))
+            .collect();
+        if opted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let margins = token.margins();
+        let cameras = &token.inputs().cameras;
+        let incoming = incoming(items, margins, cameras, false);
+        let lights: Vec<DraftLight> = review::sessions(items, margins, review::imported_light)
+            .iter()
+            .filter_map(|formed| draft_light(items, formed))
+            .collect();
+        let inputs: Vec<DraftInput> = incoming.iter().map(|set| set.draft.clone()).collect();
+        let preview = self.catalog().preview_calibration(&Rules, &lights, &inputs).await?;
+        if receiving_by_seq(&incoming, &preview.receiving) != token.inputs().receiving {
+            return Err(LibraryError::Conflict {
+                id: record.id,
+                current: record.revision,
+                successors: Vec::new(),
+            });
+        }
+        let mut frozen: HashMap<Uuid, FrozenSession> = HashMap::new();
+        let lists = preview.receiving.iter().flat_map(|receiving| {
+            receiving
+                .used_for
+                .iter()
+                .chain(&receiving.suggested_for)
+                .chain(&receiving.also_use_for)
+                .chain(&receiving.better_for)
+        });
+        for receiver in lists.filter(|receiver| opted.contains(&receiver.session_id)) {
+            let members = receiver
+                .members
+                .iter()
+                .map(|id| Uuid::parse_str(id))
+                .collect::<Result<BTreeSet<Uuid>, _>>()
+                .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
+            frozen.entry(receiver.session_id).or_insert(FrozenSession {
+                session_id: receiver.session_id,
+                generation: receiver.generation,
+                members,
+            });
+        }
+        Ok(frozen.into_values().collect())
+    }
+
     /// The calibration import review shows for `items` (LIB-FR-24,
     /// LIB-FR-25, LIB-FR-29), from the cameras Start recorded once
     /// `started`. Read-only; `cameras` are the ones the caller's token (or
@@ -431,92 +488,150 @@ impl Library {
     pub(super) async fn apply_import_calibration(
         &self,
         indexed: &[(&ImportItemRecord, Uuid)],
-    ) -> Result<(), LibraryError> {
+        reviewed: &HashMap<Uuid, BTreeSet<Uuid>>,
+    ) -> Result<Vec<(u32, ImportDecisionKind)>, LibraryError> {
         let assets: HashMap<u32, Uuid> =
             indexed.iter().map(|(record, asset_id)| (record.item.seq, *asset_id)).collect();
-        let mut by_choice: Vec<(BTreeSet<Uuid>, ImportKindChoice)> = Vec::new();
-        let mut opt_ins: Vec<(BTreeSet<Uuid>, Vec<ImportRepinOptIn>)> = Vec::new();
+        let mut unapplied = Vec::new();
+        // Each choice, per session as the review showed it: its frozen
+        // members, and the items that answered it there.
+        let mut by_choice: Vec<(&BTreeSet<Uuid>, ImportKindChoice, Vec<u32>)> = Vec::new();
         for (record, asset_id) in indexed {
+            let Some(members) = reviewed.get(asset_id) else { continue };
             for choice in &record.item.calibration_choice {
-                match by_choice.iter_mut().find(|(_, known)| known == choice) {
-                    Some((held, _)) => {
-                        held.insert(*asset_id);
-                    }
-                    None => by_choice.push((BTreeSet::from([*asset_id]), choice.clone())),
+                match by_choice
+                    .iter_mut()
+                    .find(|(held, known, _)| *held == members && known == choice)
+                {
+                    Some((_, _, seqs)) => seqs.push(record.item.seq),
+                    None => by_choice.push((members, choice.clone(), vec![record.item.seq])),
                 }
             }
-            if !record.item.repin_opt_ins.is_empty() {
-                opt_ins.push((BTreeSet::from([*asset_id]), record.item.repin_opt_ins.clone()));
-            }
         }
-        for (held, choice) in by_choice {
-            let reviewed = match (&choice.choice, &choice.reviewed) {
+        for (members, choice, seqs) in by_choice {
+            let reviewed_input = match (&choice.choice, &choice.reviewed) {
                 (ImportCalibrationChoice::Accept, Some(input)) => {
                     self.reviewed_input(input, &assets).await?
                 }
                 _ => None,
             };
-            for session in self.catalog().sessions_holding(&held).await? {
-                let status = self
-                    .catalog()
-                    .session_calibration(session.session_id, InventoryProbe::default())
-                    .await?;
-                let current = status.calibration.kind(choice.kind);
-                let generation = status.calibration.generation;
-                let outcome = match (choice.choice, current) {
-                    (ImportCalibrationChoice::Accept, PinState::Suggested { target, .. })
-                        if reviewed == Some(target.input.id()) =>
-                    {
-                        self.catalog()
-                            .confirm_calibration(
-                                session.session_id,
-                                choice.kind,
-                                generation,
-                                InventoryProbe::default(),
-                            )
-                            .await
-                            .map(drop)
-                    }
-                    (
-                        ImportCalibrationChoice::No,
-                        PinState::Unresolved | PinState::Suggested { .. },
-                    ) => self
-                        .catalog()
-                        .decline_calibration(&[(session.session_id, generation)], choice.kind)
-                        .await
-                        .map(drop),
-                    _ => Ok(()),
-                };
-                if let Err(error) = outcome {
-                    tracing::warn!(%error, session = %session.session_id, "import calibration choice not applied");
+            let write = SessionWrite::Frozen(members);
+            let held = self.catalog().sessions_holding(members).await?;
+            let outcome = match held.as_slice() {
+                [session] => {
+                    self.apply_choice(session.session_id, &choice, reviewed_input, write).await
+                }
+                _ => Err(LibraryError::Conflict {
+                    id: Uuid::nil(),
+                    current: 0,
+                    successors: Vec::new(),
+                }),
+            };
+            if let Err(error) = outcome {
+                tracing::warn!(%error, "import calibration choice not applied");
+                if matches!(error, LibraryError::Conflict { .. }) {
+                    let kind = ImportDecisionKind::Calibration { input: choice.kind };
+                    unapplied.extend(seqs.iter().map(|seq| (*seq, kind.clone())));
                 }
             }
         }
-        for (held, sessions) in opt_ins {
+        for (record, asset_id) in indexed {
+            if record.item.repin_opt_ins.is_empty() {
+                continue;
+            }
+            let held = BTreeSet::from([*asset_id]);
             let Some((input, kind)) = self.catalog().input_holding(&Rules, &held).await? else {
                 continue;
             };
-            for opt in sessions {
-                let Ok(status) = self
-                    .catalog()
-                    .session_calibration(opt.session_id, InventoryProbe::default())
-                    .await
-                else {
-                    continue;
-                };
-                if *status.calibration.kind(kind) != opt.reviewed {
-                    tracing::info!(session_id = %opt.session_id, "import repin skipped: the session changed since review");
-                    continue;
-                }
-                let generation = status.calibration.generation;
-                if let Err(error) =
-                    self.reassign_calibration(opt.session_id, kind, input, generation, None).await
-                {
+            for opt in &record.item.repin_opt_ins {
+                let outcome = self.apply_repin(record, opt, input, kind).await;
+                if let Err(error) = outcome {
                     tracing::warn!(%error, session_id = %opt.session_id, "import repin not applied");
+                    if matches!(error, LibraryError::Conflict { .. }) {
+                        let decided = ImportDecisionKind::Repin { session_id: opt.session_id };
+                        unapplied.push((record.item.seq, decided));
+                    }
                 }
             }
         }
-        Ok(())
+        Ok(unapplied)
+    }
+
+    /// One calibration choice on the one session holding exactly the
+    /// members the review showed (the guard checks them in the write).
+    async fn apply_choice(
+        &self,
+        session_id: Uuid,
+        choice: &ImportKindChoice,
+        reviewed: Option<Uuid>,
+        write: SessionWrite<'_>,
+    ) -> Result<(), LibraryError> {
+        let status =
+            self.catalog().session_calibration(session_id, InventoryProbe::default()).await?;
+        let current = status.calibration.kind(choice.kind);
+        let generation = status.calibration.generation;
+        match (choice.choice, current) {
+            (ImportCalibrationChoice::Accept, PinState::Suggested { target, .. })
+                if reviewed == Some(target.input.id()) =>
+            {
+                self.catalog()
+                    .confirm_calibration_as(
+                        write,
+                        session_id,
+                        choice.kind,
+                        generation,
+                        InventoryProbe::default(),
+                    )
+                    .await
+                    .map(drop)
+            }
+            (ImportCalibrationChoice::No, PinState::Unresolved | PinState::Suggested { .. }) => {
+                self.catalog()
+                    .decline_calibration_as(write, &[(session_id, generation)], choice.kind)
+                    .await
+                    .map(drop)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// One ticked repin, to the library session as Start froze it: its
+    /// reviewed kind state, and exactly its frozen members (the guard
+    /// checks them in the write). A session Start did not freeze is a
+    /// `Conflict`.
+    async fn apply_repin(
+        &self,
+        record: &ImportItemRecord,
+        opt: &ImportRepinOptIn,
+        input: InputRef,
+        kind: InputKind,
+    ) -> Result<(), LibraryError> {
+        let refused =
+            || LibraryError::Conflict { id: opt.session_id, current: 0, successors: Vec::new() };
+        let frozen = record
+            .frozen
+            .iter()
+            .find(|frozen| frozen.session_id == opt.session_id)
+            .ok_or_else(refused)?;
+        let status =
+            self.catalog().session_calibration(opt.session_id, InventoryProbe::default()).await?;
+        if *status.calibration.kind(kind) != opt.reviewed {
+            tracing::info!(session_id = %opt.session_id, "import repin skipped: the session changed since review");
+            return Err(refused());
+        }
+        self.catalog()
+            .reassign_calibration_as(
+                SessionWrite::Frozen(&frozen.members),
+                opt.session_id,
+                kind,
+                input,
+                status.calibration.generation,
+                None,
+                &Rules,
+                InventoryProbe::default(),
+            )
+            .await
+            .map(drop)
     }
 
     /// The id of the input review showed: a library input's own, or that of

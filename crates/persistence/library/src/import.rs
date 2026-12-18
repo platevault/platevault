@@ -9,15 +9,15 @@
 //! approves exactly the items the user saw. Once started, the import's runner
 //! records each item's phase and storage journal item as its transfer advances.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use platevault_model::{
     camera_choice_state, camera_question, CameraChoiceState, CaptureMetadata, DecisionBinding,
-    EntryEvidence, ExpectedSession, FileIdentity, FramingMargins, ImportBlock,
-    ImportCameraQuestion, ImportChoice, ImportDecision, ImportDraft, ImportDuplicate, ImportItem,
-    ImportItemPhase, ImportItemRecord, ImportKindChoice, ImportMode, ImportRecord,
-    ImportRepinOptIn, ImportRig, ImportRoot, ImportState, ImportTargetChoice, IssueKind,
-    ItemReason, LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
+    EntryEvidence, ExpectedSession, FileIdentity, FramingMargins, FrozenSession, ImportBlock,
+    ImportCameraQuestion, ImportChoice, ImportDecision, ImportDecisionKind, ImportDraft,
+    ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportKindChoice, ImportMode,
+    ImportRecord, ImportRepinOptIn, ImportRig, ImportRoot, ImportState, ImportTargetChoice,
+    IssueKind, ItemReason, LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
     ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SplitLimits,
     StorageRef, UnknownFilter,
 };
@@ -75,6 +75,10 @@ struct StoredDetail {
     decisions: Vec<ImportDecision>,
     #[serde(default)]
     shown: Option<DecisionBinding>,
+    #[serde(default)]
+    frozen: Vec<FrozenSession>,
+    #[serde(default)]
+    unapplied: Vec<ImportDecisionKind>,
 }
 
 impl Catalog {
@@ -250,9 +254,8 @@ impl Catalog {
                 return Err(conflict(id, current));
             }
             if state != ImportState::Previewed {
-                return Err(LibraryError::InvalidInput(
-                    "an import that has started is no longer a preview".into(),
-                ));
+                // A started job is frozen: its decisions change no more.
+                return Err(conflict(id, current));
             }
             sqlx::query("DELETE FROM import_items WHERE op_id = ?1")
                 .bind(id.to_string())
@@ -291,6 +294,7 @@ impl Catalog {
         expected: Revision,
         mode: ImportMode,
         margins: &FramingMargins,
+        frozen: &[FrozenSession],
     ) -> Result<ImportRecord> {
         margins.validate()?;
         let record = write_txn!(self, |conn| {
@@ -299,9 +303,10 @@ impl Catalog {
                 return Err(conflict(id, current));
             }
             if state != ImportState::Previewed {
-                return Err(LibraryError::InvalidInput("this import has already started".into()));
+                return Err(conflict(id, current));
             }
             settle_cameras(conn, id).await?;
+            freeze_receivers(conn, id, frozen).await?;
             let approved = sqlx::query(
                 "UPDATE import_items SET phase = 'pending' WHERE op_id = ?1 AND phase = 'ready'",
             )
@@ -571,6 +576,116 @@ impl Catalog {
     }
 }
 
+/// Who writes a library session's decisions (its calibration kinds and its
+/// Target or equipment confirmation).
+#[derive(Clone, Copy, Debug)]
+pub enum SessionWrite<'a> {
+    /// The user, from the library: refused while an import job holds the
+    /// session.
+    User,
+    /// An import job applying its frozen decision: only to the session with
+    /// exactly these members, the ones the review showed.
+    Frozen(&'a BTreeSet<Uuid>),
+}
+
+/// The one guard every write of a library session's decisions passes, in
+/// the write's transaction: `Conflict`, changing nothing, when a `User`
+/// write reaches a session a started, unsettled import holds (a session one
+/// of its indexed frames is in, or one Start froze for its repin), or when
+/// a `Frozen` write's session no longer has exactly the frozen members.
+pub async fn guard_session_write(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    write: SessionWrite<'_>,
+) -> Result<()> {
+    let current: i64 = sqlx::query_scalar("SELECT grouping_revision FROM sessions WHERE id = ?1")
+        .bind(session_id.to_string())
+        .fetch_optional(&mut *conn)
+        .await?
+        .unwrap_or(0);
+    let refused = || LibraryError::Conflict {
+        id: session_id,
+        current: u64::try_from(current).unwrap_or_default(),
+        successors: Vec::new(),
+    };
+    match write {
+        SessionWrite::Frozen(members) => {
+            if live_members(conn, session_id).await? != *members {
+                return Err(refused());
+            }
+        }
+        SessionWrite::User => {
+            let held: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM import_items i JOIN import_operations o ON o.id = i.op_id \
+                 WHERE o.state IN ('running', 'interrupted') AND ( \
+                 EXISTS (SELECT 1 FROM json_each(i.detail, '$.frozen') f \
+                         WHERE json_extract(f.value, '$.sessionId') = ?1) \
+                 OR json_extract(i.detail, '$.indexedAsset') IN \
+                    (SELECT id FROM assets WHERE session_id = ?1)) LIMIT 1",
+            )
+            .bind(session_id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
+            if held.is_some() {
+                return Err(refused());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The frames a session holds now.
+async fn live_members(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+) -> Result<BTreeSet<Uuid>> {
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM live_assets WHERE session_id = ?1")
+        .bind(session_id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
+    ids.iter().map(|id| parse_uuid(id)).collect()
+}
+
+/// Freeze, in Start's transaction, each library session a repin opt-in
+/// reaches: `frozen` holds what the checked token showed, and each must
+/// still be the session now (its members and calibration generation) or
+/// Start is `Conflict`. An opt-in with no frozen session is `Conflict` too.
+async fn freeze_receivers(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    frozen: &[FrozenSession],
+) -> Result<()> {
+    for session in frozen {
+        let generation: Option<i64> =
+            sqlx::query_scalar("SELECT generation FROM session_calibration WHERE session_id = ?1")
+                .bind(session.session_id.to_string())
+                .fetch_optional(&mut *conn)
+                .await?;
+        let same_generation =
+            generation.and_then(|g| u64::try_from(g).ok()) == Some(session.generation);
+        if !same_generation || live_members(conn, session.session_id).await? != session.members {
+            let (_, current) = operation_head(conn, id).await?;
+            return Err(conflict(id, current));
+        }
+    }
+    let record = load_import(conn, id).await?;
+    for mut item in record.items {
+        if item.item.repin_opt_ins.is_empty() || item.item.excluded {
+            continue;
+        }
+        let mut reached = Vec::new();
+        for opt in &item.item.repin_opt_ins {
+            let Some(session) = frozen.iter().find(|s| s.session_id == opt.session_id) else {
+                return Err(conflict(id, record.revision));
+            };
+            reached.push(session.clone());
+        }
+        item.frozen = reached;
+        update_item(conn, id, &item).await?;
+    }
+    Ok(())
+}
+
 fn check_sequence(items: &[ImportItemRecord]) -> Result<()> {
     for (index, record) in items.iter().enumerate() {
         if usize::try_from(record.item.seq).ok() != Some(index) {
@@ -691,6 +806,8 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         added_root: record.added_root.clone(),
         decisions: record.decisions.clone(),
         shown: record.shown.clone(),
+        frozen: record.frozen.clone(),
+        unapplied: record.unapplied.clone(),
     }
 }
 
@@ -925,6 +1042,8 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
         added_root: detail.added_root,
         decisions: detail.decisions,
         shown: detail.shown,
+        frozen: detail.frozen,
+        unapplied: detail.unapplied,
     })
 }
 
