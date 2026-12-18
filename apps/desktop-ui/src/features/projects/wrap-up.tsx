@@ -43,6 +43,7 @@ import {
   type NativePathWire,
   type ItemReason,
   type CleanUpReport,
+  data,
   failureOf,
   type KeptViewLink,
   library,
@@ -52,7 +53,7 @@ import {
   type WrapUpStatus,
   type WrapUpStep,
 } from "@/api/ipc"
-import { libraryQuery } from "@/api/query"
+import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { ActionButton } from "@/components/app/actions"
@@ -64,6 +65,7 @@ import type { Action, Blocker, Column, FileRow, StepLink } from "@/components/ap
 import { SelectField } from "@/components/app/fields"
 import { readFailureMessage } from "@/components/app/run-result"
 import { startClose, stopClose, useCloseRun } from "./close-run"
+import { type Checked, isSelectable, nextSessionId, refused, reviewSession, selectedIds, type Ticks } from "./clean-up-session"
 import { useFinishChoice, WrapUpFlowDialog, wrapUpFlowStep } from "./wrap-up-flow"
 import { formatBytes, formatCount } from "@/lib/format"
 import { operationText } from "./apply-words"
@@ -271,7 +273,7 @@ function OriginalCell({ m, entry }: { m: Messages; entry: CleanUpEntry }) {
 
 /** What a screen reader hears with the row's checkbox: its path and why it needs a look, when it does. */
 function entryLabel(m: Messages, entry: CleanUpEntry): string {
-  const detail = usedByText(m, entry) ?? (entry.retainedOriginal.evidence === "missing" ? m.wrapup_cleanup_original_missing() : null)
+  const detail = usedByText(m, entry) ?? (entry.retainedOriginal.evidence === "missing" ? m.wrapup_cleanup_original_missing() : entry.action.action === "blocked" ? reasonText(m, entry.action.reason.code) : null)
   return detail ? m.wrapup_cleanup_row_label({ path: entryText(entry), detail }) : entryText(entry)
 }
 
@@ -287,17 +289,16 @@ const entryPlace = (e: CleanUpEntry) => (e.kind.kind === "leftover" ? "previous"
 
 const isLink = (e: CleanUpEntry) => e.kind.kind === "placed" && e.kind.placement.kind === "symlink"
 
-/** A placed copy or link with no original on record: Clean up would keep it, so it is never offered (J27 S7). A leftover the user adds needs none. */
-const refused = (e: CleanUpEntry) => e.kind.kind === "placed" && e.retainedOriginal.evidence === "missing"
-
 /** A reviewed entry as the review lists it: the original it relies on, or that it has none. */
 function reviewRow(m: Messages, entry: CleanUpEntry, action: FileRow["action"]): FileRow {
   const original = entry.retainedOriginal
   const status = refused(entry)
     ? { label: isLink(entry) ? m.wrapup_cleanup_link_unproven() : reasonText(m, "kept_copy_unproven") }
-    : action === "keep"
-      ? undefined
-      : { label: original.evidence === "missing" ? m.wrapup_cleanup_original_missing() : m.wrapup_cleanup_original_path({ path: pathText(original.path) }) }
+    : entry.action.action === "blocked"
+      ? { label: reasonText(m, entry.action.reason.code) }
+      : action === "keep"
+        ? undefined
+        : { label: original.evidence === "missing" ? m.wrapup_cleanup_original_missing() : m.wrapup_cleanup_original_path({ path: pathText(original.path) }) }
   return { file: entryText(entry), from: entryText(entry), action, size: entry.sizeBytes, status }
 }
 
@@ -358,17 +359,32 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
 function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpActionView {
   const m = useMessages()
   const client = useQueryClient()
-  const read = useQuery({ ...libraryQuery("projectCleanUpReview", header.id), enabled })
-  const review = read.data
-  // Null keeps the review's own preselection (Copies ticked, Symlinks and leftovers not) until the user ticks.
-  const [ticked, setTicked] = useState<string[] | null>(null)
+  // Null keeps the review's own preselection (Copies ticked, Symlinks and leftovers not) until the user ticks; ticks
+  // count only against the check they were made on.
+  const [ticked, setTicked] = useState<Ticks | null>(null)
   const [report, setReport] = useState<CleanUpReport | null>(null)
-  // Each opening starts from the review's preselection.
-  useEffect(() => {
-    if (enabled) setTicked(null)
-  }, [enabled])
-  const offered = review?.entries.filter((e) => !refused(e)) ?? []
-  const selected = (ticked ?? offered.filter((e) => e.preselected).map(entryId)).filter((id) => offered.some((e) => entryId(e) === id))
+  // Each opening, a remount or a return to the Project included, is its own review session (`clean-up-session.ts`).
+  const [opening, setOpening] = useState<number | null>(null)
+  const [wasEnabled, setWasEnabled] = useState(false)
+  if (enabled !== wasEnabled) {
+    setWasEnabled(enabled)
+    setOpening(enabled ? nextSessionId() : null)
+  }
+  const key = libraryKey("projectCleanUpReview", header.id)
+  const read = useQuery<Checked>({
+    queryKey: [...key, opening],
+    queryFn: async () => {
+      const review = await data(library.projectCleanUpReview(header.id))
+      return { opening: opening ?? 0, check: nextSessionId(), review }
+    },
+    enabled: enabled && opening !== null,
+    // A closed opening's review is never shown again, so it is not kept.
+    gcTime: 0,
+  })
+  const session = reviewSession(opening, read)
+  const review = session.state === "checked" ? session.review : undefined
+  const offered = review?.entries.filter((e) => isSelectable(session, e)) ?? []
+  const selected = selectedIds(session, ticked, entryId)
   const chosen = offered.filter((e) => selected.includes(entryId(e)))
   const label = chosen.length > 0 ? m.wrapup_clean_up() : m.stepflow_skip()
   const confirm: Action = !review
@@ -399,7 +415,7 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
   const fields = (
     <>
       {referenced > 0 ? <Notice tone="info" title={m.wrapup_cleanup_referenced_notice({ count: referenced })} /> : null}
-      <Reviewed read={read}>
+      <Reviewed read={{ data: review, error: read.error, fetchStatus: read.fetchStatus, refetch: read.refetch }}>
         {(data) => (
           <>
             {data.entries.length === 0 ? <BoxTable label={m.wrapup_cleanup_view_title()} rows={[]} columns={columns} getRowId={entryId} empty={m.wrapup_offer_view_none()} /> : null}
@@ -419,9 +435,9 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
                     getRowId={entryId}
                     selection={{
                       selected: selected.filter((id) => ids.includes(id)),
-                      onChange: (inGroup) => setTicked([...selected.filter((id) => !ids.includes(id)), ...inGroup]),
+                      onChange: (inGroup) => session.state === "checked" && setTicked({ check: session.check, ids: [...selected.filter((id) => !ids.includes(id)), ...inGroup] }),
                       rowLabel: (e) => entryLabel(m, e),
-                      isSelectable: (e) => !refused(e),
+                      isSelectable: (e) => isSelectable(session, e),
                     }}
                   />
                 </Fragment>
