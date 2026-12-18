@@ -35,6 +35,7 @@ import { KeyValueList } from "@/components/app/data"
 import { NumberField, TextField } from "@/components/app/fields"
 import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
+import { reversible } from "@/components/app/reversible"
 import { TipText } from "@/components/app/tips"
 import { SiteLocationField } from "@/components/app/pickers"
 import { StatusBadge } from "@/components/app/status"
@@ -44,7 +45,7 @@ import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import { numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { Read } from "./parts"
-import { settingsWrite, sitesQuery } from "./queries"
+import { invalidateSettingsReads, settingsWrite, sitesQuery } from "./queries"
 import { ReminderSettings } from "./reminder-settings"
 
 function coordinates(m: Messages, site: ObservingSite): string {
@@ -84,13 +85,6 @@ function removeSummary(m: Messages, data: PlanningSites, site: ObservingSite): s
   return m.settings_joined({ first: removed, second: next ? m.settings_default_named({ name: next.name }) : m.site_no_default() })
 }
 
-/** What Make default changes: the default, and the site the reminders move from (PLAN-FR-03: reminders follow the default site). */
-function makeDefaultSummary(m: Messages, data: PlanningSites, site: ObservingSite): string {
-  const named = m.settings_default_named({ name: site.name })
-  const from = data.sites.find((s) => s.id === data.defaultSiteId)
-  return from ? m.settings_joined({ first: named, second: m.site_reminders_change({ from: from.name, to: site.name }) }) : named
-}
-
 function criteriaItems(m: Messages, criteria: PlanCriteria) {
   const moon =
     criteria.moon.kind === "min_separation"
@@ -118,13 +112,20 @@ export function SitesPage() {
   const [settingCriteria, setSettingCriteria] = useState(false)
   const [settingLead, setSettingLead] = useState(false)
   const rowActions = (data: PlanningSites) => (site: ObservingSite): MenuItem[] => [
-    {
-      id: "make-default",
-      label: m.settings_make_default(),
-      unavailable: site.id === data.defaultSiteId ? { action: m.settings_make_default(), reason: m.status_default_site(), blockers: [] } : undefined,
-      confirm: { title: m.site_make_default_title({ name: site.name }), summary: makeDefaultSummary(m, data, site), confirm: { label: m.settings_make_default() } },
-      run: () => settingsWrite(client, () => library.planningSetDefaultSite(site.id, data.settingsRevision)),
-    },
+    // Reversible (063 FR-029): runs at once; Undo makes the earlier default the default again, at the revision the write returned.
+    reversible(
+      {
+        id: "make-default",
+        label: m.settings_make_default(),
+        unavailable: site.id === data.defaultSiteId ? { action: m.settings_make_default(), reason: m.status_default_site(), blockers: [] } : undefined,
+      },
+      () => settingsWrite(client, () => library.planningSetDefaultSite(site.id, data.settingsRevision)),
+      {
+        message: m.store_saved_default_site({ name: site.name }),
+        run: (saved) => settingsWrite(client, () => library.planningSetDefaultSite(data.defaultSiteId, saved.settings.revision)),
+        reread: () => invalidateSettingsReads(client),
+      },
+    ),
     { id: "edit-site", label: m.settings_edit(), opensDialog: true, run: () => setEditing(site.id) },
     { separator: true },
     {

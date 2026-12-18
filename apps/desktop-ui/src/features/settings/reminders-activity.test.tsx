@@ -282,20 +282,16 @@ describe("Running work reads", () => {
 
 describe("Settings › Observing sites › reminders", () => {
   it(
-    "confirms the default site before the reminders move, and sends nothing on cancel (J29 S14)",
+    "makes the default site at once, with its Undo notice and no confirmation (J29 S14, 063 FR-029)",
     async () => {
       const host = serve({ sites: [site("b", "Backyard"), site("r", "Remote site")], defaultSiteId: "b" })
       const user = renderAt("/settings/sites")
       const row = (await screen.findByRole("rowheader", { name: "Remote site" })).closest("tr") as HTMLElement
       await user.click(within(row).getByRole("button", { name: /Remote site/ }))
       await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.settings_make_default()}`) }))
-      const confirm = await screen.findByRole("alertdialog")
-      expect(within(confirm).getByText(m.site_make_default_title({ name: "Remote site" }))).toBeInTheDocument()
-      expect(within(confirm).getByText(m.settings_joined({ first: m.settings_default_named({ name: "Remote site" }), second: m.site_reminders_change({ from: "Backyard", to: "Remote site" }) }))).toBeInTheDocument()
-      await user.click(within(confirm).getByRole("button", { name: m.verb_cancel() }))
-      expect(host.sent("planning_set_default_site")).toEqual([])
-      const pill = screen.getByText(m.status_default_site())
-      expect(pill.closest("tr")?.querySelector("th")?.textContent).toBe("Backyard")
+      expect(await screen.findByText(m.store_saved_default_site({ name: "Remote site" }))).toBeInTheDocument()
+      expect(screen.queryByRole("alertdialog")).toBeNull()
+      await waitFor(() => expect(host.sent("planning_set_default_site")).toHaveLength(1))
     },
     TEST_MS,
   )

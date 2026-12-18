@@ -94,7 +94,6 @@ describe("Settings › Observing sites", () => {
       const row = screen.getByRole("rowheader", { name: "Test Zeta" }).closest("tr") as HTMLElement
       await user.click(within(row).getByRole("button", { name: /Test Zeta/ }))
       await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.settings_make_default()}`) }))
-      await user.click(await screen.findByRole("button", { name: m.settings_make_default() }))
       await waitFor(() => expect(defaultRow()).toBe("Test Zeta"))
       expect(screen.queryByText(m.site_no_default())).toBeNull()
     },

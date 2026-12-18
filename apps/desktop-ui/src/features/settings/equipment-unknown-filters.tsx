@@ -21,9 +21,10 @@ import { ActionError, Notice } from "@/components/app/feedback"
 import { ChoiceListField, TextField } from "@/components/app/fields"
 import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
+import { reversible } from "@/components/app/reversible"
 import { formatCount, formatList } from "@/lib/format"
 import { readError } from "./parts"
-import { mayHaveCommitted, settingsWrite } from "./queries"
+import { invalidateSettingsReads, mayHaveCommitted, settingsWrite } from "./queries"
 
 /** Every band, in `Band` order. */
 const BANDS: readonly Band[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
@@ -88,7 +89,13 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
                 actions={
                   <>
                     <ActionButton action={{ id: "add-unknown-filter", label: m.equipment_add_filter(), kind: "primary", opensDialog: true, run: () => setAdding({ rig: observed.equipmentId, value: v.value }) }} />
-                    <ActionButton action={{ id: "hide-unknown-filter", label: m.equipment_not_now(), run: () => setHidden(observed.equipmentId, v.value, true) }} />
+                    <ActionButton
+                      action={reversible({ id: "hide-unknown-filter", label: m.equipment_not_now() }, () => setHidden(observed.equipmentId, v.value, true), {
+                        message: m.equipment_hidden_notice({ value: v.value }),
+                        run: () => setHidden(observed.equipmentId, v.value, false),
+                        reread: () => invalidateSettingsReads(client),
+                      })}
+                    />
                   </>
                 }
               />

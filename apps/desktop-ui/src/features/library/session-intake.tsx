@@ -39,6 +39,7 @@ import { KeyValueList } from "@/components/app/data"
 import { ActionError, Notice } from "@/components/app/feedback"
 import { ComboboxField } from "@/components/app/fields"
 import { Section } from "@/components/app/page"
+import { reversible } from "@/components/app/reversible"
 import { type TargetOption, TargetPicker } from "@/components/app/pickers"
 import { StatusBadge } from "@/components/app/status"
 import { ReadinessBadge } from "@/components/domain/readiness-badge"
@@ -208,11 +209,12 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
       .catch((error: unknown) => setFinishError(error))
   }
   // A Ready session offers Reopen review: it drops only the review record, so Finish review closes it again (PIX-FR-18).
-  const reopenReview: Action = {
-    id: "reopen-review",
-    label: m.stepflow_reopen_review(),
-    run: () => homeWrite(client, () => library.pixReopenReview(sessionId)),
-  }
+  // Reversible (063 FR-029): runs at once; Undo finishes the review again at the grouping revision it was reopened at.
+  const reopenReview = reversible({ id: "reopen-review", label: m.stepflow_reopen_review() }, () => homeWrite(client, () => library.pixReopenReview(sessionId)), {
+    message: m.session_review_reopened_notice(),
+    run: () => homeWrite(client, () => library.pixFinishReview(sessionId, expectedSession(session).groupingRevision)),
+    reread: () => invalidateLibraryReads(client),
+  })
   // Marks and Finish stay read-only until Reopen review succeeds: a Ready session has no open review to write to.
   const reviewReadOnly = current === null ? { reason: m.session_reopen_review_first() } : current === "target" || current === "rig" ? { reason: m.stepflow_finish_first({ step: stepLabel(m, current) }) } : null
   const body =

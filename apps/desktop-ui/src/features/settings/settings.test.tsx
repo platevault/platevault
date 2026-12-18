@@ -1317,8 +1317,8 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       await user.click(toggle)
       await waitFor(() => expect(toggle).not.toBeChecked())
       await user.click(screen.getByRole("button", { name: named(m.settings_restore_defaults()) }))
-      const confirm = await screen.findByRole("alertdialog")
-      await user.click(within(confirm).getByRole("button", { name: m.settings_restore_defaults() }))
+      // Reversible (063 FR-029): no confirmation.
+      expect(screen.queryByRole("alertdialog")).toBeNull()
       await waitFor(() => expect(screen.getByRole("switch", { name: m.shortcuts_single_key() })).toBeChecked())
     },
     TEST_MS,

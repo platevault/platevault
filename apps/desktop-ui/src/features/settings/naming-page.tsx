@@ -24,11 +24,12 @@ import { PathText } from "@/components/app/data"
 import { type TemplateToken, TextField, TokenTable } from "@/components/app/fields"
 import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
+import { reversible } from "@/components/app/reversible"
 import { SettingsSection } from "@/components/app/settings"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import type { Messages } from "@/lib/i18n"
 import { Read, readError } from "./parts"
-import { namingQuery, settingsWrite, workflowQuery } from "./queries"
+import { invalidateSettingsReads, namingQuery, settingsWrite, workflowQuery } from "./queries"
 
 export function frameTypeText(m: Messages, type: NamingFrameType): string {
   const words: Record<NamingFrameType, string> = {
@@ -103,19 +104,29 @@ export function NamingPage() {
   const [keyword, setKeyword] = useState<Keyword | null>(null)
   const overridden = naming.data?.some((t) => t.overridden) ?? false
   const restore = m.settings_restore_defaults()
+  // What Restore defaults deletes, for its Undo (063 FR-029).
+  const stored = (naming.data ?? []).filter((t) => t.overridden)
   const keywordActions = (k: KeywordRow): MenuItem[] => [{ id: `edit-${k.id}`, label: m.settings_edit(), opensDialog: true, run: () => setKeyword(k.id) }]
   return (
     <SettingsPage
       title={m.settings_naming()}
       actions={
         <ActionButton
-          action={{
-            id: "restore-naming",
-            label: restore,
-            unavailable: overridden ? undefined : { action: restore, reason: m.settings_at_defaults(), blockers: [] },
-            confirm: { title: m.settings_restore_naming_title(), confirm: { label: restore } },
-            run: () => settingsWrite(client, () => library.namingRestoreDefaults()),
-          }}
+          action={reversible(
+            { id: "restore-naming", label: restore, unavailable: overridden ? undefined : { action: restore, reason: m.settings_at_defaults(), blockers: [] } },
+            () => settingsWrite(client, () => library.namingRestoreDefaults()),
+            {
+              message: m.naming_restored_notice(),
+              run: async () => {
+                // Each override goes back as it was read; the first refusal stops the rest.
+                for (const t of stored) {
+                  const saved = await settingsWrite(client, () => library.namingSave(t.frameType, t.template))
+                  if (!saved.ok) return saved
+                }
+              },
+              reread: () => invalidateSettingsReads(client),
+            },
+          )}
         />
       }
     >
@@ -200,12 +211,15 @@ function TemplateRow({ template }: { template: NamingTemplate }) {
               }}
             />
             <ActionButton
-              action={{
-                id: `use-default-${template.frameType}`,
-                label: defaultLabel,
-                unavailable: template.overridden ? undefined : { action: defaultLabel, reason: m.settings_at_defaults(), blockers: [] },
-                run: () => settingsWrite(client, () => library.namingSave(template.frameType, template.defaultTemplate)),
-              }}
+              action={reversible(
+                { id: `use-default-${template.frameType}`, label: defaultLabel, unavailable: template.overridden ? undefined : { action: defaultLabel, reason: m.settings_at_defaults(), blockers: [] } },
+                () => settingsWrite(client, () => library.namingSave(template.frameType, template.defaultTemplate)),
+                {
+                  message: m.store_saved_naming_default({ type: name }),
+                  run: () => settingsWrite(client, () => library.namingSave(template.frameType, template.template)),
+                  reread: () => invalidateSettingsReads(client),
+                },
+              )}
             />
           </>
         }

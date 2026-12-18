@@ -12,7 +12,8 @@ import { useMessages } from "@/app/preferences"
 import { KeyValueList } from "@/components/app/data"
 import type { MenuItem } from "@/components/app/contracts"
 import { Section } from "@/components/app/page"
-import { settingsWrite, workflowQuery } from "./queries"
+import { reversible } from "@/components/app/reversible"
+import { invalidateSettingsReads, settingsWrite, workflowQuery } from "./queries"
 
 /** The Make default row action for a location that can be the Default and is not; `null` otherwise. */
 export function useMakeDefault(): (locationId: string) => MenuItem | null {
@@ -24,7 +25,17 @@ export function useMakeDefault(): (locationId: string) => MenuItem | null {
   return (locationId) => {
     const offered = destinations.data?.find((d) => d.location.id === locationId)
     if (!offered || offered.isDefault || !record) return null
-    return { id: "make-default", label: m.settings_make_default(), run: () => settingsWrite(client, () => library.archiveDefaultSet(locationId, record.revision)) }
+    const previous = record.settings.storage.defaultArchive
+    // Reversible (063 FR-029): runs at once; Undo saves the earlier Default (or none) at the revision the write returned.
+    return reversible(
+      { id: "make-default", label: m.settings_make_default() },
+      () => settingsWrite(client, () => library.archiveDefaultSet(locationId, record.revision)),
+      {
+        message: m.store_saved_default_archive({ name: offered.location.name }),
+        run: (saved) => settingsWrite(client, () => library.archiveDefaultSet(previous, saved.revision)),
+        reread: () => invalidateSettingsReads(client),
+      },
+    )
   }
 }
 
