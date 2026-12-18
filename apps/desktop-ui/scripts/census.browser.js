@@ -118,14 +118,22 @@ window.__censusResult = (() => {
             const e = empty.getBoundingClientRect()
             const above = [header, ...box.querySelectorAll("thead")].filter((el) => el && el.getBoundingClientRect().bottom <= e.top + 1)
             const top = Math.max(r.top, ...above.map((el) => el.getBoundingClientRect().bottom))
-            // A block above the empty state in the body (Tonight's darkness and Moon list) takes room too: the state centres in what is left.
+            // A block above the empty state in normal flow and in its column (Tonight's darkness and Moon list) takes room too: the state centres in what is left.
+            // Out-of-flow siblings (absolute, fixed) and blocks in another column take none, and the room stays inside the containing block's content box.
+            const inColumn = (el) => {
+              const b = el.getBoundingClientRect()
+              return b.right > e.left + 1 && b.left < e.right - 1 && b.bottom <= e.top + 1 && !/^(absolute|fixed)$/.test(getComputedStyle(el).position)
+            }
             const before = []
-            for (let el = empty; el && el !== box; el = el.parentElement) for (let s = el.previousElementSibling; s; s = s.previousElementSibling) if (visible(s) && s.getBoundingClientRect().bottom <= e.top + 1) before.push(s)
-            const roomTop = Math.max(top, ...before.map((el) => el.getBoundingClientRect().bottom))
-            // The room ends at the card's inner bottom, or where the body's next block (a notice under the table) starts.
+            for (let el = empty; el && el !== box; el = el.parentElement) for (let s = el.previousElementSibling; s; s = s.previousElementSibling) if (visible(s) && inColumn(s)) before.push(s)
+            const container = empty.parentElement.getBoundingClientRect()
+            const containerStyle = getComputedStyle(empty.parentElement)
+            const content = { top: container.top + parseFloat(containerStyle.borderTopWidth) + parseFloat(containerStyle.paddingTop), bottom: container.bottom - parseFloat(containerStyle.borderBottomWidth) - parseFloat(containerStyle.paddingBottom) }
+            const roomTop = Math.max(top, content.top, ...before.map((el) => el.getBoundingClientRect().bottom))
+            // The room ends at the containing block's content box, or where the body's next in-flow block (a notice under the table) starts.
             const holder = [...body.children].find((child) => child.contains(empty))
-            const after = holder ? [...body.children].slice([...body.children].indexOf(holder) + 1).filter(visible) : []
-            const bottom = Math.min(inner.bottom, ...after.map((el) => el.getBoundingClientRect().top))
+            const after = holder ? [...body.children].slice([...body.children].indexOf(holder) + 1).filter((el) => visible(el) && !/^(absolute|fixed)$/.test(getComputedStyle(el).position)) : []
+            const bottom = Math.min(inner.bottom, content.bottom, ...after.map((el) => el.getBoundingClientRect().top))
             return px(Math.abs((e.top + e.bottom) / 2 - (roomTop + bottom) / 2))
           })
           // Each empty state's text against the visible card: how far its centre sits from the room's centre, per axis.

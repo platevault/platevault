@@ -188,6 +188,20 @@ export function checkHost(misses) {
   return misses.map((command) => `host has no answer for ${command}; add one to scripts/census-host.ts`)
 }
 
+/**
+ * The fixture's two cards prove the centre measure: one empty state centred, one 4px down beside an
+ * out-of-flow sibling. The displaced one must read 4px, so the home rule (over 2px) fails it.
+ */
+export function checkFixtureCentre(result) {
+  const offsets = (id) => result?.cards?.find((card) => card.id === id)?.emptyOffsets ?? []
+  const failures = []
+  const centred = offsets("fixture-centred")
+  if (centred.length !== 1 || centred[0] > 0.5) failures.push(`fixture centred card reads ${JSON.stringify(centred)} expected [0]`)
+  const displaced = offsets("fixture-displaced")
+  if (displaced.length !== 1 || Math.abs(displaced[0] - 4) > 0.5) failures.push(`fixture displaced card reads ${JSON.stringify(displaced)} expected [4]`)
+  return failures
+}
+
 /** The fixture's known contents prove the census script still counts what it claims. */
 export function checkFixture(result, expected) {
   return Object.entries(expected)
@@ -363,7 +377,7 @@ async function runCensus() {
         try {
           const page = await context.newPage()
           const { result, violations } = await measure(page, route, viewport.name, rules, variant)
-          const fixtureMiscounts = route === "/fixture" ? checkFixture(result, baseline.fixture.expected) : []
+          const fixtureMiscounts = route === "/fixture" ? [...checkFixture(result, baseline.fixture.expected), ...checkFixtureCentre(result)] : []
           failures.push(...[...violations, ...fixtureMiscounts].map((failure) => `${name} at ${viewport.name}: ${failure}`))
         } finally {
           await context.close()
