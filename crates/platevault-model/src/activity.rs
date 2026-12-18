@@ -150,6 +150,29 @@ pub struct ActivityOperation {
     // The value a settings edit replaced and the one it committed; `None` for
     // every other row.
     pub change: Option<ActivityChange>,
+    // Who performed an Activity store row (FR-133); `None` for operations,
+    // whose source tables record no actor.
+    pub actor: Option<ActivityActor>,
+}
+
+/// Who performed a recorded action: the user, or the app on its own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ActivityActor {
+    User,
+    System,
+}
+
+impl ActivityActor {
+    /// The value `activity_records.actor` stores.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::System => "system",
+        }
+    }
 }
 
 /// A committed settings edit's value before and after, each as JSON text.
@@ -285,6 +308,7 @@ impl ActivityOperation {
             subject: None,
             retry: None,
             change: None,
+            actor: None,
         }
     }
 
@@ -455,7 +479,12 @@ impl ActivityOperation {
 
     /// A refusal or failed save: it ended where it began, Failed.
     #[must_use]
-    pub fn from_record(id: Uuid, input: &ActivityRecordInput, recorded_at: String) -> Self {
+    pub fn from_record(
+        id: Uuid,
+        input: &ActivityRecordInput,
+        actor: ActivityActor,
+        recorded_at: String,
+    ) -> Self {
         Self {
             id,
             kind: match input.kind {
@@ -472,6 +501,7 @@ impl ActivityOperation {
             subject: Some(input.subject.clone()),
             retry: input.retry.clone(),
             change: None,
+            actor: Some(actor),
         }
     }
 
@@ -482,6 +512,7 @@ impl ActivityOperation {
         action: String,
         subject: ActivitySubject,
         change: ActivityChange,
+        actor: ActivityActor,
         recorded_at: String,
     ) -> Self {
         Self {
@@ -497,6 +528,7 @@ impl ActivityOperation {
             subject: Some(subject),
             retry: None,
             change: Some(change),
+            actor: Some(actor),
         }
     }
 
@@ -523,6 +555,7 @@ impl ActivityOperation {
             subject: None,
             retry: None,
             change: None,
+            actor: None,
         }
     }
 
@@ -543,6 +576,7 @@ impl ActivityOperation {
             subject: None,
             retry: None,
             change: None,
+            actor: None,
         })
     }
 }

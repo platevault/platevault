@@ -311,6 +311,54 @@ pub async fn library_browse_folder(path: NativePath) -> Result<FolderListing, Er
         .map_err(fail(None))
 }
 
+/// Ask for a `.csv` file in the native save dialog and write `csv` there
+/// (Activity export, J13 S5, S11). A canceled dialog writes nothing and
+/// answers `false`.
+///
+/// # Errors
+/// `InvalidInput` for a blank or path-like `file_name`; `SourceUnavailable`
+/// when the dialog or the write failed.
+#[tauri::command]
+#[specta::specta]
+pub async fn activity_export(
+    app: AppHandle,
+    file_name: String,
+    csv: String,
+) -> Result<bool, ErrorResponse> {
+    if file_name.trim().is_empty() || file_name.contains(['/', '\\']) {
+        return Err(fail(None)(LibraryError::InvalidInput(
+            "the export file name must be a plain file name".into(),
+        )));
+    }
+    let dialog = app
+        .dialog()
+        .file()
+        .set_title("Export activity")
+        .set_file_name(file_name)
+        .add_filter("CSV", &["csv"]);
+    // The panel blocks its caller until it closes, so it never runs on an
+    // async worker.
+    let chosen = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
+        .await
+        .map_err(|error| {
+            fail(None)(LibraryError::SourceUnavailable(format!(
+                "the save dialog was interrupted: {error}"
+            )))
+        })?;
+    let Some(chosen) = chosen else { return Ok(false) };
+    let path = chosen.into_path().map_err(|error| {
+        fail(None)(LibraryError::InvalidInput(format!(
+            "the save dialog returned no file path: {error}"
+        )))
+    })?;
+    tokio::fs::write(&path, csv).await.map_err(|error| {
+        fail(None)(LibraryError::SourceUnavailable(format!(
+            "the export could not be written: {error}"
+        )))
+    })?;
+    Ok(true)
+}
+
 /// Pick a folder.
 ///
 /// # Errors

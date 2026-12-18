@@ -41,7 +41,7 @@ import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, invalidateProjectReads, isLocked, missingInputs, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
 import { GoalsDialog } from "./goals-dialog"
-import { type FrameChoice, HeldCaptures, overrides, type SetFrameChoices } from "./held-captures"
+import { type FrameChoice, HeldCaptures, overrides, type SetFrameChoices, trashedCaptureKeys } from "./held-captures"
 import { HeldStatusCell } from "./held-status-cell"
 import { SessionPicker } from "./session-picker"
 import { framingFootprint } from "./session-picker-model"
@@ -320,6 +320,8 @@ interface HeldRow {
   member: ProjectSessionMember
   label: string
   captures: ProjectCapture_Serialize[]
+  /** Every held light, the Trashed ones included: the frames dialog lists them marked. */
+  all: ProjectCapture_Serialize[]
   count: FrameCount
   /** The session's held copies that went to the OS Trash; never part of the live counts. */
   trashed: HeldFrame[]
@@ -329,11 +331,14 @@ interface HeldRow {
 
 function heldRows(ctx: SectionContext): HeldRow[] {
   return ctx.desired.sessions.map((member) => {
-    const captures = ctx.desired.captures.filter((c) => c.sessionId === member.sessionId)
+    const all = ctx.desired.captures.filter((c) => c.sessionId === member.sessionId)
+    const gone = trashedCaptureKeys(all, ctx.heldFrames)
+    // A light whose copies are all Trashed stays listed but is in no count (VSEL-AC-25).
+    const captures = all.filter((c) => !gone.has(c.captureKey))
     const live = ctx.liveQuality(member.sessionId)
-    const assets = new Set(captures.flatMap((c) => c.copies.map((copy) => copy.assetId)))
+    const assets = new Set(all.flatMap((c) => c.copies.map((copy) => copy.assetId)))
     const trashed = ctx.heldFrames.filter((h) => h.state === "trashed" && assets.has(h.assetId))
-    return { member, label: ctx.sessionName(member.sessionId), captures, trashed, count: frameCount(captures, live), decisions: captures.map((c) => frameDecision(c, live?.(c))) }
+    return { member, label: ctx.sessionName(member.sessionId), captures, all, trashed, count: frameCount(captures, live), decisions: captures.map((c) => frameDecision(c, live?.(c))) }
   })
 }
 
@@ -624,7 +629,7 @@ function subjectsSection(ctx: SectionContext): DetailSection {
 
 function FramesDialog({ ctx, sessionId, staged, onClose }: { ctx: SectionContext; sessionId: string; staged: ReadonlyMap<string, FrameChoice> | undefined; onClose: () => void }) {
   const row = heldRows(ctx).find((r) => r.member.sessionId === sessionId)
-  return row ? <HeldCaptures projectName={ctx.header.name} sessionId={sessionId} sessionLabel={row.label} captures={row.captures} live={ctx.liveQuality(sessionId)} locked={ctx.locked} setFrames={ctx.writes.setFrameChoices} initial={staged} onClose={onClose} /> : null
+  return row ? <HeldCaptures projectName={ctx.header.name} sessionId={sessionId} sessionLabel={row.label} captures={row.all} heldFrames={ctx.heldFrames} live={ctx.liveQuality(sessionId)} locked={ctx.locked} setFrames={ctx.writes.setFrameChoices} initial={staged} onClose={onClose} /> : null
 }
 
 function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" | "goals" | "picker" | "frames" }>; onClose: () => void }) {
