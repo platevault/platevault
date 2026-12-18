@@ -274,7 +274,7 @@ impl Catalog {
         run: Uuid,
         record: &MeasurementRecord,
     ) -> Result<MeasurementRun> {
-        self.settle_record(run, record, None).await
+        self.settle_record(run, record, ReadIdentity::Unknown).await
     }
 
     /// [`Self::record_measurement`] for a measuring read that began when the
@@ -291,14 +291,14 @@ impl Catalog {
         record: &MeasurementRecord,
         read_identity: Option<&str>,
     ) -> Result<MeasurementRun> {
-        self.settle_record(run, record, Some(read_identity)).await
+        self.settle_record(run, record, ReadIdentity::Was(read_identity)).await
     }
 
     async fn settle_record(
         &self,
         run: Uuid,
         record: &MeasurementRecord,
-        read_identity: Option<Option<&str>>,
+        read_identity: ReadIdentity<'_>,
     ) -> Result<MeasurementRun> {
         if record.run_id != run {
             return Err(LibraryError::InvalidInput(format!(
@@ -466,6 +466,7 @@ pub async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
 /// `unverified`: Review frames marked it on opening). With no identity, or
 /// another digest, it stays readable as history, as Stale. Equal size and
 /// mtime are never proof of equal bytes.
+#[must_use]
 pub fn validity(
     asset: &Asset,
     record: Option<&MeasurementRecord>,
@@ -746,6 +747,14 @@ async fn add_issue(conn: &mut SqliteConnection, run: Uuid, issue: &RunIssue) -> 
     Ok(())
 }
 
+/// The asset's content identity when a measuring read began.
+#[derive(Clone, Copy)]
+enum ReadIdentity<'a> {
+    /// Not known: no newer observation is assumed.
+    Unknown,
+    Was(Option<&'a str>),
+}
+
 /// Whether `recorded` and the measuring read's `read` observe one file state:
 /// the same stats and file identity. Their digests are left out: the read's
 /// digest is a new observation of the content, not a precondition on it.
@@ -767,12 +776,13 @@ async fn observe_measured_content(
     conn: &mut SqliteConnection,
     asset: &Asset,
     record: &MeasurementRecord,
-    read_identity: Option<Option<&str>>,
+    read_identity: ReadIdentity<'_>,
 ) -> Result<()> {
     let Some(sha256) = record.basis.sha256() else {
         return Ok(());
     };
-    if read_identity.is_some_and(|read| read != asset.fingerprint.content_sha256.as_deref()) {
+    if matches!(read_identity, ReadIdentity::Was(read) if read != asset.fingerprint.content_sha256.as_deref())
+    {
         return Ok(());
     }
     let root = SourceRoot::new(load_location(conn, asset.location_id).await?)?;

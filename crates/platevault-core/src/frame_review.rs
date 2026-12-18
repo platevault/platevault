@@ -743,13 +743,13 @@ impl Shared {
     /// since a Review list showed them.
     async fn records(&self, assets: &[Uuid]) -> Result<Vec<FrameRecordBasis>, LibraryError> {
         let mut records = self.catalog.frame_records(assets, &self.method).await?;
-        let verifying = lock(&self.verifying);
+        let verifying: HashSet<Uuid> = lock(&self.verifying).keys().copied().collect();
         for basis in &mut records {
             basis.validity = persistence_library::validity(
                 &basis.asset,
                 basis.record.as_ref(),
                 &self.method,
-                verifying.contains_key(&basis.asset.id),
+                verifying.contains(&basis.asset.id),
             );
         }
         Ok(records)

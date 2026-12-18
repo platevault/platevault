@@ -2154,7 +2154,7 @@ impl Catalog {
         let digests = if quality == Quality::Unreviewed {
             HashMap::new()
         } else {
-            self.current_digests(expected, probe).await?
+            Box::pin(self.current_digests(expected, probe)).await?
         };
         let ids: BTreeSet<Uuid> = expected.iter().map(|item| item.asset_id).collect();
         let assets = write_txn!(self, |conn| {
@@ -2185,7 +2185,8 @@ impl Catalog {
                 fingerprint: asset.fingerprint,
             }
         };
-        let digests = self.current_digests(std::slice::from_ref(&expected), probe).await?;
+        let digests =
+            Box::pin(self.current_digests(std::slice::from_ref(&expected), probe)).await?;
         let evidence = write_txn!(self, |conn| {
             let asset = load_asset(conn, asset_id).await?;
             let (sha256, hashed) = digests
