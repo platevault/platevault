@@ -15,8 +15,11 @@
 #   1. a draft fails first, with its own message (the jobs behind it never ran);
 #   2. `changes` must have succeeded, or the lane outputs below are empty and
 #      every job would read as idle;
-#   3. each job the change needs ("expected") must have concluded `success`;
-#   4. every other job must be `success` or `skipped`, never failed or cancelled.
+#   3. every lane output must be exactly 'true' or 'false': an empty or missing
+#      one would read as an idle lane and admit an untested merge group;
+#   4. each job the change needs ("expected") must have concluded `success`
+#      (missing, empty, skipped, failed and cancelled all fail);
+#   5. every other job must be `success` or `skipped`, never failed or cancelled.
 #
 # The expectation table below mirrors each job's own `if:` in ci.yml.
 # scripts/ci/test-check-gates.sh evaluates those `if:` expressions for every lane
@@ -29,9 +32,12 @@
 #   RUST FRONTEND SCRIPTS SPEC_CONTRACTS
 #                   needs.changes.outputs.{rust,frontend,scripts,spec_contracts}
 #   ALL_FILES       needs.changes.outputs.all_files (CSV of changed paths)
-#   HEAVY           needs.changes.outputs.heavy: 'false' on a pull request, where
-#                   the heavy jobs (tests, Playwright) are idle by design; they run
-#                   in the merge queue and on main. Unset means 'true' (fail closed).
+#   EVENT           github.event_name. Decides which jobs are heavy, from the event
+#                   itself and not from a `changes` output that could come back
+#                   empty: on pull_request the heavy jobs (tests, Playwright, perf)
+#                   are idle by design; on merge_group and push they run, and the
+#                   gate fails unless each one the change needs succeeded. Any
+#                   other value, or none, fails.
 # Exit: 0 pass, 1 fail, 2 bad input.
 set -euo pipefail
 
@@ -43,7 +49,14 @@ FRONTEND="${FRONTEND:-}"
 SCRIPTS="${SCRIPTS:-}"
 SPEC_CONTRACTS="${SPEC_CONTRACTS:-}"
 ALL_FILES="${ALL_FILES:-}"
-HEAVY="${HEAVY:-true}"
+EVENT="${EVENT:-}"
+case "$EVENT" in
+  pull_request) HEAVY=false ;;
+  merge_group | push) HEAVY=true ;;
+  *)
+    echo "::error::EVENT is '$EVENT', expected pull_request, merge_group or push. Refusing to guess which jobs are heavy."
+    exit 1 ;;
+esac
 
 # 0 when `job` is needed by this change.
 expected() {
@@ -51,7 +64,7 @@ expected() {
     rust-guards) [ "$RUST" = true ] || [ "$SCRIPTS" = true ] ;;
     clippy | generated-drift)
       [ "$RUST" = true ] ;;
-    release-check | rust-tests | rust-selection | rust-doctests | catalog-xvfb | mcp-bridge)
+    release-check | rust-tests | rust-selection | rust-doctests | catalog-xvfb | mcp-bridge | perf-gate)
       [ "$RUST" = true ] && [ "$HEAVY" = true ] ;;
     contracts-drift)
       [ "$RUST" != true ] && { [ "$FRONTEND" = true ] || [ "$SPEC_CONTRACTS" = true ]; } ;;
@@ -89,11 +102,20 @@ if [ "$changes_result" != success ]; then
 fi
 
 failed=0
+for lane in RUST FRONTEND SCRIPTS SPEC_CONTRACTS; do
+  case "${!lane}" in
+    true | false) ;;
+    *) echo "::error::lane output $lane is '${!lane}', expected true or false, so no lane decision can be trusted."; failed=1 ;;
+  esac
+done
+if [ "$failed" -ne 0 ]; then
+  exit 1
+fi
 # A job dropped from `needs` would never be inspected, so the gate names the jobs
 # it has to see.
 case "$GATE" in
   integration)
-    must_need="rust-guards clippy release-check rust-tests rust-selection rust-doctests catalog-xvfb mcp-bridge generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests" ;;
+    must_need="rust-guards clippy release-check rust-tests rust-selection rust-doctests catalog-xvfb mcp-bridge perf-gate generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests" ;;
   ui) must_need="ui-e2e ui-e2e-desktop-ui release-scripts" ;;
 esac
 for job in $must_need; do

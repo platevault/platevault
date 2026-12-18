@@ -887,7 +887,11 @@ jobs:
   # decides: change detection must have succeeded, every job the change needs
   # (from the lane outputs of `changes`) must have concluded `success`, and every
   # other job must be `success` or `skipped`. A needed job that is skipped fails,
-  # so a skipped lane cannot pass as an idle one. A docs-only change has no needed
+  # so a skipped lane cannot pass as an idle one. The heavy jobs (tests, perf)
+  # are needed only when `github.event_name` is merge_group or push, read from the
+  # event itself and never from a `changes` output. On those events a missing,
+  # empty, skipped, failed or cancelled needed job fails, and so does a lane
+  # output that is not exactly true or false. A docs-only change has no needed
   # job and passes; a draft fails with its own message. This also
   # replaces the old `integration-idle` shim: the old matrix job published
   # nothing at all when it was skipped, so a docs-only PR needed a stand-in to
@@ -905,6 +909,7 @@ jobs:
       - rust-doctests
       - catalog-xvfb
       - mcp-bridge
+      - perf-gate
       - generated-drift
       - contracts-drift
       - frontend-lint
@@ -925,7 +930,7 @@ jobs:
           GATE: integration
           NEEDS: ${{ toJSON(needs) }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
-          HEAVY: ${{ needs.changes.outputs.heavy }}
+          EVENT: ${{ github.event_name }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}
@@ -1169,7 +1174,7 @@ jobs:
           GATE: ui
           NEEDS: ${{ toJSON(needs) }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
-          HEAVY: ${{ needs.changes.outputs.heavy }}
+          EVENT: ${{ github.event_name }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}
