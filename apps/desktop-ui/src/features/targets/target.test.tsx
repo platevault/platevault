@@ -833,11 +833,12 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
         "s-mix": [{ subjectId: "rig-esp", state: "suggested" }],
       }
       const FRAMES: Record<string, number> = { "s-ha": 6, "s-ha-2": 7, "s-mix": 9 }
+      const DUPLICATES: Record<string, { copies: number; bytes: number } | null> = { "s-ha": { copies: 2, bytes: 3_000_000 }, "s-ha-2": { copies: 1, bytes: 1_500_000 }, "s-mix": null }
       const withRig = (args: Record<string, unknown>) => {
         const read = librarySession(args) as ReturnType<typeof librarySession>
         const id = String(args.sessionId ?? args.id)
         const associations = (RIGS[id] ?? []).map((a) => ({ kind: "equipment", ...a }))
-        return { ...read, detail: { ...read.detail, summary: { ...read.detail.summary, captureCount: FRAMES[id] }, associations } }
+        return { ...read, detail: { ...read.detail, summary: { ...read.detail.summary, captureCount: FRAMES[id], duplicates: DUPLICATES[id] }, associations } }
       }
       const equipment = ["rig-red", "rig-esp"].map((id) => ({ id, name: id === "rig-red" ? "RedCat" : "Esprit", state: "confirmed" }))
       host({
@@ -852,10 +853,10 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       const table = await within(box).findByRole("table", { name: m.nav_sessions() })
       const rowOf = (date: string) => within(table).getByText(formatNight(date, true)).closest("tr") as HTMLElement
       const cells = (date: string) => within(rowOf(date)).getAllByRole("cell").map((c) => c.textContent)
-      await waitFor(() => expect(cells("2026-09-12")).toEqual(["Ha", "Backyard NAS", "–", "RedCat", "6"]))
-      expect(cells("2026-09-18")).toEqual(["Ha", "Backyard NAS", "–", "Esprit", "7"])
+      await waitFor(() => expect(cells("2026-09-12")).toEqual(["Ha", "Backyard NAS", "–", "RedCat", "6", "2 copies · 3.0 MB"]))
+      expect(cells("2026-09-18")).toEqual(["Ha", "Backyard NAS", "–", "Esprit", "7", "1 copy · 1.5 MB"])
       // A suggested rig is not a confirmed one: left unnamed. The offline copy names its location and last observation.
-      expect(cells("2026-09-20")).toEqual([`SII · ${m.status_offline()}`, "Cold-1", "13 Sep 2026, 08:00", "–", "9"])
+      expect(cells("2026-09-20")).toEqual([`SII · ${m.status_offline()}`, "Cold-1", "13 Sep 2026, 08:00", "–", "9", "–"])
       expect(within(table).getAllByRole("cell").filter((c) => c.textContent?.includes(m.status_offline()))).toHaveLength(1)
       expect(within(table).getAllByRole("row")).toHaveLength(4)
     },

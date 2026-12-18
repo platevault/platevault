@@ -1,12 +1,13 @@
 /**
- * S11 Sessions (LIB-FR-16 to LIB-FR-18, EQB-FR-01 to EQB-FR-11, EQB-FR-16): the
+ * S11 Sessions (LIB-FR-16 to LIB-FR-18, LIB-FR-22, EQB-FR-01 to EQB-FR-11, EQB-FR-16): the
  * Library's light sessions as `library_sessions_browse` reads them. That one
  * read returns the page, the matched-set total, the group totals and every
  * facet count. The page sends it the Status, Rig and issues facets, the
  * search, the sort and the group, and filters, searches, sorts and groups
  * nothing itself. `?filter=`, `?rig=` (once per picked rig, `none` for No rig),
  * `?group=` and `?q=` carry them; `?issues=with-issues` (the status-bar
- * counters' link) sets the issues facet.
+ * counters' link) sets the issues facet. The Duplicates filter (LIB-FR-22)
+ * walks every page of its set, like Pending work, not the first page only.
  *
  * Two links narrow the rows beyond the Status, Rig and issues facets: `?pending=1`
  * (Home's Pending work set, sent as the sessions to keep) and `?severity=` (with
@@ -52,9 +53,10 @@ import { pendingSessionIds } from "./pending-work"
 import { allSessionsBrowseQuery, dashboardQuery, lastScanQuery, locationsQuery, type SessionsBrowse, sessionsBrowseQuery, sessionQuery, trashedFramesQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 import { useSessionDetail } from "./session-dock"
+import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
 
 /** The Status facet's values, as `?filter=` carries them, and the library filter each reads. */
-const FILTERS = { "needs-review": "needs_review", "needs-target": "needs_target", "not-in-project": "not_in_any_project", "needs-calibration": "needs_calibration", trashed: "trashed" } as const satisfies Record<string, NonNullable<SessionBrowseQuery["status"]>>
+const FILTERS = { "needs-review": "needs_review", "needs-target": "needs_target", "not-in-project": "not_in_any_project", "needs-calibration": "needs_calibration", duplicates: "duplicates", trashed: "trashed" } as const satisfies Record<string, NonNullable<SessionBrowseQuery["status"]>>
 type FilterParam = keyof typeof FILTERS | "all"
 
 function filterOf(value: string | undefined): FilterParam {
@@ -73,6 +75,8 @@ function filterLabel(m: Messages, filter: FilterParam): string {
       return m.sessions_filter_not_in_project()
     case "needs-calibration":
       return m.sessions_filter_needs_calibration()
+    case "duplicates":
+      return m.sessions_filter_duplicates()
     case "trashed":
       return m.status_trashed()
   }
@@ -90,6 +94,8 @@ function emptyTitle(m: Messages, filter: FilterParam): string {
       return m.sessions_empty_not_in_project()
     case "needs-calibration":
       return m.sessions_empty_needs_calibration()
+    case "duplicates":
+      return m.sessions_empty_duplicates()
     case "trashed":
       return m.sessions_empty_trashed()
   }
@@ -186,10 +192,11 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
     sort: { column: SORT_COLUMNS.find((c) => c === sort.columnId) ?? "night", descending: sort.direction === "desc" },
     group: groupBy,
   }
-  // Pending work walks every page of its set; any other view reads its first page.
-  const firstPage = useQuery({ ...sessionsBrowseQuery(browseArgs), enabled: !pending, placeholderData: keepPreviousData })
-  const walked = useQuery({ ...allSessionsBrowseQuery(browseArgs), enabled: pending && pendingIds !== null, placeholderData: keepPreviousData })
-  const browse = pending ? walked : firstPage
+  // Pending work and the Duplicates filter (LIB-FR-22) walk every page of their set; any other view reads its first page.
+  const everySession = pending || filter === "duplicates"
+  const firstPage = useQuery({ ...sessionsBrowseQuery(browseArgs), enabled: !everySession, placeholderData: keepPreviousData })
+  const walked = useQuery({ ...allSessionsBrowseQuery(browseArgs), enabled: everySession && (!pending || pendingIds !== null), placeholderData: keepPreviousData })
+  const browse = everySession ? walked : firstPage
   const issues = useRowIssues()
   const read = browse.data
   // The rows, total, group totals and facet counts are the library's, whatever link narrowed them.
@@ -236,14 +243,14 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   })
   const status = read?.facets.status
   const statusCount = (f: FilterParam): number | undefined =>
-    !status ? undefined : f === "needs-review" ? status.needsReview : f === "needs-target" ? status.needsTarget : f === "not-in-project" ? status.notInAnyProject : f === "needs-calibration" ? status.needsCalibration : f === "trashed" ? status.trashed : status.all
+    !status ? undefined : f === "needs-review" ? status.needsReview : f === "needs-target" ? status.needsTarget : f === "not-in-project" ? status.notInAnyProject : f === "needs-calibration" ? status.needsCalibration : f === "duplicates" ? status.duplicates : f === "trashed" ? status.trashed : status.all
   const statusFacet: Facet = {
     id: "filter",
     label: m.sessions_facet_status(),
     kind: "single",
     value: filter === "all" ? "" : filter,
     allCount: status?.all,
-    options: (["needs-review", "needs-target", "not-in-project", "needs-calibration", "trashed"] as const).map((f) => ({ value: f, label: filterLabel(m, f), count: statusCount(f) })),
+    options: (["needs-review", "needs-target", "not-in-project", "needs-calibration", "duplicates", "trashed"] as const).map((f) => ({ value: f, label: filterLabel(m, f), count: statusCount(f) })),
   }
   const rigFacet: Facet = {
     id: "rig",
@@ -272,6 +279,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
     { id: "filter", header: m.run_field_filter(), sortValue: (s) => keyParts(s.session.key).filter, cell: (s) => keyParts(s.session.key).filter ?? "–" },
     { id: "exposure", header: m.run_field_exposure(), align: "right", sortValue: (s) => keyParts(s.session.key).exposure, cell: (s) => (keyParts(s.session.key).exposure !== null ? formatExposure(keyParts(s.session.key).exposure!) : "–") },
     { id: "frames", header: m.sessions_column_frames(), align: "right", sortValue: (s) => s.captureCount, cell: (s) => formatCount(s.captureCount) },
+    { id: "duplicates", header: m.sessions_column_duplicates(), align: "right", static: true, cell: (s) => <DuplicatesBadge summary={s} /> },
     // The rig is its confirmed one by name; a suggested or needs-review rig reads No rig (EQB-FR-20).
     { id: "rig", header: m.sessions_column_rig(), hideable: true, truncate: true, sortValue: (s) => s.rig?.name ?? null, cell: (s) => s.rig?.name ?? m.session_no_rig() },
     { id: "location", header: m.home_column_location(), truncate: true, static: true, cell: (s) => namesOf(s).join(", ") || "–" },

@@ -325,7 +325,8 @@ async fn pin(lib: &Lib, session: Uuid, kind: InputKind, input: InputRef) -> u64 
     let generation =
         catalog.session_calibration(session, DiskProbe).await.unwrap().calibration.generation;
     let rules = rules();
-    let pinned = catalog.reassign_calibration(session, kind, input, generation, &rules, DiskProbe);
+    let pinned =
+        catalog.reassign_calibration(session, kind, input, generation, None, &rules, DiskProbe);
     pinned.await.unwrap().generation
 }
 
@@ -459,6 +460,7 @@ async fn assert_location_pin_refused(world: &Lib, location: &Location, session: 
             InputKind::Dark,
             input_holding(world, file).await,
             generation,
+            None,
             &rules(),
             DiskProbe,
         )
@@ -512,6 +514,7 @@ async fn retire_review_lists_projects_holding_pinned_sessions_at_all_lifecycles(
             InputKind::Dark,
             input_holding(&world, dark).await,
             generation,
+            None,
             &rules(),
             DiskProbe,
         )
@@ -568,6 +571,7 @@ async fn assert_pin_change_after_review_conflicts() {
             InputKind::Dark,
             input_holding(&lib, dark).await,
             generation,
+            None,
             &rules(),
             DiskProbe,
         )
@@ -616,6 +620,7 @@ async fn retirement_block_reports_capture_key_not_session_display_name() {
             InputKind::Dark,
             input_holding(&lib, file).await,
             generation,
+            None,
             &rules(),
             DiskProbe,
         )

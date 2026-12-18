@@ -156,7 +156,9 @@ impl KindMatch {
             Some(top) if top.pinnable() => {
                 PinState::Pinned { target: top.target.clone(), origin: PinOrigin::Automatic }
             }
-            Some(top) => PinState::Suggested { target: top.target.clone() },
+            Some(top) => {
+                PinState::Suggested { target: top.target.clone(), cautions: top.cautions.clone() }
+            }
         }
     }
 }
