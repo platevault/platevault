@@ -25,13 +25,17 @@ use super::{calibration, review};
 use crate::{Camera, FramingMargins, ImportItem, ImportItemRecord};
 
 /// The inputs of one review read: the margins its lights split with, the
-/// saved-Target generation (`None` where no Target is read) and the cameras
-/// raw calibration sets split by.
+/// saved-Target generation (`None` where no Target is read), the cameras
+/// raw calibration sets split by, and each raw calibration frame's
+/// receivers: the library sessions its set is offered to, as the library
+/// holds them now (`Library::receiving_subjects`).
+#[derive(Clone, Copy)]
 pub(super) struct Snapshot<'a> {
     pub margins: &'a FramingMargins,
     pub generation: Option<u64>,
     pub cameras: &'a [Camera],
     pub started: bool,
+    pub receiving: &'a HashMap<u32, String>,
 }
 
 /// Every decision `item` holds. The whole item is destructured, so a field
@@ -220,6 +224,8 @@ pub(super) struct Subjects {
     merge: HashMap<String, String>,
     /// Each raw calibration frame's set members.
     raw_set: HashMap<u32, String>,
+    /// Each raw calibration frame's receivers.
+    receiving: HashMap<u32, String>,
     generation: Option<u64>,
 }
 
@@ -261,7 +267,13 @@ impl Subjects {
                 raw_set.insert(seq, digest.clone());
             }
         }
-        Self { session, merge, raw_set, generation: snapshot.generation }
+        Self {
+            session,
+            merge,
+            raw_set,
+            receiving: snapshot.receiving.clone(),
+            generation: snapshot.generation,
+        }
     }
 
     /// The binding `kind` on `record` has now; `None` when its subject is
@@ -300,8 +312,12 @@ impl Subjects {
                 Some(digest(kind, &value, [session.as_str(), reviewed.as_str()]))
             }
             ImportDecisionKind::Repin { .. } => {
+                // A tick reaches the library session as the review showed
+                // it: another member, or another calibration generation,
+                // is another subject.
                 let set = self.raw_set.get(&item.seq)?;
-                Some(digest(kind, &value, [set.as_str()]))
+                let receivers = self.receiving.get(&item.seq).map_or("", String::as_str);
+                Some(digest(kind, &value, [set.as_str(), receivers]))
             }
         }
     }
@@ -408,7 +424,11 @@ fn shown_now(items: &[ImportItemRecord], snapshot: &Snapshot<'_>) -> HashMap<u32
         .map(|record| {
             let seq = record.item.seq;
             let mut digest = Sha256::new();
-            for part in [subjects.session.get(&seq), subjects.raw_set.get(&seq)] {
+            for part in [
+                subjects.session.get(&seq),
+                subjects.raw_set.get(&seq),
+                subjects.receiving.get(&seq),
+            ] {
                 digest.update(part.map_or("", String::as_str).as_bytes());
                 digest.update(b"\n");
             }

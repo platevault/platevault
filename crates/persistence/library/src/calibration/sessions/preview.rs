@@ -50,13 +50,16 @@ pub struct DraftInput {
 }
 
 /// A library session an incoming raw set is offered to, with the
-/// calibration generation a repin checks.
+/// calibration generation a repin checks and the session's members, the
+/// lights a repin would reach.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Receiver {
     pub session_id: Uuid,
     pub generation: Revision,
     pub filter: Option<String>,
     pub night: Option<Date>,
+    /// The member asset ids, sorted.
+    pub members: Vec<String>,
 }
 
 /// What one incoming raw set will do to the library's sessions.
@@ -193,11 +196,18 @@ impl Catalog {
                 continue;
             };
             let calibration = read_calibration(&mut snapshot, session_id).await?;
+            let members: Vec<String> = sqlx::query_scalar(
+                "SELECT asset_id FROM session_members WHERE session_id = ?1 ORDER BY asset_id",
+            )
+            .bind(session_id.to_string())
+            .fetch_all(&mut *snapshot)
+            .await?;
             let receiver = Receiver {
                 session_id,
                 generation: calibration.generation,
                 filter: light.capture.values.get(&EvidenceField::Filter).map(|v| v.value.clone()),
                 night: light.night,
+                members,
             };
             for (index, input) in incoming.iter().enumerate() {
                 let kind = input.kind;

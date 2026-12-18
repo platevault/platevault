@@ -187,11 +187,13 @@ impl Library {
         let (generation, saved) = self.saved_targets_at().await?;
         self.route(source_id, Uuid::nil(), &[], &margins, (generation, &saved), &mut items).await?;
         let cameras = self.catalog().cameras().await?;
+        let receiving = self.receiving_subjects(&items, &margins, &cameras, false).await?;
         let snapshot = decision::Snapshot {
             margins: &margins,
             generation: Some(generation),
             cameras: &cameras,
             started: false,
+            receiving: &receiving,
         };
         decision::mark_shown(&mut items, &snapshot);
         let draft = ImportDraft { source_id, source_path, source_identity, items };
@@ -1057,11 +1059,13 @@ impl Library {
         let (generation, saved) = self.saved_targets_at().await?;
         let cameras = self.catalog().cameras().await?;
         let margins = import_margins(&defaults, record);
+        let receiving = self.receiving_subjects(&record.items, &margins, &cameras, false).await?;
         let snapshot = decision::Snapshot {
             margins: &margins,
             generation: Some(generation),
             cameras: &cameras,
             started: false,
+            receiving: &receiving,
         };
         if !decision::view_moved(&record.items, &snapshot) {
             return Ok(None);
@@ -1214,18 +1218,21 @@ impl Library {
         let (generation, saved) = self.saved_targets_at().await?;
         let cameras = self.catalog().cameras().await?;
         let before = import_margins(&defaults, &record);
-        let at = |margins| decision::Snapshot {
+        let at = |margins, receiving| decision::Snapshot {
             margins,
             generation: Some(generation),
             cameras: &cameras,
             started: false,
+            receiving,
         };
         // Every decision held binds before the change, so the change's
         // answers are the only unbound ones it binds.
-        decision::take_back(&mut record.items, &at(&before));
+        let receiving = self.receiving_subjects(&record.items, &before, &cameras, false).await?;
+        decision::take_back(&mut record.items, &at(&before, &receiving));
         change(&mut record, &before)?;
         let margins = import_margins(&defaults, &record);
-        let snapshot = at(&margins);
+        let receiving = self.receiving_subjects(&record.items, &margins, &cameras, false).await?;
+        let snapshot = at(&margins, &receiving);
         decision::bind_answered(&mut record.items, &snapshot);
         self.replan_at(record.source_id, id, &record.choices, &snapshot, &saved, &mut record.items)
             .await?;
@@ -1255,11 +1262,13 @@ impl Library {
     ) -> Result<(), LibraryError> {
         let (generation, saved) = self.saved_targets_at().await?;
         let cameras = self.catalog().cameras().await?;
+        // `replan_at` reads the receivers itself, for the items as it routes them.
         let snapshot = decision::Snapshot {
             margins,
             generation: Some(generation),
             cameras: &cameras,
             started: false,
+            receiving: &HashMap::new(),
         };
         self.replan_at(source_id, operation_id, choices, &snapshot, &saved, items).await
     }
@@ -1280,12 +1289,18 @@ impl Library {
     ) -> Result<(), LibraryError> {
         let margins = snapshot.margins;
         let targets = (snapshot.generation.unwrap_or_default(), saved);
-        decision::take_back(items, snapshot);
+        // The library's receivers of the import's raw sets, read for the
+        // items as they stand at each step.
+        let (cameras, started) = (snapshot.cameras, snapshot.started);
+        let receiving = self.receiving_subjects(items, margins, cameras, started).await?;
+        decision::take_back(items, &decision::Snapshot { receiving: &receiving, ..*snapshot });
         self.route(source_id, operation_id, choices, margins, targets, items).await?;
-        if decision::take_back(items, snapshot) {
+        let receiving = self.receiving_subjects(items, margins, cameras, started).await?;
+        if decision::take_back(items, &decision::Snapshot { receiving: &receiving, ..*snapshot }) {
             self.route(source_id, operation_id, choices, margins, targets, items).await?;
         }
-        decision::mark_shown(items, snapshot);
+        let receiving = self.receiving_subjects(items, margins, cameras, started).await?;
+        decision::mark_shown(items, &decision::Snapshot { receiving: &receiving, ..*snapshot });
         Ok(())
     }
 

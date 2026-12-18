@@ -196,7 +196,8 @@ async fn a_catalog_at_every_known_version_upgrades_to_the_current_one() {
     let known: Vec<i64> = KNOWN_VERSIONS.iter().map(|(version, _)| *version).collect();
     // shortcut: version 39 is #2413's, not on main yet; its fixture comes
     // with it, and this filter goes then.
-    let expected: Vec<i64> = (UPGRADE_FROM..SCHEMA_VERSION).filter(|version| *version != 39).collect();
+    let expected: Vec<i64> =
+        (UPGRADE_FROM..SCHEMA_VERSION).filter(|version| *version != 39).collect();
     assert_eq!(known, expected, "every upgradable version needs a fixture");
     for (version, _) in KNOWN_VERSIONS {
         let fx = Fixture::new();

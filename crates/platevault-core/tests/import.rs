@@ -4110,7 +4110,16 @@ async fn a_pin_changed_after_review_survives_start() {
         .reassign_calibration(session_id, InputKind::Flat, f3, calibration.generation)
         .await
         .unwrap();
-    let done = fixture.run(&ticked, ImportMode::Copy, &trash).await;
+    // The pin moved the session's calibration since the tick: Start refuses
+    // the review, which shows the tick taken back.
+    let stale = fixture.library.start_import(ticked.id, ticked.revision, ImportMode::Copy).await;
+    assert!(matches!(stale, Err(LibraryError::Conflict { .. })), "{:?}", stale.map(|v| v.revision));
+    let current = fixture.library.import_operation(ticked.id).await.unwrap();
+    assert!(
+        current.items.iter().all(|item| item.repin_opt_ins.is_empty()),
+        "the tick is taken back"
+    );
+    let done = fixture.run(&current, ImportMode::Copy, &trash).await;
     assert_eq!(done.state, ImportState::Settled);
     let (_, calibration) = session_flat(&fixture).await;
     match &calibration.flat {
@@ -5426,6 +5435,43 @@ async fn a_light_left_out_and_relinked_with_the_same_bytes_is_held() {
     assert_eq!(rechecked.items[0].block, Some(ImportBlock::ChangedSinceLeftOut));
     let again = library.set_import_excluded(left.id, rechecked.revision, seq, true).await.unwrap();
     assert_eq!(again.items[0].phase, ImportItemPhase::Excluded, "left out as it is now");
+}
+
+/// The r9 probe: an "Also use for" tick from a review shown before the
+/// library session it is offered to gained a light is refused; the tick
+/// would reach a light the review never showed.
+#[tokio::test]
+async fn a_repin_tick_from_a_review_before_its_session_gained_a_light_conflicts() {
+    let fixture = Fixture::new().await;
+    let card = &fixture.card;
+    let library = &fixture.library;
+    light(&card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let first = fixture.preview().await;
+    let done = fixture.run(&first, ImportMode::Move, &fixture.trash()).await;
+    let (session_id, calibration) = session_flat(&fixture).await;
+    let declined = [(session_id, calibration.generation)];
+    library.catalog().decline_calibration(&declined, InputKind::Flat).await.unwrap();
+
+    flat(&card.join("flat_Ha_001.fits"), "Ha", "2026-04-12T21:00:00");
+    let second = fixture.preview().await;
+    let set = &second.receiving[0];
+    let offered: Vec<Uuid> = set.also_use_for.iter().map(|receiver| receiver.session_id).collect();
+    assert_eq!(offered, [session_id], "the premise: the session is offered");
+
+    let landed = fixture.destination(item(&done, "ha_001.fits"));
+    light(&landed.with_file_name("ha_002.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:05:00");
+    index_captures(&fixture).await;
+    let sessions = light_sessions(&fixture).await;
+    assert_eq!(sessions.len(), 1, "the premise: one session");
+    assert_eq!((sessions[0].id, sessions[0].asset_ids.len()), (session_id, 2), "it gained one");
+
+    let ticked = library
+        .choose_import_repin(second.id, second.revision, set.items[0], session_id, true)
+        .await
+        .map(|view| view.revision);
+    assert!(matches!(ticked, Err(LibraryError::Conflict { .. })), "{ticked:?}");
+    let current = library.import_operation(second.id).await.unwrap();
+    assert!(current.items.iter().all(|item| item.repin_opt_ins.is_empty()), "nothing recorded");
 }
 //
 // The model (slot-c3vln-r7.md) is written from the specs alone: a session

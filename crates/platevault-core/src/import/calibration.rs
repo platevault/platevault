@@ -13,8 +13,11 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use persistence_library::{CalibrationPreview, DraftInput, DraftKind, DraftLight, Receiver};
+use persistence_library::{
+    CalibrationPreview, DraftInput, DraftKind, DraftLight, Receiver, Receiving,
+};
 use platevault_model::camera_choice_state;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::decision::{Snapshot, Subjects};
@@ -243,6 +246,35 @@ fn shown_input(target: &PinTarget, drafts: &HashMap<Uuid, Vec<u32>>) -> ImportCa
     }
 }
 
+/// Each incoming raw frame's receivers, digested: every list and, in it,
+/// each session with its calibration generation and members.
+fn receiving_by_seq(incoming: &[Incoming], receiving: &[Receiving]) -> HashMap<u32, String> {
+    let mut by_seq = HashMap::new();
+    for (set, found) in incoming.iter().zip(receiving) {
+        let mut digest = Sha256::new();
+        for list in [&found.used_for, &found.suggested_for, &found.also_use_for, &found.better_for]
+        {
+            for receiver in list {
+                digest.update(
+                    format!(
+                        "{}:{:?}:{}\n",
+                        receiver.session_id,
+                        receiver.generation,
+                        receiver.members.join(",")
+                    )
+                    .as_bytes(),
+                );
+            }
+            digest.update(b"|");
+        }
+        let digest = hex::encode(digest.finalize());
+        for seq in &set.items {
+            by_seq.insert(*seq, digest.clone());
+        }
+    }
+    by_seq
+}
+
 fn receivers(found: &[Receiver]) -> Vec<ImportReceiver> {
     found
         .iter()
@@ -262,6 +294,30 @@ pub(super) struct Shown {
 }
 
 impl Library {
+    /// Each incoming raw calibration frame's receivers as the library offers
+    /// them now (every list the review shows, each session with its
+    /// calibration generation and members), read as the review reads them:
+    /// part of the subject a review shows the frame in, and of a tick's.
+    pub(super) async fn receiving_subjects(
+        &self,
+        items: &[ImportItemRecord],
+        margins: &FramingMargins,
+        cameras: &[Camera],
+        started: bool,
+    ) -> Result<HashMap<u32, String>, LibraryError> {
+        let incoming = incoming(items, margins, cameras, started);
+        if incoming.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let lights: Vec<DraftLight> = review::sessions(items, margins, review::imported_light)
+            .iter()
+            .filter_map(|formed| draft_light(items, formed))
+            .collect();
+        let inputs: Vec<DraftInput> = incoming.iter().map(|set| set.draft.clone()).collect();
+        let preview = self.catalog().preview_calibration(&Rules, &lights, &inputs).await?;
+        Ok(receiving_by_seq(&incoming, &preview.receiving))
+    }
+
     /// The calibration import review shows for `items` (LIB-FR-24,
     /// LIB-FR-25, LIB-FR-29), from the cameras Start recorded once
     /// `started`. Read-only.
@@ -274,14 +330,21 @@ impl Library {
     ) -> Result<Shown, LibraryError> {
         let cameras = self.catalog().cameras().await?;
         let incoming = incoming(items, margins, &cameras, started);
-        let snapshot = Snapshot { margins, generation: None, cameras: &cameras, started };
-        let subjects = Subjects::new(items, &snapshot);
         let drafts: Vec<Option<DraftLight>> =
             formed.iter().map(|formed| draft_light(items, formed)).collect();
         let lights: Vec<DraftLight> = drafts.iter().flatten().cloned().collect();
         let inputs: Vec<DraftInput> = incoming.iter().map(|set| set.draft.clone()).collect();
         let CalibrationPreview { lights: previewed, receiving } =
             self.catalog().preview_calibration(&Rules, &lights, &inputs).await?;
+        let shown_receivers = receiving_by_seq(&incoming, &receiving);
+        let snapshot = Snapshot {
+            margins,
+            generation: None,
+            cameras: &cameras,
+            started,
+            receiving: &shown_receivers,
+        };
+        let subjects = Subjects::new(items, &snapshot);
         let by_draft: HashMap<Uuid, Vec<u32>> =
             incoming.iter().map(|set| (set.draft.input.input.id(), set.items.clone())).collect();
         let mut previewed = previewed.into_iter();
