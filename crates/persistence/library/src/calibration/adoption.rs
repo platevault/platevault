@@ -8,6 +8,7 @@
 //! turns a Running operation Interrupted, and a retry of the same review resumes
 //! only from an installed copy that still holds the recorded identity and digest.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,7 +18,7 @@ use platevault_model::{
     Classification, CreatedFile, FileIdentity, LibraryError, LibraryErrorCode, Location,
     LocationLifecycle, LocationRole, MasterOfferState, MasterOrigin, MasterProvenance, NativePath,
     ObservationFingerprint, OfferedSource, ProcessingMasterOffer, ReviewState, ReviewedSource,
-    Revision, SourcePlace, TransferDestination, VolumeKind,
+    Revision, SourcePlace, TransferDestination, VolumeKind, WrittenCopy,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -25,6 +26,7 @@ use uuid::Uuid;
 
 use super::contained_write::{self, Folder, InstallFailure, Temporary};
 use super::{inventory, load_master};
+use crate::storage::StoredIdentity;
 use crate::{
     blocking, check_expected_assets, conflict, current_digest, db_revision, from_json, from_text,
     load_location, now, parse_uuid, path_from_key, path_key, require_active, require_revision,
@@ -983,7 +985,7 @@ async fn register(
     // The camera is read in this writer, so no operation can start relocating
     // the file between the check and the read (astro_plan-00yon).
     require_not_relocating(conn, &review.source).await?;
-    let camera_id = import_camera_choice(conn, &review.source).await?;
+    let camera_id = camera_evidence(conn, &review.source).await?.resolve(&review.source)?;
     sqlx::query(
         "INSERT INTO adopted_masters (id, revision, kind, location_id, path_key, fingerprint, \
          content_sha256, classification, observed, review_id, source_asset_id, provenance, \
@@ -1007,6 +1009,7 @@ async fn register(
     .bind(camera_id.map(|_| "confirmed"))
     .execute(&mut *conn)
     .await?;
+    verify_stored_camera(conn, master.id, &review.source).await?;
     sqlx::query(
         "UPDATE adoption_reviews SET state = 'adopted', revision = revision + 1 \
          WHERE id = ?1 AND state = 'open'",
@@ -1039,7 +1042,9 @@ async fn register(
 /// instead of the camera its bytes were imported with (the same wait
 /// `load_import_camera` reads as `NeedsAnswer`). A failed or uncertain item is
 /// never indexed and does not wait. Retry once the Import settles. Offers
-/// carry no asset and never wait.
+/// carry no asset and never wait. The item is keyed by its destination
+/// location ID, so reselecting a root cannot escape it, and the relative path
+/// is compared case-folded: a wait costs a retry, a miss costs a camera.
 async fn require_no_import_in_flight(
     conn: &mut SqliteConnection,
     source: &ReviewedSource,
@@ -1047,26 +1052,29 @@ async fn require_no_import_in_flight(
     let (Some(asset_id), Some(location_id)) = (source.asset_id, source.location_id) else {
         return Ok(());
     };
-    let in_flight: Option<String> = sqlx::query_scalar(
-        "SELECT i.op_id FROM import_items i \
-         WHERE i.destination_location_id = ?1 AND i.destination_path = ?2 \
+    let items: Vec<(String, Vec<u8>)> = sqlx::query_as(
+        "SELECT i.op_id, i.destination_path FROM import_items i \
+         WHERE i.destination_location_id = ?1 AND i.destination_path IS NOT NULL \
          AND COALESCE(json_extract(i.detail, '$.indexed'), 0) = 0 \
-         AND i.phase IN ('pending', 'landed', 'copied', 'moved', 'source_kept') LIMIT 1",
+         AND i.phase IN ('pending', 'landed', 'copied', 'moved', 'source_kept')",
     )
     .bind(location_id.to_string())
-    .bind(path_key(&source.relative_path))
-    .fetch_optional(&mut *conn)
+    .fetch_all(&mut *conn)
     .await?;
-    match in_flight {
-        None => Ok(()),
-        Some(import) => Err(scoped(
-            LibraryError::SourceUnavailable(format!(
-                "import {import} is still moving this master in; adopt it once the import settles"
-            )),
-            source.relative_path.clone(),
-            Some(asset_id),
-        )),
+    let wanted = folded(&source.relative_path.to_path_buf()?);
+    for (import, destination) in items {
+        if folded(&path_from_key(&destination)?.to_path_buf()?) == wanted {
+            return Err(scoped(
+                LibraryError::SourceUnavailable(format!(
+                    "import {import} is still moving this master in; adopt it once the import \
+                     settles"
+                )),
+                source.relative_path.clone(),
+                Some(asset_id),
+            ));
+        }
     }
+    Ok(())
 }
 
 /// Refuse while any non-terminal operation relocates the reviewed file, as
@@ -1074,7 +1082,10 @@ async fn require_no_import_in_flight(
 /// operation (Move, Copy, Trash; Copy to Output and archives run on one), or an
 /// archive move that has not settled. The camera answer of such a file is not
 /// bound yet or is about to change place, so adopting now would register it
-/// without the camera its bytes were imported with (astro_plan-00yon). Called
+/// without the camera its bytes were imported with (astro_plan-00yon). The
+/// file is named by its identity (volume and file ID) as well as its path, so
+/// reselecting the root or a path that differs only in case cannot escape the
+/// wait. A copy chain that cannot be followed exactly refuses too. Called
 /// inside the writer that reviews, starts or registers, so no operation can
 /// start between the check and the write. Offers carry no asset and never wait.
 async fn require_not_relocating(
@@ -1093,8 +1104,8 @@ async fn require_not_relocating(
         )
     };
     for item in storage_relocations(conn, &source.sha256).await? {
-        let touches = same_file(&item.source, &file)
-            || item.destination.as_ref().is_some_and(|d| same_file(d, &file));
+        let touches = item.source.touches(&file)
+            || item.destination.as_ref().is_some_and(|d| d.touches(&file));
         if item.open && touches {
             return Err(in_flight(format!("storage operation {}", item.op_id)));
         }
@@ -1111,35 +1122,107 @@ async fn require_not_relocating(
             return Err(in_flight(format!("archive {operation}")));
         }
     }
-    let import: Option<String> = sqlx::query_scalar(
-        "SELECT i.op_id FROM import_items i \
-         WHERE i.source_path = ?1 AND i.phase IN ('pending', 'landed') LIMIT 1",
+    let imports: Vec<(String, Vec<u8>, Option<String>)> = sqlx::query_as(
+        "SELECT i.op_id, i.source_path, \
+         json_extract(i.detail, '$.evidence.fingerprint.identity') \
+         FROM import_items i WHERE i.phase IN ('pending', 'landed')",
     )
-    .bind(path_key(&NativePath::from_path(&file)))
-    .fetch_optional(&mut *conn)
+    .fetch_all(&mut *conn)
     .await?;
-    match import {
+    for (import, path, identity) in imports {
+        let reading = FileRef {
+            identity: identity.as_deref().map(from_json).transpose()?,
+            path: path_from_key(&path)?.to_path_buf()?,
+            tail: None,
+        };
+        if reading.touches(&file) {
+            return Err(in_flight(format!("import {import}")));
+        }
+    }
+    // The files this one was copied from: one still being written, or whose
+    // chain cannot be followed exactly, holds the camera answer back too.
+    match camera_evidence(conn, source).await?.held {
         None => Ok(()),
-        Some(import) => Err(in_flight(format!("import {import}"))),
+        Some(reason) => Err(scoped(
+            LibraryError::SourceUnavailable(reason),
+            source.relative_path.clone(),
+            source.asset_id,
+        )),
     }
 }
 
-/// The reviewed file's absolute path; `None` for an offer, which names no asset.
+/// The reviewed file as the records name it; `None` for an offer, which
+/// names no asset.
 async fn reviewed_file(
     conn: &mut SqliteConnection,
     source: &ReviewedSource,
-) -> Result<Option<PathBuf>> {
+) -> Result<Option<FileRef>> {
     let (Some(_), Some(location_id)) = (source.asset_id, source.location_id) else {
         return Ok(None);
     };
     let location = load_location(conn, location_id).await?;
-    Ok(Some(location.path.to_path_buf()?.join(source.relative_path.to_path_buf()?)))
+    let relative = source.relative_path.to_path_buf()?;
+    Ok(Some(FileRef {
+        identity: Some(source.fingerprint.identity.clone()),
+        path: location.path.to_path_buf()?.join(&relative),
+        tail: Some(relative),
+    }))
 }
 
-/// Two recorded paths name one file. Case is folded: refusing a wait that was
-/// not needed costs a retry, missing one costs a camera.
-fn same_file(a: &Path, b: &Path) -> bool {
-    a == b || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+/// A path folded for a conservative comparison.
+fn folded(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+/// One file as a record names it: its identity where the record holds one,
+/// the absolute path the record names, and the path below the recorded root.
+/// The path string alone cannot name a file: a reselected root moves every
+/// recorded path, and two paths that differ only in case are two files on a
+/// case-sensitive volume and one on another.
+#[derive(Clone, Debug)]
+struct FileRef {
+    identity: Option<FileIdentity>,
+    path: PathBuf,
+    tail: Option<PathBuf>,
+}
+
+impl FileRef {
+    /// The identity, when its volume's file IDs can tell files apart.
+    fn stable(&self) -> Option<&FileIdentity> {
+        self.identity
+            .as_ref()
+            .filter(|identity| identity.volume.file_ids_stable && identity.file_id.is_some())
+    }
+
+    /// Both records name one file, exactly: the same volume and file ID, or
+    /// where either record has no stable ID, the same path to the byte. A
+    /// path that differs only in case is not proof.
+    fn is(&self, other: &Self) -> bool {
+        match (self.stable(), other.stable()) {
+            (Some(a), Some(b)) => a.is_recorded(b),
+            _ => self.path == other.path,
+        }
+    }
+
+    /// The records may name one file: [`Self::is`], or a conservative match
+    /// that proves nothing (a path that differs only in case, or the same
+    /// path below a recorded root where no file ID tells files apart). Used
+    /// to wait or refuse, never to assign a camera. Stable IDs that differ
+    /// at the same exact path are a replaced file, not a match.
+    fn touches(&self, other: &Self) -> bool {
+        match (self.stable(), other.stable()) {
+            (Some(a), Some(b)) => {
+                a.is_recorded(b)
+                    || (self.path != other.path && folded(&self.path) == folded(&other.path))
+            }
+            _ => {
+                self.path == other.path
+                    || folded(&self.path) == folded(&other.path)
+                    || matches!((&self.tail, &other.tail),
+                        (Some(a), Some(b)) if folded(a) == folded(b))
+            }
+        }
+    }
 }
 
 /// One item of a storage operation, as the files it names.
@@ -1151,16 +1234,17 @@ struct StorageRelocation {
     /// Its destination re-read as the source's bytes (`storage_verified_copies`),
     /// even when the item then settled blocked or uncertain.
     verified: bool,
-    source: PathBuf,
-    destination: Option<PathBuf>,
+    source: FileRef,
+    /// The destination, by the identity of the copy the item wrote once it has.
+    destination: Option<FileRef>,
 }
 
 impl StorageRelocation {
-    /// The item wrote, or is writing, a copy of its source at its destination.
+    /// The item wrote a copy of its source at its destination. An item that
+    /// is only reviewed, or has not installed anything, reserves its
+    /// destination (the waits above) but proves nothing about a file there.
     fn wrote(&self) -> bool {
-        self.open
-            || self.verified
-            || matches!(self.outcome.as_deref(), Some("copied" | "moved" | "source_kept"))
+        self.verified || matches!(self.outcome.as_deref(), Some("copied" | "moved" | "source_kept"))
     }
 }
 
@@ -1171,7 +1255,8 @@ async fn storage_relocations(
     sha256: &str,
 ) -> Result<Vec<StorageRelocation>> {
     let rows = sqlx::query(
-        "SELECT i.op_id, o.state, i.outcome, i.path, i.destination, \
+        "SELECT i.op_id, o.state, i.outcome, i.path, i.root, i.identity, i.destination, \
+         i.written, \
          EXISTS (SELECT 1 FROM storage_verified_copies v \
                  WHERE v.op_id = i.op_id AND v.seq = i.seq) AS verified \
          FROM storage_items i \
@@ -1183,13 +1268,22 @@ async fn storage_relocations(
     .await?;
     rows.iter()
         .map(|row| {
+            let path = path_from_key(&row.try_get::<Vec<u8>, _>("path")?)?.to_path_buf()?;
+            let root: Option<Vec<u8>> = row.try_get("root")?;
+            let root = root.map(|key| path_from_key(&key)?.to_path_buf()).transpose()?;
+            let stored: StoredIdentity = from_json(&row.try_get::<String, _>("identity")?)?;
+            let written: Option<String> = row.try_get("written")?;
+            let written: Option<WrittenCopy> = written.as_deref().map(from_json).transpose()?;
             let destination: Option<String> = row.try_get("destination")?;
             let destination = destination
                 .map(|text| {
                     let destination: TransferDestination = from_json(&text)?;
-                    Ok::<_, LibraryError>(
-                        destination.root.to_path_buf()?.join(destination.relative.to_path_buf()?),
-                    )
+                    let relative = destination.relative.to_path_buf()?;
+                    Ok::<_, LibraryError>(FileRef {
+                        identity: written.map(|copy| copy.identity),
+                        path: destination.root.to_path_buf()?.join(&relative),
+                        tail: Some(relative),
+                    })
                 })
                 .transpose()?;
             Ok(StorageRelocation {
@@ -1197,27 +1291,138 @@ async fn storage_relocations(
                 open: row.try_get::<String, _>("state")? != "settled",
                 outcome: row.try_get("outcome")?,
                 verified: row.try_get("verified")?,
-                source: path_from_key(&row.try_get::<Vec<u8>, _>("path")?)?.to_path_buf()?,
+                source: FileRef {
+                    identity: Some(stored.fingerprint.identity),
+                    tail: root.and_then(|root| path.strip_prefix(root).ok().map(Path::to_path_buf)),
+                    path,
+                },
                 destination,
             })
         })
         .collect()
 }
 
-/// The camera import review chose for the master file under review, the
-/// same answer its raw frames' sessions are confirmed on (LIB-FR-26,
-/// LIB-AC-28): the indexed import items whose landed copy indexing found as
-/// the reviewed asset, when they name one camera that still exists. The
-/// asset ID is the key, so a verified remap or a case-only rename keeps the
-/// answer; the SHA-256 must agree too, as evidence only. Another scanned copy
-/// of these bytes is another asset and borrows no answer. `None` leaves the
-/// master matching by its header model.
-async fn import_camera_choice(
+/// The files a file was copied from, and why a walk back could not finish.
+#[derive(Default)]
+struct Lineage {
+    origins: Vec<FileRef>,
+    /// A storage operation that has not settled names one of the files.
+    unsettled: Option<String>,
+    /// A copy record names a file that may be one of them, and cannot prove it.
+    ambiguous: Option<String>,
+}
+
+/// Walk back from `file` through every storage item that wrote it, so a copy
+/// of a copy reaches the file the import landed. Only an item that wrote
+/// counts as evidence, and only exact identity binds it; an item that is open
+/// or may name the file but cannot prove it is reported, never followed.
+fn trace_lineage(file: &FileRef, relocations: &[StorageRelocation]) -> Lineage {
+    let mut lineage = Lineage::default();
+    let mut frontier = vec![file.clone()];
+    while let Some(target) = frontier.pop() {
+        for item in relocations {
+            let Some(destination) = &item.destination else { continue };
+            if !destination.touches(&target) {
+                continue;
+            }
+            if item.open {
+                lineage.unsettled.get_or_insert_with(|| {
+                    format!(
+                        "storage operation {} is still relocating this master or a file it was \
+                         copied from; adopt it once the operation settles",
+                        item.op_id
+                    )
+                });
+            } else if !item.wrote() {
+                // Reviewed or blocked before installing: it reserved a path
+                // and proves nothing about a file there.
+            } else if !destination.is(&target) {
+                lineage.ambiguous.get_or_insert_with(|| {
+                    format!(
+                        "storage operation {} copied to a path that may be this master or a file \
+                         it was copied from, and its identity cannot tell them apart",
+                        item.op_id
+                    )
+                });
+            } else if !file.is(&item.source)
+                && !lineage.origins.iter().any(|seen| seen.is(&item.source))
+            {
+                lineage.origins.push(item.source.clone());
+                frontier.push(item.source.clone());
+            }
+        }
+    }
+    lineage
+}
+
+/// What the records prove about the camera of the file under review.
+#[derive(Debug, Default)]
+struct CameraEvidence {
+    /// The cameras its bytes were imported with, by exact identity.
+    cameras: BTreeSet<Uuid>,
+    /// Why the answer is not readable yet or not exact (a wait or refusal).
+    held: Option<String>,
+    /// Why the answer is contradictory.
+    conflict: Option<String>,
+}
+
+impl CameraEvidence {
+    /// The one proven camera, or a typed refusal. Adoption never registers a
+    /// master without a camera while its records name one or cannot rule one
+    /// out; `None` is the answer only for a file whose records prove none.
+    fn resolve(&self, source: &ReviewedSource) -> Result<Option<Uuid>> {
+        let refuse = |reason: &String| {
+            scoped(
+                LibraryError::SourceUnavailable(reason.clone()),
+                source.relative_path.clone(),
+                source.asset_id,
+            )
+        };
+        if let Some(reason) = self.held.as_ref().or(self.conflict.as_ref()) {
+            return Err(refuse(reason));
+        }
+        let mut cameras = self.cameras.iter();
+        match (cameras.next(), cameras.next()) {
+            (None, _) => Ok(None),
+            (Some(one), None) => Ok(Some(*one)),
+            (Some(_), Some(_)) => {
+                Err(refuse(&"the imports of this master chose different cameras".to_owned()))
+            }
+        }
+    }
+
+    /// The invariant of the store write: the camera stored is the one proven,
+    /// and a master with no camera has no record that names or could name one.
+    fn require_stored(&self, stored: Option<Uuid>) -> std::result::Result<(), String> {
+        let proven = self.held.is_none()
+            && self.conflict.is_none()
+            && self.cameras.len() <= 1
+            && self.cameras.iter().next().copied() == stored;
+        if proven {
+            Ok(())
+        } else {
+            Err(format!(
+                "adoption would store camera {stored:?} where the records prove {:?} (held: {:?}, \
+                 conflict: {:?})",
+                self.cameras, self.held, self.conflict
+            ))
+        }
+    }
+}
+
+/// Read the camera of the file under review from the import records, keyed by
+/// the asset ID (a verified remap or a case-only rename keeps the answer),
+/// and failing that by exact file identity through the storage copies that
+/// wrote the file. The SHA-256 must agree too, as evidence only. Another
+/// scanned copy of these bytes is another file and borrows no answer. No
+/// proof leaves the master matching by its header model.
+async fn camera_evidence(
     conn: &mut SqliteConnection,
     source: &ReviewedSource,
-) -> Result<Option<Uuid>> {
-    let Some(asset_id) = source.asset_id else { return Ok(None) };
-    let chosen: Vec<String> = sqlx::query_scalar(
+) -> Result<CameraEvidence> {
+    let mut evidence = CameraEvidence::default();
+    let Some(asset_id) = source.asset_id else { return Ok(evidence) };
+    let direct: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT json_extract(i.detail, '$.camera.chosen') FROM import_items i \
          WHERE json_extract(i.detail, '$.indexedAsset') = ?1 AND i.sha256 = ?2 \
          AND json_extract(i.detail, '$.indexed') = 1 \
@@ -1229,51 +1434,23 @@ async fn import_camera_choice(
     .bind(&source.sha256)
     .fetch_all(&mut *conn)
     .await?;
-    match chosen.as_slice() {
-        [one] => Ok(Some(parse_uuid(one)?)),
-        [] => lineage_camera(conn, source).await,
-        _ => Err(scoped(
-            LibraryError::SourceUnavailable(
-                "the imports of this master chose different cameras".into(),
-            ),
-            source.relative_path.clone(),
-            Some(asset_id),
-        )),
-    }
-}
-
-/// The camera of the import a file's bytes were relocated from: a copy that a
-/// storage Copy or Move wrote (still running or settled) from a file that an
-/// indexed import landed with a camera answer. The copy is its own asset and
-/// holds no answer of its own, so adopting it would otherwise register it with
-/// no camera, and a later model correction could move it to another one
-/// (astro_plan-00yon). A file no storage operation wrote borrows none. Origins
-/// that chose different cameras refuse.
-async fn lineage_camera(
-    conn: &mut SqliteConnection,
-    source: &ReviewedSource,
-) -> Result<Option<Uuid>> {
-    let Some(file) = reviewed_file(conn, source).await? else { return Ok(None) };
-    let relocations = storage_relocations(conn, &source.sha256).await?;
-    // Walk back from the file through every storage item that wrote it, so a
-    // copy of a copy reaches the file the import landed.
-    let mut origins: Vec<PathBuf> = Vec::new();
-    let mut frontier = vec![file];
-    while let Some(target) = frontier.pop() {
-        for item in relocations.iter().filter(|item| item.wrote()) {
-            if item.destination.as_ref().is_some_and(|d| same_file(d, &target))
-                && !origins.iter().any(|seen| same_file(seen, &item.source))
-            {
-                origins.push(item.source.clone());
-                frontier.push(item.source.clone());
-            }
+    if !direct.is_empty() {
+        for camera in &direct {
+            evidence.cameras.insert(parse_uuid(camera)?);
         }
+        return Ok(evidence);
     }
-    if origins.is_empty() {
-        return Ok(None);
-    }
-    let rows: Vec<(String, Vec<u8>, Vec<u8>)> = sqlx::query_as(
-        "SELECT json_extract(i.detail, '$.camera.chosen'), l.path_key, i.destination_path \
+    let Some(file) = reviewed_file(conn, source).await? else { return Ok(evidence) };
+    let relocations = storage_relocations(conn, &source.sha256).await?;
+    let lineage = trace_lineage(&file, &relocations);
+    evidence.held = lineage.unsettled.or(lineage.ambiguous);
+    // The imports that landed a file with a camera answer; each is the file or
+    // an origin only by the identity of the copy it landed. The file itself is
+    // compared too: an import may have landed these very bytes under another
+    // asset ID (a location registered again over the same folder).
+    let rows: Vec<(String, Option<String>, Vec<u8>, Vec<u8>)> = sqlx::query_as(
+        "SELECT json_extract(i.detail, '$.camera.chosen'), \
+         json_extract(i.detail, '$.written'), l.path_key, i.destination_path \
          FROM import_items i JOIN locations l ON l.id = i.destination_location_id \
          WHERE i.sha256 = ?1 AND json_extract(i.detail, '$.indexed') = 1 \
          AND json_extract(i.detail, '$.camera.chosen') IS NOT NULL \
@@ -1283,27 +1460,50 @@ async fn lineage_camera(
     .bind(&source.sha256)
     .fetch_all(&mut *conn)
     .await?;
-    let mut chosen: Vec<String> = Vec::new();
-    for (camera, root, relative) in rows {
-        let landed =
-            path_from_key(&root)?.to_path_buf()?.join(path_from_key(&relative)?.to_path_buf()?);
-        if origins.iter().any(|origin| same_file(origin, &landed)) {
-            chosen.push(camera);
+    for (camera, written, root, relative) in rows {
+        let relative = path_from_key(&relative)?.to_path_buf()?;
+        let landed = FileRef {
+            identity: written.as_deref().map(from_json).transpose()?,
+            path: path_from_key(&root)?.to_path_buf()?.join(&relative),
+            tail: Some(relative),
+        };
+        for origin in std::iter::once(&file).chain(&lineage.origins) {
+            if origin.is(&landed) {
+                evidence.cameras.insert(parse_uuid(&camera)?);
+            } else if origin.touches(&landed) {
+                evidence.held.get_or_insert_with(|| {
+                    "an import landed a file that may be the one this master was copied from, \
+                     and its identity cannot tell them apart"
+                        .to_owned()
+                });
+            }
         }
     }
-    chosen.sort();
-    chosen.dedup();
-    match chosen.as_slice() {
-        [] => Ok(None),
-        [one] => Ok(Some(parse_uuid(one)?)),
-        _ => Err(scoped(
-            LibraryError::SourceUnavailable(
-                "the imports this master was copied from chose different cameras".into(),
-            ),
-            source.relative_path.clone(),
-            source.asset_id,
-        )),
+    if evidence.cameras.len() > 1 {
+        evidence.conflict =
+            Some("the imports this master was copied from chose different cameras".into());
     }
+    Ok(evidence)
+}
+
+/// Re-read the stored camera of the master just inserted and require it to be
+/// the one the records prove, from fresh reads inside the same writer. A
+/// violation is a defect, not a user error: it fails the adoption (rolling the
+/// transaction back) and trips a debug assertion.
+async fn verify_stored_camera(
+    conn: &mut SqliteConnection,
+    master_id: Uuid,
+    source: &ReviewedSource,
+) -> Result<()> {
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT camera_id FROM adopted_masters WHERE id = ?1")
+            .bind(master_id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+    let stored = stored.as_deref().map(parse_uuid).transpose()?;
+    let verdict = camera_evidence(conn, source).await?.require_stored(stored);
+    debug_assert!(verdict.is_ok(), "{verdict:?}");
+    verdict.map_err(LibraryError::PersistenceFailure)
 }
 
 /// Register the master a calibration process stored (J36 Register; D-W93):
@@ -1895,5 +2095,29 @@ mod tests {
         let retried = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
         assert_eq!(retried.state, AdoptionState::Failed, "a new review is required: {retried:?}");
         assert_eq!(masters(&lib.catalog).await, 0);
+    }
+
+    /// astro_plan-00yon round 3: the store write refuses a master with no
+    /// camera while the records prove one, hold the answer back or contradict
+    /// it, and a camera the records do not prove.
+    #[test]
+    fn the_store_write_refuses_a_null_or_unproven_camera() {
+        use super::CameraEvidence;
+
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let proves = |camera: Uuid| CameraEvidence {
+            cameras: std::collections::BTreeSet::from([camera]),
+            ..CameraEvidence::default()
+        };
+        let held = CameraEvidence { held: Some("held".into()), ..CameraEvidence::default() };
+        let conflict = CameraEvidence { conflict: Some("x".into()), ..proves(a) };
+
+        assert!(CameraEvidence::default().require_stored(None).is_ok(), "no record, no camera");
+        assert!(proves(a).require_stored(Some(a)).is_ok());
+        assert!(proves(a).require_stored(None).is_err(), "NULL where a camera is proven");
+        assert!(proves(a).require_stored(Some(b)).is_err(), "the wrong camera");
+        assert!(CameraEvidence::default().require_stored(Some(a)).is_err(), "an unproven camera");
+        assert!(held.require_stored(None).is_err(), "NULL while the history is held back");
+        assert!(conflict.require_stored(Some(a)).is_err(), "a contradicted camera");
     }
 }

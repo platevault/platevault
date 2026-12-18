@@ -25,9 +25,9 @@ use super::{
 
 /// What the `identity` column holds: the entry kind and its no-follow fingerprint.
 #[derive(Serialize, Deserialize)]
-struct StoredIdentity {
+pub struct StoredIdentity {
     kind: EntryKind,
-    fingerprint: ObservationFingerprint,
+    pub fingerprint: ObservationFingerprint,
 }
 
 impl Catalog {
