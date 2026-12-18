@@ -642,12 +642,15 @@ struct ScanMarks {
 /// The frames one operation's rehash progress counts, by asset id. `kept` are
 /// the frames the arm counted kept that no read of this scan has revoked;
 /// `owed` every frame it counted owed, from the arm, a revoked keep or a read
-/// of a return the arm left out. Each frame counts once: `rehash_kept` is
-/// `kept`, `rehash_total` is `owed`, and `rehashed` the frames of `owed` it read.
+/// of a return the arm left out; `read` the frames of `owed` it read. Each frame
+/// counts once: `rehash_kept` is `kept`, `rehash_total` is `owed`, and
+/// `rehashed` is `read`. A frame the scan ends Trashed or Missing leaves all
+/// three (`uncount_departed`).
 #[derive(Clone, Default)]
 struct RunCounts {
     kept: HashSet<Uuid>,
     owed: HashSet<Uuid>,
+    read: HashSet<Uuid>,
 }
 
 pub struct Catalog {
@@ -1343,7 +1346,7 @@ impl Catalog {
             }
             Err(error) => {
                 downgrade(&mut txn, &op, &location, &error).await?;
-                finish_unverified(&mut txn, &op, observation).await?;
+                finish_unverified(&mut txn, &op, observation, &self.run_counts(op.id)).await?;
                 Err(scoped(error, location.path.clone(), Some(location.id)))
             }
         };
@@ -1375,6 +1378,7 @@ impl Catalog {
             ));
         }
         let reason = valid_reason(reason)?;
+        let counts = self.run_counts(operation_id);
         let operation = write_txn!(self, |conn| {
             let op = load_operation_row(conn, operation_id).await?;
             require_running(&op)?;
@@ -1386,7 +1390,8 @@ impl Catalog {
             add_issue(conn, op.id, &op.scope, reason, availability, ScanIssueKind::Note).await?;
             let mut incomplete = op.incomplete.clone();
             push_unique(&mut incomplete, op.scope.clone());
-            finalize_operation(conn, op.id, state, &op.progress, &[], &incomplete).await?;
+            let progress = uncount_departed(conn, &counts, op.progress.clone()).await?;
+            finalize_operation(conn, op.id, state, &progress, &[], &incomplete).await?;
             load_operation(conn, op.id).await?
         });
         self.end_scan_marks(operation_id);
@@ -4275,14 +4280,61 @@ where
         }
         other => other,
     };
+    finalize_with_progress(conn, &op, observation, &counts, state, &complete, &incomplete).await
+}
+
+/// Finalize with the scan's final progress: the walk's counts plus its own
+/// hashing (`walked_progress`), less the frames it ends Trashed or Missing.
+async fn finalize_with_progress(
+    conn: &mut SqliteConnection,
+    op: &OperationRow,
+    observation: &ScanObservation,
+    counts: &RunCounts,
+    state: ScanState,
+    complete: &[NativePath],
+    incomplete: &[NativePath],
+) -> Result<()> {
     let progress = walked_progress(&op.progress, &observation.progress);
-    finalize_operation(conn, op.id, state, &progress, &complete, &incomplete).await
+    let progress = uncount_departed(conn, counts, progress).await?;
+    finalize_operation(conn, op.id, state, &progress, complete, incomplete).await
+}
+
+/// Drop from the scan's counts every frame it ends Trashed or Missing: every
+/// query and total excludes a Trashed frame (LIB-FR-18), so a frame trashed
+/// mid-scan is neither owed nor kept, and a frame the scan marks Missing has no
+/// bytes left to hash. Counts a reopened catalog lost (`run_counts`) drop
+/// nothing.
+async fn uncount_departed(
+    conn: &mut SqliteConnection,
+    counts: &RunCounts,
+    mut progress: ScanProgress,
+) -> Result<ScanProgress> {
+    for id in counts.owed.union(&counts.kept) {
+        let availability: String =
+            sqlx::query_scalar("SELECT availability FROM assets WHERE id = ?1")
+                .bind(id.to_string())
+                .fetch_one(&mut *conn)
+                .await?;
+        if !matches!(from_text(&availability)?, Availability::Trashed | Availability::Missing) {
+            continue;
+        }
+        let drop = |count: &mut u64, set: &HashSet<Uuid>| {
+            if set.contains(id) {
+                *count = count.saturating_sub(1);
+            }
+        };
+        drop(&mut progress.rehash_total, &counts.owed);
+        drop(&mut progress.rehashed, &counts.read);
+        drop(&mut progress.rehash_kept, &counts.kept);
+    }
+    Ok(progress)
 }
 
 async fn finish_unverified(
     conn: &mut SqliteConnection,
     op: &OperationRow,
     observation: &ScanObservation,
+    counts: &RunCounts,
 ) -> Result<()> {
     let op = load_operation_row(conn, op.id).await?;
     let mut incomplete = op.incomplete.clone();
@@ -4294,8 +4346,7 @@ async fn finish_unverified(
         ScanState::Completed | ScanState::Partial => ScanState::Partial,
         other => other,
     };
-    let progress = walked_progress(&op.progress, &observation.progress);
-    finalize_operation(conn, op.id, state, &progress, &[], &incomplete).await
+    finalize_with_progress(conn, &op, observation, counts, state, &[], &incomplete).await
 }
 
 /// The walk's counts plus the hashing this operation recorded itself: duplicate
@@ -4791,6 +4842,7 @@ async fn clear_verified(
     // A pending frame was counted owed when it was marked, by this scan's arm or
     // revoke or, after a reopen lost `counts`, by the arm that marked it.
     let newly_owed = counts.owed.insert(id) && finished == 0;
+    counts.read.insert(id);
     sqlx::query(
         "UPDATE scan_operations SET progress = json_set(progress, '$.rehashTotal', \
          coalesce(json_extract(progress, '$.rehashTotal'), 0) + ?2, '$.rehashed', \

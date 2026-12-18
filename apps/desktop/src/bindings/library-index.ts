@@ -10996,8 +10996,9 @@ export type ScanProgress = {
 	duplicatesVerified?: number,
 	/**
 	 *  Decided frames, and copies carrying a decided copy's digest, this scan
-	 *  set out to rehash (D19). A scan resuming an interrupted rehash counts
-	 *  only the remaining files (LIB-FR-19).
+	 *  set out to rehash (D19), less those it ends Trashed or Missing
+	 *  (LIB-FR-18). A scan resuming an interrupted rehash counts only the
+	 *  remaining files (LIB-FR-19).
 	 */
 	rehashTotal?: number,
 	/**  Of those, the rehashes this scan completed so far. */

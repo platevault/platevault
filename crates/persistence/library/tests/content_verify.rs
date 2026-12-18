@@ -1339,9 +1339,12 @@ async fn a_change_to_one_frame_never_moves_another_frames_keep() {
         let (mount, change, got) = cell.unwrap();
         let expected = match change {
             // C is read; A and B keep the run's hashes. A rewrite that keeps its
-            // stats is not observed (as for any keep), and a deleted A was armed
-            // kept before the walk found it gone.
-            AChange::None | AChange::Rewritten | AChange::Deleted => (1, 1, 2),
+            // stats is not observed (as for any keep).
+            AChange::None | AChange::Rewritten => (1, 1, 2),
+            // A deleted after the arm counted it kept ends the scan Missing, so
+            // it leaves the counts (S1 in `content_verify_model.rs`): C read, B
+            // kept.
+            AChange::Deleted => (1, 1, 1),
             // A and C are read; B keeps its hash.
             _ => (2, 2, 1),
         };

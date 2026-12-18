@@ -3,31 +3,41 @@
 
 //! Model-based check of a content-verify run's progress over two frames.
 //!
-//! `Model` is a small pure reference of what a run keeps, owes and reads. Its
-//! rules are taken from the spec text, not from the catalog; each one cites
-//! `specs/064-library-inventory/spec.md` by line (as of review round 9):
+//! `Model` is a small pure reference of what a run keeps, owes and reads. In
+//! review round 10 it was rewritten by an author who saw only the spec lines
+//! below, the op list and the output tuple, never the catalog or the earlier
+//! model. Each rule cites `specs/064-library-inventory/spec.md` by line, or the
+//! `ScanProgress` field docs (`platevault-model`) as the counter contract, or
+//! says `spec silent` with the choice made:
 //!
-//! - R1 (LIB-FR-19, spec.md:108; LIB-AC-20, spec.md:54): an interruption or an
-//!   unmount keeps completed hashes, and hashing resumes with the remaining
-//!   files. So a run, once begun, stays unfinished until a scan reaches its end;
-//!   a cancel, an Offline location or a trashed remaining file never finishes
-//!   it, and the resume never reads a completed hash again.
-//! - R2 (LIB-FR-18, spec.md:107): a Trashed frame keeps its record, is excluded
-//!   from every total, and a rescan keeps it Trashed; so it is never counted by
-//!   a run. Put back at its path, a rescan returns it only on a matching SHA-256,
-//!   so its return is always a read.
-//! - R3 (LIB-FR-09, spec.md:98; D19, spec.md:168): a decision holds for the
-//!   recorded identity and SHA-256, so a completed hash stands only while the
-//!   frame's recorded stats are unchanged; changed stats make it a remaining
-//!   file, read once. A Missing frame coming back is read for the same reason.
-//! - R4 (LIB-FR-06, spec.md:95; LIB-FR-07, spec.md:96): only a scan that
-//!   reaches its end marks an absent file Missing; an Offline location marks no
-//!   frame Missing and keeps its last-observed state.
-//! - R5 (LIB-FR-19, spec.md:108, "shows progress"): each frame counts once per
-//!   scan: kept (a completed hash), or owed and then read or not.
-//!
-//! Assumption (no spec line): a frame that is Missing when a scan arms is not
-//! counted owed, because no file is there to hash.
+//! - S1 (spec.md:107, "Every query and total excludes Trashed frames"; counter
+//!   contract): a scan's counters cover exactly the frames Available after the
+//!   scan. A frame trashed mid-scan is neither owed nor kept. Spec silent: a
+//!   frame the scan ends Missing is out as well, since no bytes are left to hash.
+//! - S2 (spec.md:108, "keeps completed hashes, and hashing resumes with the
+//!   remaining files"; spec.md:54, "does not rehash completed ones"): a hash an
+//!   interrupted scan completed is kept by the next scan.
+//! - S3, spec silent: an observed frame keeps its hash only while its bytes
+//!   version is unchanged; an unobserved frame keeps it.
+//! - S4, spec silent: Trash drops the frame's kept hash and pending mark, so a
+//!   put-back is read (spec.md:107, "with a matching SHA-256 returns it").
+//! - S5, spec silent: every read records the observed bytes as the digest.
+//! - S6 (spec.md:95): an interrupted scan marks no frame Missing.
+//! - S7 (spec.md:95, inferred; spec silent on the positive rule): a Completed
+//!   scan of the whole location marks every unobserved non-Trashed frame Missing.
+//! - S8 (spec.md:107, "A rescan keeps a Trashed frame's state Trashed").
+//! - S9 (spec.md:107, spec.md:53): a put-back frame read at its path returns
+//!   Available; with other bytes too (`ChangedContent` is applicability, S12).
+//! - S10, spec silent: a Missing frame read at its path returns Available.
+//! - S11 (spec.md:108, spec.md:54): Offline marks no frame Missing and keeps
+//!   completed hashes. Spec silent: a scan that walks the location (Complete,
+//!   or a batch that reads a file) proves the share is mounted again.
+//! - S12 (spec.md:98, spec.md:48): different bytes leave the state Available.
+//! - S13 (spec.md:108, "the remaining files"): after an unfinished scan, a
+//!   counted frame neither read nor kept is pending.
+//! - S14, spec silent: a Completed scan ends the run, so no hash is kept past it.
+//! - S15 (counter contract): kept counts kept hashes; owed every other counted
+//!   frame; read the counted frames the scan hashed.
 //!
 //! Every sequence of up to five operations (begin, finish or interrupt a verify,
 //! take the location Offline, change, trash, delete and put back a frame) runs
@@ -107,13 +117,6 @@ impl Op {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Place {
-    Path,
-    Trash,
-    Aside,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Available,
     Missing,
@@ -122,223 +125,166 @@ enum State {
     Other,
 }
 
-/// One frame on disk and in the catalog. Versions number the bytes and stats
-/// written; every write gets a new one of each.
-#[derive(Clone, Debug)]
-struct Frame {
-    place: Place,
-    bytes: u32,
-    stat: u32,
-    state: State,
-    /// The bytes version the catalog's digest is bound to.
-    digest: u32,
-    /// The stats version the catalog recorded.
-    recorded: u32,
-    pending: bool,
-    /// The scan (by number) that last read it; 0 is the setup's review.
-    verified: u32,
-}
-
-/// Each frame counts once per scan: kept, or owed and maybe read.
-#[derive(Clone, Debug, Default)]
-struct Counts {
-    kept: BTreeSet<usize>,
-    owed: BTreeSet<usize>,
-    read: BTreeSet<usize>,
-}
-
-#[derive(Clone, Debug)]
-struct Running {
-    number: u32,
-    armed: bool,
-    counts: Counts,
-}
-
-/// What a scan must leave, per the model.
+/// What a scan must leave, per the model: `(owed, read, kept)` and, per frame,
+/// `(read, state, pending, digest version)`.
 #[derive(Debug, PartialEq)]
 struct Expected {
     counts: (u64, u64, u64),
     frames: [(bool, State, bool, u32); 2],
 }
 
+/// One frame. Versions number the bytes written; every write gets a new one.
+#[derive(Clone, Debug)]
+struct Frame {
+    /// The file is at its recorded path.
+    at_path: bool,
+    /// Bytes version of the file, wherever it is.
+    bytes: u32,
+    /// Bytes version the recorded SHA-256 matches.
+    digest: u32,
+    state: State,
+    /// Bytes version an unfinished verify run hashed (S2).
+    kept_hash: Option<u32>,
+    pending: bool,
+}
+
 #[derive(Clone, Debug)]
 struct Model {
     frames: [Frame; 2],
-    online: bool,
-    /// The scan that began the location's unfinished rehash run.
-    run: Option<u32>,
-    scans: u32,
-    versions: u32,
-    running: Option<Running>,
+    offline: bool,
+    running: bool,
+    next_version: u32,
 }
 
 impl Model {
     fn new() -> Self {
         let frame = |version| Frame {
-            place: Place::Path,
+            at_path: true,
             bytes: version,
-            stat: version,
-            state: State::Available,
             digest: version,
-            recorded: version,
+            state: State::Available,
+            kept_hash: None,
             pending: false,
-            verified: 0,
         };
-        Self {
-            frames: [frame(1), frame(2)],
-            online: true,
-            run: None,
-            scans: 0,
-            versions: 2,
-            running: None,
-        }
+        Self { frames: [frame(1), frame(2)], offline: false, running: false, next_version: 3 }
     }
 
+    // V
     fn valid(&self, op: Op) -> bool {
-        let idle = self.running.is_none();
-        let at = |i: usize| self.frames[i].place == Place::Path;
+        let at = |i: usize| i < 2 && self.frames[i].at_path;
         match op {
-            Op::Interrupt(mask) => idle && (0..2).all(|i| mask & (1 << i) == 0 || at(i)),
-            Op::Arm => idle,
-            Op::Offline => idle && self.online,
-            Op::Complete => !idle,
+            Op::Interrupt(mask) => {
+                !self.running && mask & !0b11 == 0 && (0..2).all(|i| mask & (1 << i) == 0 || at(i))
+            }
+            Op::Arm => !self.running,
+            Op::Offline => !self.running && !self.offline,
+            Op::Complete => self.running,
             Op::Change(i) | Op::Delete(i) => at(i),
             Op::Trash(i) => {
-                let frame = &self.frames[i];
-                at(i) && frame.state != State::Trashed && frame.bytes == frame.digest
+                at(i)
+                    && self.frames[i].state != State::Trashed
+                    && self.frames[i].bytes == self.frames[i].digest
             }
-            Op::Restore(i, _) => !at(i),
+            Op::Restore(i, _) => i < 2 && !self.frames[i].at_path,
         }
     }
 
     /// Apply a valid operation; a scan returns what it must leave.
     fn step(&mut self, op: Op) -> Option<Expected> {
         match op {
-            Op::Interrupt(mask) => {
-                self.begin();
-                self.walk(|i| mask & (1 << i) != 0);
-                return Some(self.end());
-            }
-            Op::Arm => self.begin(),
+            Op::Interrupt(mask) => return Some(self.scan(mask, false)),
+            Op::Arm => self.running = true,
             Op::Complete => {
-                self.walk(|_| true);
-                // R4: only a scan that reaches its end marks an absent file Missing.
-                for frame in &mut self.frames {
-                    if frame.state == State::Available && frame.place != Place::Path {
-                        frame.state = State::Missing;
-                        frame.pending = false;
-                    }
-                }
-                // R1: a scan that reaches its end finishes the run.
-                self.run = None;
-                return Some(self.end());
+                self.running = false;
+                return Some(self.scan(0b11, true));
             }
-            // R4: Offline marks no frame Missing.
-            Op::Offline => self.online = false,
-            Op::Change(i) => self.rewrite(i),
-            // R2: a Trashed frame awaits no hash. Trashing it does not finish the run (R1).
+            // S11
+            Op::Offline => self.offline = true,
+            // S3: new bytes void a kept hash.
+            Op::Change(i) => self.frames[i].bytes = self.bump(),
             Op::Trash(i) => {
                 let frame = &mut self.frames[i];
-                frame.place = Place::Trash;
+                frame.at_path = false;
                 frame.state = State::Trashed;
+                // S4
+                frame.kept_hash = None;
                 frame.pending = false;
             }
-            Op::Delete(i) => self.frames[i].place = Place::Aside,
+            // Not told: the catalog is unchanged.
+            Op::Delete(i) => self.frames[i].at_path = false,
             Op::Restore(i, put) => {
-                self.frames[i].place = Place::Path;
                 if put != Put::Same {
-                    self.rewrite(i);
+                    // S3
+                    self.frames[i].bytes = self.bump();
                 }
+                self.frames[i].at_path = true;
             }
         }
         None
     }
 
-    fn rewrite(&mut self, i: usize) {
-        self.versions += 1;
-        self.frames[i].bytes = self.versions;
-        self.frames[i].stat = self.versions;
+    fn bump(&mut self) -> u32 {
+        let version = self.next_version;
+        self.next_version += 1;
+        version
     }
 
-    fn begin(&mut self) {
-        self.scans += 1;
-        self.running =
-            Some(Running { number: self.scans, armed: false, counts: Counts::default() });
-        if self.online {
-            self.arm();
+    fn scan(&mut self, mask: u8, complete: bool) -> Expected {
+        let observed = [0, 1].map(|i| self.frames[i].at_path && mask & (1 << i) != 0);
+        // S11: a scan that walks the location proves the share is mounted.
+        if complete || observed.iter().any(|&seen| seen) {
+            self.offline = false;
         }
-    }
-
-    /// R1: the run resumes whenever one is unfinished, whether or not any frame
-    /// is still owed; otherwise this scan begins a new one, and every frame is
-    /// owed. A resumed run keeps each frame it read (R1, R5). Missing and Trashed
-    /// frames are not armed (R2 and the assumption above).
-    fn arm(&mut self) {
-        let mut running = self.running.take().expect("a running scan");
-        running.armed = true;
-        let resumed = self.run;
-        if resumed.is_none() {
-            self.run = Some(running.number);
-        }
+        let finished = complete;
+        let (mut owed, mut read, mut kept) = (0, 0, 0);
+        let mut out = [(false, State::Other, false, 0); 2];
         for (i, frame) in self.frames.iter_mut().enumerate() {
-            if frame.state != State::Available {
-                continue;
-            }
-            if resumed.is_some_and(|run| !frame.pending && frame.verified >= run) {
-                running.counts.kept.insert(i);
+            let mut hashed = false;
+            let reused = if observed[i] {
+                // S2, S3
+                let reused = frame.kept_hash == Some(frame.bytes);
+                if !reused {
+                    hashed = true;
+                    // S5
+                    frame.digest = frame.bytes;
+                    // S9, S10, S12
+                    frame.state = State::Available;
+                    // S2
+                    frame.kept_hash = Some(frame.bytes);
+                }
+                reused
             } else {
-                running.counts.owed.insert(i);
-                frame.pending = true;
+                if finished && frame.state != State::Trashed {
+                    // S7
+                    frame.state = State::Missing;
+                }
+                // S3 (unobserved keeps its hash); S6, S8, S11 keep the state.
+                frame.kept_hash.is_some()
+            };
+            // S1
+            let counted = frame.state == State::Available;
+            if counted {
+                // S15
+                if reused {
+                    kept += 1;
+                } else {
+                    owed += 1;
+                }
+                if hashed {
+                    read += 1;
+                }
             }
-        }
-        self.running = Some(running);
-    }
-
-    /// One batch of the frames at their path that `holds` selects. A frame is
-    /// read unless the run kept its hash and its stats are unchanged (R1, R3); a
-    /// Missing or Trashed frame is always read (R2, R3). A read frame is owed,
-    /// never kept (R5).
-    fn walk(&mut self, holds: impl Fn(usize) -> bool) {
-        if !self.running.as_ref().expect("a running scan").armed {
-            self.arm();
-        }
-        self.online = true;
-        let run = self.run.expect("an armed scan has a run");
-        let running = self.running.as_mut().expect("a running scan");
-        for (i, frame) in self.frames.iter_mut().enumerate() {
-            if frame.place != Place::Path || !holds(i) {
-                continue;
+            if finished {
+                // S14
+                frame.kept_hash = None;
+                frame.pending = false;
+            } else {
+                // S13
+                frame.pending = counted && !hashed && !reused;
             }
-            let kept = frame.state == State::Available
-                && !frame.pending
-                && frame.verified >= run
-                && frame.stat == frame.recorded;
-            if kept {
-                continue;
-            }
-            running.counts.kept.remove(&i);
-            running.counts.owed.insert(i);
-            running.counts.read.insert(i);
-            frame.state = State::Available;
-            frame.digest = frame.bytes;
-            frame.recorded = frame.stat;
-            frame.pending = false;
-            frame.verified = running.number;
+            out[i] = (hashed, frame.state, frame.pending, frame.digest);
         }
-    }
-
-    fn end(&mut self) -> Expected {
-        let running = self.running.take().expect("a running scan");
-        let counts = &running.counts;
-        let len = |set: &BTreeSet<usize>| set.len() as u64;
-        let frame = |i: usize| {
-            let frame = &self.frames[i];
-            (counts.read.contains(&i), frame.state, frame.pending, frame.digest)
-        };
-        Expected {
-            counts: (len(&counts.owed), len(&counts.read), len(&counts.kept)),
-            frames: [frame(0), frame(1)],
-        }
+        Expected { counts: (owed, read, kept), frames: out }
     }
 }
 
@@ -671,7 +617,7 @@ async fn every_sequence_of_up_to_five_operations_matches_the_model() {
     check_every_sequence(LENGTH).await;
 }
 
-/// Review round 8, as the model states it (R1): a verify reads A, then is
+/// Review round 8, as the model states it (S1, S2): a verify reads A, then is
 /// canceled; B, the remaining file, is trashed; the location goes Offline; the
 /// resumed verify finishes. Nothing remains, so A is kept and nothing is read:
 /// `(0, 0, 1)`.
@@ -727,6 +673,39 @@ async fn the_catalog_matches_the_model_on_the_round_7_sequences() {
         let mut sequence = vec![Op::Interrupt(first)];
         sequence.extend(tail(put));
         failures.extend(run(sequence).await);
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Review round 9: a verify arms with A and B owed, B is trashed before the
+/// walk, and the verify finishes with A. B is not owed (S1): `(1, 1, 0)`. The
+/// kept and Missing forms drop out the same way.
+const ROUND_9: [&[Op]; 3] = [
+    &[Op::Arm, Op::Trash(1), Op::Complete],
+    &[Op::Interrupt(0b01), Op::Arm, Op::Trash(0), Op::Complete],
+    &[Op::Arm, Op::Delete(1), Op::Complete],
+];
+
+#[test]
+fn the_model_does_not_count_a_frame_that_leaves_mid_scan() {
+    for sequence in ROUND_9 {
+        let mut model = Model::new();
+        let mut last = None;
+        for op in sequence {
+            assert!(model.valid(*op), "{op:?}");
+            last = model.step(*op).or(last);
+        }
+        assert_eq!(last.unwrap().counts, (1, 1, 0), "{sequence:?}");
+    }
+}
+
+/// Review round 9 through the catalog: the frame trashed (owed or kept) or
+/// deleted after the arm is in none of the scan's counts.
+#[tokio::test]
+async fn the_catalog_does_not_count_a_frame_trashed_mid_scan() {
+    let mut failures = Vec::new();
+    for sequence in ROUND_9 {
+        failures.extend(run(sequence.to_vec()).await);
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
