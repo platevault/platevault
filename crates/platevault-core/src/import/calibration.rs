@@ -331,7 +331,7 @@ impl Library {
                 let current = status.calibration.kind(choice.kind);
                 let generation = status.calibration.generation;
                 let outcome = match (choice.choice, current) {
-                    (ImportCalibrationChoice::Accept, PinState::Suggested { target })
+                    (ImportCalibrationChoice::Accept, PinState::Suggested { target, .. })
                         if reviewed == Some(target.input.id()) =>
                     {
                         self.catalog()
@@ -377,7 +377,7 @@ impl Library {
                 }
                 let generation = status.calibration.generation;
                 if let Err(error) =
-                    self.reassign_calibration(opt.session_id, kind, input, generation).await
+                    self.reassign_calibration(opt.session_id, kind, input, generation, None).await
                 {
                     tracing::warn!(%error, session_id = %opt.session_id, "import repin not applied");
                 }

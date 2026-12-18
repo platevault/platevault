@@ -19,7 +19,7 @@ import { libraryKey, libraryQuery } from "@/api/query"
 export const SESSION_PAGE = 500
 
 /** The Sessions filters the library computes (LIB-FR-17, LIB-FR-18), `null` for all light sessions. */
-export type SessionFilter = "needs_target" | "not_in_any_project" | "needs_calibration" | "trashed"
+export type SessionFilter = "needs_target" | "not_in_any_project" | "needs_calibration" | "duplicates" | "trashed"
 
 export const locationsQuery = () => libraryQuery("libraryListLocations")
 /** The Projects that hold a session: one read, whatever the Project count. */
@@ -60,6 +60,8 @@ export const allSessionsQuery = (filter: SessionFilter | null) =>
   })
 const listPage = (filter: SessionFilter | null, offset: number) => data(library.libraryListSessions(null, false, filter, offset, SESSION_PAGE))
 export const sessionQuery = (sessionId: string) => libraryQuery("librarySession", sessionId)
+/** A session's Duplicates review: its verified duplicate groups, each with every copy (LIB-FR-22). */
+export const sessionDuplicatesQuery = (sessionId: string) => libraryQuery("librarySessionDuplicates", sessionId)
 export const admissionQuery = (sessionId: string) => libraryQuery("pixSessionIntake", sessionId)
 export const rigQuery = (equipmentId: string) => libraryQuery("rigFiltersGet", equipmentId)
 export const devicesQuery = () => libraryQuery("importDevicesList")
@@ -84,11 +86,15 @@ const LIBRARY_READS: readonly LibraryCommand[] = [
   "libraryListSessions",
   "librarySessionFilterCounts",
   "librarySession",
+  "librarySessionDuplicates",
   "pixSessionIntake",
   "libraryIssues",
   "libraryNewCaptures",
   "libraryListOperations",
   "calibrationNeeds",
+  // A session's Calibration box: what matching offers each kind, and the inputs ranked above a pin.
+  "calibrationCandidates",
+  "calibrationBetterMatches",
   "projectList",
   // The Projects list's rows carry each open Project's Next action, which a session write moves as it moves Home's.
   "projectRows",

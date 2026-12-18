@@ -49,21 +49,26 @@ impl Catalog {
             return Err(LibraryError::invalid_field("value", "the FILTER value is empty"));
         }
         let stamp = now()?;
-        write_txn!(self, |conn| {
-            load_equipment(conn, equipment_id).await?;
-            let query = if hidden {
-                "INSERT INTO rig_hidden_filters (equipment_id, value, hidden_at) \
+        audited_write!(
+            self,
+            &crate::settings_audit::EQUIPMENT,
+            crate::settings_audit::equipment_snapshot,
+            |conn| {
+                load_equipment(conn, equipment_id).await?;
+                let query = if hidden {
+                    "INSERT INTO rig_hidden_filters (equipment_id, value, hidden_at) \
                  VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING"
-            } else {
-                "DELETE FROM rig_hidden_filters WHERE equipment_id = ?1 AND value = ?2"
-            };
-            sqlx::query(query)
-                .bind(equipment_id.to_string())
-                .bind(&value)
-                .bind(&stamp)
-                .execute(&mut *conn)
-                .await?;
-        });
+                } else {
+                    "DELETE FROM rig_hidden_filters WHERE equipment_id = ?1 AND value = ?2"
+                };
+                sqlx::query(query)
+                    .bind(equipment_id.to_string())
+                    .bind(&value)
+                    .bind(&stamp)
+                    .execute(&mut *conn)
+                    .await?;
+            }
+        );
         Ok(())
     }
 }

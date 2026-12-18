@@ -36,6 +36,9 @@ fs_file_handle_linux = { path = "../../fs/file-handle-linux" }
 
 [dev-dependencies]
 parking_lot = "0.12"
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", default-features = false, features = ["full", "parsing", "printing", "clone-impls", "proc-macro"] }
 
 [lints]
 workspace = true

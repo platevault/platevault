@@ -402,32 +402,37 @@ impl Catalog {
         let id = input.id.unwrap_or_else(Uuid::new_v4);
         require_user_template(id)?;
         let goals: Vec<GoalSpec> = input.goals.iter().map(GoalSpec::normalized).collect();
-        let saved = write_txn!(self, |conn| {
-            let current: Option<i64> =
-                sqlx::query_scalar("SELECT revision FROM goal_templates WHERE id = ?1")
-                    .bind(id.to_string())
-                    .fetch_optional(&mut *conn)
-                    .await?;
-            let next = match (input.id, current) {
-                (None, _) => 1,
-                (Some(_), current) => next_revision(id, current, expected, "goal template")?,
-            };
-            sqlx::query(
-                "INSERT INTO goal_templates (id, name, goals, revision, updated_at, deadline) \
+        let saved = audited_write!(
+            self,
+            &crate::settings_audit::GOAL_TEMPLATES,
+            crate::settings_audit::goal_templates_snapshot,
+            |conn| {
+                let current: Option<i64> =
+                    sqlx::query_scalar("SELECT revision FROM goal_templates WHERE id = ?1")
+                        .bind(id.to_string())
+                        .fetch_optional(&mut *conn)
+                        .await?;
+                let next = match (input.id, current) {
+                    (None, _) => 1,
+                    (Some(_), current) => next_revision(id, current, expected, "goal template")?,
+                };
+                sqlx::query(
+                    "INSERT INTO goal_templates (id, name, goals, revision, updated_at, deadline) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (id) DO UPDATE SET \
                  name = excluded.name, goals = excluded.goals, revision = excluded.revision, \
                  updated_at = excluded.updated_at, deadline = excluded.deadline",
-            )
-            .bind(id.to_string())
-            .bind(input.name.trim())
-            .bind(to_json(&goals)?)
-            .bind(db_revision(next)?)
-            .bind(now()?)
-            .bind(input.deadline.as_ref().map(to_json).transpose()?)
-            .execute(&mut *conn)
-            .await?;
-            load_template(conn, id).await?
-        });
+                )
+                .bind(id.to_string())
+                .bind(input.name.trim())
+                .bind(to_json(&goals)?)
+                .bind(db_revision(next)?)
+                .bind(now()?)
+                .bind(input.deadline.as_ref().map(to_json).transpose()?)
+                .execute(&mut *conn)
+                .await?;
+                load_template(conn, id).await?
+            }
+        );
         Ok(saved)
     }
 
@@ -438,22 +443,27 @@ impl Catalog {
     /// for a stale revision.
     pub async fn delete_goal_template(&self, id: Uuid, expected: Revision) -> Result<()> {
         require_user_template(id)?;
-        write_txn!(self, |conn| {
-            let current: Option<i64> =
-                sqlx::query_scalar("SELECT revision FROM goal_templates WHERE id = ?1")
+        audited_write!(
+            self,
+            &crate::settings_audit::GOAL_TEMPLATES,
+            crate::settings_audit::goal_templates_snapshot,
+            |conn| {
+                let current: Option<i64> =
+                    sqlx::query_scalar("SELECT revision FROM goal_templates WHERE id = ?1")
+                        .bind(id.to_string())
+                        .fetch_optional(&mut *conn)
+                        .await?;
+                let current = current
+                    .map(revision)
+                    .transpose()?
+                    .ok_or_else(|| LibraryError::NotFound(format!("goal template {id}")))?;
+                require_revision(id, current, expected)?;
+                sqlx::query("DELETE FROM goal_templates WHERE id = ?1")
                     .bind(id.to_string())
-                    .fetch_optional(&mut *conn)
+                    .execute(&mut *conn)
                     .await?;
-            let current = current
-                .map(revision)
-                .transpose()?
-                .ok_or_else(|| LibraryError::NotFound(format!("goal template {id}")))?;
-            require_revision(id, current, expected)?;
-            sqlx::query("DELETE FROM goal_templates WHERE id = ?1")
-                .bind(id.to_string())
-                .execute(&mut *conn)
-                .await?;
-        });
+            }
+        );
         Ok(())
     }
 }
