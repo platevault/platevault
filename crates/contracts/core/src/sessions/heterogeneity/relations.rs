@@ -1003,6 +1003,8 @@ pub struct ManualRelationCreateRequest {
     pub proposed_lineage: Option<BoundedList<ProposedLineage, 500>>,
     pub target_scope: ManualTargetScope,
     pub evidence: RelationEvidence,
+    /// The `MatchingSettings.revision` the caller measured `evidence` under.
+    pub expected_matching_settings_revision: u64,
     pub review_reason: NonBlankSafeText,
     pub mutation_context: MutationContext,
 }
@@ -1076,6 +1078,7 @@ struct ManualRelationCreateWire {
     proposed_lineage: Option<BoundedList<ProposedLineage, 500>>,
     target_scope: ManualTargetScope,
     evidence: RelationEvidence,
+    expected_matching_settings_revision: u64,
     review_reason: NonBlankSafeText,
     mutation_context: MutationContext,
 }
@@ -1095,6 +1098,7 @@ impl<'de> Deserialize<'de> for ManualRelationCreateRequest {
             proposed_lineage: wire.proposed_lineage,
             target_scope: wire.target_scope,
             evidence: wire.evidence,
+            expected_matching_settings_revision: wire.expected_matching_settings_revision,
             review_reason: wire.review_reason,
             mutation_context: wire.mutation_context,
         };

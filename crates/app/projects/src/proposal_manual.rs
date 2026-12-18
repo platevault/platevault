@@ -24,7 +24,7 @@ use contracts_core::sessions::heterogeneity::relations::{
     ManualTargetScope, RelationEvidence,
 };
 use contracts_core::sessions::heterogeneity::{CanonicalId, SafeText};
-use contracts_core::{ContractError, FieldError};
+use contracts_core::ContractError;
 use persistence_lifecycle::repositories::events::insert_event_conn;
 use persistence_sessions::repositories::change_sequence::insert_repository_change;
 use persistence_topology::repositories::proposal_reads as reads;
@@ -39,6 +39,7 @@ use crate::matching_settings::{digest, now, uuid_v7};
 use crate::proposal_commands::{
     begin, canonical, finish, internal, refuse, start, Outcome, Started,
 };
+use crate::proposal_preconditions::{self as pre, invalid, scaled, Scope, Scoped};
 use crate::proposals::proposal_dto;
 
 const OPERATION: &str = "relation_proposal.manual.create";
@@ -48,28 +49,11 @@ const FOOTPRINT_CODE: &str = "footprint_coverage_unavailable";
 const CENTRE_CODE: &str = "center_separation_unavailable";
 const ROTATION_CODE: &str = "residual_rotation_unavailable";
 
-fn invalid(field: &str, reason: &str) -> ContractError {
-    ContractError::request_invalid(vec![FieldError {
-        field: field.to_owned(),
-        code: reason.to_owned(),
-        message: "Request is invalid.".to_owned(),
-    }])
-}
-
 fn wire<T: Serialize>(value: &T) -> Result<String, ContractError> {
     match serde_json::to_value(value).map_err(internal)? {
         serde_json::Value::String(s) => Ok(s),
         _ => Err(internal("enum did not serialize to a string")),
     }
-}
-
-#[allow(clippy::cast_possible_truncation)]
-fn scaled(value: f64, scale: f64, field: &str) -> Result<i64, ContractError> {
-    let scaled = (value * scale).round();
-    if scaled.abs() > 9.0e15 {
-        return Err(invalid(field, "out_of_range"));
-    }
-    Ok(scaled as i64)
 }
 
 fn not_found(code: ErrorCode, field: &str, id: &str) -> ContractError {
@@ -81,10 +65,15 @@ fn not_found(code: ErrorCode, field: &str, id: &str) -> ContractError {
 /// # Errors
 ///
 /// - `validation.request_invalid` for a mosaic kind, proposed edges, an
-///   out-of-range measurement or a reused envelope ID.
+///   out-of-range measurement, an empty or inverted rotation range or a
+///   reused envelope ID.
 /// - `relation_proposal.manual_evidence_disclosure_incomplete` when an
 ///   unavailable measurement has no code in `missingEvidenceCodes`.
-/// - `matching_settings.revision_not_found` when no settings head exists.
+/// - `matching_settings.revision_not_found` when no settings head exists, and
+///   `concurrency.stale_revision` when `expectedMatchingSettingsRevision`
+///   is not the head.
+/// - `relation_proposal.invalid_membership` when a source, subject, member
+///   or lineage endpoint is outside the declared target scope.
 /// - `panel_group.not_found`, `panel_group.revision_not_found`,
 ///   `session.not_found`, `target.not_found` for an unknown reference, and
 ///   `concurrency.stale_revision` for a source revision number that differs.
@@ -199,17 +188,17 @@ async fn apply(
     let Some(head) = w::settings_head(conn).await.map_err(storage)? else {
         refuse_with!(blocking(ErrorCode::MatchingSettingsRevisionNotFound, "no settings revision"));
     };
-    let evidence_exists: Option<i64> =
-        sqlx::query_scalar("SELECT row_id FROM relation_evidence WHERE public_id = ?")
-            .bind(evidence.evidence_id.as_str())
-            .fetch_optional(&mut *conn)
-            .await
-            .map_err(|e| storage(e.into()))?;
-    if evidence_exists.is_some() {
+    if let Err(e) =
+        pre::settings_revision(request.expected_matching_settings_revision, head.revision_number)
+    {
+        refuse_with!(e);
+    }
+    if w::evidence_exists(conn, evidence.evidence_id.as_str()).await.map_err(storage)? {
         refuse_with!(invalid("evidence.evidenceId", "duplicate"));
     }
 
     // Sources: each names a panel revision of its group at a revision number.
+    let mut scoped = Vec::new();
     let mut source_rows = Vec::new();
     let mut destination = None;
     for source in &request.source_revision_refs {
@@ -236,6 +225,7 @@ async fn apply(
                 "source revision number changed"
             )
             .with_details(json!({
+                "entityType": "panel_group",
                 "entityId": source.entity_id.as_str(),
                 "expectedRevision": source.revision_number,
                 "actualRevision": found.revision_number,
@@ -243,11 +233,19 @@ async fn apply(
         }
         destination.get_or_insert(found.group_row_id);
         source_rows.push(found.row_id);
+        scoped.push(Scoped {
+            reference: source.revision_id.as_str().to_owned(),
+            target: found.group_target_row_id,
+            association: found.group_association_row_id,
+        });
     }
     let mut subject_rows = Vec::new();
     for subject in &request.subject_refs {
         match w::session_row(conn, subject.entity_id.as_str()).await.map_err(storage)? {
-            Some(row) => subject_rows.push(row),
+            Some(row) => {
+                subject_rows.push(row);
+                scoped.push(pre::scoped_session(conn, row, subject.entity_id.as_str()).await?);
+            }
             None => refuse_with!(not_found(
                 ErrorCode::SessionNotFound,
                 "sessionId",
@@ -258,7 +256,10 @@ async fn apply(
     let mut member_rows = Vec::new();
     for member in request.proposed_membership_refs.iter().flat_map(|l| l.iter()) {
         match w::session_row(conn, member.entity_id.as_str()).await.map_err(storage)? {
-            Some(row) => member_rows.push(row),
+            Some(row) => {
+                member_rows.push(row);
+                scoped.push(pre::scoped_session(conn, row, member.entity_id.as_str()).await?);
+            }
             None => refuse_with!(not_found(
                 ErrorCode::SessionNotFound,
                 "sessionId",
@@ -273,7 +274,14 @@ async fn apply(
         let successor =
             w::panel_group_row(conn, pair.successor_group_id.as_str()).await.map_err(storage)?;
         match (predecessor, successor) {
-            (Some(p), Some(s)) => lineage_rows.push((p, s)),
+            (Some(p), Some(s)) => {
+                for ((_, target, association), id) in
+                    [(p, &pair.predecessor_group_id), (s, &pair.successor_group_id)]
+                {
+                    scoped.push(Scoped { reference: id.as_str().to_owned(), target, association });
+                }
+                lineage_rows.push((p.0, s.0));
+            }
             (None, _) => refuse_with!(not_found(
                 ErrorCode::PanelGroupNotFound,
                 "panelGroupId",
@@ -330,6 +338,13 @@ async fn apply(
             ("new_reviewed_cross_target", None, Some(purpose.as_str().to_owned()), rows)
         }
     };
+    if let Err(e) = pre::target_scope(
+        None,
+        &Scope { targets: &target_rows, association: association_row },
+        &scoped,
+    ) {
+        refuse_with!(e);
+    }
 
     // Measurements in stored units.
     let footprint = evidence
@@ -357,18 +372,10 @@ async fn apply(
     if centre.is_some_and(|v| v < 0) {
         refuse_with!(invalid("evidence.centerSeparationPercent", "out_of_range"));
     }
-    let mut allowed = Vec::new();
-    for range in &evidence.allowed_residual_rotation_ranges_deg {
-        let lower = scaled(range.min.get(), 1e6, "evidence.allowedResidualRotationRangesDeg");
-        let upper = scaled(range.max.get(), 1e6, "evidence.allowedResidualRotationRangesDeg");
-        match (lower, upper) {
-            (Ok(l), Ok(u)) if l <= u => allowed.push((l, u)),
-            (Ok(_), Ok(_)) => {
-                refuse_with!(invalid("evidence.allowedResidualRotationRangesDeg", "inverted"))
-            }
-            (Err(e), _) | (_, Err(e)) => refuse_with!(e),
-        }
-    }
+    let allowed = match pre::rotation_ranges(&evidence.allowed_residual_rotation_ranges_deg) {
+        Ok(ranges) => ranges,
+        Err(e) => refuse_with!(e),
+    };
     let mut measurements = Vec::new();
     for m in &evidence.threshold_snapshot {
         let measured = scaled(m.measured_value.get(), 1e6, "evidence.thresholdSnapshot");
@@ -468,6 +475,8 @@ async fn apply(
     .map_err(storage)?;
     w::insert_panel_revision_inputs(conn, proposal_row, &source_rows).await.map_err(storage)?;
     w::insert_session_inputs(conn, proposal_row, &subject_rows).await.map_err(storage)?;
+    let referenced: Vec<i64> = subject_rows.iter().chain(&member_rows).copied().collect();
+    w::insert_session_evidence(conn, proposal_row, &referenced).await.map_err(storage)?;
     w::insert_panel_memberships(conn, proposal_row, destination, &member_rows)
         .await
         .map_err(storage)?;

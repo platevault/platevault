@@ -24,6 +24,7 @@ pub mod project_setup;
 pub mod proposal_accept;
 pub mod proposal_commands;
 pub mod proposal_manual;
+mod proposal_preconditions;
 pub mod proposals;
 pub mod session_membership;
 pub mod source_view_generate;

@@ -202,7 +202,8 @@ export const ERROR_MESSAGES: Record<ErrorCode, () => string> = {
   'relation_proposal.not_found': m.err_relation_proposal_not_found,
   'relation_proposal.not_pending': m.err_relation_proposal_not_pending,
   'relation_proposal.stale': m.err_relation_proposal_stale,
-  'relation_proposal.invalid_membership': m.err_relation_proposal_invalid_membership,
+  'relation_proposal.invalid_membership':
+    m.err_relation_proposal_invalid_membership,
   'relation_proposal.lineage_cycle': m.err_relation_proposal_lineage_cycle,
   'relation_proposal.manual_evidence_disclosure_incomplete':
     m.err_relation_proposal_manual_evidence_disclosure_incomplete,

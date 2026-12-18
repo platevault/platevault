@@ -576,20 +576,20 @@ pub async fn mosaic_panel_list(
     build_page(rows, limit, QUERY, &filters, watermark)
 }
 
-/// Closed rotation intervals in microdegrees as contract degree ranges.
+/// Rotation intervals in microdegrees as contract degree ranges.
 #[allow(clippy::cast_precision_loss)]
 fn rotation_ranges(
-    ranges: &[(i64, i64)],
+    ranges: &[reads::RotationRange],
 ) -> Result<BoundedList<ContractRange<FiniteDecimal>, 16>, ContractError> {
     let field = "allowedResidualRotationRangesDeg";
     let items = ranges
         .iter()
-        .map(|&(lower, upper)| {
+        .map(|r| {
             Ok(ContractRange {
-                min: decimal(lower as f64 / 1_000_000.0, field)?,
-                max: decimal(upper as f64 / 1_000_000.0, field)?,
-                min_inclusive: true,
-                max_inclusive: true,
+                min: decimal(r.lower_udeg as f64 / 1_000_000.0, field)?,
+                max: decimal(r.upper_udeg as f64 / 1_000_000.0, field)?,
+                min_inclusive: r.lower_inclusive,
+                max_inclusive: r.upper_inclusive,
             })
         })
         .collect::<Result<Vec<_>, ContractError>>()?;

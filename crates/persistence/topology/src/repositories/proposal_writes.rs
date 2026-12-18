@@ -65,6 +65,16 @@ pub struct NewMeasurement<'a> {
     pub outcome: &'a str,
 }
 
+/// An allowed residual rotation range in micro degrees with its endpoint
+/// flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RotationRange {
+    pub lower_udeg: i64,
+    pub upper_udeg: i64,
+    pub lower_inclusive: bool,
+    pub upper_inclusive: bool,
+}
+
 pub struct NewEvidence<'a> {
     pub public_id: &'a str,
     pub target_compatibility: &'a str,
@@ -76,7 +86,7 @@ pub struct NewEvidence<'a> {
     pub residual_sky_rotation_udeg: Option<i64>,
     pub settings_revision_row_id: i64,
     pub input_digest: &'a str,
-    pub allowed_rotation_udeg: Vec<(i64, i64)>,
+    pub allowed_rotation_udeg: Vec<RotationRange>,
     pub missing_codes: Vec<&'a str>,
     pub measurements: Vec<NewMeasurement<'a>>,
     pub created_sequence: i64,
@@ -106,13 +116,21 @@ pub async fn insert_evidence(conn: &mut SqliteConnection, e: &NewEvidence<'_>) -
     .bind(e.created_at)
     .fetch_one(&mut *conn)
     .await?;
-    for (ordinal, (lower, upper)) in e.allowed_rotation_udeg.iter().enumerate() {
+    for (ordinal, range) in e.allowed_rotation_udeg.iter().enumerate() {
+        let ordinal = i64::try_from(ordinal).unwrap_or(i64::MAX);
         sqlx::query("INSERT INTO relation_evidence_allowed_rotation VALUES (?, ?, ?, ?, ?)")
             .bind(row)
-            .bind(i64::try_from(ordinal).unwrap_or(i64::MAX))
-            .bind(lower)
-            .bind(upper)
+            .bind(ordinal)
+            .bind(range.lower_udeg)
+            .bind(range.upper_udeg)
             .bind(e.created_sequence)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("INSERT INTO relation_evidence_allowed_rotation_bound VALUES (?, ?, ?, ?)")
+            .bind(row)
+            .bind(ordinal)
+            .bind(range.lower_inclusive)
+            .bind(range.upper_inclusive)
             .execute(&mut *conn)
             .await?;
     }
@@ -145,13 +163,15 @@ pub async fn insert_evidence(conn: &mut SqliteConnection, e: &NewEvidence<'_>) -
     Ok(row)
 }
 
-/// A panel revision with the group it belongs to.
+/// A panel revision with the group it belongs to and the group's scope.
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct PanelRevisionRef {
     pub row_id: i64,
     pub group_row_id: i64,
     pub group_public_id: String,
     pub revision_number: i64,
+    pub group_target_row_id: Option<i64>,
+    pub group_association_row_id: Option<i64>,
 }
 
 pub async fn panel_revision_by_public_id(
@@ -160,7 +180,8 @@ pub async fn panel_revision_by_public_id(
 ) -> DbResult<Option<PanelRevisionRef>> {
     Ok(sqlx::query_as(
         "SELECT r.row_id, g.row_id AS group_row_id, g.public_id AS group_public_id,
-                r.revision_number
+                r.revision_number, g.canonical_target_row_id AS group_target_row_id,
+                g.cross_target_association_row_id AS group_association_row_id
          FROM panel_group_revision r JOIN panel_group g ON g.row_id = r.panel_group_row_id
          WHERE r.public_id = ?",
     )
@@ -169,14 +190,18 @@ pub async fn panel_revision_by_public_id(
     .await?)
 }
 
+/// A panel group's `(row_id, canonical target row, association row)`.
 pub async fn panel_group_row(
     conn: &mut SqliteConnection,
     public_id: &str,
-) -> DbResult<Option<i64>> {
-    Ok(sqlx::query_scalar("SELECT row_id FROM panel_group WHERE public_id = ?")
-        .bind(public_id)
-        .fetch_optional(&mut *conn)
-        .await?)
+) -> DbResult<Option<(i64, Option<i64>, Option<i64>)>> {
+    Ok(sqlx::query_as(
+        "SELECT row_id, canonical_target_row_id, cross_target_association_row_id
+         FROM panel_group WHERE public_id = ?",
+    )
+    .bind(public_id)
+    .fetch_optional(&mut *conn)
+    .await?)
 }
 
 pub async fn session_row(conn: &mut SqliteConnection, public_id: &str) -> DbResult<Option<i64>> {
@@ -341,6 +366,98 @@ pub async fn insert_manual_review(
 
 // ── Acceptance inputs and results ───────────────────────────────────────────
 
+/// Whether an envelope with this public ID exists.
+pub async fn evidence_exists(conn: &mut SqliteConnection, public_id: &str) -> DbResult<bool> {
+    let row: Option<i64> =
+        sqlx::query_scalar("SELECT row_id FROM relation_evidence WHERE public_id = ?")
+            .bind(public_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    Ok(row.is_some())
+}
+
+/// `(public_id, revision_number)` of a metadata resolution.
+pub async fn resolution_revision(
+    conn: &mut SqliteConnection,
+    resolution_row_id: i64,
+) -> DbResult<Option<(String, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT public_id, revision_number FROM session_metadata_resolution WHERE row_id = ?",
+    )
+    .bind(resolution_row_id)
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+/// A session's public ID.
+pub async fn session_public_id(
+    conn: &mut SqliteConnection,
+    session_row_id: i64,
+) -> DbResult<String> {
+    Ok(sqlx::query_scalar("SELECT public_id FROM session WHERE row_id = ?")
+        .bind(session_row_id)
+        .fetch_one(&mut *conn)
+        .await?)
+}
+
+/// A session's accepted metadata-resolution head row, when it has one.
+pub async fn session_resolution_head(
+    conn: &mut SqliteConnection,
+    session_row_id: i64,
+) -> DbResult<Option<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT head_resolution_row_id FROM session_metadata_resolution_head
+         WHERE session_row_id = ?",
+    )
+    .bind(session_row_id)
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+/// Stamp the metadata-resolution head each referenced session has now.
+pub async fn insert_session_evidence(
+    conn: &mut SqliteConnection,
+    proposal_row_id: i64,
+    session_rows: &[i64],
+) -> DbResult<()> {
+    for row in session_rows {
+        sqlx::query(
+            "INSERT OR IGNORE INTO proposal_session_evidence
+                 (proposal_row_id, session_row_id, resolution_row_id)
+             SELECT ?, ?, (SELECT head_resolution_row_id FROM session_metadata_resolution_head
+                           WHERE session_row_id = ?)",
+        )
+        .bind(proposal_row_id)
+        .bind(row)
+        .bind(row)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// `(predecessor, replacement)` supersession pairs with both sessions in
+/// `session_rows`.
+pub async fn superseded_pairs(
+    conn: &mut SqliteConnection,
+    session_rows: &[i64],
+) -> DbResult<Vec<(i64, i64)>> {
+    let mut pairs = Vec::new();
+    for row in session_rows {
+        let replacements: Vec<i64> = sqlx::query_scalar(
+            "SELECT replacement_session_row_id FROM session_supersession
+             WHERE predecessor_session_row_id = ?",
+        )
+        .bind(row)
+        .fetch_all(&mut *conn)
+        .await?;
+        pairs.extend(
+            replacements.into_iter().filter(|r| session_rows.contains(r)).map(|r| (*row, r)),
+        );
+    }
+    Ok(pairs)
+}
+
 /// What `relation_proposal.accept` reads of a pending proposal.
 #[derive(Clone, Debug)]
 pub struct ProposalInputs {
@@ -352,8 +469,14 @@ pub struct ProposalInputs {
     pub evidence_row_id: Option<i64>,
     /// Source panel revision `(row_id, public_id)` in ordinal order.
     pub source_panel_revisions: Vec<(i64, String)>,
+    /// Subject sessions `(row_id, public_id)` in ordinal order.
+    pub subject_sessions: Vec<(i64, String)>,
     /// Proposed member sessions `(row_id, public_id)` in ordinal order.
     pub member_sessions: Vec<(i64, String)>,
+    /// The metadata-resolution head stamped per referenced session.
+    pub session_evidence: Vec<(i64, Option<i64>)>,
+    /// Canonical target rows of the target scope in ordinal order.
+    pub scope_targets: Vec<i64>,
     /// Proposed lineage `(predecessor group row, successor group row)`.
     pub lineage: Vec<(i64, i64)>,
     /// `(relation_kind, scope_kind)` of the manual review, when there is one.
@@ -378,7 +501,29 @@ pub async fn proposal_inputs(
     let source_panel_revisions = sqlx::query_as(
         "SELECT r.row_id, r.public_id FROM proposal_panel_revision_input i
          JOIN panel_group_revision r ON r.row_id = i.panel_revision_row_id
-         WHERE i.proposal_row_id = ? ORDER BY i.ordinal",
+         WHERE i.proposal_row_id = ? AND i.role = 'source' ORDER BY i.ordinal",
+    )
+    .bind(row_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let subject_sessions = sqlx::query_as(
+        "SELECT s.row_id, s.public_id FROM proposal_session_input i
+         JOIN session s ON s.row_id = i.session_row_id
+         WHERE i.proposal_row_id = ? AND i.role = 'subject' ORDER BY i.ordinal",
+    )
+    .bind(row_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let session_evidence = sqlx::query_as(
+        "SELECT session_row_id, resolution_row_id FROM proposal_session_evidence
+         WHERE proposal_row_id = ?",
+    )
+    .bind(row_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let scope_targets = sqlx::query_scalar(
+        "SELECT canonical_target_row_id FROM proposal_target_scope
+         WHERE proposal_row_id = ? ORDER BY ordinal",
     )
     .bind(row_id)
     .fetch_all(&mut *conn)
@@ -411,7 +556,10 @@ pub async fn proposal_inputs(
         config_revision_row_id,
         evidence_row_id,
         source_panel_revisions,
+        subject_sessions,
         member_sessions,
+        session_evidence,
+        scope_targets,
         lineage,
         manual,
     }))

@@ -64,12 +64,12 @@ pub(crate) fn evidence_dto(e: reads::EvidenceView) -> Result<RelationEvidence, C
     let ranges = e
         .allowed_rotation_udeg
         .iter()
-        .map(|&(lower, upper)| {
+        .map(|r| {
             Ok(ContractRange {
-                min: micro(lower, "allowedResidualRotationRangesDeg")?,
-                max: micro(upper, "allowedResidualRotationRangesDeg")?,
-                min_inclusive: true,
-                max_inclusive: true,
+                min: micro(r.lower_udeg, "allowedResidualRotationRangesDeg")?,
+                max: micro(r.upper_udeg, "allowedResidualRotationRangesDeg")?,
+                min_inclusive: r.lower_inclusive,
+                max_inclusive: r.upper_inclusive,
             })
         })
         .collect::<Result<Vec<_>, ContractError>>()?;

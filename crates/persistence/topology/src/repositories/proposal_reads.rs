@@ -15,6 +15,37 @@
 use persistence_core::{DbError, DbResult};
 use sqlx::SqliteConnection;
 
+pub use super::proposal_writes::RotationRange;
+
+/// An envelope's allowed residual rotation ranges in ordinal order, as they
+/// stood at `watermark`. A range with no bound row is closed at both ends.
+pub async fn rotation_ranges(
+    conn: &mut SqliteConnection,
+    evidence_row_id: i64,
+    watermark: i64,
+) -> DbResult<Vec<RotationRange>> {
+    let rows: Vec<(i64, i64, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT r.lower_udeg, r.upper_udeg, b.lower_inclusive, b.upper_inclusive
+         FROM relation_evidence_allowed_rotation r
+         LEFT JOIN relation_evidence_allowed_rotation_bound b
+           ON b.evidence_row_id = r.evidence_row_id AND b.ordinal = r.ordinal
+         WHERE r.evidence_row_id = ? AND r.created_sequence <= ? ORDER BY r.ordinal",
+    )
+    .bind(evidence_row_id)
+    .bind(watermark)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(lower, upper, lower_inclusive, upper_inclusive)| RotationRange {
+            lower_udeg: lower,
+            upper_udeg: upper,
+            lower_inclusive: lower_inclusive.is_none_or(|v| v != 0),
+            upper_inclusive: upper_inclusive.is_none_or(|v| v != 0),
+        })
+        .collect())
+}
+
 /// A `relation_evidence` envelope in stored units.
 #[derive(Clone, Debug)]
 pub struct EvidenceView {
@@ -27,7 +58,7 @@ pub struct EvidenceView {
     pub centre_separation_ppm: Option<i64>,
     pub residual_sky_rotation_udeg: Option<i64>,
     pub settings_revision_number: i64,
-    pub allowed_rotation_udeg: Vec<(i64, i64)>,
+    pub allowed_rotation_udeg: Vec<RotationRange>,
     pub missing_codes: Vec<String>,
     pub measurements: Vec<MeasurementView>,
 }
@@ -177,13 +208,13 @@ pub async fn list_proposal_views(
                 WHERE ts.proposal_row_id = p.row_id AND ts.canonical_target_row_id = ?4))
            AND (?5 IS NULL OR (?5 = 'session' AND EXISTS (SELECT 1 FROM proposal_session_input si
                 JOIN session s ON s.row_id = si.session_row_id
-                WHERE si.proposal_row_id = p.row_id AND s.public_id = ?6))
+                WHERE si.proposal_row_id = p.row_id AND si.role = 'subject' AND s.public_id = ?6))
                OR (?5 = 'panel_group_revision' AND EXISTS (SELECT 1 FROM proposal_panel_revision_input pi
                 JOIN panel_group_revision r ON r.row_id = pi.panel_revision_row_id
-                WHERE pi.proposal_row_id = p.row_id AND r.public_id = ?6))
+                WHERE pi.proposal_row_id = p.row_id AND pi.role = 'subject' AND r.public_id = ?6))
                OR (?5 = 'mosaic_revision' AND EXISTS (SELECT 1 FROM proposal_mosaic_revision_input mi
                 JOIN mosaic_revision r ON r.row_id = mi.mosaic_revision_row_id
-                WHERE mi.proposal_row_id = p.row_id AND r.public_id = ?6)))
+                WHERE mi.proposal_row_id = p.row_id AND mi.role = 'subject' AND r.public_id = ?6)))
            AND (?7 IS NULL OR p.created_at < ?7 OR (p.created_at = ?7 AND p.public_id > ?8))
          ORDER BY p.created_at DESC, p.public_id ASC
          LIMIT ?9"
@@ -326,14 +357,7 @@ pub async fn fetch_evidence(
     .await?;
     let head =
         head.ok_or_else(|| DbError::NotFound(format!("relation_evidence {evidence_row_id}")))?;
-    let allowed_rotation_udeg = sqlx::query_as(
-        "SELECT lower_udeg, upper_udeg FROM relation_evidence_allowed_rotation
-         WHERE evidence_row_id = ? AND created_sequence <= ? ORDER BY ordinal",
-    )
-    .bind(evidence_row_id)
-    .bind(watermark)
-    .fetch_all(&mut *conn)
-    .await?;
+    let allowed_rotation_udeg = rotation_ranges(conn, evidence_row_id, watermark).await?;
     let missing_codes = sqlx::query_scalar(
         "SELECT code FROM relation_evidence_missing_code
          WHERE evidence_row_id = ? AND created_sequence <= ? ORDER BY ordinal",

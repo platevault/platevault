@@ -35,3 +35,31 @@ BEGIN SELECT RAISE(ABORT, 'relation proposal author is write-once'); END;
 
 CREATE TRIGGER imm_u_relation_proposal_manual_review BEFORE UPDATE ON relation_proposal_manual_review BEGIN SELECT RAISE(ABORT, 'relation proposal review is append-only'); END;
 CREATE TRIGGER imm_d_relation_proposal_manual_review BEFORE DELETE ON relation_proposal_manual_review BEGIN SELECT RAISE(ABORT, 'relation proposal review is append-only'); END;
+
+-- The metadata-resolution head each referenced session (subject or proposed
+-- member) had when the proposal was written; NULL when it had none.
+-- `relation_proposal.accept` refuses when any head moved since (FR-048).
+CREATE TABLE proposal_session_evidence (
+    proposal_row_id INTEGER NOT NULL REFERENCES relation_proposal(row_id),
+    session_row_id INTEGER NOT NULL REFERENCES session(row_id),
+    resolution_row_id INTEGER REFERENCES session_metadata_resolution(row_id),
+    PRIMARY KEY (proposal_row_id, session_row_id)
+) STRICT;
+
+CREATE TRIGGER imm_u_proposal_session_evidence BEFORE UPDATE ON proposal_session_evidence BEGIN SELECT RAISE(ABORT, 'proposal session evidence is append-only'); END;
+CREATE TRIGGER imm_d_proposal_session_evidence BEFORE DELETE ON proposal_session_evidence BEGIN SELECT RAISE(ABORT, 'proposal session evidence is append-only'); END;
+
+-- Endpoint flags of an allowed residual rotation range. A range with no row
+-- here is closed at both ends, as every range written before this migration.
+CREATE TABLE relation_evidence_allowed_rotation_bound (
+    evidence_row_id INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL,
+    lower_inclusive INTEGER NOT NULL CHECK (lower_inclusive IN (0, 1)),
+    upper_inclusive INTEGER NOT NULL CHECK (upper_inclusive IN (0, 1)),
+    PRIMARY KEY (evidence_row_id, ordinal),
+    FOREIGN KEY (evidence_row_id, ordinal)
+        REFERENCES relation_evidence_allowed_rotation(evidence_row_id, ordinal)
+) STRICT;
+
+CREATE TRIGGER imm_u_relation_evidence_allowed_rotation_bound BEFORE UPDATE ON relation_evidence_allowed_rotation_bound BEGIN SELECT RAISE(ABORT, 'relation evidence is append-only'); END;
+CREATE TRIGGER imm_d_relation_evidence_allowed_rotation_bound BEFORE DELETE ON relation_evidence_allowed_rotation_bound BEGIN SELECT RAISE(ABORT, 'relation evidence is append-only'); END;

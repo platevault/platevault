@@ -1,0 +1,243 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The preconditions the relation proposal commands guard
+//! (`specs/062-session-heterogeneity/contracts/sessions-groups-proposals.md`).
+//!
+//! Each guard is one function that runs on the caller's connection, inside
+//! the command's `BEGIN IMMEDIATE` transaction, and refuses with its own
+//! error: a refusal names the one invariant that failed. A command runs only
+//! the guards its contract lists; `relation_proposal.manual.create` and
+//! `relation_proposal.accept` compose them in their own order.
+//!
+//! The guards that read return `Result<Result<T, ContractError>, ContractError>`
+//! like the commands: the outer `Err` is a storage failure (rolls back), the
+//! inner `Err` a refusal to record.
+
+use contracts_core::error_code::ErrorCode;
+use contracts_core::sessions::heterogeneity::shared::ContractRange;
+use contracts_core::sessions::heterogeneity::FiniteDecimal;
+use contracts_core::{ContractError, FieldError};
+use persistence_topology::repositories::panels::{self, PanelGroupRevisionRow, PanelGroupRow};
+use persistence_topology::repositories::proposal_writes::{self as w, RotationRange};
+use serde_json::{json, Value};
+use sqlx::SqliteConnection;
+
+use crate::group_queries::{blocking, storage};
+
+type Checked<T> = Result<Result<T, ContractError>, ContractError>;
+
+/// Field paths are part of the refusal: `validation.request_invalid` with one
+/// field error.
+pub fn invalid(field: &str, reason: &str) -> ContractError {
+    ContractError::request_invalid(vec![FieldError {
+        field: field.to_owned(),
+        code: reason.to_owned(),
+        message: "Request is invalid.".to_owned(),
+    }])
+}
+
+/// `value * scale`, rounded, as a stored integer.
+#[allow(clippy::cast_possible_truncation)]
+pub fn scaled(value: f64, scale: f64, field: &str) -> Result<i64, ContractError> {
+    let scaled = (value * scale).round();
+    if scaled.abs() > 9.0e15 {
+        return Err(invalid(field, "out_of_range"));
+    }
+    Ok(scaled as i64)
+}
+
+/// `relation_proposal.invalid_membership` with up to 100 violations.
+pub fn membership_refused(proposal_id: Option<&str>, violations: &[Value]) -> ContractError {
+    let violations: Vec<&Value> = violations.iter().take(100).collect();
+    blocking(ErrorCode::RelationProposalInvalidMembership, "membership violates the rules")
+        .with_details(json!({ "proposalId": proposal_id, "violations": violations }))
+}
+
+/// `relation_proposal.stale` with up to 100 `RevisionRef`s.
+pub fn stale(proposal_id: &str, refs: &[Value]) -> ContractError {
+    blocking(ErrorCode::RelationProposalStale, "a referenced revision changed").with_details(
+        json!({
+            "proposalId": proposal_id,
+            "staleRefCount": refs.len(),
+            "staleRefs": refs.iter().take(100).collect::<Vec<_>>(),
+            "truncated": refs.len() > 100,
+        }),
+    )
+}
+
+fn panel_ref(group: &PanelGroupRow, revision: &PanelGroupRevisionRow) -> Value {
+    json!({
+        "entityType": "panel_group",
+        "entityId": group.public_id,
+        "revisionId": revision.public_id,
+        "revisionNumber": revision.revision_number,
+    })
+}
+
+// ── manual.create ────────────────────────────────────────────────────────────
+
+/// Guard: `expectedMatchingSettingsRevision` equals the accepted settings
+/// revision the envelope is stamped with.
+pub fn settings_revision(expected: u64, head_revision: i64) -> Result<(), ContractError> {
+    if u64::try_from(head_revision).ok() == Some(expected) {
+        return Ok(());
+    }
+    Err(blocking(ErrorCode::ConcurrencyStaleRevision, "matching settings revision changed")
+        .with_details(json!({
+            "entityType": "matching_settings",
+            "expectedRevision": expected,
+            "actualRevision": head_revision,
+        })))
+}
+
+/// Guard: the allowed residual rotation ranges, in stored micro degrees with
+/// their endpoint flags. A range must hold at least one value: `min < max`,
+/// or `min == max` closed at both ends.
+pub fn rotation_ranges(
+    ranges: &[ContractRange<FiniteDecimal>],
+) -> Result<Vec<RotationRange>, ContractError> {
+    const FIELD: &str = "evidence.allowedResidualRotationRangesDeg";
+    let mut stored = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        let lower = scaled(range.min.get(), 1e6, FIELD)?;
+        let upper = scaled(range.max.get(), 1e6, FIELD)?;
+        if lower > upper {
+            return Err(invalid(FIELD, "inverted"));
+        }
+        if lower == upper && !(range.min_inclusive && range.max_inclusive) {
+            return Err(invalid(FIELD, "empty"));
+        }
+        stored.push(RotationRange {
+            lower_udeg: lower,
+            upper_udeg: upper,
+            lower_inclusive: range.min_inclusive,
+            upper_inclusive: range.max_inclusive,
+        });
+    }
+    Ok(stored)
+}
+
+// ── Both commands ────────────────────────────────────────────────────────────
+
+/// The target scope a proposal declares.
+pub struct Scope<'a> {
+    pub targets: &'a [i64],
+    pub association: Option<i64>,
+}
+
+/// A source, subject, member or lineage endpoint and where it belongs.
+pub struct Scoped {
+    pub reference: String,
+    pub target: Option<i64>,
+    pub association: Option<i64>,
+}
+
+/// Guard: every reference belongs to the declared scope: its canonical
+/// target is one of the scope's, or it is of the scope's association.
+pub fn target_scope(
+    proposal_id: Option<&str>,
+    scope: &Scope<'_>,
+    refs: &[Scoped],
+) -> Result<(), ContractError> {
+    let violations: Vec<Value> = refs
+        .iter()
+        .filter(|r| {
+            let by_target = r.target.is_some_and(|t| scope.targets.contains(&t));
+            let by_association = r.association.is_some() && r.association == scope.association;
+            !(by_target || by_association)
+        })
+        .map(|r| json!({ "ref": r.reference, "reason": "outside_target_scope" }))
+        .collect();
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(membership_refused(proposal_id, &violations))
+    }
+}
+
+/// A session as a [`Scoped`] reference.
+pub async fn scoped_session(
+    conn: &mut SqliteConnection,
+    session_row: i64,
+    session_id: &str,
+) -> Result<Scoped, ContractError> {
+    Ok(Scoped {
+        reference: session_id.to_owned(),
+        target: w::session_target_row(conn, session_row).await.map_err(storage)?,
+        association: None,
+    })
+}
+
+// ── accept ───────────────────────────────────────────────────────────────────
+
+/// Guard: the source revision is still its group's accepted head, and the
+/// group is active. Returns the group and its head.
+pub async fn source_head(
+    conn: &mut SqliteConnection,
+    proposal_id: &str,
+    source_revision_row: i64,
+) -> Checked<(PanelGroupRow, PanelGroupRevisionRow)> {
+    let source =
+        panels::fetch_panel_revision_by_row_id(conn, source_revision_row).await.map_err(storage)?;
+    let (group, head) =
+        panels::fetch_panel_group_head(conn, source.panel_group_row_id).await.map_err(storage)?;
+    if group.status != "active" || head.row_id != source_revision_row {
+        return Ok(Err(stale(proposal_id, &[panel_ref(&group, &source)])));
+    }
+    Ok(Ok((group, head)))
+}
+
+/// Guard (FR-048): every referenced session keeps the metadata-resolution
+/// head stamped when the proposal was written. A session with no stamp is
+/// stale too.
+pub async fn session_evidence(
+    conn: &mut SqliteConnection,
+    proposal_id: &str,
+    sessions: &[(i64, String)],
+    stamped: &[(i64, Option<i64>)],
+) -> Checked<()> {
+    let mut refs = Vec::new();
+    for (row, id) in sessions {
+        let current = w::session_resolution_head(conn, *row).await.map_err(storage)?;
+        let stamp = stamped.iter().find(|(s, _)| s == row).map(|(_, r)| *r);
+        if stamp != Some(current) {
+            let revision = match current {
+                Some(resolution) => {
+                    w::resolution_revision(conn, resolution).await.map_err(storage)?
+                }
+                None => None,
+            };
+            let mut r = json!({ "entityType": "session", "entityId": id });
+            if let Some((revision_id, number)) = revision {
+                r["revisionId"] = json!(revision_id);
+                r["revisionNumber"] = json!(number);
+            }
+            refs.push(r);
+        }
+    }
+    if refs.is_empty() {
+        Ok(Ok(()))
+    } else {
+        Ok(Err(stale(proposal_id, &refs)))
+    }
+}
+
+/// Guard (FR-046): the accepted membership holds no superseded session
+/// together with its replacement.
+pub async fn no_supersession_pair(
+    conn: &mut SqliteConnection,
+    proposal_id: &str,
+    members: &[i64],
+) -> Checked<()> {
+    let pairs = w::superseded_pairs(conn, members).await.map_err(storage)?;
+    if pairs.is_empty() {
+        return Ok(Ok(()));
+    }
+    let mut violations = Vec::new();
+    for (predecessor, _) in pairs {
+        let id = w::session_public_id(conn, predecessor).await.map_err(storage)?;
+        violations.push(json!({ "ref": id, "reason": "superseded_with_replacement" }));
+    }
+    Ok(Err(membership_refused(Some(proposal_id), &violations)))
+}

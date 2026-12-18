@@ -4,12 +4,13 @@
 //! `relation_proposal.accept`
 //! (`specs/062-session-heterogeneity/contracts/sessions-groups-proposals.md`).
 //!
-//! One `BEGIN IMMEDIATE` transaction guards the proposal against the rows it
-//! was made on and applies it: a successor panel revision, the retirement of
-//! every panel group whose sessions move, the lineage between them, the
-//! decision snapshot with its reference rows, an audit row and the events. A
-//! failed guard stores a refusal and changes nothing else. Same replay rules
-//! as [`crate::proposal_commands`].
+//! One `BEGIN IMMEDIATE` transaction runs [`preconditions`], the one check of
+//! every invariant acceptance guards, and then applies the proposal: a
+//! successor panel revision, the retirement of every panel group whose
+//! sessions move, the lineage between them, the decision snapshot with its
+//! reference rows, an audit row and the events. A failed guard stores a
+//! refusal and changes nothing else. Same replay rules as
+//! [`crate::proposal_commands`].
 //!
 //! `expectedSourceRevisionSetDigest` is [`source_revision_set_digest`] over
 //! the proposal's source panel revision IDs.
@@ -26,12 +27,14 @@ use contracts_core::sessions::heterogeneity::relations::{
     ProposalAcceptRequest, ProposalAcceptResponse, RelationDecisionCounts,
 };
 use contracts_core::sessions::heterogeneity::CanonicalId;
-use contracts_core::{ContractError, FieldError};
+use contracts_core::ContractError;
 use persistence_core::DbError;
 use persistence_lifecycle::repositories::events::insert_event_conn;
 use persistence_sessions::repositories::change_sequence::insert_repository_change;
 use persistence_sessions::repositories::matching_settings_writes as repo;
-use persistence_topology::repositories::panels::{self, AppendPanelRevision, RetirePanelGroup};
+use persistence_topology::repositories::panels::{
+    self, AppendPanelRevision, PanelGroupRevisionRow, PanelGroupRow, RetirePanelGroup,
+};
 use persistence_topology::repositories::proposal_reads as reads;
 use persistence_topology::repositories::proposal_writes as w;
 use persistence_topology::repositories::proposals::{self, AcceptProposal, ProposalAudit};
@@ -43,6 +46,7 @@ use crate::matching_settings::{digest, now, uuid_v7};
 use crate::proposal_commands::{
     begin, canonical, finish, internal, refuse, start, Outcome, Started,
 };
+use crate::proposal_preconditions::{self as pre, invalid, membership_refused, Scope};
 use crate::proposals::proposal_dto;
 
 const OPERATION: &str = "relation_proposal.accept";
@@ -56,39 +60,21 @@ pub fn source_revision_set_digest(revision_ids: &[String]) -> String {
     digest(&json!(ids))
 }
 
-fn invalid(field: &str, reason: &str) -> ContractError {
-    ContractError::request_invalid(vec![FieldError {
-        field: field.to_owned(),
-        code: reason.to_owned(),
-        message: "Request is invalid.".to_owned(),
-    }])
-}
-
-fn membership_refused(proposal_id: &str, violations: &[serde_json::Value]) -> ContractError {
-    blocking(ErrorCode::RelationProposalInvalidMembership, "membership violates the rules")
-        .with_details(json!({ "proposalId": proposal_id, "violations": violations }))
-}
-
-fn stale(proposal_id: &str, refs: &[String]) -> ContractError {
-    blocking(ErrorCode::RelationProposalStale, "a source head changed").with_details(json!({
-        "proposalId": proposal_id,
-        "staleRefCount": refs.len(),
-        "staleRefs": refs,
-        "truncated": false,
-    }))
-}
-
 /// `relation_proposal.accept`, made by the trusted `actor`.
 ///
 /// # Errors
 ///
 /// - `relation_proposal.not_found`, `relation_proposal.not_pending`.
 /// - `concurrency.stale_revision` for another `expectedProposalRevision`.
-/// - `relation_proposal.stale` when the source digest differs or a source
-///   revision is no longer the group's accepted head.
-/// - `relation_proposal.invalid_membership` when a session is already in an
-///   active group that the proposal does not retire, a moving group keeps
-///   sessions that stay behind, or a session is of another target.
+/// - `relation_proposal.stale` when the source digest differs, a source
+///   revision is no longer the group's accepted head (a `panel_group` ref),
+///   or a referenced session's metadata-resolution head moved since the
+///   proposal was written (a `session` ref).
+/// - `relation_proposal.invalid_membership` when the scope does not name the
+///   group's target, a session is outside the scope, a session is already in
+///   an active group that the proposal does not retire, a moving group keeps
+///   sessions that stay behind, or the result holds a superseded session with
+///   its replacement. Each violation names its `reason`.
 /// - `relation_proposal.lineage_cycle` for a lineage edge that closes a cycle.
 /// - `validation.request_invalid` for an unsupported kind or scope.
 /// - `idempotency.payload_mismatch`, and storage errors.
@@ -151,21 +137,41 @@ async fn accept_inner(
     }
 }
 
-/// Guard the proposal and apply it. The outer `Err` rolls back (storage);
-/// the inner `Err` is a refusal to record.
+/// What [`preconditions`] proved and the writes need.
+struct Plan<'a> {
+    inputs: &'a w::ProposalInputs,
+    expected: i64,
+    group: PanelGroupRow,
+    head: PanelGroupRevisionRow,
+    /// The accepted membership, in order.
+    members: Vec<i64>,
+    /// `(group row, head generation)` of every group this proposal retires.
+    moving: Vec<(i64, i64)>,
+}
+
+/// Every invariant acceptance guards, checked in one place inside the accept
+/// transaction, before any write: proposal state and revision, supported
+/// kind and scope, the source digest and head, target identity, session
+/// evidence freshness, membership, supersession pairs and lineage cycles.
+/// The outer `Err` is a storage failure; the inner `Err` the refusal of the
+/// first invariant that fails.
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
-async fn apply(
+async fn preconditions<'a>(
     conn: &mut SqliteConnection,
-    actor: &CanonicalId,
     request: &ProposalAcceptRequest,
-    inputs: Option<&w::ProposalInputs>,
-    actor_row: i64,
-    command_row: i64,
-    at: &str,
-) -> Result<Result<ProposalAcceptResponse, ContractError>, ContractError> {
+    inputs: Option<&'a w::ProposalInputs>,
+) -> Result<Result<Plan<'a>, ContractError>, ContractError> {
     macro_rules! refuse_with {
         ($e:expr) => {
             return Ok(Err($e))
+        };
+    }
+    macro_rules! guard {
+        ($e:expr) => {
+            match $e {
+                Ok(v) => v,
+                Err(e) => return Ok(Err(e)),
+            }
         };
     }
     let proposal_id = request.proposal_id.as_str();
@@ -196,40 +202,58 @@ async fn apply(
         },
         _ => refuse_with!(invalid("proposalId", "unsupported_scope")),
     };
-    let [(source_revision_row, source_revision_id)] = inputs.source_panel_revisions.as_slice()
-    else {
+    let [(source_revision_row, _)] = inputs.source_panel_revisions.as_slice() else {
         refuse_with!(invalid("proposalId", "unsupported_kind"));
     };
     let source_ids: Vec<String> =
         inputs.source_panel_revisions.iter().map(|r| r.1.clone()).collect();
-    if source_revision_set_digest(&source_ids)
-        != request.expected_source_revision_set_digest.as_str()
-    {
-        refuse_with!(stale(proposal_id, &source_ids));
-    }
+    let digest_matches = source_revision_set_digest(&source_ids)
+        == request.expected_source_revision_set_digest.as_str();
 
     // The source revision is still its group's accepted head.
-    let source = panels::fetch_panel_revision_by_row_id(conn, *source_revision_row)
-        .await
-        .map_err(storage)?;
-    let (group, head) =
-        panels::fetch_panel_group_head(conn, source.panel_group_row_id).await.map_err(storage)?;
-    if group.status != "active" || head.row_id != *source_revision_row {
-        refuse_with!(stale(proposal_id, std::slice::from_ref(source_revision_id)));
+    let (group, head) = guard!(pre::source_head(conn, proposal_id, *source_revision_row).await?);
+    if !digest_matches {
+        let refs: Vec<_> = source_ids
+            .iter()
+            .map(|id| json!({ "entityType": "panel_group", "entityId": group.public_id, "revisionId": id, "revisionNumber": head.revision_number }))
+            .collect();
+        refuse_with!(pre::stale(proposal_id, &refs));
     }
-    let head_members = w::revision_session_rows(conn, head.row_id).await.map_err(storage)?;
 
-    // Membership: every proposed session is of the group's target, and sits
-    // either in the source group or in a group this proposal retires into it.
+    // Target identity: a same-target scope names exactly the group's target,
+    // and every subject and member is of it.
+    if group.canonical_target_row_id.is_none()
+        || inputs.scope_targets.as_slice() != [group.canonical_target_row_id.unwrap_or_default()]
+    {
+        refuse_with!(membership_refused(
+            Some(proposal_id),
+            &[json!({ "ref": group.public_id, "reason": "scope_target_mismatch" })],
+        ));
+    }
+    let mut scoped = Vec::new();
+    for (row, id) in inputs.subject_sessions.iter().chain(&inputs.member_sessions) {
+        scoped.push(pre::scoped_session(conn, *row, id).await?);
+    }
+    guard!(pre::target_scope(
+        Some(proposal_id),
+        &Scope { targets: &inputs.scope_targets, association: None },
+        &scoped,
+    ));
+
+    // Every referenced session keeps the evidence revision the proposal used.
+    let mut referenced = inputs.subject_sessions.clone();
+    for member in &inputs.member_sessions {
+        if !referenced.iter().any(|(row, _)| row == &member.0) {
+            referenced.push(member.clone());
+        }
+    }
+    guard!(pre::session_evidence(conn, proposal_id, &referenced, &inputs.session_evidence).await?);
+
+    // Membership: every proposed session sits either in the source group or
+    // in a group this proposal retires into it.
     let mut violations = Vec::new();
     let mut moving: Vec<(i64, i64)> = Vec::new(); // (group row, head generation)
     for (session_row, session_id) in &inputs.member_sessions {
-        if w::session_target_row(conn, *session_row).await.map_err(storage)?
-            != group.canonical_target_row_id
-        {
-            violations.push(json!({ "ref": session_id, "reason": "target_mismatch" }));
-            continue;
-        }
         match panels::find_active_panel_group_for_session(conn, *session_row)
             .await
             .map_err(storage)?
@@ -268,9 +292,20 @@ async fn apply(
         }
     }
     if !violations.is_empty() {
-        violations.truncate(100);
-        refuse_with!(membership_refused(proposal_id, &violations));
+        refuse_with!(membership_refused(Some(proposal_id), &violations));
     }
+
+    // The accepted membership holds no superseded session with its
+    // replacement (FR-046).
+    let head_members = w::revision_session_rows(conn, head.row_id).await.map_err(storage)?;
+    let mut members: Vec<i64> = if replace { Vec::new() } else { head_members };
+    for (session_row, _) in &inputs.member_sessions {
+        if !members.contains(session_row) {
+            members.push(*session_row);
+        }
+    }
+    guard!(pre::no_supersession_pair(conn, proposal_id, &members).await?);
+
     for (holder, _) in &moving {
         if panels::lineage_cycle_exists(conn, *holder, group.row_id).await.map_err(storage)? {
             refuse_with!(blocking(ErrorCode::RelationProposalLineageCycle, "lineage would cycle")
@@ -282,15 +317,30 @@ async fn apply(
                 })));
         }
     }
+    Ok(Ok(Plan { inputs, expected, group, head, members, moving }))
+}
+
+/// Check [`preconditions`] and apply the proposal. The outer `Err` rolls back
+/// (storage); the inner `Err` is a refusal to record.
+#[allow(clippy::too_many_lines)]
+async fn apply(
+    conn: &mut SqliteConnection,
+    actor: &CanonicalId,
+    request: &ProposalAcceptRequest,
+    inputs: Option<&w::ProposalInputs>,
+    actor_row: i64,
+    command_row: i64,
+    at: &str,
+) -> Result<Result<ProposalAcceptResponse, ContractError>, ContractError> {
+    let plan = match preconditions(conn, request, inputs).await? {
+        Ok(plan) => plan,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let Plan { inputs, expected, group, head, members, moving } = plan;
+    let proposal_id = request.proposal_id.as_str();
 
     // ── Writes ───────────────────────────────────────────────────────────────
     let sequence = insert_repository_change(conn, Some(command_row), at).await.map_err(storage)?;
-    let mut members: Vec<i64> = if replace { Vec::new() } else { head_members.clone() };
-    for (session_row, _) in &inputs.member_sessions {
-        if !members.contains(session_row) {
-            members.push(*session_row);
-        }
-    }
     let ordered: Vec<(i64, i64)> = members
         .iter()
         .enumerate()

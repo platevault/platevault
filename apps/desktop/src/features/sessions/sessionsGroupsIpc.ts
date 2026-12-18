@@ -223,6 +223,7 @@ export async function relationProposalManualCreate(args: {
   }>;
   targetScope: ManualRelationReview['targetScope'];
   evidence: RelationEvidence;
+  expectedMatchingSettingsRevision: number;
   reviewReason: string;
   mutationContext: { commandId: string };
 }): Promise<{ proposal: RelationProposal; auditId: string }> {

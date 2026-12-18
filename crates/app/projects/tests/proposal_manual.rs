@@ -47,6 +47,7 @@ struct World {
     target: String,
     target_row: i64,
     other_target: String,
+    other_target_row: i64,
 }
 
 async fn world(with_settings_head: bool) -> World {
@@ -58,8 +59,8 @@ async fn world(with_settings_head: bool) -> World {
     let target = uid7();
     let target_row = support::insert_spec062_target(pool, &target).await;
     let other_target = uid7();
-    support::insert_spec062_target(pool, &other_target).await;
-    let w = World { db, actor_row, cfg, cmd, target, target_row, other_target };
+    let other_target_row = support::insert_spec062_target(pool, &other_target).await;
+    let w = World { db, actor_row, cfg, cmd, target, target_row, other_target, other_target_row };
     if with_settings_head {
         let seq = support::insert_sequence(w.db.pool()).await;
         let row: i64 = sqlx::query_scalar(
@@ -95,13 +96,17 @@ async fn world(with_settings_head: bool) -> World {
 }
 
 async fn panel(w: &World) -> Panel {
+    panel_in(w, w.target_row).await
+}
+
+async fn panel_in(w: &World, target_row: i64) -> Panel {
     let pool = w.db.pool();
     let seq = support::insert_sequence(pool).await;
     let cmd = support::insert_command(pool, &uid7(), w.actor_row).await;
     let op = support::insert_materialization_operation(pool, &uid7(), cmd, w.cfg, seq).await;
     let session = uid7();
     let (session_row, _) =
-        support::insert_light_session(pool, &session, &uid7(), op, w.target_row, seq, 0).await;
+        support::insert_light_session(pool, &session, &uid7(), op, target_row, seq, 0).await;
     let group = uid7();
     let revision = uid7();
     let group_seq = support::insert_sequence(pool).await;
@@ -113,7 +118,7 @@ async fn panel(w: &World) -> Panel {
             group_public_id: &group,
             revision_public_id: &revision,
             session_row_id: session_row,
-            canonical_target_row_id: w.target_row,
+            canonical_target_row_id: target_row,
             config_revision_row_id: w.cfg,
             actor_row_id: w.actor_row,
             created_sequence: group_seq,
@@ -165,6 +170,7 @@ fn request(w: &World, source: &Panel, joining: &Panel, evidence: Value, command:
         "proposedMembershipRefs": [{ "entityType": "session", "entityId": joining.session }],
         "targetScope": { "kind": "same_target", "canonicalTargetId": w.target },
         "evidence": evidence,
+        "expectedMatchingSettingsRevision": 1,
         "reviewReason": "same field, reframed",
         "mutationContext": { "commandId": command }
     })
@@ -529,4 +535,487 @@ async fn accept_refuses_stale_digest_stale_head_and_ungrouped_moves() {
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::RelationProposalStale);
     assert_eq!(text(&w, "SELECT state FROM relation_proposal WHERE public_id = (SELECT public_id FROM relation_proposal ORDER BY row_id LIMIT 1)").await, "pending");
+}
+
+// ── Preconditions, one invariant violated at a time ───────────────────────────────
+
+/// `(code, discriminator)` of a refusal: the first stale ref's entity type,
+/// the first membership violation's reason, the stale revision's entity type,
+/// or the first field error's reason.
+fn which(e: &contracts_core::ContractError) -> (ErrorCode, String) {
+    let v = serde_json::to_value(e).unwrap();
+    let d = &v["details"];
+    let tag = [
+        &d["staleRefs"][0]["entityType"],
+        &d["violations"][0]["reason"],
+        &d["entityType"],
+        &d["fields"][0]["reasonCode"],
+    ]
+    .into_iter()
+    .find_map(Value::as_str)
+    .unwrap_or("")
+    .to_owned();
+    (e.code, tag)
+}
+
+/// Row counts every accept writes to: nothing changes on a refusal.
+async fn accept_footprint(w: &World) -> Vec<i64> {
+    let mut counts = Vec::new();
+    for sql in [
+        "SELECT COUNT(*) FROM panel_group_revision",
+        "SELECT COUNT(*) FROM panel_revision_session",
+        "SELECT COUNT(*) FROM panel_group WHERE status = 'retired'",
+        "SELECT COUNT(*) FROM panel_group_lineage",
+        "SELECT COUNT(*) FROM relation_decision_snapshot",
+        "SELECT COUNT(*) FROM relation_proposal WHERE state <> 'pending'",
+        "SELECT COALESCE(SUM(proposal_revision), 0) FROM relation_proposal",
+        "SELECT COUNT(*) FROM events WHERE topic = 'relation_proposal.accepted'",
+    ] {
+        counts.push(one(w, sql).await);
+    }
+    counts
+}
+
+async fn session_row_of(w: &World, session: &str) -> i64 {
+    sqlx::query_scalar("SELECT row_id FROM session WHERE public_id = ?")
+        .bind(session)
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap()
+}
+
+async fn proposal_row_of(w: &World, proposal: &str) -> i64 {
+    sqlx::query_scalar("SELECT row_id FROM relation_proposal WHERE public_id = ?")
+        .bind(proposal)
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap()
+}
+
+/// Give a session a newer accepted metadata resolution.
+async fn advance_resolution(w: &World, session: &str) {
+    let pool = w.db.pool();
+    let row = session_row_of(w, session).await;
+    let seq = support::insert_sequence(pool).await;
+    let resolution: i64 = sqlx::query_scalar(
+        "INSERT INTO session_metadata_resolution
+             (public_id, session_row_id, revision_number, state, actor_row_id,
+              command_row_id, created_sequence, created_at)
+         VALUES (?, ?, 1, 'accepted', ?, ?, ?, ?) RETURNING row_id",
+    )
+    .bind(uid7())
+    .bind(row)
+    .bind(w.actor_row)
+    .bind(w.cmd)
+    .bind(seq)
+    .bind(TS)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO session_metadata_resolution_head (session_row_id, head_resolution_row_id)
+         VALUES (?, ?)",
+    )
+    .bind(row)
+    .bind(resolution)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Record `replacement` as the replacement of `predecessor`.
+async fn supersede(w: &World, predecessor: &str, replacement: &str) {
+    let pool = w.db.pool();
+    let (p, r) = (session_row_of(w, predecessor).await, session_row_of(w, replacement).await);
+    let seq = support::insert_sequence(pool).await;
+    let (plan, _) = support::insert_applied_reclassification_plan_revision(
+        pool,
+        p,
+        w.actor_row,
+        w.cfg,
+        w.cmd,
+        seq,
+    )
+    .await;
+    sqlx::query("INSERT INTO session_supersession VALUES (?, ?, 'light', ?, 0, ?, ?)")
+        .bind(p)
+        .bind(r)
+        .bind(plan)
+        .bind(seq)
+        .bind(TS)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn create(w: &World, req: Value) -> String {
+    relation_proposal_manual_create(w.db.pool(), &actor(), &parse(req))
+        .await
+        .unwrap()
+        .proposal
+        .proposal_id
+        .as_str()
+        .to_owned()
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AcceptCase {
+    StaleHead,
+    StaleEvidence,
+    ScopeTarget,
+    OutsideScope,
+    SupersessionPair,
+    InAnotherGroup,
+}
+
+/// Each accept invariant violated alone refuses with its own error, leaves
+/// the proposal pending at its revision and writes nothing.
+#[tokio::test]
+async fn accept_refuses_each_violated_invariant_alone_with_its_own_error() {
+    let mut seen = Vec::new();
+    for case in [
+        AcceptCase::StaleHead,
+        AcceptCase::StaleEvidence,
+        AcceptCase::ScopeTarget,
+        AcceptCase::OutsideScope,
+        AcceptCase::SupersessionPair,
+        AcceptCase::InAnotherGroup,
+    ] {
+        let w = world(true).await;
+        let (a, b) = (panel(&w).await, panel(&w).await);
+        if matches!(case, AcceptCase::SupersessionPair) {
+            supersede(&w, &a.session, &b.session).await;
+        }
+        let req = if matches!(case, AcceptCase::InAnotherGroup) {
+            request(&w, &a, &b, evidence(true, &[]), &uid7())
+        } else {
+            lineage_request(&w, &a, &b, "panel_add")
+        };
+        let id = create(&w, req).await;
+        let row = proposal_row_of(&w, &id).await;
+        match case {
+            AcceptCase::StaleHead => {
+                let c = panel(&w).await;
+                let other = create(&w, lineage_request(&w, &a, &c, "panel_add")).await;
+                relation_proposal_accept(
+                    w.db.pool(),
+                    &actor(),
+                    &accept_request(&other, &a, &uid7()),
+                )
+                .await
+                .unwrap();
+            }
+            AcceptCase::StaleEvidence => advance_resolution(&w, &b.session).await,
+            AcceptCase::ScopeTarget => {
+                sqlx::query("INSERT INTO proposal_target_scope VALUES (?, ?, 1)")
+                    .bind(row)
+                    .bind(w.other_target_row)
+                    .execute(w.db.pool())
+                    .await
+                    .unwrap();
+            }
+            AcceptCase::OutsideScope => {
+                // A subject of another target, stamped so its evidence is current.
+                let stranger = panel_in(&w, w.other_target_row).await;
+                let s = session_row_of(&w, &stranger.session).await;
+                sqlx::query("INSERT INTO proposal_session_input VALUES (?, ?, 'subject', 1)")
+                    .bind(row)
+                    .bind(s)
+                    .execute(w.db.pool())
+                    .await
+                    .unwrap();
+                sqlx::query("INSERT INTO proposal_session_evidence VALUES (?, ?, NULL)")
+                    .bind(row)
+                    .bind(s)
+                    .execute(w.db.pool())
+                    .await
+                    .unwrap();
+            }
+            AcceptCase::SupersessionPair | AcceptCase::InAnotherGroup => {}
+        }
+        let before = accept_footprint(&w).await;
+        let err =
+            relation_proposal_accept(w.db.pool(), &actor(), &accept_request(&id, &a, &uid7()))
+                .await
+                .unwrap_err();
+        assert_eq!(accept_footprint(&w).await, before, "{case:?} changed rows");
+        assert_eq!(
+            sqlx::query_as::<_, (String, i64)>(
+                "SELECT state, proposal_revision FROM relation_proposal WHERE row_id = ?"
+            )
+            .bind(row)
+            .fetch_one(w.db.pool())
+            .await
+            .unwrap(),
+            ("pending".to_owned(), 1),
+            "{case:?}"
+        );
+        let expected = match case {
+            AcceptCase::StaleHead => (ErrorCode::RelationProposalStale, "panel_group"),
+            AcceptCase::StaleEvidence => (ErrorCode::RelationProposalStale, "session"),
+            AcceptCase::ScopeTarget => {
+                (ErrorCode::RelationProposalInvalidMembership, "scope_target_mismatch")
+            }
+            AcceptCase::OutsideScope => {
+                (ErrorCode::RelationProposalInvalidMembership, "outside_target_scope")
+            }
+            AcceptCase::SupersessionPair => {
+                (ErrorCode::RelationProposalInvalidMembership, "superseded_with_replacement")
+            }
+            AcceptCase::InAnotherGroup => {
+                (ErrorCode::RelationProposalInvalidMembership, "in_another_group")
+            }
+        };
+        let got = which(&err);
+        assert_eq!((got.0, got.1.as_str()), expected, "{case:?}");
+        assert!(!seen.contains(&got), "{case:?} shares its error with another case");
+        seen.push(got);
+    }
+}
+
+/// Review P1: a session's evidence head advanced after the proposal was
+/// written, while the panel head stayed current.
+#[tokio::test]
+async fn accept_refuses_when_a_joining_session_evidence_head_moved() {
+    let w = world(true).await;
+    let (a, b) = (panel(&w).await, panel(&w).await);
+    advance_resolution(&w, &b.session).await;
+    let id = create(&w, lineage_request(&w, &a, &b, "panel_add")).await;
+    // Current when stamped: a second resolution for B moves its head.
+    let pool = w.db.pool();
+    let row = session_row_of(&w, &b.session).await;
+    let seq = support::insert_sequence(pool).await;
+    let previous: i64 = sqlx::query_scalar(
+        "SELECT head_resolution_row_id FROM session_metadata_resolution_head WHERE session_row_id = ?",
+    )
+    .bind(row)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let next: i64 = sqlx::query_scalar(
+        "INSERT INTO session_metadata_resolution
+             (public_id, session_row_id, revision_number, predecessor_resolution_row_id, state,
+              actor_row_id, command_row_id, created_sequence, created_at)
+         VALUES (?, ?, 2, ?, 'accepted', ?, ?, ?, ?) RETURNING row_id",
+    )
+    .bind(uid7())
+    .bind(row)
+    .bind(previous)
+    .bind(w.actor_row)
+    .bind(w.cmd)
+    .bind(seq)
+    .bind(TS)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE session_metadata_resolution_head
+         SET head_resolution_row_id = ?, head_generation = head_generation + 1
+         WHERE session_row_id = ?",
+    )
+    .bind(next)
+    .bind(row)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let err = relation_proposal_accept(pool, &actor(), &accept_request(&id, &a, &uid7()))
+        .await
+        .unwrap_err();
+    assert_eq!(which(&err), (ErrorCode::RelationProposalStale, "session".to_owned()));
+    let v = serde_json::to_value(&err).unwrap();
+    assert_eq!(v["details"]["staleRefs"][0]["entityId"], json!(b.session));
+    assert_eq!(v["details"]["staleRefs"][0]["revisionNumber"], json!(2));
+    assert_eq!(one(&w, "SELECT COUNT(*) FROM panel_group WHERE status = 'retired'").await, 0);
+}
+
+/// A database failure after the first writes rolls every write back.
+#[tokio::test]
+async fn accept_rolls_back_when_the_decision_snapshot_write_fails() {
+    let w = world(true).await;
+    let (a, b) = (panel(&w).await, panel(&w).await);
+    let id = create(&w, lineage_request(&w, &a, &b, "panel_add")).await;
+    sqlx::query(
+        "CREATE TRIGGER test_fail_snapshot BEFORE INSERT ON relation_decision_snapshot
+         BEGIN SELECT RAISE(ABORT, 'forced failure'); END",
+    )
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    let before = accept_footprint(&w).await;
+    relation_proposal_accept(w.db.pool(), &actor(), &accept_request(&id, &a, &uid7()))
+        .await
+        .unwrap_err();
+    assert_eq!(accept_footprint(&w).await, before);
+    assert_eq!(
+        text(&w, "SELECT state FROM relation_proposal ORDER BY row_id LIMIT 1").await,
+        "pending"
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum CreateCase {
+    SettingsRevision,
+    WrongTarget,
+    EmptyBound,
+    SourceRevisionNumber,
+    Disclosure,
+}
+
+/// Each manual.create invariant violated alone refuses with its own error
+/// and writes no proposal and no envelope.
+#[tokio::test]
+async fn create_refuses_each_violated_invariant_alone_with_its_own_error() {
+    let mut seen = Vec::new();
+    for case in [
+        CreateCase::SettingsRevision,
+        CreateCase::WrongTarget,
+        CreateCase::EmptyBound,
+        CreateCase::SourceRevisionNumber,
+        CreateCase::Disclosure,
+    ] {
+        let w = world(true).await;
+        let (a, b) = (panel(&w).await, panel(&w).await);
+        let mut req = request(&w, &a, &b, evidence(true, &[]), &uid7());
+        match case {
+            CreateCase::SettingsRevision => req["expectedMatchingSettingsRevision"] = json!(999),
+            CreateCase::WrongTarget => {
+                req["targetScope"]["canonicalTargetId"] = json!(w.other_target);
+            }
+            CreateCase::EmptyBound => {
+                req["evidence"]["allowedResidualRotationRangesDeg"] = json!([
+                    { "min": 0.5, "max": 0.5, "minInclusive": false, "maxInclusive": true }
+                ]);
+            }
+            CreateCase::SourceRevisionNumber => {
+                req["sourceRevisionRefs"][0]["revisionNumber"] = json!(2);
+            }
+            CreateCase::Disclosure => {
+                req["evidence"] = evidence(false, &["footprint_coverage_unavailable"]);
+            }
+        }
+        let err = refused(&w, req).await;
+        assert_eq!(one(&w, "SELECT COUNT(*) FROM relation_proposal").await, 0, "{case:?}");
+        assert_eq!(one(&w, "SELECT COUNT(*) FROM relation_evidence").await, 0, "{case:?}");
+        assert_eq!(one(&w, "SELECT COUNT(*) FROM proposal_session_evidence").await, 0, "{case:?}");
+        let expected = match case {
+            CreateCase::SettingsRevision => {
+                (ErrorCode::ConcurrencyStaleRevision, "matching_settings")
+            }
+            CreateCase::WrongTarget => {
+                (ErrorCode::RelationProposalInvalidMembership, "outside_target_scope")
+            }
+            CreateCase::EmptyBound => (ErrorCode::ValidationRequestInvalid, "empty"),
+            CreateCase::SourceRevisionNumber => {
+                (ErrorCode::ConcurrencyStaleRevision, "panel_group")
+            }
+            CreateCase::Disclosure => {
+                (ErrorCode::RelationProposalManualEvidenceDisclosureIncomplete, "")
+            }
+        };
+        let got = which(&err);
+        assert_eq!((got.0, got.1.as_str()), expected, "{case:?}");
+        assert!(!seen.contains(&got), "{case:?} shares its error with another case");
+        seen.push(got);
+    }
+}
+
+/// Review P1: a `same_target` scope that owns neither panel.
+#[tokio::test]
+async fn create_refuses_a_scope_that_owns_none_of_the_references() {
+    let w = world(true).await;
+    let (a, b) = (panel(&w).await, panel(&w).await);
+    let mut req = request(&w, &a, &b, evidence(true, &[]), &uid7());
+    req["targetScope"]["canonicalTargetId"] = json!(w.other_target);
+    let err = refused(&w, req).await;
+    let v = serde_json::to_value(&err).unwrap();
+    let refs: Vec<&str> = v["details"]["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["ref"].as_str().unwrap())
+        .collect();
+    // The source revision, the subject and the member.
+    assert_eq!(refs, [a.revision.as_str(), b.session.as_str(), b.session.as_str()]);
+}
+
+/// Review P1: a caller's settings revision other than the head.
+#[tokio::test]
+async fn create_refuses_a_settings_revision_other_than_the_head() {
+    let w = world(true).await;
+    let (a, b) = (panel(&w).await, panel(&w).await);
+    let mut req = request(&w, &a, &b, evidence(true, &[]), &uid7());
+    req["expectedMatchingSettingsRevision"] = json!(999);
+    let err = refused(&w, req).await;
+    let v = serde_json::to_value(&err).unwrap();
+    assert_eq!(err.code, ErrorCode::ConcurrencyStaleRevision);
+    assert_eq!(v["details"]["expectedRevision"], json!(999));
+    assert_eq!(v["details"]["actualRevision"], json!(1));
+}
+
+/// Review P2: an exclusive endpoint survives create, query and list.
+#[tokio::test]
+async fn rotation_range_endpoint_flags_round_trip() {
+    let w = world(true).await;
+    let (a, b) = (panel(&w).await, panel(&w).await);
+    let mut e = evidence(true, &[]);
+    e["allowedResidualRotationRangesDeg"] = json!([
+        { "min": -0.5, "max": 0.5, "minInclusive": false, "maxInclusive": true },
+        { "min": 1.0, "max": 2.0, "minInclusive": true, "maxInclusive": false }
+    ]);
+    let created = relation_proposal_manual_create(
+        w.db.pool(),
+        &actor(),
+        &parse(request(&w, &a, &b, e, &uid7())),
+    )
+    .await
+    .unwrap();
+    let flags = |p: &contracts_core::sessions::heterogeneity::relations::RelationProposal| {
+        p.evidence
+            .allowed_residual_rotation_ranges_deg
+            .iter()
+            .map(|r| (r.min_inclusive, r.max_inclusive))
+            .collect::<Vec<_>>()
+    };
+    let want = vec![(false, true), (true, false)];
+    assert_eq!(flags(&created.proposal), want);
+    let queried = relation_proposal_query(
+        w.db.pool(),
+        &ProposalQueryRequest { proposal_id: created.proposal.proposal_id.clone() },
+    )
+    .await
+    .unwrap();
+    assert_eq!(flags(&queried), want);
+    let listed = relation_proposal_list(
+        w.db.pool(),
+        &ProposalListRequest {
+            state: None,
+            kind: None,
+            target_id: None,
+            subject_ref: None,
+            page: PageRequest::try_new(None, 10).unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(flags(&listed.items[0]), want);
+}
+
+/// Review P2: the subject filter matches subjects only, never sources.
+#[tokio::test]
+async fn list_subject_filter_ignores_source_revisions() {
+    let w = world(true).await;
+    let (a, b) = (panel(&w).await, panel(&w).await);
+    create(&w, request(&w, &a, &b, evidence(true, &[]), &uid7())).await;
+    let list = |entity_type: &str, entity_id: &str| {
+        let req: ProposalListRequest = serde_json::from_value(json!({
+            "subjectRef": { "entityType": entity_type, "entityId": entity_id },
+            "page": { "limit": 10 }
+        }))
+        .unwrap();
+        let pool = w.db.pool().clone();
+        async move { relation_proposal_list(&pool, &req).await.unwrap().items.len() }
+    };
+    assert_eq!(list("panel_group_revision", &a.revision).await, 0, "source only");
+    assert_eq!(list("session", &b.session).await, 1, "subject");
 }
