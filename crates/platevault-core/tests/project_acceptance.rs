@@ -1,0 +1,1355 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Spec 065 composed acceptance (astro_plan-985as): the Project scenarios of
+//! PRJ-AC-12/16/17/27/30/32/40/43/47 and PV-PRJ-SC-05/06, each as one test on
+//! the composed library over real FITS files, a real catalog and a stand-in
+//! OS Trash. The pieces have their own tests; these drive the stories end to
+//! end and assert the spec's outcome and refusal reasons.
+
+#[path = "support/apply.rs"]
+mod apply_support;
+#[path = "support/cleanup.rs"]
+mod cleanup_support;
+#[path = "support/home.rs"]
+mod home_support;
+#[path = "support/membership.rs"]
+mod membership_support;
+#[path = "support/scan.rs"]
+mod scan_support;
+mod support;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use apply_support::{
+    catalogued, lights, meta, scan, world, Recorder, World, HA, HA_GAIN_0, OIII, OIII_FLATS,
+    PROJECT,
+};
+use cleanup_support::ScopedTrash;
+use home_support::{default_site, ha_goal, quiet, tonight};
+use platevault_core::apply::Unattended;
+use platevault_core::projects::SessionToAdd;
+use platevault_core::*;
+use uuid::Uuid;
+
+// ── Shared helpers ───────────────────────────────────────────────────────────
+
+fn bin(world: &World) -> Arc<ScopedTrash> {
+    ScopedTrash::new(&world.temp.path().join("bin"))
+}
+
+/// Proceed through Clean up with nothing ticked, so the Trash step opens.
+async fn past_clean_up(world: &World) {
+    let trash = bin(world);
+    let review = world.library.clean_up_review(world.project, trash.dyn_trash()).await.unwrap();
+    let request = CleanUpRequest {
+        project_id: world.project,
+        desired_revision: review.desired_revision,
+        generation: review.generation,
+        digest: review.digest.clone(),
+        selected: Vec::new(),
+    };
+    world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();
+}
+
+fn group(review: &TrashReview, group: TrashGroup) -> &TrashGroupOffer {
+    review.groups.iter().find(|offer| offer.group == group).unwrap()
+}
+
+/// The goals of `world`'s Project: Ha in time and OIII in frames.
+fn ha_oiii(target_id: Uuid) -> [GoalInput; 2] {
+    [
+        GoalInput {
+            target_id,
+            group_id: None,
+            goal: GoalSpec::Integration {
+                channel: Some("Ha".into()),
+                goal_seconds: 10 * 3600,
+                quality_bars: Vec::new(),
+            },
+        },
+        GoalInput {
+            target_id,
+            group_id: None,
+            goal: GoalSpec::FrameCount {
+                channel: Some("OIII".into()),
+                goal_frames: 120,
+                quality_bars: Vec::new(),
+            },
+        },
+    ]
+}
+
+// ── PRJ-AC-32 ────────────────────────────────────────────────────────────────
+
+/// PRJ-AC-32 (D-W90): a Project made with no goal template and two goals
+/// typed in directly, Ha 10 h and OIII 120 frames, is created with exactly
+/// those two, persisted in order, and each reports in its own unit: seconds
+/// for the `Integration` goal and frames for the `FrameCount` goal.
+#[tokio::test]
+async fn an_untemplated_project_keeps_ha_in_time_and_oiii_in_frames() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let catalog = world.catalog();
+    let base = catalog.project(world.project).await.unwrap();
+    let target_id = base.subjects[0].target_id;
+
+    let created = catalog
+        .create_project(&ProjectInput {
+            name: "Untemplated".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id, name: None }],
+            rig_ids: vec![world.rig],
+            goals: ha_oiii(target_id).to_vec(),
+        })
+        .await
+        .unwrap();
+
+    let specs =
+        |goals: &[ProjectGoal]| goals.iter().map(|goal| goal.goal.clone()).collect::<Vec<_>>();
+    let expected = ha_oiii(target_id).map(|input| input.goal).to_vec();
+    assert_eq!(specs(&created.goals), expected, "created with those two goals, in order");
+    let persisted = catalog.project(created.id).await.unwrap();
+    assert_eq!(specs(&persisted.goals), expected, "persisted as typed");
+    assert_eq!(persisted.goals.len(), 2, "no template goal rides along");
+
+    let progress = world.library.project_progress(created.id).await.unwrap();
+    let units: Vec<(&str, Option<&str>)> = progress
+        .goals
+        .iter()
+        .map(|goal| (goal.goal.goal.kind_name(), goal.goal.goal.channel()))
+        .collect();
+    assert_eq!(units, [("integration", Some("Ha")), ("frame_count", Some("OIII"))]);
+    let wire: Vec<serde_json::Value> =
+        progress.goals.iter().map(|goal| serde_json::to_value(&goal.goal).unwrap()).collect();
+    assert_eq!(wire[0]["kind"], "integration");
+    assert_eq!(wire[0]["goalSeconds"], 36_000, "Ha is reported in seconds: {wire:#?}");
+    assert!(wire[0].get("goalFrames").is_none(), "no frame target on the time goal: {wire:#?}");
+    assert_eq!(wire[1]["kind"], "frame_count");
+    assert_eq!(wire[1]["goalFrames"], 120, "OIII is reported in frames: {wire:#?}");
+    assert!(wire[1].get("goalSeconds").is_none(), "no time target on the frame goal: {wire:#?}");
+}
+
+// ── PRJ-AC-40 ────────────────────────────────────────────────────────────────
+
+/// PRJ-AC-40 (D-W96): on an open Project whose View exists, changing a goal
+/// changes it at once: no Apply, no pending change, and the View on disk and
+/// its installed manifest stay as they were.
+#[tokio::test]
+async fn a_goal_change_needs_no_apply_and_leaves_the_view_alone() {
+    let world = world(ViewMode::Symlinks).await;
+    quiet(&world).await;
+    world.apply().await;
+    let catalog = world.catalog();
+    let installed = catalog.apply_inputs(world.project).await.unwrap().installed.unwrap();
+    let tree = World::tree(&world.view());
+    assert!(!tree.is_empty(), "the View exists");
+    assert_eq!(catalog.project_pending_changes(world.project).await.unwrap(), Vec::new());
+
+    ha_goal(&world, 50).await;
+
+    let project = catalog.project(world.project).await.unwrap();
+    let [goal] = project.goals.as_slice() else { panic!("{:#?}", project.goals) };
+    assert!(matches!(goal.goal, GoalSpec::FrameCount { goal_frames: 50, .. }), "{goal:#?}");
+    let progress = world.library.project_progress(world.project).await.unwrap();
+    assert_eq!(progress.goals.len(), 1, "the new goal reads at once: {progress:#?}");
+
+    // A second change, to the same goal: still no Apply.
+    let target_id = project.subjects[0].target_id;
+    let changed = [GoalInput {
+        target_id,
+        group_id: None,
+        goal: GoalSpec::FrameCount {
+            channel: Some("Ha".into()),
+            goal_frames: 80,
+            quality_bars: Vec::new(),
+        },
+    }];
+    let project = catalog.set_project_goals(project.id, project.revision, &changed).await.unwrap();
+    assert!(matches!(project.goals[0].goal, GoalSpec::FrameCount { goal_frames: 80, .. }));
+
+    assert_eq!(
+        catalog.project_pending_changes(world.project).await.unwrap(),
+        Vec::new(),
+        "a goal change adds no pending change"
+    );
+    assert_eq!(World::tree(&world.view()), tree, "the View on disk is unchanged");
+    let after = catalog.apply_inputs(world.project).await.unwrap().installed.unwrap();
+    assert_eq!(after.generation, installed.generation, "no new View was installed");
+    assert_eq!(after.basis, installed.basis, "the installed basis is unchanged");
+    let preview = world.library.apply_preview(world.project).await.unwrap();
+    assert!(preview.blockers.is_empty(), "{:#?}", preview.blockers);
+}
+
+// ── PRJ-AC-17 ────────────────────────────────────────────────────────────────
+
+/// Approve Wrap up's rejected-frames row for `world` and move those frames to
+/// the stand-in OS Trash.
+async fn trash_rejected(world: &World) -> TrashReport {
+    past_clean_up(world).await;
+    let trash = bin(world);
+    let review = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+    let request = TrashRequest {
+        project_id: world.project,
+        digest: review.digest,
+        ticked: vec![TrashGroup::RejectedFrames],
+    };
+    world.library.wrap_up_trash(&request, trash.dyn_trash()).await.unwrap()
+}
+
+/// PRJ-AC-17 (D-W43): once approved trashing completes, a Trashed frame is
+/// held only as Trashed and counts in no goal, total or Home figure, and the
+/// files sit in the OS Trash, not deleted.
+#[tokio::test]
+async fn a_trashed_frame_leaves_sessions_goals_totals_and_home() {
+    let world = world(ViewMode::Symlinks).await;
+    quiet(&world).await;
+    ha_goal(&world, 50).await;
+    world.apply().await;
+    let ha = world.session_of(&world.captures, HA[0]).await;
+    let oiii = world.session_of(&world.captures, OIII[0]).await;
+    let counts = |progress: &ProjectProgress| {
+        let goal = &progress.goals[0];
+        (goal.in_project.frames, goal.captured.frames)
+    };
+    let before = world.library.project_progress(world.project).await.unwrap();
+    assert_eq!(counts(&before), (2, 2), "both Ha frames count first: {before:#?}");
+    let held_before = world.library.project_inputs(world.project).await.unwrap().held_frames;
+    assert_eq!(held_before.len(), 4, "{held_before:#?}");
+
+    world.mark(&ha, Quality::Unusable).await;
+    world.apply().await;
+    let report = trash_rejected(&world).await;
+
+    let moved: Vec<PathBuf> = report.moved.iter().map(|path| path.to_path_buf().unwrap()).collect();
+    assert_eq!(moved.len(), 2, "{report:#?}");
+    assert!(report.refused.is_empty(), "{report:#?}");
+    for light in HA {
+        assert!(!world.light(light).exists(), "{light} left its place");
+        assert!(moved.contains(&world.light(light)), "{light} went to the OS Trash: {report:#?}");
+        let asset = world.asset_at(&world.captures, light).await;
+        assert_eq!(asset.availability, Availability::Trashed, "{light}");
+    }
+    assert!(world.light(OIII[0]).exists(), "the OIII frames stay");
+
+    let after = world.library.project_progress(world.project).await.unwrap();
+    assert_eq!(counts(&after), (0, 0), "the Trashed frames count in no goal: {after:#?}");
+    let held = world.library.project_inputs(world.project).await.unwrap();
+    let state_of = |id: Uuid| {
+        held.held_frames.iter().find(|frame| frame.asset_id == id).map(|frame| frame.state)
+    };
+    for light in HA {
+        let id = world.asset_at(&world.captures, light).await.id;
+        assert_eq!(state_of(id), Some(HeldFrameState::Trashed), "{light}: {:#?}", held.held_frames);
+    }
+    for light in OIII {
+        let id = world.asset_at(&world.captures, light).await.id;
+        assert_eq!(state_of(id), Some(HeldFrameState::Resolved), "{light}");
+    }
+    let members: Vec<Uuid> = held.desired.sessions.iter().map(|member| member.session_id).collect();
+    assert!(members.contains(&oiii.id), "{members:?}");
+    let home = world.library.home_dashboard(&tonight()).await.unwrap();
+    let [project] = home.projects.as_slice() else { panic!("{:#?}", home.projects) };
+    let goal = &project.goals[0];
+    assert_eq!((goal.in_project.frames, goal.captured.frames), (0, 0), "Home counts: {goal:#?}");
+    assert!(!home.new_sessions.not_in_project.iter().any(|row| row.session.session.id == ha.id));
+}
+
+// ── Membership helpers (PRJ-AC-12, PRJ-AC-47) ────────────────────────────────
+
+/// The shared Apply world without its hand-made group: the membership writer
+/// makes the groups.
+async fn open_world() -> World {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+    world.catalog().remove_project_group(world.project, revision, world.group).await.unwrap();
+    world
+}
+
+async fn desired_of(world: &World, project: Uuid) -> ProjectDesired {
+    world.catalog().project_desired(project).await.unwrap()
+}
+
+async fn add_to(world: &World, project: Uuid, sessions: &[Uuid]) -> ProjectDesired {
+    let revision = desired_of(world, project).await.revision;
+    let mut adds = Vec::new();
+    for id in sessions {
+        let target_id = world.catalog().session_current_target(*id).await.unwrap().unwrap();
+        adds.push(SessionToAdd { session_id: *id, expected: None, target_id });
+    }
+    world.library.add_project_sessions(project, revision, &adds, None).await.unwrap()
+}
+
+/// Record the session's framing as intake would have split it.
+async fn frame(world: &World, session: Uuid, framing: &SessionFraming) {
+    world
+        .sql(
+            "UPDATE sessions SET framing = ?2 WHERE id = ?1",
+            &[&session.to_string(), &serde_json::to_string(framing).unwrap()],
+        )
+        .await;
+}
+
+fn framing_at(anchor: Uuid, ra_deg: f64, dec_deg: f64, ordinal: u32) -> SessionFraming {
+    SessionFraming {
+        ordinal,
+        anchor_asset_id: anchor,
+        ra_deg,
+        dec_deg,
+        rotator_deg: Some(10.0),
+        sky_angle_deg: None,
+        field: Some(FieldOfView { width_deg: 3.0, height_deg: 2.0 }),
+        label: None,
+        split_limits: SplitLimits::default(),
+    }
+}
+
+/// Confirm the session at `path` on `target` and the world's rig, admissible
+/// to join, framed at (`ra_deg`, `dec_deg`) as intake framing `ordinal`.
+async fn prepared(world: &World, path: &str, target: Uuid, pointing: (f64, f64, u32)) -> Session {
+    let expected = |session: &Session| ExpectedSession {
+        session_id: session.id,
+        grouping_revision: session.grouping_revision,
+        decision_revision: session.decision_revision,
+    };
+    let session = world.session_of(&world.captures, path).await;
+    world.catalog().associate_target(&[expected(&session)], target).await.unwrap();
+    let session = world.session_of(&world.captures, path).await;
+    world.catalog().confirm_equipment(&[expected(&session)], world.rig).await.unwrap();
+    let session = world.admissible(path).await;
+    let (ra_deg, dec_deg, ordinal) = pointing;
+    frame(world, session.id, &framing_at(session.asset_ids[0], ra_deg, dec_deg, ordinal)).await;
+    session
+}
+
+fn group_of(desired: &ProjectDesired, session: Uuid) -> Uuid {
+    desired.sessions.iter().find(|member| member.session_id == session).unwrap().group_id
+}
+
+fn subjects_of(desired: &ProjectDesired, group: Uuid) -> Vec<Uuid> {
+    desired.groups.iter().find(|held| held.id == group).unwrap().subject_ids.clone()
+}
+
+/// The capture keys a session holds in `desired`.
+fn captures_of(desired: &ProjectDesired, session: Uuid) -> Vec<Uuid> {
+    let mut keys: Vec<Uuid> = desired
+        .captures
+        .iter()
+        .filter(|capture| capture.session_id == session)
+        .map(|capture| capture.capture_key)
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// A galaxy the world does not have, with `aliases` besides its designation.
+fn galaxy(designation: &str, aliases: &[&str], ra_deg: f64, dec_deg: f64) -> TargetCandidate {
+    let alias = |text: &str, kind: &str| TargetAlias {
+        text: text.into(),
+        normalized: text.to_lowercase(),
+        kind: kind.into(),
+        provenance: Provenance::User,
+    };
+    TargetCandidate {
+        id: Uuid::new_v4(),
+        designation: designation.into(),
+        aliases: std::iter::once(alias(designation, "designation"))
+            .chain(aliases.iter().map(|text| alias(text, "alias")))
+            .collect(),
+        common_name: None,
+        object_type: "galaxy".into(),
+        coordinates: Some(SkyCoordinates { ra_deg, dec_deg, frame: "ICRS".into() }),
+        provenance: Provenance::User,
+        provider_id: None,
+        angular_size: None,
+        catalogues: Vec::new(),
+    }
+}
+
+// ── PRJ-AC-47 ────────────────────────────────────────────────────────────────
+
+/// PRJ-AC-47 (D-W95, D-W107): two sessions of one night that intake split by
+/// framing, added to a Project, each join the group of their own framing as a
+/// whole session; moving one between groups moves every frame of it, and the
+/// move names sessions only, so no frame goes alone.
+#[tokio::test]
+async fn intake_split_sessions_join_their_framing_groups_whole() {
+    let world = open_world().await;
+    let second = "2026-10-12/Ha_framing2_001.fits";
+    let third = "2026-10-12/Ha_framing2_002.fits";
+    let mut frames = lights();
+    for path in [second, third] {
+        frames.push((path.into(), meta("LIGHT", Some("Ha"), 300.0, 200.0, "2026-10-12")));
+    }
+    scan(&world.library, &world.captures, &world.captures.path.to_path_buf().unwrap(), &frames)
+        .await;
+    let ngc = world.catalog().project(world.project).await.unwrap().subjects[0].target_id;
+    let framing_1 = prepared(&world, HA[0], ngc, (314.0, 44.3, 1)).await;
+    let framing_2 = prepared(&world, second, ngc, (316.5, 44.3, 2)).await;
+    assert_eq!(framing_2.asset_ids.len(), 2, "the split session holds both its frames");
+    assert_ne!(framing_1.id, framing_2.id, "one night, two sessions");
+
+    let added = add_to(&world, world.project, &[framing_1.id, framing_2.id]).await;
+
+    let (first_group, second_group) =
+        (group_of(&added, framing_1.id), group_of(&added, framing_2.id));
+    assert_ne!(first_group, second_group, "each framing has its own group");
+    assert_eq!(added.groups.len(), 2, "{:#?}", added.groups);
+    for session in [&framing_1, &framing_2] {
+        assert_eq!(
+            captures_of(&added, session.id).len(),
+            session.asset_ids.len(),
+            "the session joined whole: {:#?}",
+            added.captures
+        );
+    }
+
+    let moved = world
+        .catalog()
+        .move_project_sessions(world.project, added.revision, &[framing_2.id], first_group)
+        .await
+        .unwrap();
+    assert_eq!(group_of(&moved, framing_2.id), first_group);
+    assert_eq!(group_of(&moved, framing_1.id), first_group);
+    assert_eq!(
+        captures_of(&moved, framing_2.id),
+        captures_of(&added, framing_2.id),
+        "every frame of the session moved with it"
+    );
+    assert_eq!(captures_of(&moved, framing_1.id), captures_of(&added, framing_1.id));
+    assert!(
+        moved.captures.iter().all(|capture| moved.sessions.iter().any(|member| {
+            member.session_id == capture.session_id && member.group_id == first_group
+        })),
+        "a frame is in the group of its session and no other: {:#?}",
+        moved.captures
+    );
+    assert_eq!(moved.groups.len(), 1, "the emptied framing group went");
+}
+
+// ── PRJ-AC-12 ────────────────────────────────────────────────────────────────
+
+/// PRJ-AC-12 (D-W9, D-W95): a Project of NGC 7000 and M 81, far apart, with
+/// M 82 held as an alias of the M 81 Target: each subject has its own goals
+/// per channel, the two subjects' sessions sit in different groups, and the
+/// sessions confirmed as M 81 count under M 81 and nowhere else. Subject-
+/// specific framing comes from astro_plan-9jz97 (#2433).
+#[tokio::test]
+async fn two_far_apart_subjects_keep_their_own_goals_groups_and_sessions() {
+    let world = open_world().await;
+    let catalog = world.catalog();
+    let ngc = catalog.project(world.project).await.unwrap().subjects[0].target_id;
+    let m81 = catalog
+        .save_target(&galaxy("M 81", &["M 82"], 148.89, 69.07), None)
+        .await
+        .unwrap()
+        .candidate;
+    assert!(
+        m81.aliases.iter().any(|alias| alias.text == "M 82"),
+        "M 82 is recorded on the M 81 Target; no separate record exists: {:#?}",
+        m81.aliases
+    );
+    let m81 = m81.id;
+    let ngc_ha = prepared(&world, HA[0], ngc, (314.0, 44.3, 1)).await;
+    let m81_oiii = prepared(&world, OIII[0], m81, (148.89, 69.07, 1)).await;
+    let m81_ha = prepared(&world, HA_GAIN_0, m81, (148.89, 69.07, 1)).await;
+    let project = catalog
+        .create_project(&ProjectInput {
+            name: "Two subjects".into(),
+            notes: None,
+            subjects: vec![
+                SubjectInput { target_id: ngc, name: None },
+                SubjectInput { target_id: m81, name: None },
+            ],
+            rig_ids: vec![world.rig],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let frames = |target_id: Uuid, channel: &str, goal_frames: u64| GoalInput {
+        target_id,
+        group_id: None,
+        goal: GoalSpec::FrameCount {
+            channel: Some(channel.into()),
+            goal_frames,
+            quality_bars: Vec::new(),
+        },
+    };
+    let goals = [frames(ngc, "Ha", 50), frames(m81, "OIII", 20), frames(m81, "Ha", 10)];
+    catalog.set_project_goals(project.id, project.revision, &goals).await.unwrap();
+
+    let held = add_to(&world, project.id, &[ngc_ha.id, m81_oiii.id, m81_ha.id]).await;
+
+    let (ngc_group, m81_group) = (group_of(&held, ngc_ha.id), group_of(&held, m81_oiii.id));
+    assert_ne!(ngc_group, m81_group, "far-apart subjects sit in different groups");
+    assert_eq!(group_of(&held, m81_ha.id), m81_group, "M 81's sessions share its group");
+    assert_eq!(subjects_of(&held, ngc_group), [ngc]);
+    assert_eq!(subjects_of(&held, m81_group), [m81]);
+
+    let progress = world.library.project_progress(project.id).await.unwrap();
+    let tally = |subject: Uuid, channel: &str| {
+        let goal = progress
+            .goals
+            .iter()
+            .find(|goal| {
+                goal.goal.subject_id == subject_id_of(&project, subject)
+                    && goal.goal.goal.channel() == Some(channel)
+            })
+            .unwrap_or_else(|| panic!("no {channel} goal for {subject}: {progress:#?}"));
+        (goal.in_project.frames, goal.captured.frames)
+    };
+    assert_eq!(progress.goals.len(), 3, "each subject keeps its own goals: {progress:#?}");
+    assert_eq!(tally(ngc, "Ha"), (2, 2), "NGC 7000's Ha counts its own session only");
+    assert_eq!(tally(m81, "OIII"), (2, 2), "the M 81 sessions count under M 81");
+    assert_eq!(tally(m81, "Ha"), (1, 1), "M 81's Ha is not NGC 7000's");
+}
+
+/// The subject id of `target` in `project`.
+fn subject_id_of(project: &Project, target: Uuid) -> Uuid {
+    project
+        .subjects
+        .iter()
+        .find(|subject| subject.target_id == target)
+        .unwrap_or_else(|| panic!("no subject on {target}: {project:#?}"))
+        .id
+}
+
+// ── Wrap up fixtures (PRJ-AC-16, PV-PRJ-SC-06) ───────────────────────────────
+
+/// A second open Project on `world`'s library with its target, rig and
+/// processing location, as its own [`World`], holding `light`'s session and
+/// Applied, so its View places that session's frames.
+async fn other_project(world: &World, name: &str, light: &str) -> World {
+    other_project_in(world, name, light, ViewMode::Copies).await
+}
+
+/// [`other_project`] with its View in `mode`.
+async fn other_project_in(world: &World, name: &str, light: &str, mode: ViewMode) -> World {
+    let catalog = world.catalog();
+    let target_id = catalog.project(world.project).await.unwrap().subjects[0].target_id;
+    let other = catalog
+        .create_project(&ProjectInput {
+            name: name.into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id, name: None }],
+            rig_ids: vec![world.rig],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let parent = serde_json::to_string(&NativePath::from_path(&world.parent)).unwrap();
+    let mode = serde_json::to_value(mode).unwrap().as_str().unwrap().to_owned();
+    world
+        .sql(
+            "UPDATE projects SET processing_parent = ?2, view_mode = ?3 WHERE id = ?1",
+            &[&other.id.to_string(), &parent, &mode],
+        )
+        .await;
+    let session = world.session_of(&world.captures, light).await.id;
+    let expected = catalog.project_desired(other.id).await.unwrap().revision;
+    let adds = [SessionToAdd {
+        session_id: session,
+        expected: None,
+        target_id: catalog.session_current_target(session).await.unwrap().unwrap(),
+    }];
+    world.library.add_project_sessions(other.id, expected, &adds, None).await.unwrap();
+    let other = World {
+        temp: tempfile::tempdir().unwrap(),
+        db: world.db.clone(),
+        library: Arc::clone(&world.library),
+        captures: world.captures.clone(),
+        calibration: world.calibration.clone(),
+        parent: world.parent.clone(),
+        project: other.id,
+        group: Uuid::new_v4(),
+        rig: world.rig,
+    };
+    let preview = other.preview().await;
+    other.library.apply(&World::request(&preview), &Unattended).await.unwrap();
+    other
+}
+
+/// Pass `world`'s Clean up and an empty Trash step.
+async fn skip_trash(world: &World) {
+    past_clean_up(world).await;
+    let trash = bin(world);
+    let review = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+    let request =
+        TrashRequest { project_id: world.project, digest: review.digest, ticked: Vec::new() };
+    world.library.wrap_up_trash(&request, trash.dyn_trash()).await.unwrap();
+}
+
+/// Close `world`'s Project without archiving.
+async fn close(world: &World) {
+    skip_trash(world).await;
+    let desired_revision =
+        world.library.wrap_up_status(world.project).await.unwrap().desired_revision;
+    let request = CloseRequest { project_id: world.project, desired_revision, archive: None };
+    let report = world.library.close_project(&request, bin(world).dyn_trash(), &Unattended).await;
+    assert_eq!(report.unwrap().lifecycle, ProjectLifecycle::Closed);
+}
+
+/// Close `world`'s Project with Archive to a new Captures location, moving
+/// its sessions there and repointing its kept View; the location's root.
+async fn archive(world: &World) -> PathBuf {
+    archive_selecting(world, |_| true).await.1
+}
+
+/// [`archive`] moving only the offered sessions `select` accepts; the
+/// location and its root.
+async fn archive_selecting(
+    world: &World,
+    select: impl Fn(&ArchiveSessionOffer) -> bool,
+) -> (Location, PathBuf) {
+    skip_trash(world).await;
+    let root = world.temp.path().join("Archive-T7");
+    fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
+    let location = world
+        .library
+        .register_location(
+            NativePath::from_path(&root),
+            "Archive-T7".into(),
+            LocationRole::Captures,
+        )
+        .await
+        .unwrap();
+    let review = world.library.wrap_up_archive_review(world.project, location.id).await.unwrap();
+    let sessions: Vec<Uuid> = review
+        .sessions
+        .iter()
+        .filter(|offer| select(offer))
+        .map(|offer| offer.session_id)
+        .collect();
+    let desired_revision =
+        world.library.wrap_up_status(world.project).await.unwrap().desired_revision;
+    let request = CloseRequest {
+        project_id: world.project,
+        desired_revision,
+        archive: Some(ArchiveSelection {
+            destination: location.id,
+            sessions,
+            digest: review.digest,
+            originals: ArchiveOriginals::Trash,
+        }),
+    };
+    let report = world.library.close_project(&request, bin(world).dyn_trash(), &Unattended).await;
+    assert_eq!(report.unwrap().lifecycle, ProjectLifecycle::Archived);
+    (location, root)
+}
+
+/// PRJ-AC-16's world at the Trash step: `world`'s Project holds the HA,
+/// OIII and gain 0 sessions, all library-Unusable. An open Project "Sadr
+/// region" has the HA frames in its View, "Pelican" is Closed with the gain 0
+/// frame in its kept View and "Veil" is Archived with the OIII frames.
+struct RejectedFixture {
+    world: World,
+    archive_root: PathBuf,
+    /// Held so the Archive location's directory outlives the fixture.
+    _archived: World,
+}
+
+#[allow(clippy::cognitive_complexity, reason = "one scenario: four Projects around the Trash step")]
+async fn rejected_fixture() -> RejectedFixture {
+    let world = world(ViewMode::Symlinks).await;
+    world.hold(HA_GAIN_0).await;
+    world.apply().await;
+    let _open = other_project(&world, "Sadr region", HA[0]).await;
+    let closed = other_project(&world, "Pelican", HA_GAIN_0).await;
+    close(&closed).await;
+    // Archive moves only sessions no open Project holds: this Project lets go
+    // of the OIII session while Veil archives it, then takes it back.
+    let ha = world.session_of(&world.captures, HA[0]).await;
+    let gain = world.session_of(&world.captures, HA_GAIN_0).await;
+    let oiii = world.session_of(&world.captures, OIII[0]).await;
+    let archived = other_project(&world, "Veil", OIII[0]).await;
+    let ids = [world.project.to_string(), oiii.id.to_string()];
+    for sql in [
+        "DELETE FROM project_capture_copies WHERE project_id = ?1 AND capture_key IN \
+         (SELECT capture_key FROM project_captures WHERE project_id = ?1 AND session_id = ?2)",
+        "DELETE FROM project_captures WHERE project_id = ?1 AND session_id = ?2",
+        "DELETE FROM project_sessions WHERE project_id = ?1 AND session_id = ?2",
+    ] {
+        world.sql(sql, &[&ids[0], &ids[1]]).await;
+    }
+    world.bump().await;
+    world.apply().await;
+    let archive_root = archive(&archived).await;
+    let expected = world.catalog().project_desired(world.project).await.unwrap().revision;
+    let adds = [SessionToAdd {
+        session_id: oiii.id,
+        expected: None,
+        target_id: world.catalog().session_current_target(oiii.id).await.unwrap().unwrap(),
+    }];
+    world.library.add_project_sessions(world.project, expected, &adds, None).await.unwrap();
+    for session in [&ha, &oiii, &gain] {
+        world.mark(session, Quality::Unusable).await;
+    }
+    world.apply().await;
+    past_clean_up(&world).await;
+    RejectedFixture { world, archive_root, _archived: archived }
+}
+
+// ── PRJ-AC-16 ────────────────────────────────────────────────────────────────
+
+/// PRJ-AC-16 (D-W43, D-W79, D-W80, D-W97): the rejected-frames offer counts
+/// the remaining library-Unusable frames, including those of the Closed and
+/// the Archived Project (the archive's copies), and lists each frame an open
+/// Project's View places as not selectable, naming that Project alone.
+#[tokio::test]
+async fn the_rejected_frames_offer_spans_closed_and_archived_and_refuses_an_open_view() {
+    let RejectedFixture { world, archive_root, _archived } = Box::pin(rejected_fixture()).await;
+
+    let review = world.library.trash_review(world.project, bin(&world).dyn_trash()).await.unwrap();
+
+    let rejected = group(&review, TrashGroup::RejectedFrames);
+    let offered: Vec<PathBuf> = rejected
+        .items
+        .iter()
+        .flat_map(|item| &item.files)
+        .map(|path| path.to_path_buf().unwrap())
+        .collect();
+    assert_eq!(
+        offered.len(),
+        3,
+        "N = 3: the gain 0 frame and the two archived OIII: {rejected:#?}"
+    );
+    let closed_frame = world.light(HA_GAIN_0);
+    assert!(
+        offered.contains(&closed_frame),
+        "the Closed Project's frame is offered: {rejected:#?}"
+    );
+    let archived = offered.iter().filter(|path| path.starts_with(&archive_root)).count();
+    assert_eq!(archived, 2, "the Archived Project's frames are offered at their archive path");
+    let size: u64 = offered.iter().map(|path| fs::metadata(path).unwrap().len()).sum();
+    assert_eq!(rejected.size_bytes, size, "the size is the three frames: {rejected:#?}");
+    assert!(!rejected.preselected, "a rejected frame is never preselected");
+
+    assert_eq!(rejected.refused.len(), 2, "{rejected:#?}");
+    let mut refused: Vec<PathBuf> =
+        rejected.refused.iter().map(|refusal| refusal.path.to_path_buf().unwrap()).collect();
+    refused.sort();
+    let mut expected: Vec<PathBuf> = HA.iter().map(|light| world.light(light)).collect();
+    expected.sort();
+    assert_eq!(refused, expected, "the open Project's frames are not selectable");
+    for refusal in &rejected.refused {
+        assert_eq!(refusal.reason.code, ReasonCode::InProjectView, "{refusal:#?}");
+        assert!(refusal.reason.detail.contains("Sadr region"), "{refusal:#?}");
+        assert!(!refusal.reason.detail.contains("Pelican"), "{refusal:#?}");
+        assert!(!refusal.reason.detail.contains("Veil"), "{refusal:#?}");
+    }
+}
+
+// ── PV-PRJ-SC-06 ─────────────────────────────────────────────────────────────
+
+/// Every file below `root`, relative, sorted.
+fn files_below(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let kind = fs::symlink_metadata(&path).unwrap().file_type();
+            if kind.is_dir() {
+                pending.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// PV-PRJ-SC-06 (D-W43): in the trash fixture, approving the rejected
+/// frames sends zero refused frames to the OS Trash and permanently deletes
+/// no file: every frame ends in its place or in the bin, and the bin holds
+/// exactly the offered ones.
+#[tokio::test]
+async fn approved_trashing_moves_no_refused_frame_and_deletes_nothing() {
+    let RejectedFixture { world, _archived: archived, .. } = Box::pin(rejected_fixture()).await;
+    let trash = bin(&world);
+    let review = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+    let rejected = group(&review, TrashGroup::RejectedFrames);
+    let offered: Vec<PathBuf> = rejected
+        .items
+        .iter()
+        .flat_map(|item| &item.files)
+        .map(|path| path.to_path_buf().unwrap())
+        .collect();
+    let refused: Vec<PathBuf> =
+        rejected.refused.iter().map(|refusal| refusal.path.to_path_buf().unwrap()).collect();
+    assert_eq!((offered.len(), refused.len()), (3, 2), "{rejected:#?}");
+    let roots =
+        [world.temp.path(), archived.temp.path()].map(|root| fs::canonicalize(root).unwrap());
+    let tree = || roots.iter().flat_map(|root| files_below(root)).collect::<Vec<PathBuf>>();
+    let before = tree();
+
+    let request = TrashRequest {
+        project_id: world.project,
+        digest: review.digest,
+        ticked: vec![TrashGroup::RejectedFrames],
+    };
+    let report = world.library.wrap_up_trash(&request, trash.dyn_trash()).await.unwrap();
+
+    let mut moved: Vec<PathBuf> =
+        report.moved.iter().map(|path| path.to_path_buf().unwrap()).collect();
+    moved.sort();
+    let mut expected = offered.clone();
+    expected.sort();
+    assert_eq!(moved, expected, "exactly the offered frames moved: {report:#?}");
+    assert!(report.refused.is_empty(), "{report:#?}");
+    let mut in_bin = trash.moved();
+    in_bin.sort();
+    assert_eq!(in_bin, expected, "the OS Trash took what the report names");
+    for path in &refused {
+        assert!(path.exists(), "{} stayed in place", path.display());
+        assert!(!in_bin.contains(path), "{} never reached the OS Trash", path.display());
+        let asset = world
+            .asset_at(
+                &world.captures,
+                &path
+                    .strip_prefix(world.captures.path.to_path_buf().unwrap())
+                    .unwrap()
+                    .to_string_lossy(),
+            )
+            .await;
+        assert_eq!(asset.availability, Availability::Available, "{}", path.display());
+    }
+    let after = tree();
+    let lost: Vec<&PathBuf> = before.iter().filter(|path| !after.contains(path)).collect();
+    assert_eq!(lost.len(), expected.len(), "only the moved frames left their place: {lost:#?}");
+    for path in lost {
+        assert!(expected.contains(path), "{} was deleted outright", path.display());
+    }
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "every moved frame is in the bin, so no file is gone for good"
+    );
+}
+
+// ── PRJ-AC-43 ────────────────────────────────────────────────────────────────
+
+/// The flat each session of `basis` is calibrated with, by session.
+fn flats(basis: &ProjectBasis) -> BTreeMap<Uuid, SettledPin> {
+    basis
+        .groups
+        .iter()
+        .flat_map(|group| &group.sessions)
+        .map(|session| (session.session_id, session.calibration.flat.clone()))
+        .collect()
+}
+
+/// Each held session's group name and placement, by session.
+fn placements(desired: &ProjectDesired) -> BTreeMap<Uuid, (String, SessionPlacement)> {
+    desired
+        .sessions
+        .iter()
+        .map(|member| {
+            let group = desired.groups.iter().find(|group| group.id == member.group_id).unwrap();
+            (member.session_id, (group.name.as_str().to_owned(), member.placement))
+        })
+        .collect()
+}
+
+/// PRJ-AC-43 (D-W96, D-W97, D-W112): Duplicate of a Closed Project with two
+/// groups, goals, notes and settings, every item ticked, makes a new open
+/// Project with the same sessions in the same groups, goals, notes and
+/// settings; it has no View and copies no file, uses the flats a session was
+/// reassigned after Close while P's snapshot keeps the old ones, shows no
+/// "Duplicated from" note, and editing it never changes P.
+#[tokio::test]
+async fn duplicating_a_closed_project_keeps_its_shape_and_uses_the_new_flats() {
+    let world = world(ViewMode::Symlinks).await;
+    let catalog = world.catalog();
+    let ha = world.session_of(&world.captures, HA[0]).await;
+    let oiii = world.session_of(&world.captures, OIII[0]).await;
+    let project = catalog.project(world.project).await.unwrap();
+    let project = catalog
+        .update_project(project.id, project.revision, PROJECT, Some("season 1"))
+        .await
+        .unwrap();
+    let goals = [ha_oiii(project.subjects[0].target_id)];
+    let project = catalog.set_project_goals(project.id, project.revision, &goals[0]).await.unwrap();
+    let desired = catalog.project_desired(project.id).await.unwrap();
+    let mut settings = desired.settings.clone();
+    settings.keywords = Some(GroupKeywords::new("SET", "TILE").unwrap());
+    let desired = world
+        .library
+        .set_project_view_settings(project.id, desired.revision, &settings)
+        .await
+        .unwrap();
+    let split = world
+        .library
+        .split_project_group(project.id, desired.revision, world.group, &[oiii.id], None)
+        .await
+        .unwrap();
+    assert_eq!(split.groups.len(), 2, "P has two groups: {:#?}", split.groups);
+    world.apply().await;
+    close(&world).await;
+
+    let snapshot = world.library.closed_snapshot(world.project).await.unwrap().unwrap();
+    let old_flats = flats(&snapshot.basis);
+    let new_pin = world.raw_set(OIII_FLATS[0], "2026-10-13").await;
+    world.pin(ha.id, "flat", &new_pin).await;
+    let roots = [world.temp.path()].map(|root| fs::canonicalize(root).unwrap());
+    let tree = || roots.iter().flat_map(|root| files_below(root)).collect::<Vec<PathBuf>>();
+    let files_before = tree();
+    let source = catalog.project_desired(world.project).await.unwrap();
+    let source_project = catalog.project(world.project).await.unwrap();
+
+    let request = DuplicateRequest {
+        project_id: world.project,
+        name: "NGC 7000 · 2".into(),
+        sessions: vec![ha.id, oiii.id],
+        goals: true,
+        notes: true,
+        settings: true,
+    };
+    let duplicate = world.library.duplicate_project(&request).await.unwrap();
+
+    assert_ne!(duplicate.id, world.project);
+    assert_eq!(duplicate.lifecycle, ProjectLifecycle::Open);
+    assert_eq!(duplicate.notes, source_project.notes, "the notes carry over as they are");
+    assert!(
+        !duplicate.notes.as_deref().unwrap_or_default().contains("Duplicated from"),
+        "no provenance note: {duplicate:#?}"
+    );
+    let specs =
+        |goals: &[ProjectGoal]| goals.iter().map(|goal| goal.goal.clone()).collect::<Vec<_>>();
+    assert_eq!(specs(&duplicate.goals), specs(&source_project.goals), "the same goals");
+    let copied = catalog.project_desired(duplicate.id).await.unwrap();
+    assert_eq!(copied.lifecycle, ProjectLifecycle::Open);
+    assert_eq!(copied.settings, source.settings, "the same settings");
+    assert_eq!(copied.groups.len(), 2, "{:#?}", copied.groups);
+    assert_eq!(placements(&copied), placements(&source), "the same sessions in the same groups");
+    assert!(
+        copied.groups.iter().all(|group| source.groups.iter().all(|held| held.id != group.id)),
+        "fresh group ids, no link to P"
+    );
+    assert_eq!(copied.captures.len(), source.captures.len(), "the same captures");
+    assert!(
+        catalog.apply_inputs(duplicate.id).await.unwrap().installed.is_none(),
+        "no View until its first Apply"
+    );
+    assert!(!world.parent.join("NGC 7000 · 2").exists(), "no Project folder yet");
+    assert_eq!(tree(), files_before, "no file was copied or moved");
+
+    let now = flats(&catalog.apply_inputs(duplicate.id).await.unwrap().basis);
+    assert_ne!(now[&ha.id], old_flats[&ha.id], "the duplicate uses the new flats");
+    assert_eq!(now[&oiii.id], old_flats[&oiii.id], "an untouched session keeps its flats");
+    let still = world.library.closed_snapshot(world.project).await.unwrap().unwrap();
+    assert_eq!(flats(&still.basis), old_flats, "P's snapshot keeps the old flats");
+
+    // Editing the duplicate never changes P.
+    let copy = catalog.project(duplicate.id).await.unwrap();
+    let edited = catalog
+        .update_project(copy.id, copy.revision, "NGC 7000 · 2 (edited)", Some("season 2"))
+        .await
+        .unwrap();
+    catalog.set_project_goals(edited.id, edited.revision, &[]).await.unwrap();
+    let desired = catalog.project_desired(duplicate.id).await.unwrap();
+    world
+        .library
+        .rename_project_group(duplicate.id, desired.revision, desired.groups[0].id, "Renamed")
+        .await
+        .unwrap();
+    assert_eq!(catalog.project(world.project).await.unwrap(), source_project, "P is unchanged");
+    assert_eq!(catalog.project_desired(world.project).await.unwrap(), source);
+    assert_eq!(world.library.closed_snapshot(world.project).await.unwrap().unwrap(), still);
+}
+
+// ── PRJ-AC-27 ────────────────────────────────────────────────────────────────
+
+/// PRJ-AC-27 (D-W69, D-W97, D-W100): a Project whose Archive moved S1 and S3
+/// (S2 stays where an open Project holds it) reads Archived and takes no
+/// edit or Reopen. Duplicate makes an open Project holding S1 and S3 at their
+/// archive paths, and its first Apply needs the archive location online.
+#[tokio::test]
+async fn an_archived_project_duplicates_onto_its_archive_paths_and_needs_them_online() {
+    let world = world(ViewMode::Symlinks).await;
+    world.hold(HA_GAIN_0).await;
+    world.apply().await;
+    let s1 = world.session_of(&world.captures, HA[0]).await.id;
+    let s2 = world.session_of(&world.captures, OIII[0]).await.id;
+    let s3 = world.session_of(&world.captures, HA_GAIN_0).await.id;
+    let _holder = other_project(&world, "Holds S2", OIII[0]).await;
+
+    let (archive, archive_root) = archive_selecting(&world, |offer| offer.kept_by.is_empty()).await;
+
+    let status = world.library.wrap_up_status(world.project).await.unwrap();
+    assert_eq!(status.lifecycle, ProjectLifecycle::Archived, "it reads Archived");
+    let reopen =
+        world.library.reopen_wrap_up_step(world.project, WrapUpStep::Archive).await.unwrap_err();
+    assert!(matches!(reopen, LibraryError::InvalidInput(_)), "no Reopen: {reopen}");
+    let project = world.catalog().project(world.project).await.unwrap();
+    let edit = world.catalog().update_project(project.id, project.revision, "Renamed", None).await;
+    assert!(edit.is_err(), "an Archived Project takes no edit");
+    let archived: Vec<Uuid> = world
+        .catalog()
+        .location_assets(archive.id)
+        .await
+        .unwrap()
+        .iter()
+        .map(|asset| asset.id)
+        .collect();
+    assert_eq!(archived.len(), 3, "S1's two frames and S3's one moved: {archived:#?}");
+
+    let request = DuplicateRequest {
+        project_id: world.project,
+        name: "NGC 7000 · 2".into(),
+        sessions: vec![s1, s3],
+        goals: true,
+        notes: true,
+        settings: true,
+    };
+    let duplicate = world.library.duplicate_project(&request).await.unwrap();
+    assert_eq!(duplicate.lifecycle, ProjectLifecycle::Open);
+    let copy = world.library.project_inputs(duplicate.id).await.unwrap();
+    let members: Vec<Uuid> = copy.desired.sessions.iter().map(|member| member.session_id).collect();
+    assert!(
+        members.contains(&s1) && members.contains(&s3) && !members.contains(&s2),
+        "{members:?}"
+    );
+    assert_eq!(copy.held_frames.len(), 3, "{:#?}", copy.held_frames);
+    for frame in &copy.held_frames {
+        assert!(archived.contains(&frame.asset_id), "held at its archive path: {frame:#?}");
+    }
+
+    let online = world.library.apply_preview(duplicate.id).await.unwrap();
+    assert!(
+        !online
+            .blockers
+            .iter()
+            .any(|blocker| matches!(blocker, ApplyBlocker::OriginalOffline { .. })),
+        "with the archive online nothing is offline: {:#?}",
+        online.blockers
+    );
+    let away = archive_root.with_file_name("Archive-T7 (unmounted)");
+    fs::rename(&archive_root, &away).unwrap();
+    world
+        .catalog()
+        .mark_location_unavailable(archive.id, Availability::Offline, "the archive drive is gone")
+        .await
+        .unwrap();
+
+    let preview = world.library.apply_preview(duplicate.id).await.unwrap();
+    let offline: Vec<Uuid> = preview
+        .blockers
+        .iter()
+        .filter_map(|blocker| match blocker {
+            ApplyBlocker::OriginalOffline { location_id, .. } => Some(*location_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(offline, vec![archive.id; 3], "{:#?}", preview.blockers);
+    let refused = world.library.apply(&World::request(&preview), &Unattended).await.unwrap_err();
+    assert!(
+        matches!(refused, LibraryError::InvalidInput(ref message) if message.contains("offline")),
+        "{refused}"
+    );
+    assert!(
+        world.catalog().apply_inputs(duplicate.id).await.unwrap().installed.is_none(),
+        "the first Apply changed nothing"
+    );
+}
+
+// ── PV-PRJ-SC-05 ─────────────────────────────────────────────────────────────
+
+/// The Apply world's one Project as Home and the Projects list carry it: the
+/// two must agree on its Next action.
+async fn next_of(world: &World) -> NextAction {
+    let mut home = world.library.home_dashboard(&tonight()).await.unwrap();
+    assert_eq!(home.projects.len(), 1, "{:#?}", home.projects);
+    let project = home.projects.remove(0);
+    let rows = world.library.project_rows(&ProjectQuery::default()).await.unwrap();
+    let [row] = rows.as_slice() else { panic!("one Projects list row: {rows:#?}") };
+    assert_eq!(
+        row.work,
+        Some(ProjectWork { pending_changes: project.pending_changes, next: project.next.clone() }),
+        "the list and Home agree"
+    );
+    project.next
+}
+
+/// PV-PRJ-SC-05 (D-W35): across Home fixtures for each Next state, the Next
+/// action is the first applicable rule of PRJ-FR-18 every time. One Project
+/// starts with every rule true and satisfies them in order, so each state is
+/// read while every later rule still applies.
+#[tokio::test]
+async fn home_next_is_the_first_applicable_rule_in_every_state() {
+    let world = world(ViewMode::Symlinks).await;
+    default_site(&world.library).await;
+    ha_goal(&world, 50).await;
+    let target = world.catalog().project(world.project).await.unwrap().subjects[0].target_id;
+    let canceled = Recorder::default();
+    canceled.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    let preview = world.preview().await;
+    let report = world.library.apply(&World::request(&preview), &canceled).await.unwrap();
+    assert_eq!(report.outcome, Some(ApplyOutcome::Canceled));
+    world
+        .sql(
+            "UPDATE projects SET view_mode = 'copies' WHERE id = ?1",
+            &[&world.project.to_string()],
+        )
+        .await;
+    world.bump().await;
+    let unfinished = ProjectWait::ApplyNotFinished {
+        operation_id: report.operation_id,
+        outcome: ApplyOutcome::Canceled,
+    };
+
+    // Rules 1 to 4 all hold: a candidate session has an Unreviewed frame, the
+    // Apply was canceled, the goal is unmet with a window tonight, and
+    // changes are pending. Rule 1 wins.
+    assert_eq!(
+        next_of(&world).await,
+        NextAction::ReviewNewFrames {
+            frames: 1,
+            context: ReviewContext::ProjectCandidates { project_id: world.project },
+            filter: ReviewFilter::Unreviewed,
+        },
+        "rule 1"
+    );
+
+    quiet(&world).await;
+    assert_eq!(
+        next_of(&world).await,
+        NextAction::WaitsOnUser { step: ProjectStep::View, waits: vec![unfinished] },
+        "rule 2 beats rules 3 and 4"
+    );
+
+    world.apply().await;
+    assert_eq!(
+        next_of(&world).await,
+        NextAction::PlanTonight { target_ids: vec![target] },
+        "rule 3 beats rule 4"
+    );
+
+    // The goal met, the View installed and nothing pending: rule 4, open.
+    ha_goal(&world, 1).await;
+    assert_eq!(next_of(&world).await, NextAction::OpenView, "rule 4 once the View exists");
+
+    world
+        .sql(
+            "UPDATE projects SET view_mode = 'symlinks' WHERE id = ?1",
+            &[&world.project.to_string()],
+        )
+        .await;
+    world.bump().await;
+    let home = world.library.home_dashboard(&tonight()).await.unwrap();
+    let changes = home.projects[0].pending_changes;
+    assert!(changes > 0, "the mode switch is pending");
+    assert_eq!(next_of(&world).await, NextAction::ApplyChanges { changes }, "rule 4, apply");
+
+    // Before the first Apply nothing is pending and no View exists.
+    let fresh = apply_support::world(ViewMode::Symlinks).await;
+    quiet(&fresh).await;
+    assert_eq!(next_of(&fresh).await, NextAction::AddSessions, "rule 4, add sessions");
+}
+
+// ── PRJ-AC-30 ────────────────────────────────────────────────────────────────
+
+/// A location of `role` named `name` holding byte-identical copies of
+/// `lights`, registered after the world's and scanned in before the world's
+/// sessions are held; its root.
+async fn copy_location(
+    world: &World,
+    name: &str,
+    role: LocationRole,
+    lights: &[&str],
+) -> (Location, PathBuf) {
+    let root = world.temp.path().join(name);
+    fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
+    let location = world
+        .library
+        .register_location(NativePath::from_path(&root), name.into(), role)
+        .await
+        .unwrap();
+    let metadata: BTreeMap<String, CaptureMetadata> = lights_metadata();
+    let files: Vec<(String, CaptureMetadata, Vec<u8>)> = lights
+        .iter()
+        .map(|light| {
+            ((*light).to_owned(), metadata[*light].clone(), fs::read(world.light(light)).unwrap())
+        })
+        .collect();
+    apply_support::scan_files(&world.library, &location, &root, &files).await;
+    (location, root)
+}
+
+fn lights_metadata() -> BTreeMap<String, CaptureMetadata> {
+    lights().into_iter().collect()
+}
+
+/// What a frame's record holds: its applicable quality, the Projects and
+/// sessions its copies belong to, and how many copies are online.
+#[derive(Debug, PartialEq)]
+struct FrameRecord {
+    quality: ApplicableQuality,
+    memberships: Vec<Uuid>,
+    available: usize,
+}
+
+/// The record of the frame whose original is the Captures copy at `light`.
+async fn frame_record(world: &World, light: &str) -> FrameRecord {
+    let original = world.asset_at(&world.captures, light).await.id;
+    let basis = world.catalog().trash_basis(world.project).await.unwrap();
+    let frame = basis
+        .frames
+        .iter()
+        .find(|frame| frame.copies.iter().any(|copy| copy.id == original))
+        .unwrap_or_else(|| panic!("{light} has no frame: {:#?}", basis.frames));
+    let session = world.session_of(&world.captures, light).await.id;
+    let (_, held) = world.catalog().project_desired_and_held_frames(world.project).await.unwrap();
+    let mut memberships: Vec<Uuid> =
+        held.iter().filter(|held| held.capture_key == frame.key).map(|_| world.project).collect();
+    memberships.push(session);
+    memberships.sort();
+    FrameRecord {
+        quality: frame.quality,
+        memberships,
+        available: frame
+            .copies
+            .iter()
+            .filter(|copy| copy.availability == Availability::Available)
+            .count(),
+    }
+}
+
+/// Make `other`'s View place the `location` copy of the frame at `light`
+/// instead of the copy it holds, then Apply: its links read that file.
+async fn repoint_to_copy(other: &World, location: &Location, light: &str) {
+    let original = other.asset_at(&other.captures, light).await;
+    let copy = other.asset_at(location, light).await;
+    let project = other.project.to_string();
+    let (old, new) = (original.id.to_string(), copy.id.to_string());
+    // A capture is keyed by its smallest copy, so the frame is held anew under
+    // the other copy's key, with only that copy.
+    for (sql, binds) in [
+        (
+            "INSERT INTO project_captures (project_id, capture_key, session_id, inclusion, \
+             basis, quality_when_added, updated_at) SELECT project_id, ?3, session_id, \
+             inclusion, basis, quality_when_added, updated_at FROM project_captures \
+             WHERE project_id = ?1 AND capture_key = ?2",
+            vec![project.clone(), old.clone(), new.clone()],
+        ),
+        (
+            "DELETE FROM project_capture_copies WHERE project_id = ?1 AND asset_id = ?2",
+            vec![project.clone(), new.clone()],
+        ),
+        (
+            "INSERT INTO project_capture_copies (project_id, capture_key, asset_id, \
+             decision_revision, fingerprint) VALUES (?1, ?2, ?2, CAST(?3 AS INTEGER), ?4)",
+            vec![
+                project.clone(),
+                new,
+                copy.decision_revision.to_string(),
+                serde_json::to_string(&copy.fingerprint).unwrap(),
+            ],
+        ),
+        (
+            "DELETE FROM project_capture_copies WHERE project_id = ?1 AND capture_key = ?2",
+            vec![project.clone(), old.clone()],
+        ),
+        (
+            "DELETE FROM project_captures WHERE project_id = ?1 AND capture_key = ?2",
+            vec![project, old],
+        ),
+    ] {
+        let binds: Vec<&str> = binds.iter().map(String::as_str).collect();
+        other.sql(sql, &binds).await;
+    }
+    other.bump().await;
+    other.apply().await;
+}
+
+/// PRJ-AC-30 (D-W43, D-W74, D-W80): four frames with byte-identical extra
+/// copies. F1 has one in a Results location. F2, F3 and F4 have one in
+/// Captures-B, registered later; F3's B copy is the source of a link in the
+/// View of another open Project, F4's the source of a link in the kept View
+/// of a Closed Project: only an open Project's View protects a copy. The
+/// spec's Archived Project is built as Closed, because an Archive relocates
+/// the files its kept View links, so no B copy would be left to link.
+///
+/// The Trash step offers the Results copy of F1 and the B copies of F2 and
+/// F4, each naming the kept A copy, and lists F3's B copy as not selectable;
+/// every frame keeps its record, quality and memberships.
+#[tokio::test]
+async fn duplicate_copies_are_offered_but_one_an_open_view_links_is_not_selectable() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let (f1, f2, f3, f4) = (HA[0], HA_GAIN_0, OIII[0], HA[1]);
+    let (b, b_root) =
+        copy_location(&world, "Captures-B", LocationRole::Captures, &[f2, f3, f4]).await;
+    let (_, results_root) = copy_location(&world, "Results", LocationRole::Results, &[f1]).await;
+    world.hold(HA[0]).await;
+    world.hold(OIII[0]).await;
+    world.hold(HA_GAIN_0).await;
+    let open = other_project_in(&world, "Sadr region", f3, ViewMode::Symlinks).await;
+    repoint_to_copy(&open, &b, f3).await;
+    let no_longer_open = other_project_in(&world, "Veil", f4, ViewMode::Symlinks).await;
+    repoint_to_copy(&no_longer_open, &b, f4).await;
+    close(&no_longer_open).await;
+    world.apply().await;
+    past_clean_up(&world).await;
+    let trash = bin(&world);
+    let before = [
+        frame_record(&world, f1).await,
+        frame_record(&world, f2).await,
+        frame_record(&world, f3).await,
+        frame_record(&world, f4).await,
+    ];
+
+    let review = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+
+    let duplicates = group(&review, TrashGroup::DuplicateCopies);
+    let extra = |root: &Path, light: &str| NativePath::from_path(&root.join(light));
+    let mut offered: Vec<(NativePath, Option<NativePath>)> =
+        duplicates.items.iter().map(|item| (item.files[0].clone(), item.kept.clone())).collect();
+    offered.sort_by_key(|(path, _)| path.display());
+    let mut expected = vec![
+        (extra(&results_root, f1), Some(NativePath::from_path(&world.light(f1)))),
+        (extra(&b_root, f2), Some(NativePath::from_path(&world.light(f2)))),
+        (extra(&b_root, f4), Some(NativePath::from_path(&world.light(f4)))),
+    ];
+    expected.sort_by_key(|(path, _)| path.display());
+    assert_eq!(
+        offered, expected,
+        "3 duplicate copies, each naming its kept A copy: {duplicates:#?}"
+    );
+    let size: u64 = expected
+        .iter()
+        .map(|(path, _)| fs::metadata(path.to_path_buf().unwrap()).unwrap().len())
+        .sum();
+    assert_eq!(duplicates.size_bytes, size, "{duplicates:#?}");
+    let [refusal] = duplicates.refused.as_slice() else { panic!("{duplicates:#?}") };
+    assert_eq!(refusal.path, extra(&b_root, f3), "F3's B copy is not selectable");
+    assert_eq!(refusal.reason.code, ReasonCode::InProjectView, "{refusal:#?}");
+    assert!(refusal.reason.detail.contains("Sadr region"), "{refusal:#?}");
+    assert!(!refusal.reason.detail.contains("Veil"), "{refusal:#?}");
+
+    let request = TrashRequest {
+        project_id: world.project,
+        digest: review.digest,
+        ticked: vec![TrashGroup::DuplicateCopies],
+    };
+    let report = world.library.wrap_up_trash(&request, trash.dyn_trash()).await.unwrap();
+    assert_eq!(report.moved.len(), 3, "{report:#?}");
+    assert!(report.refused.is_empty(), "{report:#?}");
+    assert!(extra(&b_root, f3).to_path_buf().unwrap().exists(), "F3's B copy stays");
+    let after = [
+        frame_record(&world, f1).await,
+        frame_record(&world, f2).await,
+        frame_record(&world, f3).await,
+        frame_record(&world, f4).await,
+    ];
+    for (index, (before, after)) in before.iter().zip(&after).enumerate() {
+        let one_fewer = usize::from(index != 2);
+        assert_eq!(after.quality, before.quality, "F{} keeps its quality", index + 1);
+        assert_eq!(after.memberships, before.memberships, "F{} keeps its memberships", index + 1);
+        assert_eq!(after.available, before.available - one_fewer, "F{}: {after:#?}", index + 1);
+    }
+}
