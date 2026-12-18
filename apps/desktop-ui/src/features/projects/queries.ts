@@ -63,6 +63,7 @@ const PROJECT_READS: readonly LibraryCommand[] = [
   "projectWrapUpArchiveReview",
   "projectOutputList",
   "libraryListSessions",
+  "librarySessionsBrowse",
   "librarySessionFilterCounts",
   "libraryIssues",
 ]
