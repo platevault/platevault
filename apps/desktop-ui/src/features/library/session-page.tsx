@@ -13,7 +13,7 @@
  * write, since every write names the revision it read.
  */
 import { useParams, useSearch } from "@tanstack/react-router"
-import { useQueries, useQuery } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import { Layers, ListChecks, PencilLine } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { type Asset_Serialize, failureOf, type LibrarySession_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
@@ -34,7 +34,7 @@ import { AddToProjectDialog } from "./add-to-project"
 import { CorrectMetadataDialog } from "./correct-metadata"
 import { EditSessionDialog } from "./edit-session"
 import { readError } from "./parts"
-import { admissionQuery, allProjectsQuery, projectInputsQuery, rigQuery, sessionQuery } from "./queries"
+import { admissionQuery, holdingProjectsQuery, rigQuery, sessionQuery } from "./queries"
 import { INTAKE_STEPS, type IntakeStep, SessionIntake, confirmedTarget, expectedSession } from "./session-intake"
 import { SessionCalibration } from "./session-calibration"
 import { sessionFacts } from "./session-facts"
@@ -87,16 +87,6 @@ export function supersededNotice(m: Messages, session: LibrarySession_Serialize,
   }
 }
 
-/**
- * The Projects that hold a session, from each Project's own inputs.
- * shortcut: one inputs read per Project, as no read answers "which Projects hold this session"; add one when the Project count makes this slow.
- */
-function useHoldingProjects(sessionId: string): { id: string; name: string }[] {
-  const projects = useQuery(allProjectsQuery()).data ?? []
-  const inputs = useQueries({ queries: projects.map((p) => projectInputsQuery(p.id)) })
-  return projects.filter((_, i) => inputs[i]?.data?.desired.sessions.some((s) => s.sessionId === sessionId))
-}
-
 function SessionDetail({ session, admission, refreshError }: { session: LibrarySession_Serialize; admission: SessionAdmission_Serialize; refreshError: ReactNode }) {
   const m = useMessages()
   const follow = useFollowLink()
@@ -108,7 +98,7 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
   const { intake } = admission
   const rig = useQuery({ ...rigQuery(intake.rigId ?? ""), enabled: intake.rigId !== null })
   const target = confirmedTarget(session)
-  const holding = useHoldingProjects(summary.session.id)
+  const holding = useQuery(holdingProjectsQuery(summary.session.id)).data ?? []
   const trashed = summary.availability === "trashed"
   const superseded = admission.intake.superseded || summary.successors.length > 0
   const readiness = admissionReadiness(admission)

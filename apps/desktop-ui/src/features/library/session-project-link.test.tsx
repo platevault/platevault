@@ -33,17 +33,13 @@ const admission = {
   blockers: [],
 } as unknown as SessionAdmission_Serialize
 
-const project = (id: string, name: string) => ({ id, name, lifecycle: "open", revision: 1, subjects: [], rigCount: 0, goalCount: 0 })
-
-function renderSession(holders: string[]) {
-  mockIPC((command, args) => {
+function renderSession(holders: { id: string; name: string }[]) {
+  const calls: string[] = []
+  mockIPC((command) => {
+    calls.push(command)
     if (command === "library_session") return session
     if (command === "pix_session_intake") return admission
-    if (command === "project_list") return [project("p1", "Cygnus HOO"), project("p2", "Other")]
-    if (command === "project_inputs") {
-      const id = (args as { projectId: string }).projectId
-      return { desired: { sessions: holders.includes(id) ? [{ sessionId: LIGHTS }] : [] } }
-    }
+    if (command === "project_holding_session") return holders
     return null
   })
   const root = createRootRoute()
@@ -57,6 +53,7 @@ function renderSession(holders: string[]) {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   )
+  return calls
 }
 
 const original = globalThis.ResizeObserver
@@ -77,19 +74,23 @@ afterEach(() => {
 })
 
 describe("Session › Project link (J04 S5)", () => {
-  it("links to the Project that holds the session", async () => {
-    renderSession(["p1"])
-    const link = await screen.findByRole("link", { name: "Cygnus HOO" })
-    expect(link).toHaveAttribute("href", "/projects/p1")
+  it("links to every Project that holds the session, from one read", async () => {
+    const calls = renderSession([
+      { id: "p1", name: "Cygnus HOO" },
+      { id: "p1001", name: "Zeta last" },
+    ])
+    expect(await screen.findByRole("link", { name: "Cygnus HOO" })).toHaveAttribute("href", "/projects/p1")
+    expect(await screen.findByRole("link", { name: "Zeta last" })).toHaveAttribute("href", "/projects/p1001")
     expect(screen.getByText(m.project_noun(), { selector: "dt" })).toBeInTheDocument()
-    expect(screen.queryByRole("link", { name: "Other" })).toBeNull()
+    expect(calls.filter((c) => c === "project_holding_session")).toHaveLength(1)
+    expect(calls.filter((c) => c === "project_list" || c === "project_inputs")).toEqual([])
   })
 
   it("shows no Project row when no Project holds the session", async () => {
-    renderSession([])
+    const calls = renderSession([])
     await screen.findByText(m.session_intake())
     await new Promise((r) => setTimeout(r, 50))
     expect(screen.queryByText(m.project_noun(), { selector: "dt" })).toBeNull()
-    expect(screen.queryByRole("link", { name: "Cygnus HOO" })).toBeNull()
+    expect(calls.filter((c) => c === "project_holding_session")).toHaveLength(1)
   })
 })
