@@ -111,7 +111,7 @@ ROUTED = {
     "release-scripts": "select-runner-light",
 }
 
-# Jobs that must stay on a hosted runner. rust-tests (the six Rust test shards) run
+# Jobs that must stay on a hosted runner. rust-tests (the three Rust test shards) run
 # the volume-identity tests, which read /dev/disk/by-uuid; the pool's rootless
 # containers lack it and every shard panics with IdentityConflict. Remove a job from
 # here, and add it to ROUTED with a selector, once the pool image provides a stable

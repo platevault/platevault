@@ -22,6 +22,7 @@ const messages = JSON.parse(readFileSync(path.join(root, "messages/en-GB.json"),
 export const PRODUCTION_ROUTES = [
   "/",
   "/sessions",
+  "/sessions?filter=trashed",
   "/sessions/8f0c5e2a-3d1b-4c7e-9a6f-1b2c3d4e5f60",
   "/sessions/8f0c5e2a-3d1b-4c7e-9a6f-1b2c3d4e5f60/duplicates",
   "/projects",
@@ -256,6 +257,24 @@ function hostMisses(page) {
   return page.evaluate(async () => [...(await import("/scripts/census-host.ts")).misses].sort())
 }
 
+/** The page whose first row the census expands: Trashed frames are a second read (`library_trashed_assets`), so the host must answer it. */
+const TRASHED_ROUTE = "/sessions?filter=trashed"
+
+/** Expands the first Trashed session, reads both pages of its frames, and returns what did not show. */
+async function expandTrashed(page) {
+  const timeout = Number(process.env.PV_CENSUS_WAIT_MS ?? 5000)
+  try {
+    await page.locator('#main tr button[aria-expanded="false"]:not([aria-haspopup])').first().click({ timeout })
+    await page.getByText("M42_Ha_300s_0002.fits").waitFor({ timeout })
+    // The table's own More button, not the row menus' (aria-haspopup).
+    await page.getByRole("button", { name: messages.common_more, exact: true }).and(page.locator(":not([aria-haspopup])")).click({ timeout })
+    await page.getByText("M42_Ha_300s_0003.fits").waitFor({ timeout })
+    return []
+  } catch (error) {
+    return [`Trashed frames did not expand to both pages: ${error instanceof Error ? error.message.split("\n")[0] : error}`]
+  }
+}
+
 /** Waits until the page has an h1 and no Loading text; false when it never settles. */
 async function waitForRecords(page) {
   try {
@@ -300,11 +319,13 @@ async function measure(page, route, label, rules, variant) {
   await page.goto(url, { waitUntil: "networkidle" })
   await page.waitForSelector("#main", { timeout: Number(process.env.PV_CENSUS_WAIT_MS ?? 5000) })
   const settled = route === "/fixture" || (await waitForRecords(page))
+  const expanded = settled && route === TRASHED_ROUTE ? await expandTrashed(page) : []
   const result = await injectCensus(page)
   const misses = route === "/fixture" ? [] : await hostMisses(page)
   const mainText = route === "/fixture" ? "" : await page.locator("#main").innerText()
   const violations = [
     ...(settled ? [] : ["page still loading its records"]),
+    ...expanded,
     ...checkHost(misses),
     ...checkRoute(route, result, await page.title(), mainText),
     ...checkBudget(result, rules, errors),

@@ -8,7 +8,7 @@
 # An empty partition is legal, so a shard with 0 tests is fine. What is not fine
 # is a shard whose count was not READ: a missing file, a count that is not a
 # non-negative integer, or a scope that differs between shards. That fails, and so
-# does a total of 0 for the full workspace. Only a total of 0 made of six read
+# does a total of 0 for the full workspace. Only a total of 0 made of read
 # counts, for a documented scoped crate set (for example an e2e_tests-only change,
 # whose tests are all #[ignore]d for the Layer-2 e2e.yml job), gets the notice and
 # passes.
