@@ -89,6 +89,9 @@ pub struct ApplyInputs {
     /// Held sessions whose calibration isn't settled, with the kinds; they
     /// are left out of `basis`.
     pub unsettled: Vec<(Uuid, Vec<InputKind>)>,
+    /// Those sessions' captures, so a held file that went missing is
+    /// reported while the calibration is still unsettled.
+    pub unsettled_captures: Vec<(Uuid, Vec<BasisCapture>)>,
     /// Held sessions the Library doesn't have Ready, with their readiness;
     /// Apply waits for them (FR-034; D-W100, D-W140). They stay in `basis`.
     pub not_ready: Vec<(Uuid, SessionReadiness)>,
@@ -785,6 +788,7 @@ struct HeldBasis {
     metadata: BTreeMap<Uuid, CaptureMetadata>,
     corrected: BTreeMap<Uuid, CorrectedSource>,
     unsettled: Vec<(Uuid, Vec<InputKind>)>,
+    unsettled_captures: Vec<(Uuid, Vec<BasisCapture>)>,
     not_ready: Vec<(Uuid, SessionReadiness)>,
     unresolved: Vec<Unavailable>,
 }
@@ -800,6 +804,7 @@ async fn held_basis(
         metadata: BTreeMap::new(),
         corrected: BTreeMap::new(),
         unsettled: Vec::new(),
+        unsettled_captures: Vec::new(),
         not_ready: Vec::new(),
         unresolved: std::mem::take(&mut held.unresolved),
     };
@@ -824,7 +829,15 @@ async fn held_basis(
                 basis.metadata.insert(session_id, first.effective.clone());
             }
             let Some(settled) = calibration.settled() else {
+                for asset in captures
+                    .iter()
+                    .flat_map(|capture| &capture.copies)
+                    .filter_map(|copy| held.live.get(&copy.asset_id))
+                {
+                    relative.insert(asset.id, (asset.location_id, asset.relative_path.clone()));
+                }
                 basis.unsettled.push((session_id, calibration.unsettled_kinds()));
+                basis.unsettled_captures.push((session_id, captures));
                 continue;
             };
             for asset in live.into_iter().filter(|asset| asset.observed != asset.effective) {
@@ -987,6 +1000,7 @@ pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Resul
         basis,
         basis_digest,
         unsettled: held.unsettled,
+        unsettled_captures: held.unsettled_captures,
         not_ready: held.not_ready,
         metadata: held.metadata,
         corrected: held.corrected,

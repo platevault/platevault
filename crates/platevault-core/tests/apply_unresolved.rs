@@ -125,3 +125,65 @@ async fn an_excluded_capture_is_not_unresolved() {
 
     assert!(preview.unresolved.is_empty(), "{preview:#?}");
 }
+
+/// A regular file the user can't open is listed as unreadable, under the
+/// capture key it has when it is missing, and Apply refuses (VSEL-FR-09).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_regular_file_without_read_access_is_listed_as_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let world = catalogued(ViewMode::Copies).await;
+    let held = world.hold(HA[0]).await;
+    let clean = world.preview().await;
+    assert!(clean.unresolved.is_empty() && clean.blockers.is_empty(), "{clean:#?}");
+    let path = world.captures.path.to_path_buf().unwrap().join(HA[0]);
+    let aside = path.with_extension("aside");
+    fs::rename(&path, &aside).unwrap();
+    let gone = world.preview().await;
+    let key = unresolved_of(&gone, held)
+        .iter()
+        .find(|input| input.path.display().ends_with("Light_001.fits"))
+        .map(|input| input.capture_key)
+        .expect("the missing file is listed");
+    fs::rename(&aside, &path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(&path).is_ok() {
+        return; // root reads past the mode
+    }
+
+    let preview = world.preview().await;
+
+    let listed = unresolved_of(&preview, held);
+    assert_eq!(listed.len(), 1, "{preview:#?}");
+    assert_eq!(listed[0].capture_key, key);
+    assert_eq!(listed[0].reason, UnresolvedReason::Unreadable);
+    assert_eq!(listed[0].path.to_path_buf().unwrap(), path);
+    refused(&world, &preview).await;
+}
+
+/// A missing held capture is reported whatever state the calibration is in,
+/// and the calibration blocker stays (VSEL-FR-15).
+#[tokio::test]
+async fn a_missing_capture_is_listed_while_the_calibration_is_unsettled() {
+    let world = catalogued(ViewMode::Copies).await;
+    let held = world.hold(HA[0]).await;
+    world.pin(held, "bias", &PinState::Unresolved).await;
+    let root = world.captures.path.to_path_buf().unwrap();
+    fs::remove_file(root.join(HA[0])).unwrap();
+
+    let preview = world.preview().await;
+
+    let listed = unresolved_of(&preview, held);
+    assert_eq!(listed.len(), 1, "{preview:#?}");
+    assert_eq!(listed[0].reason, UnresolvedReason::Missing);
+    assert_eq!(listed[0].path.to_path_buf().unwrap(), root.join(HA[0]));
+    assert!(
+        preview.blockers.iter().any(|blocker| matches!(
+            blocker,
+            ApplyBlocker::CalibrationUnsettled { session_id, .. } if *session_id == held
+        )),
+        "{preview:#?}"
+    );
+    refused(&world, &preview).await;
+}

@@ -1234,6 +1234,15 @@ fn unresolved_gone(
     }
 }
 
+/// An original's fingerprint, once it is known to open for reading: a file
+/// the fingerprint finds but the user can't read is refused here, with the
+/// real error, not at the build.
+fn probe_original(path: &Path) -> Result<crate::ObservationFingerprint, crate::LibraryError> {
+    let now = inventory::probe_fingerprint(path)?;
+    fs::File::open(path).map_err(|error| crate::LibraryError::from_io(path, &error))?;
+    Ok(now)
+}
+
 /// The copy each included capture places: its first copy on an online
 /// location, which must still be the file its basis recorded. A capture with
 /// no online copy is offline (VSEL-AC-31).
@@ -1244,14 +1253,17 @@ fn choose_copies(
     unresolved: &mut Vec<crate::UnresolvedInput>,
 ) -> BTreeMap<Uuid, Uuid> {
     let mut chosen = BTreeMap::new();
-    let captures = inputs
-        .basis
-        .groups
-        .iter()
-        .flat_map(|group| &group.sessions)
-        .flat_map(|session| session.captures.iter().map(move |capture| (session, capture)))
-        .filter(|(_, capture)| capture.included);
-    for (session, capture) in captures {
+    let held = inputs.basis.groups.iter().flat_map(|group| &group.sessions).flat_map(|session| {
+        session.captures.iter().map(move |capture| (session.session_id, capture))
+    });
+    // A session whose calibration isn't settled is outside the basis; its
+    // captures are still checked, so a lost file is named without first
+    // settling the calibration.
+    let unsettled = inputs.unsettled_captures.iter().flat_map(|(session_id, captures)| {
+        captures.iter().map(move |capture| (*session_id, capture))
+    });
+    let captures = held.chain(unsettled).filter(|(_, capture)| capture.included);
+    for (session_id, capture) in captures {
         let mut first_offline = None;
         let mut placed = false;
         for copy in &capture.copies {
@@ -1263,13 +1275,13 @@ fn choose_copies(
             let Ok(path) = source.path.to_path_buf() else { continue };
             let mut unavailable = |reason| {
                 unresolved.push(crate::UnresolvedInput {
-                    session_id: session.session_id,
+                    session_id,
                     capture_key: capture.capture_key,
                     path: source.path.clone(),
                     reason,
                 });
             };
-            match inventory::probe_fingerprint(&path) {
+            match probe_original(&path) {
                 Ok(now) if files::same_file(&now, &copy.fingerprint) => {}
                 Ok(_) => blockers.push(ApplyBlocker::OriginalChanged {
                     path: source.path.clone(),
@@ -1294,7 +1306,7 @@ fn choose_copies(
         }
         if let (false, Some(source)) = (placed, first_offline) {
             unresolved.push(crate::UnresolvedInput {
-                session_id: session.session_id,
+                session_id,
                 capture_key: capture.capture_key,
                 path: source.path.clone(),
                 reason: crate::UnresolvedReason::Offline,
@@ -2781,6 +2793,7 @@ mod tests {
             basis: ProjectBasis { mode, keywords: GroupKeywords::default(), groups: Vec::new() },
             basis_digest: String::new(),
             unsettled: Vec::new(),
+            unsettled_captures: Vec::new(),
             not_ready: Vec::new(),
             metadata: BTreeMap::new(),
             corrected: BTreeMap::new(),
