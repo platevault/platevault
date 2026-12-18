@@ -65,9 +65,7 @@ test.describe("J42 keyboard-first", () => {
     expect(await pointerEvents(page)).toEqual([])
   })
 
-  // Known gap astro_plan-2tvsi: G C Calibration is not listed because its page is not registered (J42/S1). Remove test.fail once it is.
   test("S1: the shortcuts dialog lists G C Calibration", async ({ page }) => {
-    test.fail(true, "astro_plan-2tvsi")
     await launch(page)
     await page.keyboard.press("Shift+?")
     await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" }).getByText("Go to Calibration", { exact: true })).toBeVisible({ timeout: 1500 })

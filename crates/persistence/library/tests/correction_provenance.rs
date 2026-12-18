@@ -98,7 +98,7 @@ async fn a_version_37_catalog_upgrades_through_38_to_39() {
     .await
     .unwrap();
     conn.close().await.unwrap();
-    assert_eq!(SCHEMA_VERSION, 40, "this chain ends at 40");
+    assert_eq!(SCHEMA_VERSION, 41, "this chain ends at 41");
 
     Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
 
@@ -108,7 +108,7 @@ async fn a_version_37_catalog_upgrades_through_38_to_39() {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(version, 40);
+    assert_eq!(version, SCHEMA_VERSION);
     // Version 38's additions.
     let spent_at: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM pragma_table_info('adoption_reviews') WHERE name = 'spent_at'",

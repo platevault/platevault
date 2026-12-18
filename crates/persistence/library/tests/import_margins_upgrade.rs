@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The framing margins an import started with (spec 064 LIB-FR-24;
-//! astro_plan-c3vln, schema version 40): a catalog at version 38 upgrades
-//! through #2413's 39 (corrections' source and confidence) to 40, and one at
-//! 39 to 40. Each takes the column, empty, ends with the columns a fresh
-//! catalog has, and an import it started reads back with no margins.
+//! astro_plan-c3vln, schema version 41): a catalog at version 39 upgrades
+//! through #2354's 40 (who changed a calibration pin) to 41, and one at 40
+//! to 41. Each keeps its rows, takes the column, empty, ends with the columns
+//! a fresh catalog has, and an import it started reads back with no margins.
 #![cfg(unix)]
 
 mod support;
@@ -18,6 +18,12 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
 use support::Fixture;
 use uuid::Uuid;
+
+/// One calibration history row as version 40 saves it, with its actor.
+const HISTORY_ROW: &str = "INSERT INTO session_calibration_history \
+    (session_id, kind, before_pin, after_pin, actor, recorded_at) VALUES \
+    ('00000000-0000-0000-0000-000000000001', 'dark', '\"unresolved\"', '\"pinned\"', 'user', \
+    '2026-12-01T00:00:00Z')";
 
 async fn raw(db: &Path) -> SqliteConnection {
     SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(db)).await.unwrap()
@@ -36,20 +42,39 @@ async fn columns(db: &Path, table: &str) -> Vec<(String, String, i64)> {
 }
 
 #[tokio::test]
-async fn a_version_38_catalog_upgrades_through_39_to_40() {
-    upgrades_to_40(include_str!("fixtures/catalog_v38.sql")).await;
+async fn a_version_39_catalog_upgrades_through_40_to_41() {
+    let fx = Fixture::new();
+    let id =
+        old_catalog_with_a_running_import(&fx.db, include_str!("fixtures/catalog_v39.sql"), None)
+            .await;
+    upgrades_to_41(&fx.db, id).await;
 }
 
 #[tokio::test]
-async fn a_version_39_catalog_upgrades_to_40() {
-    upgrades_to_40(include_str!("fixtures/catalog_v39.sql")).await;
+async fn a_version_40_catalog_upgrades_to_41() {
+    let fx = Fixture::new();
+    let ddl = include_str!("fixtures/catalog_v40.sql");
+    let id = old_catalog_with_a_running_import(&fx.db, ddl, Some(HISTORY_ROW)).await;
+    upgrades_to_41(&fx.db, id).await;
+    let mut conn = raw(&fx.db).await;
+    let kept: Vec<(String, String)> =
+        sqlx::query_as("SELECT after_pin, actor FROM session_calibration_history")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    conn.close().await.unwrap();
+    assert_eq!(kept, [("\"pinned\"".to_owned(), "user".to_owned())], "version 40's row is kept");
 }
 
-/// A catalog from `ddl` at `db` with one running import; its id.
-async fn old_catalog_with_a_running_import(db: &Path, ddl: &str) -> Uuid {
+/// A catalog from `ddl` at `db` with one running import and the `extra`
+/// rows; the import's id.
+async fn old_catalog_with_a_running_import(db: &Path, ddl: &str, extra: Option<&str>) -> Uuid {
     let options = SqliteConnectOptions::new().filename(db).create_if_missing(true);
     let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(ddl.to_owned())).execute(&mut conn).await.unwrap();
+    if let Some(extra) = extra {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(extra.to_owned())).execute(&mut conn).await.unwrap();
+    }
     let identity = FileIdentity {
         volume: VolumeIdentity {
             filesystem: "ext4".into(),
@@ -86,26 +111,22 @@ async fn recorded_version(db: &Path) -> i64 {
     version
 }
 
-async fn upgrades_to_40(ddl: &str) {
-    let fx = Fixture::new();
-    let id = old_catalog_with_a_running_import(&fx.db, ddl).await;
-
-    let catalog = Catalog::open(&fx.db).await.unwrap();
+async fn upgrades_to_41(db: &Path, id: Uuid) {
+    let catalog = Catalog::open(db).await.unwrap();
     let record = catalog.import_record(id).await.unwrap();
     assert_eq!(record.state, ImportState::Running);
     assert_eq!(record.started_margins, None, "an earlier start recorded none");
     catalog.close().await.unwrap();
-    assert_eq!((recorded_version(&fx.db).await, SCHEMA_VERSION), (40, 40));
+    assert_eq!((recorded_version(db).await, SCHEMA_VERSION), (41, 41));
 
     let fresh = Fixture::new();
     Catalog::open(&fresh.db).await.unwrap().close().await.unwrap();
-    let upgraded = columns(&fx.db, "import_operations").await;
-    assert!(upgraded.iter().any(|(name, _, _)| name == "started_margins"));
-    assert_eq!(upgraded, columns(&fresh.db, "import_operations").await, "as a fresh one");
-    // #2413's version 39 columns are there too, as on a fresh catalog.
-    let corrections = columns(&fx.db, "corrections").await;
-    for name in ["source", "confidence"] {
-        assert!(corrections.iter().any(|(column, _, _)| column == name), "{name}");
+    for table in ["import_operations", "session_calibration_history", "corrections"] {
+        assert_eq!(columns(db, table).await, columns(&fresh.db, table).await, "{table}");
     }
-    assert_eq!(corrections, columns(&fresh.db, "corrections").await);
+    let upgraded = columns(db, "import_operations").await;
+    assert!(upgraded.iter().any(|(name, _, _)| name == "started_margins"));
+    // #2354's version 40 column is there too.
+    let history = columns(db, "session_calibration_history").await;
+    assert!(history.iter().any(|(name, _, _)| name == "actor"));
 }

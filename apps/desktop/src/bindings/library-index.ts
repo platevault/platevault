@@ -1470,6 +1470,16 @@ export const commands = {
 	 */
 	calibrationReassign: (sessionId: string, kind: InputKind, input: InputRef, expectedGeneration: number, cautions: MatchCaution[]) => typedError<SessionCalibration_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_reassign", { sessionId, kind, input, expectedGeneration, cautions })),
 	/**
+	 *  Remove the session's `kind` pin outright at the calibration generation the
+	 *  user saw: the kind returns to no input assigned (J11 S6). No file changes.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown session; `Conflict` (with successors for a
+	 *  superseded session) for another generation than `expected_generation`;
+	 *  `InvalidInput` when the kind is not pinned or the session is in a Project.
+	 */
+	calibrationUnassign: (sessionId: string, kind: InputKind, expectedGeneration: number) => typedError<SessionCalibration_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_unassign", { sessionId, kind, expectedGeneration })),
+	/**
 	 *  Confirm the session's `kind` suggestion at the calibration generation the
 	 *  user saw: it is pinned as the user confirmed it.
 	 * 
@@ -10497,12 +10507,15 @@ export type ProjectWait =
  */
 export type ProjectWarning = 
 /**
- *  The Project's light sessions on the subject on `rig_id` in `channel`
- *  find darks that differ from them only in exposure: every dark not
- *  incompatible on another criterion has another exposure. Exposures are
- *  canonical decimal seconds, ascending.
+ *  The Project's light sessions joined on `target_id` on `rig_id` in
+ *  `channel` find darks that differ from them only in exposure: every
+ *  dark not incompatible on another criterion has another exposure.
+ *  `subject_id` is that Target's subject, `None` once it is no longer a
+ *  subject: a held session keeps counting after its subject or rig is
+ *  removed or re-pointed (PRJ-FR-02). Exposures are canonical decimal
+ *  seconds, ascending.
  */
-{ kind: "exposure_mismatch"; subjectId: string; rigId: string; channel: string | null; lightExposures: string[]; darkExposures: string[] };
+{ kind: "exposure_mismatch"; targetId: string; subjectId: string | null; rigId: string; channel: string | null; lightExposures: string[]; darkExposures: string[] };
 
 /**  An open Project's pending changes and Next action. */
 export type ProjectWork = {

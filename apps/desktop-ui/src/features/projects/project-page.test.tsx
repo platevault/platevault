@@ -1126,6 +1126,16 @@ describe("Goals…", { timeout: TEST_MS }, () => {
   })
 })
 
+describe("Sessions box count", { timeout: TEST_MS }, () => {
+  it("shows the count once, with no rows line", async () => {
+    host({})
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    expect(screen.queryByText(m.table_row_count({ count: 1, n: "1" }))).toBeNull()
+    expect(screen.queryByText(/^\d+ rows?$/)).toBeNull()
+  })
+})
+
 describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
   type Inclusion = ProjectInputs_Serialize["desired"]["captures"][number]["inclusion"]
   const capture = (n: number, inclusion: Inclusion) => ({ captureKey: `c${n}`, sessionId: S1, copies: [], inclusion, qualityWhenAdded: "usable" as const })
@@ -1323,7 +1333,7 @@ describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: 
   it("shows an exposure mismatch as a warning on the Project", async () => {
     host({
       ...rig,
-      project_progress: () => ({ projectId: P, revision: 4, goals: [], warnings: [{ kind: "exposure_mismatch", subjectId: "t", rigId: "rig", channel: "Ha", lightExposures: ["300"], darkExposures: ["180", "600"] }] }),
+      project_progress: () => ({ projectId: P, revision: 4, goals: [], warnings: [{ kind: "exposure_mismatch", targetId: "tg", subjectId: "t", rigId: "rig", channel: "Ha", lightExposures: ["300"], darkExposures: ["180", "600"] }] }),
     })
     renderAt(`/projects/${P}`)
     expect(await screen.findByText("Exposure mismatch for NGC 7000 on RedCat, channel Ha: lights 300, darks 180, 600")).toBeInTheDocument()
