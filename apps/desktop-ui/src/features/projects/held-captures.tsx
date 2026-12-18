@@ -8,7 +8,7 @@
  */
 import { useQuery } from "@tanstack/react-query"
 import { useState } from "react"
-import type { ActionResult, Availability, CaptureInclusion, ProjectCapture_Serialize } from "@/api/ipc"
+import type { ActionResult, Availability, CaptureInclusion, HeldFrame, ProjectCapture_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
@@ -41,9 +41,17 @@ function changes(inclusion: CaptureInclusion, choice: FrameChoice): boolean {
   return inclusion.state !== next.state || inclusion.basis !== next.basis
 }
 
+/** The lights whose every held copy went to the OS Trash (LIB-FR-18): they stay listed, marked Trashed, and count nowhere (VSEL-AC-25). */
+export function trashedCaptureKeys(captures: readonly ProjectCapture_Serialize[], heldFrames: readonly HeldFrame[]): Set<string> {
+  const trashed = new Set(heldFrames.filter((h) => h.state === "trashed").map((h) => h.assetId))
+  return new Set(captures.filter((c) => c.copies.length > 0 && c.copies.every((copy) => trashed.has(copy.assetId))).map((c) => c.captureKey))
+}
+
 interface FrameRow {
   capture: ProjectCapture_Serialize
   decision: FrameDecision
+  /** Every copy is in the OS Trash. */
+  trashed: boolean
   inclusion: CaptureInclusion
   name: string
   at: string | null
@@ -54,9 +62,10 @@ export function decisionWord(m: Messages, decision: FrameDecision): string {
   return decision === "included" ? m.project_frame_state_included() : decision === "user" ? m.import_phase_excluded() : decision === "unusable" ? m.project_frame_state_unusable() : m.project_frame_state_other()
 }
 
-export function HeldCaptures({ projectName, sessionId, sessionLabel, captures, live, locked, setFrames, initial, onClose }: { projectName: string; sessionId: string; sessionLabel: string; captures: readonly ProjectCapture_Serialize[]; live: ((capture: ProjectCapture_Serialize) => LiveQuality) | undefined; locked: boolean; setFrames: SetFrameChoices; initial?: ReadonlyMap<string, FrameChoice>; onClose: () => void }) {
+export function HeldCaptures({ projectName, sessionId, sessionLabel, captures, heldFrames, live, locked, setFrames, initial, onClose }: { projectName: string; sessionId: string; sessionLabel: string; captures: readonly ProjectCapture_Serialize[]; heldFrames: readonly HeldFrame[]; live: ((capture: ProjectCapture_Serialize) => LiveQuality) | undefined; locked: boolean; setFrames: SetFrameChoices; initial?: ReadonlyMap<string, FrameChoice>; onClose: () => void }) {
   const m = useMessages()
   const detail = useQuery(libraryQuery("librarySession", sessionId)).data?.detail
+  const gone = trashedCaptureKeys(captures, heldFrames)
   const [selected, setSelected] = useState<string[]>([])
   // Staged choices by capture key; one counts only while it changes what the Project stores.
   const [staged, setStaged] = useState<ReadonlyMap<string, FrameChoice>>(initial ?? new Map())
@@ -70,16 +79,16 @@ export function HeldCaptures({ projectName, sessionId, sessionLabel, captures, l
     const asset = detail?.assets.find((a) => capture.copies.some((c) => c.assetId === a.id))
     const choice = pending.find((p) => p.key === capture.captureKey)?.choice ?? saved.get(capture.captureKey)
     const inclusion = choice ? inclusionOf(choice) : capture.inclusion
-    return { capture, inclusion, decision: frameDecision({ ...capture, inclusion }, live?.(capture)), name: asset ? pathText(asset.relativePath) : capture.captureKey, at: asset?.effective.dateObs ?? null, availability: asset?.availability ?? null }
+    return { capture, inclusion, trashed: gone.has(capture.captureKey), decision: frameDecision({ ...capture, inclusion }, live?.(capture)), name: asset ? pathText(asset.relativePath) : capture.captureKey, at: asset?.effective.dateObs ?? null, availability: asset?.availability ?? null }
   })
   const keyOf = (r: FrameRow) => r.capture.captureKey
   const columns: Column<FrameRow>[] = [
     { id: "frame", header: m.project_frames_col_frame(), cell: (r) => r.name, sortValue: (r) => r.name, rowHeader: true, truncate: true },
-    { id: "state", header: m.home_column_state(), cell: (r) => decisionWord(m, r.decision), sortValue: (r) => r.decision },
+    { id: "state", header: m.home_column_state(), cell: (r) => (r.trashed ? m.status_trashed() : decisionWord(m, r.decision)), sortValue: (r) => (r.trashed ? "trashed" : r.decision) },
     { id: "availability", header: m.session_column_availability(), cell: (r) => (r.availability ? availabilityBadge(r.availability) : "–"), sortValue: (r) => r.availability ?? "" },
     { id: "observed", header: m.coverage_captured(), cell: (r) => (r.at ? formatDateTime(r.at) : "–"), sortValue: (r) => r.at ?? "" },
   ]
-  const keys = (ids: string[], keep: (r: FrameRow) => boolean) => rows.filter((r) => ids.includes(keyOf(r)) && keep(r)).map(keyOf)
+  const keys = (ids: string[], keep: (r: FrameRow) => boolean) => rows.filter((r) => ids.includes(keyOf(r)) && !r.trashed && keep(r)).map(keyOf)
   const none = (action: string) => ({ action: m.actions_blocked({ action }), reason: m.project_frames_count({ count: 0, n: formatCount(0) }), blockers: [] })
   const act = (id: string, label: string, ids: string[], keep: (r: FrameRow) => boolean, choice: FrameChoice): MenuItem => {
     const target = keys(ids, keep)

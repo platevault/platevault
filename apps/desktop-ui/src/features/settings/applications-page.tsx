@@ -297,6 +297,7 @@ function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile:
       <SelectField<ProfileKind> label={m.apps_col_application()} value={values.kind} options={KINDS.map((value) => ({ value, label: kindText(m, value) }))} onChange={(kind) => set({ kind }, [])} />
       <TextField
         label={m.apps_col_path()}
+        tip={m.apps_path_tip()}
         value={values.executable ? pathText(values.executable) : ""}
         onChange={() => {}}
         placeholder={m.apps_not_located()}
@@ -305,7 +306,7 @@ function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile:
         error={pathError}
         action={<ActionButton action={locate} />}
       />
-      <ArgumentsField label={m.apps_launch_arguments()} value={values.args} onChange={(args) => set({ args }, ["args", "executable"])} tokens={TOKENS} placeholder={m.apps_launch_placeholder({ token: "{view}" })} error={shown({}, "args")} />
+      <ArgumentsField label={m.apps_launch_arguments()} tip={m.apps_launch_arguments_tip()} value={values.args} onChange={(args) => set({ args }, ["args", "executable"])} tokens={TOKENS} placeholder={m.apps_launch_placeholder({ token: "{view}" })} error={shown({}, "args")} />
     </FormDialog>
   )
 }
