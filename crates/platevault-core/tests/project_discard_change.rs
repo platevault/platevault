@@ -249,7 +249,7 @@ fn is_added(change: &PendingChange, session: Uuid) -> bool {
 
 #[tokio::test]
 async fn discarding_an_addition_keeps_a_group_restored_before_it() {
-    let (world, a, oiii, applied) = restored_a_and_added_to_b().await;
+    let (world, a, oiii, applied) = Box::pin(restored_a_and_added_to_b()).await;
     let removed = find(&world, |change| matches!(change, PendingChange::GroupRemoved { .. })).await;
     discard_ok(&world, &removed).await;
     let before = pending(&world).await;
@@ -262,7 +262,7 @@ async fn discarding_an_addition_keeps_a_group_restored_before_it() {
 
 #[tokio::test]
 async fn discarding_an_addition_then_a_group_removal_restores_the_group() {
-    let (world, a, oiii, applied) = restored_a_and_added_to_b().await;
+    let (world, a, oiii, applied) = Box::pin(restored_a_and_added_to_b()).await;
     let added = find(&world, |change| is_added(change, oiii.id)).await;
     discard_ok(&world, &added).await;
     let removed = find(&world, |change| matches!(change, PendingChange::GroupRemoved { .. })).await;

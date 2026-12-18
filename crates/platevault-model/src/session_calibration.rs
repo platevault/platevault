@@ -168,6 +168,10 @@ pub enum PinState {
     /// the user confirms it. Never settled.
     Suggested {
         target: PinTarget,
+        /// Why matching did not pin it, as offered (CAL-AC-26). Empty on a
+        /// suggestion recorded before cautions were kept.
+        #[serde(default)]
+        cautions: Vec<crate::MatchCaution>,
     },
     Pinned {
         target: PinTarget,
@@ -200,7 +204,7 @@ impl PinState {
     #[must_use]
     pub const fn target(&self) -> Option<&PinTarget> {
         match self {
-            Self::Suggested { target } | Self::Pinned { target, .. } => Some(target),
+            Self::Suggested { target, .. } | Self::Pinned { target, .. } => Some(target),
             Self::Unresolved | Self::Declined { .. } => None,
         }
     }

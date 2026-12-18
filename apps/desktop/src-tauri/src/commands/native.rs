@@ -196,11 +196,91 @@ impl native::RevealOpener for TauriRevealOpener {
     }
 
     fn open_directory(&self, directory: &Path) -> Result<(), String> {
-        let (program, target) = native::directory_open_command(directory);
-        std::process::Command::new(program)
-            .arg(target)
-            .spawn()
-            .map(drop)
-            .map_err(|error| error.to_string())
+        let command = native::folder_open_command(native::OpenPlatform::current(), directory)?;
+        run_helper(command.program, &command.args, command.exit_status_counts, HELPER_SETTLE)
+    }
+}
+
+/// How long a file-manager helper may run before it counts as the open being
+/// accepted: some `xdg-open` backends stay up until the file manager closes.
+const HELPER_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Start `program` and report its failure: a spawn error, or a non-zero exit
+/// within `settle` (when `exit_status_counts`). A helper still running after
+/// `settle` is the open in progress; a thread reaps it.
+fn run_helper(
+    program: &str,
+    args: &[std::ffi::OsString],
+    exit_status_counts: bool,
+    settle: std::time::Duration,
+) -> Result<(), String> {
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("{program}: {error}"))?;
+    let deadline = std::time::Instant::now() + settle;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() || !exit_status_counts => return Ok(()),
+            Ok(Some(status)) => {
+                let mut stderr = String::new();
+                if let Some(mut pipe) = child.stderr.take() {
+                    let _ = std::io::Read::read_to_string(&mut pipe, &mut stderr);
+                }
+                return Err(format!("{program} failed ({status}): {}", stderr.trim()));
+            }
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Ok(None) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Ok(());
+            }
+            Err(error) => return Err(format!("{program}: {error}")),
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::run_helper;
+    use std::ffi::OsString;
+    use std::time::Duration;
+
+    fn sh(script: &str) -> Vec<OsString> {
+        vec!["-c".into(), script.into()]
+    }
+
+    #[test]
+    fn a_helper_that_exits_zero_is_opened() {
+        assert!(run_helper("sh", &sh("exit 0"), true, Duration::from_secs(5)).is_ok());
+    }
+
+    #[test]
+    fn a_helper_that_exits_nonzero_is_a_failure_with_its_message() {
+        let error =
+            run_helper("sh", &sh("echo no handler >&2; exit 3"), true, Duration::from_secs(5))
+                .unwrap_err();
+        assert!(error.contains("no handler"), "{error}");
+    }
+
+    #[test]
+    fn a_nonzero_exit_is_ignored_where_the_helper_always_exits_nonzero() {
+        assert!(run_helper("sh", &sh("exit 1"), false, Duration::from_secs(5)).is_ok());
+    }
+
+    #[test]
+    fn a_missing_helper_is_a_failure() {
+        assert!(run_helper("pv-no-such-helper", &[], true, Duration::from_secs(5)).is_err());
+    }
+
+    #[test]
+    fn a_helper_still_running_after_the_settle_time_is_accepted() {
+        assert!(run_helper("sh", &sh("sleep 2"), true, Duration::from_millis(100)).is_ok());
     }
 }

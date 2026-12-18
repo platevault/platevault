@@ -19,7 +19,7 @@ import { siteTime, siteTimeRange } from "@/components/domain/sky-lines"
 import { formatCount, formatNight } from "@/lib/format"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createShellRouter } from "@/routes"
-import { candidate, CRITERIA, DARKNESS, host as answers, NIGHT, refuse, row, SITE, targetDetail, targetsPage } from "./__fixtures__/targets-host"
+import { candidate, DARKNESS, EFFECTIVE, host as answers, NIGHT, refuse, row, SITE, targetDetail, targetsPage } from "./__fixtures__/targets-host"
 import { TargetPage } from "./target"
 import { TargetsPage } from "./targets"
 
@@ -37,11 +37,11 @@ function planWindow(targetId: string, night: string, startUtc: string, endUtc: s
   return { key: `${targetId}-${startUtc}`, startUtc, endUtc, startLocal: startUtc, endLocal: endUtc, timeZone: "Europe/Amsterdam", durationMinutes: 290, night, siteName: "Backyard", peakAltitudeDeg: 71.4 }
 }
 function snapshot(targetId: string, designation: string, windows: ReturnType<typeof planWindow>[]) {
-  return { targetId, targetRevision: 1, designation, site: SITE, timeZone: "Europe/Amsterdam", firstNight: NIGHT, lastNight: "2026-11-04", criteria: CRITERIA, windows, moonLimits: [] }
+  return { targetId, targetRevision: 1, designation, site: SITE, timeZone: "Europe/Amsterdam", firstNight: NIGHT, lastNight: "2026-11-04", criteria: EFFECTIVE, windows, moonLimits: [] }
 }
 function planReview(planned: { targetId: string; designation: string }[], snapshots: ReturnType<typeof snapshot>[]) {
   const nights = Array.from({ length: 7 }, (_, i) => ({ night: new Date(Date.parse(`${NIGHT}T00:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10), darkness: null }))
-  return { planned, snapshots, snapshotDigest: "plan-digest", suggestedFileName: "Plan-Backyard-2026-10-29-to-2026-11-04.ics", nights, moonSeparations: [] }
+  return { criteria: EFFECTIVE, planned, snapshots, snapshotDigest: "plan-digest", suggestedFileName: "Plan-Backyard-2026-10-29-to-2026-11-04.ics", nights, moonSeparations: [] }
 }
 function reminderReview(targetId: string) {
   return {
@@ -50,7 +50,7 @@ function reminderReview(targetId: string) {
     site: SITE,
     timeZone: "Europe/Amsterdam",
     settingsRevision: 5,
-    criteria: CRITERIA,
+    criteria: { kind: "moon_curves", criteria: EFFECTIVE },
     leadMinutes: 720,
     permission: { state: "granted" },
     appClosedDelivery: { available: false, reason: "no_installed_scheduler" },
@@ -66,7 +66,7 @@ function blockedSubscription() {
     siteName: SITE.name,
     siteRevision: SITE.revision,
     settingsRevision: 5,
-    criteria: CRITERIA,
+    criteria: { kind: "moon_curves", criteria: EFFECTIVE },
     leadMinutes: 720,
     state: "blocked",
     blockReason: "permission_denied",
@@ -449,7 +449,7 @@ describe("Targets list", () => {
       const lib = host({ planning_target_rows: () => targetsPage([row(M31)]), planning_review_plan_calendar_export: () => planReview([], []) })
       renderAt("/targets?view=planned")
       expect(await screen.findByText(m.targets_planned_empty())).toBeInTheDocument()
-      expect(lib.sent("planning_review_plan_calendar_export")[0]?.args).toEqual({ query: { siteId: SITE.id, firstNight: NIGHT, nights: 7, criteria: CRITERIA, moonCurves: { kind: "none" } } })
+      expect(lib.sent("planning_review_plan_calendar_export")[0]?.args).toEqual({ query: { siteId: SITE.id, firstNight: NIGHT, nights: 7, criteria: EFFECTIVE.values, moonCurves: { kind: "none" } } })
       for (const name of [`${m.plan_export_calendar()}…`, `${m.targets_enable_notifications()}…`]) {
         const button = screen.getByRole("button", { name })
         expect(button).toHaveAttribute("aria-disabled", "true")
@@ -526,7 +526,7 @@ describe("Targets list", () => {
       await user.click(within(dialog).getByRole("button", { name: m.plan_export_calendar() }))
       await waitFor(() => expect(lib.sent("planning_export_plan_calendar")).toHaveLength(1))
       expect(lib.sent("planning_export_plan_calendar")[0]?.args).toEqual({
-        query: { siteId: SITE.id, firstNight: NIGHT, nights: 7, criteria: CRITERIA, moonCurves: { kind: "none" } },
+        query: { siteId: SITE.id, firstNight: NIGHT, nights: 7, criteria: EFFECTIVE.values, moonCurves: { kind: "none" } },
         snapshotDigest: "plan-digest",
       })
     },
@@ -566,6 +566,150 @@ describe("Targets list", () => {
     },
     TEST_MS,
   )
+
+  it(
+    "reviews a legacy Retry for the blocked Targets only, with the replacement Moon curves",
+    async () => {
+      const user = userEvent.setup()
+      const review = planReview(
+        [
+          { targetId: "t-m31", designation: "M 31" },
+          { targetId: "t-m33", designation: "M 33" },
+        ],
+        [snapshot("t-m31", "M 31", [planWindow("t-m31", NIGHT, "2026-10-29T19:40:00Z", "2026-10-30T00:30:00Z")])],
+      )
+      // Only M 31 has a subscription: a legacy fixed-Moon one the OS blocked.
+      const legacy = { ...blockedSubscription(), criteria: { kind: "fixed_moon", criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 60 } } }
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31), row(M33)]),
+        planning_review_plan_calendar_export: () => review,
+        planning_review_reminders: (args) => reminderReview((args.reminder as { targetId: string }).targetId),
+        planning_reminder_status: () => ({ schedulerRunning: true, permission: { state: "denied" }, appClosedDelivery: { available: false, reason: "no_installed_scheduler" }, subscriptions: [legacy], upcoming: [], deliveries: [] }),
+        planning_enable_reminders: (args) => ({ ...legacy, targetId: (args.reminder as { targetId: string }).targetId, state: "enabled", blockReason: null, actions: [] }),
+      })
+      renderAt("/targets?view=planned")
+      await user.click(await screen.findByRole("button", { name: `${m.verb_retry()}…` }))
+      const dialog = await screen.findByRole("dialog", { name: m.targets_plan_notifications_title() })
+      expect(await within(dialog).findByText("M 31")).toBeInTheDocument()
+      expect(within(dialog).queryByText("M 33")).toBeNull()
+      // The replacement rule is shown band by band before it is confirmed.
+      expect(await within(dialog).findByText(m.tonight_moon_limits())).toBeInTheDocument()
+      expect(within(dialog).getByText(`OIII · ${m.tonight_avoidance({ separation: "110", width: "10" })}`)).toBeInTheDocument()
+      expect(within(dialog).getByText(`Ha · ${m.tonight_avoidance({ separation: "60", width: "7" })}`)).toBeInTheDocument()
+      const confirm = within(dialog).getByRole("button", { name: m.targets_enable_notifications() })
+      await waitFor(() => expect(confirm).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(confirm)
+      await waitFor(() => expect(lib.sent("planning_enable_reminders")).toHaveLength(1))
+      expect((lib.sent("planning_enable_reminders")[0]?.args.reminder as { targetId: string }).targetId).toBe("t-m31")
+    },
+    TEST_MS,
+  )
+
+  describe("Retry of blocked notifications in the Planned header", () => {
+    const legacy = (targetId: string) => ({
+      ...blockedSubscription(),
+      targetId,
+      criteria: { kind: "fixed_moon", criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 60 } },
+    })
+    const modern = (targetId: string, projectId: string, leadMinutes: number, revision: number) => ({
+      ...blockedSubscription(),
+      targetId,
+      leadMinutes,
+      revision,
+      criteria: { kind: "moon_curves", criteria: { ...EFFECTIVE, projectId, overrideRevision: revision + 10 } },
+    })
+    const retryHost = (subscriptions: unknown[]) => {
+      const review = planReview(
+        [
+          { targetId: "t-m31", designation: "M 31" },
+          { targetId: "t-m33", designation: "M 33" },
+        ],
+        [snapshot("t-m31", "M 31", [planWindow("t-m31", NIGHT, "2026-10-29T19:40:00Z", "2026-10-30T00:30:00Z")])],
+      )
+      return host({
+        planning_target_rows: () => targetsPage([row(M31), row(M33)]),
+        planning_review_plan_calendar_export: () => review,
+        planning_review_reminders: (args) => reminderReview((args.reminder as { targetId: string }).targetId),
+        planning_reminder_status: () => ({ schedulerRunning: true, permission: { state: "denied" }, appClosedDelivery: { available: false, reason: "no_installed_scheduler" }, subscriptions, upcoming: [], deliveries: [] }),
+        planning_enable_reminders: (args) => ({ ...blockedSubscription(), targetId: (args.reminder as { targetId: string }).targetId, state: "enabled", blockReason: null, actions: [] }),
+      })
+    }
+    const reminders = (lib: ReturnType<typeof retryHost>) =>
+      lib.sent("planning_enable_reminders").map((c) => ({ ...(c.args.reminder as { targetId: string; projectId: string | null; leadMinutes: number }), expectedRevision: c.args.expectedRevision, overrideRevision: c.args.overrideRevision }))
+
+    it(
+      "replays a modern Target with its own Project and lead and reviews the legacy Target only",
+      async () => {
+        const user = userEvent.setup()
+        const lib = retryHost([legacy("t-m31"), modern("t-m33", "p-33", 30, 7)])
+        renderAt("/targets?view=planned")
+        await user.click(await screen.findByRole("button", { name: `${m.verb_retry()}…` }))
+        const dialog = await screen.findByRole("dialog", { name: m.targets_plan_notifications_title() })
+        expect(await within(dialog).findByText("M 31")).toBeInTheDocument()
+        expect(within(dialog).queryByText("M 33")).toBeNull()
+        // The modern Target is replayed as it was confirmed, before the review is confirmed.
+        await waitFor(() => expect(reminders(lib)).toHaveLength(1))
+        expect(reminders(lib)[0]).toMatchObject({ targetId: "t-m33", projectId: "p-33", leadMinutes: 30, expectedRevision: 7, overrideRevision: 17 })
+        const confirm = within(dialog).getByRole("button", { name: m.targets_enable_notifications() })
+        await waitFor(() => expect(confirm).not.toHaveAttribute("aria-disabled", "true"))
+        await user.click(confirm)
+        await waitFor(() => expect(reminders(lib)).toHaveLength(2))
+        expect(reminders(lib)[1]).toMatchObject({ targetId: "t-m31", projectId: null, leadMinutes: 720 })
+      },
+      TEST_MS,
+    )
+
+    it(
+      "reviews legacy Targets only and sends nothing before the review is confirmed",
+      async () => {
+        const user = userEvent.setup()
+        const lib = retryHost([legacy("t-m31"), legacy("t-m33")])
+        renderAt("/targets?view=planned")
+        await user.click(await screen.findByRole("button", { name: `${m.verb_retry()}…` }))
+        const dialog = await screen.findByRole("dialog", { name: m.targets_plan_notifications_title() })
+        expect(await within(dialog).findByText("M 33")).toBeInTheDocument()
+        expect(within(dialog).getByText("M 31")).toBeInTheDocument()
+        expect(reminders(lib)).toHaveLength(0)
+        const confirm = within(dialog).getByRole("button", { name: m.targets_enable_notifications() })
+        await waitFor(() => expect(confirm).not.toHaveAttribute("aria-disabled", "true"))
+        await user.click(confirm)
+        await waitFor(() => expect(reminders(lib)).toHaveLength(2))
+        expect(reminders(lib).map((r) => [r.targetId, r.projectId, r.leadMinutes])).toEqual([
+          ["t-m31", null, 720],
+          ["t-m33", null, 720],
+        ])
+      },
+      TEST_MS,
+    )
+
+    it(
+      "replays modern Targets without opening the review",
+      async () => {
+        const user = userEvent.setup()
+        const lib = retryHost([modern("t-m33", "p-33", 30, 7)])
+        renderAt("/targets?view=planned")
+        await user.click(await screen.findByRole("button", { name: m.verb_retry() }))
+        await waitFor(() => expect(reminders(lib)).toHaveLength(1))
+        expect(reminders(lib)[0]).toMatchObject({ targetId: "t-m33", projectId: "p-33", leadMinutes: 30, expectedRevision: 7 })
+        expect(screen.queryByRole("dialog", { name: m.targets_plan_notifications_title() })).toBeNull()
+      },
+      TEST_MS,
+    )
+
+    it(
+      "replays two modern Targets with different Projects, each with its own lead and revisions",
+      async () => {
+        const user = userEvent.setup()
+        const lib = retryHost([modern("t-m31", "p-31", 30, 4), modern("t-m33", "p-33", 90, 9)])
+        renderAt("/targets?view=planned")
+        await user.click(await screen.findByRole("button", { name: m.verb_retry() }))
+        await waitFor(() => expect(reminders(lib)).toHaveLength(2))
+        expect(reminders(lib)[0]).toMatchObject({ targetId: "t-m31", projectId: "p-31", leadMinutes: 30, expectedRevision: 4, overrideRevision: 14 })
+        expect(reminders(lib)[1]).toMatchObject({ targetId: "t-m33", projectId: "p-33", leadMinutes: 90, expectedRevision: 9, overrideRevision: 19 })
+      },
+      TEST_MS,
+    )
+  })
 
   it(
     "shows a denied notification permission in the Planned header with Settings and Retry",
@@ -1213,7 +1357,9 @@ describe("Targets filter bar", () => {
     "starts the criteria at the stored ones and sends edits, the chosen darkness level too, to the library without saving",
     async () => {
       const user = userEvent.setup()
-      const lib = host({ planning_target_rows: library((q) => (q.criteria?.minAltitudeDeg === 50 ? targetsPage([row(M31), row(NGC7000)]) : three())) })
+      // The library answers with the criteria it planned under: the 50° the caller sent, not the stored 30°.
+      const echoed = (q: Sent) => (q.criteria ? { ...EFFECTIVE, values: { ...EFFECTIVE.values, ...q.criteria } } : EFFECTIVE)
+      const lib = host({ planning_target_rows: library((q) => (q.criteria?.minAltitudeDeg === 50 ? targetsPage([row(M31), row(NGC7000)], { criteria: echoed(q) as never }) : three())) })
       renderAt("/targets")
       await listed()
       const altitude = within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })
@@ -1222,10 +1368,14 @@ describe("Targets filter bar", () => {
       await user.type(altitude, "50")
       await waitFor(async () => expect(await listed()).toEqual(["M 31", "NGC 7000"]))
       expect(within(await bar()).getByText(count(2))).toBeInTheDocument()
+      // The filtered response must not become the baseline: the field stays edited, Clear filters stays and the request keeps its criteria.
+      expect(altitude).toHaveValue(50)
+      expect(within(await bar()).getByRole("button", { name: m.filters_clear() })).toBeInTheDocument()
+      expect(sentQuery(lib)?.criteria).toEqual({ ...EFFECTIVE.values, minAltitudeDeg: 50 })
       await user.click(within(await bar()).getByRole("combobox", { name: new RegExp(m.criteria_darkness()) }))
       await user.click(await screen.findByRole("option", { name: m.criteria_darkness_civil() }))
-      await waitFor(() => expect(sentQuery(lib)?.criteria).toEqual({ ...CRITERIA, minAltitudeDeg: 50, darkness: "civil" }))
-      expect(lib.sent("planning_save_home_criteria")).toEqual([])
+      await waitFor(() => expect(sentQuery(lib)?.criteria).toEqual({ ...EFFECTIVE.values, minAltitudeDeg: 50, darkness: "civil" }))
+      expect(lib.sent("planning_save_library_criteria")).toEqual([])
       // Out of range is marked invalid with no message, and the request carries no criteria.
       await user.clear(altitude)
       await user.type(altitude, "95")
@@ -1238,8 +1388,8 @@ describe("Targets filter bar", () => {
   it(
     "starts the criteria at the list's stored ones when opened from a Project",
     async () => {
-      const project = { minAltitudeDeg: 45, darkness: "nautical", moon: { kind: "none" }, minDurationMinutes: 90 } as const
-      const lib = host({ planning_target_rows: () => targetsPage([row(M31)], { storedCriteria: project }), planning_home_criteria: () => ({ criteria: CRITERIA, revision: 3 }) })
+      const project = { ...EFFECTIVE, values: { ...EFFECTIVE.values, minAltitudeDeg: 45, darkness: "nautical", minDurationMinutes: 90 } } as const
+      const lib = host({ planning_target_rows: () => targetsPage([row(M31)], { criteria: project }) })
       renderAt("/targets?project=prj_cygnus")
       const altitude = within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })
       await waitFor(() => expect(altitude).toHaveValue(45))
@@ -1250,15 +1400,135 @@ describe("Targets filter bar", () => {
   )
 
   it(
-    "starts the criteria at Home's while the library stores none for the list",
+    "starts the criteria at the library's while no site plans the list",
     async () => {
-      host({
-        planning_target_rows: () => targetsPage([row(M31)], { basis: null, planningUnavailable: "no_site", storedCriteria: null }),
-        planning_home_criteria: () => ({ criteria: { minAltitudeDeg: 25, darkness: "nautical", moon: { kind: "none" }, minDurationMinutes: 45 }, revision: 3 }),
-      })
+      const library = { ...EFFECTIVE, values: { ...EFFECTIVE.values, minAltitudeDeg: 25, darkness: "nautical", minDurationMinutes: 45 } } as const
+      host({ planning_target_rows: () => targetsPage([row(M31)], { basis: null, planningUnavailable: "no_site", criteria: library }) })
       renderAt("/targets")
       const altitude = within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })
       await waitFor(() => expect(altitude).toHaveValue(25))
+    },
+    TEST_MS,
+  )
+
+  const cell = async (band: string, field: string) => within(await bar()).getByRole("spinbutton", { name: m.moon_limits_cell({ band, field }) })
+  const SEPARATION = () => m.tonight_curve_separation()
+  const WIDTH = () => m.tonight_curve_width()
+
+  it(
+    "starts the criteria at the library's when an online lookup is opened directly",
+    async () => {
+      const lib = host({ targets_search: () => ({ results: [], simbad: { state: "off" } }) })
+      renderAt("/targets?q=m%2033&lookup=1")
+      await waitFor(async () => expect(await cell("Ha", SEPARATION())).toHaveValue(60))
+      expect(within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })).toHaveValue(30)
+      expect(lib.sent("planning_target_rows")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "starts the criteria at the Project's effective ones when an online lookup is opened directly under a Project",
+    async () => {
+      const project = { ...EFFECTIVE, values: { ...EFFECTIVE.values, minAltitudeDeg: 45, moon: { ...EFFECTIVE.values.moon, SII: { distanceDeg: 75, widthDays: 9 } } } }
+      const lib = host({
+        targets_search: () => ({ results: [], simbad: { state: "off" } }),
+        project_plan_criteria: () => ({ projectId: "prj_cygnus", override: {}, revision: 1, effective: { ...project, libraryRevision: 1, projectId: "prj_cygnus", overrideRevision: 1 } }),
+      })
+      renderAt("/targets?project=prj_cygnus&q=m%2033&lookup=1")
+      await waitFor(async () => expect(await cell("SII", SEPARATION())).toHaveValue(75))
+      expect(within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })).toHaveValue(45)
+      expect(lib.sent("planning_target_rows")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows each band's Moon curve in the bar from the stored criteria, with no flat Moon choice",
+    async () => {
+      host({ planning_target_rows: () => three() })
+      renderAt("/targets")
+      await listed()
+      expect(await cell("L", SEPARATION())).toHaveValue(120)
+      expect(await cell("L", WIDTH())).toHaveValue(14)
+      expect(await cell("Ha", SEPARATION())).toHaveValue(60)
+      expect(await cell("OIII", WIDTH())).toHaveValue(10)
+      expect(within(await bar()).queryByRole("combobox", { name: new RegExp(m.criteria_moon()) })).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "starts each band's curve at the Project's effective one when opened from a Project",
+    async () => {
+      const project = { ...EFFECTIVE, values: { ...EFFECTIVE.values, moon: { ...EFFECTIVE.values.moon, SII: { distanceDeg: 75, widthDays: 9 } } } } as const
+      host({ planning_target_rows: () => targetsPage([row(M31)], { criteria: project }) })
+      renderAt("/targets?project=prj_cygnus")
+      await waitFor(async () => expect(await cell("SII", SEPARATION())).toHaveValue(75))
+      expect(await cell("SII", WIDTH())).toHaveValue(9)
+      expect(await cell("L", SEPARATION())).toHaveValue(120)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "sends the Project's own curves with an altitude edit made from a Project",
+    async () => {
+      const user = userEvent.setup()
+      const project = { ...EFFECTIVE, values: { ...EFFECTIVE.values, moon: { ...EFFECTIVE.values.moon, SII: { distanceDeg: 75, widthDays: 9 } } } } as const
+      const lib = host({ planning_target_rows: library((q) => targetsPage([row(M31)], { criteria: (q.criteria ? { ...EFFECTIVE, values: q.criteria } : project) as never })) })
+      renderAt("/targets?project=prj_cygnus")
+      const altitude = within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })
+      await user.clear(altitude)
+      await user.type(altitude, "50")
+      await waitFor(() => expect(sentQuery(lib)?.criteria).toEqual({ ...project.values, minAltitudeDeg: 50 }))
+      expect(lib.sent("planning_save_library_criteria")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "drops the edits and starts at the library's criteria when the Project is cleared",
+    async () => {
+      const user = userEvent.setup()
+      const project = { ...EFFECTIVE, values: { ...EFFECTIVE.values, moon: { ...EFFECTIVE.values.moon, SII: { distanceDeg: 75, widthDays: 9 } } } } as const
+      const lib = host({ planning_target_rows: library((q) => targetsPage([row(M31)], { criteria: (q.criteria ? { ...EFFECTIVE, values: q.criteria } : (q as { projectId?: string | null }).projectId ? project : EFFECTIVE) as never })) })
+      const { history } = renderAt("/targets?project=prj_cygnus")
+      const altitude = within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })
+      await waitFor(async () => expect(await cell("SII", SEPARATION())).toHaveValue(75))
+      await user.clear(altitude)
+      await user.type(altitude, "50")
+      await waitFor(() => expect(sentQuery(lib)?.criteria).toEqual({ ...project.values, minAltitudeDeg: 50 }))
+      await user.click(within(await bar()).getByRole("button", { name: m.targets_clear_project() }))
+      await waitFor(() => expect(history.location.search).not.toContain("project"))
+      await waitFor(async () => expect(await cell("SII", SEPARATION())).toHaveValue(60))
+      expect(within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })).toHaveValue(30)
+      await waitFor(() => expect(sentQuery(lib)?.criteria).toBeNull())
+    },
+    TEST_MS,
+  )
+
+  it(
+    "sends an edited band's whole curve to the library without saving, marks an invalid cell, and restores the start on Clear filters",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({ planning_target_rows: () => three() })
+      renderAt("/targets")
+      await listed()
+      const separation = await cell("OIII", SEPARATION())
+      await user.clear(separation)
+      await user.type(separation, "90")
+      // The edited band keeps its width; every other band is as the page planned it.
+      await waitFor(() => expect(sentQuery(lib)?.criteria).toEqual({ ...EFFECTIVE.values, moon: { ...EFFECTIVE.values.moon, OIII: { distanceDeg: 90, widthDays: 10 } } }))
+      expect(lib.sent("planning_save_library_criteria")).toEqual([])
+      // Out of range is marked invalid with no message, and the request carries no criteria.
+      await user.clear(separation)
+      await user.type(separation, "200")
+      await waitFor(() => expect(separation).toHaveAttribute("aria-invalid", "true"))
+      await waitFor(() => expect(sentQuery(lib)?.criteria).toBeNull())
+      await user.click(within(await bar()).getByRole("button", { name: m.filters_clear() }))
+      await waitFor(async () => expect(await cell("OIII", SEPARATION())).toHaveValue(110))
+      await waitFor(() => expect(sentQuery(lib)?.criteria).toBeNull())
     },
     TEST_MS,
   )
@@ -1423,14 +1693,7 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
     async () => {
       const user = userEvent.setup()
       const lib = host({
-        planning_target_rows: () => targetsPage([row(M31)]),
-        planning_library_criteria: () => ({ revision: 1, criteria: { minAltitudeDeg: 30, darkness: "astronomical", minDurationMinutes: 60, moon: moonAvoidance } }),
-        project_plan_criteria: () => ({
-          projectId: "p-1",
-          override: {},
-          revision: 1,
-          effective: { values: { minAltitudeDeg: 30, darkness: "astronomical", minDurationMinutes: 60, moon: { ...moonAvoidance, Ha: curve(177, 3) } }, libraryRevision: 1, projectId: "p-1", overrideRevision: 1 },
-        }),
+        planning_target_rows: () => targetsPage([row(M31)], { criteria: { ...EFFECTIVE, values: { ...EFFECTIVE.values, moon: { ...moonAvoidance, Ha: curve(177, 3) } } } as never }),
       })
       renderAt("/targets?project=p-1")
       const table = await screen.findByRole("table")
@@ -1438,6 +1701,31 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
       expect(await screen.findByText("Moon ≥ 177° at full · 3 d")).toBeInTheDocument()
       expect(screen.queryByText("Moon ≥ 60° at full · 7 d")).toBeNull()
       expect(lib.sent("project_plan_criteria")[0]?.args).toEqual({ projectId: "p-1" })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "explains the curve the rows were graded under after a band edit, not the saved one",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        planning_target_rows: (args: Record<string, unknown>) => {
+          const sent = (args.query as { criteria?: typeof EFFECTIVE.values | null }).criteria
+          return targetsPage([row(M31)], { criteria: (sent ? { ...EFFECTIVE, values: sent } : EFFECTIVE) as never })
+        },
+      })
+      renderAt("/targets")
+      const table = await screen.findByRole("table")
+      await within(table).findByRole("button", { name: "Why this guidance" })
+      const group = (await screen.findByRole("group", { name: m.targets_filter_criteria() })).closest<HTMLElement>("[data-criteria-filter-bar]")!
+      const ha = within(group).getByRole("spinbutton", { name: m.moon_limits_cell({ band: "Ha", field: m.tonight_curve_separation() }) })
+      await user.clear(ha)
+      await user.type(ha, "95")
+      await waitFor(() => expect((lib.sent("planning_target_rows").at(-1)?.args.query as { criteria?: { moon: { Ha: { distanceDeg: number } } } | null }).criteria?.moon.Ha.distanceDeg).toBe(95))
+      await user.click(await within(await screen.findByRole("table")).findByRole("button", { name: "Why this guidance" }))
+      expect(await screen.findByText(/Moon ≥ 95° at full/)).toBeInTheDocument()
+      expect(screen.queryByText(/Moon ≥ 60° at full/)).toBeNull()
     },
     TEST_MS,
   )

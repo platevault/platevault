@@ -170,20 +170,114 @@ pub trait RevealOpener {
     fn open_directory(&self, directory: &Path) -> Result<(), String>;
 }
 
-/// The program and argument that make the OS file manager show the contents of
-/// `directory`: `explorer.exe` on Windows, `open` on macOS, `xdg-open`
-/// elsewhere. The path is passed as one argument, unmodified.
-#[must_use]
-pub fn directory_open_command(directory: &Path) -> (&'static str, std::ffi::OsString) {
-    let program = if cfg!(windows) {
-        "explorer.exe"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
+/// The OS family a folder open is built for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenPlatform {
+    Windows,
+    MacOs,
+    Other,
+}
+
+impl OpenPlatform {
+    /// The platform this binary runs on.
+    #[must_use]
+    pub const fn current() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// The helper that makes the OS file manager show a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderOpenCommand {
+    pub program: &'static str,
+    pub args: Vec<std::ffi::OsString>,
+    /// `explorer.exe` exits 1 after it shows a folder, so only a spawn error
+    /// fails there.
+    pub exit_status_counts: bool,
+}
+
+/// Directory extensions macOS treats as a package: `open` launches or hands
+/// such a folder to its owning app instead of showing its contents.
+const MAC_PACKAGE_EXTENSIONS: &[&str] = &[
+    "app",
+    "bundle",
+    "framework",
+    "plugin",
+    "kext",
+    "xpc",
+    "appex",
+    "prefpane",
+    "saver",
+    "component",
+    "mdimporter",
+    "qlgenerator",
+    "pkg",
+    "mpkg",
+    "xcodeproj",
+    "xcworkspace",
+    "photoslibrary",
+    "rtfd",
+    "workflow",
+    "action",
+];
+
+fn is_mac_package(directory: &Path) -> bool {
+    let named = |path: &Path| {
+        path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+            MAC_PACKAGE_EXTENSIONS.iter().any(|package| ext.eq_ignore_ascii_case(package))
+        })
     };
-    // shortcut: macOS `open` launches a folder named like a bundle (`.app`) instead of showing it; upgrade when a library holds such folders.
-    (program, directory.as_os_str().to_owned())
+    // The link's target is what `open` resolves, so check both names.
+    let resolved = std::fs::canonicalize(directory).ok();
+    [Some(directory.to_path_buf()), resolved]
+        .into_iter()
+        .flatten()
+        .any(|path| named(&path) || path.join("Contents").join("Info.plist").is_file())
+}
+
+/// The helper command that shows the contents of `directory` in the OS file
+/// manager: `explorer.exe` on Windows, `open -a Finder` on macOS, `xdg-open`
+/// elsewhere. The path is passed as one argument, unmodified. It must name a
+/// directory: no platform is handed a file, which `open`, `xdg-open` and
+/// Explorer would run.
+///
+/// # Errors
+/// On macOS, when `directory` is a package (`.app`, `.bundle`, `.framework`,
+/// ... or one holding `Contents/Info.plist`): Finder would launch it.
+pub fn folder_open_command(
+    platform: OpenPlatform,
+    directory: &Path,
+) -> Result<FolderOpenCommand, String> {
+    let target = directory.as_os_str().to_owned();
+    Ok(match platform {
+        OpenPlatform::Windows => FolderOpenCommand {
+            program: "explorer.exe",
+            args: vec![target],
+            exit_status_counts: false,
+        },
+        OpenPlatform::MacOs => {
+            if is_mac_package(directory) {
+                return Err(format!(
+                    "Refusing to open an application bundle: {}",
+                    directory.display()
+                ));
+            }
+            FolderOpenCommand {
+                program: "open",
+                args: vec!["-a".into(), "Finder".into(), target],
+                exit_status_counts: true,
+            }
+        }
+        OpenPlatform::Other => {
+            FolderOpenCommand { program: "xdg-open", args: vec![target], exit_status_counts: true }
+        }
+    })
 }
 
 /// The `file://` URI that names `path` exactly: every byte outside the
@@ -733,18 +827,52 @@ mod tests {
     /// The OS program gets the folder path unmodified as its one argument, so
     /// the file manager opens that folder and not its parent.
     #[test]
-    fn directory_open_command_passes_the_folder_unmodified() {
+    fn folder_open_command_passes_the_folder_unmodified_per_platform() {
         let folder = Path::new("/Astro/night 1");
-        let (program, arg) = directory_open_command(folder);
-        assert_eq!(arg, folder.as_os_str());
-        let expected = if cfg!(windows) {
-            "explorer.exe"
-        } else if cfg!(target_os = "macos") {
-            "open"
-        } else {
-            "xdg-open"
-        };
-        assert_eq!(program, expected);
+        let windows = folder_open_command(OpenPlatform::Windows, folder).unwrap();
+        assert_eq!(windows.program, "explorer.exe");
+        assert_eq!(windows.args, vec![folder.as_os_str().to_owned()]);
+        assert!(!windows.exit_status_counts);
+        let mac = folder_open_command(OpenPlatform::MacOs, folder).unwrap();
+        assert_eq!(mac.program, "open");
+        assert_eq!(
+            mac.args,
+            vec![std::ffi::OsString::from("-a"), "Finder".into(), folder.as_os_str().to_owned()]
+        );
+        assert!(mac.exit_status_counts);
+        let other = folder_open_command(OpenPlatform::Other, folder).unwrap();
+        assert_eq!(other.program, "xdg-open");
+        assert_eq!(other.args, vec![folder.as_os_str().to_owned()]);
+        assert!(other.exit_status_counts);
+    }
+
+    /// macOS Finder launches a package instead of showing it: refused by name,
+    /// by `Contents/Info.plist`, and through a link to one. A plain folder opens.
+    #[test]
+    fn macos_refuses_application_bundles_and_packages() {
+        let scratch = tempfile::tempdir().unwrap();
+        for name in ["Foo.app", "Foo.BUNDLE", "Foo.framework", "Foo.xcodeproj"] {
+            let package = scratch.path().join(name);
+            std::fs::create_dir(&package).unwrap();
+            assert!(folder_open_command(OpenPlatform::MacOs, &package).is_err(), "{name}");
+        }
+        let plist = scratch.path().join("plain");
+        std::fs::create_dir_all(plist.join("Contents")).unwrap();
+        std::fs::write(plist.join("Contents").join("Info.plist"), b"<plist/>").unwrap();
+        assert!(folder_open_command(OpenPlatform::MacOs, &plist).is_err());
+        #[cfg(unix)]
+        {
+            let link = scratch.path().join("link");
+            std::os::unix::fs::symlink(scratch.path().join("Foo.app"), &link).unwrap();
+            assert!(folder_open_command(OpenPlatform::MacOs, &link).is_err());
+        }
+        let folder = scratch.path().join("night 1");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(folder_open_command(OpenPlatform::MacOs, &folder).is_ok());
+        // Only macOS refuses: Explorer and xdg-open show a directory.
+        let package = scratch.path().join("Foo.app");
+        assert!(folder_open_command(OpenPlatform::Windows, &package).is_ok());
+        assert!(folder_open_command(OpenPlatform::Other, &package).is_ok());
     }
 
     /// A link whose original is offline is still an entry to select: only the

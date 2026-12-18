@@ -147,6 +147,21 @@ describe("Session › Reveal (J04 S6)", () => {
     expect(await screen.findByText(m.action_failure_not_found())).toBeInTheDocument()
   })
 
+  it("shows the failure when the file manager helper fails", async () => {
+    const user = userEvent.setup()
+    const failure = { code: "source_unavailable", identity: null, scope: null, retry: "none", currentRevision: null, successors: [] }
+    renderSession(
+      sessionOf([asset("a1", "L1", "n1/a1.fits")]),
+      [location("L1", "/Volumes/Captures")],
+      () => {
+        throw failure
+      },
+    )
+    await openMenu(user)
+    await user.click(await screen.findByRole("menuitem", { name: m.session_reveal() }))
+    expect(await screen.findByText(m.action_failure_source_unavailable())).toBeInTheDocument()
+  })
+
   it("offers no Reveal for a Trashed session", async () => {
     renderSession(sessionOf([asset("a1", "L1", "n1/a1.fits")], "trashed"), [location("L1", "/Volumes/Captures")])
     await screen.findByText(m.session_intake())

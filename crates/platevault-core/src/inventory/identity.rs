@@ -384,8 +384,8 @@ pub fn file_id(
 
 /// [`file_id`] of the entry `held` keeps open: the inode from `meta`, which
 /// the caller read through `held`, and the kernel file handle read through
-/// `held` itself, never by a path.
-#[cfg(target_os = "linux")]
+/// `held` itself, never by a path (macOS and the other Unixes encode none).
+#[cfg(unix)]
 pub fn held_file_id(
     held: &std::fs::File,
     meta: &Metadata,
@@ -401,6 +401,26 @@ pub fn held_file_id(
     }
     let handle = fs_file_handle_linux::of_file(held)?;
     Ok(Some(FileIdentity::unix_file_id(meta.ino(), handle.as_deref())))
+}
+
+/// [`file_id`] of the entry `held` keeps open on Windows: the file index of
+/// the handle itself, after checking its volume serial against the qualified
+/// volume and its length against `meta`, read through `held`.
+#[cfg(windows)]
+pub fn held_file_id(
+    held: &std::fs::File,
+    meta: &Metadata,
+    volume: &VolumeIdentity,
+) -> std::io::Result<Option<String>> {
+    if !volume.file_ids_stable {
+        return Ok(None);
+    }
+    let info = windows_handle::held_information(held)?;
+    if Some(windows_handle::serial(&info)) != volume.stable_id {
+        return Err(std::io::Error::other("entry is not on the qualified volume"));
+    }
+    unchanged_length(meta, info.file_size())?;
+    Ok(Some(format!("{:016X}", info.file_index())))
 }
 
 /// The error kind of a file-ID read whose entry changed between its metadata
@@ -466,7 +486,7 @@ pub(super) fn scoped(error: LibraryError, path: &Path) -> LibraryError {
     }
 }
 
-fn unqualified(root: &Path, why: &str) -> LibraryError {
+pub(super) fn unqualified(root: &Path, why: &str) -> LibraryError {
     scoped(LibraryError::IdentityConflict(format!("volume identity is unqualified: {why}")), root)
 }
 
@@ -599,63 +619,147 @@ const MNT_LOCAL: u32 = 0x0000_1000;
 
 #[cfg(target_os = "macos")]
 fn probe_volume(root: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
-    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use std::process::Command;
-
-    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-    fn text(field: &[std::ffi::c_char]) -> Vec<u8> {
-        field.iter().map(|byte| byte.to_ne_bytes()[0]).take_while(|byte| *byte != 0).collect()
-    }
-
     let stat =
         rustix::fs::statfs(root).map_err(|error| unqualified(root, &format!("statfs {error}")))?;
-    let fstype = String::from_utf8_lossy(&text(&stat.f_fstypename)).to_ascii_lowercase();
-    let source = String::from_utf8_lossy(&text(&stat.f_mntfromname)).into_owned();
-    let mount_point = text(&stat.f_mntonname);
+    let holds_root = |mount: &Path| {
+        fs::symlink_metadata(mount)
+            .map(|mounted| mounted.dev() == meta.dev())
+            .map_err(|error| format!("mount point {error}"))
+    };
+    // smbutil is asked about the mount point; a held file never asks it
+    // (`held_mac_share`).
+    let share = |fstype: &str, source: &str, mount_point: &Path| {
+        let smb_server_file_ids = || {
+            let mut statshares = Command::new("/usr/bin/smbutil");
+            statshares.args(["statshares", "-f", "json", "-m"]).arg(mount_point);
+            run_bounded(statshares, MAC_TIMEOUT)
+                .map_err(|why| format!("smbutil {why}"))
+                .and_then(|listing| smb_file_ids(&String::from_utf8_lossy(&listing)))
+        };
+        mac_share(fstype, source, smb_server_file_ids)?
+            .ok_or_else(|| format!("the {fstype} network volume has no remount-stable identity"))
+    };
+    mac_volume(&stat, holds_root, share).map_err(|why| unqualified(root, &why))
+}
+
+/// How long a macOS volume query may run.
+#[cfg(target_os = "macos")]
+const MAC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The NUL-terminated text of a `statfs` name field.
+#[cfg(target_os = "macos")]
+fn mac_text(field: &[std::ffi::c_char]) -> Vec<u8> {
+    field.iter().map(|byte| byte.to_ne_bytes()[0]).take_while(|byte| *byte != 0).collect()
+}
+
+/// The volume of the file `stat` (`fstatfs` on its own descriptor) was read
+/// for. Disk info is asked about the device the statistics name, and must
+/// report the mount point they name, and the file system they name. No entry
+/// or mount path is looked up: a network mount is answered from the
+/// statistics alone and `recorded`, the identity the file was recorded on
+/// ([`held_mac_share`]), so the answer is about the file held, whatever its
+/// name names by now.
+///
+/// # Errors
+/// Why the volume is unqualified, or is not the recorded share.
+#[cfg(target_os = "macos")]
+pub(super) fn held_mac_volume(
+    stat: &rustix::fs::StatFs,
+    recorded: Option<&VolumeIdentity>,
+) -> Result<VolumeIdentity, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let own = mac_text(&stat.f_mntonname);
+    let tied = |mount: &Path| Ok(mount.as_os_str().as_bytes() == own.as_slice());
+    let share = |fstype: &str, source: &str, _: &Path| held_mac_share(fstype, source, recorded);
+    let probed = mac_volume(stat, tied, share)?;
+    let fstype = String::from_utf8_lossy(&mac_text(&stat.f_fstypename)).to_ascii_lowercase();
+    if probed.volume.filesystem != fstype {
+        return Err(format!(
+            "disk info names a {} volume, the held file is on {fstype}",
+            probed.volume.filesystem
+        ));
+    }
+    Ok(probed.volume)
+}
+
+/// The share a held file's statistics name (`fstype`, and `source`, the
+/// `f_mntfromname`), with its file-ID policy. Nothing is asked about the
+/// mount: a non-SMB share answers as a scan does. `fstatfs` carries no
+/// file-ID flag, so an SMB share takes the policy `recorded` holds, only when
+/// `recorded` is this very share (file system and address, normalized as
+/// [`share_address`] does); with no record it keeps no stable file IDs. The
+/// recorded identity has no `f_fsid`, so the address is what is compared.
+///
+/// # Errors
+/// The mount has no remount-stable identity, or the SMB share is not the
+/// recorded one: a remount never lends another share's answer.
+#[cfg(any(target_os = "macos", test))]
+fn held_mac_share(
+    fstype: &str,
+    source: &str,
+    recorded: Option<&VolumeIdentity>,
+) -> Result<VolumeIdentity, String> {
+    let observed = mac_share(fstype, source, || Ok(false))?
+        .ok_or_else(|| format!("the {fstype} network volume has no remount-stable identity"))?;
+    if fstype != "smbfs" {
+        return Ok(observed);
+    }
+    let Some(recorded) = recorded else { return Ok(observed) };
+    if recorded.filesystem != observed.filesystem || recorded.stable_id != observed.stable_id {
+        return Err(format!(
+            "the held file is on {}, not the recorded share {}",
+            observed.stable_id.as_deref().unwrap_or("?"),
+            recorded.stable_id.as_deref().unwrap_or("?"),
+        ));
+    }
+    Ok(VolumeIdentity { file_ids_stable: recorded.file_ids_stable, ..observed })
+}
+
+/// [`probe_volume`] from `stat`, the file system statistics of the entry.
+/// `tied` answers whether a mount point (the one the statistics name, then
+/// the one disk info reports) is the entry's own mount: a root compares its
+/// device with the mount point's, a held file the name `fstatfs` reported.
+/// `share` answers a network mount from its file system, its source and its
+/// mount point.
+#[cfg(target_os = "macos")]
+fn mac_volume(
+    stat: &rustix::fs::StatFs,
+    tied: impl Fn(&Path) -> Result<bool, String>,
+    share: impl FnOnce(&str, &str, &Path) -> Result<VolumeIdentity, String>,
+) -> Result<Probed, String> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Command;
+
+    let fstype = String::from_utf8_lossy(&mac_text(&stat.f_fstypename)).to_ascii_lowercase();
+    let source = String::from_utf8_lossy(&mac_text(&stat.f_mntfromname)).into_owned();
+    let mount_point = mac_text(&stat.f_mntonname);
     let mount_point = Path::new(std::ffi::OsStr::from_bytes(&mount_point));
-    let mounted = fs::symlink_metadata(mount_point)
-        .map_err(|error| unqualified(root, &format!("mount point {error}")))?;
-    if mounted.dev() != meta.dev() {
-        return Err(unqualified(root, "the mount does not hold the root's volume"));
+    if !tied(mount_point)? {
+        return Err("the mount does not hold the root's volume".into());
     }
 
     if stat.f_flags & MNT_LOCAL == 0 {
-        let smb_server_file_ids = || {
-            let mut statshares = Command::new("/usr/bin/smbutil");
-            statshares.args(["statshares", "-m"]).arg(mount_point);
-            run_bounded(statshares, TIMEOUT)
-                .is_ok_and(|listing| smb_file_ids(&String::from_utf8_lossy(&listing)))
-        };
-        let volume = mac_share(&fstype, &source, smb_server_file_ids).ok_or_else(|| {
-            unqualified(
-                root,
-                &format!("the {fstype} network volume has no remount-stable identity"),
-            )
-        })?;
+        let volume = share(&fstype, &source, mount_point)?;
         return Ok(Probed { volume, kind: VolumeKind::Network });
     }
     if !source.starts_with("/dev/") {
-        return Err(unqualified(root, "the volume is not backed by a local disk device"));
+        return Err("the volume is not backed by a local disk device".into());
     }
 
     let mut diskutil = Command::new("/usr/sbin/diskutil");
     diskutil.args(["info", "-plist"]).arg(&source);
-    let plist = run_bounded(diskutil, TIMEOUT)
-        .map_err(|why| unqualified(root, &format!("diskutil {why}")))?;
+    let plist = run_bounded(diskutil, MAC_TIMEOUT).map_err(|why| format!("diskutil {why}"))?;
     let info = plist_values(&String::from_utf8_lossy(&plist));
     let field =
         |name: &str| info.get(name).map(|value| value.trim()).filter(|value| !value.is_empty());
 
     // The answer must describe the volume the root lives on, not merely a
     // volume that once had this device node.
-    let mount =
-        field("MountPoint").ok_or_else(|| unqualified(root, "disk info names no mount point"))?;
-    let mounted = fs::symlink_metadata(mount)
-        .map_err(|error| unqualified(root, &format!("mount point {error}")))?;
-    if mounted.dev() != meta.dev() {
-        return Err(unqualified(root, "disk info does not describe the root's volume"));
+    let mount = field("MountPoint").ok_or("disk info names no mount point")?;
+    if !tied(Path::new(mount))? {
+        return Err("disk info does not describe the root's volume".into());
     }
 
     let filesystem = field("FilesystemType").map(str::to_ascii_lowercase).unwrap_or_default();
@@ -690,36 +794,80 @@ fn probe_volume(root: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
 /// A share macOS mounted, identified by the server and share it came from.
 /// NFS and AFP keep server file IDs; an SMB server qualifies its folders only
 /// when it reports file IDs, and `WebDAV` never does. Path case is unknown.
+/// `Err` when the SMB server's file-ID support could not be learned: the
+/// answer is unknown, never a definite "no" (LIB-FR-19).
 #[cfg(any(target_os = "macos", test))]
 fn mac_share(
     fstype: &str,
     source: &str,
-    smb_server_file_ids: impl FnOnce() -> bool,
-) -> Option<VolumeIdentity> {
+    smb_server_file_ids: impl FnOnce() -> Result<bool, String>,
+) -> Result<Option<VolumeIdentity>, String> {
     let (scheme, file_ids_stable) = match fstype {
-        "smbfs" => ("smb", smb_server_file_ids()),
+        "smbfs" => ("smb", smb_server_file_ids()?),
         "afpfs" => ("afp", true),
         "nfs" => ("nfs", true),
         "webdav" => ("webdav", false),
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some(VolumeIdentity {
-        stable_id: Some(share_address(scheme, source)?),
+    Ok(share_address(scheme, source).map(|stable_id| VolumeIdentity {
+        stable_id: Some(stable_id),
         filesystem: fstype.to_owned(),
         file_ids_stable,
         case: PathSensitivity::Unknown,
         normalization: PathSensitivity::Unknown,
-    })
+    }))
 }
 
-/// Whether `smbutil statshares` reports that the server keeps file IDs.
+/// Whether `smbutil statshares -f json -m <mount>` reports that the server
+/// keeps file IDs. Apple's `statshares.c` prints a JSON array with one object
+/// per share, so one mount lists exactly one; the share name is a string value
+/// and can never be read as an attribute. macOS 13 and later (`SMBClient` 382+)
+/// always write `USER_ID` as a number and `FILE_IDS_SUPPORTED` as a JSON
+/// boolean. macOS 12 (`SMBClient` 286/287) writes `USER_ID` as a decimal string,
+/// each capability as the string `"TRUE"`, omits it when unset, and writes no
+/// boolean at all. The era comes from the whole object first, then the value
+/// must have that era's type: macOS 12 `"TRUE"` is yes and absent is no; macOS
+/// 13+ requires a boolean. Anything else is an error, never a "no": output that
+/// is not one JSON array, no share (the share could not be read), more than one
+/// share, an object without its `share_name` and `SMB_VERSION`, an unknown or
+/// mixed era, or a value of the wrong type for its era.
 #[cfg(any(target_os = "macos", test))]
-fn smb_file_ids(listing: &str) -> bool {
-    listing.lines().any(|line| {
-        let mut words = line.split_whitespace().skip_while(|word| *word != "FILE_IDS_SUPPORTED");
-        words.next().is_some()
-            && words.next().is_some_and(|value| value.eq_ignore_ascii_case("true"))
-    })
+fn smb_file_ids(listing: &str) -> Result<bool, String> {
+    use serde_json::Value;
+
+    const KEY: &str = "FILE_IDS_SUPPORTED";
+    let parsed: Value = serde_json::from_str(listing)
+        .map_err(|error| format!("smbutil statshares printed no JSON share list: {error}"))?;
+    let share = match parsed.as_array().map(Vec::as_slice) {
+        Some([share]) => share,
+        Some([]) => return Err("smbutil statshares listed no share".into()),
+        Some(_) => return Err("smbutil statshares listed more than one share".into()),
+        None => return Err("smbutil statshares printed no share list".into()),
+    };
+    let Some(share) = share.as_object() else {
+        return Err("smbutil statshares listed a share that is not an object".into());
+    };
+    if !share.get("share_name").is_some_and(Value::is_string)
+        || !share.get("SMB_VERSION").is_some_and(Value::is_string)
+    {
+        return Err("smbutil statshares listed a share without its name and SMB version".into());
+    }
+    // One rule: classify the era from the whole object, then require that era's
+    // value type. macOS 12 (`SMBClient` 286/287) writes `USER_ID` as a decimal
+    // string and every capability as the string "TRUE", never a boolean. macOS
+    // 13+ writes `USER_ID` as a number and the capability as a boolean. Any
+    // other shape, including a string `USER_ID` beside a boolean, is unknown.
+    let monterey = match share.get("USER_ID") {
+        Some(Value::String(_)) if !share.values().any(Value::is_boolean) => true,
+        Some(Value::Number(_)) => false,
+        _ => return Err("smbutil statshares listed a share of no known macOS format".into()),
+    };
+    match (monterey, share.get(KEY)) {
+        (true, Some(Value::String(value))) if value == "TRUE" => Ok(true),
+        (true, None) => Ok(false),
+        (false, Some(Value::Bool(supported))) => Ok(*supported),
+        _ => Err(format!("smbutil statshares {KEY} is not valid for its macOS format")),
+    }
 }
 
 /// An external, ejectable or removable-media disk reads removable. A mounted
@@ -818,20 +966,31 @@ fn linux_probe(root: &Path, meta: &Metadata) -> Result<(Probed, bool), LibraryEr
     use std::os::unix::fs::MetadataExt;
 
     let device = meta.dev();
+    let (volume, share) = linux_volume(device).map_err(|why| unqualified(root, &why))?;
+    if share {
+        return Ok((Probed { volume, kind: VolumeKind::Network }, false));
+    }
+    let (kind, complete) = linux_block_kind(Path::new("/sys"), &linux_device_name(device));
+    Ok((Probed { volume, kind }, complete))
+}
+
+/// The volume of the device `device` (`st_dev`), and whether it is a share:
+/// its mount table entry and its udev UUID, both keyed by the device number.
+#[cfg(target_os = "linux")]
+fn linux_volume(device: u64) -> Result<(VolumeIdentity, bool), String> {
     let wanted = linux_device_name(device);
-    let mountinfo = fs::read_to_string("/proc/self/mountinfo")
-        .map_err(|error| unqualified(root, &format!("mountinfo {error}")))?;
+    let mountinfo =
+        fs::read_to_string("/proc/self/mountinfo").map_err(|error| format!("mountinfo {error}"))?;
     let mount = mountinfo
         .lines()
         .find_map(|line| mount_entry(line, &wanted))
-        .ok_or_else(|| unqualified(root, "no mount entry describes the root's device"))?;
+        .ok_or("no mount entry describes the root's device")?;
     if let Some(volume) = linux_share(&mount) {
-        return Ok((Probed { volume, kind: VolumeKind::Network }, false));
+        return Ok((volume, true));
     }
     let filesystem = mount.filesystem;
 
-    let stable_id = host_uuid_of(device)
-        .map_err(|error| unqualified(root, &format!("{LINUX_BY_UUID} {error}")))?;
+    let stable_id = host_uuid_of(device).map_err(|error| format!("{LINUX_BY_UUID} {error}"))?;
 
     let (file_ids_stable, case, normalization) = match filesystem.as_str() {
         "ext2" | "ext3" | "ext4" | "xfs" | "btrfs" | "f2fs" => {
@@ -840,14 +999,35 @@ fn linux_probe(root: &Path, meta: &Metadata) -> Result<(Probed, bool), LibraryEr
         "vfat" | "exfat" => (false, PathSensitivity::Insensitive, PathSensitivity::Unknown),
         _ => (false, PathSensitivity::Unknown, PathSensitivity::Unknown),
     };
-    let (kind, complete) = linux_block_kind(Path::new("/sys"), &wanted);
-    Ok((
-        Probed {
-            volume: VolumeIdentity { filesystem, stable_id, file_ids_stable, case, normalization },
-            kind,
-        },
-        complete,
-    ))
+    Ok((VolumeIdentity { filesystem, stable_id, file_ids_stable, case, normalization }, false))
+}
+
+/// The volume of the file whose own metadata names `device` and whose
+/// `fstatfs` names the file system `magic` (`f_type`): the mount table entry
+/// of that device must name a file system of that kind, so a table entry
+/// that no longer describes the held file is refused.
+///
+/// # Errors
+/// Why the volume is unqualified.
+#[cfg(target_os = "linux")]
+pub(super) fn held_linux_volume(device: u64, magic: u64) -> Result<VolumeIdentity, String> {
+    let (volume, _) = linux_volume(device)?;
+    let expected: Option<u64> = match volume.filesystem.as_str() {
+        "ext2" | "ext3" | "ext4" => Some(0xEF53),
+        "xfs" => Some(0x5846_5342),
+        "btrfs" => Some(0x9123_683E),
+        "f2fs" => Some(0xF2F5_2010),
+        "vfat" => Some(0x4D44),
+        "exfat" => Some(0x2011_BAB0),
+        _ => None,
+    };
+    if expected.is_some_and(|expected| expected != magic) {
+        return Err(format!(
+            "the mount table names {} for the held file's device, its handle another file system",
+            volume.filesystem
+        ));
+    }
+    Ok(volume)
 }
 
 #[cfg(target_os = "linux")]
@@ -1161,15 +1341,24 @@ fn probe_volume(root: &Path, _meta: &Metadata) -> Result<Probed, LibraryError> {
     // The volume root's answer must describe the volume the entry itself is
     // on: the no-follow handle's serial has to agree with it. A mapped network
     // drive reports the serial its server gives the share.
-    let info = windows_handle::information(root)
+    let entry_serial = windows_handle::information(root)
+        .map(|info| info.volume_serial_number())
         .map_err(|error| unqualified(root, &format!("volume handle {error}")))?;
-    if u64::from(volume.serial) != info.volume_serial_number() {
+    if u64::from(volume.serial) != entry_serial {
         return Err(unqualified(
             root,
             &format!("the volume at {} does not hold the entry", volume.root.display()),
         ));
     }
-    let filesystem = volume.filesystem.trim().to_ascii_lowercase();
+    Ok(Probed { volume: windows_identity(&volume.filesystem, entry_serial), kind })
+}
+
+/// The volume identity of a Windows volume from its file system name and
+/// serial. A root reads both from its volume's mount point; a held entry
+/// reads both through its own handle (`GetVolumeInformationByHandleW`).
+#[cfg(windows)]
+pub(super) fn windows_identity(filesystem: &str, serial: u64) -> VolumeIdentity {
+    let filesystem = filesystem.trim().to_ascii_lowercase();
 
     // Windows stores names without Unicode normalization and compares case
     // insensitively on these filesystems. Only NTFS file reference numbers
@@ -1181,16 +1370,13 @@ fn probe_volume(root: &Path, _meta: &Metadata) -> Result<Probed, LibraryError> {
         }
         _ => (PathSensitivity::Unknown, PathSensitivity::Unknown),
     };
-    Ok(Probed {
-        volume: VolumeIdentity {
-            file_ids_stable: filesystem == "ntfs",
-            filesystem,
-            stable_id: Some(windows_handle::serial(&info)),
-            case,
-            normalization,
-        },
-        kind,
-    })
+    VolumeIdentity {
+        file_ids_stable: filesystem == "ntfs",
+        filesystem,
+        stable_id: Some(format!("{serial:08X}")),
+        case,
+        normalization,
+    }
 }
 
 /// No-follow handle queries through the safe `winapi-util` wrapper.
@@ -1212,6 +1398,21 @@ mod windows_handle {
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         let info = winapi_util::file::information(&handle)?;
+        if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "entry is a reparse point; links and junctions are not followed",
+            ));
+        }
+        Ok(info)
+    }
+
+    /// `GetFileInformationByHandle` through a handle already open on the
+    /// entry itself, refusing a reparse point.
+    pub(super) fn held_information(
+        handle: &std::fs::File,
+    ) -> std::io::Result<winapi_util::file::Information> {
+        let info = winapi_util::file::information(handle)?;
         if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -1328,33 +1529,288 @@ mod tests {
 
     #[test]
     fn mounted_shares_are_identified_by_server_and_share_without_the_user() {
-        let smb = mac_share("smbfs", "//Astro@NAS.local/Captures", || true).unwrap();
+        let smb = mac_share("smbfs", "//Astro@NAS.local/Captures", || Ok(true)).unwrap().unwrap();
         assert_eq!(smb.stable_id.as_deref(), Some("smb://nas.local/captures"));
         assert!(smb.file_ids_stable);
         assert_eq!(smb.case, PathSensitivity::Unknown);
-        let other_user = mac_share("smbfs", "//guest;WORK@nas.local/CAPTURES/", || true).unwrap();
+        let other_user =
+            mac_share("smbfs", "//guest;WORK@nas.local/CAPTURES/", || Ok(true)).unwrap().unwrap();
         assert_eq!(
             other_user.stable_id, smb.stable_id,
             "a remount as another user is the same share"
         );
-        assert!(!mac_share("smbfs", "//nas/Captures", || false).unwrap().file_ids_stable);
-        let nfs = mac_share("nfs", "NAS:/export/Astro", || unreachable!()).unwrap();
+        assert!(
+            !mac_share("smbfs", "//nas/Captures", || Ok(false)).unwrap().unwrap().file_ids_stable
+        );
+        let nfs = mac_share("nfs", "NAS:/export/Astro", || unreachable!()).unwrap().unwrap();
         assert_eq!(nfs.stable_id.as_deref(), Some("nfs://nas/export/Astro"));
         assert!(nfs.file_ids_stable);
-        let dav = mac_share("webdav", "https://user@nas.local/dav/", || unreachable!()).unwrap();
+        let dav =
+            mac_share("webdav", "https://user@nas.local/dav/", || unreachable!()).unwrap().unwrap();
         assert_eq!(dav.stable_id.as_deref(), Some("webdav://nas.local/dav"));
         assert!(!dav.file_ids_stable, "WebDAV folder IDs are made per mount");
-        assert!(mac_share("autofs", "map auto_home", || true).is_none());
+        assert!(mac_share("autofs", "map auto_home", || Ok(true)).unwrap().is_none());
         assert_eq!(share_address("smb", "//@/x"), None);
     }
 
     #[test]
+    fn a_failed_smbutil_probe_is_an_error_not_a_no() {
+        let failed = mac_share("smbfs", "//nas/Captures", || Err("smbutil exited 1".into()));
+        assert_eq!(failed.unwrap_err(), "smbutil exited 1");
+    }
+
+    /// One share as macOS 13+ `smbutil statshares -f json` prints it: every
+    /// capability a JSON boolean (`SMBClient` 382+ `display_json`).
+    fn modern_share(name: &str, file_ids: Option<serde_json::Value>) -> serde_json::Value {
+        let mut share = serde_json::json!({
+            "share_name": name,
+            "SERVER_NAME": "nas.local",
+            "USER_ID": 501,
+            "SMB_NEGOTIATE": ["SMBV_NEG_SMB3_ENABLED"],
+            "SMB_VERSION": "SMB_3.1.1",
+            "SMB_SHARE_TYPE": "DISK",
+            "SIGNING_SUPPORTED": true,
+            "OS_X_SERVER": false,
+            "SESSION_RECONNECT_TIME": "0:0",
+        });
+        if let Some(value) = file_ids {
+            share["FILE_IDS_SUPPORTED"] = value;
+        }
+        share
+    }
+
+    /// One share as macOS 12 prints it: a set capability is the string
+    /// `"TRUE"`, an unset one is left out (`SMBClient` 286/287).
+    fn macos12_share(name: &str, file_ids: bool) -> serde_json::Value {
+        let mut share = serde_json::json!({
+            "share_name": name,
+            "SERVER_NAME": "nas.local",
+            "USER_ID": "501",
+            "SMB_NEGOTIATE": ["AUTO_NEGOTIATE"],
+            "SMB_VERSION": "SMB_3.0.2",
+            "SMB_SHARE_TYPE": "DISK",
+            "SIGNING_SUPPORTED": "TRUE",
+        });
+        if file_ids {
+            share["FILE_IDS_SUPPORTED"] = "TRUE".into();
+        }
+        share
+    }
+
+    fn listing(shares: &[serde_json::Value]) -> String {
+        serde_json::to_string_pretty(shares).unwrap()
+    }
+
+    #[test]
     fn smb_servers_qualify_folders_only_when_they_report_file_ids() {
-        let listing = "==========\nSHARE   ATTRIBUTE TYPE   VALUE\n==========\nCaptures\n  \
-                       SERVER_NAME   nas.local\n  FILE_IDS_SUPPORTED   TRUE\n";
-        assert!(smb_file_ids(listing));
-        assert!(!smb_file_ids(&listing.replace("TRUE", "FALSE")));
-        assert!(!smb_file_ids("Captures\n  SERVER_NAME nas.local\n"));
+        // Apple's exact layout: NSJSONSerialization pretty-printed, sorted.
+        let apple = "[\n  {\n    \"FILE_IDS_SUPPORTED\" : true,\n    \"SERVER_NAME\" : \"nas.local\",\n    \
+                     \"SMB_VERSION\" : \"SMB_3.1.1\",\n    \"USER_ID\" : 501,\n    \
+                     \"share_name\" : \"Captures\"\n  }\n]";
+        assert_eq!(smb_file_ids(apple), Ok(true));
+        assert_eq!(smb_file_ids(&apple.replace("true", "false")), Ok(false));
+        let yes = listing(&[modern_share("Captures", Some(true.into()))]);
+        assert_eq!(smb_file_ids(&yes), Ok(true));
+        let no = listing(&[modern_share("Captures", Some(false.into()))]);
+        assert_eq!(smb_file_ids(&no), Ok(false));
+        assert_eq!(smb_file_ids(&listing(&[macos12_share("Captures", true)])), Ok(true));
+        assert_eq!(smb_file_ids(&listing(&[macos12_share("Captures", false)])), Ok(false));
+    }
+
+    #[test]
+    fn no_share_name_is_read_as_the_capability() {
+        for name in [" Captures", "FILE_IDS_SUPPORTED", " FILE_IDS_SUPPORTED", "TRUE", "\n  x "] {
+            for supported in [true, false] {
+                let modern = listing(&[modern_share(name, Some(supported.into()))]);
+                assert_eq!(smb_file_ids(&modern), Ok(supported), "{name:?}");
+                let macos12 = listing(&[macos12_share(name, supported)]);
+                assert_eq!(smb_file_ids(&macos12), Ok(supported), "{name:?}");
+            }
+        }
+        let mut server = modern_share("Captures", Some(false.into()));
+        server["SERVER_NAME"] = "FILE_IDS_SUPPORTED".into();
+        assert_eq!(smb_file_ids(&listing(&[server])), Ok(false));
+    }
+
+    #[test]
+    fn an_unexpected_listing_is_an_error_not_a_no() {
+        let share = modern_share("Captures", Some(false.into()));
+        let mut nameless = share.clone();
+        nameless.as_object_mut().unwrap().remove("share_name");
+        let bare = serde_json::json!([{ "share_name": "Captures" }]);
+        let mut mixed = macos12_share("Captures", true);
+        mixed["OS_X_SERVER"] = false.into();
+        let text_table = format!(
+            "\n{0}\n{1:30}{2:30}VALUE\n{0}\nCaptures\n{3:30}{4:30}FALSE\n\n{5}\n",
+            "=".repeat(98),
+            "SHARE",
+            "ATTRIBUTE TYPE",
+            "",
+            "FILE_IDS_SUPPORTED",
+            "-".repeat(98)
+        );
+        let full = listing(std::slice::from_ref(&share));
+        let errors = [
+            String::new(),
+            "[\n\n]".into(),
+            listing(&[share.clone(), share.clone()]),
+            listing(&[modern_share("Captures", None)]),
+            listing(&[nameless]),
+            bare.to_string(),
+            listing(&[mixed]),
+            listing(&[modern_share("Captures", Some("TRUE".into()))]),
+            listing(&[modern_share("Captures", Some(serde_json::Value::Null))]),
+            listing(&[modern_share("Captures", Some(1.into()))]),
+            text_table,
+            full[..full.len() - 1].to_owned(),
+            format!("{full}\nCaptures"),
+            share.to_string(),
+        ];
+        for (index, listing) in errors.iter().enumerate() {
+            assert!(smb_file_ids(listing).is_err(), "fixture {index}: {listing}");
+        }
+        let mut padded = macos12_share("Captures", false);
+        padded["FILE_IDS_SUPPORTED"] = " TRUE ".into();
+        assert!(smb_file_ids(&listing(&[padded])).is_err(), "Apple never pads the value");
+    }
+
+    #[test]
+    fn a_missing_key_is_a_no_only_in_a_complete_macos12_listing() {
+        let incomplete_modern =
+            r#"[{"share_name":"Captures","SMB_VERSION":"SMB_3.1.1","USER_ID":501}]"#;
+        let without_user = r#"[{"share_name":"Captures","SMB_VERSION":"SMB_3.1.1"}]"#;
+        let mut mixed = macos12_share("Captures", false);
+        mixed["OS_X_SERVER"] = false.into();
+        let mut user_number = macos12_share("Captures", false);
+        user_number["USER_ID"] = 501.into();
+        let mut no_user = macos12_share("Captures", false);
+        no_user.as_object_mut().unwrap().remove("USER_ID");
+        let mut legacy_true_no_user = macos12_share("Captures", true);
+        legacy_true_no_user.as_object_mut().unwrap().remove("USER_ID");
+        for (name, text) in [
+            ("modern without the key", listing(&[modern_share("Captures", None)])),
+            ("partial modern", incomplete_modern.to_owned()),
+            ("no USER_ID", without_user.to_owned()),
+            ("mixed", listing(&[mixed])),
+            ("numeric USER_ID, no booleans", listing(&[user_number])),
+            ("legacy object without USER_ID", listing(&[no_user])),
+            ("legacy TRUE without USER_ID", listing(&[legacy_true_no_user])),
+        ] {
+            assert!(smb_file_ids(&text).is_err(), "{name}: {text}");
+        }
+        assert_eq!(smb_file_ids(&listing(&[macos12_share("Captures", false)])), Ok(false));
+        assert_eq!(smb_file_ids(&listing(&[macos12_share("Captures", true)])), Ok(true));
+        for supported in [true, false] {
+            let modern = listing(&[modern_share("Captures", Some(supported.into()))]);
+            assert_eq!(smb_file_ids(&modern), Ok(supported));
+        }
+    }
+
+    #[test]
+    fn the_era_decides_which_file_id_value_is_valid() {
+        use serde_json::{json, Value};
+        // (value form, macOS 12 result, macOS 13+ result); None is absent.
+        let forms = [
+            ("bool true", Some(json!(true)), Err(()), Ok(true)),
+            ("bool false", Some(json!(false)), Err(()), Ok(false)),
+            ("\"TRUE\"", Some(json!("TRUE")), Ok(true), Err(())),
+            ("other string", Some(json!("FALSE")), Err(()), Err(())),
+            ("absent", None, Ok(false), Err(())),
+            ("null", Some(Value::Null), Err(()), Err(())),
+            ("number", Some(json!(1)), Err(()), Err(())),
+            ("padded string", Some(json!(" TRUE ")), Err(()), Err(())),
+        ];
+        for (form, value, monterey, modern) in forms {
+            for (era, user_id, want) in
+                [("macOS 12", json!("501"), monterey), ("macOS 13+", json!(501), modern)]
+            {
+                let mut share = json!({
+                    "share_name": "Captures",
+                    "SMB_VERSION": "SMB_3.1.1",
+                    "USER_ID": user_id,
+                });
+                if let Some(value) = value.clone() {
+                    share["FILE_IDS_SUPPORTED"] = value;
+                }
+                let got = smb_file_ids(&listing(&[share])).map_err(|_| ());
+                assert_eq!(got, want, "{era} with {form}");
+            }
+        }
+        // No era at all, or a USER_ID of another type, is never a yes or a no.
+        for user_id in [None, Some(json!(null)), Some(json!(true)), Some(json!([501]))] {
+            for value in [None, Some(json!(true)), Some(json!(false)), Some(json!("TRUE"))] {
+                let mut share = json!({"share_name": "Captures", "SMB_VERSION": "SMB_3.1.1"});
+                if let Some(user_id) = user_id.clone() {
+                    share["USER_ID"] = user_id;
+                }
+                if let Some(value) = value {
+                    share["FILE_IDS_SUPPORTED"] = value;
+                }
+                assert!(smb_file_ids(&listing(&[share.clone()])).is_err(), "{share}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_boolean_never_skips_the_era_check() {
+        // r4: a string USER_ID beside a boolean mixes both formats, and a
+        // boolean with no USER_ID has no era.
+        let mut mixed = macos12_share("Captures", false);
+        mixed["FILE_IDS_SUPPORTED"] = true.into();
+        assert!(smb_file_ids(&listing(&[mixed])).is_err());
+        let partial =
+            r#"[{"share_name":"Captures","SMB_VERSION":"SMB_3.1.1","FILE_IDS_SUPPORTED":false}]"#;
+        assert!(smb_file_ids(partial).is_err());
+    }
+
+    /// What a scan recorded for `source`, as `probe_volume` records it.
+    fn scanned(source: &str, ids: bool) -> VolumeIdentity {
+        mac_share("smbfs", source, || Ok(ids)).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_held_smb_file_carries_the_recorded_file_id_answer_for_its_own_share() {
+        for ids in [true, false] {
+            let recorded = scanned("//astro@NAS.local/Captures", ids);
+            // The held fd's f_mntfromname, remounted as another user.
+            let held = held_mac_share("smbfs", "//guest;WORK@nas.local/CAPTURES/", Some(&recorded))
+                .unwrap();
+            assert_eq!(held, recorded, "apply reads what the scan recorded");
+        }
+        // No record: nothing is asked, so no stable file IDs.
+        let unrecorded = held_mac_share("smbfs", "//nas.local/Captures", None).unwrap();
+        assert!(!unrecorded.file_ids_stable);
+    }
+
+    #[test]
+    fn a_held_smb_file_on_another_share_is_refused() {
+        let recorded = scanned("//astro@nas.local/Captures", true);
+        for other in ["//astro@nas.local/Darks", "//astro@other.local/Captures"] {
+            let refused = held_mac_share("smbfs", other, Some(&recorded)).unwrap_err();
+            assert!(
+                refused.contains("not the recorded share smb://nas.local/captures"),
+                "{refused}"
+            );
+        }
+        // A recorded NFS volume never lends its answer to an SMB mount.
+        let nfs = mac_share("nfs", "nas.local:/Captures", || unreachable!()).unwrap().unwrap();
+        assert!(held_mac_share("smbfs", "//nas.local/Captures", Some(&nfs)).is_err());
+    }
+
+    #[test]
+    fn a_held_file_on_a_non_smb_share_answers_as_a_scan_does() {
+        let unrelated = scanned("//nas.local/Captures", true);
+        for (fstype, source) in [
+            ("nfs", "NAS:/export/Astro"),
+            ("afpfs", "//nas.local/Astro"),
+            ("webdav", "https://nas.local/dav/"),
+        ] {
+            let scan = mac_share(fstype, source, || unreachable!()).unwrap().unwrap();
+            for recorded in [None, Some(&unrelated), Some(&scan)] {
+                assert_eq!(held_mac_share(fstype, source, recorded).unwrap(), scan, "{fstype}");
+            }
+        }
+        assert!(held_mac_share("autofs", "map auto_home", None).is_err());
     }
 
     #[test]
