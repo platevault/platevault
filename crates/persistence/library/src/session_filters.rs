@@ -223,7 +223,7 @@ pub async fn require_current_target(
     }
 }
 
-/// Every add that names a decision revision still stands on it, in the
+/// Every add still stands on the decision revision the user saw, in the
 /// caller's transaction: the whole batch is refused on the first session a
 /// decision has moved since its preview, and none joins. A superseded
 /// session is left to the admission rule, which names its successors.
@@ -236,9 +236,8 @@ pub async fn require_current_decisions(
     adds: &[SessionAdd],
 ) -> Result<()> {
     for add in adds {
-        let Some(seen) = add.decision_revision else { continue };
         let row = load_session_row(conn, add.session_id).await?;
-        if row.superseded_by.is_none() && row.session.decision_revision != seen {
+        if row.superseded_by.is_none() && row.session.decision_revision != add.decision_revision {
             return Err(LibraryError::Conflict {
                 id: add.session_id,
                 current: row.session.decision_revision,
@@ -397,9 +396,10 @@ pub async fn review_set(
         return Ok(HashSet::new());
     }
     let mut intakes: HashMap<Uuid, SessionIntake> = HashMap::with_capacity(wanted.len());
-    let rows = sqlx::query("SELECT id, grouping_revision, superseded_by FROM sessions")
-        .fetch_all(&mut *conn)
-        .await?;
+    let rows =
+        sqlx::query("SELECT id, grouping_revision, decision_revision, superseded_by FROM sessions")
+            .fetch_all(&mut *conn)
+            .await?;
     for row in &rows {
         let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
         if !wanted.contains(&id) {
@@ -409,6 +409,7 @@ pub async fn review_set(
         let intake = SessionIntake {
             session_id: id,
             grouping_revision: revision(row.try_get("grouping_revision")?)?,
+            decision_revision: revision(row.try_get("decision_revision")?)?,
             superseded,
             target_confirmed: true,
             rig_id: rigs.get(&id).copied(),

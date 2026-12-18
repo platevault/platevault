@@ -40,9 +40,9 @@ use crate::{
 
 /// One session to add, at the admission basis the user saw (`None` takes
 /// the current one), on the Target the user saw it on: the add refuses it
-/// with `StalePrefill` when the session's current Target is another. When
-/// `decision_revision` is given, the add refuses the whole batch with
-/// `Conflict` if a decision has changed the session since (PRJ-FR-08).
+/// with `StalePrefill` when the session's current Target is another. The
+/// add refuses the whole batch with `Conflict` when a decision has changed a
+/// session since `decision_revision` was read (PRJ-FR-08).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -50,8 +50,7 @@ pub struct SessionToAdd {
     pub session_id: Uuid,
     #[serde(default)]
     pub expected: Option<AdmissionBasis>,
-    #[serde(default)]
-    pub decision_revision: Option<Revision>,
+    pub decision_revision: Revision,
     pub target_id: Uuid,
 }
 
@@ -171,7 +170,7 @@ impl Library {
         let add = [SessionToAdd {
             session_id: session.session_id,
             expected: None,
-            decision_revision: None,
+            decision_revision: session.decision_revision,
             target_id,
         }];
         let plan = self.placement(&desired.groups, &add, None).await?;
@@ -207,7 +206,7 @@ impl Library {
         let add = [SessionToAdd {
             session_id: session.session_id,
             expected: None,
-            decision_revision: None,
+            decision_revision: session.decision_revision,
             target_id,
         }];
         let plan = self.placement(&[], &add, None).await?;

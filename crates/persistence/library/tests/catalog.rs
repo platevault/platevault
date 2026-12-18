@@ -724,7 +724,13 @@ async fn hold_session(catalog: &Catalog, project: Uuid, session: Uuid, group_nam
         group_id: Uuid::new_v4(),
         placement: platevault_model::SessionPlacement::FramingUnknown,
         expected: None,
-        decision_revision: None,
+        decision_revision: catalog
+            .session(session)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: target,
     }];
     let groups = [persistence_library::NewGroup {
@@ -2504,7 +2510,13 @@ async fn create_project_reference(
         group_id: Uuid::new_v4(),
         placement: platevault_model::SessionPlacement::FramingUnknown,
         expected: None,
-        decision_revision: None,
+        decision_revision: catalog
+            .session(session.id)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: target.candidate.id,
     }];
     let groups = [persistence_library::NewGroup {

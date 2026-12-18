@@ -68,17 +68,17 @@ pub struct NewGroup {
 /// (`target_id`). The add re-reads the session's current Target in its
 /// transaction and refuses another with `StalePrefill`: a Target edit
 /// (D-W124) need not change the basis, so `expected` cannot catch it.
-/// `decision_revision` is the session's decision revision the user saw (`None`
-/// checks none): a decision since the preview (a Target confirmation, say)
-/// refuses the whole add with `Conflict`, because the basis does not move
-/// with decisions (PRJ-FR-08).
+/// `decision_revision` is the session's decision revision the user saw: a
+/// decision since the preview (a Target confirmation, say) refuses the whole
+/// add with `Conflict`, because the basis does not move with decisions
+/// (PRJ-FR-08).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionAdd {
     pub session_id: Uuid,
     pub group_id: Uuid,
     pub placement: SessionPlacement,
     pub expected: Option<AdmissionBasis>,
-    pub decision_revision: Option<Revision>,
+    pub decision_revision: Revision,
     pub target_id: Uuid,
 }
 
@@ -2436,6 +2436,7 @@ pub fn suggestion_of(
             grouping_revision: admission.intake.grouping_revision,
             calibration_generation: admission.calibration.generation,
         },
+        decision_revision: admission.intake.decision_revision,
         blockers: admission.blockers.clone(),
     }
 }

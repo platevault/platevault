@@ -633,7 +633,8 @@ async fn add_to_project_from_a_row_holds_the_session_with_its_target_and_rig() {
     assert!(preview.adds_subject, "NGC 7000 is no subject of M 81");
     assert_eq!(preview.added_rig.as_ref().map(|rig| rig.id), Some(world.redcat.id));
 
-    let (groups, adds) = place(&[], ha, world.redcat.id, preview.target_id, None);
+    let (groups, adds) =
+        place(&world.catalog, &[], ha, world.redcat.id, preview.target_id, None).await;
     let added = catalog
         .add_session_to_project(
             &preview.session,
@@ -663,7 +664,8 @@ async fn add_to_project_from_a_row_holds_the_session_with_its_target_and_rig() {
     assert!(!world.listed(SessionFilter::NotInAnyProject).await.contains(&ha));
 
     let desired = catalog.project_desired(project.id).await.unwrap();
-    let (groups, adds) = place(&desired.groups, ha, world.redcat.id, preview.target_id, None);
+    let (groups, adds) =
+        place(&world.catalog, &desired.groups, ha, world.redcat.id, preview.target_id, None).await;
     let error = catalog
         .add_session_to_project(
             &preview.session,
@@ -693,8 +695,12 @@ async fn add_to_project_from_a_row_refuses_unsettled_calibration_and_writes_noth
     let preview = catalog.preview_project_addition(ha, project.id).await.unwrap();
     let before = dump(&world.fx.db, &PROJECT_TABLES).await;
 
-    let (groups, adds) = place(&[], ha, world.redcat.id, preview.target_id, None);
-    let other = place(&[], world.id(RC_L).await, world.redcat.id, preview.target_id, None).1;
+    let (groups, adds) =
+        place(&world.catalog, &[], ha, world.redcat.id, preview.target_id, None).await;
+    let other =
+        place(&world.catalog, &[], world.id(RC_L).await, world.redcat.id, preview.target_id, None)
+            .await
+            .1;
     let error = catalog
         .add_session_to_project(
             &preview.session,
@@ -743,7 +749,8 @@ async fn create_project_from_a_row_holds_the_session_only_when_settled() {
     let prefill_target = prefill.subjects[0].target_id;
     let session = expected_session(&world.session(RC_HA).await);
     let before = dump(&world.fx.db, &PROJECT_TABLES).await;
-    let (groups, adds) = place(&[], ha, world.redcat.id, prefill_target, None);
+    let (groups, adds) =
+        place(&world.catalog, &[], ha, world.redcat.id, prefill_target, None).await;
 
     let error = catalog
         .create_project_with_session(&prefill, prefill_target, &session, &groups, &adds)
@@ -849,7 +856,8 @@ async fn create_project_refuses_a_prefill_the_current_target_no_longer_matches()
     let prefill_target = prefill.subjects[0].target_id;
     assert_eq!(prefill_target, world.m81.candidate.id);
     let session = expected_session(&world.session(RC_OIII).await);
-    let (groups, adds) = place(&[], oiii, world.redcat.id, prefill_target, None);
+    let (groups, adds) =
+        place(&world.catalog, &[], oiii, world.redcat.id, prefill_target, None).await;
 
     move_to_ngc7000(&world, oiii).await;
     let before = dump(&world.fx.db, &PROJECT_TABLES).await;
@@ -877,7 +885,8 @@ async fn create_project_refuses_an_edited_prefill_whose_resolved_target_changed(
     assert_eq!(prefill_target, world.m81.candidate.id);
     prefill.subjects.push(SubjectInput { target_id: world.ngc7000.candidate.id, name: None });
     let session = expected_session(&world.session(RC_OIII).await);
-    let (groups, adds) = place(&[], oiii, world.redcat.id, prefill_target, None);
+    let (groups, adds) =
+        place(&world.catalog, &[], oiii, world.redcat.id, prefill_target, None).await;
 
     move_to_ngc7000(&world, oiii).await;
     let before = dump(&world.fx.db, &PROJECT_TABLES).await;
@@ -904,7 +913,8 @@ async fn add_to_project_refuses_a_preview_whose_target_changed() {
     let preview = catalog.preview_project_addition(oiii, project.id).await.unwrap();
     assert_eq!(preview.target_id, world.m81.candidate.id);
     assert!(!preview.adds_subject, "M 81 is already a subject");
-    let (groups, adds) = place(&[], oiii, world.redcat.id, preview.target_id, None);
+    let (groups, adds) =
+        place(&world.catalog, &[], oiii, world.redcat.id, preview.target_id, None).await;
 
     move_to_ngc7000(&world, oiii).await;
     let before = dump(&world.fx.db, &PROJECT_TABLES).await;
@@ -942,8 +952,15 @@ async fn add_sessions_refuses_a_suggestion_whose_target_changed() {
     assert_eq!(suggestion.target_id, world.m81.candidate.id);
     assert!(suggestion.blockers.is_empty(), "{suggestion:?}");
     let desired = catalog.project_desired(project.id).await.unwrap();
-    let (groups, adds) =
-        place(&desired.groups, oiii, world.redcat.id, suggestion.target_id, Some(suggestion.basis));
+    let (groups, adds) = place(
+        &world.catalog,
+        &desired.groups,
+        oiii,
+        world.redcat.id,
+        suggestion.target_id,
+        Some(suggestion.basis),
+    )
+    .await;
 
     move_to_ngc7000(&world, oiii).await;
     let fresh = catalog.project_suggestions(project.id).await.unwrap();
@@ -970,17 +987,15 @@ async fn picked(
         admit(&world.catalog, session, Quality::Usable).await;
     }
     let ngc = world.ngc7000.candidate.id;
-    let (mut groups, [ha_add]) = place(&[], ha, world.redcat.id, ngc, None);
-    let (mut esprit_groups, [es_add]) = place(&[], es_ha, world.esprit.id, ngc, None);
+    let (mut groups, [ha_add]) = place(&world.catalog, &[], ha, world.redcat.id, ngc, None).await;
+    let (mut esprit_groups, [es_add]) =
+        place(&world.catalog, &[], es_ha, world.esprit.id, ngc, None).await;
     esprit_groups[0].name = platevault_model::GroupName::new("Rig 2").unwrap();
     groups.append(&mut esprit_groups);
-    let (_, [mut l_add]) = place(&[], l, world.redcat.id, world.m81.candidate.id, None);
+    let (_, [mut l_add]) =
+        place(&world.catalog, &[], l, world.redcat.id, world.m81.candidate.id, None).await;
     l_add.group_id = ha_add.group_id;
-    let mut adds = vec![ha_add, es_add, l_add];
-    for add in &mut adds {
-        let seen = world.catalog.session(add.session_id).await.unwrap().summary.session;
-        add.decision_revision = Some(seen.decision_revision);
-    }
+    let adds = vec![ha_add, es_add, l_add];
     (groups, adds)
 }
 
@@ -1012,7 +1027,7 @@ async fn add_sessions_refuses_all_when_one_decision_changed_since_the_preview() 
     let project = world.project("NGC 7000", &[&world.ngc7000], &[world.redcat.id]).await;
     let (groups, adds) = picked(&world).await;
     let stale = adds[2].clone();
-    let seen = stale.decision_revision.unwrap();
+    let seen = stale.decision_revision;
     world.confirm(RC_L, Some(world.m81.candidate.id), None).await;
     let now = catalog.session(stale.session_id).await.unwrap().summary.session;
     assert_eq!(now.decision_revision, seen + 1, "the decision moved");

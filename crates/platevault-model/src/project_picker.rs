@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{AdmissionBasis, AdmissionBlocker, FieldOfView, GroupName, SessionAdmission};
+use crate::{AdmissionBasis, AdmissionBlocker, FieldOfView, GroupName, Revision, SessionAdmission};
 
 /// Where a row's field of view comes from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -61,6 +61,8 @@ pub struct PickerRow {
     /// An add puts the rig on the Project's rigs (VSEL-AC-18).
     pub adds_rig: bool,
     pub basis: AdmissionBasis,
+    /// The session's decision revision when read; an add names it.
+    pub decision_revision: Revision,
     /// What keeps it from being added for now, such as calibration not settled.
     pub blockers: Vec<AdmissionBlocker>,
     pub fov: Option<PickerFov>,

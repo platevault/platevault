@@ -120,8 +120,9 @@ const PROJECT_GONE: LibraryFailure = {
   error: { code: "not_found", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] },
 }
 
-/** A selected session and the Target the Sessions page read for it; null where it has none. */
-export type SessionTarget = { sessionId: string; targetId: string | null }
+/** A selected session with the Target and decision revision the Sessions page read for it; null where it read none. */
+type AddedSession = { sessionId: string; expected: null; decisionRevision: number; targetId: string }
+export type SessionTarget = { sessionId: string; targetId: string | null; decisionRevision: number | null }
 
 /**
  * Add to Project for the selected sessions (VSEL-AC-16): the user picks an
@@ -143,13 +144,13 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
   const projectId = values.projectId || openProjects[0]?.id || NEW_PROJECT
   const isNew = projectId === NEW_PROJECT
   // The sessions and Targets Add was confirmed on: New Project… hands over to a sheet, and reads that refresh meanwhile must not drop a session from the write.
-  const committed = useRef<{ sessionId: string; expected: null; targetId: string }[]>([])
+  const committed = useRef<AddedSession[]>([])
   const commit = () => {
-    const added = sessions.flatMap((s) => (s.targetId === null ? [] : [{ sessionId: s.sessionId, expected: null, targetId: s.targetId }]))
+    const added = sessions.flatMap((s) => (s.targetId === null || s.decisionRevision === null ? [] : [{ sessionId: s.sessionId, expected: null, decisionRevision: s.decisionRevision, targetId: s.targetId }]))
     committed.current = added
     return added.length === sessions.length
   }
-  const addTo = async (id: string, revision: number, name: string, added: { sessionId: string; expected: null; targetId: string }[]) => {
+  const addTo = async (id: string, revision: number, name: string, added: AddedSession[]) => {
     const result = await homeWrite(client, () => library.projectAddSessions(id, revision, added, null))
     if (result.ok) toast({ message: m.sessions_added_to_project({ count: added.length, project: name }) })
     return result

@@ -64,7 +64,7 @@ const detail = (unusable: readonly number[] = [3]) => ({
   },
   targetAssessments: [],
 })
-const admission = { intake: { sessionId: "s1", groupingRevision: 1, superseded: false, targetConfirmed: true, rigId: "rig", reviewFinished: true, unreviewedFrames: 0, changedFrames: 0 }, blockers: [] }
+const admission = { intake: { sessionId: "s1", groupingRevision: 1, decisionRevision: 1, superseded: false, targetConfirmed: true, rigId: "rig", reviewFinished: true, unreviewedFrames: 0, changedFrames: 0 }, blockers: [] }
 const record = { id: P, name: "NGC 7000 HOO", notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z", subjects: [{ id: "sub", targetId: "t-ngc7000", designation: "NGC 7000", name: null }], rigIds: ["rig-redcat"], goals: [] }
 
 const ioFailure = { code: "persistence_failure", retry: "retry", identity: null, scope: null, currentRevision: null, successors: [], window: null, correction: null, field: null }

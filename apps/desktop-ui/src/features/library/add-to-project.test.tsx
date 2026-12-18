@@ -18,8 +18,8 @@ const S2 = "22222222-2222-2222-2222-222222222222"
 const T1 = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 const T2 = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 const BOTH = [
-  { sessionId: S1, targetId: T1 },
-  { sessionId: S2, targetId: T2 },
+  { sessionId: S1, targetId: T1, decisionRevision: 3 },
+  { sessionId: S2, targetId: T2, decisionRevision: 5 },
 ]
 
 function host(projects: () => unknown[]) {
@@ -83,7 +83,7 @@ const NewProjectStub: NewProjectSheet = ({ open, onOpenChange, onCreated }) => {
 }
 
 let client = createQueryClient()
-const view = (onClose = () => undefined, sessions: { sessionId: string; targetId: string | null }[] = BOTH) => {
+const view = (onClose = () => undefined, sessions: { sessionId: string; targetId: string | null; decisionRevision: number | null }[] = BOTH) => {
   client = createQueryClient()
   return render(
     <QueryClientProvider client={client}>
@@ -107,13 +107,13 @@ describe("Add selected Sessions to a Project", () => {
     await user.click(await screen.findByRole("button", { name: m.sessions_add_count({ count: 2 }) }))
     await waitFor(() => expect(calls).toHaveLength(1))
     expect(calls[0]![0]).toBe("project_add_sessions")
-    expect(calls[0]![1]).toMatchObject({ projectId: "p-1", expectedRevision: 3, sessions: [{ sessionId: S1, targetId: T1 }, { sessionId: S2, targetId: T2 }] })
+    expect(calls[0]![1]).toMatchObject({ projectId: "p-1", expectedRevision: 3, sessions: [{ sessionId: S1, targetId: T1, decisionRevision: 3 }, { sessionId: S2, targetId: T2, decisionRevision: 5 }] })
   })
 
   it("keeps Add unavailable while a selected session has no Target", async () => {
     const calls = host(() => [{ id: "p-1", name: "Cygnus HOO", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }])
     const user = userEvent.setup()
-    view(undefined, [BOTH[0]!, { sessionId: S2, targetId: null }])
+    view(undefined, [BOTH[0]!, { sessionId: S2, targetId: null, decisionRevision: null }])
     const add = await screen.findByRole("button", { name: m.sessions_add_count({ count: 2 }) })
     await waitFor(() => expect(add).toHaveAttribute("aria-disabled", "true"))
     await user.click(add)
@@ -130,7 +130,7 @@ describe("Add selected Sessions to a Project", () => {
     expect(calls).toHaveLength(0)
     await user.click(screen.getByRole("button", { name: "Create" }))
     await waitFor(() => expect(calls.map(([c]) => c)).toEqual(["project_create", "project_add_sessions"]))
-    expect(calls[1]![1]).toMatchObject({ projectId: "p-new", expectedRevision: 7, sessions: [{ sessionId: S1, targetId: T1 }, { sessionId: S2, targetId: T2 }] })
+    expect(calls[1]![1]).toMatchObject({ projectId: "p-new", expectedRevision: 7, sessions: [{ sessionId: S1, targetId: T1, decisionRevision: 3 }, { sessionId: S2, targetId: T2, decisionRevision: 5 }] })
   })
 
   it("New Project… still adds every session when a read refreshed during the handoff no longer names a Target", async () => {
@@ -141,12 +141,12 @@ describe("Add selected Sessions to a Project", () => {
     await screen.findByRole("dialog", { name: "New Project sheet" })
     rerender(
       <QueryClientProvider client={client}>
-        <AddSessionsToProjectDialog sessions={[BOTH[0]!, { sessionId: S2, targetId: null }]} newProject={NewProjectStub} onClose={() => undefined} />
+        <AddSessionsToProjectDialog sessions={[BOTH[0]!, { sessionId: S2, targetId: null, decisionRevision: null }]} newProject={NewProjectStub} onClose={() => undefined} />
       </QueryClientProvider>,
     )
     await user.click(screen.getByRole("button", { name: "Create" }))
     await waitFor(() => expect(calls.map(([c]) => c)).toEqual(["project_create", "project_add_sessions"]))
-    expect(calls[1]![1]).toMatchObject({ sessions: [{ sessionId: S1, targetId: T1 }, { sessionId: S2, targetId: T2 }] })
+    expect(calls[1]![1]).toMatchObject({ sessions: [{ sessionId: S1, targetId: T1, decisionRevision: 3 }, { sessionId: S2, targetId: T2, decisionRevision: 5 }] })
   })
 
   it("cancelling New Project… sends no add", async () => {

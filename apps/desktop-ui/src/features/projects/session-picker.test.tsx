@@ -60,6 +60,8 @@ const NEW_TARGET: Fixture = { id: "s-22-m31", night: "2026-09-22", filter: "Ha",
 let withNewTarget = false
 let pickerFails = false
 let detailFails: string | null = null
+/** The next `project_add_sessions` is refused as a conflict: a decision moved since the read. */
+let refuseAdd = false
 const library = () => (withNewTarget ? [...SESSIONS, NEW_TARGET] : SESSIONS)
 
 /** Reads held open until released, by read: "picker" or a session id. */
@@ -122,7 +124,7 @@ function unsettled(rows: readonly { sessionId: string; basis: { groupingRevision
   ])
 }
 
-const suggestion = (f: Fixture): ProjectSuggestion => ({ sessionId: f.id, subjectId: "sub", targetId: "t-ngc7000", rigId: "rig-redcat", basis: { groupingRevision: 1, calibrationGeneration: 2 }, blockers: f.blockers ?? [] })
+const suggestion = (f: Fixture): ProjectSuggestion => ({ sessionId: f.id, subjectId: "sub", targetId: "t-ngc7000", rigId: "rig-redcat", basis: { groupingRevision: 1, calibrationGeneration: 2 }, decisionRevision: 3, blockers: f.blockers ?? [] })
 
 /** The Library's picker row: the Project's suggestions first, then other rigs, each in geometry order. */
 const readRow = (f: Fixture) => ({
@@ -135,6 +137,7 @@ const readRow = (f: Fixture) => ({
   addsTarget: f.target !== undefined,
   addsRig: f.other === true,
   basis: { groupingRevision: listRevision, calibrationGeneration: 2 },
+  decisionRevision: 3,
   blockers: f.blockers ?? [],
   fov: f.fov ? { field: { widthDeg: 5.38, heightDeg: 3.6 }, provenance: f.fov } : null,
   separationDeg: f.separationDeg ?? null,
@@ -234,6 +237,7 @@ function host() {
       case "targets_get":
         return target
       case "project_add_sessions":
+        if (refuseAdd) throw { code: "conflict", identity: "s-18-ha", scope: null, retry: "review", currentRevision: 4, successors: [], window: null, correction: null }
         return { ...inputs().desired, revision: 5 }
       default:
         return null
@@ -268,6 +272,7 @@ afterEach(() => {
   withdrawn = []
   withNewTarget = false
   pickerFails = false
+  refuseAdd = false
   detailFails = null
   for (const key of [...holds.keys()]) release(key)
   generation += 1
@@ -435,7 +440,7 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     expect(sent("project_add_sessions")).toEqual([])
   })
 
-  it("adds the selected sessions with the basis each row was read at", async () => {
+  it("adds the selected sessions with the basis and decision revision each row was read at", async () => {
     const { sent } = host()
     renderSessions()
     const { user, dialog } = await openPicker()
@@ -448,10 +453,24 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
       projectId: P,
       expectedRevision: 4,
       sessions: [
-        { sessionId: "s-18-ha", expected: { groupingRevision: 1, calibrationGeneration: 2 } },
-        { sessionId: "s-19-oiii", expected: { groupingRevision: 1, calibrationGeneration: 2 } },
+        { sessionId: "s-18-ha", expected: { groupingRevision: 1, calibrationGeneration: 2 }, decisionRevision: 3 },
+        { sessionId: "s-19-oiii", expected: { groupingRevision: 1, calibrationGeneration: 2 }, decisionRevision: 3 },
       ],
     })
+  })
+
+  it("keeps a stale decision's Conflict beside Add with Retry and sends the revision each time", async () => {
+    refuseAdd = true
+    const { sent } = host()
+    renderSessions()
+    const { user, dialog } = await openPicker()
+    await user.click(within(dialog).getByRole("checkbox", { name: /18 Sep/ }))
+    await user.click(within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 1, n: "1" }) }))
+    await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(m.action_failure_conflict())
+    expect(within(dialog).getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+    expect(within(dialog).getByRole("checkbox", { name: /18 Sep/ })).toBeChecked()
+    expect((sent("project_add_sessions")[0]!.args as { sessions: { decisionRevision: number }[] }).sessions).toMatchObject([{ decisionRevision: 3 }])
   })
 
   it("adds a settled session without pointing of another Target, showing the Target note and Position unknown", async () => {

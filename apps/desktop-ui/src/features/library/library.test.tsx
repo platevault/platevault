@@ -109,7 +109,7 @@ function confirmedSession(targetId: string, designation: string, decision: numbe
 function admission(over: Partial<SessionAdmission_Serialize["intake"]> = {}): SessionAdmission_Serialize {
   const unresolved = { state: "unresolved" } as const
   return {
-    intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed: false, rigId: null, reviewFinished: false, unreviewedFrames: 3, changedFrames: 0, ...over },
+    intake: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 1, superseded: false, targetConfirmed: false, rigId: null, reviewFinished: false, unreviewedFrames: 3, changedFrames: 0, ...over },
     calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
     health: { bias: "intact", dark: "intact", flat: "intact" },
     offline: [],

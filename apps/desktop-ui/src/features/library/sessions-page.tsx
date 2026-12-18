@@ -348,7 +348,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
     {open.dialogs}
     {adding ? <AddSessionsToProjectDialog sessions={adding.map((sessionId, i) => {
       const read = addReads[i]?.data
-      return { sessionId, targetId: read?.currentTarget ?? null }
+      return { sessionId, targetId: read?.currentTarget ?? null, decisionRevision: read?.detail.summary.session.decisionRevision ?? null }
     })} unread={addUnread} newProject={newProject} onClose={() => setAdding(null)} /> : null}
     {addingOne ? <AddToProjectDialog session={addingOne.session} target={null} sessionName={addingOne.name} open onOpenChange={(open) => !open && setAddingOne(null)} /> : null}
     {cleaning ? (

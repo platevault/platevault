@@ -27,7 +27,7 @@ const session = {
 } as unknown as LibrarySession_Serialize
 
 const admission = {
-  intake: { sessionId: LIGHTS, groupingRevision: 4, superseded: false, targetConfirmed: true, rigId: null, reviewFinished: true, unreviewedFrames: 0, changedFrames: 0 },
+  intake: { sessionId: LIGHTS, groupingRevision: 4, decisionRevision: 1, superseded: false, targetConfirmed: true, rigId: null, reviewFinished: true, unreviewedFrames: 0, changedFrames: 0 },
   calibration: { sessionId: LIGHTS, generation: 1, matchingPending: false, dark: { state: "unresolved" }, flat: { state: "unresolved" }, bias: { state: "unresolved" } },
   health: { dark: "intact", flat: "intact", bias: "intact" },
   blockers: [],

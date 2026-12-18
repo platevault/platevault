@@ -50,7 +50,14 @@ async fn add_to(
         adds.push(SessionToAdd {
             session_id: *id,
             expected: None,
-            decision_revision: None,
+            decision_revision: world
+                .catalog()
+                .session(*id)
+                .await
+                .unwrap()
+                .summary
+                .session
+                .decision_revision,
             target_id,
         });
     }
@@ -333,7 +340,14 @@ async fn a_stale_basis_or_revision_is_a_conflict() {
     let adds = [SessionToAdd {
         session_id: session.id,
         expected: Some(stale),
-        decision_revision: None,
+        decision_revision: world
+            .catalog()
+            .session(session.id)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: world
             .library
             .catalog()
@@ -348,7 +362,14 @@ async fn a_stale_basis_or_revision_is_a_conflict() {
     let adds = [SessionToAdd {
         session_id: session.id,
         expected: None,
-        decision_revision: None,
+        decision_revision: world
+            .catalog()
+            .session(session.id)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: world
             .library
             .catalog()
@@ -461,7 +482,7 @@ fn to_place(
         optics,
         framing,
         expected: None,
-        decision_revision: None,
+        decision_revision: 0,
         target_id: Uuid::nil(),
     }
 }

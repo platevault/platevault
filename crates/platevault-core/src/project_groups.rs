@@ -48,7 +48,7 @@ pub struct SessionToPlace {
     /// The basis the user reviewed, carried to the add.
     pub expected: Option<AdmissionBasis>,
     /// The decision revision the user saw, carried to the add.
-    pub decision_revision: Option<Revision>,
+    pub decision_revision: Revision,
     /// The Target the user saw the session on, carried to the add.
     pub target_id: Uuid,
 }

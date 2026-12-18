@@ -48,6 +48,7 @@ export function row(o: Opts): PickerRow {
     addsTarget: false,
     addsRig: false,
     basis: { groupingRevision: 1, calibrationGeneration: 1 },
+    decisionRevision: 4,
     blockers: [],
     fov: null,
     separationDeg: null,

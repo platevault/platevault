@@ -60,7 +60,7 @@ function admission(readiness: Readiness) {
   const targetConfirmed = readiness !== "needs_target"
   const rigConfirmed = targetConfirmed && readiness !== "needs_rig"
   return {
-    intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed, rigId: rigConfirmed ? "rig-1" : null, reviewFinished: readiness === "ready", unreviewedFrames: 0, changedFrames: 0 },
+    intake: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 1, superseded: false, targetConfirmed, rigId: rigConfirmed ? "rig-1" : null, reviewFinished: readiness === "ready", unreviewedFrames: 0, changedFrames: 0 },
     calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
     health: { bias: "intact", dark: "intact", flat: "intact" },
     offline: [],
