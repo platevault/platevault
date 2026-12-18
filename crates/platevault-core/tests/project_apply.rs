@@ -2546,6 +2546,21 @@ impl ApplyControl for ReadOnlyAtSwap {
     }
 }
 
+/// Makes one original unreadable once Apply has reserved the Project, past
+/// the checks, so the snapshot meets a file the sheet found readable.
+#[cfg(unix)]
+struct UnreadableAtStart(PathBuf);
+
+#[cfg(unix)]
+impl ApplyControl for UnreadableAtStart {
+    fn interrupted(&self, phase: ApplyPhase) -> bool {
+        if phase == ApplyPhase::Reserved {
+            set_mode(&self.0, 0o000);
+        }
+        false
+    }
+}
+
 /// CT3: an original that can't be read when Apply snapshots it is a named
 /// failure, and a swap the OS refuses ends Failed; each reports its stop
 /// code, and neither the report's failures nor anything else in it carry
@@ -2565,8 +2580,11 @@ async fn an_apply_the_os_refuses_reports_no_os_text() {
     let original = world.light(HA[0]);
     let preview = world.preview().await;
     assert!(preview.blockers.is_empty(), "{:#?}", preview.blockers);
-    set_mode(&original, 0o000);
-    let unread = world.library.apply(&World::request(&preview), &Unattended).await.unwrap();
+    let unread = world
+        .library
+        .apply(&World::request(&preview), &UnreadableAtStart(original.clone()))
+        .await
+        .unwrap();
     set_mode(&original, 0o644);
     assert_eq!(unread.outcome, Some(ApplyOutcome::Failed), "{unread:#?}");
     assert!(!unread.failures.is_empty(), "{unread:#?}");

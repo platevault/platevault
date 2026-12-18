@@ -3230,6 +3230,12 @@ export type ApplyPreview_Deserialize = {
 	 *  field, worked out as Apply reports them. Absent when there are none.
 	 */
 	corrected?: CorrectedValue_Deserialize[],
+	/**
+	 *  Each held, included capture the build can't place, so Apply refuses
+	 *  and nothing is dropped silently (VSEL-FR-09, VSEL-FR-15). Absent when
+	 *  there are none.
+	 */
+	unresolved?: UnresolvedInput[],
 };
 
 /**  The Apply sheet's backend part, read-only. */
@@ -3290,6 +3296,12 @@ export type ApplyPreview_Serialize = {
 	 *  field, worked out as Apply reports them. Absent when there are none.
 	 */
 	corrected?: CorrectedValue_Serialize[],
+	/**
+	 *  Each held, included capture the build can't place, so Apply refuses
+	 *  and nothing is dropped silently (VSEL-FR-09, VSEL-FR-15). Absent when
+	 *  there are none.
+	 */
+	unresolved?: UnresolvedInput[],
 };
 
 /**  Where an unsettled Apply stands, as its journal records it. */
@@ -13457,6 +13469,30 @@ export type UnmetGoal = {
 	progress: GoalProgress,
 	stillNeeded: GoalShortfall,
 };
+
+/**
+ *  A held, included capture the build can't place, with the last path of its
+ *  copy (VSEL-FR-09, VSEL-FR-15).
+ */
+export type UnresolvedInput = {
+	sessionId: string,
+	captureKey: string,
+	path: NativePathWire,
+	reason: UnresolvedReason,
+};
+
+/**  Why a held, included capture can't be placed (VSEL-FR-09, VSEL-FR-15). */
+export type UnresolvedReason = 
+/**  Its copy is on a location that is offline now. */
+"offline" | 
+/**  Its copy is gone from its location. */
+"missing" | 
+/**  Its copy is there but can't be read. */
+"unreadable" | 
+/**  Every copy of it is retired. */
+"retired" | 
+/**  Every copy of it is in the Trash. */
+"trashed";
 
 /**  A candidate session of an open Project with Unreviewed frames in it. */
 export type UnreviewedSession = {
