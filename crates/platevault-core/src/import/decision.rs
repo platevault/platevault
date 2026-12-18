@@ -150,9 +150,25 @@ fn digest<'a>(
     DecisionBinding::from_sha256(&digest.finalize())
 }
 
-/// A file's own subject: its seq and content SHA-256.
+/// A file's own subject: its seq, content SHA-256 and, where its volume
+/// keeps file IDs stable, the file it was observed as (volume and file ID,
+/// spec 071 input identity): the same bytes renamed over it from another
+/// file are another subject.
 fn file_subject(record: &ImportItemRecord) -> String {
-    format!("{}:{}", record.item.seq, record.item.sha256.as_deref().unwrap_or(""))
+    let identity = record
+        .evidence
+        .as_ref()
+        .map(|evidence| &evidence.fingerprint.identity)
+        .filter(|identity| identity.volume.file_ids_stable)
+        .map(|identity| {
+            format!(
+                "{}:{}",
+                identity.volume.stable_id.as_deref().unwrap_or(""),
+                identity.file_id.as_deref().unwrap_or("")
+            )
+        })
+        .unwrap_or_default();
+    format!("{}:{}:{identity}", record.item.seq, record.item.sha256.as_deref().unwrap_or(""))
 }
 
 /// A light as a session member: its file subject and rig version.
@@ -371,34 +387,42 @@ pub(super) fn left_out(record: &ImportItemRecord) -> bool {
     record.decisions.iter().any(|decision| decision.kind == kind && decision.binding == now)
 }
 
-/// Record on each light the binding of the session this revision shows it
-/// in.
-pub(super) fn mark_shown(items: &mut [ImportItemRecord], margins: &FramingMargins) {
-    let shown = shown_now(items, margins);
+/// Record on each item the subject this revision shows it in: its light
+/// session, its raw calibration set and the saved-Target generation. The
+/// revision a read returns is the token of what it showed: an edit at that
+/// revision is refused while any item's subject is now another
+/// ([`view_moved`]), and a read that would show another records a new
+/// revision first.
+pub(super) fn mark_shown(items: &mut [ImportItemRecord], snapshot: &Snapshot<'_>) {
+    let shown = shown_now(items, snapshot);
     for record in items.iter_mut() {
         record.shown = shown.get(&record.item.seq).cloned();
     }
 }
 
-fn shown_now(
-    items: &[ImportItemRecord],
-    margins: &FramingMargins,
-) -> HashMap<u32, DecisionBinding> {
-    let mut shown = HashMap::new();
-    for formed in review::sessions(items, margins, review::imported_light) {
-        let binding =
-            DecisionBinding::from_sha256(&hex::decode(&formed.binding).unwrap_or_default());
-        for seq in formed.session.items {
-            shown.insert(seq, binding.clone());
-        }
-    }
-    shown
+fn shown_now(items: &[ImportItemRecord], snapshot: &Snapshot<'_>) -> HashMap<u32, DecisionBinding> {
+    let subjects = Subjects::new(items, snapshot);
+    let generation = snapshot.generation.unwrap_or_default().to_string();
+    items
+        .iter()
+        .map(|record| {
+            let seq = record.item.seq;
+            let mut digest = Sha256::new();
+            for part in [subjects.session.get(&seq), subjects.raw_set.get(&seq)] {
+                digest.update(part.map_or("", String::as_str).as_bytes());
+                digest.update(b"\n");
+            }
+            digest.update(generation.as_bytes());
+            (seq, DecisionBinding::from_sha256(&digest.finalize()))
+        })
+        .collect()
 }
 
-/// Whether some light's session is no longer the one the revision showed:
-/// an answer given against it was given for other lights.
-pub(super) fn view_moved(items: &[ImportItemRecord], margins: &FramingMargins) -> bool {
-    let now = shown_now(items, margins);
+/// Whether some item's subject is no longer the one its revision showed
+/// (the Settings margins, the saved Targets, the cameras): an answer given
+/// against it was given for a subject the user did not see.
+pub(super) fn view_moved(items: &[ImportItemRecord], snapshot: &Snapshot<'_>) -> bool {
+    let now = shown_now(items, snapshot);
     items.iter().any(|record| record.shown.as_ref() != now.get(&record.item.seq))
 }
 

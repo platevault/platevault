@@ -5328,6 +5328,105 @@ async fn a_light_left_out_and_replaced_is_held_until_answered() {
     let taken = library.set_import_excluded(left.id, again.revision, seq, false).await.unwrap();
     assert_eq!(taken.items[0].phase, ImportItemPhase::Ready, "taken in as it is now");
 }
+
+/// Copy `path` to a new file beside it and rename the copy over it: the
+/// same bytes on another file.
+fn relink(path: &Path) {
+    let copy = path.with_extension("relink");
+    fs::copy(path, &copy).unwrap();
+    fs::rename(&copy, path).unwrap();
+}
+
+/// The r8 review, finding 1: "No flats" answered from a read whose sessions
+/// the Settings then put back as the last revision recorded them. The
+/// answer was for the three lights the user saw, and reaches no fourth.
+#[tokio::test]
+async fn an_answer_from_a_read_reaches_only_the_lights_it_showed() {
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let wide = FramingMargins { split: limits(10.0, 5.0), ..FramingMargins::default() };
+    save_margins(library, wide).await;
+    let preview = fixture.preview().await;
+    assert_eq!(sizes(&preview.sessions), [4], "the premise: one four-light session");
+
+    save_margins(library, FramingMargins::default()).await;
+    let read = library.import_operation(preview.id).await.unwrap();
+    let mut shown = sizes(&read.sessions);
+    shown.sort_unstable();
+    assert_eq!(shown, [1, 3], "the read shows the sessions of now");
+    save_margins(library, wide).await;
+
+    let three = read.sessions.iter().find(|session| session.items.len() == 3).unwrap();
+    let no = Some(ImportCalibrationChoice::No);
+    let answered = library
+        .choose_import_calibration(
+            read.id,
+            read.revision,
+            three.items[0],
+            InputKind::Flat,
+            no,
+            None,
+        )
+        .await;
+    let answered = answered.map(|view| view.revision);
+    assert!(matches!(answered, Err(LibraryError::Conflict { .. })), "{answered:?}");
+
+    let current = library.import_operation(preview.id).await.unwrap();
+    assert_eq!(sizes(&current.sessions), [4]);
+    let done = fixture.run(&current, ImportMode::Copy, &fixture.trash()).await;
+    assert_eq!(done.state, ImportState::Settled);
+    assert_eq!(catalog_flats(&fixture).await, [(4, false)], "no flats declined for four");
+}
+
+/// The r8 review, finding 2: a Target chosen from a review shown before
+/// another matching Target was saved is refused; the review shows both.
+#[tokio::test]
+async fn a_target_chosen_from_a_review_before_another_target_was_saved_conflicts() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let near = saved_target_north(library, "Zeta Near", 1.0).await;
+    for minute in 0..2_u32 {
+        Pointed::at(minute).write(&fixture.card.join(format!("lights/both_{minute}.fits")));
+    }
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    saved_target_north(library, "Alpha Far", 4.0).await;
+
+    let chosen =
+        library.choose_import_target(preview.id, preview.revision, seq, Some(near.id)).await;
+    let chosen = chosen.map(|view| view.revision);
+    assert!(matches!(chosen, Err(LibraryError::Conflict { .. })), "{chosen:?}");
+    let current = library.import_operation(preview.id).await.unwrap();
+    assert!(current.revision > preview.revision);
+    assert!(current.items.iter().all(|item| item.target_choice.is_none()), "nothing recorded");
+    let chosen = library.choose_import_target(current.id, current.revision, seq, Some(near.id));
+    let chosen = chosen.await.unwrap();
+    assert_eq!(chosen.sessions[0].target.as_ref().map(|target| target.id), Some(near.id));
+}
+
+/// The r8 review, finding 3: a light left out, then the same bytes renamed
+/// over it from another file. The new file is held until answered.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_light_left_out_and_relinked_with_the_same_bytes_is_held() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let path = fixture.card.join("lights/one.fits");
+    light(&path, Some("M31"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.items[0].seq;
+    let left = library.set_import_excluded(preview.id, preview.revision, seq, true).await.unwrap();
+    assert_eq!(left.items[0].phase, ImportItemPhase::Excluded);
+
+    relink(&path);
+    let rechecked = library.recheck_import(left.id, left.revision, CHECK).await.unwrap();
+    assert_eq!(rechecked.items[0].sha256, left.items[0].sha256, "the premise: same bytes");
+    assert_eq!(rechecked.items[0].phase, ImportItemPhase::Blocked);
+    assert_eq!(rechecked.items[0].block, Some(ImportBlock::ChangedSinceLeftOut));
+    let again = library.set_import_excluded(left.id, rechecked.revision, seq, true).await.unwrap();
+    assert_eq!(again.items[0].phase, ImportItemPhase::Excluded, "left out as it is now");
+}
 //
 // The model (slot-c3vln-r7.md) is written from the specs alone: a session
 // answer binds to the session's lights as reviewed (each light and the
@@ -5358,9 +5457,18 @@ enum Step {
     Add,
     /// Leave out light `i`.
     LeaveOut(usize),
+    /// The Settings margins changed as `Margins`, with no read: the review
+    /// still shows the last read (displayed, not persisted).
+    MarginsUnread(bool),
+    /// A Target saved far from the pointing, with no read: the saved-Target
+    /// generation moves under the review.
+    SaveTargetUnread,
+    /// Light `i`'s bytes copied to a new file renamed over it (the same
+    /// bytes on a new inode), then Recheck.
+    Relink(usize),
 }
 
-const STEPS: [Step; 12] = [
+const STEPS: [Step; 16] = [
     Step::NoFlats(0),
     Step::NoFlats(3),
     Step::Unclassified(0),
@@ -5373,6 +5481,10 @@ const STEPS: [Step; 12] = [
     Step::Add,
     Step::LeaveOut(2),
     Step::LeaveOut(3),
+    Step::MarginsUnread(true),
+    Step::MarginsUnread(false),
+    Step::SaveTargetUnread,
+    Step::Relink(2),
 ];
 
 const OBJECTS: [&str; 5] = ["NGC7000", "M42", "M31", "M33", "M45"];
@@ -5397,6 +5509,8 @@ struct Model {
     /// The margins of the import's last revision: the sessions its review
     /// showed.
     shown_margins: Option<bool>,
+    /// The saved-Target generation the import's last revision showed.
+    shown_generation: u32,
     /// Each light left out, with the content revision it was left out at:
     /// held out either way, never imported unasked.
     left_out: [Option<u32>; 5],
@@ -5410,6 +5524,7 @@ impl Model {
             revisions: [Some(0), Some(0), Some(0), Some(0), None],
             margins: None,
             shown_margins: None,
+            shown_generation: 0,
             left_out: [None; 5],
             generation: 0,
             answers: Vec::new(),
@@ -5471,6 +5586,15 @@ impl Model {
         let answers = std::mem::take(&mut self.answers);
         self.answers = answers.into_iter().filter(|answer| self.binds(answer)).collect();
         self.shown_margins = self.margins;
+        self.shown_generation = self.generation;
+    }
+
+    /// A read of the review: one that would show other subjects than the
+    /// last revision records them first, as a revision.
+    fn read(&mut self) {
+        if self.view_moved() {
+            self.revise();
+        }
     }
 
     /// Whether a light's session is no longer the one the last revision
@@ -5478,6 +5602,7 @@ impl Model {
     /// nothing, and the import is saved as it is now.
     fn view_moved(&self) -> bool {
         self.sessions_at(self.shown_margins) != self.sessions()
+            || self.shown_generation != self.generation
     }
 
     fn answer(&mut self, light: usize, target: bool) {
@@ -5511,14 +5636,24 @@ impl Model {
         match step {
             Step::NoFlats(light) => self.answer(light, false),
             Step::Unclassified(light) => self.answer(light, true),
-            Step::Replace(light) => {
+            // Other bytes, or the same bytes in another file: another
+            // subject either way.
+            Step::Replace(light) | Step::Relink(light) => {
                 if let Some(revision) = &mut self.revisions[light] {
                     *revision += 1;
                 }
                 self.revise();
             }
-            Step::Margins(narrow) => self.margins = Some(narrow),
-            Step::SaveTarget => self.generation += 1,
+            Step::Margins(narrow) => {
+                self.margins = Some(narrow);
+                self.read();
+            }
+            Step::SaveTarget => {
+                self.generation += 1;
+                self.read();
+            }
+            Step::MarginsUnread(narrow) => self.margins = Some(narrow),
+            Step::SaveTargetUnread => self.generation += 1,
             Step::Remove => {
                 self.revisions[3] = None;
                 self.revise();
@@ -5701,6 +5836,20 @@ async fn code_step(
             Pointed::at(5).write(&spread_path(card, 4));
             recheck(library, view).await
         }
+        Step::MarginsUnread(narrow) => {
+            let split = if narrow { limits(2.0, 3.0) } else { limits(10.0, 5.0) };
+            save_margins(library, FramingMargins { split, ..FramingMargins::default() }).await;
+            view.clone()
+        }
+        Step::SaveTargetUnread => {
+            let name = format!("Far Away {}", model.generation);
+            saved_target_north(library, &name, 36_000.0).await;
+            view.clone()
+        }
+        Step::Relink(light) => {
+            relink(&spread_path(card, light));
+            recheck(library, view).await
+        }
     }
 }
 
@@ -5741,7 +5890,10 @@ async fn check_sequence(steps: Vec<Step>) {
     for (index, step) in steps.iter().enumerate() {
         view = code_step(library, &view, &fixture.card, &model, *step).await;
         model.apply(*step);
-        assert_eq!(code_shown(&view), model.shown(), "{steps:?}: after step {index}");
+        // An unread step leaves the review as the last read showed it.
+        if !matches!(step, Step::MarginsUnread(_) | Step::SaveTargetUnread) {
+            assert_eq!(code_shown(&view), model.shown(), "{steps:?}: after step {index}");
+        }
     }
     let started = start_step(library, &view, &mut model, &steps).await;
     let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
@@ -5799,12 +5951,31 @@ async fn model_named_sequences() {
         vec![Step::NoFlats(3), Step::Remove],
         vec![Step::NoFlats(0), Step::Margins(false), Step::Replace(2)],
         // r7 finding 2: "No flats" from the 3-light review after Settings
-        // widened it to 4 lights.
+        // widened it to 4 lights, before and after a read.
+        vec![Step::MarginsUnread(false), Step::NoFlats(0)],
         vec![Step::Margins(false), Step::NoFlats(0)],
         // r7 finding 3: a light left out, then replaced at its path.
         vec![Step::LeaveOut(2), Step::Replace(2)],
         vec![Step::NoFlats(0), Step::LeaveOut(3), Step::Margins(false)],
         vec![Step::Margins(true), Step::NoFlats(3), Step::LeaveOut(2), Step::Replace(2)],
+        // r8 finding 1: a read shows 2′ sessions, the Settings go back to
+        // the 10′ the last revision recorded, and "No flats" answers the
+        // read: it reaches none of the lights it did not show.
+        vec![
+            Step::Margins(false),
+            Step::NoFlats(3),
+            Step::Margins(true),
+            Step::MarginsUnread(false),
+            Step::NoFlats(0),
+        ],
+        // r8 finding 2: a Target choice from a review the saved Targets
+        // moved under.
+        vec![Step::SaveTargetUnread, Step::Unclassified(0)],
+        vec![Step::Unclassified(0), Step::SaveTargetUnread],
+        // r8 finding 3: the same bytes renamed over a light from another
+        // file.
+        vec![Step::LeaveOut(2), Step::Relink(2)],
+        vec![Step::Margins(false), Step::NoFlats(0), Step::Relink(2)],
     ];
     check_all(named).await;
 }
@@ -5812,16 +5983,16 @@ async fn model_named_sequences() {
 /// A fixed sample of the depth-3 and depth-4 sequences.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn model_sampled_sequences() {
-    assert_eq!(check_all(sampled(797, 11)).await, 29);
+    assert_eq!(check_all(sampled(2399, 11)).await, 30);
 }
 
-/// Every depth-3 sequence and every 7th of depth 4. Long: `cargo test --
+/// Every depth-3 sequence and every 21st of depth 4. Long: `cargo test --
 /// --ignored model_every_sequence`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-#[ignore = "long: about 2,400 sequences"]
+#[ignore = "long: about 5,800 sequences"]
 async fn model_every_sequence() {
     let mut all = sequences(3);
-    all.extend(sequences(4).into_iter().step_by(7));
+    all.extend(sequences(4).into_iter().step_by(21));
     check_all(all).await;
 }
 

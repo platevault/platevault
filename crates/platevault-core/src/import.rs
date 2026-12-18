@@ -186,7 +186,14 @@ impl Library {
         let margins = self.framing_margins().await?;
         let (generation, saved) = self.saved_targets_at().await?;
         self.route(source_id, Uuid::nil(), &[], &margins, (generation, &saved), &mut items).await?;
-        decision::mark_shown(&mut items, &margins);
+        let cameras = self.catalog().cameras().await?;
+        let snapshot = decision::Snapshot {
+            margins: &margins,
+            generation: Some(generation),
+            cameras: &cameras,
+            started: false,
+        };
+        decision::mark_shown(&mut items, &snapshot);
         let draft = ImportDraft { source_id, source_path, source_identity, items };
         let record = self.catalog().record_import(&draft).await?;
         self.import_view(record).await
@@ -430,7 +437,7 @@ impl Library {
                     kind.as_str()
                 ))
             })?;
-            let current = self.import_operation(id).await?;
+            let current = self.stored_view(id).await?;
             let state = current
                 .sessions
                 .iter()
@@ -489,7 +496,7 @@ impl Library {
         session_id: Uuid,
         ticked: bool,
     ) -> Result<ImportOperation, LibraryError> {
-        let current = self.import_operation(id).await?;
+        let current = self.stored_view(id).await?;
         let set =
             current.receiving.iter().find(|set| set.items.contains(&seq)).ok_or_else(|| {
                 LibraryError::InvalidInput(format!(
@@ -1004,8 +1011,82 @@ impl Library {
     /// # Errors
     /// `NotFound` for an unknown import.
     pub async fn import_operation(&self, id: Uuid) -> Result<ImportOperation, LibraryError> {
+        let mut record = self.catalog().import_record(id).await?;
+        // A preview is shown only as its revision recorded it: a read that
+        // would show other subjects records them as a new revision first, so
+        // the revision it returns is the token of what the user saw. The
+        // view reads the Settings and saved Targets again, so it stands only
+        // while they still show what the revision records.
+        for _ in 0..4 {
+            if record.state != ImportState::Previewed {
+                break;
+            }
+            match self.record_moved_view(&mut record).await {
+                Ok(None) => {
+                    let view = self.import_view(record.clone()).await?;
+                    if matches!(self.record_moved_view(&mut record.clone()).await, Ok(None)) {
+                        return Ok(view);
+                    }
+                    record = self.catalog().import_record(id).await?;
+                }
+                Ok(Some(revised)) => record = revised,
+                Err(LibraryError::Conflict { .. }) => {
+                    record = self.catalog().import_record(id).await?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        self.import_view(record).await
+    }
+
+    /// The view of an import as it is stored, recording nothing; for a check
+    /// inside an edit, which refuses a moved view itself.
+    async fn stored_view(&self, id: Uuid) -> Result<ImportOperation, LibraryError> {
         let record = self.catalog().import_record(id).await?;
         self.import_view(record).await
+    }
+
+    /// Save a preview as the inputs of now show it when they show some
+    /// item in another subject than its revision recorded: the new
+    /// revision. `None` when nothing moved.
+    async fn record_moved_view(
+        &self,
+        record: &mut ImportRecord,
+    ) -> Result<Option<ImportRecord>, LibraryError> {
+        let defaults = self.framing_margins().await?;
+        let (generation, saved) = self.saved_targets_at().await?;
+        let cameras = self.catalog().cameras().await?;
+        let margins = import_margins(&defaults, record);
+        let snapshot = decision::Snapshot {
+            margins: &margins,
+            generation: Some(generation),
+            cameras: &cameras,
+            started: false,
+        };
+        if !decision::view_moved(&record.items, &snapshot) {
+            return Ok(None);
+        }
+        self.replan_at(
+            record.source_id,
+            record.id,
+            &record.choices,
+            &snapshot,
+            &saved,
+            &mut record.items,
+        )
+        .await?;
+        let revised = self
+            .catalog()
+            .revise_import(
+                record.id,
+                record.revision,
+                &record.source_identity,
+                &record.choices,
+                record.split_override.as_ref(),
+                &record.items,
+            )
+            .await?;
+        Ok(Some(revised))
     }
 
     /// Every started import in `states`, most recently updated first, from
@@ -1108,12 +1189,13 @@ impl Library {
 
     /// Apply `change` to a preview, given the margins its lights split with
     /// before the change, then route it again with the margins after it.
-    /// The change is refused with `Conflict`, recording nothing, when a
-    /// light's session is no longer the one `expected_revision` showed (the
-    /// Settings margins, a rig version): its answer would be for lights the
-    /// user did not see. The preview is saved as it is now instead, so the
-    /// review reads the new revision. Each decision the change answers binds
-    /// to its subject as the change leaves it.
+    /// The change is refused with `Conflict`, recording nothing, when some
+    /// item's subject is no longer the one `expected_revision` showed (the
+    /// Settings margins, the saved Targets, the cameras, a rig version): its
+    /// answer would be for a subject the user did not see. The preview is
+    /// saved as it is now instead, so the review reads the new revision.
+    /// Each decision the change answers binds to its subject as the change
+    /// leaves it.
     async fn revise_preview(
         &self,
         id: Uuid,
@@ -1121,6 +1203,13 @@ impl Library {
         change: impl FnOnce(&mut ImportRecord, &FramingMargins) -> Result<(), LibraryError>,
     ) -> Result<ImportOperation, LibraryError> {
         let mut record = self.preview_record(id, expected_revision).await?;
+        if let Some(revised) = self.record_moved_view(&mut record).await? {
+            return Err(LibraryError::Conflict {
+                id,
+                current: revised.revision,
+                successors: Vec::new(),
+            });
+        }
         let defaults = self.framing_margins().await?;
         let (generation, saved) = self.saved_targets_at().await?;
         let cameras = self.catalog().cameras().await?;
@@ -1131,34 +1220,6 @@ impl Library {
             cameras: &cameras,
             started: false,
         };
-        if decision::view_moved(&record.items, &before) {
-            let snapshot = at(&before);
-            self.replan_at(
-                record.source_id,
-                id,
-                &record.choices,
-                &snapshot,
-                &saved,
-                &mut record.items,
-            )
-            .await?;
-            let revised = self
-                .catalog()
-                .revise_import(
-                    id,
-                    expected_revision,
-                    &record.source_identity,
-                    &record.choices,
-                    record.split_override.as_ref(),
-                    &record.items,
-                )
-                .await?;
-            return Err(LibraryError::Conflict {
-                id,
-                current: revised.revision,
-                successors: Vec::new(),
-            });
-        }
         // Every decision held binds before the change, so the change's
         // answers are the only unbound ones it binds.
         decision::take_back(&mut record.items, &at(&before));
@@ -1224,7 +1285,7 @@ impl Library {
         if decision::take_back(items, snapshot) {
             self.route(source_id, operation_id, choices, margins, targets, items).await?;
         }
-        decision::mark_shown(items, margins);
+        decision::mark_shown(items, snapshot);
         Ok(())
     }
 
