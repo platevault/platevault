@@ -24,7 +24,7 @@ const ESP: SessionRig = { equipmentId: "22222222-2222-4222-8222-222222222222", n
 /** Every saved rig, in the library's name order. */
 const SAVED = [ESP, RED]
 
-const STATUS_KEYS = ["needs_review", "needs_target", "not_in_any_project", "needs_calibration", "trashed"] as const
+const STATUS_KEYS = ["needs_review", "needs_target", "not_in_any_project", "needs_calibration", "trashed", "duplicates"] as const
 type Status = (typeof STATUS_KEYS)[number]
 
 /** One session of the mock library: its confirmed rig (null: No rig), the Status lists it belongs to, and the issues it holds (`own` and `member` live severities; `dismissed` a dismissed one). */
@@ -98,7 +98,7 @@ function browseOf(fixtures: Fixture[], query: SessionBrowseQuery): SessionBrowse
     next: start + page.length < ordered.length ? (page.at(-1)?.id ?? null) : null,
     groups,
     facets: {
-      status: { all: count(null), needsReview: count("needs_review"), needsTarget: count("needs_target"), notInAnyProject: count("not_in_any_project"), needsCalibration: count("needs_calibration"), trashed: count("trashed") },
+      status: { all: count(null), needsReview: count("needs_review"), needsTarget: count("needs_target"), notInAnyProject: count("not_in_any_project"), needsCalibration: count("needs_calibration"), trashed: count("trashed"), duplicates: count("duplicates") },
       rig: [...SAVED.map((r) => ({ equipmentId: r.equipmentId, name: r.name, count: rigCount(r) })), { equipmentId: null, name: null, count: rigCount(null) }],
       withIssues: selected.filter((f) => rigged(f) && found(f) && listed(f) && (query.severity ? bySeverity(f) : live(f))).length,
       quality: { unreviewed: 0, usable: 0, unusable: 0 },
@@ -256,14 +256,14 @@ describe("Sessions › Rig facet (EQB US1)", () => {
 
   it("shows every row the library returns and narrows none itself (EQB-FR-03)", async () => {
     // The answer ignores the search: the page still lists both rows, and sends the text.
-    library([], () => ({ rows: [summary(fx("one", RED)), summary(fx("two", ESP))], total: 2, groups: [], facets: { status: { all: 2, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0 }, rig: [{ equipmentId: "11111111-1111-4111-8111-111111111111", name: "RedCat 51", count: 2 }, { equipmentId: "22222222-2222-4222-8222-222222222222", name: "Esprit 100", count: 0 }], withIssues: 0, quality: { unreviewed: 0, usable: 0, unusable: 0 } }, next: null }))
+    library([], () => ({ rows: [summary(fx("one", RED)), summary(fx("two", ESP))], total: 2, groups: [], facets: { status: { all: 2, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0, duplicates: 0 }, rig: [{ equipmentId: "11111111-1111-4111-8111-111111111111", name: "RedCat 51", count: 2 }, { equipmentId: "22222222-2222-4222-8222-222222222222", name: "Esprit 100", count: 0 }], withIssues: 0, quality: { unreviewed: 0, usable: 0, unusable: 0 } }, next: null }))
     renderAt("/sessions?q=zzz&rig=11111111-1111-4111-8111-111111111111")
     await waitFor(() => expect(dataRows()).toHaveLength(2))
     expect(main()).toMatchObject({ search: "zzz", rig: { equipmentIds: ["11111111-1111-4111-8111-111111111111"] } })
   })
 
   it("asks the library for a rig's sessions, first page, and shows what it returns (EQB-AC-03)", async () => {
-    library([], () => ({ rows: Array.from({ length: 12 }, (_, i) => summary(fx(`esp-${i}`, ESP))), total: 40, groups: [], facets: { status: { all: 40, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0 }, rig: [{ equipmentId: "22222222-2222-4222-8222-222222222222", name: "Esprit 100", count: 40 }], withIssues: 0, quality: { unreviewed: 0, usable: 0, unusable: 0 } }, next: null }))
+    library([], () => ({ rows: Array.from({ length: 12 }, (_, i) => summary(fx(`esp-${i}`, ESP))), total: 40, groups: [], facets: { status: { all: 40, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0, duplicates: 0 }, rig: [{ equipmentId: "22222222-2222-4222-8222-222222222222", name: "Esprit 100", count: 40 }], withIssues: 0, quality: { unreviewed: 0, usable: 0, unusable: 0 } }, next: null }))
     renderAt("/sessions?rig=22222222-2222-4222-8222-222222222222")
     await waitFor(() => expect(dataRows()).toHaveLength(12))
     expect(main()).toMatchObject({ rig: { equipmentIds: ["22222222-2222-4222-8222-222222222222"] }, after: null, limit: 500 })
@@ -318,7 +318,7 @@ describe("Sessions › Rig column and sort (EQB US2)", () => {
   })
 
   it("keeps the library's order when the rows arrive in an order the column's own values would reorder", async () => {
-    library([], () => ({ rows: [summary(fx("z", RED)), summary(fx("a", ESP))], total: 2, groups: [], facets: { status: { all: 2, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0 }, rig: [], withIssues: 0, quality: { unreviewed: 0, usable: 0, unusable: 0 } }, next: null }))
+    library([], () => ({ rows: [summary(fx("z", RED)), summary(fx("a", ESP))], total: 2, groups: [], facets: { status: { all: 2, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0, duplicates: 0 }, rig: [], withIssues: 0, quality: { unreviewed: 0, usable: 0, unusable: 0 } }, next: null }))
     const { user } = renderAt("/sessions")
     await waitFor(() => expect(dataRows()).toHaveLength(2))
     await user.click(within(screen.getByRole("columnheader", { name: new RegExp(m.sessions_column_rig()) })).getByRole("button"))
@@ -345,7 +345,7 @@ describe("Sessions › Group by Rig and search (EQB US2)", () => {
         { key: "11111111-1111-4111-8111-111111111111", count: 600 },
         { key: null, count: 19 },
       ],
-      facets: { status: { all: 620, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0 }, rig: [], withIssues: 0, quality: { unreviewed: 0, usable: 0, unusable: 0 } },
+      facets: { status: { all: 620, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0, duplicates: 0 }, rig: [], withIssues: 0, quality: { unreviewed: 0, usable: 0, unusable: 0 } },
       next: null,
     }))
     const { user, router } = renderAt("/sessions")
@@ -388,7 +388,7 @@ describe("Sessions › Group by Rig and search (EQB US2)", () => {
       rows: [summary(fx("r", renamed))],
       total: 1,
       groups: [{ key: "11111111-1111-4111-8111-111111111111", count: 1 }],
-      facets: { status: { all: 1, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0 }, rig: [{ equipmentId: "11111111-1111-4111-8111-111111111111", name: "RedCat 51 v2", count: 1 }], withIssues: 0, quality: { unreviewed: 0, usable: 0, unusable: 0 } },
+      facets: { status: { all: 1, needsReview: 0, needsTarget: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0, duplicates: 0 }, rig: [{ equipmentId: "11111111-1111-4111-8111-111111111111", name: "RedCat 51 v2", count: 1 }], withIssues: 0, quality: { unreviewed: 0, usable: 0, unusable: 0 } },
       next: null,
     }))
     const { user } = renderAt("/sessions?group=rig")

@@ -45,7 +45,7 @@ export function browseFrom(answer: Answer, query: SessionBrowseQuery): SessionBr
   const matched = all.filter(keep)
   const total = matched.length
   const { rows, next } = pageAfter(matched, query.after, query.limit)
-  const counts = (answer("library_session_filter_counts", {}) ?? {}) as Partial<Record<"needsTarget" | "needsReview" | "notInAnyProject" | "needsCalibration", number>>
+  const counts = (answer("library_session_filter_counts", {}) ?? {}) as Partial<Record<"needsTarget" | "needsReview" | "notInAnyProject" | "needsCalibration" | "duplicates", number>>
   const groups: { key: string | null; count: number }[] = []
   if (query.group === "night" || query.group === "rig") {
     for (const s of rows) {
@@ -67,7 +67,7 @@ export function browseFrom(answer: Answer, query: SessionBrowseQuery): SessionBr
     total,
     groups,
     facets: {
-      status: { all: total, needsTarget: counts.needsTarget ?? 0, needsReview: counts.needsReview ?? 0, notInAnyProject: counts.notInAnyProject ?? 0, needsCalibration: counts.needsCalibration ?? 0, trashed: 0 },
+      status: { all: total, needsTarget: counts.needsTarget ?? 0, needsReview: counts.needsReview ?? 0, notInAnyProject: counts.notInAnyProject ?? 0, needsCalibration: counts.needsCalibration ?? 0, trashed: 0, duplicates: counts.duplicates ?? 0 },
       rig: [...rigs.values()],
       withIssues: 0,
       quality: { unreviewed: 0, usable: 0, unusable: 0 },
@@ -76,7 +76,7 @@ export function browseFrom(answer: Answer, query: SessionBrowseQuery): SessionBr
   }
 }
 
-const NO_STATUS = { all: 0, needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0 }
+const NO_STATUS = { all: 0, needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0, duplicates: 0 }
 
 /** A `library_sessions_browse` reply of exactly `rows`, with `over` set on it: what a test says the library answered. */
 export function browseReply(rows: readonly object[], over: Partial<SessionBrowse> = {}): SessionBrowse {

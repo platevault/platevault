@@ -92,7 +92,7 @@ function host(m: Model, between: (calls: number) => void) {
     const a = (args ?? {}) as Record<string, unknown>
     if (cmd === "library_sessions_browse") {
       const query = a.query as SessionBrowseQuery & { every?: boolean; offset?: number }
-      const status = { all: 0, needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0 }
+      const status = { all: 0, needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0, duplicates: 0 }
       const reply = (ids: string[], next: string | null) => ({ rows: ids.map((id) => ({ session: { id } })), total: m.set().length, groups: [], facets: { status, rig: [], withIssues: 0 }, next })
       if (query.every === true) return done(reply(m.set(), null))
       if (typeof query.offset === "number") return done(reply(slice(m.set(), query.offset, query.limit), null))

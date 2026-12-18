@@ -2136,7 +2136,7 @@ describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
   })
 
   it("counts the Needs review option from the library's own answer", async () => {
-    mockIPC((command) => (command === "library_sessions_browse" ? browseReply(SESSIONS, { facets: { status: { all: 3, needsTarget: 0, needsReview: 41, notInAnyProject: 0, needsCalibration: 0, trashed: 0 }, rig: [], withIssues: 0, quality: { unreviewed: 0, usable: 0, unusable: 0 } } }) : null))
+    mockIPC((command) => (command === "library_sessions_browse" ? browseReply(SESSIONS, { facets: { status: { all: 3, needsTarget: 0, needsReview: 41, notInAnyProject: 0, needsCalibration: 0, trashed: 0, duplicates: 0 }, rig: [], withIssues: 0, quality: { unreviewed: 0, usable: 0, unusable: 0 } } }) : null))
     const { user } = renderAt("/sessions")
     await screen.findByRole("table")
     await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.sessions_facet_status()}`) }))

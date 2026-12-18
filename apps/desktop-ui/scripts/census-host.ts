@@ -9,7 +9,8 @@
  * and Projects tests seed. Every answer is fixed, so a run measures the same
  * records on every machine.
  */
-import type { CleanUpReview, Profile, HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize, WrapUpStatus, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
+import type { CleanUpReview, Profile, HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize, SessionBrowseQuery, WrapUpStatus, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
+import { browseFrom } from "@/test/browse-host"
 import { reviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
 import { catalog, refusal, settingsHost } from "@/features/settings/__fixtures__/settings-host"
 import { candidate, DARKNESS, EFFECTIVE, NIGHT, row, SITE, targetDetail, targetsPage, host as targetsHost } from "@/features/targets/__fixtures__/targets-host"
@@ -176,6 +177,8 @@ const ANSWERS: LibraryAnswers = {
   library_list_sessions: () => [LIBRARY_SESSION.detail.summary],
   library_session_filter_counts: () => ({ needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0, duplicates: 0 }),
   library_session: () => LIBRARY_SESSION,
+  // The Sessions page reads one browse call: answered from the list and counts above, as the tests' mock host does.
+  library_sessions_browse: ({ query }) => browseFrom((command, args) => (ANSWERS as Record<string, ((a: Record<string, unknown>) => unknown) | undefined>)[command]?.((args ?? {}) as Record<string, unknown>), query as SessionBrowseQuery),
   project_list: () => [PROJECT],
   project_get: () => ({ id: PROJECT_ID, name: PROJECT.name, notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [], planCriteria: EFFECTIVE }) satisfies Project,
   project_rows: () => [{ ...PROJECT, work: null }],
