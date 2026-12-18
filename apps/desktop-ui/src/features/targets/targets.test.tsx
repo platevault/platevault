@@ -565,6 +565,44 @@ describe("Targets list", () => {
   )
 
   it(
+    "reviews a legacy Retry for the blocked Targets only, with the replacement Moon curves",
+    async () => {
+      const user = userEvent.setup()
+      const review = planReview(
+        [
+          { targetId: "t-m31", designation: "M 31" },
+          { targetId: "t-m33", designation: "M 33" },
+        ],
+        [snapshot("t-m31", "M 31", [planWindow("t-m31", NIGHT, "2026-10-29T19:40:00Z", "2026-10-30T00:30:00Z")])],
+      )
+      // Only M 31 has a subscription: a legacy fixed-Moon one the OS blocked.
+      const legacy = { ...blockedSubscription(), criteria: { kind: "fixed_moon", criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 60 } } }
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31), row(M33)]),
+        planning_review_plan_calendar_export: () => review,
+        planning_review_reminders: (args) => reminderReview((args.reminder as { targetId: string }).targetId),
+        planning_reminder_status: () => ({ schedulerRunning: true, permission: { state: "denied" }, appClosedDelivery: { available: false, reason: "no_installed_scheduler" }, subscriptions: [legacy], upcoming: [], deliveries: [] }),
+        planning_enable_reminders: (args) => ({ ...legacy, targetId: (args.reminder as { targetId: string }).targetId, state: "enabled", blockReason: null, actions: [] }),
+      })
+      renderAt("/targets?view=planned")
+      await user.click(await screen.findByRole("button", { name: `${m.verb_retry()}…` }))
+      const dialog = await screen.findByRole("dialog", { name: m.targets_plan_notifications_title() })
+      expect(await within(dialog).findByText("M 31")).toBeInTheDocument()
+      expect(within(dialog).queryByText("M 33")).toBeNull()
+      // The replacement rule is shown band by band before it is confirmed.
+      expect(await within(dialog).findByText(m.tonight_moon_limits())).toBeInTheDocument()
+      expect(within(dialog).getByText(`OIII · ${m.tonight_avoidance({ separation: "110", width: "10" })}`)).toBeInTheDocument()
+      expect(within(dialog).getByText(`Ha · ${m.tonight_avoidance({ separation: "60", width: "7" })}`)).toBeInTheDocument()
+      const confirm = within(dialog).getByRole("button", { name: m.targets_enable_notifications() })
+      await waitFor(() => expect(confirm).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(confirm)
+      await waitFor(() => expect(lib.sent("planning_enable_reminders")).toHaveLength(1))
+      expect((lib.sent("planning_enable_reminders")[0]?.args.reminder as { targetId: string }).targetId).toBe("t-m31")
+    },
+    TEST_MS,
+  )
+
+  it(
     "shows a denied notification permission in the Planned header with Settings and Retry",
     async () => {
       const user = userEvent.setup()

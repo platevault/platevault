@@ -17,7 +17,9 @@ use time::Date;
 use uuid::Uuid;
 
 use crate::plan_criteria::{effective_in, read_library, read_project, require_project};
-use crate::planning::{calendar_inputs_in, load_default_site, load_site, CalendarInputs};
+use crate::planning::{
+    calendar_inputs_in, load_default_site, load_planned_targets, load_site, CalendarInputs,
+};
 use crate::project_inputs::read_desired;
 use crate::projects::{
     list_projects_in, load_project, open_project_summaries_in, progress_basis, project_ids_in,
@@ -150,6 +152,18 @@ impl ReadSnapshot {
     /// As [`Catalog::target`].
     pub async fn target(&mut self, id: Uuid) -> Result<TargetRecord> {
         load_target(&mut self.tx, id).await
+    }
+
+    /// As [`Catalog::planned_targets`].
+    ///
+    /// # Errors
+    /// As [`Catalog::planned_targets`].
+    pub async fn planned_targets(
+        &mut self,
+        first: Date,
+        last: Date,
+    ) -> Result<std::collections::BTreeMap<Date, Vec<Uuid>>> {
+        load_planned_targets(&mut self.tx, first, last).await
     }
 
     /// As [`Catalog::my_target_marks`].

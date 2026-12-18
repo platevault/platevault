@@ -1265,6 +1265,243 @@ async fn a_planned_target_without_windows_does_not_stale_the_export_review() {
     worked.assert_originals();
 }
 
+/// A batch review is one criteria revision. The review is parked at its read
+/// of the second Target (id order) and a library save commits then: the
+/// header and every snapshot still carry the revision the batch started on,
+/// and exporting that review is refused as stale.
+#[tokio::test]
+async fn a_library_save_during_a_batch_review_leaves_the_batch_at_one_revision() {
+    let worked = Worked::new().await;
+    let library = &worked.library;
+    let (backyard, _athens) = worked.sites().await;
+    let m31 = library.catalog().save_target(&galaxy("M 31", 10.68, 41.27), None).await.unwrap();
+    let night = date!(2026 - 10 - 21);
+    let query = PlanCalendarQuery {
+        site_id: backyard.id,
+        first_night: night,
+        nights: 1,
+        criteria: None,
+        moon_curves: None,
+    };
+    let mut planned = [worked.target.candidate.id, m31.candidate.id];
+    for (expected, id) in planned.iter().enumerate() {
+        let expected = u64::try_from(expected).unwrap();
+        library.catalog().set_night_planned(*id, night, true, expected).await.unwrap();
+    }
+    planned.sort();
+    let before = library.catalog().library_plan_criteria().await.unwrap();
+    let (parked, resume) =
+        persistence_library::Catalog::pause_next_target_read_for_test(planned[1]);
+    let saving = async {
+        parked.await.unwrap();
+        let changed = PlanCriteriaValues {
+            min_duration_minutes: before.criteria.min_duration_minutes + 1,
+            ..before.criteria
+        };
+        library.catalog().save_library_plan_criteria(before.revision, &changed).await.unwrap();
+        resume.send(()).unwrap();
+    };
+    let (review, ()) = tokio::join!(library.review_plan_calendar_export(&query), saving);
+    let review = review.unwrap();
+    assert_eq!(review.snapshots.len(), 2, "both Targets have windows");
+    assert_eq!(review.criteria.library_revision, before.revision);
+    for snapshot in &review.snapshots {
+        assert_eq!(snapshot.criteria, review.criteria, "{}", snapshot.designation);
+    }
+    let error =
+        library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await.unwrap_err();
+    assert_eq!(kind(&error), "conflict", "{error}");
+    worked.assert_originals();
+}
+
+/// A planned batch with one Target and its windows, and its review.
+async fn one_target_plan_review(worked: &Worked) -> PlanCalendarReview {
+    let (backyard, _athens) = worked.sites().await;
+    let night = date!(2026 - 10 - 21);
+    let target = worked.target.candidate.id;
+    worked.library.catalog().set_night_planned(target, night, true, 0).await.unwrap();
+    let query = PlanCalendarQuery {
+        site_id: backyard.id,
+        first_night: night,
+        nights: 1,
+        criteria: None,
+        moon_curves: None,
+    };
+    let review = worked.library.review_plan_calendar_export(&query).await.unwrap();
+    assert_eq!(review.snapshots.len(), 1);
+    review
+}
+
+/// `value` as JSON text with every object's keys in reverse byte order.
+fn reversed_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by(|(a, _), (b, _)| b.cmp(a));
+            let body: Vec<String> = entries
+                .into_iter()
+                .map(|(k, v)| format!("{}:{}", serde_json::to_string(k).unwrap(), reversed_text(v)))
+                .collect();
+            format!("{{{}}}", body.join(","))
+        }
+        serde_json::Value::Array(items) => {
+            format!("[{}]", items.iter().map(reversed_text).collect::<Vec<_>>().join(","))
+        }
+        leaf => serde_json::to_string(leaf).unwrap(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct DigestInput {
+    criteria: EffectivePlanCriteria,
+    snapshots: Vec<CalendarSnapshot>,
+}
+
+/// The batch digest is SHA-256 over the canonical JSON of the object
+/// `{criteria, snapshots}` (keys in byte order at every depth), computed here
+/// independently of the library; never the tuple or array form.
+#[tokio::test]
+async fn the_batch_digest_hashes_the_canonical_criteria_and_snapshots_object() {
+    let worked = Worked::new().await;
+    let review = one_target_plan_review(&worked).await;
+    let object = serde_json::json!({ "criteria": review.criteria, "snapshots": review.snapshots });
+    let canonical = calendar::canonical_json(&object).unwrap();
+    assert!(canonical.starts_with(b"{\"criteria\":{\"libraryRevision\":"), "sorted keys");
+    assert_eq!(review.snapshot_digest, sha256(&canonical));
+    let tuple = serde_json::to_vec(&(&review.criteria, &review.snapshots)).unwrap();
+    assert_ne!(review.snapshot_digest, sha256(&tuple), "not the array form");
+    // The same values as JSON text with every key order reversed: decoded,
+    // they give the same digest.
+    let shuffled = reversed_text(&object);
+    assert_ne!(shuffled.as_bytes(), canonical.as_slice(), "the reversal changed the order");
+    let input: DigestInput = serde_json::from_str(&shuffled).unwrap();
+    assert_eq!(
+        calendar::plan_digest(&input.criteria, &input.snapshots).unwrap(),
+        review.snapshot_digest
+    );
+    // An empty batch still binds its criteria.
+    let empty = calendar::plan_digest(&review.criteria, &[]).unwrap();
+    let empty_object = serde_json::json!({ "criteria": review.criteria, "snapshots": [] });
+    assert_eq!(empty, sha256(&calendar::canonical_json(&empty_object).unwrap()));
+    worked.assert_originals();
+}
+
+/// The leaves of `value` with their JSON pointer paths.
+fn leaves(value: &serde_json::Value, path: &str, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map {
+                leaves(child, &format!("{path}/{key}"), out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                leaves(child, &format!("{path}/{index}"), out);
+            }
+        }
+        _ => out.push(path.to_owned()),
+    }
+}
+
+/// Values of the same JSON type as `leaf` that differ from it, most likely
+/// valid first.
+fn mutations(leaf: &serde_json::Value) -> Vec<serde_json::Value> {
+    use serde_json::Value;
+    match leaf {
+        Value::Bool(b) => vec![Value::Bool(!b)],
+        Value::Number(n) => {
+            let f = n.as_f64().unwrap();
+            let mut out: Vec<Value> = Vec::new();
+            if let Some(u) = n.as_u64() {
+                out.extend([u + 1, u.saturating_sub(1), u * 2].map(Value::from));
+            }
+            out.extend([f + 1.0, f - 1.0, f / 2.0, f + 0.5].map(Value::from));
+            out.retain(|v| v != leaf);
+            out
+        }
+        Value::String(s) => {
+            let mut out: Vec<Value> = [
+                "civil",
+                "nautical",
+                "astronomical",
+                "library",
+                "project",
+                "request",
+                "skymath",
+                "L",
+                "R",
+                "G",
+                "B",
+                "Ha",
+                "SII",
+                "OIII",
+                "none",
+                "below_horizon",
+                "min_separation",
+            ]
+            .map(Value::from)
+            .to_vec();
+            // The last digit changed: ids, nights and instants stay well formed.
+            if let Some(at) = s.rfind(|c: char| c.is_ascii_digit() && c != '0') {
+                let mut changed = s.clone();
+                changed.replace_range(at..=at, "0");
+                out.push(Value::from(changed));
+            }
+            out.push(Value::from(format!("{s}x")));
+            out.retain(|v| v != leaf);
+            out
+        }
+        Value::Null => vec![Value::from(Uuid::new_v4().to_string()), Value::from(1)],
+        _ => Vec::new(),
+    }
+}
+
+/// Every field of the batch digest input moves the digest: each leaf of
+/// `{criteria, snapshots}` is changed to another value of its type that still
+/// decodes, and the digest of the decoded input differs.
+#[tokio::test]
+async fn every_field_of_the_batch_digest_input_changes_the_digest() {
+    let worked = Worked::new().await;
+    let review = one_target_plan_review(&worked).await;
+    let object = serde_json::json!({ "criteria": review.criteria, "snapshots": review.snapshots });
+    let mut paths = Vec::new();
+    leaves(&object, "", &mut paths);
+    assert!(paths.len() > 40, "{} leaves", paths.len());
+    let mut uncovered = Vec::new();
+    for path in &paths {
+        let leaf = object.pointer(path).unwrap();
+        let mut covered = false;
+        for candidate in mutations(leaf) {
+            let mut changed = object.clone();
+            *changed.pointer_mut(path).unwrap() = candidate;
+            let decoded =
+                serde_json::from_value::<EffectivePlanCriteria>(changed["criteria"].clone())
+                    .and_then(|c| {
+                        serde_json::from_value::<Vec<CalendarSnapshot>>(
+                            changed["snapshots"].clone(),
+                        )
+                        .map(|s| (c, s))
+                    });
+            let Ok((criteria, snapshots)) = decoded else { continue };
+            // A change the types normalise away (for example 30 and 30.0) is not a change.
+            if serde_json::to_value(criteria).unwrap() == object["criteria"]
+                && serde_json::to_value(&snapshots).unwrap() == object["snapshots"]
+            {
+                continue;
+            }
+            let digest = calendar::plan_digest(&criteria, &snapshots).unwrap();
+            assert_ne!(digest, review.snapshot_digest, "{path}");
+            covered = true;
+            break;
+        }
+        if !covered {
+            uncovered.push(path.clone());
+        }
+    }
+    assert_eq!(uncovered, [] as [String; 0], "leaves no valid change reached");
+    worked.assert_originals();
+}
+
 /// What the notification adapter saves while its permission prompt is open.
 enum SavesDuringPrompt {
     Library,
@@ -1350,6 +1587,48 @@ async fn a_criteria_save_during_the_permission_prompt_refuses_the_activation() {
         );
         assert_eq!(worked.planning_rows().await, rows, "project={project}: nothing stored");
     }
+}
+
+/// The Planned view enables each Target over the one reviewed revision. A
+/// library save between two Targets refuses the second as a Conflict inside
+/// its write, so every stored subscription of the batch carries the reviewed
+/// revision and the batch never spans two.
+#[tokio::test]
+async fn a_library_save_inside_a_batch_enable_refuses_the_rest_of_the_batch() {
+    let worked = Worked::new().await;
+    let library = &worked.library;
+    let (backyard, _athens) = worked.sites().await;
+    let settings = worked.default_site(&backyard).await;
+    library.attach_notifier(Recording::granted(), Arc::new(Fixed)).await.unwrap();
+    let m31 = library.catalog().save_target(&galaxy("M 31", 10.68, 41.27), None).await.unwrap();
+    let reviewed = library.catalog().effective_plan_criteria(None, None).await.unwrap();
+    let enable = |target_id| EnableReminders {
+        reminder: ReminderInput { target_id, ..worked.reminder(60) },
+        site_id: backyard.id,
+        site_revision: backyard.revision,
+        settings_revision: settings.revision,
+        library_revision: reviewed.library_revision,
+        override_revision: None,
+        expected_revision: None,
+    };
+    let first = library.enable_reminders(&enable(worked.target.candidate.id)).await.unwrap();
+    assert_eq!(first.state, SubscriptionState::Enabled);
+    let saved = library.catalog().library_plan_criteria().await.unwrap();
+    let changed = PlanCriteriaValues { min_duration_minutes: 45, ..saved.criteria };
+    library.catalog().save_library_plan_criteria(saved.revision, &changed).await.unwrap();
+    let rows = worked.planning_rows().await;
+    let error = library.enable_reminders(&enable(m31.candidate.id)).await.unwrap_err();
+    assert!(
+        matches!(&error, LibraryError::Conflict { id, .. } if *id == persistence_library::LIBRARY_CRITERIA_ID),
+        "{error:?}"
+    );
+    assert_eq!(worked.planning_rows().await, rows, "nothing stored for the refused Target");
+    let status = library.reminder_status(0, 100).await.unwrap();
+    assert_eq!(status.subscriptions.len(), 1);
+    let ReminderCriteria::MoonCurves { criteria } = status.subscriptions[0].criteria else {
+        panic!("a new activation stores moon_curves");
+    };
+    assert_eq!(criteria.library_revision, reviewed.library_revision);
 }
 
 fn fixed_criteria(min_separation_deg: f64) -> PlanCriteria {

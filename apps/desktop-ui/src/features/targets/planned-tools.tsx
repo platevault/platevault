@@ -36,6 +36,7 @@ import {
   type PlanCriteria,
   type PlanCriteriaValues,
   type PlannedTarget,
+  type PlanMoonAvoidance,
   type ReminderCriteria,
   type ReminderInput,
   type ReminderSubscription,
@@ -47,6 +48,7 @@ import { KeyValueList } from "@/components/app/data"
 import { Notice, type PageNotice, toast } from "@/components/app/feedback"
 import { NumberField, SelectField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { curveText, MOON_BANDS } from "@/components/domain/moon-limits"
 import { fileName, formatDateTime, formatNight, zoneAbbreviation } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { readFailure, windowText } from "./parts"
@@ -111,6 +113,19 @@ function criteriaText(m: Messages, c: CriteriaLine): string {
   const parts = [darkness, m.tonight_criteria_duration({ minutes: c.minDurationMinutes })]
   if (c.minAltitudeDeg !== null) parts.unshift(m.tonight_criteria_altitude({ altitude: c.minAltitudeDeg }))
   return parts.join(" · ")
+}
+
+/** Every band's Moon curve, as the review confirms it. */
+function moonCurvesList(m: Messages, moon: PlanMoonAvoidance): ReactNode {
+  return (
+    <ul>
+      {MOON_BANDS.map((band) => (
+        <li key={band}>
+          {band} · {curveText(m, moon[band])}
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 function permissionText(m: Messages, permission: PermissionState): string {
@@ -253,6 +268,7 @@ function TargetsRemindersDialog({
           items={[
             { label: m.plan_reminders_site(), value: `${first.site.name} · ${first.timeZone}` },
             { label: m.tonight_criteria(), value: criteriaText(m, reminderLine(first.criteria)) },
+            ...(first.criteria.kind === "moon_curves" ? [{ label: m.tonight_moon_limits(), value: moonCurvesList(m, first.criteria.criteria.values.moon) }] : []),
             { label: m.plan_reminder_lead(), value: leadText(m, first.leadMinutes) },
             { label: m.targets_permission(), value: permissionText(m, first.permission) },
             { label: m.targets_app_closed(), value: first.appClosedDelivery.available ? m.targets_app_closed_yes() : m.plan_reminders_while_open() },
@@ -289,7 +305,7 @@ export function NotificationsPanel({ targetId, onEnable }: { targetId: string; o
   if (sub.state === "needs_reconfirmation") {
     return <Notice tone="warning" title={m.targets_notifications_reconfirm({ summary })} actions={<ActionBar actions={[{ ...enable, label: m.view_apply_review_again() }, disable]} />} />
   }
-  const retry = retryAction(m, client, [sub], onEnable)
+  const retry = retryAction(m, client, [sub], () => onEnable())
   const openSettings: Action = {
     id: "notification-settings",
     label: m.targets_notification_settings(),
@@ -313,7 +329,7 @@ export function NotificationsPanel({ targetId, onEnable }: { targetId: string; o
  * subscription the library recorded as blocked shows why, with Settings and
  * Retry (as a Target's own panel does).
  */
-export function usePlanNotificationsNotice(targetIds: string[], enabled: boolean, onReview: () => void): PageNotice | null {
+export function usePlanNotificationsNotice(targetIds: string[], enabled: boolean, onReview: (blockedTargetIds: string[]) => void): PageNotice | null {
   const m = useMessages()
   const client = useQueryClient()
   const status = useQuery({ ...reminderStatusQuery(), enabled })
@@ -346,11 +362,11 @@ export function usePlanNotificationsNotice(targetIds: string[], enabled: boolean
 
 /**
  * Retry: the same request with the values and revisions the user confirmed; the library asks the OS again.
- * A legacy fixed-Moon subscription has no curves to repeat, so its Retry opens the review, which shows the library's current ones.
+ * A legacy fixed-Moon subscription has no curves to repeat, so its Retry opens the review of the blocked Targets only, which shows the library's current curves.
  */
-function retryAction(m: Messages, client: QueryClient, subs: ReminderSubscription[], review: () => void): Action {
+function retryAction(m: Messages, client: QueryClient, subs: ReminderSubscription[], review: (blockedTargetIds: string[]) => void): Action {
   const id = "retry-notifications"
-  if (subs.some((s) => s.criteria.kind !== "moon_curves")) return { id, label: m.verb_retry(), icon: RotateCw, opensDialog: true, run: review }
+  if (subs.some((s) => s.criteria.kind !== "moon_curves")) return { id, label: m.verb_retry(), icon: RotateCw, opensDialog: true, run: () => review(subs.map((s) => s.targetId)) }
   return {
     id,
     label: m.verb_retry(),

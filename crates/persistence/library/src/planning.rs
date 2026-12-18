@@ -949,7 +949,7 @@ pub async fn load_default_site(conn: &mut SqliteConnection) -> Result<Option<Obs
 
 /// The Targets in each night's plan from `first` to `last`, in one ordered
 /// SELECT; nights with an empty plan are left out.
-async fn load_planned_targets(
+pub async fn load_planned_targets(
     conn: &mut SqliteConnection,
     first: Date,
     last: Date,

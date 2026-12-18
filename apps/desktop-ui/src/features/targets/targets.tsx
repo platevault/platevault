@@ -158,6 +158,8 @@ export function TargetsPage() {
   // Tonight's date at the default site, for Today, only while another night is chosen.
   const tonight = useQuery(libraryQueryWhen("planningTonight", state.night ? [{ night: null }] : null))
   const [dialog, setDialog] = useState<"moon" | "rename" | "plan-export" | "plan-reminders" | null>(null)
+  // The Targets Enable notifications… covers: every Planned Target, or only the blocked ones a legacy Retry reviews.
+  const [reminderScope, setReminderScope] = useState<string[] | null>(null)
   const libraryCriteria = useQuery(libraryQueryWhen("planningLibraryCriteria", dialog === "moon" ? [] : null))
 
   const setParams = (patch: SearchParams) => void navigate({ to: "/targets", search: cleaned({ ...search, ...patch }), replace: true })
@@ -262,7 +264,10 @@ export function TargetsPage() {
     </>
   )
 
-  const planNotice = usePlanNotificationsNotice(plan.data?.planned.map((t) => t.targetId) ?? [], planned, () => setDialog("plan-reminders"))
+  const planNotice = usePlanNotificationsNotice(plan.data?.planned.map((t) => t.targetId) ?? [], planned, (blocked) => {
+    setReminderScope(blocked)
+    setDialog("plan-reminders")
+  })
   const notice = pageNotice(m, {
     result,
     presetFailure: writes.failure,
@@ -296,7 +301,10 @@ export function TargetsPage() {
         label: notifyLabel,
         icon: BellRing,
         opensDialog: true,
-        run: () => setDialog("plan-reminders"),
+        run: () => {
+          setReminderScope(null)
+          setDialog("plan-reminders")
+        },
         unavailable: !plan.data ? why(notifyLabel, waiting) : plan.data.planned.length === 0 ? why(notifyLabel, m.targets_planned_empty()) : undefined,
       },
     )
@@ -349,7 +357,7 @@ export function TargetsPage() {
       {planQuery ? <ExportPlanCalendarDialog query={planQuery} open={dialog === "plan-export"} onOpenChange={(open) => setDialog(open ? "plan-export" : null)} /> : null}
       {planQuery && plan.data && page.data ? (
         <PlanRemindersDialog
-          targets={plan.data.planned}
+          targets={reminderScope ? plan.data.planned.filter((t) => reminderScope.includes(t.targetId)) : plan.data.planned}
           criteria={page.data.criteria.values}
           open={dialog === "plan-reminders"}
           onOpenChange={(open) => setDialog(open ? "plan-reminders" : null)}

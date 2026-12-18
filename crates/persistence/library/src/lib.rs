@@ -278,6 +278,8 @@ pub use calibration::{
 };
 #[cfg(all(test, unix))]
 extern crate self as persistence_library;
+#[cfg(feature = "test-counters")]
+mod test_pauses;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/mod.rs"]
 mod test_support;
@@ -6503,6 +6505,8 @@ async fn upsert_target(
 }
 
 async fn load_target(conn: &mut SqliteConnection, id: Uuid) -> Result<TargetRecord> {
+    #[cfg(feature = "test-counters")]
+    test_pauses::target_read(id).await;
     let row = sqlx::query("SELECT * FROM targets WHERE id = ?1")
         .bind(id.to_string())
         .fetch_optional(&mut *conn)

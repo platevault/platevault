@@ -370,6 +370,7 @@ describe("Target page", () => {
       await user.click(await screen.findByRole("button", { name: `${m.verb_retry()}…` }))
       const dialog = await screen.findByRole("dialog")
       expect(await within(dialog).findByText(m.targets_permission_denied())).toBeInTheDocument()
+      expect(within(dialog).getByText(`OIII · ${m.tonight_avoidance({ separation: "110", width: "10" })}`)).toBeInTheDocument()
       expect(lib.sent("planning_enable_reminders")).toEqual([])
       expect(lib.sent("planning_library_criteria")).toEqual([])
     },
