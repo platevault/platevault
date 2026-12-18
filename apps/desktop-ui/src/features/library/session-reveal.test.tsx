@@ -49,7 +49,7 @@ function renderSession(session: LibrarySession_Serialize, locations: unknown[], 
     if (command === "pix_session_intake") return admission
     if (command === "project_holding_session") return []
     if (command === "library_list_locations") return locations
-    if (command === "library_reveal_session") {
+    if (command === "library_reveal") {
       revealed.push(args as never)
       return reveal()
     }

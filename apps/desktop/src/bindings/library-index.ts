@@ -2645,20 +2645,6 @@ export const commands = {
 	 */
 	libraryReveal: (path: NativePathWire) => typedError<RevealSelection, ErrorResponse>(__TAURI_INVOKE("library_reveal", { path })),
 	/**
-	 *  Session Reveal (J04 S6): select the session's first frame in the file
-	 *  manager through tauri-plugin-opener's `reveal_item_in_dir`, which
-	 *  canonicalizes its argument and so would select a link's target. A link
-	 *  entry therefore opens its containing folder instead (the #2035 decision:
-	 *  show the path the user knows, never the target). The path is passed as
-	 *  stored, as one value.
-	 * 
-	 *  # Errors
-	 *  `InvalidInput` for a path that is not absolute; `SourceUnavailable` for a
-	 *  missing path, one that cannot be read, or one the file manager could not
-	 *  show.
-	 */
-	libraryRevealSession: (path: NativePathWire) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_reveal_session", { path })),
-	/**
 	 *  Relabel the menu bar and the tray in the UI's active locale.
 	 * 
 	 *  # Errors
@@ -10121,6 +10107,13 @@ export type ProjectGroup = {
 	/**  `None` reads "Framing unknown". */
 	framing: FramingEvidence | null,
 	position: number,
+	/**
+	 *  The Targets of the sessions the group holds, read from its members
+	 *  (PRJ-FR-31, VSEL-AC-17): a framing group belongs to the subject whose
+	 *  sessions anchored it. Empty for a group that holds none, which no
+	 *  new session joins.
+	 */
+	subjectIds: string[],
 };
 
 /**
