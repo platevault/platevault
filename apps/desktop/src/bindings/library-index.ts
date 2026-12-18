@@ -6488,8 +6488,8 @@ export type ImportFormat = "subframe_selector_csv";
  *  One file's hash kept during an Import preview or recheck, the
  *  `import_hashing` event payload (STO-IMP-FR-06). Counts are of this pass, so
  *  a lost event loses no total. A file whose evidence an earlier pass kept is
- *  not hashed again unless the source dropped since: a file kept before a drop
- *  is read again after the remount.
+ *  not hashed again unless its stats changed or the source was seen gone
+ *  since: then it is read again after the remount.
  */
 export type ImportHashProgress = {
 	/**
@@ -6501,11 +6501,11 @@ export type ImportHashProgress = {
 	path: NativePathWire,
 	/**  Files hashed so far in this pass, this one included. */
 	hashed: number,
-	/**  Files this pass started without evidence it may keep. */
+	/**  Files this pass may hash, counted when it starts; it never grows. */
 	total: number,
 	/**  Bytes hashed so far in this pass. */
 	hashedBytes: number,
-	/**  Listed bytes of the files counted in `total`. */
+	/**  Bytes of the files counted in `total`. */
 	totalBytes: number,
 };
 

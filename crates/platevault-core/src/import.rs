@@ -106,6 +106,7 @@ struct HashPass<'a> {
     import_id: Option<Uuid>,
     check: ImportCheck,
     hashed: u32,
+    /// Files the pass may hash, fixed when it starts.
     total: u32,
     hashed_bytes: u64,
     total_bytes: u64,
@@ -113,6 +114,19 @@ struct HashPass<'a> {
     /// the answer stands when the read gives the same digest.
     returning: HashMap<u32, (Option<String>, Option<Uuid>)>,
 }
+
+/// What the first check of a pass found for one file.
+enum FirstCheck {
+    /// Kept on its evidence, or unreadable: nothing to hash.
+    Skip,
+    /// Held still since an earlier observation: hash it now.
+    Read,
+    /// Observed now: hash it once a second check agrees.
+    Settle,
+}
+
+/// Writes of a source loss retried while other writes move the preview.
+const HOLD_ATTEMPTS: usize = 8;
 
 /// Imports a runner of this process is executing right now.
 static RUNNING: LazyLock<Mutex<HashSet<Uuid>>> = LazyLock::new(Mutex::default);
@@ -158,13 +172,14 @@ impl Library {
         self.catalog().save_import_source(&name, &path).await
     }
 
-    /// Every saved source with whether its folder can be read now.
+    /// Every saved source with whether its folder can be read now. A preview
+    /// of a source seen gone holds its kept digests for a read (STO-IMP-FR-06).
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog.
     pub async fn import_sources(&self) -> Result<Vec<SavedSourceView>, LibraryError> {
         let sources = self.catalog().import_sources().await?;
-        blocking(move || {
+        let views = blocking(move || {
             Ok(sources
                 .into_iter()
                 .map(|source| {
@@ -174,9 +189,22 @@ impl Library {
                         .map_or(Availability::Unreadable, |root| folder_availability(&root));
                     SavedSourceView { source, availability }
                 })
-                .collect())
+                .collect::<Vec<_>>())
         })
-        .await
+        .await?;
+        let lost: Vec<&NativePath> = views
+            .iter()
+            .filter(|view| view.availability != Availability::Available)
+            .map(|view| &view.source.path)
+            .collect();
+        if !lost.is_empty() {
+            for record in self.catalog().import_records(&[ImportState::Previewed], false).await? {
+                if lost.contains(&&record.source_path) && record.items.iter().any(needs_hold) {
+                    self.hold_kept_reads(record.id).await?;
+                }
+            }
+        }
+        Ok(views)
     }
 
     /// Preview an import of every frame below a source folder. Nothing is
@@ -212,6 +240,8 @@ impl Library {
     /// routed again (a saved naming template or a new location takes effect).
     /// The source's identity is recorded again with them: a file whose
     /// reviewed evidence came from another folder at this path settles again.
+    /// A source that cannot be observed holds every kept digest for a read
+    /// before the refusal (STO-IMP-FR-06), so the preview's revision moves.
     ///
     /// # Errors
     /// `Conflict` for a stale revision; `InvalidInput` once started;
@@ -223,7 +253,11 @@ impl Library {
         check: ImportCheck,
     ) -> Result<ImportOperation, LibraryError> {
         let record = self.preview_record(id, expected_revision).await?;
-        let (root, source_identity) = observe_source(&record.source_path).await?;
+        let observed = observe_source(&record.source_path).await;
+        if observed.is_err() {
+            self.hold_kept_reads(id).await?;
+        }
+        let (root, source_identity) = observed?;
         let margins = self.import_margins(&record).await?;
         let mut items =
             self.settle_source(&root, &source_identity, Some(id), record.items, check).await?;
@@ -966,6 +1000,39 @@ impl Library {
         self.catalog().dismiss_issue(&issue.fingerprint).await
     }
 
+    /// Record that the source of preview `id` was seen gone (STO-IMP-FR-06):
+    /// every kept digest is held until a read after the remount gives it
+    /// again, and the preview's revision moves, so a choice or Start made
+    /// before the loss reads it again. Retried while other writes move it.
+    async fn hold_kept_reads(&self, id: Uuid) -> Result<(), LibraryError> {
+        let mut attempts = 0;
+        loop {
+            let record = self.catalog().import_record(id).await?;
+            let mut items = record.items.clone();
+            if record.state != ImportState::Previewed || !hold_kept(&mut items) {
+                return Ok(());
+            }
+            let margins = self.import_margins(&record).await?;
+            self.route(record.source_id, id, &record.choices, &margins, &mut items).await?;
+            let written = self
+                .catalog()
+                .revise_import(
+                    id,
+                    record.revision,
+                    &record.source_identity,
+                    &record.choices,
+                    record.split_override.as_ref(),
+                    &items,
+                )
+                .await;
+            attempts += 1;
+            match written {
+                Err(LibraryError::Conflict { .. }) if attempts < HOLD_ATTEMPTS => {}
+                written => return written.map(drop),
+            }
+        }
+    }
+
     async fn preview_record(
         &self,
         id: Uuid,
@@ -1136,12 +1203,9 @@ impl Library {
     /// List the source and run the settle checks: every file not proven
     /// unchanged by its recorded evidence is observed twice at least
     /// `settle_interval` apart, and reviewed only when both observations agree.
+    /// The pass counts the files it may hash before it hashes any.
     /// A pass that ends with the source gone holds every kept file for a read
     /// (STO-IMP-FR-06): after the remount its digest comes only from its bytes.
-    // shortcut: only a drop a pass sees sets the hold; an offline recheck
-    // records nothing, so a share that drops and returns between passes is
-    // trusted on stats; record the drop there once it can be written without
-    // a revision the UI does not hold.
     async fn settle_source(
         &self,
         root: &Path,
@@ -1152,9 +1216,9 @@ impl Library {
     ) -> Result<Vec<ImportItemRecord>, LibraryError> {
         let listing = root.to_path_buf();
         let listed = blocking(move || list_frames(&listing)).await?;
-        let listed_sizes: HashMap<NativePath, u64> = listed
+        let present: HashSet<NativePath> = listed
             .iter()
-            .map(|(relative, size)| (NativePath::from_path(&root.join(relative)), *size))
+            .map(|(relative, _)| NativePath::from_path(&root.join(relative)))
             .collect();
         let known: HashSet<NativePath> =
             items.iter().map(|record| record.item.source_path.clone()).collect();
@@ -1167,33 +1231,34 @@ impl Library {
             }
         }
         let started = Instant::now();
-        let to_hash: Vec<u64> = items
-            .iter()
-            .filter(|record| {
-                record.evidence.is_none() || record.metadata.is_none() || record.held_for_read
-            })
-            .filter_map(|record| listed_sizes.get(&record.item.source_path).copied())
-            .collect();
+        let mut returning = HashMap::new();
+        let (mut read, mut second) = (Vec::new(), Vec::new());
+        for (index, record) in items.iter_mut().enumerate() {
+            if !present.contains(&record.item.source_path) {
+                forget_evidence(record);
+                record.item.block = Some(ImportBlock::SourceMissing);
+                continue;
+            }
+            match first_check(record, &check, &mut returning).await? {
+                FirstCheck::Skip => {}
+                FirstCheck::Read => read.push(index),
+                FirstCheck::Settle => second.push(index),
+            }
+        }
+        let total_bytes =
+            read.iter().chain(&second).map(|&index| items[index].item.size_bytes).sum();
         let mut pass = HashPass {
             root,
             import_id,
             check,
             hashed: 0,
-            total: u32::try_from(to_hash.len()).unwrap_or(u32::MAX),
+            total: u32::try_from(read.len() + second.len()).unwrap_or(u32::MAX),
             hashed_bytes: 0,
-            total_bytes: to_hash.iter().sum(),
-            returning: HashMap::new(),
+            total_bytes,
+            returning,
         };
-        let mut second = Vec::new();
-        for (index, record) in items.iter_mut().enumerate() {
-            if !listed_sizes.contains_key(&record.item.source_path) {
-                forget_evidence(record);
-                record.item.block = Some(ImportBlock::SourceMissing);
-                continue;
-            }
-            if self.first_check(record, &mut pass).await? {
-                second.push(index);
-            }
+        for index in read {
+            self.capture(&mut items[index], &mut pass).await?;
         }
         if !second.is_empty() {
             if let Some(hook) = check.between_checks {
@@ -1207,53 +1272,9 @@ impl Library {
         let (probe_root, recorded) = (root.to_path_buf(), identity.clone());
         let state = blocking(move || Ok(source_state(&probe_root, &recorded))).await?;
         if state != Availability::Available {
-            for record in items.iter_mut().filter(|record| record.evidence.is_some()) {
-                record.held_for_read = true;
-                record.item.block = Some(ImportBlock::SourceMissing);
-            }
+            hold_kept(&mut items);
         }
         Ok(items)
-    }
-
-    /// Returns whether the file needs a second check in this call.
-    async fn first_check(
-        &self,
-        record: &mut ImportItemRecord,
-        pass: &mut HashPass<'_>,
-    ) -> Result<bool, LibraryError> {
-        let Some(observed) = probe(record).await? else { return Ok(false) };
-        record.item.size_bytes = observed.size_bytes;
-        let proven = record
-            .evidence
-            .as_ref()
-            .is_some_and(|evidence| same_observation(&evidence.fingerprint, &observed));
-        if proven && record.metadata.is_some() && !record.held_for_read {
-            record.item.block = None;
-            return Ok(false);
-        }
-        if record.held_for_read {
-            pass.returning
-                .insert(record.item.seq, (record.item.sha256.clone(), record.item.camera_choice));
-        }
-        forget_evidence(record);
-        let interval = i64::try_from(pass.check.settle_interval.as_millis()).unwrap_or(i64::MAX);
-        let held = record
-            .observation
-            .as_ref()
-            .filter(|previous| same_observation(&previous.fingerprint, &observed))
-            .map(|previous| previous.checked_at_ms);
-        match held {
-            Some(since) if now_ms().saturating_sub(since) >= interval => {
-                self.capture(record, pass).await?;
-                Ok(false)
-            }
-            Some(_) => Ok(true),
-            None => {
-                record.observation =
-                    Some(SettleObservation { fingerprint: observed, checked_at_ms: now_ms() });
-                Ok(true)
-            }
-        }
     }
 
     async fn second_check(
@@ -1344,9 +1365,7 @@ impl Library {
             }
         }
         pass.hashed += 1;
-        pass.total = pass.total.max(pass.hashed);
         pass.hashed_bytes += record.item.size_bytes;
-        pass.total_bytes = pass.total_bytes.max(pass.hashed_bytes);
         let _ = self.import_hashing.send(ImportHashProgress {
             import_id: pass.import_id,
             path: record.item.source_path.clone(),
@@ -2141,24 +2160,32 @@ impl Library {
 
     // ── View ─────────────────────────────────────────────────────────────────
 
-    async fn import_view(&self, record: ImportRecord) -> Result<ImportOperation, LibraryError> {
+    async fn import_view(&self, mut record: ImportRecord) -> Result<ImportOperation, LibraryError> {
+        let source = record.source_path.to_path_buf();
+        let identity = record.source_identity.clone();
+        let source_availability = blocking(move || {
+            Ok(source.map_or(Availability::Unreadable, |root| source_state(&root, &identity)))
+        })
+        .await?;
+        if record.state == ImportState::Previewed
+            && source_availability != Availability::Available
+            && record.items.iter().any(needs_hold)
+        {
+            self.hold_kept_reads(record.id).await?;
+            record = self.catalog().import_record(record.id).await?;
+        }
         let locations = self.active_locations().await?;
         let margins = self.import_margins(&record).await?;
         let (sessions, receiving) = self.reviewed_sessions(&record.items, &margins).await?;
-        let source = record.source_path.to_path_buf();
-        let identity = record.source_identity.clone();
         let probes = locations.clone();
-        let (source_availability, volumes) = blocking(move || {
-            let availability =
-                source.map_or(Availability::Unreadable, |root| source_state(&root, &identity));
-            let volumes = probes
+        let volumes = blocking(move || {
+            Ok(probes
                 .iter()
                 .map(|location| match mounted_root(location) {
                     Ok(root) => (fs4::available_space(&root).ok(), writability(&root)),
                     Err(error) => (None, Writability::NotWritable { detail: error.to_string() }),
                 })
-                .collect::<Vec<_>>();
-            Ok((availability, volumes))
+                .collect::<Vec<_>>())
         })
         .await?;
         let cameras = self.catalog().cameras().await?;
@@ -2321,6 +2348,62 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// The first check of a pass: keep a file on evidence its stats still match,
+/// unless a loss of the source held it for a read.
+async fn first_check(
+    record: &mut ImportItemRecord,
+    check: &ImportCheck,
+    returning: &mut HashMap<u32, (Option<String>, Option<Uuid>)>,
+) -> Result<FirstCheck, LibraryError> {
+    let Some(observed) = probe(record).await? else { return Ok(FirstCheck::Skip) };
+    record.item.size_bytes = observed.size_bytes;
+    let proven = record
+        .evidence
+        .as_ref()
+        .is_some_and(|evidence| same_observation(&evidence.fingerprint, &observed));
+    if proven && record.metadata.is_some() && !record.held_for_read {
+        record.item.block = None;
+        return Ok(FirstCheck::Skip);
+    }
+    if record.held_for_read {
+        returning.insert(record.item.seq, (record.item.sha256.clone(), record.item.camera_choice));
+    }
+    forget_evidence(record);
+    let interval = i64::try_from(check.settle_interval.as_millis()).unwrap_or(i64::MAX);
+    let held = record
+        .observation
+        .as_ref()
+        .filter(|previous| same_observation(&previous.fingerprint, &observed))
+        .map(|previous| previous.checked_at_ms);
+    match held {
+        Some(since) if now_ms().saturating_sub(since) >= interval => Ok(FirstCheck::Read),
+        Some(_) => Ok(FirstCheck::Settle),
+        None => {
+            record.observation =
+                Some(SettleObservation { fingerprint: observed, checked_at_ms: now_ms() });
+            Ok(FirstCheck::Settle)
+        }
+    }
+}
+
+/// Whether a loss of the source still has to hold this file's kept evidence.
+fn needs_hold(record: &ImportItemRecord) -> bool {
+    record.evidence.is_some()
+        && !(record.held_for_read && matches!(record.item.block, Some(ImportBlock::SourceMissing)))
+}
+
+/// Hold every kept file for a read after a loss of the source
+/// (STO-IMP-FR-06); returns whether any file changed.
+fn hold_kept(items: &mut [ImportItemRecord]) -> bool {
+    let mut changed = false;
+    for record in items.iter_mut().filter(|record| needs_hold(record)) {
+        record.held_for_read = true;
+        record.item.block = Some(ImportBlock::SourceMissing);
+        changed = true;
+    }
+    changed
 }
 
 fn same_observation(left: &ObservationFingerprint, right: &ObservationFingerprint) -> bool {

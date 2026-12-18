@@ -985,6 +985,378 @@ async fn network_source_unmount_mid_hash_resumes_and_rereads_kept_files() {
     }
 }
 
+/// Where a loss of the source falls against the preview (pass 1) and the
+/// recheck after the remount (pass 2).
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Loss {
+    /// The source never goes away: the control row.
+    Never,
+    /// After the 2nd file of pass 1 is hashed.
+    MidPass,
+    /// After the last file of pass 1 is hashed, before the pass ends.
+    EndOfPass,
+    /// Between the passes, seen by a recheck refused offline.
+    AtRecheck,
+    /// Between the passes, seen by reading the preview.
+    SeenByView,
+    /// Between the passes, seen by listing the saved sources.
+    SeenBySourceList,
+}
+
+/// What happens to the files between the passes, while any loss lasts.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    Unchanged,
+    /// `light_001` rewritten with its size and mtime kept.
+    RewriteKeepingStat,
+    /// `light_001` and `light_002` grow by one FITS block.
+    Grow,
+}
+
+/// Files hashed so far per source root, for the drop hooks below.
+#[cfg(unix)]
+static HASHED_PER_ROOT: Mutex<std::collections::BTreeMap<PathBuf, u32>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(unix)]
+fn drop_share_at(root: &Path, at: u32) {
+    let mut seen = HASHED_PER_ROOT.lock();
+    let count = seen.entry(root.to_path_buf()).or_default();
+    *count += 1;
+    let hashed = *count;
+    drop(seen);
+    if hashed == at {
+        fs::rename(root, root.with_file_name("card (unmounted)")).unwrap();
+    }
+}
+
+#[cfg(unix)]
+fn drop_share_at_second(root: &Path) {
+    drop_share_at(root, 2);
+}
+
+#[cfg(unix)]
+fn drop_share_at_third(root: &Path) {
+    drop_share_at(root, 3);
+}
+
+#[cfg(unix)]
+fn grow_by_a_block(path: &Path) {
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    file.write_all(&[0; 2880]).unwrap();
+}
+
+/// The progress events received so far.
+#[cfg(unix)]
+fn progress_of(
+    hashing: &mut tokio::sync::broadcast::Receiver<ImportHashProgress>,
+) -> Vec<ImportHashProgress> {
+    std::iter::from_fn(|| hashing.try_recv().ok()).collect()
+}
+
+/// Every pass counts the files it hashes before the first one: `total` and
+/// `total_bytes` hold, `hashed` runs 1..=total, and the bytes add up.
+#[cfg(unix)]
+fn assert_fixed_total(events: &[ImportHashProgress], total: u32, cell: &str) {
+    let counts: Vec<_> = events.iter().map(|event| (event.hashed, event.total)).collect();
+    let expected: Vec<_> = (1..=u32::try_from(events.len()).unwrap()).map(|k| (k, total)).collect();
+    assert_eq!(counts, expected, "{cell}: {events:?}");
+    if let Some(first) = events.first() {
+        assert!(
+            events.iter().all(|event| event.total_bytes == first.total_bytes),
+            "{cell}: {events:?}"
+        );
+        assert!(events.windows(2).all(|pair| pair[0].hashed_bytes < pair[1].hashed_bytes));
+        assert!(events.iter().all(|event| event.hashed_bytes <= event.total_bytes));
+    }
+}
+
+#[cfg(unix)]
+const MATRIX_FILES: [&str; 3] = ["light_001.fits", "light_002.fits", "light_003.fits"];
+
+/// STO-IMP-FR-06, one cell of the loss x change matrix: any loss of the source
+/// that `PlateVault` sees, at any point, holds every kept digest until a read
+/// after the remount gives it again, and nothing kept before the loss can be
+/// started on. With no loss seen, matching stats keep a digest (the control).
+#[cfg(unix)]
+async fn loss_cell(loss: Loss, change: Change) {
+    let cell = format!("{loss:?} x {change:?}");
+    let fixture = Fixture::new().await;
+    let card = fixture.card.clone();
+    let unmounted = card.with_file_name("card (unmounted)");
+    let mut hashing = fixture.library.subscribe_import_hashing();
+    let preview = first_pass(&fixture, loss, &mut hashing, &cell).await;
+    let before: Vec<Option<String>> =
+        MATRIX_FILES.iter().map(|name| item(&preview, name).sha256.clone()).collect();
+
+    let between = matches!(loss, Loss::AtRecheck | Loss::SeenByView | Loss::SeenBySourceList);
+    if between {
+        fs::rename(&card, &unmounted).unwrap();
+        see_loss(&fixture, &preview, loss, &cell).await;
+    }
+    let gone = loss != Loss::Never;
+    change_files(if gone { &unmounted } else { &card }, change);
+    if gone {
+        fs::rename(&unmounted, &card).unwrap();
+    }
+
+    let current = fixture.library.import_operation(preview.id).await.unwrap();
+    if gone {
+        for (name, digest) in MATRIX_FILES.iter().zip(&before) {
+            if digest.is_some() {
+                let held = item(&current, name);
+                assert_eq!(held.phase, ImportItemPhase::Blocked, "{cell} {name}: {held:?}");
+            }
+        }
+    }
+    if between {
+        let stale =
+            fixture.library.start_import(preview.id, preview.revision, ImportMode::Copy).await;
+        assert!(stale.is_err(), "{cell}: Start on the revision shown before the loss: {stale:?}");
+    }
+    let _ = progress_of(&mut hashing);
+    let resumed =
+        fixture.library.recheck_import(preview.id, current.revision, CHECK).await.unwrap();
+    assert_second_pass(&progress_of(&mut hashing), &card, gone, change, &cell);
+    assert_provenance(&resumed, &before, &card, gone, change, &cell);
+}
+
+/// Each digest is the file's bytes now, except a stat-keeping rewrite with no
+/// loss seen, which keeps the digest it had (the control).
+#[cfg(unix)]
+fn assert_provenance(
+    resumed: &ImportOperation,
+    before: &[Option<String>],
+    card: &Path,
+    gone: bool,
+    change: Change,
+    cell: &str,
+) {
+    for (name, digest_before) in MATRIX_FILES.iter().zip(before) {
+        let now = item(resumed, name);
+        let bytes = support::digest(&card.join(name));
+        if !gone && change == Change::RewriteKeepingStat && *name == "light_001.fits" {
+            // No loss was seen, so matching stats keep the digest.
+            assert_eq!(now.sha256.as_ref(), digest_before.as_ref(), "{cell} {name}");
+            assert_ne!(now.sha256.as_deref(), Some(bytes.as_str()), "{cell} {name}");
+        } else {
+            assert_eq!(now.sha256.as_deref(), Some(bytes.as_str()), "{cell} {name}: {now:?}");
+        }
+        assert!(now.block.is_none(), "{cell} {name}: {now:?}");
+    }
+}
+
+/// The preview of three lights from a saved source, dropped where `loss`
+/// says; its progress counts all three up front.
+#[cfg(unix)]
+async fn first_pass(
+    fixture: &Fixture,
+    loss: Loss,
+    hashing: &mut tokio::sync::broadcast::Receiver<ImportHashProgress>,
+    cell: &str,
+) -> ImportOperation {
+    let card = &fixture.card;
+    for (name, start) in MATRIX_FILES.iter().zip([
+        "2026-04-12T22:00:00",
+        "2026-04-12T22:05:00",
+        "2026-04-12T22:10:00",
+    ]) {
+        light(&card.join(name), Some("NGC7000"), "Ha", start);
+    }
+    let saved = fixture.library.save_import_source("Card".into(), native(card)).await.unwrap();
+    let after_hash = match loss {
+        Loss::MidPass => Some(drop_share_at_second as fn(&Path)),
+        Loss::EndOfPass => Some(drop_share_at_third as fn(&Path)),
+        _ => None,
+    };
+    let preview = fixture
+        .library
+        .preview_import(
+            ImportSourceSpec::Saved { id: saved.id },
+            ImportCheck { after_hash, ..CHECK },
+        )
+        .await
+        .unwrap();
+    let events = progress_of(hashing);
+    assert_fixed_total(&events, 3, cell);
+    assert_eq!(events.len(), if loss == Loss::MidPass { 2 } else { 3 }, "{cell}: {events:?}");
+    preview
+}
+
+/// Observe the offline source between the passes the way `loss` names.
+#[cfg(unix)]
+async fn see_loss(fixture: &Fixture, preview: &ImportOperation, loss: Loss, cell: &str) {
+    match loss {
+        Loss::AtRecheck => {
+            let refused = fixture.library.recheck_import(preview.id, preview.revision, CHECK).await;
+            assert!(refused.is_err(), "{cell}: {refused:?}");
+        }
+        Loss::SeenByView => {
+            let seen = fixture.library.import_operation(preview.id).await.unwrap();
+            assert_ne!(seen.source_availability, Availability::Available, "{cell}");
+        }
+        _ => {
+            let sources = fixture.library.import_sources().await.unwrap();
+            assert_ne!(sources[0].availability, Availability::Available, "{cell}");
+        }
+    }
+}
+
+#[cfg(unix)]
+fn change_files(root: &Path, change: Change) {
+    match change {
+        Change::Unchanged => {}
+        Change::RewriteKeepingStat => rewrite_keeping_size_and_mtime(&root.join("light_001.fits")),
+        Change::Grow => {
+            grow_by_a_block(&root.join("light_001.fits"));
+            grow_by_a_block(&root.join("light_002.fits"));
+        }
+    }
+}
+
+/// After a seen loss every file is read again; with none, only the grown ones.
+#[cfg(unix)]
+fn assert_second_pass(
+    events: &[ImportHashProgress],
+    card: &Path,
+    gone: bool,
+    change: Change,
+    cell: &str,
+) {
+    let reads = match (gone, change) {
+        (true, _) => 3,
+        (false, Change::Grow) => 2,
+        (false, _) => 0,
+    };
+    assert_eq!(events.len(), reads, "{cell}: {events:?}");
+    assert_fixed_total(events, u32::try_from(reads).unwrap(), cell);
+    if let Some(last) = events.last() {
+        assert_eq!(last.hashed_bytes, last.total_bytes, "{cell}: {events:?}");
+    }
+    if gone {
+        let read: BTreeSet<NativePath> = events.iter().map(|event| event.path.clone()).collect();
+        let all: BTreeSet<NativePath> =
+            MATRIX_FILES.iter().map(|name| native(&card.join(name))).collect();
+        assert_eq!(read, all, "{cell}: every file is read after the remount");
+    }
+}
+
+macro_rules! loss_matrix {
+    ($($name:ident: $loss:ident x $change:ident,)*) => {$(
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn $name() {
+            loss_cell(Loss::$loss, Change::$change).await;
+        }
+    )*};
+}
+
+loss_matrix! {
+    loss_never_unchanged: Never x Unchanged,
+    loss_never_rewrite_keeping_stat: Never x RewriteKeepingStat,
+    loss_never_grow: Never x Grow,
+    loss_mid_pass_unchanged: MidPass x Unchanged,
+    loss_mid_pass_rewrite_keeping_stat: MidPass x RewriteKeepingStat,
+    loss_mid_pass_grow: MidPass x Grow,
+    loss_end_of_pass_unchanged: EndOfPass x Unchanged,
+    loss_end_of_pass_rewrite_keeping_stat: EndOfPass x RewriteKeepingStat,
+    loss_end_of_pass_grow: EndOfPass x Grow,
+    loss_at_recheck_unchanged: AtRecheck x Unchanged,
+    loss_at_recheck_rewrite_keeping_stat: AtRecheck x RewriteKeepingStat,
+    loss_at_recheck_grow: AtRecheck x Grow,
+    loss_seen_by_view_unchanged: SeenByView x Unchanged,
+    loss_seen_by_view_rewrite_keeping_stat: SeenByView x RewriteKeepingStat,
+    loss_seen_by_view_grow: SeenByView x Grow,
+    loss_seen_by_source_list_unchanged: SeenBySourceList x Unchanged,
+    loss_seen_by_source_list_rewrite_keeping_stat: SeenBySourceList x RewriteKeepingStat,
+    loss_seen_by_source_list_grow: SeenBySourceList x Grow,
+}
+
+/// Review r1 of #2407 replayed: the share drops mid-hash, a kept file is
+/// rewritten with its stats kept while it is gone, and the share returns.
+#[cfg(unix)]
+#[tokio::test]
+async fn r1_probe_mid_hash_drop_then_rewrite_rereads() {
+    let fixture = Fixture::new().await;
+    let card = fixture.card.clone();
+    let unmounted = card.with_file_name("card (unmounted)");
+    for (name, start) in [
+        ("light_001.fits", "2026-04-12T22:00:00"),
+        ("light_002.fits", "2026-04-12T22:05:00"),
+        ("light_003.fits", "2026-04-12T22:10:00"),
+    ] {
+        light(&card.join(name), Some("NGC7000"), "Ha", start);
+    }
+    let dropping = ImportCheck { after_hash: Some(drop_share_at_second), ..CHECK };
+    let preview = fixture
+        .library
+        .preview_import(ImportSourceSpec::Folder { path: native(&card) }, dropping)
+        .await
+        .unwrap();
+    rewrite_keeping_size_and_mtime(&unmounted.join("light_001.fits"));
+    fs::rename(&unmounted, &card).unwrap();
+    let current = fixture.library.import_operation(preview.id).await.unwrap();
+    let resumed =
+        fixture.library.recheck_import(preview.id, current.revision, CHECK).await.unwrap();
+    for name in ["light_001.fits", "light_002.fits", "light_003.fits"] {
+        let now = item(&resumed, name);
+        let bytes = support::digest(&card.join(name));
+        assert_eq!(now.sha256.as_deref(), Some(bytes.as_str()), "{name}: {now:?}");
+    }
+}
+
+/// Review r2 of #2407, finding 1, replayed: a completed preview, a recheck
+/// refused offline, `light_001` rewritten with its stats kept, the remount.
+#[cfg(unix)]
+#[tokio::test]
+async fn r2_probe_offline_recheck_then_rewrite_rereads() {
+    let fixture = Fixture::new().await;
+    let card = fixture.card.clone();
+    let unmounted = card.with_file_name("card (unmounted)");
+    light(&card.join("light_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    light(&card.join("light_002.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:05:00");
+    let preview = fixture.preview().await;
+    fs::rename(&card, &unmounted).unwrap();
+    let offline = fixture.library.recheck_import(preview.id, preview.revision, CHECK).await;
+    assert!(offline.is_err(), "{offline:?}");
+    rewrite_keeping_size_and_mtime(&unmounted.join("light_001.fits"));
+    fs::rename(&unmounted, &card).unwrap();
+    let current = fixture.library.import_operation(preview.id).await.unwrap();
+    let resumed =
+        fixture.library.recheck_import(preview.id, current.revision, CHECK).await.unwrap();
+    assert_eq!(
+        item(&resumed, "light_001.fits").sha256.as_deref(),
+        Some(support::digest(&card.join("light_001.fits")).as_str())
+    );
+}
+
+/// Review r2 of #2407, finding 2, replayed: both files of a preview change
+/// their mtime, and Check again counts both before it hashes either.
+#[cfg(unix)]
+#[tokio::test]
+async fn r2_probe_recheck_counts_changed_files_up_front() {
+    let fixture = Fixture::new().await;
+    let card = fixture.card.clone();
+    let files = [
+        light(&card.join("light_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00"),
+        light(&card.join("light_002.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:05:00"),
+    ];
+    let preview = fixture.preview().await;
+    for path in &files {
+        let modified = fs::metadata(path).unwrap().modified().unwrap() + Duration::from_secs(5);
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
+    }
+    let mut hashing = fixture.library.subscribe_import_hashing();
+    fixture.library.recheck_import(preview.id, preview.revision, CHECK).await.unwrap();
+    let events = progress_of(&mut hashing);
+    let counts: Vec<_> = events.iter().map(|event| (event.hashed, event.total)).collect();
+    assert_eq!(counts, [(1, 2), (2, 2)], "{events:?}");
+    assert_eq!(events[0].total_bytes, events[1].hashed_bytes, "{events:?}");
+}
+
 #[tokio::test]
 async fn imported_lights_appear_in_sessions_without_inbox() {
     let fixture = Fixture::new().await;

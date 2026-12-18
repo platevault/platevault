@@ -432,6 +432,29 @@ describe("Import", () => {
     await waitFor(() => expect(screen.queryByText(line(1, 5760))).toBeNull())
   })
 
+  it("reads the import again when Check again finds the source offline, so the next Check again names the moved revision (STO-IMP-FR-06)", async () => {
+    let reads = 0
+    const rechecks: unknown[] = []
+    mockIPC((command, args) => {
+      if (command === "import_status") {
+        reads += 1
+        return importOp({ revision: reads === 1 ? 3 : 4 })
+      }
+      if (command === "import_recheck") {
+        rechecks.push(args)
+        throw { ...conflict, code: "source_unavailable", retry: "retry" }
+      }
+      return null
+    })
+    const { user } = renderAt("/import?import=imp-1&step=review")
+    await user.click(await screen.findByRole("button", { name: m.apps_check_again() }))
+    await waitFor(() => expect(rechecks).toHaveLength(1))
+    await waitFor(() => expect(reads).toBeGreaterThan(1))
+    await user.click(screen.getByRole("button", { name: m.apps_check_again() }))
+    await waitFor(() => expect(rechecks).toHaveLength(2))
+    expect(rechecks.map((call) => (call as { expectedRevision: number }).expectedRevision)).toEqual([3, 4])
+  })
+
   it("refuses a start on a stale preview, re-reads the import and keeps the chosen mode", async () => {
     let reads = 0
     const started: unknown[] = []

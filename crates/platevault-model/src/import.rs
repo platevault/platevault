@@ -523,8 +523,8 @@ pub fn camera_question(
 /// One file's hash kept during an Import preview or recheck, the
 /// `import_hashing` event payload (STO-IMP-FR-06). Counts are of this pass, so
 /// a lost event loses no total. A file whose evidence an earlier pass kept is
-/// not hashed again unless the source dropped since: a file kept before a drop
-/// is read again after the remount.
+/// not hashed again unless its stats changed or the source was seen gone
+/// since: then it is read again after the remount.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -536,14 +536,11 @@ pub struct ImportHashProgress {
     pub path: NativePath,
     /// Files hashed so far in this pass, this one included.
     pub hashed: u32,
-    /// Files this pass started without evidence it may keep.
-    // shortcut: a file whose recorded evidence changed hashes again but is not
-    // counted here, so `total` rises to `hashed` when that happens; count it
-    // when the first check can tell before hashing.
+    /// Files this pass may hash, counted when it starts; it never grows.
     pub total: u32,
     /// Bytes hashed so far in this pass.
     pub hashed_bytes: u64,
-    /// Listed bytes of the files counted in `total`.
+    /// Bytes of the files counted in `total`.
     pub total_bytes: u64,
 }
 
@@ -582,7 +579,7 @@ pub struct ImportItemRecord {
     /// bytes is another asset.
     #[serde(default)]
     pub indexed_asset: Option<Uuid>,
-    /// The source dropped after this evidence was kept (STO-IMP-FR-06): it
+    /// The source was seen gone after this evidence was kept (STO-IMP-FR-06): it
     /// stands only once a read after the remount gives the file's digest.
     /// Matching stats never stand in for that read.
     #[serde(default)]
