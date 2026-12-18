@@ -3685,3 +3685,111 @@ async fn a_failed_keep_retry_retires_the_request_it_answered() {
     assert_eq!(done.outcome, Some(ArchiveMoveOutcome::Archived), "{done:#?}");
     assert!(trash.moved().is_empty(), "{:?}", trash.moved());
 }
+
+/// What a recovery finds after a retirement attempt refused a kept View link
+/// but the journal did not settle it: the item still `Retiring`, one
+/// refusal row, the link repaired since (its original symlink put back).
+struct RefusedAtRetiring {
+    world: apply_support::World,
+    trash: Arc<ScopedTrash>,
+    original: std::path::PathBuf,
+    storage: Uuid,
+    seq: u32,
+}
+
+async fn refused_at_retiring_then_repaired() -> RefusedAtRetiring {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let request = close_all(&world, &archive, &review).await;
+    let dies: Arc<dyn platevault_core::custody::trash::OsTrash> = Arc::new(DiesAtRetire);
+    assert!(world.library.close_project(&request, dies, &Unattended).await.is_err());
+    let storage = world.library.catalog().unsettled_storage_operations().await.unwrap();
+    let item = storage.iter().flat_map(|operation| operation.items.iter()).next().unwrap();
+    assert_eq!(item.phase, ItemPhase::Retiring, "{storage:#?}");
+    let (original, seq, id) = (item.source.path.to_path_buf().unwrap(), item.seq, storage[0].id);
+    let asset = world.library.catalog().archive_run(id).await.unwrap().moves[0].asset_id;
+    let link = review.links.iter().find(|link| link.asset_id == asset).unwrap();
+    let link = link.link.to_path_buf().unwrap();
+    // The recorded symlink moves aside, so its identity can be put back.
+    let aside = link.with_file_name("recorded-link");
+    fs::rename(&link, &aside).unwrap();
+    std::os::unix::fs::symlink(&original, &link).unwrap();
+    journal_stops_after_the_refusal(&mut world, &trash, id, seq).await;
+    fs::remove_file(&link).unwrap();
+    fs::rename(&aside, &link).unwrap();
+    RefusedAtRetiring { world, trash, original, storage: id, seq }
+}
+
+/// A recovery whose journal settlement fails once, after the link check
+/// refused: the refusal row is the only trace and the item stays `Retiring`.
+async fn journal_stops_after_the_refusal(
+    world: &mut World,
+    trash: &Arc<ScopedTrash>,
+    id: Uuid,
+    seq: u32,
+) {
+    world
+        .sql(
+            "CREATE TRIGGER pv_test_journal_stops BEFORE UPDATE ON storage_items \
+             WHEN NEW.phase = 'settled' BEGIN SELECT RAISE(ABORT, 'stopped'); END",
+            &[],
+        )
+        .await;
+    world.reopen().await;
+    assert!(world.library.recover_wrap_up(trash.dyn_trash()).await.is_err());
+    let journal = world.catalog().storage_operation(id).await.unwrap();
+    let held = journal.items.iter().find(|item| item.seq == seq).unwrap();
+    assert_eq!(held.phase, ItemPhase::Retiring, "{held:#?}");
+    let rows = world.library.catalog().archive_run(id).await.unwrap().refused_links.len();
+    assert_eq!(rows, 1, "one refusal row");
+    world.sql("DROP TRIGGER pv_test_journal_stops", &[]).await;
+}
+
+/// A recovery attempt that settles for another reason than the link leaves
+/// no link evidence from the attempt before: Trash unsupported for the
+/// source keeps it, the reference stays Completed and Activity does not
+/// blame the repaired link.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)] // The test retargets with std::os::unix::fs::symlink.
+async fn a_repaired_link_is_not_blamed_for_a_trash_failure_after_a_restart() {
+    let mut state = refused_at_retiring_then_repaired().await;
+    let unsupported = cleanup_support::NoTrashBelow::new(state.original.parent().unwrap());
+    state.world.reopen().await;
+    let settled = state.world.library.recover_wrap_up(unsupported.dyn_trash()).await.unwrap();
+    let [progress] = settled.as_slice() else { panic!("{settled:#?}") };
+    let kept = progress.moves.iter().find(|step| step.seq == state.seq).unwrap();
+    assert!(state.original.exists(), "the original stays");
+    assert_eq!(kept.outcome, Some(ArchiveMoveOutcome::SourceRetained), "{kept:#?}");
+    assert_eq!(
+        kept.reason.as_ref().map(|reason| reason.code),
+        Some(ReasonCode::TrashUnsupported),
+        "{kept:#?}"
+    );
+    let [reference] = kept.references.as_slice() else { panic!("{kept:#?}") };
+    assert_eq!(reference.state, ArchiveReferenceState::Completed, "{kept:#?}");
+    let row = activity_row(&state.world, state.storage).await;
+    assert!(
+        row.reasons.iter().all(|reason| !reason.contains("View link")),
+        "Activity does not blame the link: {row:#?}"
+    );
+}
+
+/// A recovery attempt with the link repaired and the Trash available
+/// retires the source and leaves no refusal evidence.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)] // The test retargets with std::os::unix::fs::symlink.
+async fn a_repaired_link_archives_after_a_restart_and_leaves_no_refusal() {
+    let mut state = refused_at_retiring_then_repaired().await;
+    state.world.reopen().await;
+    let settled = state.world.library.recover_wrap_up(state.trash.dyn_trash()).await.unwrap();
+    let [progress] = settled.as_slice() else { panic!("{settled:#?}") };
+    let done = progress.moves.iter().find(|step| step.seq == state.seq).unwrap();
+    assert_eq!(done.outcome, Some(ArchiveMoveOutcome::Archived), "{done:#?}");
+    assert!(!state.original.exists(), "the original went to Trash");
+    let run = state.world.library.catalog().archive_run(state.storage).await.unwrap();
+    assert!(run.refused_links.is_empty(), "{:?}", run.refused_links);
+}

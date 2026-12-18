@@ -706,20 +706,29 @@ impl Library {
                 ))
             })?;
             let held = locations.clone();
-            // The check records the link it refused before the journal
-            // settles the item, so a restart between that write and the
-            // move's settlement still finds it.
+            // Link evidence belongs to the attempt that produced the journal
+            // outcome: this attempt starts without any, and its check records
+            // the link it refuses before the journal settles the item, so a
+            // restart between that write and the move's settlement still
+            // finds it. An attempt that settles for another reason (Trash
+            // unsupported, source missing, a copy check) leaves none.
+            self.catalog().record_archive_link_check(storage, step.seq, None).await?;
             let (catalog, handle) = (self.catalog_shared(), tokio::runtime::Handle::current());
             let (operation, seq) = (storage, step.seq);
             let check: RetireCheck = Box::new(move || {
-                let checked = links_read_archive(&records, &held, &to);
-                let refused = checked.as_ref().err().map(|refusal| &refusal.link);
+                let Err(refusal) = links_read_archive(&records, &held, &to) else {
+                    return Ok(());
+                };
                 handle
-                    .block_on(catalog.record_archive_link_check(operation, seq, refused))
+                    .block_on(catalog.record_archive_link_check(
+                        operation,
+                        seq,
+                        Some(&refusal.link),
+                    ))
                     .map_err(|error| {
                         ItemReason::new(ReasonCode::Interrupted, format!("{error}"))
                     })?;
-                checked.map_err(|refusal| refusal.reason)
+                Err(refusal.reason)
             });
             self.step_storage_item_checked(
                 storage,
