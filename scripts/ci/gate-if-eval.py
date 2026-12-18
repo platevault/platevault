@@ -76,12 +76,41 @@ def strip_routing_guard(expr):
     return re.sub(r"^!cancelled\(\)\s*&&\s*", "", out)
 
 
-def evaluate(expr, outputs):
+def job_needs(path):
+    """Map each top-level job to the set of jobs in its `needs:` (inline or block list)."""
+    with open(path, encoding="utf-8") as handle:
+        lines = handle.read().splitlines()
+    needs, job, in_jobs, collecting = {}, None, False, False
+    for line in lines:
+        if re.match(r"^jobs:\s*$", line):
+            in_jobs = True
+        elif in_jobs and re.match(r"^\S", line):
+            in_jobs = False
+        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line) if in_jobs else None
+        if m:
+            job, collecting = m.group(1), False
+            needs[job] = set()
+        elif in_jobs and job and line.startswith("    needs:"):
+            value = line[len("    needs:"):].split("#")[0]
+            needs[job].update(re.findall(r"[A-Za-z0-9_-]+", value))
+            collecting = not value.strip()
+        elif collecting and line.startswith("      - "):
+            needs[job].add(line[len("      - "):].split("#")[0].strip())
+        elif collecting and line.strip() and not line.startswith("      "):
+            collecting = False
+    return needs
+
+
+def evaluate(expr, outputs, declared=None):
+    """`declared` is the job's `needs:` set; a `needs.<job>.result` read of any other
+    job is empty in Actions, so it never equals `success` here either."""
     py = strip_routing_guard(expr)
     # Inputs besides the lane outputs: the draft flag and the `changes` result.
     py = re.sub(r"!github\.event\.pull_request\.draft", "(o['draft'] != 'true')", py)
     py = re.sub(r"needs\.changes\.result", "o['changes_result']", py)
-    py = re.sub(r"needs\.([\w-]+)\.result", lambda m: "o.get('result.%s', 'success')" % m.group(1), py)
+    py = re.sub(r"needs\.([\w-]+)\.result",
+                lambda m: "o.get('result.%s', 'success')" % m.group(1)
+                if declared is None or m.group(1) in declared else "''", py)
     if re.search(r"github\.|needs\.(?!changes\.outputs\.)|always\(|success\(|failure\(|cancelled\(", py):
         return None
     py = re.sub(r"contains\(\s*needs\.changes\.outputs\.(\w+)\s*,\s*('[^']*')\s*\)",
@@ -102,9 +131,10 @@ def main():
         key, _, value = arg.partition("=")
         outputs[key] = value
     seen = 0
+    declared = job_needs(path)
     for job, expr in job_conditions(path):
         try:
-            result = evaluate(expr, outputs)
+            result = evaluate(expr, outputs, declared.get(job))
         except Exception as exc:  # noqa: BLE001 - report which job could not be read
             print("cannot evaluate %s: %s" % (job, exc), file=sys.stderr)
             return 1

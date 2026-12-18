@@ -334,8 +334,7 @@ else
 fi
 # Every job that reads a selector output has the selector in needs, runs under
 # !cancelled(), and defaults to a hosted label; no required aggregate needs a selector.
-routing=$(python3 scripts/ci/check-routing.py .github/workflows/ci.yml) || true
-if [ -z "$routing" ]; then
+if routing=$(python3 scripts/ci/check-routing.py .github/workflows/ci.yml); then
   echo "ok   routed jobs need their selector, run under !cancelled() and default to hosted; gates never need a selector"
 else
   printf 'FAIL: %s\n' "$routing"
@@ -381,6 +380,32 @@ routing_mutant "guard replaced by a comment on rust-tests" rust-tests \
 # ancestor is several entries deep in the list.
 routing_mutant "always() removed from the integration gate" integration \
   're.sub(r"(?m)^    if: always\(\)\n", "", body, count=1)'
+# `needs:` carries a comment after the key, so the list starts on the next line.
+routing_mutant "commented block-list needs: with always() removed from integration" integration \
+  're.sub(r"(?m)^    if: always\(\)\n", "", re.sub(r"(?m)^    needs:\n", "    needs: # required jobs\n", body, count=1), count=1)'
+# The ubuntu-latest fallback appears only in a trailing comment on runs-on.
+routing_mutant "fallback only in a runs-on comment" rust-tests \
+  're.sub(r"(?m)^(    runs-on: .*)ubuntu-latest(.*)$", lambda m: m.group(1) + "self-hosted" + m.group(2) + " # ubuntu-latest", body, count=1)'
+# The heavy selector only runs on push, so the merge queue is not routed.
+routing_mutant "heavy selector skipped on merge_group" select-runner-heavy \
+  're.sub(r"(?m)^    if: .*$", "    if: ${{ github.event_name == \x27push\x27 }}", body, count=1)'
+# An `if:` that reads a selector which is not in the job's needs: sees an empty result.
+cat >"$scratch/stale.yml" <<'YAML'
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+  frontend-lint:
+    needs: [changes]
+    if: ${{ !cancelled() && needs.select-runner.result == 'success' }}
+    runs-on: ubuntu-latest
+YAML
+stale=$(python3 scripts/ci/gate-if-eval.py "$scratch/stale.yml" | awk -F'\t' '$1 == "frontend-lint" {print $2}')
+if [ "$stale" = false ]; then
+  echo "ok   gate-if-eval: a result read of a job outside needs: is empty, not success"
+else
+  echo "FAIL: gate-if-eval treats an undeclared needs.<job>.result as success (got '$stale')"
+  fail=1
+fi
 # A routed job loses its `if:` altogether.
 routing_mutant "if: removed from a routed job" rust-tests \
   're.sub(r"(?ms)^    if: .*?(?=^    [a-z-]+:)", "", body, count=1)'
