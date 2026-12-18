@@ -453,10 +453,17 @@ impl Original {
                 now.kind == EntryKind::File && now.sha256.as_deref() == Some(self.expected_sha256())
             });
         }
-        // The fingerprint is the file Apply snapshotted, so the file itself
-        // must still be there, a pin's included.
+        // The file Apply snapshotted must still be there, a pin's included.
+        // Content identity decides, not the modification time: bytes restored
+        // in place keep the file and read the recorded digest (PREP-FR-10), so a
+        // changed stat with the same bytes is accepted after the re-hash.
         let (fingerprint, sha256) = (&self.entry.source_fingerprint, &self.entry.source_sha256);
-        files::snapshot(root, path, fingerprint, Some(sha256), false).is_ok()
+        observe_source(root, path).is_ok_and(|now| {
+            now.kind == EntryKind::File
+                && same_identity(&now.fingerprint.identity, &fingerprint.identity)
+                && now.fingerprint.size_bytes == fingerprint.size_bytes
+                && now.sha256.as_deref() == Some(sha256.as_str())
+        })
     }
 }
 
