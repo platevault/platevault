@@ -209,7 +209,7 @@ fn restoring_a_hidden_master_over_ipc_matches_the_waiting_and_keeps_each_pin() {
         library.match_pending_calibration().await.expect("match");
         let waiting = dark_of(&world, late.id).await;
         assert!(
-            matches!(&waiting, PinState::Suggested { target }
+            matches!(&waiting, PinState::Suggested { target, .. }
                 if matches!(target.input, InputRef::RawSet { .. })),
             "the late light waits for a dark: {waiting:?}"
         );
