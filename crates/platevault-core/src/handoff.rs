@@ -268,17 +268,8 @@ impl Library {
             .concerning(project_id));
         }
         self.catalog().clear_view_drift(project_id, installed.generation).await?;
-        let args = view_args(&profile, &view).map_err(|error| error.concerning(project_id))?;
-        Ok((
-            ViewLaunch {
-                profile_id: profile.id,
-                executable,
-                args: args.into_iter().map(OsString::from).collect(),
-                view,
-                working,
-            },
-            stamp,
-        ))
+        let args = view_args(&profile, &view);
+        Ok((ViewLaunch { profile_id: profile.id, executable, args, view, working }, stamp))
     }
 
     /// Verify the applied View, then hand it to the profile's application.
@@ -523,20 +514,10 @@ fn installed_root(root: &Path, installed: Option<&FileIdentity>) -> Result<(), &
     Ok(())
 }
 
-/// `{view}` is one argument of text: a path that isn't valid text would be
-/// altered on the way, so the launch is refused instead.
-fn view_args(profile: &crate::Profile, view: &Path) -> Result<Vec<String>, LibraryError> {
-    if !profile.args.iter().any(|arg| arg.contains("{view}")) {
-        return Ok(profile.args.clone());
-    }
-    let text = view.to_str().ok_or_else(|| {
-        LibraryError::InvalidInput(format!(
-            "the View's path {} isn't valid text, so it can't be passed to {}",
-            view.display(),
-            profile.name
-        ))
-    })?;
-    Ok(profile.launch_args(text))
+/// `{view}` is spliced into its argument as the OS holds the path, so a View
+/// whose path isn't valid text still launches unaltered.
+fn view_args(profile: &crate::Profile, view: &Path) -> Vec<OsString> {
+    profile.launch_args(view.as_os_str())
 }
 
 /// A View entry that no longer matches its Apply snapshot.
@@ -757,9 +738,15 @@ fn system_registered(app: &Known) -> Vec<PathBuf> {
     let Ok(out) = std::process::Command::new("mdfind").arg(query).output() else {
         return Vec::new();
     };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|bundle| Path::new(bundle).join("Contents/MacOS").join(app.program))
+    // The paths come back as bytes the OS wrote; a bundle path that isn't valid
+    // text stays the path it is rather than a lossy copy.
+    use std::os::unix::ffi::OsStrExt as _;
+    out.stdout
+        .split(|byte| *byte == b'\n')
+        .filter(|bundle| !bundle.is_empty())
+        .map(|bundle| {
+            Path::new(std::ffi::OsStr::from_bytes(bundle)).join("Contents/MacOS").join(app.program)
+        })
         .collect()
 }
 
@@ -783,8 +770,8 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_view_path_that_is_not_text_is_refused_not_altered() {
-        use std::os::unix::ffi::OsStrExt as _;
+    fn a_view_path_that_is_not_text_reaches_the_application_unaltered() {
+        use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
         let profile = |args: &[&str]| crate::Profile {
             id: Uuid::nil(),
             name: "Siril".into(),
@@ -798,10 +785,20 @@ mod tests {
             updated_at: String::new(),
         };
         let odd = Path::new(std::ffi::OsStr::from_bytes(b"/work/Ast\xffro/View"));
-        assert!(view_args(&profile(&["-d", "{view}"]), odd).is_err());
-        assert_eq!(view_args(&profile(&["-d", "x"]), odd).unwrap(), ["-d", "x"]);
+        // Whole argument, embedded placeholder, and two placeholders: each stays
+        // one argument with the raw bytes spliced in.
         assert_eq!(
-            view_args(&profile(&["-d", "{view}"]), Path::new("/work/View")).unwrap(),
+            view_args(&profile(&["-d", "{view}", "--in={view}/x", "{view}:{view}"]), odd),
+            [
+                OsString::from("-d"),
+                OsString::from_vec(b"/work/Ast\xffro/View".to_vec()),
+                OsString::from_vec(b"--in=/work/Ast\xffro/View/x".to_vec()),
+                OsString::from_vec(b"/work/Ast\xffro/View:/work/Ast\xffro/View".to_vec()),
+            ]
+        );
+        assert_eq!(view_args(&profile(&["-d", "x"]), odd), ["-d", "x"]);
+        assert_eq!(
+            view_args(&profile(&["-d", "{view}"]), Path::new("/work/View")),
             ["-d", "/work/View"]
         );
     }

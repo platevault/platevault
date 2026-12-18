@@ -5,6 +5,7 @@
 //! View is opened in, its arguments and its verified capabilities, and the
 //! corrected header fields a patched copy carries (PREP-FR-03).
 
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -280,10 +281,24 @@ pub struct Profile {
 impl Profile {
     /// The arguments a launch hands the application: every launch argument
     /// stays one argument (never re-split on spaces) with `{view}` replaced
-    /// by the Project's View folder (PREP-FR-02, PREP-FR-13).
+    /// by the Project's View folder (PREP-FR-02, PREP-FR-13). The folder is
+    /// spliced in as the OS holds it: a path that isn't valid text reaches the
+    /// application unaltered.
     #[must_use]
-    pub fn launch_args(&self, view: &str) -> Vec<String> {
-        self.args.iter().map(|arg| arg.replace("{view}", view)).collect()
+    pub fn launch_args(&self, view: &OsStr) -> Vec<OsString> {
+        self.args
+            .iter()
+            .map(|arg| {
+                let mut out = OsString::new();
+                for (index, part) in arg.split("{view}").enumerate() {
+                    if index > 0 {
+                        out.push(view);
+                    }
+                    out.push(part);
+                }
+                out
+            })
+            .collect()
     }
 }
 

@@ -763,6 +763,73 @@ async fn a_raw_under_a_non_utf8_parent_is_handed_over_unchanged() {
     assert!(fx.raws_in_place(), "no raw moved");
 }
 
+/// An output parent whose name isn't valid text stacks with a profile that
+/// never mentions `{view}`: the folder is not inspected as text.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_non_utf8_output_parent_stacks_without_a_view_placeholder() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut fx = fixture().await;
+    fx.output = fx.world.temp.path().join(std::ffi::OsStr::from_bytes(b"work-\xff")).join("Dark");
+    let program = fx.world.temp.path().join("plain");
+    fs::write(&program, b"").unwrap();
+    fx.profile = fx
+        .world
+        .catalog()
+        .create_profile(&ProfileInput {
+            name: "Plain".into(),
+            kind: ProfileKind::Siril,
+            executable: Some(NativePath::from_path(&program)),
+            args: vec!["--start".into()],
+            capability_evidence: CapabilityEvidence::default(),
+        })
+        .await
+        .unwrap()
+        .id;
+    fx.stack().await;
+    let launch = fx.launcher.0.lock().unwrap()[0].clone();
+    assert!(launch.view.to_str().is_none(), "the fixture is not UTF-8");
+    assert!(launch.view.starts_with(&fx.output), "{}", launch.view.display());
+    assert_eq!(launch.args[0], "--start");
+}
+
+/// A non-text output parent with `{view}` as a whole argument and embedded in
+/// one: each stays one argument with the exact native bytes.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_non_utf8_output_parent_is_spliced_into_view_placeholders() {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let mut fx = fixture().await;
+    fx.output = fx.world.temp.path().join(std::ffi::OsStr::from_bytes(b"work-\xff")).join("Dark");
+    let program = fx.world.temp.path().join("embedded");
+    fs::write(&program, b"").unwrap();
+    fx.profile = fx
+        .world
+        .catalog()
+        .create_profile(&ProfileInput {
+            name: "Embedded".into(),
+            kind: ProfileKind::Siril,
+            executable: Some(NativePath::from_path(&program)),
+            args: vec!["-d".into(), "{view}".into(), "--out={view}/x".into()],
+            capability_evidence: CapabilityEvidence::default(),
+        })
+        .await
+        .unwrap()
+        .id;
+    fx.stack().await;
+    let launch = fx.launcher.0.lock().unwrap()[0].clone();
+    let view = launch.view.clone();
+    assert!(view.to_str().is_none(), "the fixture is not UTF-8");
+    let mut embedded = b"--out=".to_vec();
+    embedded.extend_from_slice(view.as_os_str().as_bytes());
+    embedded.extend_from_slice(b"/x");
+    assert_eq!(launch.args[0], "-d");
+    assert_eq!(launch.args[1], view.as_os_str());
+    assert_eq!(launch.args[2], std::ffi::OsString::from_vec(embedded));
+}
+
 /// Review 4, blocker 4: Import resumed after its file reached the
 /// Calibration location recognizes its own install.
 #[tokio::test]

@@ -88,7 +88,11 @@ fn missing_program() -> std::path::PathBuf {
 
 /// The world with a profile chosen for its Project and its View applied.
 async fn opened(mode: ViewMode, program: Option<&Path>) -> (World, Profile) {
-    let world = world(mode).await;
+    opened_in(world(mode).await, program).await
+}
+
+/// [`opened`] over a world the caller built.
+async fn opened_in(world: World, program: Option<&Path>) -> (World, Profile) {
     let profile = world.catalog().create_profile(&profile_input("Siril", program)).await.unwrap();
     world
         .sql(
@@ -136,6 +140,55 @@ async fn a_ready_view_opens_in_the_chosen_application() {
     assert_eq!(seen[0].view, world.view());
     let view = world.view().to_string_lossy().into_owned();
     assert_eq!(seen[0].args, ["--dir", view.as_str(), "two words"]);
+}
+
+/// A View under a processing folder whose name isn't valid text opens: each
+/// `{view}` (whole argument or embedded) carries the exact native path.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_view_path_that_is_not_text_opens_with_the_exact_native_path() {
+    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+
+    let bin = tempfile::tempdir().unwrap();
+    let program = executable(bin.path());
+    let processing = Path::new("Work").join(std::ffi::OsStr::from_bytes(b"Processing-\xff"));
+    let world =
+        apply_support::world_in(ViewMode::Symlinks, Path::new("Astro-T7/Calibration"), &processing)
+            .await;
+    let (world, profile) = opened_in(world, Some(&program)).await;
+    world
+        .catalog()
+        .update_profile(
+            profile.id,
+            profile.revision,
+            &ProfileInput {
+                args: vec!["--dir".into(), "{view}".into(), "--in={view}/x".into(), "--on".into()],
+                ..profile_input("Siril", Some(&program))
+            },
+        )
+        .await
+        .unwrap();
+    let launcher = Recorder::default();
+
+    world.library.open_view(world.project, &launcher).await.unwrap();
+
+    let view = world.view();
+    assert!(view.to_str().is_none(), "the fixture is not UTF-8");
+    let seen = launcher.launches.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].view, view);
+    let mut embedded = b"--in=".to_vec();
+    embedded.extend_from_slice(view.as_os_str().as_bytes());
+    embedded.extend_from_slice(b"/x");
+    assert_eq!(
+        seen[0].args,
+        [
+            std::ffi::OsString::from("--dir"),
+            view.clone().into_os_string(),
+            std::ffi::OsString::from_vec(embedded),
+            std::ffi::OsString::from("--on"),
+        ]
+    );
 }
 
 /// PREP-AC-15: an original overwritten in place with its size and time kept

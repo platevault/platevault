@@ -638,9 +638,6 @@ impl ProcessEffects for Effects<'_> {
             let path = raw.root.to_path_buf()?.join(raw.relative_path.to_path_buf()?);
             inputs.push(path.into_os_string());
         }
-        let output = folder.to_str().map(ToOwned::to_owned).ok_or_else(|| {
-            LibraryError::invalid_field("outputFolder", "the output folder is not UTF-8")
-        })?;
         let created = folder.clone();
         let (prepared, made) = blocking(move || {
             let mut made = false;
@@ -650,8 +647,7 @@ impl ProcessEffects for Effects<'_> {
         .await?;
         let refusal = match prepared {
             Ok(()) => {
-                let mut args: Vec<OsString> =
-                    profile.launch_args(&output).into_iter().map(OsString::from).collect();
+                let mut args = profile.launch_args(folder.as_os_str());
                 args.extend(inputs);
                 let launch = ViewLaunch {
                     profile_id,
