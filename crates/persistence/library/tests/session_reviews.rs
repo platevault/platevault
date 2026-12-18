@@ -99,3 +99,54 @@ async fn finish_reopen_and_regroup_are_bound_to_current_intake_state() {
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].session.id, session.id);
 }
+
+#[tokio::test]
+async fn restore_puts_back_the_completion_record_and_never_replaces_a_later_one() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let session = world.session().await;
+    let detail = catalog.session(session.id).await.unwrap();
+    let assets: Vec<ExpectedAsset> = detail.assets.iter().map(expected).collect();
+    catalog.set_quality(&assets, Quality::Usable, DiskProbe).await.unwrap();
+    catalog.finish_session_review(session.id, session.grouping_revision).await.unwrap();
+
+    let finished_at = catalog.reopen_session_review(session.id).await.unwrap();
+    assert!(finished_at.is_some(), "Reopen names the completion time it removed");
+
+    // A stale grouping revision refuses, and writes nothing.
+    let stale = catalog
+        .restore_session_review(session.id, session.grouping_revision + 1, "2020-01-01T00:00:00Z")
+        .await
+        .unwrap_err();
+    assert!(matches!(stale, platevault_model::LibraryError::Conflict { .. }), "{stale:?}");
+    assert_eq!(
+        catalog.session_admission(session.id).await.unwrap().intake.readiness(),
+        SessionReadiness::NeedsReview
+    );
+
+    // The record comes back with the time it had, not a new one.
+    catalog
+        .restore_session_review(session.id, session.grouping_revision, "2020-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    assert_eq!(
+        catalog.session_admission(session.id).await.unwrap().intake.readiness(),
+        SessionReadiness::Ready
+    );
+    assert_eq!(
+        catalog.reopen_session_review(session.id).await.unwrap().as_deref(),
+        Some("2020-01-01T00:00:00Z")
+    );
+
+    // A review finished since is not replaced by the older record.
+    catalog.finish_session_review(session.id, session.grouping_revision).await.unwrap();
+    let later = catalog
+        .restore_session_review(session.id, session.grouping_revision, "2020-01-01T00:00:00Z")
+        .await
+        .unwrap_err();
+    assert!(matches!(later, platevault_model::LibraryError::Conflict { .. }), "{later:?}");
+    assert_ne!(
+        catalog.reopen_session_review(session.id).await.unwrap().as_deref(),
+        Some("2020-01-01T00:00:00Z")
+    );
+}

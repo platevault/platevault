@@ -94,6 +94,7 @@ describe("Settings › Observing sites", () => {
       const row = screen.getByRole("rowheader", { name: "Test Zeta" }).closest("tr") as HTMLElement
       await user.click(within(row).getByRole("button", { name: /Test Zeta/ }))
       await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.settings_make_default()}`) }))
+      await user.click(await screen.findByRole("button", { name: m.settings_make_default() }))
       await waitFor(() => expect(defaultRow()).toBe("Test Zeta"))
       expect(screen.queryByText(m.site_no_default())).toBeNull()
     },
@@ -244,7 +245,7 @@ describe("Settings › Observing sites", () => {
       const criteria = { criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none", minSeparationDeg: null }, minDurationMinutes: 60 }, revision: 1 }
       mockIPC(settingsHost(catalog({ sites: [site("a", "Test Alpha")], defaultSiteId: "a", criteria } as never)).handler)
       renderAt("/settings/sites")
-      for (const tip of [m.plan_reminder_lead_tip(), m.criteria_min_altitude_tip(), m.criteria_darkness_tip(), m.criteria_moon_home_tip(), m.criteria_min_duration_tip()]) {
+      for (const tip of [m.plan_reminder_lead_tip(), m.criteria_min_altitude_tip(), m.criteria_darkness_tip(), m.criteria_min_duration_tip()]) {
         await waitFor(() => expect(screen.getAllByRole("note").some((note) => note.getAttribute("aria-label")?.includes(tip))).toBe(true))
       }
       const names = screen.getAllByRole("note").map((note) => note.getAttribute("aria-label") ?? "")

@@ -92,6 +92,8 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
                     <ActionButton
                       action={reversible({ id: "hide-unknown-filter", label: m.equipment_not_now() }, () => setHidden(observed.equipmentId, v.value, true), {
                         message: m.equipment_hidden_notice({ value: v.value }),
+                        // A Not now that changed nothing (another window hid it first) offers no Undo: that hiding is not this action's to undo.
+                        changed: (changed) => changed,
                         run: () => setHidden(observed.equipmentId, v.value, false),
                         reread: () => invalidateSettingsReads(client),
                       })}
@@ -106,17 +108,30 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
                 title={m.equipment_hidden()}
                 actions={
                   <ActionButton
-                    action={{
-                      id: "show-unknown-filters",
-                      label: m.equipment_show(),
-                      run: async () => {
+                    action={reversible(
+                      { id: "show-unknown-filters", label: m.equipment_show() },
+                      async () => {
+                        // Only the values this Show unhid go back on Undo.
+                        const shownNow: string[] = []
                         for (const v of set) {
                           const result = await setHidden(observed.equipmentId, v.value, false)
                           if (!result.ok) return result
+                          if (result.data) shownNow.push(v.value)
                         }
-                        return { ok: true as const, data: null }
+                        return { ok: true as const, data: shownNow }
                       },
-                    }}
+                      {
+                        message: m.equipment_shown_notice({ value: formatList(set.map((v) => v.value)) }),
+                        changed: (values) => values.length > 0,
+                        run: async (values) => {
+                          for (const value of values) {
+                            const result = await setHidden(observed.equipmentId, value, true)
+                            if (!result.ok) return result
+                          }
+                        },
+                        reread: () => invalidateSettingsReads(client),
+                      },
+                    )}
                   />
                 }
               >

@@ -31,6 +31,7 @@ import { type DetectedApplication, library, type NativePathWire, type Profile, t
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton, useAction } from "@/components/app/actions"
+import { reversible } from "@/components/app/reversible"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { PathText } from "@/components/app/data"
 import { Section } from "@/components/app/page"
@@ -41,7 +42,7 @@ import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import type { Messages } from "@/lib/i18n"
 import { DeveloperModeSection } from "./developer-mode"
 import { Read } from "./parts"
-import { profilesQuery, scopeKey, settingsWrite, workflowQuery } from "./queries"
+import { profilesQuery, scopeKey, invalidateSettingsReads, settingsWrite, workflowQuery } from "./queries"
 
 const KINDS: readonly ProfileKind[] = ["wbpp", "siril", "seti", "generic"]
 const TOKENS = ["view"] as const
@@ -215,7 +216,20 @@ function ProjectDefaultsSection() {
                 { value: "symlinks", label: m.domain_mode_symlink() },
                 { value: "copies", label: m.domain_mode_copy() },
               ]}
-              onChange={(viewMode) => runner.run({ id: "default-view-mode", label, run: () => settingsWrite(client, () => library.workflowSettingsSave({ ...record.settings, viewMode }, record.revision)) })}
+              onChange={(viewMode) =>
+                runner.run(
+                  // Reversible (063 FR-029): Undo saves the earlier mode at the revision the write returned, so a change since is refused.
+                  reversible(
+                    { id: "default-view-mode", label },
+                    () => settingsWrite(client, () => library.workflowSettingsSave({ ...record.settings, viewMode }, record.revision)),
+                    {
+                      message: m.settings_view_mode_notice({ mode: viewMode === "symlinks" ? m.domain_mode_symlink() : m.domain_mode_copy() }),
+                      run: (saved) => settingsWrite(client, () => library.workflowSettingsSave({ ...saved.settings, viewMode: record.settings.viewMode }, saved.revision)),
+                      reread: () => invalidateSettingsReads(client),
+                    },
+                  ),
+                )
+              }
             />
             {runner.feedback}
           </>

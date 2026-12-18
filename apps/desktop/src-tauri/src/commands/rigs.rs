@@ -636,7 +636,8 @@ pub async fn rig_hidden_filters(library: State<'_, Arc<Library>>) -> Reply<Vec<R
 }
 
 /// Not now (`hidden`) or Show for one unknown FILTER value on a rig. Writes no
-/// filter list, session or observation.
+/// filter list, session or observation. Returns whether it changed anything: a
+/// repeat, such as a second window's Not now, changes nothing.
 ///
 /// # Errors
 /// `InvalidInput` for an empty value; `NotFound` for an unknown rig.
@@ -647,7 +648,7 @@ pub async fn rig_filter_set_hidden(
     equipment_id: Uuid,
     value: String,
     hidden: bool,
-) -> Reply<()> {
+) -> Reply<bool> {
     library
         .set_rig_filter_hidden(equipment_id, &value, hidden)
         .await

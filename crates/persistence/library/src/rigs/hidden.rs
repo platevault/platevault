@@ -34,7 +34,8 @@ impl Catalog {
     }
 
     /// Hide (Not now) or show a FILTER value on one rig. Repeating either is a
-    /// no-op. The value is stored trimmed.
+    /// no-op. The value is stored trimmed. Returns whether the write changed
+    /// anything, so a caller that offers Undo offers it only for its own change.
     ///
     /// # Errors
     /// `InvalidInput` for an empty value; `NotFound` for unknown equipment.
@@ -43,7 +44,7 @@ impl Catalog {
         equipment_id: Uuid,
         value: &str,
         hidden: bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let value = value.trim().to_owned();
         if value.is_empty() {
             return Err(LibraryError::invalid_field("value", "the FILTER value is empty"));
@@ -57,13 +58,13 @@ impl Catalog {
             } else {
                 "DELETE FROM rig_hidden_filters WHERE equipment_id = ?1 AND value = ?2"
             };
-            sqlx::query(query)
+            let done = sqlx::query(query)
                 .bind(equipment_id.to_string())
                 .bind(&value)
                 .bind(&stamp)
                 .execute(&mut *conn)
                 .await?;
-        });
-        Ok(())
+            Ok(done.rows_affected() > 0)
+        })
     }
 }

@@ -15,6 +15,7 @@ import type { ImportOperation_Serialize, ImportSession_Serialize, NativePathWire
 import { createQueryClient } from "@/api/query"
 import { m } from "@/lib/i18n"
 import { importRoute } from "@/routes"
+import { Toaster } from "@/test/toaster"
 import { ImportSheet } from "./import-sheet"
 
 const encode = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
@@ -66,6 +67,7 @@ function renderReview() {
       <>
         <Outlet />
         <ImportSheet />
+        <Toaster />
       </>
     ),
   })
@@ -205,6 +207,24 @@ describe("Import review split limits (LIB-FR-24)", () => {
     expect(await centre()).toHaveAttribute("aria-valuetext", m.import_split_arcmin({ count: 12, value: "12" }))
     await user.click(await screen.findByRole("button", { name: m.import_split_use_settings() }))
     expect(sets).toEqual([{ id: "imp-1", expectedRevision: 3, limits: null }])
+  })
+
+  it("Undo of Use Settings puts the import's own limits back at the revision the write returned", async () => {
+    const sets: unknown[] = []
+    mockIPC((command, args) => {
+      if (command === "import_status") return importOp({ splitLimits: { maxCentreOffsetArcmin: 12, maxRotationDeg: 3 }, splitOverridden: true })
+      if (command === "import_set_split_limits") {
+        sets.push(args)
+        return importOp({ revision: 4 })
+      }
+      return null
+    })
+    const user = renderReview()
+    await user.click(await screen.findByRole("button", { name: m.import_split_use_settings() }))
+    expect(await screen.findByText(m.import_split_settings_notice())).toBeInTheDocument()
+    await user.click(await screen.findByRole("button", { name: m.wrapup_undo() }))
+    await waitFor(() => expect(sets).toHaveLength(2))
+    expect(sets[1]).toEqual({ id: "imp-1", expectedRevision: 4, limits: { maxCentreOffsetArcmin: 12, maxRotationDeg: 3 } })
   })
 
   it("keeps Apply unavailable until the preview for the current limits has returned", async () => {

@@ -44,10 +44,13 @@ export function AppearancePage() {
                 // The preferences are local and applied at once, so there is nothing to re-read.
                 reread: async () => {},
                 run: (before) => {
-                  setTheme(before.theme)
-                  setSystemThemes(before.systemThemes)
-                  setLocale(before.locale)
-                  setSingleKeyShortcuts(before.singleKeyShortcuts)
+                  // Only what Restore changed and nothing has changed since: a choice made after Restore stays.
+                  const now = getPreferences()
+                  const samePair = (a: typeof before.systemThemes, b: typeof before.systemThemes) => a.dark === b.dark && a.light === b.light
+                  if (before.theme !== DEFAULT_THEME && now.theme === DEFAULT_THEME) setTheme(before.theme)
+                  if (!samePair(before.systemThemes, DEFAULT_SYSTEM_THEMES) && samePair(now.systemThemes, DEFAULT_SYSTEM_THEMES)) setSystemThemes(before.systemThemes)
+                  if (before.locale !== DEFAULT_LOCALE && now.locale === DEFAULT_LOCALE) setLocale(before.locale)
+                  if (!before.singleKeyShortcuts && now.singleKeyShortcuts) setSingleKeyShortcuts(false)
                 },
               },
             )}

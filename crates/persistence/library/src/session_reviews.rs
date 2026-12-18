@@ -90,13 +90,87 @@ impl Catalog {
     /// # Errors
     /// `NotFound` for an unknown session; `InvalidInput` unless it is current
     /// and Ready; `PersistenceFailure` for a corrupt record.
-    pub async fn reopen_session_review(&self, session_id: Uuid) -> Result<()> {
+    pub async fn reopen_session_review(&self, session_id: Uuid) -> Result<Option<String>> {
         write_txn!(self, |conn| reopen(conn, session_id).await)
+    }
+
+    /// Put back the review record `reopen_session_review` removed, with its
+    /// completion time, when nothing has changed since.
+    ///
+    /// # Errors
+    /// `Conflict` for a stale grouping revision or a review record that exists
+    /// again; `InvalidInput` for a superseded session or remaining Unreviewed
+    /// live captures; `NotFound` for an unknown session.
+    pub async fn restore_session_review(
+        &self,
+        session_id: Uuid,
+        expected_grouping_revision: Revision,
+        finished_at: &str,
+    ) -> Result<Revision> {
+        write_txn!(self, |conn| restore(conn, session_id, expected_grouping_revision, finished_at)
+            .await)
     }
 }
 
 /// Finish review inside the caller's transaction.
 pub async fn finish(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    expected_grouping_revision: Revision,
+) -> Result<Revision> {
+    let grouping_revision = finishable(conn, session_id, expected_grouping_revision).await?;
+    write_review(conn, session_id, grouping_revision, &now()?).await?;
+    Ok(grouping_revision)
+}
+
+/// Put back the review record Reopen removed, with the completion time it had.
+///
+/// Refused as `Conflict` when the session was regrouped since, or when a review
+/// record exists again (Finish ran meanwhile): the later record is not replaced.
+/// Remaining Unreviewed live captures refuse it as for Finish.
+pub async fn restore(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    expected_grouping_revision: Revision,
+    finished_at: &str,
+) -> Result<Revision> {
+    let grouping_revision = finishable(conn, session_id, expected_grouping_revision).await?;
+    let existing = sqlx::query("SELECT 1 FROM session_reviews WHERE session_id = ?1")
+        .bind(session_id.to_string())
+        .fetch_optional(&mut *conn)
+        .await?;
+    if existing.is_some() {
+        return Err(LibraryError::Conflict {
+            id: session_id,
+            current: grouping_revision,
+            successors: Vec::new(),
+        });
+    }
+    write_review(conn, session_id, grouping_revision, finished_at).await?;
+    Ok(grouping_revision)
+}
+
+async fn write_review(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    grouping_revision: Revision,
+    finished_at: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO session_reviews (session_id, grouping_revision, finished_at) \
+         VALUES (?1, ?2, ?3) ON CONFLICT(session_id) DO UPDATE SET \
+         grouping_revision = excluded.grouping_revision, finished_at = excluded.finished_at",
+    )
+    .bind(session_id.to_string())
+    .bind(db_revision(grouping_revision)?)
+    .bind(finished_at)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// The checks Finish and its restore share; returns the session's grouping revision.
+async fn finishable(
     conn: &mut SqliteConnection,
     session_id: Uuid,
     expected_grouping_revision: Revision,
@@ -130,21 +204,11 @@ pub async fn finish(
             if unreviewed == 1 { "" } else { "s" }
         )));
     }
-    sqlx::query(
-        "INSERT INTO session_reviews (session_id, grouping_revision, finished_at) \
-         VALUES (?1, ?2, ?3) ON CONFLICT(session_id) DO UPDATE SET \
-         grouping_revision = excluded.grouping_revision, finished_at = excluded.finished_at",
-    )
-    .bind(session_id.to_string())
-    .bind(db_revision(grouping_revision)?)
-    .bind(now()?)
-    .execute(&mut *conn)
-    .await?;
     Ok(grouping_revision)
 }
 
-/// Reopen review inside the caller's transaction.
-pub async fn reopen(conn: &mut SqliteConnection, session_id: Uuid) -> Result<()> {
+/// Reopen review inside the caller's transaction; returns the completion time of the record it removed.
+pub async fn reopen(conn: &mut SqliteConnection, session_id: Uuid) -> Result<Option<String>> {
     let row = sqlx::query("SELECT grouping_revision, superseded_by FROM sessions WHERE id = ?1")
         .bind(session_id.to_string())
         .fetch_optional(&mut *conn)
@@ -160,11 +224,16 @@ pub async fn reopen(conn: &mut SqliteConnection, session_id: Uuid) -> Result<()>
             "session {session_id} is not Ready and cannot reopen review"
         )));
     }
+    let finished_at: Option<String> =
+        sqlx::query_scalar("SELECT finished_at FROM session_reviews WHERE session_id = ?1")
+            .bind(session_id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
     sqlx::query("DELETE FROM session_reviews WHERE session_id = ?1")
         .bind(session_id.to_string())
         .execute(&mut *conn)
         .await?;
-    Ok(())
+    Ok(finished_at)
 }
 
 fn require_grouping_revision(

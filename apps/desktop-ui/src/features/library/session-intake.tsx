@@ -209,10 +209,11 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
       .catch((error: unknown) => setFinishError(error))
   }
   // A Ready session offers Reopen review: it drops only the review record, so Finish review closes it again (PIX-FR-18).
-  // Reversible (063 FR-029): runs at once; Undo finishes the review again at the grouping revision it was reopened at.
+  // Reversible (063 FR-029): runs at once; Undo puts the review record back with the completion time it had, at the grouping revision it was reopened at.
   const reopenReview = reversible({ id: "reopen-review", label: m.stepflow_reopen_review() }, () => homeWrite(client, () => library.pixReopenReview(sessionId)), {
     message: m.session_review_reopened_notice(),
-    run: () => homeWrite(client, () => library.pixFinishReview(sessionId, expectedSession(session).groupingRevision)),
+    changed: (finishedAt) => finishedAt !== null,
+    run: (finishedAt) => (finishedAt === null ? undefined : homeWrite(client, () => library.pixRestoreReview(sessionId, expectedSession(session).groupingRevision, finishedAt))),
     reread: () => invalidateLibraryReads(client),
   })
   // Marks and Finish stay read-only until Reopen review succeeds: a Ready session has no open review to write to.

@@ -67,10 +67,11 @@ type Frame = ReviewFrame_Serialize
 /**
  * An open dialog, menu or list owns the keyboard. The shell waits on any
  * `aria-modal` surface; Review also waits on an open menu or list, and its
- * own fullscreen (modal, but Review's) does not count.
+ * own fullscreen (modal, but Review's) does not count. A toast (an Undo notice)
+ * is a nonmodal dialog: it leaves the keyboard to Review.
  */
 function popupOpen(): boolean {
-  return [...document.querySelectorAll("[role=dialog]:not([data-workspace-fullscreen]):not([data-workspace-aside]), [role=alertdialog], [role=menu], [role=listbox]")].some((el) => el.checkVisibility?.() ?? true)
+  return [...document.querySelectorAll("[role=dialog]:not([data-workspace-fullscreen]):not([data-workspace-aside]):not([data-slot=toast]), [role=alertdialog], [role=menu], [role=listbox]")].some((el) => el.checkVisibility?.() ?? true)
 }
 
 const withKey = (m: Messages, label: string, shortcut: string) => m.shell_with_shortcut({ label, shortcut })

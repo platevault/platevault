@@ -182,11 +182,30 @@ impl FrameReview {
     }
 
     /// Reopen Review for a Ready session, deleting only its session review row.
+    /// Returns the completion time the row held, for [`Self::restore_review`].
     ///
     /// # Errors
     /// `NotFound` for an unknown session; `InvalidInput` unless the session is Ready.
-    pub async fn reopen_review(&self, session_id: Uuid) -> Result<(), LibraryError> {
+    pub async fn reopen_review(&self, session_id: Uuid) -> Result<Option<String>, LibraryError> {
         self.shared.catalog.reopen_session_review(session_id).await
+    }
+
+    /// Put back the review row Reopen removed, with its completion time.
+    ///
+    /// # Errors
+    /// `Conflict` for a stale grouping revision or a review row that exists
+    /// again; `InvalidInput` for remaining Unreviewed live captures or a
+    /// superseded session; `NotFound` for an unknown session.
+    pub async fn restore_review(
+        &self,
+        session_id: Uuid,
+        expected_grouping_revision: platevault_model::Revision,
+        finished_at: &str,
+    ) -> Result<platevault_model::Revision, LibraryError> {
+        self.shared
+            .catalog
+            .restore_session_review(session_id, expected_grouping_revision, finished_at)
+            .await
     }
 
     /// The Running run, if any.

@@ -120,6 +120,7 @@ impl Shell {
                 desktop_shell::commands::frame_review::pix_session_review_mark,
                 desktop_shell::commands::frame_review::pix_finish_review,
                 desktop_shell::commands::frame_review::pix_reopen_review,
+                desktop_shell::commands::frame_review::pix_restore_review,
                 desktop_shell::commands::session_calibration::calibration_needs,
                 desktop_shell::commands::session_calibration::calibration_reassign,
                 desktop_shell::commands::session_calibration::calibration_confirm,

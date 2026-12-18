@@ -56,6 +56,7 @@ export function HelpPage() {
             action={{
               id: "restart-setup",
               label: m.about_restart_setup(),
+              confirm: { title: m.about_restart_title(), summary: m.about_restart_change(), confirm: { label: m.about_restart_setup() } },
               run: () => void navigate({ to: "/setup" }),
             }}
           />

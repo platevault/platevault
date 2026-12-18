@@ -37,6 +37,7 @@ import {
   failureOf,
   type AngularSize,
   type DarknessWindow_Serialize,
+  type EffectivePlanCriteria,
   type GoalGap,
   type PlanMoonAvoidance,
   type NightMoon_Serialize,
@@ -111,11 +112,12 @@ export function TargetPage() {
     )
   }
   if (!detail) return <DetailSkeleton label={m.common_loading()} />
-  return <TargetBody row={detail.row} basis={detail.basis} moon={detail.moon} darkness={detail.darkness} rigs={parseRigs(search)} context={targetContext(search)} path={path} />
+  return <TargetBody row={detail.row} criteria={detail.criteria} basis={detail.basis} moon={detail.moon} darkness={detail.darkness} rigs={parseRigs(search)} context={targetContext(search)} path={path} />
 }
 
 function TargetBody({
   row,
+  criteria,
   basis,
   moon,
   darkness,
@@ -124,6 +126,8 @@ function TargetBody({
   path,
 }: {
   row: TargetRow_Serialize
+  /** The criteria the page planned under; the Plan area windows and reminders take them. */
+  criteria: EffectivePlanCriteria
   basis: TargetsBasis_Serialize | null
   moon: NightMoon_Serialize | null
   darkness: DarknessWindow_Serialize | null
@@ -139,7 +143,7 @@ function TargetBody({
   const runner = useAction()
   const target = row.target
   const [dialog, setDialog] = useState<"reminders" | "export" | "project" | null>(null)
-  const windowQuery = basis ? { targetId: target.id, siteId: basis.site.id, firstNight: basis.night, nights: PLAN_NIGHTS, criteria: basis.criteria, moonCurves: rigs } : null
+  const windowQuery = basis ? { targetId: target.id, siteId: basis.site.id, firstNight: basis.night, nights: PLAN_NIGHTS, criteria: criteria.values, projectId: criteria.projectId, moonCurves: rigs } : null
   const windows = useQuery(libraryQueryWhen("planningComputeWindows", windowQuery ? [windowQuery] : null))
   const gaps = useQuery(gapsQuery(target.id))
   // One read per saved rig: the Target's Fit on every rig, whichever rig the list selected (PLAN-TGT-FR-11).
@@ -165,7 +169,7 @@ function TargetBody({
   }
   const plan = useQuery(libraryQueryWhen("planningPlan", basis ? [basis.night] : null))
   const planAction = planActionFor(m, client, target.id, basis?.night ?? null, plan)
-  const criteria = useGuidanceCurves(context.projectId)
+  const guidanceCurves = useGuidanceCurves(context.projectId)
   // New Project… (J20 S1/S2): Projects opens New Project with this Target as its subject.
   const newProjectAction: Action = {
     id: "new-project",
@@ -188,7 +192,7 @@ function TargetBody({
   const grades = tonight.data && basis && tonight.data.site?.id === basis.site.id ? goalGradesFor(tonight.data, target.id) : null
 
   const sections: DetailSection[] = [
-    { id: "tonight", title: m.target_tonight(), content: <KeyValueList items={tonightItems(m, row, basis, moon, darkness, grades, fits, criteria)} /> },
+    { id: "tonight", title: m.target_tonight(), content: <KeyValueList items={tonightItems(m, row, basis, moon, darkness, grades, fits, guidanceCurves)} /> },
     { id: "windows", title: m.tonight_window(), content: windowsContent(m, basis, windows) },
     goalsSection(m, newProjectAction, gaps),
     { id: "notifications", title: m.plan_reminders(), content: <NotificationsPanel targetId={target.id} onEnable={() => setDialog("reminders")} /> },
@@ -242,7 +246,7 @@ function TargetBody({
       />
       {runner.dialog}
       {open.length > 0 ? <AddToProjectDialog projects={open} coverage={coverage} open={dialog === "project"} onOpenChange={(next) => setDialog(next ? "project" : null)} /> : null}
-      {basis ? <RemindersDialog targetId={target.id} criteria={basis.criteria} open={dialog === "reminders"} onOpenChange={(open) => setDialog(open ? "reminders" : null)} onManageSites={() => void navigate({ to: "/settings/sites" })} /> : null}
+      {basis ? <RemindersDialog targetId={target.id} projectId={criteria.projectId} criteria={criteria.values} open={dialog === "reminders"} onOpenChange={(open) => setDialog(open ? "reminders" : null)} onManageSites={() => void navigate({ to: "/settings/sites" })} /> : null}
       {windowQuery && keys.length > 0 ? <ExportCalendarDialog selection={{ query: windowQuery, windowKeys: keys }} open={dialog === "export"} onOpenChange={(open) => setDialog(open ? "export" : null)} /> : null}
     </>
   )

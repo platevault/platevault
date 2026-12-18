@@ -24,7 +24,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { FolderPlus } from "lucide-react"
 import { useState } from "react"
-import { type ImportCameraOption, type ImportDestination, type ImportItem, type ImportMode, type ImportOperation_Serialize, type ImportSession_Serialize, library, type NamingFrameType } from "@/api/ipc"
+import { type ActionResult, type ImportCameraOption, type ImportDestination, type ImportItem, type ImportMode, type ImportOperation_Serialize, type ImportSession_Serialize, library, type NamingFrameType } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionBar } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
@@ -71,7 +71,7 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
   const m = useMessages()
   const client = useQueryClient()
   const navigate = useNavigate()
-  const write = (call: () => ReturnType<typeof library.importRecheck>) => importWrite(client, op.id, call)
+  const write = <T,>(call: () => Promise<ActionResult<T>>) => importWrite(client, op.id, call)
   const locationName = (id: string) => op.destinations.find((d) => d.locationId === id)?.name ?? "–"
   const s = op.summary
   // STO-IMP-FR-02: a missing Calibration location blocks only the calibration items; register one here and the preview rechecks.
@@ -152,7 +152,7 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
   )
 }
 
-type Write = (call: () => ReturnType<typeof library.importRecheck>) => ReturnType<typeof importWrite>
+type Write = <T>(call: () => Promise<ActionResult<T>>) => Promise<ActionResult<T>>
 
 function Destinations({ op, editable, write }: { op: ImportOperation_Serialize; editable: boolean; write: Write }) {
   const m = useMessages()

@@ -5,7 +5,7 @@
  * saves nothing. Apply limits writes them at the review's revision; Cancel,
  * or a refused write, leaves the import's last accepted limits in force.
  */
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { type ActionResult, data, failureOf, type ImportOperation_Serialize, type ImportSession_Serialize, library, type SplitLimits } from "@/api/ipc"
 import { libraryKey } from "@/api/query"
@@ -14,8 +14,10 @@ import { ActionBar } from "@/components/app/actions"
 import { KeyValueList } from "@/components/app/data"
 import { ActionError } from "@/components/app/feedback"
 import { SliderField } from "@/components/app/fields"
+import { reversible } from "@/components/app/reversible"
 import { readFailureMessage } from "@/components/app/run-result"
 import { numberText } from "@/lib/format"
+import { importQuery } from "./queries"
 
 type Limits = { maxCentreOffsetArcmin: number; maxRotationDeg: number }
 
@@ -66,7 +68,7 @@ export function useSplitDraft(op: ImportOperation_Serialize) {
   return { accepted, pending, shown: pending ?? accepted, setDraft, preview, ready, sessions, clear: () => setDraft(null) }
 }
 
-type Write = (call: () => ReturnType<typeof library.importSetSplitLimits>) => Promise<ActionResult<unknown>>
+type Write = <T>(call: () => Promise<ActionResult<T>>) => Promise<ActionResult<T>>
 
 export function SplitLimitsFields({ op, editable, write, split }: { op: ImportOperation_Serialize; editable: boolean; write: Write; split: SplitDraft }) {
   const m = useMessages()
@@ -82,6 +84,10 @@ export function SplitLimitsFields({ op, editable, write, split }: { op: ImportOp
     return result
   }
   const failure = pending && preview.isError ? failureOf(preview.error) : null
+  // The override as read, for the Undo of Use Settings.
+  const previous = op.splitLimits
+  const client = useQueryClient()
+  const invalidateImport = () => client.invalidateQueries({ queryKey: importQuery(op.id).queryKey })
   return (
     <>
         <SliderField
@@ -128,7 +134,18 @@ export function SplitLimitsFields({ op, editable, write, split }: { op: ImportOp
                   { id: "cancel-split", label: m.verb_cancel(), run: () => split.clear() },
                 ]
               : op.splitOverridden
-                ? [{ id: "settings-split", label: m.import_split_use_settings(), run: () => write(() => library.importSetSplitLimits(op.id, op.revision, null)) }]
+                ? [
+                    // Reversible (063 FR-029): runs at once; Undo sets the override back at the revision the write returned, so a change since is refused.
+                    reversible(
+                      { id: "settings-split", label: m.import_split_use_settings() },
+                      () => write(() => library.importSetSplitLimits(op.id, op.revision, null)),
+                      {
+                        message: m.import_split_settings_notice(),
+                        run: (saved) => write(() => library.importSetSplitLimits(op.id, saved.revision, previous)),
+                        reread: () => invalidateImport(),
+                      },
+                    ),
+                  ]
                 : []
           }
         />

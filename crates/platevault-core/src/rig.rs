@@ -192,12 +192,13 @@ impl Library {
     ///
     /// # Errors
     /// `InvalidInput` for an empty value; `NotFound` for an unknown rig.
+    /// Returns whether the write changed anything.
     pub async fn set_rig_filter_hidden(
         &self,
         equipment_id: Uuid,
         value: &str,
         hidden: bool,
-    ) -> Result<(), LibraryError> {
+    ) -> Result<bool, LibraryError> {
         self.catalog().set_rig_filter_hidden(equipment_id, value, hidden).await
     }
 }
