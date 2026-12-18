@@ -196,17 +196,19 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const everySession = pending || filter === "duplicates"
   // Pending's set is Home's, so its rows stay hidden until that set is known: no earlier or cached walk stands in for it.
   const awaitingPending = pending && pendingIds === null
-  // No placeholder: the previous first page may belong to another filter, and its rows would stay actionable while this one loads.
-  const firstPage = useQuery({ ...sessionsBrowseQuery(browseArgs), enabled: !everySession })
+  // The previous first page may belong to another filter, so it only feeds the membership ids below and is never displayed (`read`, loading).
+  const firstPage = useQuery({ ...sessionsBrowseQuery(browseArgs), enabled: !everySession, placeholderData: keepPreviousData })
   const walked = useQuery({ ...allSessionsBrowseQuery(browseArgs), enabled: everySession && !awaitingPending })
   const browse = everySession ? walked : firstPage
   const issues = useRowIssues()
-  const read = awaitingPending ? undefined : browse.data
+  const showing = awaitingPending || browse.isPlaceholderData ? undefined : browse.data
+  const read = showing
   // The rows, total, group totals and facet counts are the library's, whatever link narrowed them.
   const rows = read?.rows ?? []
   const total = read?.total ?? 0
   // Row membership in the library's three counts, read for the rows on screen only and to the last page: a row's Restore never depends on its place in a Status list.
-  const rowIds = rows.map((s) => s.session.id)
+  // The ids come from the last page read, placeholder included, so a sort or search change keeps the membership keys while the new page loads; Pending still waits for its set.
+  const rowIds = (awaitingPending ? [] : (browse.data?.rows ?? [])).map((s) => s.session.id)
   const memberQuery = (status: SessionsBrowse["status"]) => ({ ...allSessionsBrowseQuery({ status, sessionIds: rowIds }), enabled: rowIds.length > 0, placeholderData: keepPreviousData })
   const members = [
     ["needs-target", useQuery(memberQuery("needs_target")).data],
@@ -381,7 +383,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
                     ? m.sessions_group_rig_count({ rig: key ? (group[0]?.rig?.name ?? "–") : m.session_no_rig(), count: groupCount(key, group) })
                     : m.sessions_group_night_count({ night: key ? formatNight(key, true) : "–", count: groupCount(key, group) }),
               },
-        loading: (browse.isPending || awaitingPending) && !failed,
+        loading: (browse.isPending || browse.isPlaceholderData || awaitingPending) && !failed,
         // A failed page of any paged read (sessions, calibration, dashboard) is an error with Retry, never "No light sessions".
         error: failed ? { message: readError(m, failed.error), onRetry: () => void failed.refetch() } : undefined,
         toolbar: {

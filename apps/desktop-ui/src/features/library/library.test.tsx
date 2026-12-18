@@ -2410,6 +2410,45 @@ describe("Sessions list: verified duplicates (LIB-FR-22)", () => {
     expect(screen.queryByRole("button", { name: "2 copies · 104 MB" })).toBeNull()
   })
 
+  it("keeps the membership reads across a sort and a search while the new page loads", async () => {
+    const base = summary()
+    const one = { ...base, duplicates: { copies: 3, bytes: 4_200_000 } }
+    const primary: string[] = []
+    const membership: unknown[] = []
+    const held: Array<() => void> = []
+    let hold = false
+    mockIPC((command, args) => {
+      if (command !== "library_sessions_browse") return null
+      const { query } = args as { query: SessionBrowseQuery }
+      // A membership read names the rows' ids; the page's own read does not.
+      if (query.sessionIds) {
+        membership.push(query.status)
+        return browseReply([])
+      }
+      primary.push(`${query.sort?.column}/${query.search ?? ""}`)
+      if (!hold) return browseReply([one])
+      return new Promise((resolve) => held.push(() => resolve(browseReply([one]))))
+    })
+    const { user, router } = renderAt("/sessions")
+    await screen.findAllByRole("rowheader")
+    await waitFor(() => expect(membership).toHaveLength(3))
+    hold = true
+    await user.click(within(screen.getByRole("columnheader", { name: "Duplicates" })).getByRole("button"))
+    await waitFor(() => expect(held).toHaveLength(1))
+    held[0]!()
+    await screen.findAllByRole("rowheader")
+    await act(() => router.navigate({ to: "/sessions", search: { q: "probe" }, replace: true }))
+    await waitFor(() => expect(held).toHaveLength(2))
+    held[1]!()
+    await screen.findAllByRole("rowheader")
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
+    expect(primary.at(0)).toBe("night/")
+    expect(primary.at(-1)).toBe("duplicates/probe")
+    expect(primary).toHaveLength(3)
+    // The same ids on every page: no membership read repeats.
+    expect(membership).toHaveLength(3)
+  })
+
   it("Trashed hides the All and Duplicates rows while its own read is unanswered", async () => {
     const base = summary()
     const trashed = new Promise<never>(() => {})
