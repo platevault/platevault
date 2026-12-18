@@ -29,7 +29,7 @@ export const PRODUCTION_ROUTES = [
   "/targets/t-m31",
   "/activity",
   "/setup",
-  ...["appearance", "help", "locations", "equipment", "matching", "naming", "sites", "targets", "goal-templates", "applications", "about"].map((section) => `/settings/${section}`),
+  ...["appearance", "help", "locations", "equipment", "matching", "naming", "sites", "targets", "goal-templates", "applications", "about", "updates"].map((section) => `/settings/${section}`),
 ]
 
 const routes = process.env.PV_CENSUS_ROUTES?.split(",").filter(Boolean) ?? PRODUCTION_ROUTES
