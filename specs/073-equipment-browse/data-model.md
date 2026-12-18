@@ -76,13 +76,15 @@ Whole-set readers (Pending work, the rows' Library membership, Home's and Sessio
 
 `library_trashed_assets(sessionId, after, limit)` pages one session's Trashed frames the same way, over (`trashed_at`, episode id) newest first, and returns `TrashedPage { rows, next }`. A frame trashed mid-walk sorts first, so it shows on the next walk.
 
+Both reads also bound a page by bytes. A page stops before the row that would take its JSON reply past 512 KiB, and `next` resumes after the last row sent. A page always holds one row. The specs name no reply size. 512 KiB is an implementation figure: `MAX_REPLY_BYTES` in `crates/persistence/library/src/lib.rs`.
+
 ## Response
 
 ### `SessionBrowse` (new)
 
 | Field | Type | Rule |
 | --- | --- | --- |
-| `rows` | `SessionSummary[]` | The page, in group order then sort order. |
+| `rows` | `SessionSummary[]` | The page, in group order then sort order. Each row's `session.assetIds` holds at most 8 member ids, the first by id; `assetCount` is the full count. A session's members come from its detail read, a Trashed session's frames from `library_trashed_assets`. |
 | `total` | `u64` | Size of the matched set. |
 | `groups` | `GroupTotal[]` | Empty for `group = none`. One entry per group in the matched set, in group order, each counted over the whole matched set. |
 | `facets` | `SessionFacets` | Every facet count (EQB-FR-04). |

@@ -19,9 +19,14 @@ use uuid::Uuid;
 
 use super::{
     admission, calibration, from_json, issues, listed_sessions, load_session_row, parse_uuid,
-    session_filters, session_quality_states, summarize_rows, Catalog, Members, Result,
+    session_filters, session_quality_states, summarize_rows, Catalog, Members, ReplyBudget, Result,
     SessionFilter, SessionSummary, SourceProbe, MAX_PAGE,
 };
+
+/// Member ids a browse row carries in `session.assetIds`, the first by id; its
+/// `assetCount` is the full count. A session's full member list is its detail
+/// read, and a Trashed session's frames page through `trashed_assets`.
+const MEMBER_PREVIEW: usize = 8;
 
 /// A session's confirmed rig, named as it is now (EQB-FR-11).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -207,7 +212,9 @@ pub struct SessionFacets {
     pub quality: QualityFacet,
 }
 
-/// A Sessions browse page.
+/// A Sessions browse page. `rows` stops at `limit` or at the reply's byte
+/// budget, whichever comes first; each row's `session.assetIds` holds at most
+/// 8 ids, the first by id, and its `assetCount` the full count.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -339,31 +346,58 @@ where
     let matched: Vec<Uuid> = keyed.iter().map(|(_, id)| *id).collect();
     let groups = group_totals(&facts, query.group, &matched);
     let total = u64::try_from(matched.len()).unwrap_or(u64::MAX);
-    let (page, next) = page_after(&keyed, query.after.as_deref(), query.limit)?;
-    let rows = if sort_by_summary {
-        page.iter().filter_map(|id| summaries.remove(id)).collect()
-    } else {
-        let mut by_id = summarize(&mut tx, &page, summary_member).await?;
-        page.iter().filter_map(|id| by_id.remove(id)).collect()
-    };
+    let (start, end) = page_range(&keyed, query.after.as_deref(), query.limit)?;
+    let page: Vec<Uuid> = keyed[start..end].iter().map(|(_, id)| *id).collect();
+    if !sort_by_summary {
+        summaries = summarize(&mut tx, &page, summary_member).await?;
+    }
     tx.rollback().await?;
-    Ok(SessionBrowse {
-        rows,
+    let envelope = SessionBrowse {
+        rows: Vec::new(),
         total,
         groups,
         facets: SessionFacets { status, rig: rig_counts, with_issues, quality },
-        next,
-    })
+        next: None,
+    };
+    fill_page(envelope, &keyed, start, &page, summaries)
 }
 
-/// The page of `keyed` (sorted by [`compare_keys`]) strictly after `after`,
-/// at most `limit` (0 or past the cap reads [`MAX_PAGE`]), with the cursor of
-/// the page after it.
-fn page_after(
+/// `browse` with the rows of `page`, the matches of `keyed` from `start`, in
+/// order, as far as the reply's byte budget allows, and the cursor after the
+/// last one it passed. Each row carries a preview of its member ids.
+fn fill_page(
+    mut browse: SessionBrowse,
+    keyed: &[(SortKey, Uuid)],
+    start: usize,
+    page: &[Uuid],
+    mut summaries: HashMap<Uuid, SessionSummary>,
+) -> Result<SessionBrowse> {
+    let mut budget = ReplyBudget::new(&browse)?;
+    // `read` counts the matches the page has passed, sent or not summarized.
+    let mut read = start;
+    for id in page {
+        if let Some(mut row) = summaries.remove(id) {
+            row.session.asset_ids.truncate(MEMBER_PREVIEW);
+            if !budget.take(&row)? {
+                break;
+            }
+            browse.rows.push(row);
+        }
+        read += 1;
+    }
+    if read < keyed.len() {
+        browse.next = read.checked_sub(1).map(|last| encode_cursor(&keyed[last]));
+    }
+    Ok(browse)
+}
+
+/// The range of `keyed` (sorted by [`compare_keys`]) strictly after `after`,
+/// at most `limit` (0 or past the cap reads [`MAX_PAGE`]).
+fn page_range(
     keyed: &[(SortKey, Uuid)],
     after: Option<&str>,
     limit: u32,
-) -> Result<(Vec<Uuid>, Option<String>)> {
+) -> Result<(usize, usize)> {
     let limit = usize::try_from(if limit == 0 { MAX_PAGE } else { limit.min(MAX_PAGE) })
         .unwrap_or(usize::MAX);
     let start = match after {
@@ -373,9 +407,7 @@ fn page_after(
             keyed.partition_point(|row| compare_keys(row, &cursor) != std::cmp::Ordering::Greater)
         }
     };
-    let end = keyed.len().min(start.saturating_add(limit));
-    let next = (end < keyed.len()).then(|| encode_cursor(&keyed[end - 1]));
-    Ok((keyed[start..end].iter().map(|(_, id)| *id).collect(), next))
+    Ok((start, keyed.len().min(start.saturating_add(limit))))
 }
 
 /// The Rig facet: each saved rig, then No rig, over `members` with every
@@ -1066,10 +1098,10 @@ mod tests {
             .unwrap();
     }
 
-    /// A cursor walk reads past the page cap: 1,001 sessions in pages of
-    /// 1,000 and 1, the cursor ending the walk. A session read on page 1 and
-    /// trashed before page 2 shifts nothing (r1-r3 shape: a write between
-    /// pages).
+    /// A cursor walk reads past the page cap: 1,001 sessions in pages of at
+    /// most 1,000 (fewer when the byte budget ends one early), the cursor
+    /// ending the walk. A session read on page 1 and trashed before page 2
+    /// shifts nothing (r1-r3 shape: a write between pages).
     #[tokio::test]
     async fn a_cursor_walk_reads_past_the_page_cap_and_a_removal_shifts_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -1077,15 +1109,82 @@ mod tests {
         let ids = |rows: &[SessionSummary]| rows.iter().map(|s| s.session.id).collect::<Vec<_>>();
         let first = SessionBrowseQuery { limit: 1000, ..Default::default() };
         let page1 = catalog.sessions_browse(&first).await.unwrap();
-        assert_eq!((page1.rows.len(), page1.total), (1000, 1001));
-        let whole: Vec<Uuid> = ids(&page1.rows);
-        set_trashed(&catalog, whole[0], true).await;
-        let after = SessionBrowseQuery { after: page1.next.clone(), ..first.clone() };
-        let page2 = catalog.sessions_browse(&after).await.unwrap();
-        assert_eq!((page2.rows.len(), page2.total, page2.next.as_deref()), (1, 1000, None));
-        assert!(!whole.contains(&page2.rows[0].session.id));
+        assert_eq!(page1.total, 1001);
+        assert!(!page1.rows.is_empty() && page1.rows.len() <= 1000);
+        let mut read: Vec<Uuid> = ids(&page1.rows);
+        set_trashed(&catalog, read[0], true).await;
+        let mut after = page1.next.clone();
+        while after.is_some() {
+            let page = SessionBrowseQuery { after: after.clone(), ..first.clone() };
+            let page = catalog.sessions_browse(&page).await.unwrap();
+            assert_eq!(page.total, 1000);
+            read.extend(ids(&page.rows));
+            after = page.next;
+        }
+        let unique: BTreeSet<Uuid> = read.iter().copied().collect();
+        assert_eq!((read.len(), unique.len()), (1001, 1001), "each session read once");
         let bad = SessionBrowseQuery { after: Some("nope".into()), ..first };
         assert!(catalog.sessions_browse(&bad).await.is_err(), "an unknown cursor is refused");
+    }
+
+    /// The byte budget ends a page early: 300 sessions with 4 KiB notes, read
+    /// with limit 1,000. Each reply stays within the budget; between pages a
+    /// read session and an unread one are trashed. The walk reads every
+    /// session listed throughout exactly once, in the order of one walk in
+    /// pages of 10, short of the budget.
+    #[tokio::test]
+    async fn a_walk_of_long_rows_stays_within_the_budget_and_loses_no_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 300).await;
+        {
+            let mut writer = catalog.writer().await.unwrap();
+            sqlx::query("UPDATE sessions SET notes = printf('%s %s', id, ?1)")
+                .bind("n".repeat(4096))
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            drop(writer);
+        }
+        let (mut order, mut after) = (Vec::new(), None);
+        loop {
+            let query = SessionBrowseQuery { after, limit: 10, ..Default::default() };
+            let page = catalog.sessions_browse(&query).await.unwrap();
+            assert_eq!(page.rows.len(), 10, "pages of 10 fit the budget");
+            order.extend(page.rows.iter().map(|s| s.session.id));
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(order.len(), 300);
+
+        let (mut read, mut after, mut pages, mut removed) = (Vec::new(), None, 0, BTreeSet::new());
+        loop {
+            let query = SessionBrowseQuery { after, limit: 1000, ..Default::default() };
+            let page = catalog.sessions_browse(&query).await.unwrap();
+            let bytes = serde_json::to_vec(&page).unwrap().len();
+            assert!(bytes <= crate::MAX_REPLY_BYTES, "page {pages}: {bytes} bytes");
+            assert!(page.rows.iter().all(|s| s.session.notes.is_some()));
+            pages += 1;
+            read.extend(page.rows.iter().map(|s| s.session.id));
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+            let unread = *order.iter().rev().find(|id| !read.contains(id)).unwrap();
+            for gone in [read[0], unread] {
+                if removed.insert(gone) {
+                    set_trashed(&catalog, gone, true).await;
+                }
+            }
+        }
+        assert!(pages > 1, "the budget ends a page of 300 long rows early");
+        let unique: BTreeSet<Uuid> = read.iter().copied().collect();
+        assert_eq!(unique.len(), read.len(), "a session read twice");
+        let kept = |ids: &[Uuid]| -> Vec<Uuid> {
+            ids.iter().copied().filter(|id| !removed.contains(id)).collect()
+        };
+        assert_eq!(kept(&read), kept(&order), "each session listed throughout, once, in order");
     }
 
     /// How a browse walk reads its next page.

@@ -182,6 +182,56 @@ fn record_open_for_probe() {
 }
 const READER_CONNECTIONS: u32 = 4;
 const MAX_PAGE: u32 = 1000;
+/// The most bytes one list reply carries as JSON. A page stops early, with its
+/// cursor, when the next row would pass it, and always holds one row, so a walk
+/// moves on. shortcut: spec 073 and 064 name no reply size, so 512 KiB is the
+/// r6 review's figure; replace it when a spec sets one.
+const MAX_REPLY_BYTES: usize = 512 * 1024;
+/// Room kept in [`MAX_REPLY_BYTES`] for the `next` cursor.
+const CURSOR_ROOM: usize = 4096;
+
+/// What is left of one reply's [`MAX_REPLY_BYTES`] for its rows.
+struct ReplyBudget {
+    left: usize,
+    rows: usize,
+}
+
+impl ReplyBudget {
+    /// The budget of a reply that is `envelope` plus its rows.
+    fn new(envelope: &impl Serialize) -> Result<Self> {
+        let used = json_len(envelope)?.saturating_add(CURSOR_ROOM);
+        Ok(Self { left: MAX_REPLY_BYTES.saturating_sub(used), rows: 0 })
+    }
+
+    /// Whether `row` fits in what is left, and takes it if so. The first row
+    /// always fits.
+    fn take(&mut self, row: &impl Serialize) -> Result<bool> {
+        let bytes = json_len(row)?.saturating_add(1);
+        if self.rows > 0 && bytes > self.left {
+            return Ok(false);
+        }
+        self.left = self.left.saturating_sub(bytes);
+        self.rows += 1;
+        Ok(true)
+    }
+}
+
+/// `value`'s size as JSON, the form the shell replies in.
+fn json_len(value: &impl Serialize) -> Result<usize> {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value)?;
+    Ok(count.0)
+}
 const HASH_BUFFER: usize = 1 << 20;
 
 /// Run one writer transaction: `BEGIN IMMEDIATE`, body, `COMMIT`. An early `?`

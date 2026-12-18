@@ -11278,7 +11278,11 @@ export type SessionAdmission_Serialize = {
 	blockers: AdmissionBlocker[],
 };
 
-/**  A Sessions browse page. */
+/**
+ *  A Sessions browse page. `rows` stops at `limit` or at the reply's byte
+ *  budget, whichever comes first; each row's `session.assetIds` holds at most
+ *  8 ids, the first by id, and its `assetCount` the full count.
+ */
 export type SessionBrowse = {
 	rows: SessionSummary[],
 	total: number,

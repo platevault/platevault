@@ -19,7 +19,8 @@ use sqlx::{Connection, Row, SqliteConnection};
 use uuid::Uuid;
 
 use super::{
-    listed_sessions, load_asset, now, parse_uuid, scoped, Catalog, Members, Result, MAX_PAGE,
+    listed_sessions, load_asset, now, parse_uuid, scoped, Catalog, Members, ReplyBudget, Result,
+    MAX_PAGE,
 };
 
 /// One frame the storage custody moved to the OS Trash.
@@ -65,7 +66,8 @@ pub struct TrashedAsset {
 /// [`MAX_PAGE`]). No offset: a frame put back after it was read never shifts
 /// the frames not yet read, so a frame Trashed for the whole walk is read
 /// exactly once. A frame trashed during the walk sorts first (newest), so it
-/// shows on the next walk, not this one.
+/// shows on the next walk, not this one. A page also stops at the reply's byte
+/// budget, with a cursor to the rest.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrashedQuery {
@@ -229,14 +231,26 @@ where
     }
     let more = kept.len() > limit;
     kept.truncate(limit);
-    let next = if more { kept.last().map(|(_, _, at, id)| trashed_cursor(at, *id)) } else { None };
-    let mut rows = Vec::with_capacity(kept.len());
-    for (episode, session_id, _, _) in kept {
+    // The page stops at the byte budget too; `next` then resumes after the
+    // last frame it holds.
+    let mut page = TrashedPage { rows: Vec::with_capacity(kept.len()), next: None };
+    let mut budget = ReplyBudget::new(&page)?;
+    let (mut cut, mut last) = (false, None);
+    for (episode, session_id, at, id) in kept {
         let asset = load_asset(&mut snapshot, episode.asset_id).await?;
-        rows.push(TrashedAsset { asset, session_id, episode });
+        let row = TrashedAsset { asset, session_id, episode };
+        if !budget.take(&row)? {
+            cut = true;
+            break;
+        }
+        page.rows.push(row);
+        last = Some((at, id));
     }
     snapshot.rollback().await?;
-    Ok(TrashedPage { rows, next })
+    if more || cut {
+        page.next = last.map(|(at, id)| trashed_cursor(&at, id));
+    }
+    Ok(page)
 }
 
 /// The asset's open episode: it is in the OS Trash as far as the catalog knows.
@@ -372,7 +386,7 @@ mod tests {
     use platevault_model::Availability;
 
     use super::{read_trashed, TrashedFrame, TrashedQuery};
-    use crate::Catalog;
+    use crate::{Catalog, SessionBrowseQuery, SessionFilter, MAX_REPLY_BYTES};
 
     use crate::test_support::{self as support, scan, sha_of, Fixture};
 
@@ -505,21 +519,144 @@ mod tests {
     }
 
     /// r4 finding 1: one session of 100,000 Trashed frames. One page is at most
-    /// the page cap whatever the limit asks, a few MiB at most; a cursor reads
-    /// on. (The r4 `every` read returned all 100,000 frames, 236,668,046 bytes.)
+    /// the page cap whatever the limit asks, and at most the reply budget; a
+    /// cursor reads on. (The r4 `every` read returned all 100,000 frames,
+    /// 236,668,046 bytes.)
     #[tokio::test]
     async fn a_page_of_one_hundred_thousand_trashed_frames_stays_bounded() {
         let fx = Fixture::new();
         let catalog = Catalog::open(&fx.db).await.unwrap();
         let (session, _) = trashed_session(&fx, &catalog, 99_999).await;
-        for (limit, rows) in [(500, 500), (0, 1000), (100_000, 1000)] {
+        for limit in [500, 0, 100_000] {
             let query = TrashedQuery { session_id: Some(session), after: None, limit };
             let page = catalog.trashed_assets(&query).await.unwrap();
             let bytes = serde_json::to_vec(&page).unwrap().len();
-            assert_eq!(page.rows.len(), rows, "limit {limit}");
-            assert!(bytes < 3 << 20, "limit {limit}: {bytes} bytes in one reply");
+            assert!(!page.rows.is_empty() && page.rows.len() <= 1000, "limit {limit}");
+            assert!(bytes <= MAX_REPLY_BYTES, "limit {limit}: {bytes} bytes in one reply");
             assert!(page.next.is_some(), "limit {limit}: a cursor reads on");
         }
+        catalog.close().await.unwrap();
+    }
+
+    /// r5 finding 1: the Sessions row of a 100,000-frame session, Trashed and
+    /// then Live, carries the count and an 8-id preview, not every member id.
+    /// (r5: one Trashed row of 3,901,034 bytes.)
+    #[tokio::test]
+    async fn a_browse_row_of_one_hundred_thousand_members_stays_small() {
+        let fx = Fixture::new();
+        let catalog = Catalog::open(&fx.db).await.unwrap();
+        let (session, _) = trashed_session(&fx, &catalog, 99_999).await;
+        let trashed = SessionBrowseQuery {
+            status: Some(SessionFilter::Trashed),
+            limit: 500,
+            ..Default::default()
+        };
+        for (query, state) in [(trashed, "Trashed"), (SessionBrowseQuery::default(), "Live")] {
+            if state == "Live" {
+                let mut writer = catalog.writer().await.unwrap();
+                sqlx::query("UPDATE assets SET availability = 'available' WHERE session_id = ?1")
+                    .bind(session.to_string())
+                    .execute(&mut *writer)
+                    .await
+                    .unwrap();
+                drop(writer);
+            }
+            let browse = catalog.sessions_browse(&query).await.unwrap();
+            let bytes = serde_json::to_vec(&browse).unwrap().len();
+            assert_eq!(browse.rows.len(), 1, "{state}");
+            let row = &browse.rows[0];
+            assert_eq!((row.session.id, row.asset_count), (session, 100_000), "{state}");
+            assert!(row.session.asset_ids.len() <= 8, "{state}: {}", row.session.asset_ids.len());
+            assert!(bytes < 16 << 10, "{state}: {bytes} bytes in one reply");
+        }
+        catalog.close().await.unwrap();
+    }
+
+    /// Give each of `ids` a path of about 4 KiB, distinct per frame.
+    async fn long_paths(catalog: &Catalog, ids: &[uuid::Uuid]) {
+        let dirs = format!("{}/", "d".repeat(119)).repeat(34);
+        let mut writer = catalog.writer().await.unwrap();
+        let mut txn = sqlx::Connection::begin(&mut *writer).await.unwrap();
+        for id in ids {
+            let mut key = vec![0_u8];
+            key.extend_from_slice(format!("{dirs}Ha_{id}.fits").as_bytes());
+            assert!(key.len() > 4096);
+            sqlx::query("UPDATE assets SET path_key = ?1 WHERE id = ?2")
+                .bind(key)
+                .bind(id.to_string())
+                .execute(&mut *txn)
+                .await
+                .unwrap();
+        }
+        txn.commit().await.unwrap();
+        drop(writer);
+    }
+
+    /// r5 finding 2: 500 frames with 4 KiB paths and the UI's limit of 500.
+    /// Each reply stays within the budget, so pages end early; between pages
+    /// an unread frame is put back and a new one trashed. The walk reads every
+    /// frame Trashed throughout exactly once, in the order of one small-page
+    /// walk. (r5: one reply of 5,983,053 bytes.)
+    #[tokio::test]
+    async fn a_walk_of_long_paths_stays_within_the_budget_and_loses_no_frame() {
+        let fx = Fixture::new();
+        let catalog = Catalog::open(&fx.db).await.unwrap();
+        let (session, template) = trashed_session(&fx, &catalog, 499).await;
+        let clones: Vec<uuid::Uuid> =
+            (1..=499_u32).map(|i| uuid::Uuid::from_u128((1 << 64) | u128::from(i))).collect();
+        let all: Vec<uuid::Uuid> = clones.iter().copied().chain([template]).collect();
+        long_paths(&catalog, &all).await;
+
+        // The control order: pages of 10, short of the budget.
+        let (mut order, mut after) = (Vec::new(), None);
+        loop {
+            let query = TrashedQuery { session_id: Some(session), after, limit: 10 };
+            let page = catalog.trashed_assets(&query).await.unwrap();
+            assert_eq!(page.rows.len(), 10);
+            order.extend(page.rows.iter().map(|t| t.asset.id));
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(order.len(), 500);
+
+        let (mut read, mut after, mut pages, mut put_back) = (Vec::new(), None, 0, BTreeSet::new());
+        let mut batch = 1_u16;
+        loop {
+            let query = TrashedQuery { session_id: Some(session), after, limit: 500 };
+            let page = catalog.trashed_assets(&query).await.unwrap();
+            let bytes = serde_json::to_vec(&page).unwrap().len();
+            assert!(bytes <= MAX_REPLY_BYTES, "page {pages}: {bytes} bytes");
+            pages += 1;
+            read.extend(page.rows.iter().map(|t| t.asset.id));
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+            // An unread frame put back, and a new one trashed newest (it
+            // sorts first, so this walk does not read it).
+            let unread = *order.iter().rev().find(|id| !read.contains(id)).unwrap();
+            if put_back.insert(unread) {
+                let mut writer = catalog.writer().await.unwrap();
+                sqlx::query("UPDATE assets SET availability = 'available' WHERE id = ?1")
+                    .bind(unread.to_string())
+                    .execute(&mut *writer)
+                    .await
+                    .unwrap();
+                drop(writer);
+            }
+            batch += 1;
+            clone_trashed(&catalog, template, batch, 1, "2026-12-31T00:00:00.%06dZ").await;
+        }
+        assert!(pages > 1, "the budget ends a page of 500 long rows early");
+        let unique: BTreeSet<uuid::Uuid> = read.iter().copied().collect();
+        assert_eq!(unique.len(), read.len(), "a frame read twice");
+        let expected: Vec<uuid::Uuid> =
+            order.iter().copied().filter(|id| !put_back.contains(id)).collect();
+        let kept: Vec<uuid::Uuid> =
+            read.iter().copied().filter(|id| !put_back.contains(id)).collect();
+        assert_eq!(kept, expected, "every frame Trashed throughout, once, in order");
         catalog.close().await.unwrap();
     }
 
