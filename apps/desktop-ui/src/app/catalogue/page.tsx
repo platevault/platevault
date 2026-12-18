@@ -8,6 +8,7 @@
 import { useMessages } from "@/app/preferences"
 import { Stat } from "@/components/app/data"
 import { PageBody, Section } from "@/components/app/page"
+import { ScrollRegion } from "@/components/app/scroll-region"
 import { Button } from "@/components/ui/button"
 import { formatCount } from "@/lib/format"
 import { ComponentSection } from "./specimen"
@@ -15,7 +16,7 @@ import { ComponentSection } from "./specimen"
 export function PageCatalogue() {
   const m = useMessages()
   return (
-    <ComponentSection components={["PageBody", "Section"]} description={m.catalogue_page_desc()}>
+    <ComponentSection components={["PageBody", "Section", "ScrollRegion"]} description={m.catalogue_page_desc()}>
       <div className="rounded-md border border-border">
         <PageBody>
           <Section
@@ -29,6 +30,11 @@ export function PageCatalogue() {
           >
             <Section level={3} title={m.nav_calibration()}>
               <Stat label={m.sessions_column_frames()} value={formatCount(208)} />
+              <ScrollRegion label={m.nav_calibration()}>
+                {Array.from({ length: 30 }, (_, i) => (
+                  <Stat key={i} label={m.sessions_column_frames()} value={formatCount(i)} />
+                ))}
+              </ScrollRegion>
             </Section>
           </Section>
         </PageBody>
