@@ -5713,18 +5713,14 @@ async fn matrix_cell(kind: Kind, shown: usize, now: usize) {
     }
 }
 
-/// The four cells of `kind`, run together.
+/// The four cells of `kind`, one after another: the seven kind tests run
+/// side by side, so at most seven matrix fixtures are open at once.
 async fn matrix_kind(kind: Kind) {
-    let mut cells = tokio::task::JoinSet::new();
-    for (shown, now) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-        cells.spawn(matrix_cell(kind, shown, now));
+    let cells = [(0, 0), (0, 1), (1, 0), (1, 1)];
+    for (shown, now) in cells {
+        Box::pin(matrix_cell(kind, shown, now)).await;
     }
-    let mut count = 0;
-    while let Some(done) = cells.join_next().await {
-        done.unwrap();
-        count += 1;
-    }
-    assert_eq!(count, 4);
+    assert_eq!(cells.len(), 4);
 }
 
 // One test per kind, so the harness runs the 28 cells side by side.
