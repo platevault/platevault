@@ -145,7 +145,7 @@ fn pinned_input(state: &PinState) -> Option<InputRef> {
 
 fn suggested_input(state: &PinState) -> Option<InputRef> {
     match state {
-        PinState::Suggested { target } => Some(target.input),
+        PinState::Suggested { target, .. } => Some(target.input),
         _ => None,
     }
 }

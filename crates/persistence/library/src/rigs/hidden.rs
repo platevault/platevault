@@ -50,22 +50,16 @@ impl Catalog {
             return Err(LibraryError::invalid_field("value", "the FILTER value is empty"));
         }
         let stamp = now()?;
-        write_txn!(self, |conn| {
-            load_equipment(conn, equipment_id).await?;
-            let query = if hidden {
-                "INSERT INTO rig_hidden_filters (equipment_id, value, hidden_at) \
-                 VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING"
-            } else {
-                "DELETE FROM rig_hidden_filters WHERE equipment_id = ?1 AND value = ?2"
-            };
-            let done = sqlx::query(query)
-                .bind(equipment_id.to_string())
-                .bind(&value)
-                .bind(&stamp)
-                .execute(&mut *conn)
-                .await?;
-            Ok(done.rows_affected() > 0)
-        })
+        audited_write!(
+            self,
+            &crate::settings_audit::EQUIPMENT,
+            crate::settings_audit::equipment_snapshot,
+            |conn| {
+                load_equipment(conn, equipment_id).await?;
+                let done = write_hidden(conn, equipment_id, &value, hidden, &stamp).await?;
+                Ok(done)
+            }
+        )
     }
 
     /// Hide or show several FILTER values on one rig in one transaction.
@@ -92,33 +86,49 @@ impl Catalog {
             trimmed.push(value);
         }
         let stamp = now()?;
-        write_txn!(self, |conn| {
-            load_equipment(conn, equipment_id).await?;
-            let mut changed = Vec::new();
-            for value in trimmed {
-                let query = if hidden {
-                    "INSERT INTO rig_hidden_filters (equipment_id, value, hidden_at) \
-                     VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING"
-                } else {
-                    "DELETE FROM rig_hidden_filters WHERE equipment_id = ?1 AND value = ?2"
-                };
-                let done = sqlx::query(query)
-                    .bind(equipment_id.to_string())
-                    .bind(&value)
-                    .bind(&stamp)
-                    .execute(&mut *conn)
-                    .await?;
-                if done.rows_affected() > 0 {
-                    changed.push(value);
-                } else if strict {
-                    return Err(LibraryError::Conflict {
-                        id: equipment_id,
-                        current: 0,
-                        successors: Vec::new(),
-                    });
+        audited_write!(
+            self,
+            &crate::settings_audit::EQUIPMENT,
+            crate::settings_audit::equipment_snapshot,
+            |conn| {
+                load_equipment(conn, equipment_id).await?;
+                let mut changed = Vec::new();
+                for value in trimmed {
+                    if write_hidden(conn, equipment_id, &value, hidden, &stamp).await? {
+                        changed.push(value);
+                    } else if strict {
+                        return Err(LibraryError::Conflict {
+                            id: equipment_id,
+                            current: 0,
+                            successors: Vec::new(),
+                        });
+                    }
                 }
+                Ok(changed)
             }
-            Ok(changed)
-        })
+        )
     }
+}
+
+/// Hide or show one value inside the caller's transaction; whether a row changed.
+async fn write_hidden(
+    conn: &mut SqliteConnection,
+    equipment_id: Uuid,
+    value: &str,
+    hidden: bool,
+    stamp: &str,
+) -> Result<bool> {
+    let query = if hidden {
+        "INSERT INTO rig_hidden_filters (equipment_id, value, hidden_at) \
+         VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING"
+    } else {
+        "DELETE FROM rig_hidden_filters WHERE equipment_id = ?1 AND value = ?2"
+    };
+    let done = sqlx::query(query)
+        .bind(equipment_id.to_string())
+        .bind(value)
+        .bind(stamp)
+        .execute(conn)
+        .await?;
+    Ok(done.rows_affected() > 0)
 }

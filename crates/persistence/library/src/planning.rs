@@ -10,11 +10,11 @@
 //! transaction. Windows and upcoming reminders are never stored here.
 
 use platevault_model::{
-    validate_lead_minutes, BlockReason, DefaultSiteSaved, DeliveryState, LibraryError,
-    LibraryPlanCriteria, MoonAvoidance, ObservingSite, PlanRecord, PlanningSettings, PlanningSites,
-    ReminderCriteria, ReminderDelivery, ReminderLeadTime, ReminderSubscription, Revision,
-    SiteInput, SiteRemoved, SiteSaved, SubscriptionState, WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
-    MISSED_WHILE_CLOSED,
+    validate_lead_minutes, ActivityChange, ActivityOperation, ActivitySubject, BlockReason,
+    DefaultSiteSaved, DeliveryState, LibraryError, LibraryPlanCriteria, MoonAvoidance,
+    ObservingSite, PlanRecord, PlanningSettings, PlanningSites, ReminderCriteria, ReminderDelivery,
+    ReminderLeadTime, ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved,
+    SubscriptionState, WindowKey, DEFAULT_REMINDER_LEAD_MINUTES, MISSED_WHILE_CLOSED,
 };
 use std::collections::BTreeMap;
 
@@ -26,6 +26,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{Date, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
+use super::settings_activity::{insert_settings_edit, SettingsAttempt, SETTINGS_SUBJECT};
 use super::{
     conflict, db_revision, load_target, next_revision, now, parse_uuid, plan_criteria, revision,
     Catalog, Result, MAX_PAGE,
@@ -143,37 +144,43 @@ impl Catalog {
     ) -> Result<SiteSaved> {
         input.validate()?;
         let name = input.name.trim();
-        let saved = write_txn!(self, |conn| {
-            let current: Option<i64> = match id {
-                Some(id) => {
-                    let current =
-                        sqlx::query_scalar("SELECT revision FROM observing_sites WHERE id = ?1")
-                            .bind(id.to_string())
-                            .fetch_optional(&mut *conn)
-                            .await?;
-                    if current.is_none() {
-                        return Err(LibraryError::NotFound(format!("site {id}")));
+        let saved = audited_write!(
+            self,
+            &crate::settings_audit::SITES,
+            crate::settings_audit::sites_snapshot,
+            |conn| {
+                let current: Option<i64> = match id {
+                    Some(id) => {
+                        let current = sqlx::query_scalar(
+                            "SELECT revision FROM observing_sites WHERE id = ?1",
+                        )
+                        .bind(id.to_string())
+                        .fetch_optional(&mut *conn)
+                        .await?;
+                        if current.is_none() {
+                            return Err(LibraryError::NotFound(format!("site {id}")));
+                        }
+                        current
                     }
-                    current
+                    None => None,
+                };
+                let id = id.unwrap_or_else(Uuid::new_v4);
+                let next = next_revision(id, current, expected, "site")?;
+                let holder: Option<String> = sqlx::query_scalar(
+                    "SELECT id FROM observing_sites WHERE name = ?1 AND id != ?2",
+                )
+                .bind(name)
+                .bind(id.to_string())
+                .fetch_optional(&mut *conn)
+                .await?;
+                if let Some(holder) = holder {
+                    return Err(LibraryError::invalid_field(
+                        "name",
+                        format!("name {name:?} already names site {holder}"),
+                    ));
                 }
-                None => None,
-            };
-            let id = id.unwrap_or_else(Uuid::new_v4);
-            let next = next_revision(id, current, expected, "site")?;
-            let holder: Option<String> =
-                sqlx::query_scalar("SELECT id FROM observing_sites WHERE name = ?1 AND id != ?2")
-                    .bind(name)
-                    .bind(id.to_string())
-                    .fetch_optional(&mut *conn)
-                    .await?;
-            if let Some(holder) = holder {
-                return Err(LibraryError::invalid_field(
-                    "name",
-                    format!("name {name:?} already names site {holder}"),
-                ));
-            }
-            let at = now()?;
-            sqlx::query(
+                let at = now()?;
+                sqlx::query(
                 "INSERT INTO observing_sites (id, name, latitude_deg, longitude_deg, elevation_m, \
                  time_zone, obstruction_floor_deg, revision, created_at, updated_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, 0), ?8, ?9, ?9) \
@@ -194,13 +201,14 @@ impl Catalog {
             .bind(&at)
             .execute(&mut *conn)
             .await?;
-            let needs_reconfirmation = if next > 1 {
-                reconfirm(conn, Reconfirm::OnSite(id), &at).await?
-            } else {
-                Vec::new()
-            };
-            SiteSaved { site: load_site(conn, id).await?, needs_reconfirmation }
-        });
+                let needs_reconfirmation = if next > 1 {
+                    reconfirm(conn, Reconfirm::OnSite(id), &at).await?
+                } else {
+                    Vec::new()
+                };
+                SiteSaved { site: load_site(conn, id).await?, needs_reconfirmation }
+            }
+        );
         Ok(saved)
     }
 
@@ -263,34 +271,39 @@ impl Catalog {
         site: Option<Uuid>,
         expected: Revision,
     ) -> Result<DefaultSiteSaved> {
-        let saved = write_txn!(self, |conn| {
-            let settings = load_settings(conn).await?;
-            if settings.revision != expected {
-                return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
-            }
-            if let Some(site) = site {
-                load_site(conn, site).await?;
-            }
-            let next = settings.revision + 1;
-            let at = now()?;
-            sqlx::query(
-                "INSERT INTO planning_settings (id, default_site_id, revision, updated_at) \
+        let saved = audited_write!(
+            self,
+            &crate::settings_audit::SITES,
+            crate::settings_audit::sites_snapshot,
+            |conn| {
+                let settings = load_settings(conn).await?;
+                if settings.revision != expected {
+                    return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
+                }
+                if let Some(site) = site {
+                    load_site(conn, site).await?;
+                }
+                let next = settings.revision + 1;
+                let at = now()?;
+                sqlx::query(
+                    "INSERT INTO planning_settings (id, default_site_id, revision, updated_at) \
                  VALUES (1, ?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET \
                  default_site_id = excluded.default_site_id, revision = excluded.revision, \
                  updated_at = excluded.updated_at",
-            )
-            .bind(site.map(|site| site.to_string()))
-            .bind(db_revision(next)?)
-            .bind(&at)
-            .execute(&mut *conn)
-            .await?;
-            let scope = site.map_or(Reconfirm::All, Reconfirm::OffSite);
-            let needs_reconfirmation = reconfirm(conn, scope, &at).await?;
-            DefaultSiteSaved {
-                settings: PlanningSettings { default_site_id: site, revision: next },
-                needs_reconfirmation,
+                )
+                .bind(site.map(|site| site.to_string()))
+                .bind(db_revision(next)?)
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+                let scope = site.map_or(Reconfirm::All, Reconfirm::OffSite);
+                let needs_reconfirmation = reconfirm(conn, scope, &at).await?;
+                DefaultSiteSaved {
+                    settings: PlanningSettings { default_site_id: site, revision: next },
+                    needs_reconfirmation,
+                }
             }
-        });
+        );
         Ok(saved)
     }
 
@@ -323,63 +336,68 @@ impl Catalog {
         expected_settings: Revision,
         expected_next_default: Option<Uuid>,
     ) -> Result<SiteRemoved> {
-        let removed = write_txn!(self, |conn| {
-            let site = load_site(conn, id).await?;
-            if site.revision != expected {
-                return Err(conflict(id, site.revision));
-            }
-            let settings = load_settings(conn).await?;
-            if settings.revision != expected_settings {
-                return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
-            }
-            let referenced: i64 = sqlx::query_scalar(
-                "SELECT (SELECT count(*) FROM reminder_subscriptions WHERE site_id = ?1) + \
-                 (SELECT count(*) FROM reminder_deliveries WHERE site_id = ?1)",
-            )
-            .bind(id.to_string())
-            .fetch_one(&mut *conn)
-            .await?;
-            if referenced > 0 {
-                return Err(LibraryError::invalid_field(
-                    "site",
-                    format!("site {id} is named by {referenced} reminder records"),
-                ));
-            }
-            let at = now()?;
-            let was_default = settings.default_site_id == Some(id);
-            let (settings, needs_reconfirmation) = if was_default {
-                let next_default: Option<String> = sqlx::query_scalar(
-                    "SELECT id FROM observing_sites WHERE id != ?1 ORDER BY name, id LIMIT 1",
-                )
-                .bind(id.to_string())
-                .fetch_optional(&mut *conn)
-                .await?;
-                let next_default = next_default.as_deref().map(parse_uuid).transpose()?;
-                if next_default != expected_next_default {
+        let removed = audited_write!(
+            self,
+            &crate::settings_audit::SITES,
+            crate::settings_audit::sites_snapshot,
+            |conn| {
+                let site = load_site(conn, id).await?;
+                if site.revision != expected {
+                    return Err(conflict(id, site.revision));
+                }
+                let settings = load_settings(conn).await?;
+                if settings.revision != expected_settings {
                     return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
                 }
-                let next = settings.revision + 1;
-                sqlx::query(
-                    "UPDATE planning_settings SET default_site_id = ?1, revision = ?2, \
-                     updated_at = ?3 WHERE id = 1",
+                let referenced: i64 = sqlx::query_scalar(
+                    "SELECT (SELECT count(*) FROM reminder_subscriptions WHERE site_id = ?1) + \
+                 (SELECT count(*) FROM reminder_deliveries WHERE site_id = ?1)",
                 )
-                .bind(next_default.map(|site| site.to_string()))
-                .bind(db_revision(next)?)
-                .bind(&at)
-                .execute(&mut *conn)
-                .await?;
-                let scope = next_default.map_or(Reconfirm::All, Reconfirm::OffSite);
-                let moved = reconfirm(conn, scope, &at).await?;
-                (PlanningSettings { default_site_id: next_default, revision: next }, moved)
-            } else {
-                (settings, Vec::new())
-            };
-            sqlx::query("DELETE FROM observing_sites WHERE id = ?1")
                 .bind(id.to_string())
-                .execute(&mut *conn)
+                .fetch_one(&mut *conn)
                 .await?;
-            SiteRemoved { site_id: id, settings, needs_reconfirmation }
-        });
+                if referenced > 0 {
+                    return Err(LibraryError::invalid_field(
+                        "site",
+                        format!("site {id} is named by {referenced} reminder records"),
+                    ));
+                }
+                let at = now()?;
+                let was_default = settings.default_site_id == Some(id);
+                let (settings, needs_reconfirmation) = if was_default {
+                    let next_default: Option<String> = sqlx::query_scalar(
+                        "SELECT id FROM observing_sites WHERE id != ?1 ORDER BY name, id LIMIT 1",
+                    )
+                    .bind(id.to_string())
+                    .fetch_optional(&mut *conn)
+                    .await?;
+                    let next_default = next_default.as_deref().map(parse_uuid).transpose()?;
+                    if next_default != expected_next_default {
+                        return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
+                    }
+                    let next = settings.revision + 1;
+                    sqlx::query(
+                        "UPDATE planning_settings SET default_site_id = ?1, revision = ?2, \
+                     updated_at = ?3 WHERE id = 1",
+                    )
+                    .bind(next_default.map(|site| site.to_string()))
+                    .bind(db_revision(next)?)
+                    .bind(&at)
+                    .execute(&mut *conn)
+                    .await?;
+                    let scope = next_default.map_or(Reconfirm::All, Reconfirm::OffSite);
+                    let moved = reconfirm(conn, scope, &at).await?;
+                    (PlanningSettings { default_site_id: next_default, revision: next }, moved)
+                } else {
+                    (settings, Vec::new())
+                };
+                sqlx::query("DELETE FROM observing_sites WHERE id = ?1")
+                    .bind(id.to_string())
+                    .execute(&mut *conn)
+                    .await?;
+                SiteRemoved { site_id: id, settings, needs_reconfirmation }
+            }
+        );
         Ok(removed)
     }
 
@@ -422,24 +440,48 @@ impl Catalog {
         lead_minutes: u32,
     ) -> Result<ReminderLeadTime> {
         validate_lead_minutes(lead_minutes)?;
+        let saved = audited_write!(
+            self,
+            &crate::settings_audit::REMINDER_LEAD_TIME,
+            crate::settings_audit::reminder_snapshot,
+            |conn| write_lead_time(conn, expected, lead_minutes).await?.1
+        );
+        Ok(saved)
+    }
+
+    /// [`Self::save_reminder_lead_time`] that also records the edit for
+    /// Activity in the same transaction, with the lead time stored before it
+    /// read inside it. An edit that cannot be recorded is not saved; a save
+    /// that leaves the lead time as it was records nothing. The caller
+    /// announces the returned row after this commit.
+    ///
+    /// # Errors
+    /// As [`Self::save_reminder_lead_time`]; `PersistenceFailure` also when
+    /// the edit cannot be recorded, and then nothing is stored.
+    pub async fn save_reminder_lead_time_recorded(
+        &self,
+        expected: Revision,
+        lead_minutes: u32,
+        attempt: &SettingsAttempt,
+    ) -> Result<(ReminderLeadTime, Option<ActivityOperation>)> {
+        validate_lead_minutes(lead_minutes)?;
+        let subject = ActivitySubject {
+            kind: SETTINGS_SUBJECT.into(),
+            id: attempt.subject_id,
+            label: attempt.label.clone(),
+        };
         let saved = write_txn!(self, |conn| {
-            let current = load_lead_time(conn).await?.revision;
-            if current != expected {
-                return Err(conflict(REMINDER_LEAD_TIME_ID, current));
-            }
-            let next = current + 1;
-            sqlx::query(
-                "INSERT INTO reminder_lead_time (id, lead_minutes, revision, updated_at) \
-                 VALUES (1, ?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET \
-                 lead_minutes = excluded.lead_minutes, revision = excluded.revision, \
-                 updated_at = excluded.updated_at",
-            )
-            .bind(i64::from(lead_minutes))
-            .bind(db_revision(next)?)
-            .bind(now()?)
-            .execute(&mut *conn)
-            .await?;
-            ReminderLeadTime { lead_minutes, revision: next }
+            let (before, saved) = write_lead_time(conn, expected, lead_minutes).await?;
+            let row = if before == lead_minutes {
+                None
+            } else {
+                let change = ActivityChange {
+                    before: serde_json::json!({ "leadMinutes": before }).to_string(),
+                    after: serde_json::json!({ "leadMinutes": lead_minutes }).to_string(),
+                };
+                Some(insert_settings_edit(conn, &attempt.action, subject, change).await?)
+            };
+            (saved, row)
         });
         Ok(saved)
     }
@@ -1007,7 +1049,7 @@ where
     Ok(CalendarInputs { site, criteria, planning })
 }
 
-async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettings> {
+pub async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettings> {
     let row = sqlx::query("SELECT default_site_id, revision FROM planning_settings WHERE id = 1")
         .fetch_optional(&mut *conn)
         .await?;
@@ -1033,7 +1075,33 @@ pub async fn upgrade_from_31(conn: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
-async fn load_lead_time(conn: &mut SqliteConnection) -> Result<ReminderLeadTime> {
+// Store `lead_minutes` over revision `expected`, returning the lead time it
+// replaced and the new record.
+async fn write_lead_time(
+    conn: &mut SqliteConnection,
+    expected: Revision,
+    lead_minutes: u32,
+) -> Result<(u32, ReminderLeadTime)> {
+    let stored = load_lead_time(conn).await?;
+    if stored.revision != expected {
+        return Err(conflict(REMINDER_LEAD_TIME_ID, stored.revision));
+    }
+    let next = stored.revision + 1;
+    sqlx::query(
+        "INSERT INTO reminder_lead_time (id, lead_minutes, revision, updated_at) \
+         VALUES (1, ?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET \
+         lead_minutes = excluded.lead_minutes, revision = excluded.revision, \
+         updated_at = excluded.updated_at",
+    )
+    .bind(i64::from(lead_minutes))
+    .bind(db_revision(next)?)
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
+    Ok((stored.lead_minutes, ReminderLeadTime { lead_minutes, revision: next }))
+}
+
+pub async fn load_lead_time(conn: &mut SqliteConnection) -> Result<ReminderLeadTime> {
     let row = sqlx::query("SELECT lead_minutes, revision FROM reminder_lead_time WHERE id = 1")
         .fetch_optional(&mut *conn)
         .await?;
