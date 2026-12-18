@@ -72,7 +72,7 @@ function kindOf(choice: KindChoice, label: string, was: OutputKind | null): Outp
 
 
 function stateText(m: Messages, file: OutputObservation_Serialize): string {
-  return file.state === "settling" ? m.output_refused_writing() : file.state === "unreadable" ? m.status_unreadable() : m.output_settled()
+  return file.state === "settling" ? m.import_phase_settling() : file.state === "unreadable" ? m.status_unreadable() : m.output_settled()
 }
 
 /**

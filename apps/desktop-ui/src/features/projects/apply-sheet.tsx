@@ -41,7 +41,7 @@ import { gateReducer, type Gate, openGate } from "./apply-gate"
 import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeText, fieldText, pendingGroupName, plannedFrames, sourceText, staleDiff, type StaleReason, staleSessions, staleText } from "./apply-words"
 import { applyPreviewQuery, inputsQuery, missingInputs, type ProjectHeader, projectWrite } from "./queries"
 import { PreviousTable } from "./previous-panel"
-import { modeText, pathText } from "./words"
+import { footprintText, modeText, pathText } from "./words"
 import { componentsKey, pathComponents, pathKey, samePath, textWire } from "@/lib/native-path"
 
 /** The sheet's two reads differ in what Apply would do. */
@@ -556,12 +556,6 @@ function spaceItems(m: Messages, preview: ApplyPreview_Serialize) {
     { label: m.apply_sheet_peak_space(), value: formatBytes(peak) },
     { label: m.run_check_space(), value: freeText },
   ]
-}
-
-function footprintText(m: Messages, footprint: ApplyPreview_Serialize["footprint"]): string {
-  if (footprint.frames === 0) return m.view_footprint_links_only()
-  const cloned = footprint.cloned === 0 ? "" : footprint.cloned === footprint.frames ? ` ${m.view_footprint_cloned()}` : ` ${m.view_footprint_some_cloned({ count: footprint.cloned, n: formatCount(footprint.cloned) })}`
-  return `${m.view_footprint_copied({ count: footprint.frames, n: formatCount(footprint.frames) })} · ${formatBytes(footprint.bytes)}${cloned}`
 }
 
 /**
