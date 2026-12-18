@@ -276,17 +276,22 @@ trap 'rm -rf "$eval_dir"' EXIT
 cat >"$eval_dir/guard.yml" <<'YAML'
 jobs:
   plain:
+    needs: [changes]
     if: needs.changes.outputs.rust == 'true'
   guarded:
+    needs: [changes]
     if: ${{ !cancelled() && needs.changes.outputs.rust == 'true' }}
   guarded-folded:
+    needs: [changes]
     if: >-
       ${{ !cancelled()
       && needs.changes.result == 'success'
       && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true') }}
   cancelled-not-leading:
+    needs: [changes]
     if: ${{ needs.changes.outputs.rust == 'true' && !cancelled() }}
   cancelled-or:
+    needs: [changes]
     if: ${{ !cancelled() || needs.changes.outputs.rust == 'true' }}
 YAML
 eval_case() { # name want-for-rust=true want-for-rust=false job
@@ -305,6 +310,34 @@ eval_case "leading !cancelled() && is stripped" true false guarded
 eval_case "folded guard with the changes result and a group" true false guarded-folded
 eval_case "!cancelled() that is not leading is left out" "" "" cancelled-not-leading
 eval_case "!cancelled() under || is left out" "" "" cancelled-or
+
+# Every routed job must run when its selector failed or was skipped, exactly as when it
+# succeeded: its `if:` reads no selector result and has no implicit success().
+routed_jobs="rust-guards:light contracts-drift:light frontend-lint:light frontend-typecheck:light release-scripts:light rust-tests:heavy"
+routed_eval() { # rust-lane selector-result -> "job<TAB>value" for the routed jobs
+  python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml "rust=$1" frontend=true scripts=true \
+    spec_contracts=true all_files=docs/a.md "result.select-runner-light=$2" "result.select-runner-heavy=$2" \
+    | grep -E "^($(echo "$routed_jobs" | sed -E 's/:[a-z]+//g; s/ /|/g'))	"
+}
+for rust in true false; do
+  base=$(routed_eval "$rust" success)
+  for result in failure skipped; do
+    if [ "$(routed_eval "$rust" "$result")" = "$base" ]; then
+      echo "ok   routed jobs ignore a $result selector (rust=$rust)"
+    else
+      echo "FAIL: a $result selector changes a routed job's if: (rust=$rust)"
+      fail=1
+    fi
+  done
+done
+seen_true=$(routed_eval true success; routed_eval false success)
+for pair in $routed_jobs; do
+  job=${pair%%:*}
+  if ! grep -q "^$job	true" <<<"$seen_true"; then
+    echo "FAIL: routed job $job is never true in the selector check, so it was not covered"
+    fail=1
+  fi
+done
 
 # rust-selection sits behind rust-tests, which sits behind select-runner-heavy. It runs
 # when the shards passed (whatever the selector did, see the upstream check below) and
@@ -406,6 +439,9 @@ else
   echo "FAIL: gate-if-eval treats an undeclared needs.<job>.result as success (got '$stale')"
   fail=1
 fi
+# A routed job is reverted to a literal runner, so its routing is off on every event.
+routing_mutant "frontend-typecheck reverted to a literal runs-on" frontend-typecheck \
+  're.sub(r"(?m)^    runs-on: \$\{\{.*$", "    runs-on: ubuntu-latest", body, count=1)'
 # A routed job loses its `if:` altogether.
 routing_mutant "if: removed from a routed job" rust-tests \
   're.sub(r"(?ms)^    if: .*?(?=^    [a-z-]+:)", "", body, count=1)'
