@@ -211,7 +211,7 @@ async fn basis_lights(library: &Library, project: Uuid) -> usize {
 /// matching dark. The warning is not a goal and assigns nothing.
 #[tokio::test]
 async fn exposure_mismatch_warns_per_subject_and_channel() {
-    let HaWorld { library, project, target, rig, .. } = ha_world().await;
+    let HaWorld { _temp, library, project, target, rig, .. } = ha_world().await;
     let progress = library.project_progress(project.id).await.unwrap();
 
     assert_eq!(progress.project_id, project.id);
@@ -229,7 +229,7 @@ async fn exposure_mismatch_warns_per_subject_and_channel() {
 /// only when the sessions leave.
 #[tokio::test]
 async fn exposure_mismatch_survives_subject_removal() {
-    let HaWorld { library, project, target, rig, sessions, .. } = ha_world().await;
+    let HaWorld { _temp, library, project, target, rig, sessions, .. } = ha_world().await;
     let catalog = library.catalog();
     let revision = catalog.project(project.id).await.unwrap().revision;
     catalog.set_project_subjects(project.id, revision, &[]).await.unwrap();
@@ -248,7 +248,7 @@ async fn exposure_mismatch_survives_subject_removal() {
 /// held lights on the Target they joined on; the new subject gets none.
 #[tokio::test]
 async fn exposure_mismatch_survives_re_pointing() {
-    let HaWorld { library, project, target, rig, .. } = ha_world().await;
+    let HaWorld { _temp, library, project, target, rig, .. } = ha_world().await;
     let catalog = library.catalog();
     let mut other = ngc7000();
     other.designation = "IC 5070".into();
@@ -269,7 +269,7 @@ async fn exposure_mismatch_survives_re_pointing() {
 /// on that rig.
 #[tokio::test]
 async fn exposure_mismatch_survives_rig_removal() {
-    let HaWorld { library, project, target, rig, .. } = ha_world().await;
+    let HaWorld { _temp, library, project, target, rig, .. } = ha_world().await;
     let catalog = library.catalog();
     let revision = catalog.project(project.id).await.unwrap().revision;
     catalog.set_project_rigs(project.id, revision, &[]).await.unwrap();
