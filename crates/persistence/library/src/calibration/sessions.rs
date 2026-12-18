@@ -29,10 +29,10 @@ use platevault_model::{
     CalibrationInputUse, CalibrationNeed, CalibrationRules, Camera, CameraBasis, CameraLink,
     CameraResolution, CaptureEvidence, CaptureKey, DeclineOrigin, InputForm, InputKind, InputRef,
     LibraryError, LibraryErrorCode, LightRig, MasterRefusal, MasterRefusalReason, MatchCamera,
-    MatchCaution, MatchOffer,
-    ObservationFingerprint, PendingChange, PinHealth, PinOrigin, PinState, PinTarget, PinnedFile,
-    ProcessingMasterOffer, ProjectBasis, ProjectLifecycle, Revision, SessionCalibration,
-    SessionCalibrationStatus, SessionInput, SessionLight, SessionNeeds, WorkflowSettings,
+    MatchCaution, MatchOffer, ObservationFingerprint, PendingChange, PinHealth, PinOrigin,
+    PinState, PinTarget, PinnedFile, ProcessingMasterOffer, ProjectBasis, ProjectLifecycle,
+    Revision, SessionCalibration, SessionCalibrationStatus, SessionInput, SessionLight,
+    SessionNeeds, WorkflowSettings,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
