@@ -1480,6 +1480,11 @@ async fn create_stamps_the_kept_source_representative() {
 /// claim against the current resolutions (`sessions-groups-proposals.md:663-669`
 /// guards evidence at submission) and stores nothing; each other contradiction
 /// is refused the same way, and a claim of `unknown` is not checked.
+///
+/// Review r4: the check reads the stored FR-090 outcome (same camera, same
+/// optical profile, severity not `red`) and compares no focal lengths, so a
+/// 505 mm session on the 500 mm session's profile (`normal` or `yellow`) is
+/// created. A pair on one profile is compatible whatever the focal readings.
 #[tokio::test]
 #[allow(clippy::many_single_char_names)]
 async fn create_refuses_a_compatible_claim_the_current_equipment_contradicts() {
@@ -1488,7 +1493,14 @@ async fn create_refuses_a_compatible_claim_the_current_equipment_contradicts() {
         Same,
         Unknown,
         FocalAndRed,
-        Focal,
+        /// 500 vs 505 mm, same camera and profile, `normal`.
+        Near,
+        /// 500 vs 525 mm: exactly 5% from the representative, `normal`.
+        FivePercent,
+        /// Review band (FR-090 above 5% through 10%): `yellow` is not `red`.
+        Yellow,
+        /// 900 mm on the same profile at `normal`: the stored outcome rules.
+        FarSameProfile,
         Red,
         Camera,
         Profile,
@@ -1502,7 +1514,10 @@ async fn create_refuses_a_compatible_claim_the_current_equipment_contradicts() {
         Change::Same,
         Change::Unknown,
         Change::FocalAndRed,
-        Change::Focal,
+        Change::Near,
+        Change::FivePercent,
+        Change::Yellow,
+        Change::FarSameProfile,
         Change::Red,
         Change::Camera,
         Change::Profile,
@@ -1526,7 +1541,10 @@ async fn create_refuses_a_compatible_claim_the_current_equipment_contradicts() {
         match change {
             Change::Same | Change::NoHead => {}
             Change::Unknown | Change::FocalAndRed => equip(&w, &b.session, k, 900, "red").await,
-            Change::Focal => equip(&w, &b.session, k, 900, "normal").await,
+            Change::Near => equip(&w, &b.session, k, 505, "normal").await,
+            Change::FivePercent => equip(&w, &b.session, k, 525, "normal").await,
+            Change::Yellow => equip(&w, &b.session, k, 540, "yellow").await,
+            Change::FarSameProfile => equip(&w, &b.session, k, 900, "normal").await,
             Change::Red => equip(&w, &b.session, k, 500, "red").await,
             Change::Camera => equip(&w, &b.session, (other.0, k.1), 500, "normal").await,
             Change::Profile => equip(&w, &b.session, (k.0, other.1), 500, "normal").await,
@@ -1538,7 +1556,15 @@ async fn create_refuses_a_compatible_claim_the_current_equipment_contradicts() {
             one(&w, "SELECT COUNT(*) FROM relation_evidence").await,
         );
         let result = relation_proposal_manual_create(w.db.pool(), &actor(), &parse(req)).await;
-        if matches!(change, Change::Same | Change::Unknown) {
+        if matches!(
+            change,
+            Change::Same
+                | Change::Unknown
+                | Change::Near
+                | Change::FivePercent
+                | Change::Yellow
+                | Change::FarSameProfile
+        ) {
             result.unwrap();
             continue;
         }

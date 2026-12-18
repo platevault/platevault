@@ -154,14 +154,21 @@ pub fn rotation_ranges(
 /// equipment resolutions of `reference` (the kept representative, or the
 /// first member when the kind keeps none) and every other session the
 /// accepted revision holds (`compared`: the proposed members and, for
-/// `panel_add`, the kept source members): each has a head
-/// with a camera, an optical profile and a focal length, all equal to the
-/// reference's, and none is `red`. Refuses with `validation.request_invalid`
-/// on `evidence.equipment`.
+/// `panel_add`, the kept source members): each has a head with a camera and
+/// an optical profile, both equal to the reference's, and none is `red`.
+/// Refuses with `validation.request_invalid` on `evidence.equipment`.
 ///
-/// shortcut: compatibility is exact equality of camera, optical profile and
-/// focal length; a tolerance belongs in the matching settings once they
-/// carry one.
+/// The focal length is not compared here. FR-090 (`spec.md:480-485`) already
+/// folds a reading within 5% of the immutable profile representative into the
+/// same optical profile; the head's `optical_profile_row_id` and
+/// `comparison_severity` record that outcome, and FR-021 (`spec.md:318-320`)
+/// asks only for compatible equipment, so a 500 mm and a 505 mm session on
+/// one profile are compatible. Only `red` marks a pair incompatible: `yellow`
+/// (review) does not.
+///
+/// shortcut: this reads the stored FR-090 outcome and does not recompute it
+/// from the focal lengths; no such resolver is in the tree yet. When it
+/// lands, it owns the tolerance and this guard needs no change.
 pub async fn equipment_claim(
     conn: &mut SqliteConnection,
     reference: i64,
@@ -173,7 +180,6 @@ pub async fn equipment_claim(
     };
     if basis.camera_row_id.is_none()
         || basis.optical_profile_row_id.is_none()
-        || basis.focal_length_um.is_none()
         || basis.comparison_severity == "red"
     {
         return contradicted();
@@ -183,7 +189,6 @@ pub async fn equipment_claim(
         let Some(facts) = facts else { return contradicted() };
         if facts.camera_row_id != basis.camera_row_id
             || facts.optical_profile_row_id != basis.optical_profile_row_id
-            || facts.focal_length_um != basis.focal_length_um
             || facts.comparison_severity == "red"
         {
             return contradicted();
