@@ -7353,6 +7353,8 @@ export type ManualRelationCreateRequest_Deserialize = {
 	proposedLineage: BoundedList<ProposedLineage> | null,
 	targetScope: ManualTargetScope,
 	evidence: RelationEvidence_Deserialize,
+	/**  The `MatchingSettings.revision` the caller measured `evidence` under. */
+	expectedMatchingSettingsRevision: number,
 	reviewReason: NonBlankSafeText,
 	mutationContext: MutationContext_Deserialize,
 };
@@ -7366,6 +7368,8 @@ export type ManualRelationCreateRequest_Serialize = {
 	proposedLineage?: BoundedList<ProposedLineage> | null,
 	targetScope: ManualTargetScope,
 	evidence: RelationEvidence_Serialize,
+	/**  The `MatchingSettings.revision` the caller measured `evidence` under. */
+	expectedMatchingSettingsRevision: number,
 	reviewReason: NonBlankSafeText,
 	mutationContext: MutationContext_Serialize,
 };
