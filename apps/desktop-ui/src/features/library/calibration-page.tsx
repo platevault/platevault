@@ -1,0 +1,228 @@
+/**
+ * Calibration (068 CAL-FR-03; J11 S6): the adopted masters in one list, the
+ * open master's detail docked beside it. The detail names the master, the
+ * sessions that use it, and lists the light sessions with the master each
+ * carries for its kind, so a mis-assigned master is replaced from the right
+ * master's page: Assign writes `calibration_reassign` at the session's
+ * calibration generation, and the replaced pin leaves that session. A hard
+ * mismatch is refused by the library with its reason. A master offered with
+ * cautions is reviewed first, as on the session page, and written with the
+ * cautions the review showed; cautions that changed since are shown again.
+ *
+ * Remove clears a pin outright (`calibration_unassign`): the kind returns to
+ * no input assigned. The Current column names a pin only; a suggestion, a
+ * No, a wait and a failed read each read as themselves.
+ *
+ * `?master=` opens one master. Masters and sessions are read page by page
+ * until a short page, so a library past one page is listed whole. shortcut:
+ * the assignment list reads each session's admission (one read per
+ * session), since the library has no "used by" read; move it behind one
+ * when it does.
+ */
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useNavigate, useSearch } from "@tanstack/react-router"
+import { useRef, useState } from "react"
+import { SlidersHorizontal } from "lucide-react"
+import { type ActionResult, type CalibrationInputSummary_Serialize, type InputKind, type InputRef, library, type MatchOffer_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
+import { libraryQuery } from "@/api/query"
+import { useMessages } from "@/app/preferences"
+import type { Action, Column } from "@/components/app/contracts"
+import { KeyValueList } from "@/components/app/data"
+import { BoxTable } from "@/components/app/box"
+import { EmptyState } from "@/components/app/feedback"
+import { Section } from "@/components/app/page"
+import { StatusBadge } from "@/components/app/status"
+import { type CalibrationChoiceRow, type Reviewing, ReviewPick } from "@/components/domain/calibration-choices"
+import { cautionKey } from "@/components/domain/calibration-from-library"
+import { keyParts, sessionLabel } from "@/components/domain/session-label"
+import { ListPage } from "@/components/templates/list-page"
+import { formatCount } from "@/lib/format"
+import { type Messages, msg, verbatim } from "@/lib/i18n"
+import { readError } from "./parts"
+import { admissionQuery, allMastersQuery, allSessionsQuery, homeWrite } from "./queries"
+import { goneOffer, inputKey, offerChoices } from "./session-calibration"
+
+type Master = CalibrationInputSummary_Serialize
+
+/** The master's file name; the id stands in while the library records no origin. */
+function masterName(master: Master): string {
+  const path = master.provenance?.origin.relativePath.display
+  const name = path?.split(/[\\/]/).filter(Boolean).at(-1)
+  return name ?? (master.input.form === "master" ? master.input.masterId : "")
+}
+
+const masterId = (master: Master) => (master.input.form === "master" ? master.input.masterId : "")
+
+function kindLabel(m: Messages, kind: InputKind): string {
+  return kind === "dark" ? m.calibration_kind_dark() : kind === "flat" ? m.calibration_kind_flat() : m.calibration_kind_bias()
+}
+
+function availabilityValue(a: Master["state"]["availability"]) {
+  return a === "available" ? "online" : a === "retired" ? "retired" : a === "missing" ? "absent" : a === "offline" ? "offline" : "unreadable"
+}
+
+export function CalibrationPage() {
+  const m = useMessages()
+  const navigate = useNavigate()
+  const search = useSearch({ strict: false }) as { master?: string }
+  const client = useQueryClient()
+  const masters = useQuery(allMastersQuery(client))
+  const [query, setQuery] = useState("")
+  const all = (masters.data ?? []).filter((row) => row.input.form === "master")
+  const rows = all.filter((row) => masterName(row).toLowerCase().includes(query.trim().toLowerCase()))
+  const open = rows.find((row) => masterId(row) === search.master)
+  const setMaster = (id: string | undefined) => void navigate({ to: "/calibration", search: id ? { master: id } : {}, replace: true })
+  const columns: Column<Master>[] = [
+    { id: "master", header: m.calibration_master(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: masterName, cell: masterName },
+    { id: "kind", header: m.calibration_column_kind(), sortValue: (r) => r.kind, cell: (r) => kindLabel(m, r.kind) },
+    { id: "camera", header: m.calibration_key_camera(), sortValue: (r) => r.group.camera ?? "", cell: (r) => r.group.camera ?? "–" },
+    { id: "frames", header: m.calibration_frames(), align: "right", sortValue: (r) => r.master?.stackCount ?? 0, cell: (r) => (r.master?.stackCount != null ? formatCount(r.master.stackCount) : "–") },
+    { id: "availability", header: m.session_column_availability(), sortValue: (r) => r.state.availability, cell: (r) => <StatusBadge kind="availability" value={availabilityValue(r.state.availability)} /> },
+  ]
+  return (
+    <ListPage
+      title={m.nav_calibration()}
+      summary={masters.data ? m.calibration_masters_count({ count: all.length }) : undefined}
+      table={{
+        label: m.calibration_masters(),
+        rows,
+        columns,
+        columnsId: "calibration-masters",
+        getRowId: masterId,
+        rowLabel: masterName,
+        activeRowId: open ? masterId(open) : null,
+        onRowClick: (row) => setMaster(masterId(row)),
+        loading: masters.isPending,
+        error: masters.error ? { message: readError(m, masters.error), onRetry: () => void masters.refetch() } : undefined,
+        toolbar: { search: { label: m.calibration_filter_label(), placeholder: m.calibration_filter_placeholder(), value: query, onChange: setQuery }, matchCount: rows.length },
+        empty: <EmptyState icon={SlidersHorizontal} title={m.calibration_no_masters()} action={null} />,
+      }}
+      detail={
+        open
+          ? {
+              dockId: "calibration-masters",
+              title: masterName(open),
+              status: <StatusBadge kind="availability" value={availabilityValue(open.state.availability)} />,
+              content: <MasterDetail master={open} names={new Map(all.map((row) => [masterId(row), masterName(row)]))} />,
+              onClose: () => setMaster(undefined),
+            }
+          : null
+      }
+    />
+  )
+}
+
+interface SessionRow {
+  id: string
+  label: string
+  night: string | null
+  admission: SessionAdmission_Serialize | undefined
+  readError: unknown
+}
+
+function noKind(m: Messages, kind: InputKind): string {
+  return kind === "dark" ? m.calibration_no_darks() : kind === "flat" ? m.calibration_no_flats() : m.calibration_no_bias()
+}
+
+function MasterDetail({ master, names }: { master: Master; names: ReadonlyMap<string, string> }) {
+  const m = useMessages()
+  const client = useQueryClient()
+  const id = masterId(master)
+  const sessions = useQuery(allSessionsQuery(null))
+  const admissions = useQueries({ queries: (sessions.data ?? []).map((s) => admissionQuery(s.session.id)) })
+  const rows: SessionRow[] = (sessions.data ?? []).map((s, i) => ({ id: s.session.id, label: sessionLabel(m, s.session), night: keyParts(s.session.key).night, admission: admissions[i]?.data, readError: admissions[i]?.error }))
+  const pinOf = (row: SessionRow) => row.admission?.calibration[master.kind]
+  const source = (input: { form: string; masterId?: string }) => (input.form === "master" ? (names.get(input.masterId ?? "") ?? m.calibration_master()) : m.calibration_raw_set())
+  const usesThis = (row: SessionRow) => {
+    const pin = pinOf(row)
+    return pin?.state === "pinned" && pin.target.input.form === "master" && pin.target.input.masterId === id
+  }
+  const usedBy = rows.filter(usesThis)
+  const current = (row: SessionRow): string => {
+    if (row.readError) return readError(m, row.readError)
+    const pin = pinOf(row)
+    if (!pin) return "–"
+    switch (pin.state) {
+      case "pinned":
+        return source(pin.target.input)
+      case "suggested":
+        return m.calibration_choices_offer_suggested({ source: source(pin.target.input) })
+      case "declined":
+        return noKind(m, master.kind)
+      case "unresolved":
+        return row.admission?.calibration.matchingPending ? m.calibration_choice_waiting() : m.calibration_none_assigned()
+    }
+  }
+  const assign = (row: SessionRow): Action | null => {
+    const admission = row.admission
+    if (!admission || master.input.form !== "master") return null
+    if (usesThis(row))
+      return {
+        id: `unassign-${row.id}`,
+        label: m.calibration_unassign(),
+        run: () => homeWrite(client, () => library.calibrationUnassign(row.id, master.kind, admission.calibration.generation)),
+      }
+    const input = master.input
+    const masterRef = { form: "master" as const, masterId: input.masterId, revision: input.revision }
+    return {
+      id: `assign-${row.id}`,
+      label: m.calibration_assign(),
+      unavailable: undefined,
+      // The offer is read now, never taken from an earlier list. Clean: written with no cautions. Cautioned: reviewed first (the session page's flow), and written with exactly the cautions the review showed.
+      run: async () => {
+        const offer = await freshOffer(row, masterRef)
+        if (!offer || offer.cautions.length === 0) return write(row.id, masterRef, admission.calibration.generation, offer?.cautions ?? [])
+        setReviewing({ row: choiceRow(row, admission.calibration.generation), offer: choice(row, offer) })
+      },
+    }
+  }
+  const write = (sessionId: string, target: InputRef, expected: number, cautions: MatchOffer_Serialize["cautions"]): Promise<ActionResult<unknown>> =>
+    homeWrite(client, () => library.calibrationReassign(sessionId, master.kind, target, expected, cautions))
+  const candidatesOf = (sessionId: string) => client.fetchQuery({ ...libraryQuery("calibrationCandidates", sessionId, master.kind), staleTime: 0 })
+  const freshOffer = async (row: SessionRow, target: InputRef) => (await candidatesOf(row.id)).find((o) => inputKey(o.target.input) === inputKey(target))
+  const choice = (row: SessionRow, offer: MatchOffer_Serialize) => offerChoices(master.kind, null, [offer], row.night, () => msg("calibration_raw_set"))[0]!
+  // Only a carrier for the review dialog: it reads the session, the kind and the generation, never the row's own state.
+  const choiceRow = (row: SessionRow, generation: number): CalibrationChoiceRow => ({ sessionId: row.id, revision: generation, session: verbatim(row.label), sessionLink: null, kind: master.kind, choice: { state: "waiting" }, source: null, sourceLink: null, health: "ok", offers: [] })
+  const [reviewing, setReviewing] = useState<Reviewing | null>(null)
+  // shortcut: the review dialog's focus-back target (a row of the session list) is not wired, so focus returns to the dialog's trigger; wire it when the table takes a ref.
+  const table = useRef<HTMLDivElement>(null)
+  // The offers the open review is read against, so a list that changed under it is shown again before anything is written.
+  const reviewed = reviewing?.row.sessionId
+  const live = useQuery({ ...libraryQuery("calibrationCandidates", reviewed ?? "", master.kind), enabled: reviewed !== undefined })
+  const reviewRows: CalibrationChoiceRow[] = reviewing ? [{ ...reviewing.row, offers: offerChoices(master.kind, null, live.data ?? [], rows.find((r) => r.id === reviewing.row.sessionId)?.night ?? null, () => msg("calibration_raw_set")) }] : []
+  // The exact offer the user reviewed: refused when it is gone or its cautions changed, never swapped for the newest list.
+  const pickReviewed = async (pick: { sessionId: string; expectRevision: number; offerKey: string; cautionKey: string }): Promise<ActionResult<unknown>> => {
+    const offer = (await candidatesOf(pick.sessionId)).find((o) => inputKey(o.target.input) === pick.offerKey)
+    if (!offer || cautionKey(offer.cautions) !== pick.cautionKey) return goneOffer(pick.sessionId, pick.expectRevision)
+    return write(pick.sessionId, offer.target.input, pick.expectRevision, offer.cautions)
+  }
+  return (
+    <>
+      <KeyValueList
+        items={[
+          { label: m.calibration_column_kind(), value: kindLabel(m, master.kind) },
+          { label: m.calibration_key_camera(), value: master.group.camera ?? "–" },
+          { label: m.calibration_frames(), value: master.master?.stackCount != null ? formatCount(master.master.stackCount) : "–" },
+          { label: m.calibration_used_by(), value: usedBy.length ? usedBy.map((row) => row.label).join(", ") : "–" },
+        ]}
+      />
+      <Section title={m.calibration_assign_to_session()}>
+      <BoxTable
+        label={m.calibration_assign_to_session()}
+        rows={rows}
+        columns={[
+          { id: "session", header: m.calibration_session(), rowHeader: true, truncate: true, sortValue: (row: SessionRow) => row.label, cell: (row: SessionRow) => row.label },
+          { id: "current", header: m.calibration_current(), sortValue: current, cell: current },
+        ]}
+        getRowId={(row) => row.id}
+        rowLabel={(row) => row.label}
+        primaryRowAction={assign}
+        loading={sessions.isPending}
+        error={sessions.error ? { message: readError(m, sessions.error), onRetry: () => void sessions.refetch() } : undefined}
+        empty={m.sessions_empty_all()}
+      />
+      </Section>
+      <ReviewPick reviewing={reviewing} rows={reviewRows} name={(r) => kindLabel(m, r.kind)} onReview={setReviewing} onClose={() => setReviewing(null)} onPick={pickReviewed} table={table} />
+    </>
+  )
+}
