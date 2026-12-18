@@ -666,7 +666,7 @@
       "journeyStep": "J23/S9, J24/S13",
       "spec": "069-application-handoff PREP-FR-04, PREP-FR-06, PREP-FR-08, PREP-AC-03, PREP-AC-11; D-W81, D-W98, D-W100",
       "action": "Choose a profile with unknown or write-prone input behavior, then review Symlinks for a destination that cannot create links.",
-      "expect": "The input-write risk or missing link support is named, Symlinks is refused, and Copies is offered with its footprint.",
+      "expect": "Missing link support is named, Symlinks is refused, and Copies is offered with its footprint. The profile's input behavior refuses nothing.",
       "negative": "The mode never changes automatically, and no files are written until the user selects a mode and chooses Apply."
     },
     {

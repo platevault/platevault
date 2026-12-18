@@ -233,13 +233,13 @@ describe("DataTable", () => {
 
   it("shows a refused row action beside a table without a toolbar", async () => {
     const user = userEvent.setup()
-    const refused: MenuItem = { id: "remove", label: "Remove", run: () => libraryFailure("input_write_risk", "none") }
+    const refused: MenuItem = { id: "remove", label: "Remove", run: () => libraryFailure("session_not_ready", "none") }
     render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} rowLabel={(row) => row.name} rowActions={() => [refused]} />)
     await user.click(screen.getByRole("button", { name: m.actions_for({ name: "Vega" }) }))
     await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Remove" }))
     const alert = await screen.findByRole("alert")
     expect(alert).toHaveTextContent(m.actions_blocked({ action: "Remove" }))
-    expect(alert).toHaveTextContent(m.action_failure_input_write_risk())
+    expect(alert).toHaveTextContent(m.action_failure_session_not_ready())
   })
 
   it("renders a table with no toolbar prop and no filter controls", () => {

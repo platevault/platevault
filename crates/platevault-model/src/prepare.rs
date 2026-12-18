@@ -110,13 +110,6 @@ pub struct CapabilityEvidence {
     /// sheet to name (PREP-AC-07). A capability with a proof is not here.
     #[serde(default)]
     pub unsupported: Vec<Capability>,
-    /// The executable observation every fact here is derived from (see
-    /// `observe` in the catalog). Owned by the catalog, which stamps it on
-    /// every write and reads the evidence as unknown unless a fresh
-    /// observation equals it.
-    #[serde(default)]
-    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
-    pub observed_on: Option<String>,
 }
 
 impl CapabilityEvidence {
@@ -135,9 +128,9 @@ impl CapabilityEvidence {
     }
 
     /// Whether the application is evidenced to leave its inputs unchanged:
-    /// read-only input with a recorded `Input` proof (D04). Anything else,
-    /// unknown or write-prone, is the input-write risk a Symlinks View
-    /// refuses (PREP-AC-11).
+    /// read-only input with a recorded `Input` proof (D04). Recorded for the
+    /// user; it refuses no mode and no launch (PREP-AC-11, owner ruling
+    /// 2026-12-18).
     #[must_use]
     pub fn inputs_read_only(&self) -> bool {
         self.input_behavior == InputBehavior::ReadOnly && self.proves(Capability::Input)

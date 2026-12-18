@@ -69,7 +69,6 @@ fn capability_evidence_carries_no_input_list() {
             "proofs": [{ "capability": "input", "evidence": "Siril 1.4.4 opens View/ read-only" }],
             "correctionRoute": "patched_copies",
             "unsupported": [],
-            "observedOn": null,
         }),
     );
 }

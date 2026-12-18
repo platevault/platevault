@@ -619,57 +619,40 @@ const fn master_type(kind: InputKind) -> NamingFrameType {
 impl ProcessEffects for Effects<'_> {
     async fn launch(&self, process: &CalibrationProcess) -> Result<(), LaunchRefusal> {
         let profile_id = process.profile_id.unwrap_or_default();
-        let mut profile = self.library.catalog().profile(profile_id).await?;
-        // Held from the evidence check through the launch: only an
-        // application evidenced on the file this handle reads is handed the
-        // originals, and the launch starts that file.
-        let executable = crate::handoff::held(&mut profile).await?.ok_or_else(|| {
-            LibraryError::invalid_field(
-                "profile",
-                "the application's executable is not a readable file at a full path",
-            )
-        })?;
+        let profile = self.library.catalog().profile(profile_id).await?;
+        let executable = profile
+            .executable
+            .as_ref()
+            .ok_or_else(|| {
+                LibraryError::invalid_field("profile", "the application has no executable")
+            })?
+            .to_path_buf()?;
         let folder = process.output_folder.as_ref().map(NativePath::to_path_buf).transpose()?;
         let folder = folder.unwrap_or_default();
-        // Only an application proven to leave its inputs unchanged reads the
-        // originals; any other gets working copies (review 4, blocker 2).
-        let copies =
-            (!profile.capability_evidence.inputs_read_only()).then(|| folder.join(WORKING_COPIES));
-        let mut originals = Vec::with_capacity(process.raws_frozen.len());
+        // The application the user chose reads the raw frames where they are.
+        let mut inputs = Vec::with_capacity(process.raws_frozen.len());
         for raw in &process.raws_frozen {
             let path = raw.root.to_path_buf()?.join(raw.relative_path.to_path_buf()?);
-            let handed = match &copies {
-                Some(copies) => copies.join(working_name(raw)?),
-                None => path.clone(),
-            };
             // shortcut: arguments carry UTF-8 paths only; a non-UTF-8 raw path
             // refuses Stack until profiles take a file list.
-            if handed.to_str().is_none() {
+            let Some(path) = path.to_str() else {
                 return Err(
                     LibraryError::invalid_field("raws", "a raw frame's path is not UTF-8").into()
                 );
-            }
-            originals.push((path, handed, raw.sha256.clone()));
+            };
+            inputs.push(path.to_owned());
         }
-        let inputs: Vec<String> = originals
-            .iter()
-            .filter_map(|(_, handed, _)| handed.to_str().map(ToOwned::to_owned))
-            .collect();
         let output = folder.to_str().map(ToOwned::to_owned).ok_or_else(|| {
             LibraryError::invalid_field("outputFolder", "the output folder is not UTF-8")
         })?;
         let created = folder.clone();
         let (prepared, made) = blocking(move || {
-            let mut made = Made::default();
-            let prepared = prepare_attempt(&created, copies.as_deref(), originals, &mut made);
+            let mut made = false;
+            let prepared = prepare_attempt(&created, &mut made);
             Ok((prepared, made))
         })
         .await?;
         let refusal = match prepared {
-            Ok(()) if !executable.unchanged() => LibraryError::IdentityConflict(
-                "the application changed while it was being checked; stack again".into(),
-            )
-            .concerning(profile_id),
             Ok(()) => {
                 let mut args = profile.launch_args(&output);
                 args.extend(inputs);
@@ -690,11 +673,10 @@ impl ProcessEffects for Effects<'_> {
             }
             Err(refusal) => refusal,
         };
-        // No application ran: the folder and copies this attempt made are
-        // PlateVault's own staging, removed by tracked name (review 11,
-        // blocker 6). A failed removal keeps them and needs attention.
+        // No application ran: the folder this attempt made is PlateVault's
+        // own, and still empty. A failed removal keeps it and needs attention.
         let attempt = NativePath::from_path(&folder);
-        let removed = blocking(move || Ok(remove_attempt(&folder, &made))).await?;
+        let removed = blocking(move || Ok(remove_attempt(&folder, made))).await?;
         if let Err(error) = removed {
             tracing::error!(%error, "a refused launch left its attempt folder behind");
             // The folder is named on the process before the error returns
@@ -1390,44 +1372,10 @@ fn io(what: &'static str) -> impl Fn(std::io::Error) -> LibraryError {
     move |error| LibraryError::SourceUnavailable(format!("{what}: {error}"))
 }
 
-/// The folder in an attempt's output folder that holds the working copies
-/// an application not proven read-only receives.
-const WORKING_COPIES: &str = "PlateVault inputs";
-
-/// A file's identity: device and inode on Unix, the volume serial and file
-/// index on Windows.
-type CopyId = (u64, u64);
-
-/// What one Stack attempt made before its launch: the attempt folder, the
-/// working-copies folder, and each copy's name with the identity of the file
-/// the attempt created there, recorded as it is created (review 12,
-/// blocker 4).
-#[derive(Default)]
-struct Made {
-    folder: bool,
-    copies: bool,
-    names: Vec<(std::ffi::OsString, CopyId)>,
-}
-
-/// The identity of the file `file` holds.
-fn copy_id(file: &fs::File) -> std::io::Result<CopyId> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = file.metadata()?;
-        Ok((metadata.dev(), metadata.ino()))
-    }
-    #[cfg(windows)]
-    {
-        let information = winapi_util::file::information(file)?;
-        Ok((information.volume_serial_number(), information.file_index()))
-    }
-}
-
 /// Create `name` new in the folder `dir` (`O_EXCL`, no link followed) with
 /// the source's permission bits `mode`: an entry already there is refused,
-/// never replaced, and a private source stays private. Shared by working
-/// copies (review 13, blocker 2) and Import stages (review 14).
+/// never replaced, and a private source stays private. Used by Import stages
+/// (review 14).
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn create_new_at(
     dir: &rustix::fd::OwnedFd,
@@ -1444,166 +1392,26 @@ fn create_new_at(
     Ok(file)
 }
 
-/// The identity of the object `path` names, without following a link;
-/// `None` once it is gone.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn named_copy_id(path: &Path) -> std::io::Result<Option<CopyId>> {
-    #[cfg(windows)]
-    let opened = {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        fs::OpenOptions::new()
-            .access_mode(0)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)
-            .and_then(|file| copy_id(&file))
-    };
-    #[cfg(not(windows))]
-    let opened = fs::symlink_metadata(path).map(|metadata| {
-        use std::os::unix::fs::MetadataExt;
-        (metadata.dev(), metadata.ino())
-    });
-    match opened {
-        Ok(id) => Ok(Some(id)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-fn not_ours(name: &std::ffi::OsStr) -> std::io::Error {
-    std::io::Error::other(format!(
-        "{} is no longer the working copy PlateVault made; it is left in place",
-        Path::new(name).display()
-    ))
-}
-
-/// Make the attempt `folder`, new and empty, and with `copies` the working
-/// copies of `originals` in it, each checked against its frozen digest;
-/// `made` records each object as it is made.
-fn prepare_attempt(
-    folder: &Path,
-    copies: Option<&Path>,
-    originals: Vec<(PathBuf, PathBuf, String)>,
-    made: &mut Made,
-) -> Result<(), LibraryError> {
+/// Make the attempt `folder`, new and empty; `made` is set once it exists.
+fn prepare_attempt(folder: &Path, made: &mut bool) -> Result<(), LibraryError> {
     if let Some(parent) = folder.parent() {
         fs::create_dir_all(parent).map_err(io("output folder"))?;
     }
     // A new, empty folder per attempt: an existing one is refused.
     fs::create_dir(folder).map_err(io("output folder"))?;
-    made.folder = true;
-    let Some(copies) = copies else { return Ok(()) };
-    fs::create_dir(copies).map_err(io("working copies"))?;
-    made.copies = true;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let dir = open_dir(rustix::fs::CWD, copies).map_err(io("working copies"))?;
-    for (original, copy, sha256) in originals {
-        let name = copy
-            .file_name()
-            .map(ToOwned::to_owned)
-            .ok_or_else(|| LibraryError::invalid_field("raws", "a working copy names no file"))?;
-        let mut source = fs::File::open(&original).map_err(io("raw frame"))?;
-        // Created new in the fresh folder, never over an entry already there,
-        // and recorded by identity before it is filled: a partial copy is
-        // ours too, a replaced one is not (review 12, blocker 4).
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let created = {
-            use std::os::unix::fs::PermissionsExt;
-            let bits = source.metadata().map_err(io("raw frame"))?.permissions().mode();
-            create_new_at(&dir, &name, bits)
-        };
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let created = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&copy);
-        let mut file = created.map_err(io("working copy"))?;
-        made.names.push((name, copy_id(&file).map_err(io("working copy"))?));
-        std::io::copy(&mut source, &mut file).map_err(io("working copy"))?;
-        if sha256_of_file(&file).map_err(io("working copy"))? != sha256 {
-            return Err(LibraryError::IdentityConflict(format!(
-                "{} changed while PlateVault copied it for the application",
-                original.display()
-            )));
-        }
-    }
+    *made = true;
     Ok(())
 }
 
-/// Remove what a refused attempt made in `folder`, through the folder's own
-/// handle, then the folder. Each copy goes only while its entry is still the
-/// file the attempt created (review 12, blocker 4); a copy already gone
-/// (`NotFound`) is not an error. Another object at a name stays, the other
-/// copies still go, and the folder is kept with an error; any other failure
-/// stops and keeps the rest.
-fn remove_attempt(folder: &Path, made: &Made) -> std::io::Result<()> {
-    if !made.folder {
+/// Remove the folder a refused attempt made. No application ran, so it is
+/// empty; a failed removal is reported and the folder kept.
+fn remove_attempt(folder: &Path, made: bool) -> std::io::Result<()> {
+    if !made {
         return Ok(());
-    }
-    let gone = |result: std::io::Result<()>| match result {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        other => other,
-    };
-    if made.copies {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            use rustix::fs::{openat, unlinkat, AtFlags, Mode, OFlags, CWD};
-            let attempt = open_dir(CWD, folder)?;
-            let copies = open_dir(&attempt, WORKING_COPIES)?;
-            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-            let mut foreign = None;
-            for (name, id) in &made.names {
-                // shortcut: the identity check and the unlink are two calls,
-                // not one atomic step; a swap between them is not caught.
-                // Accepted gap (review 13, blocker 1): a reused inode passes
-                // the dev/ino check, but only another program writing into
-                // our private UUID folder can place one there.
-                let entry = match openat(&copies, name.as_os_str(), flags, Mode::empty()) {
-                    Err(rustix::io::Errno::NOENT) => continue,
-                    Err(error) => return Err(error.into()),
-                    Ok(entry) => fs::File::from(entry),
-                };
-                if copy_id(&entry)? != *id {
-                    foreign = Some(name);
-                    continue;
-                }
-                gone(unlinkat(&copies, name.as_os_str(), AtFlags::empty()).map_err(Into::into))?;
-            }
-            if let Some(name) = foreign {
-                return Err(not_ours(name));
-            }
-            drop(copies);
-            unlinkat(&attempt, WORKING_COPIES, AtFlags::REMOVEDIR)?;
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            let copies = folder.join(WORKING_COPIES);
-            let mut foreign = None;
-            for (name, id) in &made.names {
-                let path = copies.join(name);
-                match named_copy_id(&path)? {
-                    None => {}
-                    Some(named) if named != *id => foreign = Some(name),
-                    Some(_) => gone(fs::remove_file(path))?,
-                }
-            }
-            if let Some(name) = foreign {
-                return Err(not_ours(name));
-            }
-            fs::remove_dir(&copies)?;
-        }
     }
     #[cfg(test)]
     tests::fail_attempt_removal()?;
     fs::remove_dir(folder)
-}
-
-/// A working copy's file name: unique per frame, keeping the extension.
-fn working_name(raw: &FrozenRaw) -> Result<String, LibraryError> {
-    let path = raw.relative_path.to_path_buf()?;
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| LibraryError::invalid_field("raws", "a raw frame's name is not UTF-8"))?;
-    Ok(format!("{} {name}", raw.asset_id.simple()))
 }
 
 /// The catalog criteria inventory groups a set of `kind` by (camera,
@@ -3988,85 +3796,33 @@ mod tests {
         assert_eq!(FOLDER_SYNCS.get() - before, 4, "existing folders are synced again");
     }
 
-    /// Review 11, blocker 6: a refused attempt's tracked copies and folders
-    /// are removed; a failed removal is an error and keeps the folder.
+    /// Review 11, blocker 6: a refused attempt's folder is removed; a failed
+    /// removal is an error and keeps the folder.
     #[test]
-    fn a_refused_attempt_is_removed_by_tracked_name() {
+    fn a_refused_attempt_is_removed() {
         let temp = tempfile::tempdir().unwrap();
         let made_attempt = |name: &str| {
             let folder = temp.path().join(name);
-            let copies = folder.join(WORKING_COPIES);
-            let original = temp.path().join("raw.fits");
-            fs::write(&original, b"raw").unwrap();
-            let sha = sha256_of(&original).unwrap();
-            let mut made = Made::default();
-            prepare_attempt(
-                &folder,
-                Some(&copies),
-                vec![(original, copies.join("a.fits"), sha)],
-                &mut made,
-            )
-            .unwrap();
+            let mut made = false;
+            prepare_attempt(&folder, &mut made).unwrap();
             (folder, made)
         };
         let (folder, made) = made_attempt("one");
-        remove_attempt(&folder, &made).unwrap();
-        assert!(!folder.exists(), "the copy, the copies folder and the attempt are gone");
+        remove_attempt(&folder, made).unwrap();
+        assert!(!folder.exists(), "the attempt folder is gone");
         let (folder, made) = made_attempt("two");
         FAIL_REMOVAL.set(true);
-        assert!(remove_attempt(&folder, &made).is_err(), "a failed removal is reported");
+        assert!(remove_attempt(&folder, made).is_err(), "a failed removal is reported");
         assert!(folder.is_dir(), "the folder stays for attention");
     }
 
-    /// Review 12, blocker 4: a working copy is created new; a destination
-    /// already taken is refused, never written over, and cleanup removes only
-    /// the copy this attempt created.
+    /// A folder that already exists is refused, never reused.
     #[test]
-    fn a_working_copy_never_replaces_an_entry() {
+    fn an_existing_attempt_folder_is_refused() {
         let temp = tempfile::tempdir().unwrap();
-        let folder = temp.path().join("attempt");
-        let copies = folder.join(WORKING_COPIES);
-        let (first, second) = (temp.path().join("a.fits"), temp.path().join("b.fits"));
-        fs::write(&first, b"first").unwrap();
-        fs::write(&second, b"second").unwrap();
-        let originals = vec![
-            (first.clone(), copies.join("x.fits"), sha256_of(&first).unwrap()),
-            (second.clone(), copies.join("x.fits"), sha256_of(&second).unwrap()),
-        ];
-        let mut made = Made::default();
-        assert!(prepare_attempt(&folder, Some(&copies), originals, &mut made).is_err());
-        assert_eq!(fs::read(copies.join("x.fits")).unwrap(), b"first", "not written over");
-        assert_eq!(made.names.len(), 1, "only the created copy is recorded");
-        remove_attempt(&folder, &made).unwrap();
-        assert!(!folder.exists());
-    }
-
-    /// Review 13, blocker 2: a working copy keeps the raw's permission bits;
-    /// a private raw gives a private copy under umask 022.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn a_private_raw_gives_a_private_copy() {
-        use rustix::fs::Mode;
-        use std::os::unix::fs::PermissionsExt;
-        let temp = tempfile::tempdir().unwrap();
-        let folder = temp.path().join("attempt");
-        let copies = folder.join(WORKING_COPIES);
-        let original = temp.path().join("raw.fits");
-        fs::write(&original, b"raw").unwrap();
-        fs::set_permissions(&original, fs::Permissions::from_mode(0o600)).unwrap();
-        let sha = sha256_of(&original).unwrap();
-        let previous = rustix::process::umask(Mode::from_raw_mode(0o022));
-        let mut made = Made::default();
-        let prepared = prepare_attempt(
-            &folder,
-            Some(&copies),
-            vec![(original, copies.join("a.fits"), sha)],
-            &mut made,
-        );
-        rustix::process::umask(previous);
-        prepared.unwrap();
-        let copy_bits = fs::metadata(copies.join("a.fits")).unwrap().permissions().mode() & 0o777;
-        assert_eq!(copy_bits, 0o600, "no group or other access");
+        let mut made = false;
+        assert!(prepare_attempt(temp.path(), &mut made).is_err());
+        assert!(!made, "nothing was made, so nothing is removed");
     }
 
     /// Review 14: a private master gives a private stage and a private
@@ -4102,31 +3858,6 @@ mod tests {
         assert_eq!(bits(&staging), 0o600, "the stage has no group or other access");
         place(&root, &staging, &target, &staged, &journaled(&target, &staging, &staged)).unwrap();
         assert_eq!(bits(&target), 0o600, "the installed master has no group or other access");
-    }
-
-    /// Review 12, blocker 4: a copy replaced after it was made is not
-    /// the attempt's: cleanup leaves it, removes the rest and keeps the folder.
-    #[test]
-    fn a_replaced_working_copy_is_left_in_place() {
-        let temp = tempfile::tempdir().unwrap();
-        let folder = temp.path().join("attempt");
-        let copies = folder.join(WORKING_COPIES);
-        let mut originals = Vec::new();
-        for name in ["a.fits", "b.fits"] {
-            let original = temp.path().join(name);
-            fs::write(&original, name.as_bytes()).unwrap();
-            let sha = sha256_of(&original).unwrap();
-            originals.push((original, copies.join(name), sha));
-        }
-        let mut made = Made::default();
-        prepare_attempt(&folder, Some(&copies), originals, &mut made).unwrap();
-        // Held by a second link, so the replacement cannot reuse its inode.
-        fs::hard_link(copies.join("a.fits"), temp.path().join("held")).unwrap();
-        fs::remove_file(copies.join("a.fits")).unwrap();
-        fs::write(copies.join("a.fits"), b"someone else's").unwrap();
-        assert!(remove_attempt(&folder, &made).is_err(), "a replaced copy needs attention");
-        assert_eq!(fs::read(copies.join("a.fits")).unwrap(), b"someone else's");
-        assert!(!copies.join("b.fits").exists(), "PlateVault's own copy goes");
     }
 
     /// Review 12, blocker 2: a failed reopen or pixel read is an error, never

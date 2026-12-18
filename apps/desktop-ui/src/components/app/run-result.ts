@@ -73,7 +73,6 @@ const LIBRARY_FAILURE: Record<LibraryErrorCode, (m: Messages) => string> = {
   correction_unpatchable: (m) => m.action_failure_correction_unpatchable(),
   correction_format_unpatchable: (m) => m.action_failure_correction_format_unpatchable(),
   session_not_ready: (m) => m.action_failure_session_not_ready(),
-  input_write_risk: (m) => m.action_failure_input_write_risk(),
 }
 
 /** A recorded reason in the reader's language when it is a library error code (an Activity refusal's `reasons`); null for any other text. */

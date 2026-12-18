@@ -44,8 +44,6 @@ export function applyBlocker(m: Messages, blocker: ApplyBlocker, sessionName: (i
       return { label: m.apply_refused_developer_mode() }
     case "links_unsupported":
       return { label: m.apply_refused_no_symlinks({ name: pathText(blocker.path) }), link: viewLink }
-    case "input_write_risk":
-      return { label: m.apply_blocker_input_write_risk(), link: viewLink }
     case "original_offline":
       return { label: m.apply_blocker_original_offline({ path: pathText(blocker.path) }), link: LOCATIONS }
     case "original_changed":

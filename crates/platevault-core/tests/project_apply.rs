@@ -215,12 +215,11 @@ async fn an_unchanged_dark_keeps_the_folder_the_installed_view_gave_it() {
 }
 
 /// Give the Project a Siril profile, so Apply builds its working sets.
-/// Evidence holds only for an executable on disk: the test binary stands in.
 async fn with_siril(world: &World) {
     let profile = ProfileInput {
         name: "Siril".into(),
         kind: ProfileKind::Siril,
-        executable: Some(program()),
+        executable: None,
         args: Vec::new(),
         capability_evidence: CapabilityEvidence {
             input_behavior: InputBehavior::ReadOnly,
@@ -269,12 +268,8 @@ fn library_darks(world: &World) -> Vec<(String, String)> {
 /// drops a dark from its pin, the folder stays and is rebuilt to hold
 /// exactly the dark the pin keeps; Siril links only that dark, and no
 /// library file changes.
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_last_pin_that_drops_a_dark_keeps_its_folder_with_only_its_pin() {
-    if !apply_support::originals_here() {
-        return;
-    }
     let world = catalogued(ViewMode::Symlinks).await;
     with_siril(&world).await;
     let ha = world.hold(HA[0]).await;
@@ -333,12 +328,8 @@ async fn the_last_pin_that_drops_a_dark_keeps_its_folder_with_only_its_pin() {
 /// dark folder each keep a different dark of it, the folder stays as
 /// installed, each pin takes a folder of its own, Siril links each light
 /// only the dark it pins, and no library file changes.
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn two_pins_that_shrink_differently_leave_the_kept_folder_as_installed() {
-    if !apply_support::originals_here() {
-        return;
-    }
     let world = catalogued(ViewMode::Symlinks).await;
     with_siril(&world).await;
     let ha = world.hold(HA[0]).await;
@@ -456,12 +447,8 @@ async fn a_kept_dark_with_new_bytes_reassigned_to_its_set_reaches_a_copies_view(
 /// folder drops a dark from its pin, the folder keeps exactly the unchanged
 /// pin's files and the changed pin takes the folder of the current layout,
 /// so Siril's set for it links only the dark it still pins.
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_dark_pin_that_drops_a_file_leaves_the_kept_folder() {
-    if !apply_support::originals_here() {
-        return;
-    }
     let world = catalogued(ViewMode::Symlinks).await;
     with_siril(&world).await;
     world.hold(HA[0]).await;
@@ -2035,32 +2022,17 @@ fn generic_profile(evidence: CapabilityEvidence) -> ProfileInput {
     ProfileInput {
         name: "Generic".into(),
         kind: ProfileKind::Generic,
-        executable: Some(program()),
+        executable: None,
         args: Vec::new(),
         capability_evidence: evidence,
     }
 }
 
-/// A regular file that exists for the whole test run; on Linux a system
-/// program, the launch form that reads originals (PREP-FR-04).
-fn program() -> NativePath {
-    if cfg!(target_os = "linux") {
-        return NativePath::from_path(Path::new("/usr/bin/true"));
-    }
-    NativePath::from_path(&std::env::current_exe().unwrap())
-}
-
-/// PREP-AC-11 against the catalog: Apply reads the profile the Project
-/// names. While its input behaviour is unknown, the Symlinks sheet names
-/// the input-write risk with the profile, Apply refuses with its own code
-/// and builds nothing, and the mode stays Symlinks. Once the profile
-/// records read-only input with its proof, the same Project applies.
-#[cfg(target_os = "linux")]
+/// PREP-AC-11 (owner ruling 2026-12-18): Apply reads the profile the Project
+/// names, and none refuses a Symlinks View, whatever input behaviour it
+/// records. The mode stays Symlinks.
 #[tokio::test]
-async fn a_symlinks_apply_is_refused_until_its_profile_is_evidenced_read_only() {
-    if !apply_support::originals_here() {
-        return;
-    }
+async fn a_symlinks_apply_takes_a_profile_whose_input_behaviour_is_unknown() {
     let world = world(ViewMode::Symlinks).await;
     let unknown = generic_profile(CapabilityEvidence::default());
     let profile = world.catalog().create_profile(&unknown).await.unwrap();
@@ -2071,28 +2043,9 @@ async fn a_symlinks_apply_is_refused_until_its_profile_is_evidenced_read_only() 
         )
         .await;
 
-    let preview = world.preview().await;
-    let risk = ApplyBlocker::InputWriteRisk {
-        profile_id: profile.id,
-        input_behavior: InputBehavior::Unknown,
-    };
-    assert_eq!(preview.blockers, [risk]);
-    let refused = world.library.apply(&World::request(&preview), &Unattended).await.unwrap_err();
-    assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
-    assert_eq!(refused.response(None, None).identity, Some(profile.id));
-    nothing_built(&world);
-    assert_eq!(world.preview().await.mode, ViewMode::Symlinks, "the mode never changes");
-
-    let read_only = generic_profile(CapabilityEvidence {
-        input_behavior: InputBehavior::ReadOnly,
-        proofs: vec![CapabilityProof {
-            capability: Capability::Input,
-            evidence: "opens View/ read-only".into(),
-        }],
-        ..CapabilityEvidence::default()
-    });
-    world.catalog().update_profile(profile.id, profile.revision, &read_only).await.unwrap();
+    assert_eq!(world.preview().await.blockers, []);
     assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    assert_eq!(world.preview().await.mode, ViewMode::Symlinks, "the mode never changes");
 }
 
 /// D-W123 owner decisions and the FITS limits: a corrected value no patched

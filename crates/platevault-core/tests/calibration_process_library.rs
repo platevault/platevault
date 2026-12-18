@@ -29,12 +29,6 @@ use uuid::Uuid;
 #[derive(Default)]
 struct Launcher(Mutex<Vec<ViewLaunch>>);
 
-/// A system program, owned by another user: the form that reads originals.
-#[cfg(target_os = "linux")]
-fn system_program() -> PathBuf {
-    ["/usr/bin/true", "/bin/true"].iter().map(PathBuf::from).find(|path| path.is_file()).unwrap()
-}
-
 impl ViewLauncher for Launcher {
     fn launch(&self, launch: &ViewLaunch) -> Result<(), String> {
         self.0.lock().unwrap().push(launch.clone());
@@ -72,12 +66,7 @@ async fn fixture() -> Fixture {
         .map(|path| (root.join(path), fs::read(root.join(path)).unwrap()))
         .collect();
     let program = world.temp.path().join("siril");
-    // The launch form that reads originals on Linux: a system program
-    // (PREP-FR-04). Elsewhere every launch stages copies.
-    #[cfg(target_os = "linux")]
-    std::os::unix::fs::symlink(system_program(), &program).unwrap();
-    #[cfg(not(target_os = "linux"))]
-    fs::write(&program, b"\x7fELF").unwrap();
+    fs::write(&program, b"").unwrap();
     let profile = world
         .catalog()
         .create_profile(&ProfileInput {
@@ -332,12 +321,8 @@ async fn a_taken_storage_name_fails_import_and_keeps_the_raws() {
 
 /// Blocker 1: Stack hands over the set's exact raw files, apart from an empty
 /// output folder (J36 S3).
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn stack_hands_over_the_exact_raws_and_an_empty_output_folder() {
-    if !apply_support::originals_here() {
-        return;
-    }
     let fx = fixture().await;
     let stacked = fx.stack().await;
     let launches = fx.launcher.0.lock().unwrap().clone();
@@ -712,53 +697,13 @@ async fn a_master_of_another_camera_or_exposure_is_not_the_sets() {
     }
 }
 
-/// Review 4, blocker 2: an application not proven read-only gets working
-/// copies, never the original raws. So does one with read-only evidence in a
-/// launch form not bound to the verified bytes (PREP-FR-04): a file its user
-/// can rewrite, a script, or a program given anything but the output folder.
+/// Owner ruling 2026-12-18: the application the user chose, whatever its
+/// recorded input behaviour, is handed the original raws where they are.
 #[tokio::test]
-async fn a_write_prone_application_gets_working_copies() {
-    let read_only = CapabilityEvidence {
-        input_behavior: InputBehavior::ReadOnly,
-        proofs: vec![CapabilityProof {
-            capability: Capability::Input,
-            evidence: "reads the raws in place".into(),
-        }],
-        ..CapabilityEvidence::default()
-    };
-    let mut forms = vec![
-        (Some(&b""[..]), vec!["{view}"], CapabilityEvidence::default()),
-        (Some(b"\x7fELF"), vec!["{view}"], read_only.clone()),
-        (Some(b"#!/bin/sh\nexec true\n"), vec!["{view}"], read_only.clone()),
-    ];
-    if cfg!(target_os = "linux") {
-        forms.push((None, vec!["-s", "run.ssf", "{view}"], read_only));
-    }
-    for (bytes, args, evidence) in forms {
-        Box::pin(a_launch_gets_working_copies(bytes, &args, evidence)).await;
-    }
-}
-
-/// `bytes` as the program (`None`: the system program), launched with `args`.
-async fn a_launch_gets_working_copies(
-    bytes: Option<&[u8]>,
-    args: &[&str],
-    evidence: CapabilityEvidence,
-) {
+async fn any_application_is_handed_the_original_raws() {
     let fx = fixture().await;
     let program = fx.world.temp.path().join("other");
-    match bytes {
-        Some(bytes) => fs::write(&program, bytes).unwrap(),
-        #[cfg(target_os = "linux")]
-        None => std::os::unix::fs::symlink(system_program(), &program).unwrap(),
-        #[cfg(not(target_os = "linux"))]
-        None => unreachable!("the system program reads originals only on Linux"),
-    }
-    #[cfg(unix)]
-    if bytes.is_some() {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    fs::write(&program, b"").unwrap();
     let profile = fx
         .world
         .catalog()
@@ -766,8 +711,8 @@ async fn a_launch_gets_working_copies(
             name: "Other".into(),
             kind: ProfileKind::Siril,
             executable: Some(NativePath::from_path(&program)),
-            args: args.iter().map(|&arg| arg.to_owned()).collect(),
-            capability_evidence: evidence,
+            args: vec!["{view}".into()],
+            capability_evidence: CapabilityEvidence::default(),
         })
         .await
         .unwrap()
@@ -777,18 +722,17 @@ async fn a_launch_gets_working_copies(
     fx.library().calibration_stack(process.id, profile, output, &fx.host).await.unwrap();
     let launch = fx.launcher.0.lock().unwrap()[0].clone();
     let originals = fx.raw_darks();
-    let handed: Vec<&String> = launch
+    let handed: Vec<PathBuf> = launch
         .args
         .iter()
         .filter(|arg| Path::new(arg).extension().is_some_and(|ext| ext == "fits"))
+        .map(PathBuf::from)
         .collect();
     assert_eq!(handed.len(), originals.len(), "{:?}", launch.args);
-    for arg in handed {
-        let path = PathBuf::from(arg);
-        assert!(!originals.contains(&path), "an original was handed over: {arg}");
-        assert!(path.starts_with(&launch.view), "the copy is in the output folder");
-        assert!(path.is_file());
+    for path in &handed {
+        assert!(originals.contains(path), "a copy was handed over: {}", path.display());
     }
+    assert_eq!(fs::read_dir(&launch.view).unwrap().count(), 0, "no staging copy is made");
 }
 
 /// Review 4, blocker 4: Import resumed after its file reached the
@@ -1612,10 +1556,10 @@ impl ViewLauncher for Refusing {
     }
 }
 
-/// Review 11, blocker 6: a refused launch of a write-prone application
-/// removes the working copies and attempt folder it made, on each attempt.
+/// Review 11, blocker 6: a refused launch removes the attempt folder it
+/// made, on each attempt.
 #[tokio::test]
-async fn a_refused_launch_removes_its_working_copies() {
+async fn a_refused_launch_removes_its_attempt_folder() {
     let fx = fixture().await;
     let program = fx.world.temp.path().join("other");
     fs::write(&program, b"").unwrap();
@@ -1641,30 +1585,23 @@ async fn a_refused_launch_removes_its_working_copies() {
         assert!(!error.to_string().contains("needs attention"), "{error}");
     }
     let left: Vec<_> = fs::read_dir(&fx.output).unwrap().collect();
-    assert!(left.is_empty(), "no attempt folder or copy is left: {left:?}");
+    assert!(left.is_empty(), "no attempt folder is left: {left:?}");
     assert!(fx.raws_untouched(), "the raws are unchanged");
 }
 
-/// Replaces one working copy with another file, then refuses the launch.
+/// Puts another file in the attempt folder, then refuses the launch.
 struct ReplacingRefuser;
 
 impl ViewLauncher for ReplacingRefuser {
     fn launch(&self, launch: &ViewLaunch) -> Result<(), String> {
-        let copy = launch.args.iter().map(PathBuf::from).find(|arg| arg.is_file()).unwrap();
-        // Held by a second link in the output folder, so the replacement
-        // cannot reuse the copy's inode.
-        let output = copy.parent().and_then(Path::parent).and_then(Path::parent).unwrap();
-        fs::hard_link(&copy, output.join("held copy")).unwrap();
-        fs::remove_file(&copy).unwrap();
-        fs::write(&copy, b"someone else's file").unwrap();
+        fs::write(launch.view.join("someone else's file"), b"someone else's file").unwrap();
         Err("not installed".into())
     }
 }
 
-/// Review 12, blockers 4 and 5: a refused launch removes only the copies it
-/// created; a replaced one stays, and the attempt folder it could not remove
-/// is named on the process as needing attention. Stack and Retry do not
-/// forget it while it is there.
+/// Review 12, blocker 5: a refused launch whose attempt folder holds
+/// something else could not remove it, so the folder is named on the process
+/// as needing attention. Stack and Retry do not forget it while it is there.
 #[tokio::test]
 async fn a_refused_launch_that_cannot_clean_up_names_its_folder() {
     let fx = fixture().await;
@@ -1693,11 +1630,11 @@ async fn a_refused_launch_that_cannot_clean_up_names_its_folder() {
     assert_needs_attention(&after, ProcessStep::Stack);
     let folder = after.output_folder.clone().unwrap().to_path_buf().unwrap();
     assert!(folder.starts_with(&fx.output) && folder.is_dir(), "{}", folder.display());
-    let kept: Vec<_> = fs::read_dir(folder.join("PlateVault inputs"))
+    let kept: Vec<_> = fs::read_dir(&folder)
         .unwrap()
         .map(|entry| fs::read(entry.unwrap().path()).unwrap())
         .collect();
-    assert_eq!(kept, vec![b"someone else's file".to_vec()], "only the replaced file stays");
+    assert_eq!(kept, vec![b"someone else's file".to_vec()], "only the other file stays");
     let again = fx.library().calibration_stack(id, profile, output, &host).await;
     assert!(again.is_err(), "a new Stack does not forget the folder");
     assert!(fx.library().calibration_retry(id, &host).await.is_err(), "nor does Retry");

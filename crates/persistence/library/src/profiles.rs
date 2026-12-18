@@ -7,14 +7,13 @@
 //! Every write is one `BEGIN IMMEDIATE` transaction.
 
 use platevault_model::{
-    Capability, CapabilityEvidence, CorrectionRoute, DetectedApplication, InputBehavior,
-    LibraryError, LibraryErrorCode, NativePath, Profile, ProfileInput, Revision,
+    Capability, CapabilityEvidence, DetectedApplication, InputBehavior, LibraryError,
+    LibraryErrorCode, Profile, ProfileInput, Revision,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
 use uuid::Uuid;
 
-use super::executable::{holds, HeldExecutable};
 use super::{from_json, from_text, now, parse_uuid, require_revision, revision, to_json, to_text};
 use super::{Catalog, Result};
 
@@ -102,21 +101,11 @@ impl Catalog {
             // removing proofs or relabelling the behaviour observes nothing.
             let launch_changed =
                 current.executable != input.executable || current.args != input.args;
-            // What the update echoes is compared with what the catalog
-            // stored, not with `current`: a read already dropped the evidence
-            // of a replaced file, so an echo of the old observation would
-            // otherwise look new. See `profile_row` for the evidence model.
-            let stored = stored_evidence(conn, id).await?;
-            let observed = observe(input.executable.as_ref(), &input.args);
-            let mut evidence = if launch_changed {
-                renewed_for_launch(&stored, &input.capability_evidence)
+            let evidence = if launch_changed {
+                renewed_for_launch(&current.capability_evidence, &input.capability_evidence)
             } else {
                 input.capability_evidence.clone()
             };
-            if !holds(stored.observed_on.as_deref(), observed.as_deref()) {
-                renewed_for_executable(&stored, &mut evidence);
-            }
-            evidence.observed_on = observed;
             sqlx::query(
                 "UPDATE profiles SET name = ?2, kind = ?3, executable = ?4, args = ?5, \
                  capability_evidence = ?6, revision = revision + 1, updated_at = ?7 WHERE id = ?1",
@@ -199,10 +188,7 @@ async fn insert_profile(
     .bind(to_text(&input.kind)?)
     .bind(input.executable.as_ref().map(to_json).transpose()?)
     .bind(to_json(&input.args)?)
-    .bind(to_json(&CapabilityEvidence {
-        observed_on: observe(input.executable.as_ref(), &input.args),
-        ..input.capability_evidence.clone()
-    })?)
+    .bind(to_json(&input.capability_evidence)?)
     .bind(at)
     .execute(&mut *conn)
     .await?;
@@ -258,86 +244,21 @@ pub async fn load_profile(conn: &mut SqliteConnection, id: Uuid) -> Result<Profi
     profile_row(&row)
 }
 
-/// The evidence as stored for profile `id`, before a read drops the facts of
-/// a replaced executable.
-async fn stored_evidence(conn: &mut SqliteConnection, id: Uuid) -> Result<CapabilityEvidence> {
-    let text: String = sqlx::query_scalar("SELECT capability_evidence FROM profiles WHERE id = ?1")
-        .bind(id.to_string())
-        .fetch_one(&mut *conn)
-        .await?;
-    from_json(&text)
-}
-
 fn profile_row(row: &SqliteRow) -> Result<Profile> {
     let executable: Option<String> = row.try_get("executable")?;
-    let executable: Option<NativePath> = executable.as_deref().map(from_json).transpose()?;
-    let mut evidence: CapabilityEvidence = from_json(row.try_get("capability_evidence")?)?;
-    let args: Vec<String> = from_json(row.try_get("args")?)?;
-    // Evidence model (PREP-FR-02/03, D04). One observation: the executable's
-    // token from `observe` (path, whether it is a symlink, the file it
-    // resolves to, that file's identity, size, modification time and
-    // SHA-256, under a format version). Everything in the evidence is derived
-    // from it: the input behaviour and its Input proofs (`inputs_read_only`,
-    // which lets Apply plan and Open hand over a View linking originals), the
-    // Layout, Configuration and RecognizedOutput proofs, the correction route
-    // and the unsupported list. It holds only while the token stored with it
-    // equals one taken now; a mismatch, or no token on either side, holds
-    // nothing, so every derived fact reads as unknown. A file that is not a
-    // native program image (a `#!` script, a batch file) has no token. Open,
-    // Apply and a calibration launch also need the launch form bound to the
-    // verified bytes before they hand over originals
-    // ([`HeldExecutable::reads_originals`]); Open and a calibration launch
-    // take the token again from the handle they start, not from this read.
-    if !holds(evidence.observed_on.as_deref(), observe(executable.as_ref(), &args).as_deref()) {
-        evidence = CapabilityEvidence::default();
-    }
+    let evidence: CapabilityEvidence = from_json(row.try_get("capability_evidence")?)?;
     Ok(Profile {
         id: parse_uuid(row.try_get("id")?)?,
         name: row.try_get("name")?,
         kind: from_text(row.try_get("kind")?)?,
-        executable,
-        args,
+        executable: executable.as_deref().map(from_json).transpose()?,
+        args: from_json(row.try_get("args")?)?,
         correction_route: evidence.delivered_route(),
         capability_evidence: evidence,
         revision: revision(row.try_get("revision")?)?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })
-}
-
-/// The executable at `executable`, launched with `args`, as one token
-/// ([`HeldExecutable::open`]). `None` when it can't be observed or is not a
-/// native program image: a partial observation proves nothing. Read on
-/// every use, so a replacement keeping size and modification time still
-/// changes the token.
-// shortcut: a macOS `.app` folder is not a regular file, so it holds no
-// evidence; upgrade to hashing the bundle's main executable when macOS
-// profiles need read-only proofs.
-fn observe(executable: Option<&NativePath>, args: &[String]) -> Option<String> {
-    let path = executable?.to_path_buf().ok()?;
-    HeldExecutable::open(&path, args)?.token().map(ToOwned::to_owned)
-}
-
-/// `evidence` for an executable the stored evidence no longer holds for:
-/// only what the update adds to `stored` is an observation of this one. An
-/// echoed proof, route or unsupported list is the old executable's, so it is
-/// dropped, and a claim left without its proof falls back to unknown.
-fn renewed_for_executable(stored: &CapabilityEvidence, evidence: &mut CapabilityEvidence) {
-    // Padding is not an observation: compare the text without it.
-    let inherited: std::collections::BTreeSet<(Capability, &str)> =
-        stored.proofs.iter().map(|proof| (proof.capability, proof.evidence.trim())).collect();
-    evidence.proofs.retain(|proof| !inherited.contains(&(proof.capability, proof.evidence.trim())));
-    let proves = |capability| evidence.proofs.iter().any(|proof| proof.capability == capability);
-    let (input, configuration) = (proves(Capability::Input), proves(Capability::Configuration));
-    if !input {
-        evidence.input_behavior = InputBehavior::default();
-    }
-    if evidence.correction_route == stored.correction_route || !configuration {
-        evidence.correction_route = CorrectionRoute::default();
-    }
-    // Each listed capability on its own: a list the update trimmed still
-    // echoes the entries it kept.
-    evidence.unsupported.retain(|capability| !stored.unsupported.contains(capability));
 }
 
 /// The evidence a changed launch keeps: every non-Input proof the update

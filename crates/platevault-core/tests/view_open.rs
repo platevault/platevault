@@ -43,49 +43,13 @@ impl Recorder {
     }
 }
 
-/// The launch form that reads originals: a root-owned native program
-/// (PREP-FR-04), named through a symlink in `dir`.
-#[cfg(target_os = "linux")]
-fn executable(dir: &Path) -> PathBuf {
-    let path = dir.join("siril");
-    if fs::symlink_metadata(&path).is_ok() {
-        fs::remove_file(&path).unwrap();
-    }
-    std::os::unix::fs::symlink(system("true"), &path).unwrap();
-    path
-}
-
-/// A system program, root-owned.
-#[cfg(target_os = "linux")]
-fn system(program: &str) -> PathBuf {
-    ["/usr/bin", "/bin"]
-        .iter()
-        .map(|dir| Path::new(dir).join(program))
-        .find(|p| p.is_file())
-        .unwrap()
-}
-
-/// Repoint the symlink at `path` to another system program.
-#[cfg(target_os = "linux")]
-fn repoint(path: &Path, program: &str) {
-    let next = path.with_extension("next");
-    std::os::unix::fs::symlink(system(program), &next).unwrap();
-    fs::rename(&next, path).unwrap();
-}
-
-/// A native image its user can rewrite: it never reads originals.
 #[cfg(unix)]
-fn writable(dir: &Path) -> PathBuf {
+fn executable(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("siril");
-    fs::write(&path, b"\x7fELF\n").unwrap();
+    fs::write(&path, b"#!/bin/sh\n").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     path
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-fn executable(dir: &Path) -> PathBuf {
-    writable(dir)
 }
 
 /// Windows has no execute bit: any file is Ready (the launch is faked).
@@ -112,7 +76,7 @@ fn profile_input(name: &str, program: Option<&Path>) -> ProfileInput {
         name: name.into(),
         kind: ProfileKind::Generic,
         executable: program.map(NativePath::from_path),
-        args: vec!["--dir".into(), "{view}".into()],
+        args: vec!["--dir".into(), "{view}".into(), "two words".into()],
         capability_evidence: read_only(),
     }
 }
@@ -138,7 +102,6 @@ async fn opened(mode: ViewMode, program: Option<&Path>) -> (World, Profile) {
 
 /// Flip one byte of `path` in place, keeping its file, size and time.
 fn rewrite_in_place(path: &Path) -> Vec<u8> {
-    assert!(!fs::symlink_metadata(path).unwrap().is_symlink(), "never write through a link");
     let before = fs::read(path).unwrap();
     let modified = fs::metadata(path).unwrap().modified().unwrap();
     let mut bytes = before.clone();
@@ -156,12 +119,9 @@ fn original(world: &World) -> PathBuf {
 
 /// A ready View launches the chosen application with its arguments, each one
 /// argument, `{view}` replaced by the Project's View folder.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn a_ready_view_opens_in_the_chosen_application() {
-    if !apply_support::originals_here() {
-        return;
-    }
     let bin = tempfile::tempdir().unwrap();
     let program = executable(bin.path());
     let (world, profile) = opened(ViewMode::Symlinks, Some(&program)).await;
@@ -172,184 +132,17 @@ async fn a_ready_view_opens_in_the_chosen_application() {
     let seen = launcher.launches.lock().unwrap();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].profile_id, profile.id);
-    assert_eq!(seen[0].executable.configured(), program);
+    assert_eq!(seen[0].executable, program);
     assert_eq!(seen[0].view, world.view());
     let view = world.view().to_string_lossy().into_owned();
-    assert_eq!(seen[0].args, ["--dir", view.as_str()]);
-}
-
-/// The handoff decision: an executable replaced after Apply keeps no
-/// read-only proof, so the View linking originals no longer opens, a save
-/// echoing the old proof (a rename) restores none, and a missing executable
-/// proves nothing either. A new Symlinks Apply is refused the same way.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn a_replaced_executable_does_not_open_a_view_linking_originals() {
-    if !apply_support::originals_here() {
-        return;
-    }
-    let bin = tempfile::tempdir().unwrap();
-    let program = executable(bin.path());
-    let (world, profile) = opened(ViewMode::Symlinks, Some(&program)).await;
-    let launcher = Recorder::default();
-    world.library.open_view(world.project, &launcher).await.unwrap();
-    assert_eq!(launcher.count(), 1);
-
-    // Replaced by another program: the token names another file.
-    repoint(&program, "false");
-    refused_as_risk(&world, &launcher).await;
-    let blocker = ApplyBlocker::InputWriteRisk {
-        profile_id: profile.id,
-        input_behavior: InputBehavior::Unknown,
-    };
-    assert_eq!(world.preview().await.blockers, [blocker]);
-
-    let current = world.catalog().profile(profile.id).await.unwrap();
-    let rename = ProfileInput { name: "Siril 2".into(), ..profile_input("Siril", Some(&program)) };
-    world.catalog().update_profile(profile.id, current.revision, &rename).await.unwrap();
-    refused_as_risk(&world, &launcher).await;
-
-    fs::remove_file(&program).unwrap();
-    refused_as_risk(&world, &launcher).await;
-    assert_eq!(launcher.count(), 1, "nothing launched after the replacement");
-}
-
-async fn refused_as_risk(world: &World, launcher: &Recorder) {
-    let refused = world.library.open_view(world.project, launcher).await.unwrap_err();
-    assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
-}
-
-/// A launch that hands its work to another program reads no originals: a
-/// `#!` script (no evidence at all), or a program given a script file (its
-/// read-only claim is unknown for this launch form), is refused Symlinks
-/// under PREP-AC-11 and the View opens as copies.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_delegating_launch_holds_no_read_only_evidence() {
-    use std::os::unix::fs::PermissionsExt;
-    let bin = tempfile::tempdir().unwrap();
-    let wrapper = bin.path().join("siril");
-    fs::write(&wrapper, b"#!/bin/sh\nexec /opt/siril/bin/siril \"$@\"\n").unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-    let interpreter = {
-        let dir = bin.path().join("python");
-        fs::create_dir(&dir).unwrap();
-        executable(&dir)
-    };
-    let script = bin.path().join("run.py");
-    fs::write(&script, b"print()\n").unwrap();
-    let with_script = ProfileInput {
-        args: vec![script.display().to_string(), "{view}".into()],
-        ..profile_input("Siril", Some(&interpreter))
-    };
-    for input in [profile_input("Siril", Some(&wrapper)), with_script] {
-        let world = world(ViewMode::Symlinks).await;
-        let profile = world.catalog().create_profile(&input).await.unwrap();
-        world
-            .sql(
-                "UPDATE projects SET profile_id = ?2 WHERE id = ?1",
-                &[&world.project.to_string(), &profile.id.to_string()],
-            )
-            .await;
-        let blocker = ApplyBlocker::InputWriteRisk {
-            profile_id: profile.id,
-            input_behavior: InputBehavior::Unknown,
-        };
-        assert_eq!(world.preview().await.blockers, [blocker]);
-    }
-    let (world, _) = opened(ViewMode::Copies, Some(&wrapper)).await;
-    let launcher = Recorder::default();
-    world.library.open_view(world.project, &launcher).await.unwrap();
-    assert_eq!(launcher.count(), 1);
-}
-
-/// PREP-AC-11, PREP-FR-04: only the launch bound to the verified bytes reads
-/// originals. Every other form, even with read-only evidence that holds for
-/// its file, is unknown: a linked View is refused with the input-write risk
-/// and nothing starts, while Copies still opens.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn an_unqualified_launch_form_refuses_a_linked_view() {
-    if !apply_support::originals_here() {
-        return;
-    }
-    use std::os::unix::fs::PermissionsExt;
-    let bin = tempfile::tempdir().unwrap();
-    let program = executable(bin.path());
-    let wrapper = bin.path().join("wrapper");
-    fs::write(&wrapper, b"#!/bin/sh\nexec true \"$@\"\n").unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-    let own = {
-        let dir = bin.path().join("own");
-        fs::create_dir(&dir).unwrap();
-        writable(&dir)
-    };
-    let form = |path: &Path, args: &[&str]| ProfileInput {
-        args: args.iter().map(|&arg| arg.to_owned()).collect(),
-        ..profile_input("Other", Some(path))
-    };
-    let unknown = [
-        form(&wrapper, &["{view}"]),
-        form(&own, &["{view}"]),
-        form(&system("sh"), &["{view}"]),
-        form(&program, &["-s", "run.ssf", "{view}"]),
-        form(&program, &["--script=run.ssf", "{view}"]),
-        form(&program, &["-m", "module", "{view}"]),
-        form(&program, &["{view}/../Processing/run.ssf"]),
-    ];
-    let (world, _) = opened(ViewMode::Symlinks, Some(&program)).await;
-    let launcher = Recorder::default();
-    for (n, input) in unknown.into_iter().enumerate() {
-        let input = ProfileInput { name: format!("Other {n}"), ..input };
-        let profile = world.catalog().create_profile(&input).await.unwrap();
-        world
-            .sql(
-                "UPDATE projects SET profile_id = ?2 WHERE id = ?1",
-                &[&world.project.to_string(), &profile.id.to_string()],
-            )
-            .await;
-        refused_as_risk(&world, &launcher).await;
-    }
-    assert_eq!(launcher.count(), 0, "nothing started");
-    let (world, _) = opened(ViewMode::Copies, Some(&wrapper)).await;
-    world.library.open_view(world.project, &launcher).await.unwrap();
-    assert_eq!(launcher.count(), 1);
-}
-
-/// The qualified form starts from the held handle: the path repointed while
-/// the View is handed over still starts the program Open checked.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn an_executable_swapped_during_the_handoff_is_not_what_starts() {
-    if !apply_support::originals_here() {
-        return;
-    }
-    struct Swapper(PathBuf, Mutex<Vec<bool>>);
-    impl ViewLauncher for Swapper {
-        fn launch(&self, launch: &ViewLaunch) -> Result<(), String> {
-            repoint(&self.0, "false");
-            let mut child =
-                launch.executable.spawn(&[], &launch.working).map_err(|error| error.to_string())?;
-            self.1.lock().unwrap().push(child.wait().unwrap().success());
-            Ok(())
-        }
-    }
-    let bin = tempfile::tempdir().unwrap();
-    let program = executable(bin.path());
-    let (world, _) = opened(ViewMode::Symlinks, Some(&program)).await;
-    let launcher = Swapper(program, Mutex::default());
-    world.library.open_view(world.project, &launcher).await.unwrap();
-    assert_eq!(*launcher.1.lock().unwrap(), [true], "the checked program ran");
+    assert_eq!(seen[0].args, ["--dir", view.as_str(), "two words"]);
 }
 
 /// PREP-AC-15: an original overwritten in place with its size and time kept
 /// stops Open and is named; once its bytes return, Open launches.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn a_symlink_target_changed_in_place_stops_open_until_its_bytes_return() {
-    if !apply_support::originals_here() {
-        return;
-    }
     let bin = tempfile::tempdir().unwrap();
     let (world, _) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
     let launcher = Recorder::default();
@@ -452,17 +245,16 @@ async fn a_drift_refusal_names_the_first_entries_and_counts_the_rest() {
 /// A refusal that is not drift names none.
 #[tokio::test]
 async fn a_refusal_without_drift_names_no_entries() {
-    let (world, _) = opened(ViewMode::Copies, Some(&missing_program())).await;
+    let (world, _) = opened(ViewMode::Symlinks, Some(&missing_program())).await;
 
     let refused = world.library.open_view(world.project, &Recorder::default()).await.unwrap_err();
 
     assert_eq!(refused.response(None, None).drift, None);
 }
 /// PREP-AC-10: a missing executable refuses Open, and Reveal View still works.
-/// Copies: a missing executable proves nothing, so no Symlinks View applies.
 #[tokio::test]
 async fn a_missing_executable_refuses_open_but_the_view_can_be_revealed() {
-    let (world, profile) = opened(ViewMode::Copies, Some(&missing_program())).await;
+    let (world, profile) = opened(ViewMode::Symlinks, Some(&missing_program())).await;
     let launcher = Recorder::default();
 
     let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
@@ -496,12 +288,9 @@ async fn a_project_with_no_view_has_nothing_to_open_or_reveal() {
 
 /// RES-FR-07: a launch the OS refuses is an error, and the Project is as it
 /// was: same revision, same View.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_launch_changes_nothing() {
-    if !apply_support::originals_here() {
-        return;
-    }
     let bin = tempfile::tempdir().unwrap();
     let (world, _) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
     let before = (world.preview().await.desired_revision, World::tree(&world.view()));
@@ -547,7 +336,7 @@ async fn a_duplicate_application_is_refused_under_its_field() {
 /// refused, and a stale revision conflicts.
 #[tokio::test]
 async fn a_profile_is_deleted_only_while_no_project_names_it() {
-    let (world, used) = opened(ViewMode::Copies, None).await;
+    let (world, used) = opened(ViewMode::Symlinks, None).await;
     let catalog = world.catalog();
     let spare = catalog.create_profile(&profile_input("Spare", None)).await.unwrap();
 
@@ -581,39 +370,30 @@ async fn lose_read_only_evidence(world: &World, profile: &Profile) {
     world.catalog().update_profile(profile.id, profile.revision, &input).await.unwrap();
 }
 
-/// A profile changed after Apply to one not evidenced read-only can't open a
-/// Symlinks View, whose links still read the originals; a Copies View holds
-/// no link to them and still opens.
-#[cfg(target_os = "linux")]
+/// Owner ruling 2026-12-18 (PREP-AC-11): the application the user chose opens
+/// the View, linked or copied, whatever its recorded input behaviour, even
+/// after the profile loses its read-only evidence.
+#[cfg(unix)]
 #[tokio::test]
-async fn a_profile_changed_to_write_prone_after_apply_refuses_a_linked_view() {
-    if !apply_support::originals_here() {
-        return;
-    }
+async fn a_profile_changed_to_write_prone_after_apply_still_opens_the_view() {
     let bin = tempfile::tempdir().unwrap();
-    let (world, profile) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
     let launcher = Recorder::default();
-    lose_read_only_evidence(&world, &profile).await;
+    for mode in [ViewMode::Symlinks, ViewMode::Copies] {
+        let (world, profile) = opened(mode, Some(&executable(bin.path()))).await;
+        lose_read_only_evidence(&world, &profile).await;
+        let before = launcher.count();
 
-    let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
+        world.library.open_view(world.project, &launcher).await.unwrap();
 
-    assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
-    assert_eq!(launcher.count(), 0, "nothing launched");
-
-    let (copies, profile) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
-    lose_read_only_evidence(&copies, &profile).await;
-    copies.library.open_view(copies.project, &launcher).await.unwrap();
-    assert_eq!(launcher.count(), 1);
+        assert_eq!(launcher.count(), before + 1, "{mode:?}");
+    }
 }
 
 /// PREP-FR-10: a link whose identity is intact but that no longer reads the
 /// catalog's original (the record moved on) stops Open.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn a_link_that_does_not_read_the_catalogued_original_stops_open() {
-    if !apply_support::originals_here() {
-        return;
-    }
     let bin = tempfile::tempdir().unwrap();
     let (world, _) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
     let launcher = Recorder::default();
@@ -689,70 +469,12 @@ async fn a_relative_executable_is_refused_at_save_and_never_launched() {
 
 // ── PR 1975 round 2: what the application is handed ─────────────────────────
 
-/// A link in the View that the manifest doesn't list, to an original.
-#[cfg(unix)]
-fn add_extra_link(world: &World) -> PathBuf {
-    let link = world.view().join("extra-link.fits");
-    std::os::unix::fs::symlink(original(world), &link).unwrap();
-    link
-}
-
-/// The application is handed the whole `View/`, not the manifest's entries:
-/// a write-prone one must not receive an extra link to an original, in any
-/// View mode. Zero launches with it; one for a clean View; a plain extra
-/// file is no link and doesn't stop Open.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn a_write_prone_application_is_not_handed_an_extra_link_to_an_original() {
-    if !apply_support::originals_here() {
-        return;
-    }
-    let bin = tempfile::tempdir().unwrap();
-    let launcher = Recorder::default();
-    for mode in [ViewMode::Copies, ViewMode::Symlinks] {
-        let (world, profile) = opened(mode, Some(&executable(bin.path()))).await;
-        lose_read_only_evidence(&world, &profile).await;
-        if mode == ViewMode::Copies {
-            // A clean Copies View opens; an ordinary extra file changes nothing.
-            fs::write(world.view().join("notes.txt"), b"mine").unwrap();
-            world.library.open_view(world.project, &launcher).await.unwrap();
-            assert_eq!(launcher.count(), 1, "clean Copies View, plain extra file");
-        }
-        let before = launcher.count();
-        let link = add_extra_link(&world);
-
-        let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
-
-        assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{mode:?}: {refused:?}");
-        assert_eq!(launcher.count(), before, "{mode:?}: nothing launched");
-        fs::remove_file(link).unwrap();
-    }
-}
-
-/// A read-only-evidenced application may be handed an extra link: it never
-/// writes through it.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_read_only_application_opens_a_view_with_an_extra_link() {
-    let bin = tempfile::tempdir().unwrap();
-    let (world, _) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
-    let launcher = Recorder::default();
-    add_extra_link(&world);
-
-    world.library.open_view(world.project, &launcher).await.unwrap();
-
-    assert_eq!(launcher.count(), 1);
-}
-
 /// The input proof qualifies one launch configuration: a different
 /// executable or different arguments keep no proof from the old one, unless
 /// the same update brings its own evidence; an unchanged launch keeps it.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn a_changed_launch_configuration_drops_the_old_input_proof() {
-    if !apply_support::originals_here() {
-        return;
-    }
     let bin = tempfile::tempdir().unwrap();
     let program = executable(bin.path());
     let other = bin.path().join("other");
@@ -772,9 +494,8 @@ async fn a_changed_launch_configuration_drops_the_old_input_proof() {
         .await
         .unwrap();
     assert!(!other_program.capability_evidence.inputs_read_only(), "{other_program:?}");
-    let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
-    assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
-    assert_eq!(launcher.count(), 0);
+    world.library.open_view(world.project, &launcher).await.unwrap();
+    assert_eq!(launcher.count(), 1, "the chosen application opens the View whatever its evidence");
 
     // Evidence given with the change is the user's new claim for it.
     let fresh = ProfileInput {
@@ -947,7 +668,7 @@ async fn an_executable_only_another_user_may_run_is_not_ready() {
     }
     let world = world(ViewMode::Copies).await;
     let bin = tempfile::tempdir().unwrap();
-    let program = writable(bin.path());
+    let program = executable(bin.path());
     fs::set_permissions(&program, fs::Permissions::from_mode(0o001)).unwrap();
     let profile =
         world.catalog().create_profile(&profile_input("Siril", Some(&program))).await.unwrap();
@@ -956,30 +677,6 @@ async fn an_executable_only_another_user_may_run_is_not_ready() {
         world.library.profile_check(profile.id).await.unwrap().executable,
         ExecutableStatus::NotExecutable
     );
-}
-
-/// The application is handed the whole `View/`: a hard link to an original
-/// looks like an ordinary file but writes through to it. A write-prone
-/// application is refused it; an independent copy is an ordinary extra file.
-/// On Windows the link count is read from the file's own handle (NTFS).
-#[cfg(any(unix, windows))]
-#[tokio::test]
-async fn a_write_prone_application_is_not_handed_a_hard_link_to_an_original() {
-    let bin = tempfile::tempdir().unwrap();
-    let launcher = Recorder::default();
-    let (world, profile) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
-    lose_read_only_evidence(&world, &profile).await;
-    fs::copy(original(&world), world.view().join("independent.fits")).unwrap();
-    world.library.open_view(world.project, &launcher).await.unwrap();
-    assert_eq!(launcher.count(), 1, "an independent copy is an ordinary extra file");
-
-    let hard = world.view().join("hard.fits");
-    fs::hard_link(original(&world), &hard).unwrap();
-    let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
-
-    assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
-    assert!(refused.to_string().contains("hard link"), "{refused}");
-    assert_eq!(launcher.count(), 1, "nothing launched with the hard link");
 }
 
 /// A `View` that is a link to the installed folder, or another folder put at
@@ -1046,41 +743,12 @@ async fn a_volume_only_match_does_not_prove_the_installed_view() {
     assert_eq!(launcher.count(), 0);
 }
 
-/// A folder inside the View that can't be read is not shown safe for a
-/// write-prone application, but nothing says to remove it: it may hold no
-/// link at all.
-#[cfg(unix)]
-#[tokio::test]
-async fn an_unreadable_folder_in_the_view_is_refused_without_advice_to_remove_it() {
-    use std::os::unix::fs::PermissionsExt as _;
-    if rustix::process::geteuid().is_root() {
-        return; // root reads any folder
-    }
-    let bin = tempfile::tempdir().unwrap();
-    let (world, profile) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
-    lose_read_only_evidence(&world, &profile).await;
-    let launcher = Recorder::default();
-    let locked = world.view().join("locked");
-    fs::create_dir(&locked).unwrap();
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-
-    let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
-
-    assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
-    assert!(!refused.to_string().contains("remove"), "{refused}");
-    assert_eq!(launcher.count(), 0);
-}
-
 /// The input proof qualifies the launch it was observed on: changing the
 /// launch while only other evidence changes keeps no Input proof, and an
 /// unrelated proof edit or a reordered list on the same launch keeps it.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn a_changed_launch_with_other_evidence_edits_does_not_renew_the_input_proof() {
-    if !apply_support::originals_here() {
-        return;
-    }
     let bin = tempfile::tempdir().unwrap();
     let program = executable(bin.path());
     let (world, profile) = opened(ViewMode::Symlinks, Some(&program)).await;
@@ -1101,7 +769,7 @@ async fn a_changed_launch_with_other_evidence_edits_does_not_renew_the_input_pro
         .update_profile(
             profile.id,
             profile.revision,
-            &with(vec![layout.clone(), input.clone()], &["--dir", "{view}"]),
+            &with(vec![layout.clone(), input.clone()], &["--dir", "{view}", "two words"]),
         )
         .await
         .unwrap();
@@ -1135,12 +803,9 @@ async fn a_changed_launch_with_other_evidence_edits_does_not_renew_the_input_pro
 /// Removing proofs or relabelling the behaviour observes nothing new: on a
 /// changed launch the surviving old Input proof does not carry over. A new
 /// Input proof given with the change does.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn removing_or_relabelling_input_proofs_does_not_renew_them_for_a_new_launch() {
-    if !apply_support::originals_here() {
-        return;
-    }
     let bin = tempfile::tempdir().unwrap();
     let program = executable(bin.path());
     let (world, profile) = opened(ViewMode::Symlinks, Some(&program)).await;
@@ -1159,7 +824,7 @@ async fn removing_or_relabelling_input_proofs_does_not_renew_them_for_a_new_laun
             },
             ..profile_input("Siril", Some(&program))
         };
-    let launch = ["--dir", "{view}"];
+    let launch = ["--dir", "{view}", "two words"];
     let two = catalog
         .update_profile(
             profile.id,
@@ -1281,12 +946,9 @@ fn unverified(status: ViewStatus) -> (Vec<String>, u32) {
 /// PREP-FR-10: a refused Open records the changed entries on the View, which
 /// reads unverified, still, after a second refusal, until a later Open finds
 /// the bytes back.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn open_drift_keeps_the_view_unverified_until_the_bytes_return() {
-    if !apply_support::originals_here() {
-        return;
-    }
     let bin = tempfile::tempdir().unwrap();
     let (world, _) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
     let launcher = Recorder::default();
@@ -1313,12 +975,9 @@ async fn open_drift_keeps_the_view_unverified_until_the_bytes_return() {
 /// PREP-FR-10 / PREP-AC-15: restoring the bytes in place without resetting
 /// the modification time recovers the View. Staleness follows the file and
 /// its content, so a changed stat with the same bytes is re-hashed and accepted.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn restoring_the_bytes_without_the_old_time_recovers_the_view() {
-    if !apply_support::originals_here() {
-        return;
-    }
     let bin = tempfile::tempdir().unwrap();
     let (world, _) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
     let launcher = Recorder::default();
@@ -1339,12 +998,9 @@ async fn restoring_the_bytes_without_the_old_time_recovers_the_view() {
 }
 
 /// Identical bytes under a new modification time never drifted: Open opens.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn identical_bytes_with_a_new_time_open() {
-    if !apply_support::originals_here() {
-        return;
-    }
     let bin = tempfile::tempdir().unwrap();
     let (world, _) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
     let launcher = Recorder::default();
@@ -1361,12 +1017,9 @@ async fn identical_bytes_with_a_new_time_open() {
 
 /// Different bytes with the recorded size and time are still refused: the
 /// digest decides, not the stat.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn different_bytes_with_the_same_size_and_time_are_refused() {
-    if !apply_support::originals_here() {
-        return;
-    }
     let bin = tempfile::tempdir().unwrap();
     let (world, _) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
     let launcher = Recorder::default();
@@ -1387,12 +1040,9 @@ async fn different_bytes_with_the_same_size_and_time_are_refused() {
 
 /// A size change is refused, and the View recovers once the size and bytes
 /// return, whatever the time.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn a_size_change_is_refused_until_the_bytes_return() {
-    if !apply_support::originals_here() {
-        return;
-    }
     let bin = tempfile::tempdir().unwrap();
     let (world, _) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
     let launcher = Recorder::default();
