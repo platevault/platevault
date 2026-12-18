@@ -24,6 +24,7 @@ use persistence_library::{
 };
 use platevault_core::library::{ConfirmedCorrection, InventoryProbe, Library, LibrarySession};
 use platevault_core::new_captures::CaptureWatch;
+use platevault_core::storage::DuplicateCandidate;
 use platevault_core::targets::{user_target, TargetQuery, TargetSearchHit, UserTargetInput};
 use platevault_core::{
     ActivityOperation, ActivityRecordInput, Asset, Association, AssociationState, ColorKind,
@@ -143,6 +144,25 @@ pub async fn library_start_scan(
     library.inner().start_scan(location_id, None).await.map_err(fail(Some(location_id)))
 }
 
+/// Like [`library_start_scan`], and also read every frame that holds a bound
+/// digest, so a rewrite that kept its size, mtime and file id is found. It reads
+/// those files in full, so the user asks for it.
+///
+/// # Errors
+/// As [`library_start_scan`].
+#[tauri::command]
+#[specta::specta]
+pub async fn library_start_content_verify_scan(
+    library: State<'_, Arc<Library>>,
+    location_id: Uuid,
+) -> Reply<ScanOperation> {
+    library
+        .inner()
+        .start_content_verify_scan(location_id, None)
+        .await
+        .map_err(fail(Some(location_id)))
+}
+
 /// Durable counts, scopes, per-item issues and state of one scan.
 ///
 /// # Errors
@@ -232,6 +252,46 @@ pub async fn library_session(
     session_id: Uuid,
 ) -> Reply<LibrarySession> {
     library.session(session_id).await.map_err(fail(Some(session_id)))
+}
+
+/// A session's Duplicates review (LIB-FR-22, J38 S11): one group per SHA-256
+/// its live frames share with another live copy in a registered location,
+/// each with every copy's location. Read-only: no kept copy, no removal.
+///
+/// # Errors
+/// `NotFound` for an unknown session.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_session_duplicates(
+    library: State<'_, Arc<Library>>,
+    session_id: Uuid,
+) -> Reply<Vec<DuplicateCandidate>> {
+    library.session_duplicates(session_id).await.map_err(fail(Some(session_id)))
+}
+
+/// Set a session's name and notes (LIB-FR-28): a blank value clears it, and the
+/// name then reads as the derived label. Works whichever Project holds the
+/// session, a Closed or Archived one included; only a Trashed session is
+/// refused. The edit does not change the session's decision revision.
+///
+/// # Errors
+/// `Conflict` for a stale revision or a superseded session; `NotFound` for an
+/// unknown session; `InvalidInput` for a Trashed session or a name or notes
+/// text past its limit.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_session_update(
+    library: State<'_, Arc<Library>>,
+    session_id: Uuid,
+    expected_decision_revision: Revision,
+    name: Option<String>,
+    notes: Option<String>,
+) -> Reply<platevault_core::Session> {
+    library
+        .catalog()
+        .edit_session(session_id, expected_decision_revision, name.as_deref(), notes.as_deref())
+        .await
+        .map_err(fail(Some(session_id)))
 }
 
 /// Durable correction plan setting `field` to `value` on every expected asset;
@@ -569,10 +629,10 @@ pub async fn library_update_location(
         .map_err(fail(Some(location_id)))
 }
 
-/// Record and start a new scan of a failed relative subtree.
+/// Record and start a new scan of a failed scope; the root rescans the whole location.
 ///
 /// # Errors
-/// `InvalidInput` for the root or an escaping scope, or when a scan is running.
+/// `InvalidInput` for an escaping scope, or when a scan is running.
 #[tauri::command]
 #[specta::specta]
 pub async fn library_retry_scope(
@@ -749,9 +809,12 @@ pub async fn activity_running_operations(
 #[specta::specta]
 pub async fn activity_record(
     library: State<'_, Arc<Library>>,
+    events: State<'_, super::settings_activity::ActivityEvents>,
     input: ActivityRecordInput,
 ) -> Reply<ActivityOperation> {
-    library.catalog().record_activity(&input).await.map_err(fail(input.subject.id))
+    let row = library.catalog().record_activity(&input).await.map_err(fail(input.subject.id))?;
+    events.announce(&row);
+    Ok(row)
 }
 
 #[cfg(test)]

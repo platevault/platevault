@@ -17,6 +17,7 @@ import { LiveAnnouncer } from "@/components/app/feedback"
 import { LOCALES, m } from "@/lib/i18n"
 import { HOME_SECTIONS, type HomeSectionId, homeOrderKey, libraryKey, parseOrder } from "./home-order"
 import { HomePage } from "./home-page"
+import { EFFECTIVE, VALUES } from "@/test/plan-criteria"
 
 type Location = { encoding: "unix-bytes"; payload: number[]; display: string }
 const at = (display: string, payload = Array.from(new TextEncoder().encode(display))): Location => ({ encoding: "unix-bytes", payload, display })
@@ -28,7 +29,7 @@ const ODD_2 = at("/Volumes/\uFFFD", [47, 86, 111, 108, 117, 109, 101, 115, 47, 0
 const keyOf = (location: Location) => homeOrderKey(libraryKey(location))
 
 const DASHBOARD: HomeDashboard_Serialize = {
-  topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 },
+  topLine: { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 },
   actions: ["import", "new_project", "plan_tonight"],
   projects: [],
   newSessions: { needsTarget: [], notInProject: [], unreviewed: [], readyToAdd: [] },
@@ -36,14 +37,14 @@ const DASHBOARD: HomeDashboard_Serialize = {
     site: null,
     timeZone: null,
     night: null,
-    criteria: null,
+    criteria: EFFECTIVE,
     goals: [],
     nextGoodNight: null,
     windows: [],
     moon: null,
     darkness: null,
     method: "skymath",
-    unavailableReason: "no_criteria",
+    unavailableReason: "criteria_unreadable",
   },
   targetStatus: [],
   runningWork: [],
@@ -55,7 +56,7 @@ function renderHome(library: Location | Promise<Location>) {
     if (command === "plugin:event|unlisten") return null
     if (command === "library_data_location") return library
     if (command === "home_dashboard") return DASHBOARD
-    if (command === "planning_home_criteria") return { criteria: null, revision: 0 }
+    if (command === "planning_library_criteria") return { criteria: VALUES, revision: 1 }
     if (command === "library_list_locations") return []
     if (command === "library_new_captures") return { locations: [] }
     if (command === "library_list_operations") return []

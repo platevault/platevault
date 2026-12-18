@@ -46,7 +46,7 @@ Done means:
 - **Do:** In the search results, which still list NGC 7000, click NGC 7000's result row.
 - **Expect:** NGC 7000 is now in My targets, so the click opens NGC 7000's Target page. Its captured time reads Ha 12h35 and OIII 10h35, with the seven sessions listed by night, channel, frames and rig: six on `RedCat` and one on `Esprit`. Its header offers **Add to Plan**, **Add to Project** and **New Project…**, and its Projects box reads `No Project`.
 - **Expect (negative):** The Target page offers no processing action. The click adds nothing: My targets still lists NGC 7000 once, as a favourite.
-- **Trace:** LIB-FR-08 · LIB-AC-05 · PRJ-FR-01, PRJ-FR-02 · D-W94, D-W96
+- **Trace:** LIB-FR-08 (primary) · LIB-AC-05 · PRJ-FR-01, PRJ-FR-02 · D-W94, D-W96
 
 ### S2a — Add NGC 7000 to Cygnus HOO {#S2a}
 
@@ -88,14 +88,14 @@ Done means:
 - **Do:** Open Sessions and choose the **Not in any Project** filter. On the other-camera session's row, choose **Add to Project** and pick `Cygnus HOO`; note the visible rig addition. Add the session. Return to the Project's Sessions step.
 - **Expect:** Before adding it, **Not in any Project** lists exactly the other-camera session, and its **Add to Project** action notes that it adds rig `Esprit`. After adding, the Project lists both rigs and the Esprit session in a group; Ha reads `12h35 in project · 12h35 captured · goal 10h`. The session no longer appears under **Not in any Project**.
 - **Expect (negative):** Adding the session changes no source file or library quality state. The existing RedCat sessions and their group remain in the Project; the View stays unchanged until Apply.
-- **Trace:** LIB-FR-17, LIB-FR-20, LIB-FR-23 · PRJ-FR-02, PRJ-FR-05, PRJ-FR-08, PRJ-FR-27, PRJ-FR-31 · VSEL-FR-12 · D-W94, D-W95, D-W96, D-W100, D-W105
+- **Trace:** LIB-FR-17 (primary), LIB-FR-20, LIB-FR-23 · PRJ-FR-02, PRJ-FR-05, PRJ-FR-08, PRJ-FR-27, PRJ-FR-31 · VSEL-FR-12 · D-W94, D-W95, D-W96, D-W100, D-W105
 
 ### S8 — Confirm there were no side effects {#S8}
 
 - **Do:** Outside PlateVault, remount `Cold-1`, recompute the P4 manifest and eject `Cold-1` again. In Sessions, read the quality of every frame.
 - **Expect:** Every path, size and SHA-256 in the original J19 folders equals P4. Every frame retains its library quality state.
 - **Expect (negative):** Applying the View and adding the Esprit session moves, renames or writes no original capture file, and changes no library quality state.
-- **Trace:** PRJ-FR-05 · PRJ-AC-02 · VSEL-FR-14, VSEL-FR-16 · FR-034
+- **Trace:** PRJ-FR-05 (primary) · PRJ-AC-02 · VSEL-FR-14, VSEL-FR-16 · FR-034
 
 ## Success criteria
 

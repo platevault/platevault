@@ -10,11 +10,11 @@
 //! transaction. Windows and upcoming reminders are never stored here.
 
 use platevault_model::{
-    validate_lead_minutes, BlockReason, DefaultSiteSaved, DeliveryState, HomeCriteria,
-    LibraryError, MoonAvoidance, MoonCriterion, ObservingSite, PlanCriteria, PlanCriteriaValues,
-    PlanRecord, PlanningSettings, PlanningSites, ReminderDelivery, ReminderInput, ReminderLeadTime,
-    ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved, SubscriptionState,
-    WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
+    validate_lead_minutes, ActivityChange, ActivityOperation, ActivitySubject, BlockReason,
+    DefaultSiteSaved, DeliveryState, LibraryError, LibraryPlanCriteria, MoonAvoidance,
+    ObservingSite, PlanRecord, PlanningSettings, PlanningSites, ReminderCriteria, ReminderDelivery,
+    ReminderLeadTime, ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved,
+    SubscriptionState, WindowKey, DEFAULT_REMINDER_LEAD_MINUTES, MISSED_WHILE_CLOSED,
 };
 use std::collections::BTreeMap;
 
@@ -26,17 +26,15 @@ use time::format_description::well_known::Rfc3339;
 use time::{Date, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
+use super::settings_activity::{insert_settings_edit, SettingsAttempt, SETTINGS_SUBJECT};
 use super::{
-    conflict, db_revision, from_json, load_target, next_revision, now, parse_uuid, plan_criteria,
-    revision, to_json, Catalog, Result, MAX_PAGE,
+    conflict, db_revision, load_target, next_revision, now, parse_uuid, plan_criteria, revision,
+    Catalog, Result, MAX_PAGE,
 };
-use crate::workflow_settings::read_workflow_settings;
+use crate::plan_criteria::read_library;
 
 /// The identity a Conflict on the planning settings names.
 pub const PLANNING_SETTINGS_ID: Uuid = Uuid::from_u128(0x7a3c_51e0_0072_5000_8000_0000_0000_0001);
-
-/// The identity a Conflict on Home's criteria names.
-pub const HOME_CRITERIA_ID: Uuid = Uuid::from_u128(0x7a3c_51e0_0072_5000_8000_0000_0000_0002);
 
 /// The identity a Conflict on the default reminder lead time names.
 pub const REMINDER_LEAD_TIME_ID: Uuid = Uuid::from_u128(0x7a3c_51e0_0072_5000_8000_0000_0000_0003);
@@ -49,13 +47,26 @@ pub struct SubscriptionWrite {
     pub site_id: Uuid,
     pub site_revision: Revision,
     pub settings_revision: Revision,
-    pub criteria: PlanCriteria,
+    pub criteria: ReminderCriteria,
     pub lead_minutes: u32,
     /// The current subscription revision; `None` when none exists yet.
     pub expected: Option<Revision>,
     /// `Enabled`, or `Blocked` with its reason.
     pub state: SubscriptionState,
     pub block_reason: Option<BlockReason>,
+    /// The criteria revisions the user reviewed, checked inside the write's
+    /// transaction; `None` skips the check (a write with no reviewed
+    /// criteria).
+    pub reviewed: Option<ReviewedCriteria>,
+}
+
+/// The criteria revisions an activation was reviewed under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReviewedCriteria {
+    pub library_revision: Revision,
+    /// The Project and its override revision when the criteria were the
+    /// Project's effective ones.
+    pub project: Option<(Uuid, Revision)>,
 }
 
 /// A window identity to take before its reminder is submitted.
@@ -74,7 +85,7 @@ pub struct DeliveryClaim {
 pub struct CalendarInputs {
     /// The default site's row; none when no default is set.
     pub site: Option<ObservingSite>,
-    pub criteria: HomeCriteria,
+    pub criteria: LibraryPlanCriteria,
     /// Read only with a default site and criteria, which computing a night
     /// needs; none otherwise, so an unreadable setting cannot hide which of
     /// the two is missing.
@@ -133,37 +144,43 @@ impl Catalog {
     ) -> Result<SiteSaved> {
         input.validate()?;
         let name = input.name.trim();
-        let saved = write_txn!(self, |conn| {
-            let current: Option<i64> = match id {
-                Some(id) => {
-                    let current =
-                        sqlx::query_scalar("SELECT revision FROM observing_sites WHERE id = ?1")
-                            .bind(id.to_string())
-                            .fetch_optional(&mut *conn)
-                            .await?;
-                    if current.is_none() {
-                        return Err(LibraryError::NotFound(format!("site {id}")));
+        let saved = audited_write!(
+            self,
+            &crate::settings_audit::SITES,
+            crate::settings_audit::sites_snapshot,
+            |conn| {
+                let current: Option<i64> = match id {
+                    Some(id) => {
+                        let current = sqlx::query_scalar(
+                            "SELECT revision FROM observing_sites WHERE id = ?1",
+                        )
+                        .bind(id.to_string())
+                        .fetch_optional(&mut *conn)
+                        .await?;
+                        if current.is_none() {
+                            return Err(LibraryError::NotFound(format!("site {id}")));
+                        }
+                        current
                     }
-                    current
+                    None => None,
+                };
+                let id = id.unwrap_or_else(Uuid::new_v4);
+                let next = next_revision(id, current, expected, "site")?;
+                let holder: Option<String> = sqlx::query_scalar(
+                    "SELECT id FROM observing_sites WHERE name = ?1 AND id != ?2",
+                )
+                .bind(name)
+                .bind(id.to_string())
+                .fetch_optional(&mut *conn)
+                .await?;
+                if let Some(holder) = holder {
+                    return Err(LibraryError::invalid_field(
+                        "name",
+                        format!("name {name:?} already names site {holder}"),
+                    ));
                 }
-                None => None,
-            };
-            let id = id.unwrap_or_else(Uuid::new_v4);
-            let next = next_revision(id, current, expected, "site")?;
-            let holder: Option<String> =
-                sqlx::query_scalar("SELECT id FROM observing_sites WHERE name = ?1 AND id != ?2")
-                    .bind(name)
-                    .bind(id.to_string())
-                    .fetch_optional(&mut *conn)
-                    .await?;
-            if let Some(holder) = holder {
-                return Err(LibraryError::invalid_field(
-                    "name",
-                    format!("name {name:?} already names site {holder}"),
-                ));
-            }
-            let at = now()?;
-            sqlx::query(
+                let at = now()?;
+                sqlx::query(
                 "INSERT INTO observing_sites (id, name, latitude_deg, longitude_deg, elevation_m, \
                  time_zone, obstruction_floor_deg, revision, created_at, updated_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, 0), ?8, ?9, ?9) \
@@ -184,13 +201,14 @@ impl Catalog {
             .bind(&at)
             .execute(&mut *conn)
             .await?;
-            let needs_reconfirmation = if next > 1 {
-                reconfirm(conn, Reconfirm::OnSite(id), &at).await?
-            } else {
-                Vec::new()
-            };
-            SiteSaved { site: load_site(conn, id).await?, needs_reconfirmation }
-        });
+                let needs_reconfirmation = if next > 1 {
+                    reconfirm(conn, Reconfirm::OnSite(id), &at).await?
+                } else {
+                    Vec::new()
+                };
+                SiteSaved { site: load_site(conn, id).await?, needs_reconfirmation }
+            }
+        );
         Ok(saved)
     }
 
@@ -216,22 +234,6 @@ impl Catalog {
         Ok(site)
     }
 
-    /// The default site's row and Home's criteria from one snapshot, so a
-    /// site switch and a criteria save committed while it reads cannot pair
-    /// one commit's site with another's criteria.
-    ///
-    /// # Errors
-    /// `PersistenceFailure` for an unreadable catalog or recorded criteria
-    /// that are not valid.
-    pub async fn home_basis(&self) -> Result<(Option<ObservingSite>, HomeCriteria)> {
-        let mut conn = self.reader().await?;
-        let mut tx = conn.begin().await?;
-        let site = load_default_site(&mut tx).await?;
-        let criteria = load_home_criteria(&mut tx).await?;
-        tx.commit().await?;
-        Ok((site, criteria))
-    }
-
     /// Home's calendar inputs from `first` to `last`, inclusive, from one
     /// snapshot, so a default site switch and a plan change committed while
     /// it reads cannot pair one commit's site with another's Targets.
@@ -250,6 +252,8 @@ impl Catalog {
     /// # Errors
     /// `NotFound` for an unknown site.
     pub async fn site(&self, id: Uuid) -> Result<ObservingSite> {
+        #[cfg(feature = "test-counters")]
+        failing_site_reads::take(id)?;
         let mut conn = self.reader().await?;
         load_site(&mut conn, id).await
     }
@@ -267,34 +271,39 @@ impl Catalog {
         site: Option<Uuid>,
         expected: Revision,
     ) -> Result<DefaultSiteSaved> {
-        let saved = write_txn!(self, |conn| {
-            let settings = load_settings(conn).await?;
-            if settings.revision != expected {
-                return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
-            }
-            if let Some(site) = site {
-                load_site(conn, site).await?;
-            }
-            let next = settings.revision + 1;
-            let at = now()?;
-            sqlx::query(
-                "INSERT INTO planning_settings (id, default_site_id, revision, updated_at) \
+        let saved = audited_write!(
+            self,
+            &crate::settings_audit::SITES,
+            crate::settings_audit::sites_snapshot,
+            |conn| {
+                let settings = load_settings(conn).await?;
+                if settings.revision != expected {
+                    return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
+                }
+                if let Some(site) = site {
+                    load_site(conn, site).await?;
+                }
+                let next = settings.revision + 1;
+                let at = now()?;
+                sqlx::query(
+                    "INSERT INTO planning_settings (id, default_site_id, revision, updated_at) \
                  VALUES (1, ?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET \
                  default_site_id = excluded.default_site_id, revision = excluded.revision, \
                  updated_at = excluded.updated_at",
-            )
-            .bind(site.map(|site| site.to_string()))
-            .bind(db_revision(next)?)
-            .bind(&at)
-            .execute(&mut *conn)
-            .await?;
-            let scope = site.map_or(Reconfirm::All, Reconfirm::OffSite);
-            let needs_reconfirmation = reconfirm(conn, scope, &at).await?;
-            DefaultSiteSaved {
-                settings: PlanningSettings { default_site_id: site, revision: next },
-                needs_reconfirmation,
+                )
+                .bind(site.map(|site| site.to_string()))
+                .bind(db_revision(next)?)
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+                let scope = site.map_or(Reconfirm::All, Reconfirm::OffSite);
+                let needs_reconfirmation = reconfirm(conn, scope, &at).await?;
+                DefaultSiteSaved {
+                    settings: PlanningSettings { default_site_id: site, revision: next },
+                    needs_reconfirmation,
+                }
             }
-        });
+        );
         Ok(saved)
     }
 
@@ -327,161 +336,84 @@ impl Catalog {
         expected_settings: Revision,
         expected_next_default: Option<Uuid>,
     ) -> Result<SiteRemoved> {
-        let removed = write_txn!(self, |conn| {
-            let site = load_site(conn, id).await?;
-            if site.revision != expected {
-                return Err(conflict(id, site.revision));
-            }
-            let settings = load_settings(conn).await?;
-            if settings.revision != expected_settings {
-                return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
-            }
-            let referenced: i64 = sqlx::query_scalar(
-                "SELECT (SELECT count(*) FROM reminder_subscriptions WHERE site_id = ?1) + \
-                 (SELECT count(*) FROM reminder_deliveries WHERE site_id = ?1)",
-            )
-            .bind(id.to_string())
-            .fetch_one(&mut *conn)
-            .await?;
-            if referenced > 0 {
-                return Err(LibraryError::invalid_field(
-                    "site",
-                    format!("site {id} is named by {referenced} reminder records"),
-                ));
-            }
-            let at = now()?;
-            let was_default = settings.default_site_id == Some(id);
-            let (settings, needs_reconfirmation) = if was_default {
-                let next_default: Option<String> = sqlx::query_scalar(
-                    "SELECT id FROM observing_sites WHERE id != ?1 ORDER BY name, id LIMIT 1",
-                )
-                .bind(id.to_string())
-                .fetch_optional(&mut *conn)
-                .await?;
-                let next_default = next_default.as_deref().map(parse_uuid).transpose()?;
-                if next_default != expected_next_default {
+        let removed = audited_write!(
+            self,
+            &crate::settings_audit::SITES,
+            crate::settings_audit::sites_snapshot,
+            |conn| {
+                let site = load_site(conn, id).await?;
+                if site.revision != expected {
+                    return Err(conflict(id, site.revision));
+                }
+                let settings = load_settings(conn).await?;
+                if settings.revision != expected_settings {
                     return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
                 }
-                let next = settings.revision + 1;
-                sqlx::query(
-                    "UPDATE planning_settings SET default_site_id = ?1, revision = ?2, \
-                     updated_at = ?3 WHERE id = 1",
+                let referenced: i64 = sqlx::query_scalar(
+                    "SELECT (SELECT count(*) FROM reminder_subscriptions WHERE site_id = ?1) + \
+                 (SELECT count(*) FROM reminder_deliveries WHERE site_id = ?1)",
                 )
-                .bind(next_default.map(|site| site.to_string()))
-                .bind(db_revision(next)?)
-                .bind(&at)
-                .execute(&mut *conn)
-                .await?;
-                let scope = next_default.map_or(Reconfirm::All, Reconfirm::OffSite);
-                let moved = reconfirm(conn, scope, &at).await?;
-                (PlanningSettings { default_site_id: next_default, revision: next }, moved)
-            } else {
-                (settings, Vec::new())
-            };
-            sqlx::query("DELETE FROM observing_sites WHERE id = ?1")
                 .bind(id.to_string())
-                .execute(&mut *conn)
+                .fetch_one(&mut *conn)
                 .await?;
-            SiteRemoved { site_id: id, settings, needs_reconfirmation }
-        });
+                if referenced > 0 {
+                    return Err(LibraryError::invalid_field(
+                        "site",
+                        format!("site {id} is named by {referenced} reminder records"),
+                    ));
+                }
+                let at = now()?;
+                let was_default = settings.default_site_id == Some(id);
+                let (settings, needs_reconfirmation) = if was_default {
+                    let next_default: Option<String> = sqlx::query_scalar(
+                        "SELECT id FROM observing_sites WHERE id != ?1 ORDER BY name, id LIMIT 1",
+                    )
+                    .bind(id.to_string())
+                    .fetch_optional(&mut *conn)
+                    .await?;
+                    let next_default = next_default.as_deref().map(parse_uuid).transpose()?;
+                    if next_default != expected_next_default {
+                        return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
+                    }
+                    let next = settings.revision + 1;
+                    sqlx::query(
+                        "UPDATE planning_settings SET default_site_id = ?1, revision = ?2, \
+                     updated_at = ?3 WHERE id = 1",
+                    )
+                    .bind(next_default.map(|site| site.to_string()))
+                    .bind(db_revision(next)?)
+                    .bind(&at)
+                    .execute(&mut *conn)
+                    .await?;
+                    let scope = next_default.map_or(Reconfirm::All, Reconfirm::OffSite);
+                    let moved = reconfirm(conn, scope, &at).await?;
+                    (PlanningSettings { default_site_id: next_default, revision: next }, moved)
+                } else {
+                    (settings, Vec::new())
+                };
+                sqlx::query("DELETE FROM observing_sites WHERE id = ?1")
+                    .bind(id.to_string())
+                    .execute(&mut *conn)
+                    .await?;
+                SiteRemoved { site_id: id, settings, needs_reconfirmation }
+            }
+        );
         Ok(removed)
     }
 
-    /// Home's criteria: the library planning criteria at their revision
-    /// (contract `plan-criteria-ipc.md` v3), as the flat [`PlanCriteria`]
-    /// Home still computes under. Home's flat Moon criterion is not stored:
-    /// the library's per-band Moon curves replace it, so it reads
-    /// [`MoonCriterion::None`].
-    ///
-    /// # Errors
-    /// `PersistenceFailure` for an unreadable catalog or a recorded library
-    /// row that is missing or not valid.
-    pub async fn home_criteria(&self) -> Result<HomeCriteria> {
-        let mut conn = self.reader().await?;
-        load_home_criteria(&mut conn).await
-    }
-
-    /// Home's criteria for the criteria dialog, which repairs them: as
-    /// [`Self::home_criteria`], but a recorded library row that is not valid
-    /// reads as none at the row's own revision, so a save at that revision
-    /// replaces it and a competing save still conflicts.
+    /// Whether the recorded library criteria are present but not valid, so
+    /// Home can name `CriteriaUnreadable` instead of failing as a whole; a
+    /// save of the library criteria at the row's revision replaces the row.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog or a row whose
     /// revision is not valid.
-    pub async fn editable_home_criteria(&self) -> Result<HomeCriteria> {
-        let mut conn = self.reader().await?;
-        Ok(match plan_criteria::library_row(&mut conn).await? {
-            plan_criteria::LibraryRow::Missing => HomeCriteria { criteria: None, revision: 0 },
-            plan_criteria::LibraryRow::Invalid { revision, .. } => {
-                HomeCriteria { criteria: None, revision }
-            }
-            plan_criteria::LibraryRow::Valid(library) => HomeCriteria {
-                criteria: Some(home_view(&library.criteria)),
-                revision: library.revision,
-            },
-        })
-    }
-
-    /// Whether the recorded library criteria Home reads are present but not
-    /// valid, so Home can offer the criteria dialog instead of failing as a
-    /// whole.
-    ///
-    /// # Errors
-    /// `PersistenceFailure` for an unreadable catalog or a row whose
-    /// revision is not valid.
-    pub async fn home_criteria_corrupt(&self) -> Result<bool> {
+    pub async fn library_criteria_corrupt(&self) -> Result<bool> {
         let mut conn = self.reader().await?;
         Ok(matches!(
             plan_criteria::library_row(&mut conn).await?,
             plan_criteria::LibraryRow::Invalid { .. }
         ))
-    }
-
-    /// Save Home's criteria into the library criteria over revision
-    /// `expected`: the altitude, darkness and minimum duration replace the
-    /// library's, and its Moon curves are kept: a recorded band whose curve
-    /// is not valid takes the seed's, and every valid band keeps its own.
-    /// The library stores no flat Moon rule, so Home's must be
-    /// [`MoonCriterion::None`]; the reply reads back what was stored.
-    ///
-    /// # Errors
-    /// `InvalidInput` naming an invalid criterion, or `moon` for a flat Moon
-    /// rule other than none; `PersistenceFailure` for an unreadable catalog;
-    /// `Conflict` naming
-    /// [`HOME_CRITERIA_ID`] at the current revision when `expected` is stale.
-    /// Nothing is written on failure.
-    pub async fn save_home_criteria(
-        &self,
-        expected: Revision,
-        criteria: &PlanCriteria,
-    ) -> Result<HomeCriteria> {
-        criteria.validate()?;
-        if criteria.moon != MoonCriterion::None {
-            return Err(LibraryError::invalid_field(
-                "moon",
-                "moon: Home cannot save a flat Moon rule; the library's per-band Moon curves \
-                 replace it",
-            ));
-        }
-        let saved = write_txn!(self, |conn| {
-            // The revision alone: a corrupt recorded row must not stop the
-            // save that replaces it (the criteria dialog is its repair).
-            let current = plan_criteria::library_revision(conn).await?;
-            if current != expected {
-                return Err(conflict(HOME_CRITERIA_ID, current));
-            }
-            let moon = plan_criteria::repaired_library_moon(conn).await?;
-            let values = PlanCriteriaValues {
-                min_altitude_deg: criteria.min_altitude_deg,
-                darkness: criteria.darkness,
-                moon,
-                min_duration_minutes: criteria.min_duration_minutes,
-            };
-            let stored = plan_criteria::write_library(conn, &values, current + 1).await?;
-            HomeCriteria { criteria: Some(home_view(&stored.criteria)), revision: stored.revision }
-        });
-        Ok(saved)
     }
 
     /// The default reminder lead time at its revision; 12 hours at revision
@@ -508,24 +440,48 @@ impl Catalog {
         lead_minutes: u32,
     ) -> Result<ReminderLeadTime> {
         validate_lead_minutes(lead_minutes)?;
+        let saved = audited_write!(
+            self,
+            &crate::settings_audit::REMINDER_LEAD_TIME,
+            crate::settings_audit::reminder_snapshot,
+            |conn| write_lead_time(conn, expected, lead_minutes).await?.1
+        );
+        Ok(saved)
+    }
+
+    /// [`Self::save_reminder_lead_time`] that also records the edit for
+    /// Activity in the same transaction, with the lead time stored before it
+    /// read inside it. An edit that cannot be recorded is not saved; a save
+    /// that leaves the lead time as it was records nothing. The caller
+    /// announces the returned row after this commit.
+    ///
+    /// # Errors
+    /// As [`Self::save_reminder_lead_time`]; `PersistenceFailure` also when
+    /// the edit cannot be recorded, and then nothing is stored.
+    pub async fn save_reminder_lead_time_recorded(
+        &self,
+        expected: Revision,
+        lead_minutes: u32,
+        attempt: &SettingsAttempt,
+    ) -> Result<(ReminderLeadTime, Option<ActivityOperation>)> {
+        validate_lead_minutes(lead_minutes)?;
+        let subject = ActivitySubject {
+            kind: SETTINGS_SUBJECT.into(),
+            id: attempt.subject_id,
+            label: attempt.label.clone(),
+        };
         let saved = write_txn!(self, |conn| {
-            let current = load_lead_time(conn).await?.revision;
-            if current != expected {
-                return Err(conflict(REMINDER_LEAD_TIME_ID, current));
-            }
-            let next = current + 1;
-            sqlx::query(
-                "INSERT INTO reminder_lead_time (id, lead_minutes, revision, updated_at) \
-                 VALUES (1, ?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET \
-                 lead_minutes = excluded.lead_minutes, revision = excluded.revision, \
-                 updated_at = excluded.updated_at",
-            )
-            .bind(i64::from(lead_minutes))
-            .bind(db_revision(next)?)
-            .bind(now()?)
-            .execute(&mut *conn)
-            .await?;
-            ReminderLeadTime { lead_minutes, revision: next }
+            let (before, saved) = write_lead_time(conn, expected, lead_minutes).await?;
+            let row = if before == lead_minutes {
+                None
+            } else {
+                let change = ActivityChange {
+                    before: serde_json::json!({ "leadMinutes": before }).to_string(),
+                    after: serde_json::json!({ "leadMinutes": lead_minutes }).to_string(),
+                };
+                Some(insert_settings_edit(conn, &attempt.action, subject, change).await?)
+            };
+            (saved, row)
         });
         Ok(saved)
     }
@@ -629,12 +585,8 @@ impl Catalog {
         &self,
         write: &SubscriptionWrite,
     ) -> Result<ReminderSubscription> {
-        ReminderInput {
-            target_id: write.target_id,
-            criteria: write.criteria,
-            lead_minutes: write.lead_minutes,
-        }
-        .validate()?;
+        validate_lead_minutes(write.lead_minutes)?;
+        write.criteria.validate().map_err(|error| error.within_field("criteria"))?;
         if !matches!(
             (write.state, write.block_reason),
             (SubscriptionState::Enabled, None) | (SubscriptionState::Blocked, Some(_))
@@ -658,6 +610,20 @@ impl Catalog {
             let site = load_site(conn, write.site_id).await?;
             if site.revision != write.site_revision {
                 return Err(conflict(site.id, site.revision));
+            }
+            // The reviewed criteria must still be current at the write: a save
+            // during the permission prompt advances a revision.
+            if let Some(reviewed) = write.reviewed {
+                let current = plan_criteria::library_revision(conn).await?;
+                if current != reviewed.library_revision {
+                    return Err(conflict(plan_criteria::LIBRARY_CRITERIA_ID, current));
+                }
+                if let Some((project, expected)) = reviewed.project {
+                    let current = plan_criteria::override_revision(conn, project).await?;
+                    if current != expected {
+                        return Err(conflict(project, current));
+                    }
+                }
             }
             let current: Option<i64> = sqlx::query_scalar(
                 "SELECT revision FROM reminder_subscriptions WHERE target_id = ?1",
@@ -683,7 +649,12 @@ impl Catalog {
             .bind(write.site_id.to_string())
             .bind(db_revision(write.site_revision)?)
             .bind(db_revision(write.settings_revision)?)
-            .bind(to_json(&write.criteria)?)
+            .bind(
+                write
+                    .criteria
+                    .to_stored()
+                    .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?,
+            )
             .bind(write.lead_minutes)
             .bind(label(write.state)?)
             .bind(write.block_reason.map(label).transpose()?)
@@ -813,6 +784,46 @@ impl Catalog {
         Ok(claimed)
     }
 
+    /// Record a window that ended while `PlateVault` was closed as missed,
+    /// without a submission. Returns false, writing nothing, when the identity
+    /// was ever claimed or the Target's subscription is no longer enabled at
+    /// that site.
+    ///
+    /// shortcut: stored as `failed` with the [`MISSED_WHILE_CLOSED`] reason,
+    /// because the `state` CHECK admits no `missed`; read back as
+    /// [`DeliveryState::Missed`]. Add the state with the next schema bump.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the record cannot be committed.
+    pub async fn record_missed_reminder(&self, claim: &DeliveryClaim) -> Result<bool> {
+        #[cfg(feature = "test-counters")]
+        failing_site_reads::take_missed(claim.key)?;
+        let recorded = write_txn!(self, |conn| {
+            let at = now()?;
+            sqlx::query(
+                "INSERT INTO reminder_deliveries (target_id, site_id, window_start_utc, \
+                 window_end_utc, night, due_at, state, reason, created_at, updated_at) \
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?8, ?7, ?7 \
+                 WHERE EXISTS (SELECT 1 FROM reminder_subscriptions WHERE target_id = ?1 \
+                 AND site_id = ?2 AND state = 'enabled') \
+                 ON CONFLICT (target_id, site_id, window_start_utc) DO NOTHING",
+            )
+            .bind(claim.key.target_id().to_string())
+            .bind(claim.key.site_id().to_string())
+            .bind(utc_text(claim.key.start_utc())?)
+            .bind(utc_text(claim.window_end_utc)?)
+            .bind(night_text(claim.night)?)
+            .bind(utc_text(claim.due_at)?)
+            .bind(&at)
+            .bind(MISSED_WHILE_CLOSED)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected()
+                == 1
+        });
+        Ok(recorded)
+    }
+
     /// Record what the adapter answered for a `sending` identity.
     ///
     /// # Errors
@@ -868,6 +879,34 @@ impl Catalog {
             delivery_row(&row)?
         });
         Ok(delivery)
+    }
+
+    /// The latest window end any identity of `target_id` at `site_id` records,
+    /// whatever its state; `None` when none is recorded. Start-up looks back
+    /// no further than it, since the run that recorded it covered every
+    /// earlier window (PLAN-FR-06).
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn last_reminder_window_end(
+        &self,
+        target_id: Uuid,
+        site_id: Uuid,
+    ) -> Result<Option<OffsetDateTime>> {
+        let mut conn = self.reader().await?;
+        // Parsed, not compared as text: RFC 3339 text varies in its fraction.
+        let ends: Vec<String> = sqlx::query_scalar(
+            "SELECT window_end_utc FROM reminder_deliveries WHERE target_id = ?1 AND site_id = ?2",
+        )
+        .bind(target_id.to_string())
+        .bind(site_id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut last = None;
+        for end in ends {
+            last = last.max(Some(parse_utc(&end)?));
+        }
+        Ok(last)
     }
 
     /// Delivery records, newest first; a zero `limit` reads one full page.
@@ -952,7 +991,7 @@ pub async fn load_default_site(conn: &mut SqliteConnection) -> Result<Option<Obs
 
 /// The Targets in each night's plan from `first` to `last`, in one ordered
 /// SELECT; nights with an empty plan are left out.
-async fn load_planned_targets(
+pub async fn load_planned_targets(
     conn: &mut SqliteConnection,
     first: Date,
     last: Date,
@@ -999,9 +1038,9 @@ where
         Some(id) => Some(load_site(conn, id).await?),
         None => None,
     };
-    let criteria = load_home_criteria(conn).await?;
-    let planning = if site.is_some() && criteria.criteria.is_some() {
-        let moon_avoidance = read_workflow_settings(conn).await?.0.moon_avoidance;
+    let criteria = read_library(conn).await?;
+    let planning = if site.is_some() {
+        let moon_avoidance = criteria.criteria.moon;
         let planned = load_planned_targets(conn, first, last).await?;
         Some(CalendarPlanning { moon_avoidance, planned })
     } else {
@@ -1010,7 +1049,7 @@ where
     Ok(CalendarInputs { site, criteria, planning })
 }
 
-async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettings> {
+pub async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettings> {
     let row = sqlx::query("SELECT default_site_id, revision FROM planning_settings WHERE id = 1")
         .fetch_optional(&mut *conn)
         .await?;
@@ -1036,24 +1075,33 @@ pub async fn upgrade_from_31(conn: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
-/// Home's criteria as [`Catalog::home_criteria`] reads them, on `conn`, so a
-/// caller can read them in its own snapshot.
-pub async fn load_home_criteria(conn: &mut SqliteConnection) -> Result<HomeCriteria> {
-    let library = plan_criteria::read_library(conn).await?;
-    Ok(HomeCriteria { criteria: Some(home_view(&library.criteria)), revision: library.revision })
-}
-
-/// The library criteria as Home's flat [`PlanCriteria`]: no flat Moon rule.
-fn home_view(values: &PlanCriteriaValues) -> PlanCriteria {
-    PlanCriteria {
-        min_altitude_deg: values.min_altitude_deg,
-        darkness: values.darkness,
-        moon: MoonCriterion::None,
-        min_duration_minutes: values.min_duration_minutes,
+// Store `lead_minutes` over revision `expected`, returning the lead time it
+// replaced and the new record.
+async fn write_lead_time(
+    conn: &mut SqliteConnection,
+    expected: Revision,
+    lead_minutes: u32,
+) -> Result<(u32, ReminderLeadTime)> {
+    let stored = load_lead_time(conn).await?;
+    if stored.revision != expected {
+        return Err(conflict(REMINDER_LEAD_TIME_ID, stored.revision));
     }
+    let next = stored.revision + 1;
+    sqlx::query(
+        "INSERT INTO reminder_lead_time (id, lead_minutes, revision, updated_at) \
+         VALUES (1, ?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET \
+         lead_minutes = excluded.lead_minutes, revision = excluded.revision, \
+         updated_at = excluded.updated_at",
+    )
+    .bind(i64::from(lead_minutes))
+    .bind(db_revision(next)?)
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
+    Ok((stored.lead_minutes, ReminderLeadTime { lead_minutes, revision: next }))
 }
 
-async fn load_lead_time(conn: &mut SqliteConnection) -> Result<ReminderLeadTime> {
+pub async fn load_lead_time(conn: &mut SqliteConnection) -> Result<ReminderLeadTime> {
     let row = sqlx::query("SELECT lead_minutes, revision FROM reminder_lead_time WHERE id = 1")
         .fetch_optional(&mut *conn)
         .await?;
@@ -1219,7 +1267,9 @@ fn subscription_row(row: &SqliteRow) -> Result<ReminderSubscription> {
         site_name: row.try_get("site_name")?,
         site_revision: revision(row.try_get("site_revision")?)?,
         settings_revision: revision(row.try_get("settings_revision")?)?,
-        criteria: from_json(&row.try_get::<String, _>("criteria")?)?,
+        criteria: ReminderCriteria::from_stored(&row.try_get::<String, _>("criteria")?).map_err(
+            |error| LibraryError::PersistenceFailure(format!("corrupt reminder criteria: {error}")),
+        )?,
         lead_minutes: u32::try_from(lead)
             .map_err(|_| LibraryError::PersistenceFailure(format!("corrupt lead time {lead}")))?,
         state,
@@ -1238,6 +1288,13 @@ fn delivery_row(row: &SqliteRow) -> Result<ReminderDelivery> {
     let target_id = parse_uuid(&row.try_get::<String, _>("target_id")?)?;
     let site_id = parse_uuid(&row.try_get::<String, _>("site_id")?)?;
     let window_start_utc = parse_utc(&row.try_get::<String, _>("window_start_utc")?)?;
+    let reason: Option<String> = row.try_get("reason")?;
+    let (state, reason) = match parse_label(&row.try_get::<String, _>("state")?)? {
+        DeliveryState::Failed if reason.as_deref() == Some(MISSED_WHILE_CLOSED) => {
+            (DeliveryState::Missed, None)
+        }
+        state => (state, reason),
+    };
     Ok(ReminderDelivery {
         window_key: WindowKey::new(target_id, site_id, window_start_utc)
             .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?,
@@ -1248,8 +1305,8 @@ fn delivery_row(row: &SqliteRow) -> Result<ReminderDelivery> {
         window_end_utc: parse_utc(&row.try_get::<String, _>("window_end_utc")?)?,
         night: parse_night(&row.try_get::<String, _>("night")?)?,
         due_at: parse_utc(&row.try_get::<String, _>("due_at")?)?,
-        state: parse_label(&row.try_get::<String, _>("state")?)?,
-        reason: row.try_get("reason")?,
+        state,
+        reason,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })
@@ -1296,7 +1353,9 @@ fn parse_night(text: &str) -> Result<Date> {
 
 #[cfg(test)]
 mod tests {
-    use platevault_model::{Darkness, MoonCriterion, Provenance, SkyCoordinates, TargetCandidate};
+    use platevault_model::{
+        Darkness, MoonCriterion, PlanCriteria, Provenance, SkyCoordinates, TargetCandidate,
+    };
     use time::macros::{date, datetime};
 
     use super::*;
@@ -1345,16 +1404,19 @@ mod tests {
             site_id: site.id,
             site_revision: 1,
             settings_revision: 1,
-            criteria: PlanCriteria {
-                min_altitude_deg: 30.0,
-                darkness: Darkness::Astronomical,
-                moon: MoonCriterion::None,
-                min_duration_minutes: 60,
+            criteria: ReminderCriteria::FixedMoon {
+                criteria: PlanCriteria {
+                    min_altitude_deg: 30.0,
+                    darkness: Darkness::Astronomical,
+                    moon: MoonCriterion::None,
+                    min_duration_minutes: 60,
+                },
             },
             lead_minutes: 60,
             expected: None,
             state: SubscriptionState::Enabled,
             block_reason: None,
+            reviewed: None,
         };
         catalog.put_reminder_subscription(&write).await.unwrap();
         catalog.limit_writer_pages_for_test().await.unwrap();
@@ -1471,10 +1533,11 @@ mod tests {
         catalog.close().await.unwrap();
     }
 
-    /// Without a default site the calendar reads neither the workflow
-    /// settings nor the plans: an unreadable settings row cannot hide that
-    /// the site is missing. The library criteria are seeded at creation, so
-    /// a default site is all the plan reads wait for.
+    /// Without a default site the calendar reads no plans. With one, its Moon
+    /// curves are the saved library row's (D-W175, astro_plan-9vpwc): an
+    /// unreadable workflow settings row is never read. The library criteria
+    /// are seeded at creation, so a default site is all the plan reads wait
+    /// for.
     #[tokio::test]
     async fn the_calendar_skips_the_plan_reads_without_a_site() {
         let dir = tempfile::tempdir().unwrap();
@@ -1496,8 +1559,9 @@ mod tests {
         assert!(read.site.is_none() && read.planning.is_none());
         let site = catalog.save_site(None, None, &site_input("A".into())).await.unwrap().site;
         catalog.set_default_site(Some(site.id), 0).await.unwrap();
-        let error = calendar_inputs_in(&mut conn, night, night, || async {}).await.unwrap_err();
-        assert_eq!(error.code().as_str(), "persistence_failure", "{error}");
+        let read = calendar_inputs_in(&mut conn, night, night, || async {}).await.unwrap();
+        let library = crate::plan_criteria::read_library(&mut conn).await.unwrap();
+        assert_eq!(read.planning.unwrap().moon_avoidance, library.criteria.moon);
         drop(conn);
         catalog.close().await.unwrap();
     }
@@ -1529,5 +1593,100 @@ mod tests {
             (1, None, 0)
         );
         catalog.close().await.unwrap();
+    }
+}
+
+/// Test hook: fail the next reads of one site, or the next missed records of
+/// one window, as a catalog that cannot be read or written does.
+#[cfg(feature = "test-counters")]
+mod failing_site_reads {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, PoisonError};
+
+    use platevault_model::LibraryError;
+    use uuid::Uuid;
+
+    use platevault_model::WindowKey;
+
+    static FAILING: Mutex<Option<HashMap<Uuid, u32>>> = Mutex::new(None);
+    static FAILING_MISSED: Mutex<Option<HashMap<WindowKey, u32>>> = Mutex::new(None);
+
+    pub(super) fn arm_missed(key: WindowKey, writes: u32) {
+        FAILING_MISSED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_default()
+            .insert(key, writes);
+    }
+
+    pub(super) fn take_missed(key: WindowKey) -> Result<(), LibraryError> {
+        let mut failing = FAILING_MISSED.lock().unwrap_or_else(PoisonError::into_inner);
+        match failing.as_mut().and_then(|failing| failing.get_mut(&key)) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                Err(LibraryError::PersistenceFailure(format!("{key:?} cannot be recorded (test)")))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn arm(site: Uuid, reads: u32) {
+        FAILING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_default()
+            .insert(site, reads);
+    }
+
+    pub(super) fn take(site: Uuid) -> Result<(), LibraryError> {
+        let failed = {
+            let mut failing = FAILING.lock().unwrap_or_else(PoisonError::into_inner);
+            match failing.as_mut().and_then(|failing| failing.get_mut(&site)) {
+                Some(left) if *left > 0 => {
+                    *left -= 1;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if !failed {
+            return Ok(());
+        }
+        Err(LibraryError::PersistenceFailure(format!("site {site} cannot be read (test)")))
+    }
+}
+
+#[cfg(feature = "test-counters")]
+impl Catalog {
+    /// Fail the next `reads` reads of site `id` with `PersistenceFailure`.
+    pub fn fail_site_reads_for_test(id: Uuid, reads: u32) {
+        failing_site_reads::arm(id, reads);
+    }
+
+    /// Fail the next `writes` missed records of window `key` with
+    /// `PersistenceFailure`.
+    pub fn fail_missed_records_for_test(key: WindowKey, writes: u32) {
+        failing_site_reads::arm_missed(key, writes);
+    }
+
+    /// Stamp `target_id`'s subscription as activated at `at`, as an earlier
+    /// activation would have.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the write cannot be committed.
+    pub async fn set_subscription_activated_for_test(
+        &self,
+        target_id: Uuid,
+        at: OffsetDateTime,
+    ) -> Result<()> {
+        let at = utc_text(at)?;
+        write_txn!(self, |conn| {
+            sqlx::query("UPDATE reminder_subscriptions SET activated_at = ?2 WHERE target_id = ?1")
+                .bind(target_id.to_string())
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+        });
+        Ok(())
     }
 }

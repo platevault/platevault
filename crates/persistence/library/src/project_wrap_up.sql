@@ -110,13 +110,50 @@ CREATE INDEX IF NOT EXISTS archive_moves_project_operation
 CREATE INDEX IF NOT EXISTS archive_moves_in_flight
     ON archive_moves (from_location_id) WHERE repointed_at IS NOT NULL AND outcome IS NULL;
 
-CREATE TRIGGER IF NOT EXISTS archive_moves_settle_once
+-- A move settles once, except that a retry (STO-FR-08) reopens a blocked or
+-- source-retained one: its outcome and reason clear and nothing else changes
+-- (`Catalog::reopen_archive_move`). Recreated on every open, so an existing
+-- catalog takes the retry rule without a schema version.
+DROP TRIGGER IF EXISTS archive_moves_settle_once;
+CREATE TRIGGER archive_moves_settle_once
 BEFORE UPDATE ON archive_moves
-WHEN OLD.outcome IS NOT NULL
+WHEN (OLD.outcome IS NOT NULL AND NOT (
+        OLD.outcome IN ('blocked', 'source_retained')
+        AND NEW.outcome IS NULL AND NEW.reason IS NULL
+    ))
     OR NEW.storage_operation_id IS NOT OLD.storage_operation_id OR NEW.seq IS NOT OLD.seq
     OR NEW.asset_id IS NOT OLD.asset_id OR NEW.to_path IS NOT OLD.to_path
     OR (OLD.repointed_at IS NOT NULL AND NEW.repointed_at IS NOT OLD.repointed_at)
 BEGIN SELECT RAISE(ABORT, 'an archive move settles once and keeps its identity'); END;
+
+-- When each archive move settled, and what it was refused at
+-- (`ArchiveRefused`): the file, its unverified copy, a kept-View link or the
+-- archive folder, so Activity names the real subject of its reason and ends
+-- a Sessions > Archive when its last move settled, not when its last copy
+-- verified. Written with the move's outcome; a move settled before this
+-- table existed has none. `refused` is NULL for an archived move.
+CREATE TABLE IF NOT EXISTS archive_move_settlements (
+    storage_operation_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    refused TEXT CHECK (refused IN ('file', 'unverified_copy', 'view_link', 'archive_folder')),
+    settled_at TEXT NOT NULL,
+    PRIMARY KEY (storage_operation_id, seq),
+    FOREIGN KEY (storage_operation_id, seq) REFERENCES archive_moves (storage_operation_id, seq)
+) STRICT;
+
+-- The kept-View link a move was refused at (`ArchiveRefused::ViewLink`): the
+-- link a final no-follow check found changed since its repoint, so progress
+-- shows that reference as blocked, not as the completed repoint it once was.
+-- Written with the move's settlement and removed when a retry reopens it.
+CREATE TABLE IF NOT EXISTS archive_move_refused_links (
+    storage_operation_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    project_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    entry_seq INTEGER NOT NULL,
+    PRIMARY KEY (storage_operation_id, seq, project_id, generation, entry_seq),
+    FOREIGN KEY (storage_operation_id, seq) REFERENCES archive_moves (storage_operation_id, seq)
+) STRICT;
 
 -- A kept-View link an archive repointed (D-W111, STO-FR-06): recorded beside
 -- the frozen manifest, so a Closed Project's sessions, goals, snapshot and

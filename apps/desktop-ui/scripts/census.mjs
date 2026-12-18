@@ -23,13 +23,14 @@ export const PRODUCTION_ROUTES = [
   "/",
   "/sessions",
   "/sessions/8f0c5e2a-3d1b-4c7e-9a6f-1b2c3d4e5f60",
+  "/sessions/8f0c5e2a-3d1b-4c7e-9a6f-1b2c3d4e5f60/duplicates",
   "/projects",
   "/projects/prj_cygnus",
   "/targets",
   "/targets/t-m31",
   "/activity",
   "/setup",
-  ...["appearance", "help", "locations", "equipment", "matching", "naming", "sites", "targets", "goal-templates", "applications", "about"].map((section) => `/settings/${section}`),
+  ...["appearance", "help", "locations", "equipment", "matching", "naming", "sites", "targets", "goal-templates", "applications", "about", "updates"].map((section) => `/settings/${section}`),
 ]
 
 const routes = process.env.PV_CENSUS_ROUTES?.split(",").filter(Boolean) ?? PRODUCTION_ROUTES
@@ -236,7 +237,7 @@ function installMockHost() {
   const w = window
   w.isTauri = true
   w.__PLATEVAULT_PREFERENCES__ = {
-    preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true },
+    preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true, automaticUpdateChecks: true, releaseCandidates: false },
     fallbacks: [],
   }
   w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }

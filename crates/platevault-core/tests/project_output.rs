@@ -1549,3 +1549,368 @@ async fn a_pass_read_before_a_copy_started_is_stale() {
     let again = catalog.begin_output_copy(world.project, &evidence, &destination, &planned).await;
     refused(&again.unwrap_err(), "Copy to Output is already running");
 }
+
+// ── Adopting a Processing offer (astro_plan-6ccwa, CAL-FR-06/07) ─────────────
+
+/// A registered Calibration location with a `masters/` folder.
+async fn calibration_location(world: &World) -> (Location, PathBuf) {
+    let root = world.temp.path().join("Calibration");
+    fs::create_dir_all(root.join("masters")).unwrap();
+    let root = fs::canonicalize(root).unwrap();
+    let location = world
+        .library
+        .register_location(
+            NativePath::from_path(&root),
+            "Calibration".into(),
+            LocationRole::Calibration,
+        )
+        .await
+        .unwrap();
+    (location, root)
+}
+
+/// The Project's one offered master dark, offered by the watcher.
+async fn offered_dark(world: &World) -> (ProcessingMasterOffer, PathBuf) {
+    let dark = world.processing().join("WBPP/master/masterDark_300s.fit");
+    stack(&dark, &MASTER_DARK);
+    let watch = world.watch();
+    world.settled(&watch).await;
+    watch.shutdown().await;
+    let offers = world.offers().await;
+    assert_eq!(offers.len(), 1, "{offers:#?}");
+    (offers[0].clone(), dark)
+}
+
+fn offer_source(offer: &ProcessingMasterOffer) -> AdoptionSource {
+    AdoptionSource::Offer { offer_id: offer.id, expected_sha256: offer.sha256.clone() }
+}
+
+fn into_masters(location: &Location) -> AdoptionDestination {
+    AdoptionDestination {
+        location_id: location.id,
+        relative_path: native("masters/masterDark_300s.fit"),
+    }
+}
+
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn an_offered_master_is_reviewed_as_itself_and_adopted_verified() {
+    let world = World::new().await;
+    let (calibration, root) = calibration_location(&world).await;
+    let (offer, dark) = offered_dark(&world).await;
+    let before = fs::read(&dark).unwrap();
+
+    let review = world
+        .library
+        .calibration_review_adoption(&offer_source(&offer), &into_masters(&calibration))
+        .await
+        .unwrap();
+    assert_eq!(review.source.asset_id, None, "an offer is never an asset");
+    assert_eq!(review.source.location_id, None);
+    let offered = review.source.offer.as_ref().expect("the review names the offer");
+    assert_eq!((offered.offer_id, offered.project_id), (offer.id, world.project));
+    assert_eq!(offered.folder, NativePath::from_path(&world.processing()));
+    assert_eq!(review.source.relative_path, offer.path);
+    assert_eq!(review.source.sha256, digest(&dark));
+    assert_eq!(review.classification.kind, InputKind::Dark);
+    assert!(matches!(
+        &review.origin,
+        MasterOrigin::Processing { offer_id, project_id, .. }
+            if *offer_id == offer.id && *project_id == world.project
+    ));
+    assert!(!root.join("masters/masterDark_300s.fit").exists(), "review writes no file");
+
+    let operation = world.library.calibration_adopt(review.id, review.revision).await.unwrap();
+    assert_eq!(operation.state, AdoptionState::Completed, "{operation:#?}");
+    let installed = root.join("masters/masterDark_300s.fit");
+    assert_eq!(digest(&installed), offer.sha256, "the copy holds the offered bytes");
+    assert_eq!(fs::read(&dark).unwrap(), before, "the Processing file is left in place");
+    assert_eq!(world.offers().await[0].state, MasterOfferState::Adopted);
+    let again = world
+        .library
+        .calibration_review_adoption(
+            &offer_source(&offer),
+            &AdoptionDestination {
+                location_id: calibration.id,
+                relative_path: native("masters/again.fit"),
+            },
+        )
+        .await
+        .unwrap_err();
+    refused(&again, "already adopted");
+}
+
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn an_offer_whose_bytes_changed_after_review_registers_nothing() {
+    let world = World::new().await;
+    let (calibration, root) = calibration_location(&world).await;
+    let (offer, dark) = offered_dark(&world).await;
+    let review = world
+        .library
+        .calibration_review_adoption(&offer_source(&offer), &into_masters(&calibration))
+        .await
+        .unwrap();
+    stack(&dark, &[("IMAGETYP", "'Dark'"), ("STACKCNT", "21")]);
+
+    let operation = world.library.calibration_adopt(review.id, review.revision).await.unwrap();
+    assert_eq!(operation.state, AdoptionState::Failed, "{operation:#?}");
+    assert!(operation.master.is_none(), "nothing is registered");
+    assert!(!root.join("masters/masterDark_300s.fit").exists(), "no copy is kept");
+    assert_eq!(world.offers().await[0].state, MasterOfferState::Offered, "the offer stays");
+}
+
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn an_offer_review_refuses_stale_bytes_and_an_occupied_destination() {
+    let world = World::new().await;
+    let (calibration, root) = calibration_location(&world).await;
+    let (offer, dark) = offered_dark(&world).await;
+
+    let stale = AdoptionSource::Offer { offer_id: offer.id, expected_sha256: "00".repeat(32) };
+    let error = world
+        .library
+        .calibration_review_adoption(&stale, &into_masters(&calibration))
+        .await
+        .unwrap_err();
+    refused(&error, "refresh the offer");
+
+    write(&root.join("masters/masterDark_300s.fit"), b"someone else's file");
+    let error = world
+        .library
+        .calibration_review_adoption(&offer_source(&offer), &into_masters(&calibration))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), LibraryErrorCode::IdentityConflict, "{error}");
+    assert_eq!(fs::read(root.join("masters/masterDark_300s.fit")).unwrap(), b"someone else's file");
+
+    fs::remove_file(root.join("masters/masterDark_300s.fit")).unwrap();
+    stack(&dark, &[("IMAGETYP", "'Dark'"), ("STACKCNT", "21")]);
+    let error = world
+        .library
+        .calibration_review_adoption(&offer_source(&offer), &into_masters(&calibration))
+        .await
+        .unwrap_err();
+    refused(&error, "no longer holds the offered master's bytes");
+}
+
+/// A probe that, once adoption installs its copy, rewrites the offered file:
+/// the source then differs from the review's digest, as a drift between the
+/// copy and registration does.
+struct DriftAfterInstall {
+    inner: platevault_core::library::InventoryProbe,
+    installed: PathBuf,
+    source: PathBuf,
+    fired: std::sync::atomic::AtomicBool,
+}
+
+impl persistence_library::SourceProbe for DriftAfterInstall {
+    fn fingerprint(&self, path: &Path) -> Result<ObservationFingerprint, LibraryError> {
+        let observed = self.inner.fingerprint(path);
+        if path == self.installed && !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            stack(&self.source, &[("IMAGETYP", "'Dark'"), ("STACKCNT", "21")]);
+        }
+        observed
+    }
+
+    fn root_identity(&self, location: &Location) -> Result<FileIdentity, LibraryError> {
+        self.inner.root_identity(location)
+    }
+}
+
+/// An OS Trash stand-in: it moves the entry into its bin.
+struct Bin {
+    dir: PathBuf,
+}
+
+impl platevault_core::custody::trash::OsTrash for Bin {
+    fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
+        TrashSupport::Supported
+    }
+
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+    ) -> Result<(), platevault_core::custody::trash::MoveRefused> {
+        fs::create_dir_all(&self.dir).unwrap();
+        fs::rename(entry, self.dir.join("trashed")).map_err(|error| error.to_string().into())
+    }
+}
+
+/// CAL-AC-08, CAL-AC-09 (D-W119): an adoption that source drift blocked leaves
+/// `PlateVault`'s own verified copy. Restoring the source does not revive that
+/// review; a new review is refused naming the copy as `PlateVault`'s own and a
+/// reviewed Move to Trash takes it to the OS Trash; adoption then copies,
+/// verifies and registers at that destination.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn an_own_copy_left_by_source_drift_is_trashed_after_review_then_adoption_retries() {
+    let world = World::new().await;
+    let (calibration, root) = calibration_location(&world).await;
+    let (offer, dark) = offered_dark(&world).await;
+    let destination = into_masters(&calibration);
+    let review = world
+        .library
+        .calibration_review_adoption(&offer_source(&offer), &destination)
+        .await
+        .unwrap();
+    let copy = root.join("masters/masterDark_300s.fit");
+    let probe = DriftAfterInstall {
+        inner: platevault_core::library::InventoryProbe::default(),
+        installed: copy.clone(),
+        source: dark.clone(),
+        fired: std::sync::atomic::AtomicBool::new(false),
+    };
+    let failed = world.library.catalog().adopt_master(review.id, review.revision, probe).await;
+    let failed = failed.unwrap();
+    assert_eq!(failed.state, AdoptionState::Failed, "{failed:#?}");
+    assert!(failed.master.is_none() && copy.exists(), "the copy stays, unregistered");
+    let copied = fs::read(&copy).unwrap();
+
+    stack(&dark, &MASTER_DARK);
+    let retry = world.library.calibration_adopt(review.id, review.revision).await.unwrap_err();
+    assert_eq!(retry.code(), LibraryErrorCode::Conflict, "spent: {retry}");
+    assert_eq!(retry.response(None, None).scope, Some(NativePath::from_path(&copy)));
+    assert_eq!(fs::read(&copy).unwrap(), copied, "the copy is never reused");
+
+    let own = world
+        .library
+        .calibration_review_adoption(&offer_source(&offer), &destination)
+        .await
+        .unwrap_err();
+    assert_eq!(own.code(), LibraryErrorCode::OwnCopy, "{own}");
+    assert_eq!(own.response(None, None).identity, Some(failed.id));
+
+    let bin = Arc::new(Bin { dir: world.temp.path().join("bin") });
+    let offered =
+        world.library.calibration_review_own_copy_trash(failed.id, bin.clone()).await.unwrap();
+    assert_eq!(offered.path, NativePath::from_path(&copy));
+    assert_eq!(offered.sha256, review.source.sha256);
+    assert_eq!(offered.support, TrashSupport::Supported);
+    let stale = world.library.calibration_trash_own_copy(failed.id, "00", bin.clone()).await;
+    assert_eq!(stale.unwrap_err().code(), LibraryErrorCode::Conflict);
+    assert!(copy.exists(), "a stale review moves nothing");
+
+    let report = world
+        .library
+        .calibration_trash_own_copy(failed.id, &offered.digest, bin.clone())
+        .await
+        .unwrap();
+    assert_eq!(report.result, OwnCopyTrashOutcome::Moved, "{report:#?}");
+    assert!(!copy.exists());
+    assert_eq!(fs::read(bin.dir.join("trashed")).unwrap(), copied, "the copy is in the Trash");
+    let attempts = world.library.catalog().own_copy_trash_attempts(failed.id).await.unwrap();
+    let outcomes: Vec<_> = attempts.iter().map(|attempt| attempt.outcome.clone()).collect();
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [Some(OwnCopyTrashOutcome::Refused { .. }), Some(OwnCopyTrashOutcome::Moved)]
+        ),
+        "each attempt records its outcome: {attempts:#?}"
+    );
+
+    let fresh = world
+        .library
+        .calibration_review_adoption(&offer_source(&offer), &destination)
+        .await
+        .unwrap();
+    let adopted = world.library.calibration_adopt(fresh.id, fresh.revision).await.unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+    assert_eq!(digest(&copy), offer.sha256, "copied, verified and registered");
+}
+
+/// STO-FR-04: only the copy `PlateVault` left moves. A file that took its path
+/// since is refused by the review and stays byte-identical.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn an_own_copy_trash_review_refuses_a_file_that_replaced_the_copy() {
+    let world = World::new().await;
+    let (calibration, root) = calibration_location(&world).await;
+    let (offer, dark) = offered_dark(&world).await;
+    let review = world
+        .library
+        .calibration_review_adoption(&offer_source(&offer), &into_masters(&calibration))
+        .await
+        .unwrap();
+    let copy = root.join("masters/masterDark_300s.fit");
+    let probe = DriftAfterInstall {
+        inner: platevault_core::library::InventoryProbe::default(),
+        installed: copy.clone(),
+        source: dark,
+        fired: std::sync::atomic::AtomicBool::new(false),
+    };
+    let failed =
+        world.library.catalog().adopt_master(review.id, review.revision, probe).await.unwrap();
+    fs::remove_file(&copy).unwrap();
+    write(&copy, b"someone else's file");
+
+    let bin = Arc::new(Bin { dir: world.temp.path().join("bin") });
+    let error = world.library.calibration_review_own_copy_trash(failed.id, bin).await.unwrap_err();
+    assert_eq!(error.code(), LibraryErrorCode::IdentityConflict, "{error}");
+    assert_eq!(fs::read(&copy).unwrap(), b"someone else's file");
+}
+
+/// Two confirmations of one offer, reviewed for different destinations, overlap:
+/// exactly one master registers; the other registers nothing.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn two_overlapping_confirmations_of_one_offer_register_one_master() {
+    let world = World::new().await;
+    let (calibration, _root) = calibration_location(&world).await;
+    let (offer, _dark) = offered_dark(&world).await;
+    let review_to = |name: &str| {
+        let destination = AdoptionDestination {
+            location_id: calibration.id,
+            relative_path: native(&format!("masters/{name}.fit")),
+        };
+        let source = offer_source(&offer);
+        let library = &world.library;
+        async move { library.calibration_review_adoption(&source, &destination).await.unwrap() }
+    };
+    let first = review_to("first").await;
+    let second = review_to("second").await;
+
+    let (a, b) = tokio::join!(
+        world.library.calibration_adopt(first.id, first.revision),
+        world.library.calibration_adopt(second.id, second.revision),
+    );
+
+    let completed = [&a, &b]
+        .iter()
+        .filter(|outcome| matches!(outcome, Ok(op) if op.state == AdoptionState::Completed))
+        .count();
+    assert_eq!(completed, 1, "exactly one confirmation registers: {a:#?} {b:#?}");
+    let registered = world
+        .library
+        .calibration_list_adoptions(Some(AdoptionState::Completed), 0, 50)
+        .await
+        .unwrap();
+    assert_eq!(registered.len(), 1, "{registered:#?}");
+}
+
+/// Off unix every adoption review is refused before it touches a file, so Windows
+/// keeps coverage of the refusal the gated tests above cannot exercise.
+#[cfg(not(unix))]
+#[tokio::test]
+async fn an_offer_review_is_refused_where_master_adoption_is_unsupported() {
+    let world = World::new().await;
+    let (calibration, root) = calibration_location(&world).await;
+    let (offer, _dark) = offered_dark(&world).await;
+
+    let error = world
+        .library
+        .calibration_review_adoption(&offer_source(&offer), &into_masters(&calibration))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), LibraryErrorCode::SourceUnavailable, "{error}");
+    assert!(error.to_string().contains("folder sync"), "{error}");
+    assert!(!root.join("masters/masterDark_300s.fit").exists(), "nothing is written");
+    assert_eq!(world.offers().await[0].state, MasterOfferState::Offered, "the offer stays");
+}

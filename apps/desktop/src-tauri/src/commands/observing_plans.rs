@@ -18,18 +18,17 @@
 
 use std::sync::Arc;
 
-use persistence_library::{HOME_CRITERIA_ID, REMINDER_LEAD_TIME_ID};
+use persistence_library::{SettingsAttempt, REMINDER_LEAD_TIME_ID};
 use platevault_core::library::Library;
 use platevault_core::observing_plans::PreparedCalendar;
 use platevault_core::planning_calendar::{CalendarQuery, PlanningCalendar};
 use platevault_core::planning_project::{ProjectGaps, ProjectPlanning, ProjectPlanningQuery};
 use platevault_core::tonight::{Tonight, TonightQuery};
 use platevault_core::{
-    CalendarExportOutcome, CalendarExportReview, DefaultSiteSaved, EnableReminders, ErrorResponse,
-    ExportSelection, HomeCriteria, LibraryError, PlanCalendarQuery, PlanCalendarReview,
-    PlanCriteria, PlanRecord, PlanningSites, ReminderInput, ReminderLeadTime, ReminderReview,
-    ReminderStatus, ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved, WindowQuery,
-    WindowSet,
+    ActivityRetry, CalendarExportOutcome, CalendarExportReview, DefaultSiteSaved, EnableReminders,
+    ErrorResponse, ExportSelection, LibraryError, PlanCalendarQuery, PlanCalendarReview,
+    PlanRecord, PlanningSites, ReminderInput, ReminderLeadTime, ReminderReview, ReminderStatus,
+    ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved, WindowQuery, WindowSet,
 };
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -39,6 +38,7 @@ use time::Date;
 use uuid::Uuid;
 
 use super::library::{fail, Reply};
+use super::settings_activity::{record_error, ActivityEvents};
 use crate::library_notifier::notification_settings_url;
 
 /// Every saved site with its revision, the default site or null, and the
@@ -111,37 +111,6 @@ pub async fn planning_remove_site(
         .map_err(fail(Some(site_id)))
 }
 
-/// Home's stored criteria at their revision, for the criteria dialogs: none
-/// at revision 0 until the user sets them, because no criterion has a
-/// default, and none at the row's own revision when the recorded criteria are
-/// not valid, so the dialog can save over them.
-///
-/// # Errors
-/// `PersistenceFailure` when the catalog can't be read.
-#[tauri::command]
-#[specta::specta]
-pub async fn planning_home_criteria(library: State<'_, Arc<Library>>) -> Reply<HomeCriteria> {
-    library.editable_home_criteria().await.map_err(fail(Some(HOME_CRITERIA_ID)))
-}
-
-/// Save Home's criteria over `expected_revision` (0 when never saved).
-///
-/// # Errors
-/// `InvalidInput` naming an invalid criterion and `Conflict` for a stale
-/// revision; nothing is stored on either.
-#[tauri::command]
-#[specta::specta]
-pub async fn planning_save_home_criteria(
-    library: State<'_, Arc<Library>>,
-    criteria: PlanCriteria,
-    expected_revision: Revision,
-) -> Reply<HomeCriteria> {
-    library
-        .save_home_criteria(expected_revision, &criteria)
-        .await
-        .map_err(fail(Some(HOME_CRITERIA_ID)))
-}
-
 /// The default reminder lead time a new reminder starts from, at its
 /// revision: 12 hours at revision 0 until the user changes it.
 ///
@@ -165,13 +134,37 @@ pub async fn planning_reminder_lead_time(
 #[specta::specta]
 pub async fn planning_save_reminder_lead_time(
     library: State<'_, Arc<Library>>,
+    events: State<'_, ActivityEvents>,
     lead_minutes: u32,
     expected_revision: Revision,
 ) -> Reply<ReminderLeadTime> {
-    library
-        .save_reminder_lead_time(expected_revision, lead_minutes)
-        .await
-        .map_err(fail(Some(REMINDER_LEAD_TIME_ID)))
+    let attempt = SettingsAttempt {
+        action: "planning_save_reminder_lead_time".into(),
+        subject_id: Some(REMINDER_LEAD_TIME_ID),
+        label: "Reminder lead time".into(),
+        retry: Some(ActivityRetry {
+            command: "planning_save_reminder_lead_time".into(),
+            payload: serde_json::json!({
+                "leadMinutes": lead_minutes,
+                "expectedRevision": expected_revision,
+            })
+            .to_string(),
+        }),
+    };
+    match library.save_reminder_lead_time_recorded(expected_revision, lead_minutes, &attempt).await
+    {
+        Ok((saved, row)) => {
+            // Announced after the commit that holds the row.
+            if let Some(row) = row {
+                events.announce(&row);
+            }
+            Ok(saved)
+        }
+        Err(error) => {
+            record_error(&library, &events, &attempt, &error).await;
+            Err(fail(Some(REMINDER_LEAD_TIME_ID))(error))
+        }
+    }
 }
 
 /// The window set with its basis and one entry per night. Read-only: writes
@@ -299,11 +292,20 @@ pub async fn planning_enable_reminders(
     site_id: Uuid,
     site_revision: Revision,
     settings_revision: Revision,
+    library_revision: Revision,
+    override_revision: Option<Revision>,
     expected_revision: Option<Revision>,
 ) -> Reply<ReminderSubscription> {
     let target = reminder.target_id;
-    let request =
-        EnableReminders { reminder, site_id, site_revision, settings_revision, expected_revision };
+    let request = EnableReminders {
+        reminder,
+        site_id,
+        site_revision,
+        settings_revision,
+        library_revision,
+        override_revision,
+        expected_revision,
+    };
     library.enable_reminders(&request).await.map_err(fail(Some(target)))
 }
 
@@ -478,8 +480,8 @@ pub async fn planning_export_plan_calendar(
 /// Moon-avoidance curve, best first, with when they are next suited; the
 /// best window tonight of each Target in My targets that has one; the Moon
 /// and the darkness window, each naming the site and time zone. Without a
-/// default site or Home's criteria it computes nothing and names the reason
-/// (`no_site`, `no_criteria`). Read-only.
+/// default site it computes nothing and names the reason (`no_site`);
+/// unreadable library criteria fail the read. Read-only.
 ///
 /// # Errors
 /// `InvalidInput` for a night outside the supported calendar;

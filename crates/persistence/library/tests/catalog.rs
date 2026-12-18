@@ -294,6 +294,546 @@ async fn correction_regroup_commits_lineage_atomically_and_inherits_only_shared_
     assert_eq!(tree(&fx.root), before, "headers unchanged");
 }
 
+/// Three Ha frames in one session held by a Project (group `RedCat`), and the
+/// correction that moves the third to OIII: the session splits in two.
+async fn held_split() -> (Fixture, Catalog, Session, AssetReference, Asset, Vec<CorrectionInput>) {
+    let fx = Fixture::new();
+    let names = ["Ha_001.fits", "Ha_002.fits", "Ha_003.fits"];
+    for name in names {
+        fx.write(name, name.as_bytes());
+    }
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    scan(&catalog, &fx, &location, &names).await;
+    let assets = catalog.location_assets(location.id).await.unwrap();
+    let (held, _, reference) = create_project_reference(&catalog, &assets).await;
+    let corrected = catalog.asset(by_name(&assets, "Ha_003.fits").id).await.unwrap();
+    let correction = vec![CorrectionInput {
+        asset_id: corrected.id,
+        field: "filter".into(),
+        value: serde_json::json!("OIII"),
+    }];
+    (fx, catalog, held, reference, corrected, correction)
+}
+
+async fn held_sessions(catalog: &Catalog, project: Uuid) -> BTreeSet<Uuid> {
+    let desired = catalog.project_desired(project).await.unwrap();
+    desired.sessions.iter().map(|member| member.session_id).collect()
+}
+
+/// LIB-FR-12, D-W100: the preview names what an open Project does with the
+/// session the correction replaces, without writing it; confirming does it.
+#[tokio::test]
+async fn a_correction_preview_names_the_carry_into_an_open_project() {
+    let (_fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let desired = catalog.project_desired(reference.id).await.unwrap();
+    let group_id = desired.groups[0].id;
+
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let lineage = preview.proposal.lineage.clone().unwrap();
+    let [consequence] = preview.proposal.project_consequences.as_slice() else {
+        panic!("one Project holds the session: {:?}", preview.proposal.project_consequences);
+    };
+    assert_eq!(
+        (
+            consequence.project_id,
+            consequence.project_name.as_str(),
+            consequence.lifecycle,
+            consequence.group_id,
+            consequence.group_name.as_str(),
+            consequence.panel,
+            consequence.predecessor_session_id,
+            consequence.outcome,
+        ),
+        (
+            reference.id,
+            "NGC 7000 Ha",
+            platevault_model::ProjectLifecycle::Open,
+            group_id,
+            "RedCat",
+            false,
+            held.id,
+            persistence_library::ProjectOutcome::Carried,
+        )
+    );
+    let named: BTreeSet<Uuid> = consequence.successor_session_ids.iter().copied().collect();
+    let split: BTreeSet<Uuid> = lineage.successors.iter().copied().collect();
+    assert_eq!((named.len(), named.is_subset(&split)), (2, true), "both halves keep a frame");
+    assert_eq!(held_sessions(&catalog, reference.id).await, BTreeSet::from([held.id]));
+
+    let outcome =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap();
+    let confirmed = outcome.lineage.clone().unwrap().successors;
+    let [done] = outcome.project_consequences.as_slice() else { panic!("{outcome:?}") };
+    assert_eq!(done.successor_session_ids.len(), 2);
+    let carried: BTreeSet<Uuid> = done.successor_session_ids.iter().copied().collect();
+    assert_eq!(carried, confirmed.iter().copied().collect(), "the confirmed split is carried");
+    assert_eq!(held_sessions(&catalog, reference.id).await, carried);
+    let confirmed_desired = catalog.project_desired(reference.id).await.unwrap();
+    for member in &confirmed_desired.sessions {
+        assert_eq!(member.group_id, group_id, "both halves land in the same group");
+        assert_eq!(member.placement, platevault_model::SessionPlacement::FramingUnknown);
+    }
+    assert_eq!(confirmed_desired.sessions.len(), 2);
+    let old = catalog.session(held.id).await.unwrap();
+    assert_eq!(old.summary.successors, confirmed, "the predecessor stays queryable, superseded");
+}
+
+/// D-W100: a Project that no longer holds the session makes the reviewed
+/// consequences stale; confirm refuses and writes nothing.
+#[tokio::test]
+async fn confirm_refuses_a_preview_whose_project_consequences_changed() {
+    let (_fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    assert_eq!(preview.proposal.project_consequences.len(), 1);
+    let revision = catalog.project_desired(reference.id).await.unwrap().revision;
+    catalog.remove_project_sessions(reference.id, revision, &[held.id]).await.unwrap();
+
+    let error =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap_err();
+    assert_conflict_on(&catalog, &error, reference.id).await;
+    assert_unconfirmed(&catalog, preview.id, &corrected).await;
+}
+
+/// Confirm leaves the catalog as the reviewed preview found it.
+async fn assert_unconfirmed(catalog: &Catalog, preview: Uuid, corrected: &Asset) {
+    let unchanged = catalog.asset(corrected.id).await.unwrap();
+    assert_eq!(unchanged.effective.filter.as_deref(), Some("Ha"));
+    assert!(catalog.correction_preview(preview).await.unwrap().confirmed_correction.is_none());
+}
+
+/// Review r1 finding 1a: a group that became a panel after the preview is a
+/// different consequence; confirm refuses it and writes nothing.
+#[tokio::test]
+async fn confirm_refuses_a_preview_whose_group_became_a_panel() {
+    let (_fx, catalog, _held, reference, corrected, correction) = held_split().await;
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    assert!(!preview.proposal.project_consequences[0].panel);
+    let desired = catalog.project_desired(reference.id).await.unwrap();
+    catalog
+        .set_project_group_panel(reference.id, desired.revision, desired.groups[0].id, true, None)
+        .await
+        .unwrap();
+
+    let error =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap_err();
+    assert_conflict_on(&catalog, &error, reference.id).await;
+    assert_unconfirmed(&catalog, preview.id, &corrected).await;
+}
+
+/// The refusal names `project` and its live, committed revision.
+async fn assert_conflict_on(catalog: &Catalog, error: &LibraryError, project: Uuid) {
+    let LibraryError::Conflict { id, current, .. } = error else { panic!("{error:?}") };
+    let live = catalog.project_desired(project).await.unwrap().revision;
+    assert_eq!((*id, *current), (project, live), "{error:?}");
+}
+
+/// Review r2 finding 1: the same group with another placement is a different
+/// result (a user move survives recomputation); confirm refuses it.
+#[tokio::test]
+async fn confirm_refuses_a_preview_whose_placement_changed_in_the_same_group() {
+    let (_fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    assert_eq!(
+        preview.proposal.project_consequences[0].placement,
+        platevault_model::SessionPlacement::FramingUnknown
+    );
+    let desired = catalog.project_desired(reference.id).await.unwrap();
+    catalog
+        .move_project_sessions(reference.id, desired.revision, &[held.id], desired.groups[0].id)
+        .await
+        .unwrap();
+
+    let error =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap_err();
+    assert_conflict_on(&catalog, &error, reference.id).await;
+    assert_unconfirmed(&catalog, preview.id, &corrected).await;
+}
+
+/// Review r2 finding 3: a Project that starts holding the session after the
+/// preview is the one named, though the reviewed holder sorts after it. Two
+/// holders are made once and their roles follow their sorted ids, so the added
+/// holder always sorts before the reviewed one.
+#[tokio::test]
+async fn a_new_holder_is_the_project_a_stale_confirm_names() {
+    let (_fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let other = hold_in_second_project(&catalog, reference.id, held.id).await;
+    let (added, reviewed) =
+        if other < reference.id { (other, reference.id) } else { (reference.id, other) };
+    let revision = catalog.project_desired(added).await.unwrap().revision;
+    catalog.remove_project_sessions(added, revision, &[held.id]).await.unwrap();
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let rows = &preview.proposal.project_consequences;
+    assert_eq!(rows.iter().map(|row| row.project_id).collect::<Vec<_>>(), vec![reviewed]);
+    hold_session(&catalog, added, held.id, "Again").await;
+    assert!(added < reviewed);
+
+    let error =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap_err();
+    assert_conflict_on(&catalog, &error, added).await;
+    assert_unconfirmed(&catalog, preview.id, &corrected).await;
+}
+
+/// Design matrix 7: a Project closed after the preview makes it stale.
+#[tokio::test]
+async fn confirm_refuses_a_preview_whose_project_closed() {
+    let (fx, catalog, _held, reference, corrected, correction) = held_split().await;
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let catalog = freeze_project(&fx, catalog, reference.id, false).await;
+
+    let error =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap_err();
+    assert_conflict_on(&catalog, &error, reference.id).await;
+    assert_unconfirmed(&catalog, preview.id, &corrected).await;
+}
+
+/// Group of `assets` with the last frame of the first candidate and the first
+/// frame of the second swapped, for a confirm that partitions differently.
+fn swapped(assets: &[Asset]) -> GroupingResult {
+    let mut result = group(assets);
+    if let [first, second] = result.sessions.as_mut_slice() {
+        if first.asset_ids.len() >= 2 {
+            std::mem::swap(&mut first.asset_ids[1], &mut second.asset_ids[0]);
+        }
+    }
+    result
+}
+
+/// Review r1 finding 1b: the same number of successors holding different
+/// frames is a different consequence; confirm refuses it and writes nothing.
+#[tokio::test]
+async fn confirm_refuses_a_repartition_with_the_same_number_of_sessions() {
+    let (_fx, catalog, _held, reference, corrected, correction) = held_split().await;
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+
+    let error =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], swapped).await.unwrap_err();
+    assert_conflict_on(&catalog, &error, reference.id).await;
+    assert_unconfirmed(&catalog, preview.id, &corrected).await;
+}
+
+/// An unchanged split still confirms although every successor id is new.
+#[tokio::test]
+async fn confirm_accepts_the_reviewed_partition_under_fresh_ids() {
+    let (_fx, catalog, _held, _reference, corrected, correction) = held_split().await;
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let reviewed = &preview.proposal.project_consequences[0].successor_session_ids;
+    let outcome =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap();
+    assert_ne!(&outcome.project_consequences[0].successor_session_ids, reviewed);
+    assert_eq!(
+        outcome.project_consequences[0].successor_keys,
+        preview.proposal.project_consequences[0].successor_keys,
+        "the same frames, in new sessions"
+    );
+}
+
+/// Review r1 finding 2: reversing a split of halves that sit in different
+/// groups reports each half in its own source group, both carried.
+#[tokio::test]
+async fn reversing_a_split_across_groups_names_each_source_group() {
+    let (_fx, catalog, _held, reference, corrected, correction) = held_split().await;
+    let split =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let confirmed =
+        catalog.confirm_correction(split.id, &[expected(&corrected)], group).await.unwrap();
+    let halves = confirmed.lineage.unwrap().successors;
+    let desired = catalog.project_desired(reference.id).await.unwrap();
+    let other = persistence_library::NewGroup {
+        id: Uuid::new_v4(),
+        rig_id: desired.groups[0].rig_id,
+        name: platevault_model::GroupName::new("Half").unwrap(),
+        origin: platevault_model::GroupOrigin::User,
+        optics: platevault_model::OpticsSignature::new(None, None, Some(250.0), None).unwrap(),
+        framing: None,
+    };
+    catalog
+        .create_project_group(reference.id, desired.revision, &other, &halves[..1])
+        .await
+        .unwrap();
+    let corrected = catalog.asset(corrected.id).await.unwrap();
+    let back = vec![CorrectionInput {
+        asset_id: corrected.id,
+        field: "filter".into(),
+        value: serde_json::json!("Ha"),
+    }];
+
+    let preview = catalog.preview_correction(&[expected(&corrected)], &back, group).await.unwrap();
+    let rows = &preview.proposal.project_consequences;
+    let sources: BTreeSet<Uuid> = rows.iter().map(|row| row.group_id).collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(sources.len(), 2, "each half names its own group: {rows:?}");
+    assert!(rows.iter().all(|row| row.outcome == persistence_library::ProjectOutcome::Carried));
+    assert_eq!(rows[0].successor_session_ids.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].successor_session_ids, rows[1].successor_session_ids, "one merged session");
+    let outcome =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap();
+    let merged = outcome.lineage.unwrap().successors;
+    assert_eq!(held_sessions(&catalog, reference.id).await, merged.iter().copied().collect());
+}
+
+/// Review r1 finding 2: reversing a split merges two held halves into one
+/// session; both predecessors contributed frames, so neither is released.
+#[tokio::test]
+async fn reversing_a_split_carries_both_predecessors_into_the_merged_session() {
+    let (_fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let split =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let confirmed =
+        catalog.confirm_correction(split.id, &[expected(&corrected)], group).await.unwrap();
+    let halves = confirmed.lineage.unwrap().successors;
+    let corrected = catalog.asset(corrected.id).await.unwrap();
+    let back = vec![CorrectionInput {
+        asset_id: corrected.id,
+        field: "filter".into(),
+        value: serde_json::json!("Ha"),
+    }];
+
+    let preview = catalog.preview_correction(&[expected(&corrected)], &back, group).await.unwrap();
+    let rows = &preview.proposal.project_consequences;
+    let predecessors: BTreeSet<Uuid> = rows.iter().map(|row| row.predecessor_session_id).collect();
+    assert_eq!(predecessors, halves.iter().copied().collect(), "both halves, never {}", held.id);
+    for row in rows {
+        assert_eq!(row.outcome, persistence_library::ProjectOutcome::Carried, "{row:?}");
+        assert_eq!(row.successor_session_ids.len(), 1, "{row:?}");
+    }
+    assert_eq!(rows[0].successor_session_ids, rows[1].successor_session_ids);
+    let outcome =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap();
+    let merged = outcome.lineage.unwrap().successors;
+    assert_eq!(merged.len(), 1, "one merged session");
+    assert_eq!(rows[0].successor_session_ids.len(), 1);
+    assert_eq!(held_sessions(&catalog, reference.id).await, merged.iter().copied().collect());
+    let original = catalog.session(held.id).await.unwrap();
+    assert!(!original.summary.successors.is_empty(), "the first session stays superseded");
+}
+
+/// Close or archive a Project the way Wrap up records it, on a closed catalog,
+/// and reopen the catalog.
+async fn freeze_project(fx: &Fixture, catalog: Catalog, project: Uuid, archived: bool) -> Catalog {
+    catalog.close().await.unwrap();
+    let mut conn = raw_connection(&fx.db).await;
+    let project = project.to_string();
+    sqlx::query(
+        "INSERT INTO project_snapshots (project_id, applied_generation, snapshot, taken_at) \
+         VALUES (?1, NULL, '{}', '2026-10-20')",
+    )
+    .bind(&project)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    for step in ["clean_up", "trash", "archive"] {
+        let outcome = if archived && step == "archive" { "finished" } else { "skipped" };
+        sqlx::query(
+            "INSERT INTO project_wrap_up_steps (project_id, step, outcome, recorded_at) \
+             VALUES (?1, ?2, ?3, '2026-10-20')",
+        )
+        .bind(&project)
+        .bind(step)
+        .bind(outcome)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    let state = if archived { "closing" } else { "closed" };
+    sqlx::query("UPDATE projects SET lifecycle = ?2, closed_at = '2026-10-20' WHERE id = ?1")
+        .bind(&project)
+        .bind(state)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    if archived {
+        sqlx::query("UPDATE projects SET lifecycle = 'archived' WHERE id = ?1")
+            .bind(&project)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    conn.close().await.unwrap();
+    Catalog::open(&fx.db).await.unwrap()
+}
+
+/// A second open Project on the first one's Target and rig that holds `session`.
+async fn hold_in_second_project(catalog: &Catalog, first: Uuid, session: Uuid) -> Uuid {
+    let first = catalog.project(first).await.unwrap();
+    let second = catalog
+        .create_project(&platevault_model::ProjectInput {
+            name: "Second".into(),
+            notes: None,
+            subjects: vec![platevault_model::SubjectInput {
+                target_id: first.subjects[0].target_id,
+                name: None,
+            }],
+            rig_ids: vec![first.rig_ids[0]],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    hold_session(catalog, second.id, session, "Second").await;
+    second.id
+}
+
+/// `project` holds `session` in a new group of its first rig.
+async fn hold_session(catalog: &Catalog, project: Uuid, session: Uuid, group_name: &str) {
+    let found = catalog.project(project).await.unwrap();
+    let target = found.subjects[0].target_id;
+    let rig = found.rig_ids[0];
+    membership_support::admit(catalog, session, Quality::Usable).await;
+    let revision = catalog.project_desired(project).await.unwrap().revision;
+    let adds = [persistence_library::SessionAdd {
+        session_id: session,
+        group_id: Uuid::new_v4(),
+        placement: platevault_model::SessionPlacement::FramingUnknown,
+        expected: None,
+        target_id: target,
+    }];
+    let groups = [persistence_library::NewGroup {
+        id: adds[0].group_id,
+        rig_id: rig,
+        name: platevault_model::GroupName::new(group_name).unwrap(),
+        origin: platevault_model::GroupOrigin::Framing,
+        optics: platevault_model::OpticsSignature::new(None, None, Some(250.0), None).unwrap(),
+        framing: None,
+    }];
+    catalog.add_project_sessions(project, revision, &groups, &adds).await.unwrap();
+}
+
+/// D-W100: a Closed Project keeps the replaced session; the preview says so and
+/// names no successor.
+#[tokio::test]
+async fn a_correction_preview_says_a_closed_project_keeps_the_replaced_session() {
+    let (fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let catalog = freeze_project(&fx, catalog, reference.id, false).await;
+
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let [consequence] = preview.proposal.project_consequences.as_slice() else {
+        panic!("{:?}", preview.proposal.project_consequences);
+    };
+    assert_eq!(
+        (consequence.lifecycle, consequence.outcome, consequence.predecessor_session_id),
+        (
+            platevault_model::ProjectLifecycle::Closed,
+            persistence_library::ProjectOutcome::Kept,
+            held.id
+        )
+    );
+    assert_eq!(consequence.successor_session_ids, Vec::<Uuid>::new());
+    catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap();
+    assert_eq!(held_sessions(&catalog, reference.id).await, BTreeSet::from([held.id]));
+}
+
+/// Design matrix 4: an open and an Archived Project hold the session; the open
+/// one carries it, the archived one keeps it.
+#[tokio::test]
+async fn a_preview_names_an_open_and_an_archived_project_apart() {
+    let (fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let second = hold_in_second_project(&catalog, reference.id, held.id).await;
+    let catalog = freeze_project(&fx, catalog, reference.id, true).await;
+
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let rows = &preview.proposal.project_consequences;
+    let seen: BTreeMap<_, _> = rows.iter().map(|row| (row.project_id, row)).collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let archived = seen[&reference.id];
+    assert_eq!(archived.lifecycle, platevault_model::ProjectLifecycle::Archived);
+    assert_eq!(archived.outcome, persistence_library::ProjectOutcome::Kept);
+    assert_eq!((archived.successor_keys.len(), archived.needs_review), (0, false));
+    let open = seen[&second];
+    assert_eq!(open.lifecycle, platevault_model::ProjectLifecycle::Open);
+    assert_eq!(open.outcome, persistence_library::ProjectOutcome::Carried);
+    assert_eq!((open.successor_keys.len(), open.needs_review), (2, true));
+    catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap();
+    assert_eq!(held_sessions(&catalog, reference.id).await, BTreeSet::from([held.id]));
+    assert!(!held_sessions(&catalog, second).await.contains(&held.id));
+}
+
+/// Design matrix 6: a session in a panel group reports the panel and the same
+/// group.
+#[tokio::test]
+async fn a_preview_marks_a_panel_group() {
+    let (_fx, catalog, _held, reference, corrected, correction) = held_split().await;
+    let desired = catalog.project_desired(reference.id).await.unwrap();
+    let group_id = desired.groups[0].id;
+    catalog
+        .set_project_group_panel(reference.id, desired.revision, group_id, true, None)
+        .await
+        .unwrap();
+
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let [row] = preview.proposal.project_consequences.as_slice() else { panic!("{preview:?}") };
+    assert_eq!((row.panel, row.group_id), (true, group_id));
+}
+
+/// Design matrix 5: a session no Project holds has no consequences, and the
+/// correction still confirms.
+#[tokio::test]
+async fn a_preview_for_an_unheld_session_has_no_project_consequences() {
+    let fx = Fixture::new();
+    let names = ["Ha_001.fits", "Ha_002.fits", "Ha_003.fits"];
+    for name in names {
+        fx.write(name, name.as_bytes());
+    }
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    scan(&catalog, &fx, &location, &names).await;
+    let assets = catalog.location_assets(location.id).await.unwrap();
+    let corrected = by_name(&assets, "Ha_003.fits").clone();
+    let correction = vec![CorrectionInput {
+        asset_id: corrected.id,
+        field: "filter".into(),
+        value: serde_json::json!("OIII"),
+    }];
+
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    assert!(preview.proposal.lineage.is_some());
+    assert_eq!(preview.proposal.project_consequences, Vec::new());
+    let outcome =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap();
+    assert_eq!(outcome.project_consequences, Vec::new());
+}
+
+/// Design matrix 8 and review r1 point 6: a plan stored before the field existed
+/// still reads, as an empty list; confirming it while a Project holds the
+/// session needs a fresh preview.
+#[tokio::test]
+async fn a_stored_plan_without_consequences_reads_and_is_refused_while_a_project_holds_it() {
+    let (fx, catalog, _held, _reference, corrected, correction) = held_split().await;
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    assert_eq!(preview.proposal.project_consequences.len(), 1);
+    catalog.close().await.unwrap();
+    let mut conn = raw_connection(&fx.db).await;
+    sqlx::query(
+        "UPDATE correction_previews SET proposal = json_remove(proposal, '$.projectConsequences') \
+         WHERE id = ?1",
+    )
+    .bind(preview.id.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+
+    let stored = catalog.correction_preview(preview.id).await.unwrap();
+    assert_eq!(stored.proposal.project_consequences, Vec::new());
+    let error =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap_err();
+    assert_eq!(kind(&error), "conflict", "{error}");
+    assert_unconfirmed(&catalog, preview.id, &corrected).await;
+}
+
 #[tokio::test]
 async fn same_size_preserved_mtime_rewrite_invalidates_reviewed_quality_after_rescan() {
     let fx = Fixture::new();
@@ -544,7 +1084,7 @@ async fn a_remap_onto_a_candidate_replaced_with_equal_stats_after_hashing_moves_
 }
 
 #[tokio::test]
-async fn seed_facts_are_recorded_without_adoption_and_qualified_suggestions_count() {
+async fn seed_facts_are_recorded_without_adoption_and_suggestions_credit_no_coverage() {
     let fx = Fixture::new();
     fx.write("Ha_001.fits", b"frame one");
     fx.write("Ha_002.fits", b"frame two");
@@ -566,6 +1106,7 @@ async fn seed_facts_are_recorded_without_adoption_and_qualified_suggestions_coun
     let assessed = assessment(&catalog, session.id).await;
     let alias = EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true };
     let suggestion = |evidence: Vec<EvidenceItem>| SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -580,13 +1121,13 @@ async fn seed_facts_are_recorded_without_adoption_and_qualified_suggestions_coun
     catalog.record_suggestions(&[suggestion(vec![alias.clone()])]).await.unwrap();
     let label_only = catalog.target_coverage(seed.id).await.unwrap();
     assert!(label_only.contributions.is_empty(), "an agreeing label alone does not count");
-    let coordinates = EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true };
+    let coordinates = EvidenceItem::Footprint { overlap: 1.0, qualified: true };
     catalog.record_suggestions(&[suggestion(vec![alias, coordinates])]).await.unwrap();
+    // D-W124: coverage follows the session's current Target, not the stored
+    // row. These frames have no pointing, so no Target holds them.
     let coverage = catalog.target_coverage(seed.id).await.unwrap();
-    let captured: f64 = coverage.contributions.iter().map(|c| c.captured_seconds).sum();
-    let unreviewed: f64 = coverage.contributions.iter().map(|c| c.unreviewed_seconds).sum();
-    assert!((captured - 600.0).abs() < 1e-9 && (unreviewed - 600.0).abs() < 1e-9);
-    assert_eq!(coverage.covered_location_ids, vec![location.id]);
+    assert!(coverage.contributions.is_empty(), "a stored suggestion never credits coverage");
+    let _ = &location;
     let associations = catalog.associations(session.id).await.unwrap();
     assert_eq!(associations[0].state, AssociationState::Suggested, "never auto-confirmed");
     catalog.close().await.unwrap();
@@ -660,9 +1201,10 @@ async fn stale_assessment_of_same_grouping_revision_is_refused_and_confirmation_
     let assessed = assessment(&catalog, session.id).await;
     let qualified = vec![
         EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
-        EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+        EvidenceItem::Footprint { overlap: 1.0, qualified: true },
     ];
     let suggest = |kind, subject, basis: &Assessed| SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind,
@@ -724,15 +1266,9 @@ async fn stale_assessment_of_same_grouping_revision_is_refused_and_confirmation_
         .unwrap();
     assert_eq!(recorded[0].observation_basis, fresh.observations);
     assert_eq!(recorded[0].state, AssociationState::Suggested);
-    let counted: f64 = catalog
-        .target_coverage(seed.id)
-        .await
-        .unwrap()
-        .contributions
-        .iter()
-        .map(|contribution| contribution.captured_seconds)
-        .sum();
-    assert!((counted - 600.0).abs() < 1e-9);
+    // D-W124: a stored suggestion never credits coverage; these frames have
+    // no pointing, so the session has no current Target.
+    assert!(catalog.target_coverage(seed.id).await.unwrap().contributions.is_empty());
 
     let current = catalog.session(session.id).await.unwrap().summary.session;
     let confirmed = catalog.associate_target(&[expected_session(&current)], seed.id).await.unwrap();
@@ -764,6 +1300,7 @@ async fn stale_assessment_after_correction_or_metadata_only_observation_is_refus
     catalog.record_seed_target(&seed).await.unwrap();
     let session = catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.clone();
     let suggest = |basis: &Assessed| SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -771,7 +1308,7 @@ async fn stale_assessment_after_correction_or_metadata_only_observation_is_refus
         state: AssociationState::Suggested,
         evidence: vec![
             EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
-            EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+            EvidenceItem::Footprint { overlap: 1.0, qualified: true },
         ],
         provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
         expected_observations: basis.observations.clone(),
@@ -835,6 +1372,7 @@ async fn catalog_correction_invalidates_inferred_suggestions_but_keeps_confirmat
     let session = catalog.session(session.id).await.unwrap().summary.session;
     let assessed = assessment(&catalog, session.id).await;
     let suggestion = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -842,7 +1380,7 @@ async fn catalog_correction_invalidates_inferred_suggestions_but_keeps_confirmat
         state: AssociationState::Suggested,
         evidence: vec![
             EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
-            EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+            EvidenceItem::Footprint { overlap: 1.0, qualified: true },
         ],
         provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
         expected_observations: assessed.observations.clone(),
@@ -853,7 +1391,8 @@ async fn catalog_correction_invalidates_inferred_suggestions_but_keeps_confirmat
     let counted = |coverage: platevault_model::TargetCoverage| -> f64 {
         coverage.contributions.iter().map(|c| c.captured_seconds).sum()
     };
-    assert!((counted(catalog.target_coverage(seed.id).await.unwrap()) - 600.0).abs() < 1e-9);
+    // D-W124: a stored suggestion never credits coverage (no pointing here).
+    assert!(counted(catalog.target_coverage(seed.id).await.unwrap()).abs() < 1e-9);
 
     // OBJECT is outside capture identity: same session, same grouping revision.
     let asset = catalog.session(session.id).await.unwrap().assets[0].clone();
@@ -902,6 +1441,7 @@ async fn changed_observation_in_scan_batch_invalidates_inferred_suggestions_atom
     let session = catalog.session(session.id).await.unwrap().summary.session;
     let assessed = assessment(&catalog, session.id).await;
     let suggestion = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -909,7 +1449,7 @@ async fn changed_observation_in_scan_batch_invalidates_inferred_suggestions_atom
         state: AssociationState::Suggested,
         evidence: vec![
             EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
-            EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+            EvidenceItem::Footprint { overlap: 1.0, qualified: true },
         ],
         provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
         expected_observations: assessed.observations,
@@ -920,7 +1460,8 @@ async fn changed_observation_in_scan_batch_invalidates_inferred_suggestions_atom
     let total = |coverage: platevault_model::TargetCoverage| -> f64 {
         coverage.contributions.iter().map(|c| c.captured_seconds).sum()
     };
-    assert!((total(catalog.target_coverage(seed.id).await.unwrap()) - 600.0).abs() < 1e-9);
+    // D-W124: a stored suggestion never credits coverage (no pointing here).
+    assert!(total(catalog.target_coverage(seed.id).await.unwrap()).abs() < 1e-9);
 
     // An unchanged rescan batch keeps the assessment.
     let operation = catalog.begin_scan(location.id, None).await.unwrap();
@@ -968,6 +1509,7 @@ async fn new_member_joining_assessed_session_invalidates_inferred_suggestion() {
     let session = catalog.session(session.id).await.unwrap().summary.session;
     let assessed = assessment(&catalog, session.id).await;
     let suggestion = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -975,7 +1517,7 @@ async fn new_member_joining_assessed_session_invalidates_inferred_suggestion() {
         state: AssociationState::Suggested,
         evidence: vec![
             EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
-            EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+            EvidenceItem::Footprint { overlap: 1.0, qualified: true },
         ],
         provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
         expected_observations: assessed.observations,
@@ -1388,6 +1930,7 @@ async fn inherited_confirmation_conflicts_survive_automatic_rescans_and_regroups
     let current = catalog.session(merged).await.unwrap().summary.session;
     let assessed = assessment(&catalog, merged).await;
     let suggest = |kind, subject| SuggestedAssociation {
+        expected_target_generation: None,
         session_id: merged,
         grouping_revision: current.grouping_revision,
         kind,
@@ -1395,7 +1938,7 @@ async fn inherited_confirmation_conflicts_survive_automatic_rescans_and_regroups
         state: AssociationState::Suggested,
         evidence: vec![
             EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
-            EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+            EvidenceItem::Footprint { overlap: 1.0, qualified: true },
         ],
         provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
         expected_observations: assessed.observations.clone(),
@@ -1430,6 +1973,62 @@ async fn inherited_confirmation_conflicts_survive_automatic_rescans_and_regroups
         assert!(associations.iter().all(inheritance_conflict), "{associations:?}");
     }
     assert_eq!(tree(&fx.root), before, "headers unchanged");
+}
+
+/// Regroup keeps a shared confirmation but inherits the recorded snapshot only
+/// when every predecessor recorded the same one; otherwise history is unknown.
+#[tokio::test]
+async fn regroup_inherits_the_recorded_association_only_when_predecessors_agree() {
+    let fx = Fixture::new();
+    let names = ["Ha_001.fits", "Ha_002.fits", "OIII_001.fits"];
+    for name in names {
+        fx.write(name, name.as_bytes());
+    }
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    scan(&catalog, &fx, &location, &names).await;
+    let sessions = catalog.list_sessions(&SessionQuery::default()).await.unwrap();
+    let ha = sessions.iter().find(|s| s.session.asset_ids.len() == 2).unwrap().session.clone();
+    let oiii = sessions.iter().find(|s| s.session.asset_ids.len() == 1).unwrap().session.clone();
+    let ngc = catalog.save_target(&target("NGC 7000", "ngc 7000"), None).await.unwrap();
+    let ic = catalog.save_target(&target("IC 5070", "ic 5070"), None).await.unwrap();
+
+    // The Ha session had recorded IC 5070; the OIII session recorded nothing.
+    let assessed = assessment(&catalog, ha.id).await;
+    catalog
+        .record_suggestions(&[SuggestedAssociation {
+            session_id: ha.id,
+            grouping_revision: ha.grouping_revision,
+            kind: AssociationKind::Target,
+            subject_id: Some(ic.candidate.id),
+            state: AssociationState::Suggested,
+            evidence: vec![EvidenceItem::Alias { normalized: "ic 5070".into(), agrees: true }],
+            provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
+            expected_observations: assessed.observations.clone(),
+            expected_decisions: assessed.decisions.clone(),
+            expected_observation_revisions: assessed.sequences.clone(),
+            expected_target_generation: None,
+        }])
+        .await
+        .unwrap();
+    let ha = catalog.session(ha.id).await.unwrap().summary.session;
+    catalog.associate_target(&[expected_session(&ha)], ngc.candidate.id).await.unwrap();
+    catalog.associate_target(&[expected_session(&oiii)], ngc.candidate.id).await.unwrap();
+
+    let assets = catalog.location_assets(location.id).await.unwrap();
+    let moved = by_name(&assets, "OIII_001.fits").clone();
+    let correction =
+        vec![CorrectionInput { asset_id: moved.id, field: "filter".into(), value: "Ha".into() }];
+    let outcome = catalog
+        .apply_correction_and_regroup(&[expected(&moved)], &correction, group)
+        .await
+        .unwrap();
+    let merged = catalog.session(outcome.sessions[0].id).await.unwrap();
+    let target_row =
+        merged.associations.iter().find(|a| a.kind == AssociationKind::Target).unwrap();
+    assert_eq!(target_row.state, AssociationState::Confirmed);
+    assert_eq!(target_row.subject_id, Some(ngc.candidate.id));
+    assert!(target_row.recorded.is_none(), "mixed history is not inherited: {target_row:?}");
 }
 
 fn registration_at(path: &Path) -> LocationRegistration {
@@ -1873,6 +2472,7 @@ async fn create_project_reference(
         group_id: Uuid::new_v4(),
         placement: platevault_model::SessionPlacement::FramingUnknown,
         expected: None,
+        target_id: target.candidate.id,
     }];
     let groups = [persistence_library::NewGroup {
         id: adds[0].group_id,
@@ -3453,6 +4053,11 @@ async fn activity_recovered_scan_reads_interrupted_and_keeps_its_failure() {
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let row = activity_row(&catalog, &clean).await;
     assert_eq!(catalog.scan_status(clean.id).await.unwrap().state, ScanState::Partial);
+    assert_eq!(
+        catalog.scan_status(clean.id).await.unwrap().interrupted_scope,
+        Some(root_scope()),
+        "the wire scan names the scope a restart stopped"
+    );
     assert_eq!(row.status, OperationStatus::Interrupted);
     assert_eq!(row.item_outcomes.len(), 0);
     assert_eq!(row.reasons.len(), 1);
@@ -3464,6 +4069,97 @@ async fn activity_recovered_scan_reads_interrupted_and_keeps_its_failure() {
     assert_eq!(row.status, OperationStatus::Interrupted);
     assert_eq!(item_reasons(&row), one_denied(&location));
     assert_eq!(row.reasons.len(), 1);
+    // Two incomplete scopes, one stopped scope: the failed folder lies inside it.
+    let recovered = catalog.scan_status(running.id).await.unwrap();
+    assert_eq!(
+        recovered.incomplete_scopes,
+        vec![denied_folder().relative_path, root_scope()],
+        "the failed folder and the stopped root are both incomplete"
+    );
+    assert_eq!(recovered.interrupted_scope, Some(root_scope()), "only the root was stopped");
+    catalog.close().await.unwrap();
+}
+
+// A full scan that saved one batch, then stopped at a restart, retries its root
+// (review of PR 2274): the retry finishes the rest and keeps the saved batch.
+#[tokio::test]
+async fn interrupted_full_scan_retries_its_root_and_keeps_the_saved_batch() {
+    let fx = Fixture::new();
+    fx.write("night1/Ha_001.fits", b"a");
+    fx.write("night2/Ha_002.fits", b"b");
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    let stopped = catalog.begin_scan(location.id, None).await.unwrap();
+    let root = DiskProbe.root_identity(&location).unwrap();
+    let saved =
+        ScanBatch { files: vec![fx.scan_file("night1/Ha_001.fits")], ..ScanBatch::default() };
+    catalog.apply_scan_batch(stopped.id, &root, &saved, group).await.unwrap();
+    let saved_id = catalog.location_assets(location.id).await.unwrap()[0].id;
+    catalog.close().await.unwrap();
+
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let kept = catalog.location_assets(location.id).await.unwrap();
+    assert_eq!(kept.iter().map(|asset| asset.id).collect::<Vec<_>>(), vec![saved_id]);
+    let recovered = catalog.scan_status(stopped.id).await.unwrap();
+    assert_eq!(recovered.incomplete_scopes, vec![root_scope()]);
+    let stopped_scope = recovered.interrupted_scope.expect("a restart stopped the full scan");
+    assert_eq!(stopped_scope, root_scope());
+    let retry = catalog.retry_scope(location.id, stopped_scope).await.unwrap();
+    let files = vec![fx.scan_file("night1/Ha_001.fits"), fx.scan_file("night2/Ha_002.fits")];
+    let rest = ScanBatch { files: vec![files[1].clone()], ..ScanBatch::default() };
+    catalog.apply_scan_batch(retry.id, &root, &rest, group).await.unwrap();
+    let observation = ScanObservation {
+        location_id: location.id,
+        root_identity: root,
+        files,
+        issues: Vec::new(),
+        complete_scopes: vec![root_scope()],
+        incomplete_scopes: Vec::new(),
+        progress: ScanProgress::default(),
+        state: ScanState::Completed,
+    };
+    let done = catalog
+        .finish_scan(retry.id, &observation, |location| DiskProbe.root_identity(location), group)
+        .await
+        .unwrap();
+    assert_eq!(done.state, ScanState::Completed);
+    assert!(done.incomplete_scopes.is_empty(), "the retry finished the remaining work");
+    let mut names: Vec<String> = catalog
+        .location_assets(location.id)
+        .await
+        .unwrap()
+        .iter()
+        .map(|asset| asset.relative_path.display())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["night1/Ha_001.fits".to_string(), "night2/Ha_002.fits".to_string()]);
+    let after = catalog.location_assets(location.id).await.unwrap();
+    assert!(after.iter().any(|asset| asset.id == saved_id), "the saved asset kept its record");
+    catalog.close().await.unwrap();
+}
+
+// A subtree scan a restart stopped, after the location went offline mid-scan,
+// has the root incomplete too: its retry scope widens to the root so one
+// Retry covers every incomplete scope (review of PR 2274).
+#[tokio::test]
+async fn interrupted_subtree_scan_with_an_incomplete_root_retries_the_root() {
+    let fx = Fixture::new();
+    fx.write("night1/Ha_001.fits", b"a");
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    let night1 = NativePath::from_path(Path::new("night1"));
+    let stopped = catalog.begin_scan(location.id, Some(night1.clone())).await.unwrap();
+    catalog
+        .mark_location_unavailable(location.id, Availability::Offline, "unplugged")
+        .await
+        .unwrap();
+    catalog.close().await.unwrap();
+
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let recovered = catalog.scan_status(stopped.id).await.unwrap();
+    assert!(recovered.incomplete_scopes.contains(&root_scope()), "{recovered:?}");
+    assert!(recovered.incomplete_scopes.contains(&night1), "{recovered:?}");
+    assert_eq!(recovered.interrupted_scope, Some(root_scope()), "the retry covers the root");
     catalog.close().await.unwrap();
 }
 
@@ -3475,4 +4171,89 @@ async fn activity_running_scan_reads_running_with_its_failure() {
     assert_eq!(row.status, OperationStatus::Running);
     assert_eq!(row.settled_at, None);
     assert_eq!(item_reasons(&row), one_denied(&location));
+}
+
+/// J19 S10 / LIB-FR-20: a confirmation keeps the association the library had
+/// recorded before it, apart from the current one: unresolved → confirmed,
+/// same detected rig → confirmed, and changed rig → confirmed.
+#[tokio::test]
+async fn confirmation_keeps_the_recorded_association_apart_from_the_current_one() {
+    let fx = Fixture::new();
+    fx.write("Ha_001.fits", b"OBJECT = 'NGC 7000'");
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    scan(&catalog, &fx, &location, &["Ha_001.fits"]).await;
+    let mut seed = target("NGC 7000", "ngc 7000");
+    seed.provenance = Provenance::Seed { dataset: "bundled-seed".into() };
+    catalog.record_seed_target(&seed).await.unwrap();
+    let detected = saved_equipment(&catalog).await;
+    let other = {
+        let mut rig = detected.clone();
+        rig.id = Uuid::new_v4();
+        rig.name = "ASI2600MM on EdgeHD".into();
+        catalog.save_equipment(&rig, None).await.unwrap()
+    };
+    let session = catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.clone();
+    let assessed = assessment(&catalog, session.id).await;
+    let qualified = vec![
+        EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
+        EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+    ];
+    catalog
+        .record_suggestions(&[SuggestedAssociation {
+            session_id: session.id,
+            grouping_revision: session.grouping_revision,
+            kind: AssociationKind::Equipment,
+            subject_id: Some(detected.id),
+            state: AssociationState::Suggested,
+            evidence: qualified.clone(),
+            provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
+            expected_observations: assessed.observations.clone(),
+            expected_decisions: assessed.decisions.clone(),
+            expected_observation_revisions: assessed.sequences.clone(),
+            expected_target_generation: None,
+        }])
+        .await
+        .unwrap();
+    let current = |kind| {
+        let catalog = &catalog;
+        async move {
+            catalog
+                .session(session.id)
+                .await
+                .unwrap()
+                .associations
+                .into_iter()
+                .find(|a| a.kind == kind)
+        }
+    };
+    let live = || async { catalog.session(session.id).await.unwrap().summary.session };
+
+    // Detected, not yet confirmed: the record is the association itself.
+    let before = current(AssociationKind::Equipment).await.unwrap();
+    assert!(before.recorded.is_none());
+
+    // Unresolved → confirmed.
+    catalog.associate_target(&[expected_session(&live().await)], seed.id).await.unwrap();
+    let target_row = current(AssociationKind::Target).await.unwrap();
+    assert_eq!(target_row.state, AssociationState::Confirmed);
+    assert_eq!(target_row.subject_id, Some(seed.id));
+    let recorded = target_row.recorded.expect("recorded kept");
+    assert_eq!((recorded.state, recorded.subject_id), (AssociationState::Unresolved, None));
+
+    // Same detected rig → confirmed: recorded and current subject agree.
+    catalog.confirm_equipment(&[expected_session(&live().await)], detected.id).await.unwrap();
+    let same = current(AssociationKind::Equipment).await.unwrap();
+    let recorded = same.recorded.expect("recorded kept");
+    assert_eq!(recorded.subject_id, same.subject_id);
+    assert_eq!(recorded.state, AssociationState::Suggested);
+    assert_eq!(recorded.evidence, qualified);
+
+    // Changed rig → confirmed; the first record survives the second confirmation.
+    catalog.confirm_equipment(&[expected_session(&live().await)], other.id).await.unwrap();
+    let changed = current(AssociationKind::Equipment).await.unwrap();
+    assert_eq!(changed.subject_id, Some(other.id));
+    let recorded = changed.recorded.expect("recorded kept");
+    assert_eq!(recorded.subject_id, Some(detected.id));
+    assert_eq!(recorded.state, AssociationState::Suggested);
 }

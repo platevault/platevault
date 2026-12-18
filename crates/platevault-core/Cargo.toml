@@ -38,7 +38,7 @@ csv.workspace = true
 base64 = "0.22.1"
 # Import previews each destination volume's free space (STO-IMP-FR-03).
 fs4 = { version = "1.1.0", default-features = false, features = ["sync"] }
-simbad-resolver = "0.5.0"
+simbad-resolver = "0.5.1"
 skymath = "0.7.2"
 target-match = "0.5.1"
 # Spec 072 R3: the bundled IANA database only, so every platform and test
@@ -64,13 +64,23 @@ wire = [
 # (`apply::pacing`, the shell's IPC tests). Off by default and enabled only on
 # `[dev-dependencies]` edges, so no release binary can stall a real Apply.
 test-pacing = []
+# Lets a test name the UUID of every volume (`PLATEVAULT_TEST_VOLUME_UUID`)
+# where the host has no `/dev/disk/by-uuid`, such as a container (run its
+# tests with `-e PLATEVAULT_TEST_VOLUME_UUID=0000-test`, on a bind-mounted
+# TMPDIR whose file system has stable folder IDs). Off by default and enabled
+# only on `[dev-dependencies]` edges or `--features`.
+test-volume-uuid = []
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1.11"
 # The folder and file rename that never replaces (`custody::transfer`).
 fs_noreplace_windows = { path = "../fs/noreplace-windows" }
+# The folder handles Import stages and installs through (astro_plan-9nzb3).
+fs_dir_handle_windows = { path = "../fs/dir-handle-windows" }
 # The Windows volume of a path is read by Win32 calls, not PowerShell.
 fs_volume_windows = { path = "../fs/volume-windows" }
+# Apply names the application holding a View file (PREP-FR-18).
+fs_holders_windows = { path = "../fs/holders-windows" }
 winreg = "0.56.0"
 
 [target.'cfg(unix)'.dependencies]
@@ -78,13 +88,11 @@ rustix = { version = "1.1.6", features = ["fs", "process"] }
 # The kernel file handle in a Linux file ID (astro-plan-yju9s).
 fs_file_handle_linux = { path = "../fs/file-handle-linux" }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-trash.workspace = true
-
 [dev-dependencies]
 parking_lot = "0.12.5"
 persistence_library = { path = "../persistence/library", features = ["test-counters"] }
 platevault_pixels = { path = "../platevault-pixels", features = ["fixtures"] }
+proptest.workspace = true
 
 [lints]
 workspace = true

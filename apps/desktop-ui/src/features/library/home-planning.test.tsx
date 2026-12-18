@@ -16,7 +16,6 @@ import type {
   HomeDashboard_Serialize,
   NextGoodNight_Serialize,
   ObservingWindow_Serialize,
-  PlanCriteria,
   PlanningCalendar_Serialize,
   Tonight_Serialize,
 } from "@/api/ipc"
@@ -27,6 +26,7 @@ import { siteTime, siteTimeRange } from "@/components/domain/sky-lines"
 import { formatCount, formatHours, formatList, formatNight } from "@/lib/format"
 import { type Locale, LOCALES, m } from "@/lib/i18n"
 import { HomePage } from "./home-page"
+import { EFFECTIVE, VALUES } from "@/test/plan-criteria"
 
 const ZONE = "Europe/Amsterdam"
 /** A Thursday. */
@@ -36,7 +36,6 @@ const NIGHTS_FROM_THURSDAY: Record<Locale, number> = { "en-GB": 32, "pt-BR": 31 
 /** The library's refusal when a read fails. */
 const PERSISTENCE = { code: "persistence_failure", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null }
 const SITE = { id: "site-1", name: "Backyard", revision: 1, latitudeDeg: 52.09, longitudeDeg: 5.12, elevationM: null, obstructionFloorDeg: 0 }
-const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 30 }
 
 const WINDOW: ObservingWindow_Serialize = {
   key: "t-ngc7000/site-1/2026-10-29T18:30Z",
@@ -65,6 +64,7 @@ function goal(over: Partial<GoalGrade_Serialize>): GoalGrade_Serialize {
     grade: "good",
     ungraded: null,
     window: WINDOW,
+    deadline: null,
     ...over,
   }
 }
@@ -81,11 +81,12 @@ function tonight(over: Partial<Tonight_Serialize> = {}): Tonight_Serialize {
     site: SITE,
     timeZone: ZONE,
     night: TONIGHT,
-    criteria: CRITERIA,
+    criteria: EFFECTIVE,
     goals: [NGC_HA],
     nextGoodNight: { state: "tonight" },
     windows: [],
     moon: null,
+    moonLimits: [],
     darkness: null,
     method: "skymath",
     unavailableReason: null,
@@ -95,7 +96,7 @@ function tonight(over: Partial<Tonight_Serialize> = {}): Tonight_Serialize {
 
 function dashboard(t: Tonight_Serialize): HomeDashboard_Serialize {
   return {
-    topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 },
+    topLine: { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0, duplicates: 0 },
     actions: ["import", "new_project", "plan_tonight"],
     projects: [],
     newSessions: { needsTarget: [], notInProject: [], unreviewed: [], readyToAdd: [] },
@@ -112,6 +113,7 @@ const NIGHTS: CalendarNight_Serialize[] = [
   {
     night: TONIGHT,
     moon: { illumination: 0.42, phase: "waxing_gibbous", ageDays: 10.2, riseUtc: MOONRISE, setUtc: null },
+    moonLimits: [],
     darkness: { startUtc: "2026-10-29T17:45:00Z", endUtc: "2026-10-30T04:20:00Z", startLocal: "2026-10-29T18:45:00+01:00", endLocal: "2026-10-30T05:20:00+01:00" },
     darkSeconds: 38_100,
     suitedGoals: [NGC_HA, M31_L],
@@ -121,6 +123,7 @@ const NIGHTS: CalendarNight_Serialize[] = [
   {
     night: "2026-10-30",
     moon: { illumination: null, phase: "full", ageDays: 0, riseUtc: null, setUtc: null },
+    moonLimits: [],
     darkness: null,
     darkSeconds: 0,
     suitedGoals: [],
@@ -130,7 +133,7 @@ const NIGHTS: CalendarNight_Serialize[] = [
 ]
 
 function calendar(over: Partial<PlanningCalendar_Serialize> = {}): PlanningCalendar_Serialize {
-  return { site: SITE, timeZone: ZONE, criteria: CRITERIA, nights: NIGHTS, method: "skymath", unavailableReason: null, ...over }
+  return { site: SITE, timeZone: ZONE, criteria: EFFECTIVE, nights: NIGHTS, method: "skymath", unavailableReason: null, ...over }
 }
 
 /** The Targets the plans name, by id; the calendar lists their designations. */
@@ -164,7 +167,7 @@ function renderHome(t: Tonight_Serialize, cal: PlanningCalendar_Serialize | (() 
     if (command === "plugin:event|listen") return (args as { handler: number }).handler
     if (command === "plugin:event|unlisten") return null
     if (command === "home_dashboard") return dashboard(t)
-    if (command === "planning_home_criteria") return { criteria: t.criteria, revision: t.criteria ? 1 : 0 }
+    if (command === "planning_library_criteria") return { criteria: VALUES, revision: 1 }
     if (command === "planning_target_rows") {
       if (rowsRead === "fail") throw PERSISTENCE
       return { rows: rowsRead === "partial" ? PLANNED_ROWS.slice(1) : PLANNED_ROWS }
@@ -250,7 +253,7 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     expect(screen.getByText([moon, m.tonight_moon_rises({ time: siteTime(MOONRISE, ZONE) }), m.tonight_moon_no_set()].join(" · "))).toBeInTheDocument()
     // The card names the night's Targets in schedule order, and no unavailable notice stands over the calendar.
     expect(screen.getByText(formatList(PLANNED_ROWS.map((r) => r.target.designation)))).toBeInTheDocument()
-    expect(within(cal).queryByText(m.home_planned_unavailable())).toBeNull()
+    expect(within(cal).queryByText(/available yet/i)).toBeNull()
   })
 
   it("names a planned Target outside My targets with its own read, once", async () => {
@@ -300,7 +303,7 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
 
   it.each([
     ["no_site", () => m.home_no_site_yet()],
-    ["no_criteria", () => m.home_no_criteria_yet()],
+    ["criteria_unreadable", () => m.home_criteria_unreadable()],
   ] as const)("names the calendar's %s without a second set of buttons", async (reason, title) => {
     renderHome(tonight(), calendar({ nights: [], unavailableReason: reason }))
     const cal = await region(m.home_calendar())

@@ -33,7 +33,7 @@ Done means: the Project shows the addition, group and calibration changes as pen
 - **Do:** Index both P2 sessions and `Spare/Captures`, then open Project `NGC 7000 HOO` and add only the Ha session through **Add sessions…**.
 - **Expect:** Sessions lists both Ready, settled sessions as suggestions with their Target and rig reasons. The Project's Ha and OIII captured values each rise by 0h 50m. Every Ha frame lists copies in `Astro-T7` and `Spare`; one automatic warning lists `10 duplicate copies · <bytes>`. The Ha session is added once, and the OIII session remains a suggestion.
 - **Expect (negative):** Neither suggestion is added automatically. The duplicate scan changes no source or file location; the Project counts each logical capture once.
-- **Trace:** PRJ-FR-08, PRJ-FR-09 · VSEL-FR-03, VSEL-FR-08, VSEL-FR-15 · LIB-FR-08 · D-W96, D-W105
+- **Trace:** PRJ-FR-08 (primary), PRJ-FR-09 · VSEL-FR-03, VSEL-FR-08, VSEL-FR-15 · LIB-FR-08 · D-W96, D-W105
 
 ### S2 — Make a held original unavailable {#S2}
 
@@ -54,14 +54,14 @@ Done means: the Project shows the addition, group and calibration changes as pen
 - **Do:** Use **Reassign…** on one held session to choose another compatible flat set.
 - **Expect:** The session shows the new pinned assignment. The open Project lists a pending calibration change labelled as a session reassignment.
 - **Expect (negative):** Reassignment does not change the current View before Apply or change a Closed or Archived Project.
-- **Trace:** LIB-FR-25 · CAL-FR-05, CAL-FR-09 · VSEL-FR-12 · D-W101, D-W106
+- **Trace:** LIB-FR-25 (primary) · CAL-FR-05, CAL-FR-09 · VSEL-FR-12 · D-W101, D-W106
 
 ### S3 — Split a group and move the new session {#S3}
 
 - **Do:** In Project Sessions, split the RedCat group and move the added Ha session into the new group. Keep the suggested group name `RedCat · 2`.
 - **Expect:** The Project lists the new group and the Ha session's new group. The group creation and move appear as pending changes.
 - **Expect (negative):** The current View's folder tree and contents do not change before Apply.
-- **Trace:** PRJ-FR-31 · VSEL-FR-12 · D-W95, D-W100
+- **Trace:** PRJ-FR-31 (primary) · VSEL-FR-12 · D-W95, D-W100
 
 ### S4 — Inspect pending Project changes {#S4}
 
@@ -82,14 +82,14 @@ Done means: the Project shows the addition, group and calibration changes as pen
 - **Do:** In the Apply sheet, tick the named DSS `.Info.txt` file and leave the user note unticked.
 - **Expect:** Each file has its own visible tick box. The selection is recorded in the sheet: the ticked file will move into the new View after the swap, and the unticked note will stay in `View (previous)/`.
 - **Expect (negative):** PlateVault does not delete either file or move one before the swap.
-- **Trace:** VSEL-FR-20 · STO-FR-10 · D-W100
+- **Trace:** VSEL-FR-20 (primary) · STO-FR-10 · D-W100
 
 ### S6 — Block Apply for an offline original {#S6}
 
 - **Do:** Close the sheet, unmount `Astro-T7`, and reopen **Apply…**.
 - **Expect:** The sheet names the offline original required by the new View and disables Apply. Remounting `Astro-T7` and reopening the sheet shows the source available again.
 - **Expect (negative):** The current View and `View (previous)/` do not change while an original is offline. Apply does not omit the original.
-- **Trace:** VSEL-FR-14 · PREP-FR-06 · D-W100
+- **Trace:** VSEL-FR-14 (primary) · PREP-FR-06 · D-W100
 
 ### S7 — Wait for an in-use View file {#S7}
 
@@ -103,7 +103,7 @@ Done means: the Project shows the addition, group and calibration changes as pen
 - **Do:** Release the file handle, reopen **Apply…**, confirm Apply and wait for the swap.
 - **Expect:** Apply builds a complete fresh View from the originals and swaps it in. The changed copy remains in `View (previous)/`; the new View contains fresh bytes from the original. The ticked `.Info.txt` moves into the new View after the swap, and the unticked note remains in `View (previous)/`. PlateVault never deletes either user/tool file. The Project has the added Ha frames once, the new group tree and reassigned calibration.
 - **Expect (negative):** No entry from the old View is reused, and originals and unselected files remain unchanged.
-- **Trace:** VSEL-FR-14, VSEL-FR-20 · PREP-FR-06, PREP-FR-09, PREP-FR-16, PREP-FR-19 · STO-FR-10 · D-W100
+- **Trace:** VSEL-FR-14 (primary), VSEL-FR-20 · PREP-FR-06, PREP-FR-09, PREP-FR-16, PREP-FR-19 · STO-FR-10 · D-W100
 
 ### S7b — Change one duplicate capture copy {#S7b}
 
@@ -120,21 +120,21 @@ Done means: the Project shows the addition, group and calibration changes as pen
   - After the review, the changed copy is in the OS Trash and Apply is enabled. Apply swaps in a View without the excluded frame.
   - No `View (previous 2)/` or other numbered folder exists. The kept note still exists, and where it sits after this swap isn't asserted (G7).
 - **Expect (negative):** No leftover is deleted or moved before the user chooses for it, and Apply does not start while one is unreviewed. The kept note isn't deleted, and its bytes are unchanged.
-- **Trace:** VSEL-FR-14 (primary), VSEL-FR-20 · VSEL-AC-34 · STO-FR-10 · D-W110
+- **Trace:** VSEL-FR-14 (primary), VSEL-FR-20, VSEL-FR-10 (the exclusion is a pending change once the View exists) · VSEL-AC-34 · STO-FR-10 · D-W110
 
 ### S7d — Open the next Apply without the kept note asked again {#S7d}
 
 - **Do:** On the Sessions step, restore the frame excluded at S7c. Open **Apply…**, read it, then close it without applying.
 - **Expect:** The sheet lists the restored frame as a change. Its list of `View (previous)/` files to review doesn't name the user note kept at S7c, and the note shows no keep, move or Trash choice.
 - **Expect (negative):** Opening and closing the sheet changes nothing in the View or `View (previous)/`, and the note's bytes are unchanged.
-- **Trace:** VSEL-FR-14 · VSEL-AC-34 · STO-FR-10 · D-W110
+- **Trace:** VSEL-FR-14 (primary), VSEL-FR-10 (the user can restore an excluded frame) · VSEL-AC-34 · STO-FR-10 · D-W110
 
 ### S7e — Open the next Apply after the kept note has gone {#S7e}
 
 - **Do:** Use P7 to delete the note at its recorded path. Open **Apply…**, read it, then close it without applying. Use P7 to restore the note.
 - **Expect:** The sheet lists the frame restored at S7d as a change and names the kept note as missing.
 - **Expect (negative):** The sheet doesn't leave the missing note out silently. Opening and closing the sheet changes nothing in the View, `View (previous)/` or the kept folder.
-- **Trace:** VSEL-FR-14 · STO-FR-10 · STO-AC-30 · D-W137
+- **Trace:** VSEL-FR-14 (primary) · STO-FR-10 · STO-AC-30 · D-W137
 
 ## Success criteria
 

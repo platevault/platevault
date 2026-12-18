@@ -18,8 +18,12 @@ CREATE TABLE IF NOT EXISTS adoption_reviews (
     origin TEXT NOT NULL,
     destination_location_id TEXT NOT NULL REFERENCES locations (id),
     destination_path_key BLOB NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    spent_at TEXT
 ) STRICT;
+-- `spent_at`, version 38 (CAL-AC-09): when an operation of this review failed
+-- because the source changed. Set once, in the transaction that records that
+-- failure, and never cleared: a spent review starts no operation again.
 CREATE INDEX IF NOT EXISTS adoption_reviews_source ON adoption_reviews (source_asset_id)
     WHERE source_asset_id IS NOT NULL;
 
@@ -51,6 +55,19 @@ CREATE TABLE IF NOT EXISTS adopted_masters (
 CREATE INDEX IF NOT EXISTS adopted_masters_source ON adopted_masters (source_asset_id)
     WHERE source_asset_id IS NOT NULL;
 
+-- Dated versions of a library master (CAL-FR-14): each row makes an adopted
+-- master a version of the record `master_id`, which is never itself a
+-- version. A master in no row is a record of one version. Pins name the
+-- version, so adding one moves no session.
+CREATE TABLE IF NOT EXISTS adopted_master_versions (
+    version_id TEXT PRIMARY KEY NOT NULL REFERENCES adopted_masters (id),
+    master_id TEXT NOT NULL REFERENCES adopted_masters (id),
+    added_at TEXT NOT NULL,
+    CHECK (version_id <> master_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS adopted_master_versions_master
+    ON adopted_master_versions (master_id);
+
 -- One confirmation of a review; each lifecycle phase commits before the next
 -- file effect. At most one operation of a review runs at a time.
 CREATE TABLE IF NOT EXISTS adoption_operations (
@@ -70,6 +87,29 @@ CREATE TABLE IF NOT EXISTS adoption_operations (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS adoption_operations_one_running
     ON adoption_operations (review_id) WHERE state = 'running';
+
+-- Version 38 (CAL-FR-07, STO-FR-05): each Move to Trash of the unregistered
+-- copy an adoption left at its destination. `moving` commits before the OS
+-- Trash is asked and holds the destination: no adoption starts there while
+-- it is moving, and it is not admitted while one runs there. `outcome` is
+-- model `OwnCopyTrashOutcome` JSON: moved, refused or failed with a reason.
+-- Opening the catalog settles a `moving` attempt failed (interrupted).
+CREATE TABLE IF NOT EXISTS own_copy_trash_attempts (
+    id TEXT PRIMARY KEY NOT NULL,
+    operation_id TEXT NOT NULL REFERENCES adoption_operations (id),
+    location_id TEXT NOT NULL REFERENCES locations (id),
+    path_key BLOB NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('moving', 'moved', 'refused', 'failed')),
+    outcome TEXT CHECK (outcome IS NULL OR json_valid(outcome)),
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    CHECK ((state = 'moving') = (finished_at IS NULL)),
+    CHECK ((state = 'moving') = (outcome IS NULL))
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS own_copy_trash_attempts_one_moving
+    ON own_copy_trash_attempts (location_id, path_key) WHERE state = 'moving';
+CREATE INDEX IF NOT EXISTS own_copy_trash_attempts_operation
+    ON own_copy_trash_attempts (operation_id);
 
 -- One calibration process per raw calibration session (J36 P-CAL3,
 -- astro-plan-1dhpb): Stack, Detect, Import, Register and Raws with each

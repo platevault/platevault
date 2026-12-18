@@ -24,6 +24,7 @@ export function keyParts(key: string): { night: string | null; filter: string | 
 
 /** "18 Sep · Ha · 300 s · framing 2"; a dash for an unnamed night, "{night} no filter" without a filter. */
 export function sessionLabel(m: Messages, session: Session): string {
+  if (session.name) return session.name
   const { night, filter, exposure } = keyParts(session.key)
   const nightText = night ? formatNight(night) : "–"
   const ordinal = session.framing?.ordinal ?? 1
@@ -49,4 +50,17 @@ export function useSessionSummaries(ids: readonly string[]): Map<string, Session
 export function labelOf(m: Messages, summaries: ReadonlyMap<string, SessionSummary>, sessionId: string): string {
   const summary = summaries.get(sessionId)
   return summary ? sessionLabel(m, summary.session) : "–"
+}
+
+/** Each of `ids` with the OBJECT header its frames carry (distinct values, joined), or null when none has one; absent while unread. */
+export function useSessionObjects(ids: readonly string[]): Map<string, string | null> {
+  const unique = [...new Set(ids)]
+  const reads = useQueries({ queries: unique.map((id) => libraryQuery("librarySession", id)) })
+  const out = new Map<string, string | null>()
+  reads.forEach((read, i) => {
+    if (!read.data) return
+    const objects = [...new Set(read.data.detail.assets.flatMap((a) => a.effective.object?.trim() || []))]
+    out.set(unique[i]!, objects.length ? objects.join(", ") : null)
+  })
+  return out
 }

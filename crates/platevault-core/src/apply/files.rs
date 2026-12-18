@@ -85,6 +85,11 @@ const fn diagnostic(code: ReasonCode) -> &'static str {
         ReasonCode::WriteFailed => "its entry couldn't be written",
         ReasonCode::Interrupted => "an interruption left a state the record can't prove",
         ReasonCode::Protected => "it is protected",
+        ReasonCode::PinnedByCalibration => "a session's calibration pins it",
+        ReasonCode::InProjectView => "an open Project's View holds it",
+        ReasonCode::PutBackFailed => "another entry took its path and couldn't be put back",
+        ReasonCode::Stopped => "an earlier item stopped the operation",
+        ReasonCode::CameraMismatch => "its calibration set is held for another camera",
     }
 }
 
@@ -671,16 +676,28 @@ pub fn files_below(folder: &Path) -> Result<Vec<PathBuf>, Unreadable> {
 /// # Errors
 /// The entries that couldn't be read, each with why.
 pub fn files_below_from(base: &Path, relative: &Path) -> Result<Vec<PathBuf>, Unreadable> {
-    let walked = walk_from(base, relative);
-    if !walked.unreadable.is_empty() {
-        return Err(walked.unreadable);
+    let (files, unreadable) = files_below_from_partial(base, relative);
+    if unreadable.is_empty() {
+        Ok(files)
+    } else {
+        Err(unreadable)
     }
+}
+
+/// [`files_below_from`] that keeps what it could read beside what it
+/// couldn't: the files of every readable folder, and the unreadable entries.
+/// For a caller that checks named paths itself and must not fail on a folder
+/// it never asked about.
+#[must_use]
+pub fn files_below_from_partial(base: &Path, relative: &Path) -> (Vec<PathBuf>, Unreadable) {
+    let walked = walk_from(base, relative);
     let folder = base.join(relative);
-    Ok(walked
+    let files = walked
         .files
         .into_iter()
         .filter_map(|path| path.strip_prefix(&folder).ok().map(Path::to_path_buf))
-        .collect())
+        .collect();
+    (files, walked.unreadable)
 }
 
 // ── Foreign files ────────────────────────────────────────────────────────────
@@ -1181,6 +1198,54 @@ pub type Rename = fn(&Path, &Path) -> io::Result<()>;
 pub fn held_by_a_tool(error: &io::Error) -> bool {
     let windows = cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33));
     windows || error.kind() == io::ErrorKind::ResourceBusy
+}
+
+/// The application holding a file open in the folder `held` (PREP-FR-18,
+/// provisional), as Windows Restart Manager names it: the first named
+/// holder of a file below `held`. Restart Manager takes files only (a
+/// directory fails `RmGetList` with error 5), so the files are asked about
+/// in batches of [`HOLDER_BATCH`] until one names a holder. `None` when
+/// none does, when asking fails, and on every other target.
+#[cfg(windows)]
+pub fn holder_of(held: &Path) -> Option<String> {
+    let files = files_below_for_holders(held);
+    files.chunks(HOLDER_BATCH).find_map(|batch| match fs_holders_windows::holders(batch) {
+        Ok(holders) => holders.into_iter().map(|holder| holder.name).find(|name| !name.is_empty()),
+        Err(error) => {
+            tracing::debug!(held = %held.display(), %error, "Restart Manager named no holder");
+            None
+        }
+    })
+}
+
+/// See the Windows [`holder_of`]: only Windows names a holder.
+#[cfg(not(windows))]
+pub fn holder_of(_held: &Path) -> Option<String> {
+    None
+}
+
+/// How many files [`holder_of`] registers in one Restart Manager session.
+#[cfg(windows)]
+const HOLDER_BATCH: usize = 1024;
+
+/// The files below `root`, not following links: no directories, which
+/// Restart Manager refuses.
+#[cfg(windows)]
+fn files_below_for_holders(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else { continue };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file() {
+                found.push(entry.path());
+            }
+        }
+    }
+    found
 }
 
 /// How moving the old View aside ended.

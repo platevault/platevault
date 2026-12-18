@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS catalog_meta (
     value INTEGER NOT NULL
 ) STRICT;
 
-INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('schema_version', 32);
+INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('schema_version', 38);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('grouping_revision', 0);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('scan_sequence', 0);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('target_generation', 0);
@@ -35,10 +35,10 @@ CREATE TABLE IF NOT EXISTS locations (
     -- location's share is unmounted it reads Offline, never Missing (LIB-FR-19).
     volume_kind TEXT NOT NULL CHECK (volume_kind IN ('local', 'removable', 'network')),
     -- When the location's unfinished rehash of decided assets (D19) began; NULL
-    -- once a scan of the whole location reached its end. A scan that finds an
-    -- asset still verification pending under an unfinished run resumes that
-    -- rehash: what it completed since then is kept and only the remaining files
-    -- are hashed (LIB-FR-19).
+    -- once a scan reached its end over the whole location, or over a subtree
+    -- with no asset left pending. Until then every scan resumes that rehash,
+    -- even with no asset left pending: what it completed since then is kept and
+    -- only the remaining files are hashed (LIB-FR-19).
     rehash_started_at TEXT,
     created_at TEXT NOT NULL
 ) STRICT;
@@ -105,7 +105,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- without pointing and for other frame types.
     framing TEXT CHECK (framing IS NULL OR json_valid(framing)),
     superseded_by INTEGER REFERENCES session_lineage (id),
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    -- The user's name and notes (LIB-FR-28); a NULL name reads as the derived
+    -- label and NULL notes as none. A regroup carries both to the successor
+    -- holding the first frame.
+    name TEXT CHECK (name IS NULL OR length(trim(name)) > 0),
+    notes TEXT
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS sessions_current_key ON sessions (capture_key) WHERE superseded_by IS NULL;
@@ -246,6 +251,11 @@ CREATE TABLE IF NOT EXISTS targets (
     provider_id TEXT,
     decision_revision INTEGER NOT NULL CHECK (decision_revision > 0),
     updated_at TEXT NOT NULL,
+    -- Angular size (version 33): the major axis, then the optional minor axis
+    -- and position angle; all NULL when the extent is unknown.
+    size_major_arcmin REAL,
+    size_minor_arcmin REAL,
+    size_pa_deg REAL,
     CHECK ((ra_deg IS NULL) = (dec_deg IS NULL) AND (ra_deg IS NULL) = (frame IS NULL))
 ) STRICT;
 
@@ -291,6 +301,8 @@ CREATE TABLE IF NOT EXISTS associations (
     observation_basis TEXT NOT NULL,
     decision_revision INTEGER NOT NULL,
     updated_at TEXT NOT NULL,
+    -- JSON of the automatic record a user confirmation replaced; NULL otherwise.
+    recorded TEXT,
     PRIMARY KEY (session_id, kind),
     CHECK (kind = 'target' OR target_id IS NULL),
     CHECK (kind = 'equipment' OR equipment_id IS NULL)

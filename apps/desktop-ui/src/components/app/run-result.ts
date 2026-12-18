@@ -74,9 +74,37 @@ const LIBRARY_FAILURE: Record<LibraryErrorCode, (m: Messages) => string> = {
   correction_format_unpatchable: (m) => m.action_failure_correction_format_unpatchable(),
   session_not_ready: (m) => m.action_failure_session_not_ready(),
   input_write_risk: (m) => m.action_failure_input_write_risk(),
+  own_copy: (m) => m.action_failure_own_copy(),
 }
 
-/** The failure in the reader's language. An IPC failure's or a rejection's `detail` is a log diagnostic, never shown. */
+/** A recorded reason in the reader's language when it is a library error code (an Activity refusal's `reasons`); null for any other text. */
+export function libraryCodeMessage(m: Messages, reason: string): string | null {
+  return Object.hasOwn(LIBRARY_FAILURE, reason) ? LIBRARY_FAILURE[reason as LibraryErrorCode](m) : null
+}
+
+const recorded = new WeakSet<object>()
+
+/** Logs a library failure's code once per failure object, however often a view words it. A transport failure's detail is not logged here. */
+export function recordFailure(failure: RunFailure): void {
+  if (failure.source !== "library" || recorded.has(failure)) return
+  recorded.add(failure)
+  console.error(`PlateVault: error code: ${String(failure.error.code)}`)
+}
+
+/** The failure in the reader's language. An IPC failure's or a rejection's `detail` is a log diagnostic, never shown. A code outside the table is worded generically; the failure is logged once, never thrown on. */
 export function failureMessage(m: Messages, failure: RunFailure): string {
-  return failure.source === "library" ? LIBRARY_FAILURE[failure.error.code](m) : m.action_failure_unreachable()
+  if (failure.source !== "library") return m.action_failure_unreachable()
+  recordFailure(failure)
+  const code = String(failure.error.code)
+  const resolve = Object.hasOwn(LIBRARY_FAILURE, code) ? LIBRARY_FAILURE[code as LibraryErrorCode] : undefined
+  return resolve ? resolve(m) : m.action_failure_unknown()
+}
+
+/**
+ * The failure of a read: like `failureMessage`, except that `persistence_failure` says the library could
+ * not be read. A read saves nothing, so "couldn't save" would send the reader to retry an action that never ran.
+ */
+export function readFailureMessage(m: Messages, failure: RunFailure): string {
+  if (failure.source === "library" && failure.error.code === "persistence_failure") return m.action_failure_read_persistence_failure()
+  return failureMessage(m, failure)
 }

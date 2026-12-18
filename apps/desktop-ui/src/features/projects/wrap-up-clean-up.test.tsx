@@ -8,7 +8,7 @@
  */
 import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { CleanUpEntry, CleanUpReview, NativePathWire, ProjectInputs_Serialize, ProjectSummary, WrapUpStatus } from "@/api/ipc"
@@ -49,6 +49,8 @@ const copy = (name: string, over: Partial<CleanUpEntry> = {}): CleanUpEntry => (
   otherProjects: [],
   // As Rust sends it: the path is already at its root.
   retainedOriginal: { evidence: "on_record", root: path("/Astro"), path: path(`/Astro/Captures/${name}`), sizeBytes: 2048, sha256: SHA },
+  evidence: { identity: null, sha256: SHA, linkTarget: null },
+  action: { action: "trash" },
   preselected: true,
   ...over,
 })
@@ -60,6 +62,8 @@ const leftover: CleanUpEntry = {
   sizeBytes: 8,
   otherProjects: [],
   retainedOriginal: { evidence: "missing" },
+  evidence: { identity: null, sha256: null, linkTarget: null },
+  action: { action: "trash" },
   preselected: false,
 }
 const edited: CleanUpEntry = {
@@ -68,9 +72,11 @@ const edited: CleanUpEntry = {
   sizeBytes: 4096,
   otherProjects: [{ projectId: SADR, name: "Sadr region" }],
   retainedOriginal: { evidence: "placed_from", root: path("/Astro"), path: path("/Astro/Captures/Light_003.fits"), sizeBytes: 2048, sha256: SHA },
+  evidence: { identity: null, sha256: null, linkTarget: null },
+  action: { action: "trash" },
   preselected: false,
 }
-const review = (entries: CleanUpEntry[]): CleanUpReview => ({ projectId: P, desiredRevision: 4, generation: 1, entries })
+const review = (entries: CleanUpEntry[]): CleanUpReview => ({ projectId: P, desiredRevision: 4, generation: 1, digest: "c", locations: [], entries })
 const link = copy("Light_004.fits", { kind: { kind: "placed", seq: 2, placement: { kind: "symlink" } }, preselected: false })
 
 type Answer = (args: Record<string, unknown>) => unknown
@@ -116,6 +122,7 @@ function renderAt(url: string) {
     createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: ProjectPage }),
   ]
   render(<AppRoot router={createShellRouter(history, pages)} client={createQueryClient()} />)
+  return history
 }
 
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
@@ -175,14 +182,41 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     // The path once, as supplied, and the whole digest.
     expect(within(freeRow).getAllByText("/Astro/Captures/Light_002.fits")).toHaveLength(1)
     expect(within(freeRow).queryByText(/\/Astro\/\/Astro/)).toBeNull()
-    const digest = within(freeRow).getByText(m.wrapup_cleanup_sha256({ digest: SHA }))
-    expect(digest).toHaveClass("break-all", "select-all")
+    // The row shows a short digest; the whole one is the tooltip and what Copy puts on the clipboard.
+    const digest = within(freeRow).getByText("SHA-256 ab12cd34…ef56ab12")
+    expect(digest).toHaveAttribute("title", SHA)
+    expect(within(freeRow).queryByText(SHA, { exact: false })).toBeNull()
+    const copy = within(freeRow).getByRole("button", { name: "Copy SHA-256" })
+    const written: string[] = []
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: (t: string) => (written.push(t), Promise.resolve()) } })
+    await userEvent.click(copy)
+    expect(written).toEqual([SHA])
+    // The copy is announced once the write has succeeded, to the app's polite live region (WCAG 4.1.3).
+    await waitFor(() => expect(document.querySelector("[data-live-announcer]")).toHaveTextContent(/^SHA-256 copied$/))
+    // Keyboard activation copies the whole digest and announces it too.
+    copy.focus()
+    await userEvent.keyboard("{Enter}")
+    expect(written).toEqual([SHA, SHA])
+    await waitFor(() => expect(document.querySelector("[data-live-announcer]")).toHaveTextContent(/^SHA-256 copied$/))
     const leftRow = rowOf("View (previous)/notes.txt")
     expect(within(leftRow).getByText(m.wrapup_cleanup_original_missing())).toBeInTheDocument()
     expect(within(leftRow).queryByText(/SHA-256/)).toBeNull()
     expect(within(leftRow).getByRole("checkbox")).toHaveAccessibleName(
       m.table_select_row({ name: m.wrapup_cleanup_row_label({ path: "View (previous)/notes.txt", detail: m.wrapup_cleanup_original_missing() }) }),
     )
+  })
+
+  it("cuts a long original path in the middle, keeps the file name and shows the whole path on hover", async () => {
+    const name = "Light_005_300s_-10C.fits"
+    const whole = "/Astro/Captures/2026-10-04/Cygnus HOO/Ha/" + name
+    const longEntry = copy(name, { retainedOriginal: { evidence: "on_record", root: path("/Astro"), path: path(whole), sizeBytes: 2048, sha256: SHA } })
+    host({ project_clean_up_review: () => review([longEntry]) })
+    renderAt(URL_)
+    await openCleanUp()
+    const row = await waitFor(() => rowOf("View/Ha/" + name))
+    const cell = within(row).getByText("/Astro/Captures/2…a/Light_005_300s_-10C.fits")
+    expect(cell).toHaveAttribute("title", whole)
+    expect(within(row).queryByText(whole)).toBeNull()
   })
 
   it("names where an edited leftover was placed from without claiming it still matches", async () => {
@@ -192,7 +226,7 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     const editedRow = await waitFor(() => rowOf("View (previous)/Ha/Light_003.fits"))
     expect(within(editedRow).getByText(m.wrapup_cleanup_original_placed_from())).toBeInTheDocument()
     expect(within(editedRow).getByText("/Astro/Captures/Light_003.fits")).toBeInTheDocument()
-    expect(within(editedRow).getByText(m.wrapup_cleanup_sha256({ digest: SHA }))).toBeInTheDocument()
+    expect(within(editedRow).getByText("SHA-256 ab12cd34…ef56ab12")).toBeInTheDocument()
     expect(within(editedRow).getByText(m.wrapup_cleanup_used_by({ count: 1, names: "Sadr region" }))).toBeInTheDocument()
     expect(within(editedRow).queryByText(m.wrapup_cleanup_original_missing())).toBeNull()
     // A file the user added still says it has none.
@@ -283,7 +317,7 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
           viewRemoved: true,
           results: [
             { path: path("View/Ha/Light_002.fits"), outcome: { outcome: "trashed" } },
-            { path: path("View (previous)/notes.txt"), outcome: { outcome: "kept", reason: { code: "trash_unsupported", detail: "" } } },
+            { path: path("View (previous)/notes.txt"), outcome: { outcome: "kept", reason: { code: "trash_unsupported", detail: "", nowAt: null } } },
           ],
         }
       },
@@ -299,6 +333,51 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     await waitFor(() => expect(sent("library_reveal")).toHaveLength(1))
     expect(sent("library_reveal")[0]!.args.path).toEqual(path("/Astro/Processing/NGC 7000/View (previous)"))
     expect(sent("project_view_reveal")).toHaveLength(0)
+  })
+
+  it("counts an entry whose place was not proven apart, names where it was last known, and offers no Reveal for it", async () => {
+    const user = userEvent.setup()
+    const lastKnown = "/Astro/Processing/NGC 7000/View/Ha/Light_002.fits.platevault-trash-7-0/Light_002.fits"
+    let current: WrapUpStatus = status
+    const { sent } = host({
+      project_wrap_up_status: () => current,
+      project_trash_review: () => ({ projectId: P, desiredRevision: 4, digest: "t", groups: [], protectedMasters: [] }),
+      project_apply_preview: () => ({ projectFolder: path("/Astro/Processing/NGC 7000") }),
+      project_clean_up_review: () => review([free, { ...leftover, preselected: true }]),
+      project_clean_up: () => {
+        current = { ...status, current: "trash", records: [{ step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" }] }
+        return {
+          record: { step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" },
+          viewRemoved: false,
+          results: [
+            {
+              path: path("View/Ha/Light_001.fits"),
+              outcome: { outcome: "uncertain", reason: { code: "trash_failed", detail: "what entered the Trash is not known", nowAt: null } },
+            },
+            {
+              path: path("View/Ha/Light_002.fits"),
+              outcome: { outcome: "uncertain", reason: { code: "put_back_failed", detail: `it could not be returned; last known at ${lastKnown}`, nowAt: null } },
+            },
+            { path: path("View (previous)/notes.txt"), outcome: { outcome: "kept", reason: { code: "stopped", detail: "", nowAt: null } } },
+          ],
+        }
+      },
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_002.fits")
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    const result = await within(dialog).findByRole("table", { name: m.wrapup_cleanup_done_unproven({ deleted: 0, trashed: 0, kept: 1, unproven: 2 }) })
+    const row = within(result).getByText("View/Ha/Light_002.fits").closest("tr")!.textContent
+    expect(row).toContain(m.library_cleanup_uncertain())
+    expect(row).toContain(m.reason_put_back_failed())
+    expect(row).toContain(`last known at ${lastKnown}`)
+    // An uncertain `trash_failed` is not a refusal: it reads as not confirmed, with its detail.
+    const unconfirmed = within(result).getByText("View/Ha/Light_001.fits").closest("tr")!.textContent
+    expect(unconfirmed).toContain("Location not proven · Trash outcome not confirmed · what entered the Trash is not known")
+    expect(unconfirmed).not.toContain(m.reason_trash_failed())
+    expect(within(dialog).queryByRole("button", { name: m.ds_reveal_location() })).toBeNull()
+    expect(sent("library_reveal")).toHaveLength(0)
   })
 
   it("never offers a link with no original on record: it stays, with why, and is not sent", async () => {
@@ -347,6 +426,143 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     expect(outcome("View/Ha/Light_002.fits")).toContain(m.wrapup_cleanup_outcome_trashed())
     expect(outcome("View/Ha/Light_004.fits")).toContain(m.wrapup_cleanup_outcome_deleted())
     expect(outcome("View/Ha/Light_005.fits")).toContain(m.reason_source_unavailable())
+  })
+
+  it("never offers a blocked copy that still has its original on record: not ticked, not selected all, not sent", async () => {
+    const user = userEvent.setup()
+    const drifted = copy("Light_010.fits", { preselected: false, action: { action: "blocked", reason: { code: "kept_copy_unproven", detail: "the original could not be verified", nowAt: null } } })
+    const { sent } = host({ project_clean_up_review: () => review([free, drifted]) })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_010.fits")
+    const blockedBox = () => within(rowOf("View/Ha/Light_010.fits")).getByRole("checkbox")
+    expect(blockedBox()).toHaveAttribute("aria-disabled", "true")
+    const view = within(dialog).getByRole("table", { name: `${m.project_tab_view()} · ${m.wrapup_items({ count: 2 })}` })
+    // The one offered row starts ticked, so the first click clears it and the second selects every selectable row.
+    const all = within(view).getByRole("checkbox", { name: m.table_select_all({ count: 1 }) })
+    await user.click(all)
+    await user.click(all)
+    expect(blockedBox()).not.toBeChecked()
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    await waitFor(() => expect(sent("project_clean_up")).toHaveLength(1))
+    expect(sent("project_clean_up")[0]!.args.request).toMatchObject({ selected: [path("View/Ha/Light_002.fits")] })
+  })
+
+  it("offers nothing from the previous review while a reopened review verifies again, then only what passed", async () => {
+    const user = userEvent.setup()
+    const drifted = { ...free, preselected: false, action: { action: "blocked" as const, reason: { code: "kept_copy_unproven" as const, detail: "changed", nowAt: null } } }
+    let release: (value: CleanUpReview) => void = () => undefined
+    let reads = 0
+    const { sent } = host({
+      project_clean_up_review: () => {
+        reads += 1
+        return reads === 1 ? review([free]) : new Promise<CleanUpReview>((resolve) => (release = resolve))
+      },
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    expect(await within(dialog).findByRole("checkbox", { name: m.table_select_row({ name: "View/Ha/Light_002.fits" }) })).toBeChecked()
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    const reopened = await openWrapUp(user)
+    await waitFor(() => expect(reads).toBe(2))
+    // The second review is still hashing: the first one's ticked row is not offered and nothing can be sent.
+    expect((await within(reopened).findAllByText(m.common_loading())).length).toBeGreaterThan(0)
+    expect(within(reopened).queryByText("View/Ha/Light_002.fits")).toBeNull()
+    expect(within(reopened).queryByRole("checkbox")).toBeNull()
+    await user.click(within(reopened).getByRole("button", { name: m.stepflow_proceed() }))
+    expect(sent("project_clean_up")).toHaveLength(0)
+    release(review([drifted]))
+    const row = await waitFor(() => rowOf("View/Ha/Light_002.fits"))
+    expect(within(row).getByRole("checkbox")).toHaveAttribute("aria-disabled", "true")
+    expect(within(row).getByRole("checkbox")).not.toBeChecked()
+  })
+
+  it("offers nothing when a reopened review fails to verify again", async () => {
+    const user = userEvent.setup()
+    let reads = 0
+    const { sent } = host({
+      project_clean_up_review: () => {
+        reads += 1
+        return reads === 1 ? review([free]) : Promise.reject({ code: "persistence_failure", message: "catalog unreadable", retry: "retry" })
+      },
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    expect(await within(dialog).findByRole("checkbox", { name: m.table_select_row({ name: "View/Ha/Light_002.fits" }) })).toBeChecked()
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    const reopened = await openWrapUp(user)
+    expect(await within(reopened).findByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+    expect(within(reopened).queryByText("View/Ha/Light_002.fits")).toBeNull()
+    expect(within(reopened).queryByRole("checkbox")).toBeNull()
+    await user.click(within(reopened).getByRole("button", { name: m.stepflow_proceed() }))
+    expect(sent("project_clean_up")).toHaveLength(0)
+  })
+
+  it("offers nothing from an earlier review after leaving the Project and coming back, while the new review verifies", async () => {
+    const user = userEvent.setup()
+    const drifted = { ...free, preselected: false, action: { action: "blocked" as const, reason: { code: "kept_copy_unproven" as const, detail: "changed", nowAt: null } } }
+    let release: (value: CleanUpReview) => void = () => undefined
+    let reads = 0
+    const { sent } = host({
+      project_clean_up_review: () => {
+        reads += 1
+        return reads === 1 ? review([free]) : new Promise<CleanUpReview>((resolve) => (release = resolve))
+      },
+    })
+    // One query client for the whole visit, as the app has above its router.
+    const history = renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    expect(await within(dialog).findByRole("checkbox", { name: m.table_select_row({ name: "View/Ha/Light_002.fits" }) })).toBeChecked()
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    act(() => history.push("/projects"))
+    await waitFor(() => expect(screen.queryByRole("button", { name: m.project_noun() })).toBeNull())
+    act(() => history.push(URL_))
+    const reopened = await openWrapUp(user)
+    await waitFor(() => expect(reads).toBe(2))
+    expect(within(reopened).queryByText("View/Ha/Light_002.fits")).toBeNull()
+    expect(within(reopened).queryByRole("checkbox")).toBeNull()
+    await user.click(within(reopened).getByRole("button", { name: m.stepflow_proceed() }))
+    expect(sent("project_clean_up")).toHaveLength(0)
+    release(review([drifted]))
+    const row = await waitFor(() => rowOf("View/Ha/Light_002.fits"))
+    expect(within(row).getByRole("checkbox")).toHaveAttribute("aria-disabled", "true")
+    expect(within(row).getByRole("checkbox")).not.toBeChecked()
+  })
+
+  it("offers nothing from the refused review while a conflict re-verifies, and carries no ticks into the new one", async () => {
+    const user = userEvent.setup()
+    const other = copy("Light_005.fits")
+    let release: (value: CleanUpReview) => void = () => undefined
+    let reads = 0
+    const { sent } = host({
+      project_clean_up_review: () => {
+        reads += 1
+        return reads === 1 ? review([free, other]) : new Promise<CleanUpReview>((resolve) => (release = resolve))
+      },
+      project_clean_up: () => {
+        throw { code: "conflict", retry: "review", successors: [] }
+      },
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    const otherBox = await within(dialog).findByRole("checkbox", { name: m.table_select_row({ name: "View/Ha/Light_005.fits" }) })
+    // Untick one row, so a carried selection would differ from the new review's own preselection.
+    await user.click(otherBox)
+    expect(otherBox).not.toBeChecked()
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    await waitFor(() => expect(reads).toBe(2))
+    // The re-verification is pending: nothing from the refused review is offered or sent.
+    await waitFor(() => expect(within(dialog).queryAllByRole("checkbox")).toHaveLength(0))
+    expect(within(dialog).queryByText("View/Ha/Light_002.fits")).toBeNull()
+    const before = sent("project_clean_up").length
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    expect(sent("project_clean_up")).toHaveLength(before)
+    release(review([free, other]))
+    // The new review starts from its own preselection: the earlier untick is not carried over.
+    expect(await within(dialog).findByRole("checkbox", { name: m.table_select_row({ name: "View/Ha/Light_005.fits" }) })).toBeChecked()
   })
 
   it("says so when the View has nothing left to clean up", async () => {

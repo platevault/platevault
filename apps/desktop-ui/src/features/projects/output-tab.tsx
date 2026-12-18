@@ -17,10 +17,11 @@ import type { Action, Column } from "@/components/app/contracts"
 import { ActionError, Notice, TableSkeleton, toast } from "@/components/app/feedback"
 import { SelectField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
-import { failureMessage } from "@/components/app/run-result"
+import { failureMessage, readFailureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { formatBytes } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { OutputMasters } from "./output-masters"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, projectWrite } from "./queries"
 import { kindText, pathText } from "./words"
@@ -73,7 +74,7 @@ function pathKey(path: NativePathWire): string {
 }
 
 function stateText(m: Messages, file: OutputObservation_Serialize): string {
-  return file.state === "settling" ? m.output_refused_writing() : file.state === "unreadable" ? m.status_unreadable() : m.output_settled()
+  return file.state === "settling" ? m.import_phase_settling() : file.state === "unreadable" ? m.status_unreadable() : m.output_settled()
 }
 
 /**
@@ -114,11 +115,11 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
         : undefined,
     run: () => setCopying(true),
   }
-  const rescan: Action = { id: "rescan-output", label: m.output_rescan(), icon: RefreshCw, run: async () => { const result = await library.projectOutputRescan(header.id); if (result.ok) client.setQueryData(libraryKey("projectOutputList", header.id), result.data); return result } }
+  const rescan: Action = { id: "rescan-output", label: m.output_rescan(), icon: RefreshCw, run: async () => { const result = await library.projectOutputRescan(header.id); if (result.ok) { client.setQueryData(libraryKey("projectOutputList", header.id), result.data); await client.invalidateQueries({ queryKey: libraryKey("projectProcessingMastersList", header.id) }) } return result } }
   const columns: Column<OutputObservation_Serialize>[] = [
-    { id: "file", header: m.dialog_col_file(), cell: (f) => pathText(f.path), sortValue: (f) => pathText(f.path), rowHeader: true, truncate: true },
-    { id: "kind", header: m.project_col_kind(), cell: (f) => (locked ? outputKindText(m, f.kind) : kindCell(f)), sortValue: (f) => outputKindText(m, f.kind) },
-    { id: "channel", header: m.target_channel(), cell: (f) => (locked ? (f.channel ?? "–") : channelCell(f)), sortValue: (f) => f.channel ?? "" },
+    { id: "file", header: m.dialog_col_file(), cell: (f) => pathText(f.path), sortValue: (f) => pathText(f.path), rowHeader: true, truncate: true, truncateMin: "name" },
+    { id: "kind", header: m.project_col_kind(), cell: (f) => (locked ? outputKindText(m, f.kind) : kindCell(f)), sortValue: (f) => outputKindText(m, f.kind), className: "max-w-32" },
+    { id: "channel", header: m.target_channel(), cell: (f) => (locked ? (f.channel ?? "–") : channelCell(f)), sortValue: (f) => f.channel ?? "", className: "max-w-32" },
     { id: "panel", header: m.common_mosaic_panel(), cell: (f) => groupName(f.panelGroupId), sortValue: (f) => groupName(f.panelGroupId), hideable: true },
     { id: "state", header: m.dialog_col_status(), cell: (f) => stateText(m, f), sortValue: (f) => f.state },
     { id: "origin", header: m.output_origin(), cell: (f) => (f.origin === "copied" ? m.output_origin_copied() : m.output_origin_observed()), sortValue: (f) => f.origin },
@@ -127,16 +128,17 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
   const [editing, setEditing] = useState<{ file: OutputObservation_Serialize; start: "kind" | "channel" | null } | null>(null)
   // A row's two cells each write both values from the rendered row, so a second write before the
   // first one's refetch would send the old value of the other cell and undo it: lock the row meanwhile.
-  const [saving, setSaving] = useState<ReadonlySet<string>>(new Set())
+  // The value being saved is what the row shows meanwhile; a failed save drops it, which restores the saved one.
+  const [saving, setSaving] = useState<ReadonlyMap<string, { kind: OutputKind | null; channel: string | null }>>(new Map())
   const save = async (f: OutputObservation_Serialize, kind: OutputKind | null, channel: string | null) => {
     const key = pathKey(f.path)
-    setSaving((now) => new Set(now).add(key))
+    setSaving((now) => new Map(now).set(key, { kind, channel }))
     try {
       const result = await projectWrite(client, () => library.projectOutputSetDetails(header.id, f.path, kind, channel))
       if (!result.ok) toast({ message: failureMessage(m, result.failure) })
     } finally {
       setSaving((now) => {
-        const next = new Set(now)
+        const next = new Map(now)
         next.delete(key)
         return next
       })
@@ -144,6 +146,8 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
   }
   const kindCell = (file: OutputObservation_Serialize) => {
     const name = pathText(file.path)
+    const pending = saving.get(pathKey(file.path))
+    const shown = pending ? pending.kind : file.kind
     const options: { value: KindChoice; label: string }[] = [
       { value: "none", label: m.status_not_set() },
       { value: "final_image", label: m.domain_result_final_image() },
@@ -157,7 +161,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
     return (
       <CellSelect
         label={m.output_label_kind({ name })}
-        value={file.kind?.kind ?? "none"}
+        value={shown?.kind ?? "none"}
         options={options}
         disabled={saving.has(pathKey(file.path))}
         onChange={(next) => (next === "other" ? setEditing({ file, start: "kind" }) : void save(file, kindOf(next, "", file.kind), file.channel))}
@@ -166,7 +170,9 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
   }
   const channelCell = (file: OutputObservation_Serialize) => {
     const name = pathText(file.path)
-    const known = file.channel !== null && !BANDS.includes(file.channel) ? [file.channel] : []
+    const pending = saving.get(pathKey(file.path))
+    const shown = pending ? pending.channel : file.channel
+    const known = shown !== null && !BANDS.includes(shown) ? [shown] : []
     const options: { value: ChannelChoice; label: string }[] = [
       { value: "none", label: m.status_not_set() },
       ...[...BANDS, ...known].map((band) => ({ value: `channel:${band}` as const, label: band })),
@@ -175,7 +181,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
     return (
       <CellSelect
         label={m.output_label_channel({ name })}
-        value={file.channel === null ? "none" : (`channel:${file.channel}` as ChannelChoice)}
+        value={shown === null ? "none" : (`channel:${shown}` as ChannelChoice)}
         options={options}
         disabled={saving.has(pathKey(file.path))}
         onChange={(next) => (next === "other" ? setEditing({ file, start: "channel" }) : void save(file, file.kind, next === "none" ? null : next.slice("channel:".length)))}
@@ -187,7 +193,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
   if (!locked && hasLocation === false) content = <Notice tone="info" title={m.output_no_folder()} />
   else if (output.error) {
     const failure = failureOf(output.error)
-    content = <ActionError message={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void output.refetch()} />
+    content = <ActionError message={failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void output.refetch()} />
   } else if (!output.data) content = <TableSkeleton rows={4} columns={5} label={m.common_loading()} />
   else content = <BoxTable label={m.project_output_of({ name: header.name })} rows={output.data} columns={columns} getRowId={(f) => pathKey(f.path)} empty={m.project_output_empty()} rowLabel={(f) => pathText(f.path)} primaryRowAction={locked ? undefined : editAction} />
   if (locked)
@@ -199,6 +205,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
     )
   const sections: DetailSection[] = [
     { id: "output", title: m.project_tab_output(), count: output.data?.length, actions: locked ? [] : [copy], more: locked ? [] : [rescan], flush: output.data !== undefined && !locked, content },
+    { id: "masters", title: m.project_output_masters(), flush: true, content: <OutputMasters projectId={header.id} lifecycle={header.lifecycle} /> },
   ]
   return (
     <>

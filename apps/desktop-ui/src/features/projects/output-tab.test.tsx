@@ -9,7 +9,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
-import type { NativePathWire, OutputObservation_Serialize, ProjectInputs_Serialize, ProjectSummary } from "@/api/ipc"
+import type { NativePathWire, OutputObservation_Serialize, ProcessingMasterListing, ProjectInputs_Serialize, ProjectSummary } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
@@ -119,6 +119,14 @@ async function pick(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElemen
 /** The row of `name` in the Output table. */
 async function row(name: string): Promise<HTMLElement> {
   return (await screen.findByRole("rowheader", { name })).closest("tr")!
+}
+
+/** The cell of `tr` under the column headed `header`, found by its position among the table's column headers. */
+function cellUnder(tr: HTMLElement, header: string): HTMLElement {
+  const heads = within(tr.closest("table")!).getAllByRole("columnheader")
+  const at = heads.findIndex((h) => h.textContent?.trim() === header)
+  expect(at, `a column headed ${header}`).toBeGreaterThanOrEqual(0)
+  return tr.children[at] as HTMLElement
 }
 
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
@@ -291,7 +299,112 @@ describe("Output Kind and channel", { timeout: TEST_MS }, () => {
   })
 })
 
+describe("Output listing (RES-AC-01, 02, 11, 23, 27)", { timeout: TEST_MS }, () => {
+  it("reads Still being written in the State cell of a settling row, and nowhere else in it", async () => {
+    host({}, [file("final.tif"), file("growing.tif", { state: "settling" })])
+    renderOutput()
+    const growing = await row("growing.tif")
+    expect(cellUnder(growing, m.dialog_col_status()).textContent).toBe("Still being written")
+    expect(cellUnder(growing, m.common_mosaic_panel()).textContent).toBe("–")
+    const final = await row("final.tif")
+    expect(cellUnder(final, m.dialog_col_status()).textContent).toBe(m.output_settled())
+    expect(cellUnder(final, m.common_mosaic_panel()).textContent).toBe("–")
+    expect(within(final).queryByText("Still being written")).toBeNull()
+    expect(within(final).queryByRole("button", { name: /accept/i })).toBeNull()
+    expect(within(growing).queryByRole("button", { name: /accept/i })).toBeNull()
+  })
+
+  it("names the panel group in the Panel cell of the row, and the state in its State cell", async () => {
+    host({}, [file("Panels/Panel-1/stack.xisf", { panelGroupId: G1, state: "settling" }), file("mosaic.tif")])
+    renderOutput()
+    const panel = await row("Panels/Panel-1/stack.xisf")
+    expect(cellUnder(panel, m.common_mosaic_panel()).textContent).toBe("Rig · Framing 1")
+    expect(cellUnder(panel, m.dialog_col_status()).textContent).toBe("Still being written")
+    const mosaic = await row("mosaic.tif")
+    expect(cellUnder(mosaic, m.common_mosaic_panel()).textContent).toBe("–")
+    expect(cellUnder(mosaic, m.dialog_col_status()).textContent).toBe(m.output_settled())
+  })
+
+  it("lists a file in a subfolder by its path relative to Output/", async () => {
+    host({}, [file("final/x.tif"), file("drafts/y.tif")])
+    renderOutput()
+    expect(await screen.findByRole("rowheader", { name: "final/x.tif" })).toBeInTheDocument()
+    expect(screen.getByRole("rowheader", { name: "drafts/y.tif" })).toBeInTheDocument()
+  })
+
+  it("replaces the listing with the Rescan reply: the new file appears and the old one is gone", async () => {
+    const user = userEvent.setup()
+    let rescanned = false
+    // After the rescan the list never answers, so background polling cannot supply the expected rows.
+    const { sent } = host({
+      project_output_list: () => (rescanned ? new Promise(() => undefined) : [file("old.tif")]),
+      project_output_rescan: () => {
+        rescanned = true
+        return [file("new.tif")]
+      },
+    })
+    renderOutput()
+    await row("old.tif")
+    await user.click((await screen.findAllByRole("button", { name: m.common_more() })).at(-1)!)
+    await user.click(await screen.findByRole("menuitem", { name: m.output_rescan() }))
+    await waitFor(() => expect(sent("project_output_rescan")).toHaveLength(1))
+    expect(sent("project_output_rescan")[0]!.args).toEqual({ projectId: P })
+    expect(await screen.findByRole("rowheader", { name: "new.tif" })).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole("rowheader", { name: "old.tif" })).toBeNull())
+  })
+
+  it("sends the picked source and the relative name, refuses a colliding name in the dialog, and lists the retried copy", async () => {
+    const user = userEvent.setup()
+    const source = path("/p/Processing/WBPP/master/masterLight.xisf")
+    const rows = [file("masterLight.xisf")]
+    const { sent } = host(
+      {
+        library_pick_file_in: () => source,
+        project_copy_to_output: (args) => {
+          const name = args.name as NativePathWire
+          if (rows.some((f) => f.path.display === name.display)) return Promise.reject(refusal("invalid_input"))
+          const copied = file(name.display, { path: name, origin: "copied" })
+          rows.push(copied)
+          return copied
+        },
+      },
+      rows,
+    )
+    renderOutput()
+    await user.click(await screen.findByRole("button", { name: `${m.project_copy_to_output()}…` }))
+    const dialog = await screen.findByRole("dialog")
+    await user.click(within(dialog).getByRole("button", { name: `${m.verb_choose()}…` }))
+    const nameField = within(dialog).getByLabelText(m.output_name_in_output()) as HTMLInputElement
+    await waitFor(() => expect(nameField.value).toBe("masterLight.xisf"))
+    expect((within(dialog).getByLabelText(m.output_source()) as HTMLInputElement).value).toBe("/p/Processing/WBPP/master/masterLight.xisf")
+    await user.click(within(dialog).getByRole("button", { name: m.project_copy_to_output() }))
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(m.action_failure_invalid_input())
+    expect(sent("project_copy_to_output")[0]!.args).toEqual({ projectId: P, source, name: path("masterLight.xisf") })
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+    expect(screen.getAllByRole("rowheader", { name: "masterLight.xisf", hidden: true })).toHaveLength(1)
+    await user.clear(nameField)
+    await user.type(nameField, "masterLight-v2.xisf")
+    await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+    expect(await screen.findByRole("rowheader", { name: "masterLight-v2.xisf" })).toBeInTheDocument()
+    expect(sent("project_copy_to_output")).toHaveLength(2)
+    expect(sent("project_copy_to_output")[1]!.args).toEqual({ projectId: P, source, name: path("masterLight-v2.xisf") })
+    expect(screen.getAllByRole("rowheader", { name: "masterLight.xisf" })).toHaveLength(1)
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  })
+})
+
 describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS }, () => {
+  it("keeps the File column at a floor and the Kind and Channel selects narrow", async () => {
+    host()
+    renderOutput()
+    const r = await row("b.fit")
+    const name = within(r).getByText("b.fit")
+    expect(name.parentElement?.className).toContain("min-w-31")
+    for (const label of [m.output_label_kind({ name: "b.fit" }), m.output_label_channel({ name: "b.fit" })]) {
+      expect(within(r).getByRole("combobox", { name: label }).closest("td")?.className).toContain("max-w-32")
+    }
+  })
+
   it("edits Kind and Channel in the row's own cells without a dialog", async () => {
     const user = userEvent.setup()
     const { sent } = host({ project_output_set_details: (args) => file("b.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }) })
@@ -321,6 +434,72 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
     await pick(user, await row("b.fit"), m.output_label_channel({ name: "b.fit" }), "G")
     await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(2))
     expect(sent("project_output_set_details")[1]!.args).toEqual({ projectId: P, path: path("b.fit"), kind: { kind: "final_image" }, channel: "G" })
+  })
+
+  it("shows the chosen Kind and Channel at once and keeps them until the save settles", async () => {
+    const user = userEvent.setup()
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const { sent } = host({ project_output_set_details: async (args) => { await held; return file("b.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }) } })
+    renderOutput()
+    const r = await row("b.fit")
+    await pick(user, r, m.output_label_kind({ name: "b.fit" }), m.domain_result_final_image())
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    expect(within(r).getByRole("combobox", { name: m.output_label_kind({ name: "b.fit" }) })).toHaveTextContent(m.domain_result_final_image())
+    release()
+    await waitFor(() => expect(within(r).getByRole("combobox", { name: m.output_label_channel({ name: "b.fit" }) })).toBeEnabled())
+    expect(within(await row("b.fit")).getByRole("combobox", { name: m.output_label_kind({ name: "b.fit" }) })).toHaveTextContent(m.domain_result_final_image())
+  })
+
+  it("shows a cleared Kind as Not set while the save is held", async () => {
+    const user = userEvent.setup()
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const { sent } = host({ project_output_set_details: async (args) => { await held; return file("b.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }) } }, [file("a.fit"), file("b.fit", { kind: { kind: "final_image" } }), file("c.fit")])
+    renderOutput()
+    const r = await row("b.fit")
+    const kind = () => within(r).getByRole("combobox", { name: m.output_label_kind({ name: "b.fit" }) })
+    expect(kind()).toHaveTextContent(m.domain_result_final_image())
+    await pick(user, r, m.output_label_kind({ name: "b.fit" }), m.status_not_set())
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    expect(kind()).toHaveTextContent(m.status_not_set())
+    release()
+    await waitFor(() => expect(kind()).toBeEnabled())
+    expect(kind()).toHaveTextContent(m.status_not_set())
+  })
+
+  it("keeps a pending Channel through a refetch mid-save, then shows the fetched Channel and the error when the save fails", async () => {
+    const user = userEvent.setup()
+    let fail: () => void = () => undefined
+    const held = new Promise<never>((_, reject) => (fail = () => reject(refusal("not_found"))))
+    const { sent, rows } = host({ project_output_set_details: () => held })
+    renderOutput()
+    const r = await row("b.fit")
+    const channel = () => within(r).getByRole("combobox", { name: m.output_label_channel({ name: "b.fit" }) })
+    await pick(user, r, m.output_label_channel({ name: "b.fit" }), "G")
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    expect(channel()).toHaveTextContent("G")
+    const lists = sent("project_output_list").length
+    rows[1] = { ...rows[1]!, channel: "OIII" }
+    await waitFor(() => expect(sent("project_output_list").length).toBeGreaterThan(lists), { timeout: 5000 })
+    expect(channel()).toHaveTextContent("G")
+    fail()
+    await waitFor(() => expect(channel()).toBeEnabled())
+    expect(channel()).toHaveTextContent("OIII")
+    expect(await screen.findByText(m.action_failure_not_found())).toBeInTheDocument()
+  })
+
+  it("restores the saved Kind when the save fails, with the error", async () => {
+    const user = userEvent.setup()
+    host({ project_output_set_details: () => Promise.reject(refusal("not_found")) })
+    renderOutput()
+    const r = await row("b.fit")
+    const kind = () => within(r).getByRole("combobox", { name: m.output_label_kind({ name: "b.fit" }) })
+    const before = kind().textContent
+    await pick(user, r, m.output_label_kind({ name: "b.fit" }), m.domain_result_final_image())
+    await waitFor(() => expect(kind()).toBeEnabled())
+    expect(kind().textContent).toBe(before)
+    expect(await screen.findByText(m.action_failure_not_found())).toBeInTheDocument()
   })
 
   it("a dialog opened during a row save submits the row's current Kind, and waits for the save", async () => {
@@ -375,5 +554,105 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
     expect(screen.queryByRole("button", { name: `${m.project_copy_to_output()}…` })).toBeNull()
     expect(sent("project_output_list").length).toBeGreaterThan(0)
     expect(sent("project_output_rescan")).toHaveLength(0)
+  })
+
+  describe("generated masters", () => {
+    const SHA = "ab".repeat(32)
+    const listing = (over: Partial<ProcessingMasterListing> = {}): ProcessingMasterListing => ({
+      offer: { id: "o1", projectId: P, path: path("masterDark.xisf"), sha256: SHA, classification: { kind: "dark", master: null }, state: "offered", offeredAt: "2026-12-01T00:00:00Z", decidedAt: null, capturedOn: "2026-11-01" },
+      hidden: false,
+      ageDays: 40,
+      old: false,
+      ...over,
+    })
+
+    it("lists them apart from Results", async () => {
+      host({ project_processing_masters_list: () => [listing()] })
+      renderOutput()
+      const masters = await screen.findByRole("table", { name: m.project_output_masters() })
+      expect(within(masters).getByRole("rowheader", { name: "masterDark.xisf" })).toBeInTheDocument()
+      const results = screen.getByRole("table", { name: m.project_output_of({ name: "Cygnus HOO" }) })
+      expect(within(results).queryByText("masterDark.xisf")).toBeNull()
+    })
+
+    it("shows a master found after mount, without remounting", async () => {
+      let found = false
+      host({ project_processing_masters_list: () => (found ? [listing()] : []) })
+      renderOutput()
+      expect(await screen.findByText(m.project_output_masters_empty())).toBeInTheDocument()
+      found = true
+      expect(await screen.findByRole("rowheader", { name: "masterDark.xisf" }, { timeout: 4000 })).toBeInTheDocument()
+    })
+
+    it("refreshes the masters when Rescan finishes", async () => {
+      const user = userEvent.setup()
+      let found = false
+      const { sent } = host({ project_processing_masters_list: () => (found ? [listing()] : []), project_output_rescan: () => { found = true; return [] } })
+      renderOutput()
+      expect(await screen.findByText(m.project_output_masters_empty())).toBeInTheDocument()
+      await user.click((await screen.findAllByRole("button", { name: m.common_more() })).at(-1)!)
+      await user.click(await screen.findByRole("menuitem", { name: m.output_rescan() }))
+      await waitFor(() => expect(sent("project_output_rescan")).toHaveLength(1))
+      // Under the 1 s poll: only the Rescan's own refresh can show it this fast.
+      expect(await screen.findByRole("rowheader", { name: "masterDark.xisf" }, { timeout: 400 })).toBeInTheDocument()
+    })
+
+    it("shows a failed read as an error, not as an empty list", async () => {
+      host({ project_processing_masters_list: () => Promise.reject(refusal("not_found")) })
+      renderOutput()
+      await screen.findByRole("rowheader", { name: "a.fit" })
+      expect(await screen.findByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+      expect(screen.queryByText(m.project_output_masters_empty())).toBeNull()
+    })
+
+    it("says so when nothing was found", async () => {
+      host({ project_processing_masters_list: () => [] })
+      renderOutput()
+      expect(await screen.findByText(m.project_output_masters_empty())).toBeInTheDocument()
+    })
+
+    it("hides an offer against its digest, and offers it again", async () => {
+      const user = userEvent.setup()
+      let hidden = false
+      const { sent } = host({
+        project_processing_masters_list: () => [listing({ hidden })],
+        project_dismiss_processing_master: () => {
+          hidden = true
+          return listing({ hidden }).offer
+        },
+        project_restore_processing_master: () => {
+          hidden = false
+          return listing().offer
+        },
+      })
+      renderOutput()
+      await user.click(await screen.findByRole("button", { name: m.project_output_hide_offer() }))
+      await waitFor(() => expect(sent("project_dismiss_processing_master")).toHaveLength(1))
+      expect(sent("project_dismiss_processing_master")[0]!.args).toEqual({ offerId: "o1", expectedSha256: SHA })
+      await user.click(await screen.findByRole("button", { name: m.project_output_offer_again() }))
+      await waitFor(() => expect(sent("project_restore_processing_master")).toHaveLength(1))
+      expect(sent("project_restore_processing_master")[0]!.args).toEqual({ offerId: "o1", expectedSha256: SHA })
+    })
+
+    it.each(["closed", "archived"] as const)("refuses Hide and Offer again on a %s Project, naming why, and writes nothing", async (lifecycle) => {
+      const user = userEvent.setup()
+      const { sent } = host({
+        project_list: () => [{ ...summary, lifecycle }],
+        project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, lifecycle } }),
+        project_processing_masters_list: () => [listing(), listing({ hidden: true, offer: { ...listing().offer, id: "o2", path: path("masterBias.xisf"), classification: { kind: "bias", master: null } } })],
+      })
+      renderOutput()
+      const hide = await screen.findByRole("button", { name: m.project_output_hide_offer() })
+      const again = await screen.findByRole("button", { name: m.project_output_offer_again() })
+      expect(hide).toHaveAttribute("aria-disabled", "true")
+      expect(again).toHaveAttribute("aria-disabled", "true")
+      const why = lifecycle === "closed" ? m.project_closed() : m.status_archived()
+      expect(hide).toHaveAccessibleDescription(`${m.actions_blocked({ action: m.project_output_hide_offer() })} · ${why}`)
+      expect(again).toHaveAccessibleDescription(`${m.actions_blocked({ action: m.project_output_offer_again() })} · ${why}`)
+      await user.click(hide)
+      await user.click(again)
+      expect(sent("project_dismiss_processing_master")).toHaveLength(0)
+      expect(sent("project_restore_processing_master")).toHaveLength(0)
+    })
   })
 })
