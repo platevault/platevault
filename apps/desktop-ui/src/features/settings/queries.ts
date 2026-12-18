@@ -17,8 +17,8 @@ import { libraryKey, libraryQuery } from "@/api/query"
 /** How many durable operations one Activity read lists per kind; the page names the rest it does not show. */
 export const ACTIVITY_PAGE = 200
 
-/** Activity's feed of everything the library recorded as one operation: archives and transfers read here. */
-export const activityFeedQuery = () => libraryQuery("activityListOperations", null, 0, ACTIVITY_PAGE)
+/** Activity's feed of everything the library recorded as one operation: archives and transfers read here. A Project's feed holds only the rows that name it, cut by the library before the page is taken. */
+export const activityFeedQuery = (projectId: string | null = null) => libraryQuery("activityListOperations", null, 0, ACTIVITY_PAGE, projectId)
 /** The transfers and archives running now: a bounded read of running rows only, so it is the one Activity polls; the feed is read again only when this set changes. */
 export const runningActivityQuery = () => ({ ...libraryQuery("activityRunningOperations"), refetchInterval: 3000 })
 /** The stored default reminder lead time, at its own revision. */

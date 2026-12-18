@@ -500,4 +500,13 @@ describe("History on an archived Project (J13 S12)", { timeout: TEST_MS }, () =>
     await waitFor(() => expect(history.location.pathname).toBe("/activity"))
     expect(history.location.search).toContain(`project=${P}`)
   })
+
+  it("opens the same scoped Activity from the archived Project's own notice", async () => {
+    const user = userEvent.setup()
+    host({ project_list: () => [{ ...summary, lifecycle: "archived" }], project_wrap_up_status: () => ({ ...status, lifecycle: "archived", current: null }) })
+    const { history } = renderAt(`/projects/${P}`)
+    await user.click(await screen.findByRole("button", { name: m.activity_history() }))
+    await waitFor(() => expect(history.location.pathname).toBe("/activity"))
+    expect(history.location.search).toContain(`project=${P}`)
+  })
 })

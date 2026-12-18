@@ -225,7 +225,13 @@ export function ActivityPage() {
   const runs = useQuery(measurementRunsQuery())
   const adoptions = useQuery(adoptionsQuery())
   const locations = useQuery(locationsQuery())
-  const feed = useQuery(activityFeedQuery())
+  // `?running=1` (Home's "All N jobs"): the jobs Home counts, every kind, none finished.
+  const search = useSearch({ strict: false }) as { running?: unknown; project?: unknown }
+  const navigate = useNavigate()
+  const runningOnly = String(search.running) === "1"
+  // `?project=` (a Project's History): only the rows that name that Project as their subject. The library filters before it pages.
+  const projectId = typeof search.project === "string" && search.project !== "" ? search.project : null
+  const feed = useQuery(activityFeedQuery(projectId))
   // Poll only the running rows; the feed is read again when that set changes, so a run that just ended shows its outcome.
   const running = useQuery(runningActivityQuery())
   const client = useQueryClient()
@@ -234,7 +240,7 @@ export function ActivityPage() {
   useEffect(() => {
     if (seen.current === runningIds) return
     seen.current = runningIds
-    void client.invalidateQueries({ queryKey: activityFeedQuery().queryKey })
+    void client.invalidateQueries({ queryKey: libraryKey("activityListOperations") })
   }, [client, runningIds])
   const reminders = useQuery(reminderStatusQuery())
   const retry = (e: Entry): Action | null => {
@@ -252,12 +258,6 @@ export function ActivityPage() {
   }
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListOperations"))
   useRefreshOnEvent(MEASUREMENT_PROGRESS_EVENT, libraryKey("pixListMeasurementRuns"))
-  // `?running=1` (Home's "All N jobs"): the jobs Home counts, every kind, none finished.
-  const search = useSearch({ strict: false }) as { running?: unknown; project?: unknown }
-  const navigate = useNavigate()
-  const runningOnly = String(search.running) === "1"
-  // `?project=` (a Project's History): only the rows that name that Project as their subject.
-  const projectId = typeof search.project === "string" && search.project !== "" ? search.project : null
   const dashboard = useQuery({ ...dashboardQuery(), enabled: runningOnly })
   const reads = runningOnly ? [dashboard] : [scans, runs, adoptions, locations, feed, running, reminders]
   const failed = reads.find((read) => read.isError)
@@ -270,7 +270,7 @@ export function ActivityPage() {
     : scans.data && runs.data && adoptions.data ? activityEntries(m, scans.data, runs.data, adoptions.data, names, feed.data, reminders.data?.deliveries) : []
   const rows = projectId ? all.filter((e) => e.project === projectId) : all
   // A read that came back full holds only its newest rows: the list says so rather than passing them off as the whole history.
-  const full = !runningOnly && [scans.data, runs.data, adoptions.data, feed.data, reminders.data?.deliveries].some((list) => (list?.length ?? 0) >= ACTIVITY_PAGE)
+  const full = !runningOnly && (projectId ? [feed.data] : [scans.data, runs.data, adoptions.data, feed.data, reminders.data?.deliveries]).some((list) => (list?.length ?? 0) >= ACTIVITY_PAGE)
   const [query, setQuery] = useState("")
   const [from, setFrom] = useState("")
   const [to, setTo] = useState("")

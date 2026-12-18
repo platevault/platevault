@@ -324,12 +324,13 @@ export const commands = {
 	/**
 	 *  Durable Activity in one common status vocabulary, newest first: scans, measurement
 	 *  runs, Imports, transfers, refusals and failed saves, read in one snapshot. A
-	 *  location filter lists that location's scans only.
+	 *  location filter lists that location's scans only; a Project filter lists the
+	 *  rows that name that Project as their subject, cut before the page is taken.
 	 * 
 	 *  # Errors
 	 *  `PersistenceFailure` when the catalog cannot be read.
 	 */
-	activityListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit })),
+	activityListOperations: (locationId: string | null, offset: number, limit: number, projectId: string | null) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit, projectId })),
 	/**
 	 *  The transfers and archive moves running now, newest first: the cheap read
 	 *  the status bar polls, whose cost follows the running work, not the history.

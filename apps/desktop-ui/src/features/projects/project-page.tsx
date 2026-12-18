@@ -228,7 +228,12 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, wrapUp: Wrap
       ? {
           tone: "info",
           title: closedAt ? m.project_closed_notice({ date: formatDateTime(closedAt) }) : m.project_closed(),
-          actions: <ActionButton action={duplicate} />,
+          actions: (
+            <>
+              <ActionButton action={duplicate} />
+              <ActionButton action={history} />
+            </>
+          ),
         }
       : null,
     views: {

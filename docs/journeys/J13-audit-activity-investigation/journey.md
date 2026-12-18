@@ -191,15 +191,18 @@ happened" or "nothing was recorded".
 
 ### S12 — Review an archived project's history {#S12}
 - **Do:** Open the archived Project from Projects, then choose History in its
-  Project menu. (The rebuilt UI has no Archive page: an archived Project is a
-  Project page, and History opens `/activity?project=<projectId>`.)
+  Project menu or in the Archived notice at the top of its page. (The rebuilt
+  UI has no Archive page: an archived Project is a Project page, and History
+  opens `/activity?project=<projectId>`.)
 - **Expect:** Activity lists only rows whose subject is that Project, with the
   same columns as the full Activity list, and a Clear Project button that
   returns to the full list.
 - **Expect (negative):** No rows from any other project appear; the list is
-  filtered by the row's subject Project id.
+  filtered by the row's subject Project id, in the library before the page is
+  taken, so an older row is reachable behind any number of newer ones.
 - **Trace:** `apps/desktop-ui/src/features/projects/project-page.tsx` (History
-  item); `apps/desktop-ui/src/features/settings/activity-page.tsx` (`?project=`).
+  item and notice button); `apps/desktop-ui/src/features/settings/activity-page.tsx`
+  (`?project=`); `activity_list_operations` `project_id`.
 
 ## Success criteria
 

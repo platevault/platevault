@@ -41,8 +41,10 @@ function serve(rows: ActivityOperation[], { feed }: Serve = {}) {
       case "activity_list_operations": {
         host.calls.push({ command, args: args as Record<string, unknown> })
         if (feed) await feed(reads++)
-        const { offset, limit } = args as { offset: number; limit: number }
-        return rows.slice(offset, offset + limit)
+        const { offset, limit, projectId } = args as { offset: number; limit: number; projectId?: string | null }
+        // The library filters by Project before it takes the page.
+        const scoped = projectId ? rows.filter((r) => r.subject?.kind === "project" && r.subject.id === projectId) : rows
+        return scoped.slice(offset, offset + limit)
       }
       case "activity_export":
         host.calls.push({ command, args: args as Record<string, unknown> })
@@ -118,6 +120,18 @@ describe("Activity audit records", () => {
       await user.click(screen.getByRole("button", { name: "Clear Project" }))
       await listed()
       expect(screen.queryByRole("button", { name: "Clear Project" })).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "finds a Project's row behind a full page of unrelated newer rows",
+    async () => {
+      const newer = Array.from({ length: 200 }, (_, i) => row({ id: `n${i}`, kind: "settings_edit", action: "naming_save", subject: { kind: "settings", id: `s${i}`, label: "Naming" }, startedAt: `2026-12-12T08:${String(i % 60).padStart(2, "0")}:00Z` }))
+      serve([...newer, ...feed])
+      renderAt("/activity?project=p1")
+      await screen.findByText(/· NGC 7000$/)
+      expect(screen.queryByText(/· Naming$/)).toBeNull()
     },
     TEST_MS,
   )
