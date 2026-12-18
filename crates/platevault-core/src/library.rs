@@ -151,6 +151,10 @@ struct ScanControl {
 pub struct LibrarySession {
     pub detail: SessionDetail,
     pub target_assessments: Vec<TargetAssessment>,
+    /// The Target the session resolves to now: the one a membership add must
+    /// name (a confirmation, else the one Target holding every pointing).
+    /// `None` where it has none or several candidates.
+    pub current_target: Option<Uuid>,
 }
 
 /// A committed metadata correction plus the outcome of re-deriving the target
@@ -525,6 +529,24 @@ impl Library {
         Ok(operation)
     }
 
+    /// Scan like [`Self::start_scan`], and also rehash every frame that holds a
+    /// bound digest, so a rewrite that kept its size, mtime and file id no longer
+    /// passes for the bytes the digest was taken from. It reads each such file in
+    /// full: run it on request or on a long interval, not on every scan.
+    ///
+    /// # Errors
+    /// As [`Self::start_scan`].
+    pub async fn start_content_verify_scan(
+        self: &Arc<Self>,
+        location_id: Uuid,
+        relative_scope: Option<NativePath>,
+    ) -> Result<ScanOperation, LibraryError> {
+        let operation =
+            self.catalog.begin_content_verify_scan(location_id, relative_scope.clone()).await?;
+        self.supervise_scan(&operation, relative_scope, None).await;
+        Ok(operation)
+    }
+
     /// Supervise a new scan confined to the reviewed relative subtree.
     ///
     /// # Errors
@@ -567,6 +589,7 @@ impl Library {
         margins: Option<FramingMargins>,
     ) {
         let canceled = Arc::new(AtomicBool::new(false));
+        self.catalog.watch_cancel(operation.id, Arc::clone(&canceled));
         self.scans.lock().await.insert(
             operation.id,
             ScanControl { canceled: Arc::clone(&canceled), pending_failure: None },
@@ -683,11 +706,15 @@ impl Library {
         &self,
     ) -> Result<(crate::LookupSettings, Revision), LibraryError> {
         let (settings, revision) = self.catalog.lookup_settings().await?;
-        if self.launch_endpoint && revision == 0 {
-            let simbad = crate::LookupSettings { online: true, provider: LookupProvider::Simbad };
-            return Ok((simbad, revision));
-        }
-        Ok((settings, revision))
+        Ok((
+            crate::lookup_provider::effective_lookup(self.launch_endpoint, settings, revision),
+            revision,
+        ))
+    }
+
+    /// Whether a launch endpoint serves while no lookup setting is saved.
+    pub(crate) fn launch_endpoint(&self) -> bool {
+        self.launch_endpoint
     }
 
     /// Inspect recorded membership and non-confirming target evidence.
@@ -707,7 +734,8 @@ impl Library {
             })
             .and_then(|association| association.subject_id);
         let target_assessments = self.targets.candidates_for_session(&frames, &saved, confirmed);
-        Ok(LibrarySession { detail, target_assessments })
+        let current_target = self.catalog.session_current_target(id).await?;
+        Ok(LibrarySession { detail, target_assessments, current_target })
     }
 
     pub(crate) async fn saved_targets(&self) -> Result<Arc<Vec<TargetCandidate>>, LibraryError> {

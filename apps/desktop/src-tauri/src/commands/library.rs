@@ -143,6 +143,25 @@ pub async fn library_start_scan(
     library.inner().start_scan(location_id, None).await.map_err(fail(Some(location_id)))
 }
 
+/// Like [`library_start_scan`], and also read every frame that holds a bound
+/// digest, so a rewrite that kept its size, mtime and file id is found. It reads
+/// those files in full, so the user asks for it.
+///
+/// # Errors
+/// As [`library_start_scan`].
+#[tauri::command]
+#[specta::specta]
+pub async fn library_start_content_verify_scan(
+    library: State<'_, Arc<Library>>,
+    location_id: Uuid,
+) -> Reply<ScanOperation> {
+    library
+        .inner()
+        .start_content_verify_scan(location_id, None)
+        .await
+        .map_err(fail(Some(location_id)))
+}
+
 /// Durable counts, scopes, per-item issues and state of one scan.
 ///
 /// # Errors
@@ -594,10 +613,10 @@ pub async fn library_update_location(
         .map_err(fail(Some(location_id)))
 }
 
-/// Record and start a new scan of a failed relative subtree.
+/// Record and start a new scan of a failed scope; the root rescans the whole location.
 ///
 /// # Errors
-/// `InvalidInput` for the root or an escaping scope, or when a scan is running.
+/// `InvalidInput` for an escaping scope, or when a scan is running.
 #[tauri::command]
 #[specta::specta]
 pub async fn library_retry_scope(
@@ -774,9 +793,12 @@ pub async fn activity_running_operations(
 #[specta::specta]
 pub async fn activity_record(
     library: State<'_, Arc<Library>>,
+    events: State<'_, super::settings_activity::ActivityEvents>,
     input: ActivityRecordInput,
 ) -> Reply<ActivityOperation> {
-    library.catalog().record_activity(&input).await.map_err(fail(input.subject.id))
+    let row = library.catalog().record_activity(&input).await.map_err(fail(input.subject.id))?;
+    events.announce(&row);
+    Ok(row)
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
 use platevault_model::{
@@ -25,11 +25,11 @@ use platevault_model::{
     CoverageContribution, DigestEvidence, Equipment, EvidenceItem, ExpectedAsset, ExpectedSession,
     FileIdentity, GroupingResult, LibraryError, LibraryErrorCode, Location, LocationLifecycle,
     LocationRole, NativePath, ObservationFingerprint, PathSensitivity, Provenance, Quality,
-    ReferenceKind, RemapBlock, RemapBlockReason, RemapItem, RemapReview, RetireAsset, RetireBlock,
-    RetirePinProject, RetireReview, RetireSession, Revision, ScanBatch, ScanFile, ScanIssue,
-    ScanIssueKind, ScanObservation, ScanOperation, ScanProgress, ScanState, Session,
-    SessionCandidate, SessionFraming, SessionLineage, StandingSession, TargetCandidate, TargetCone,
-    TargetCoverage, TargetRecord, VolumeIdentity, VolumeKind, NETWORK_ADDRESS_REFUSED,
+    RecordedAssociation, ReferenceKind, RemapBlock, RemapBlockReason, RemapItem, RemapReview,
+    RetireAsset, RetireBlock, RetirePinProject, RetireReview, RetireSession, Revision, ScanBatch,
+    ScanFile, ScanIssue, ScanIssueKind, ScanObservation, ScanOperation, ScanProgress, ScanState,
+    Session, SessionCandidate, SessionFraming, SessionLineage, StandingSession, TargetCandidate,
+    TargetCone, TargetCoverage, TargetRecord, VolumeIdentity, VolumeKind, NETWORK_ADDRESS_REFUSED,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -139,26 +139,33 @@ const SCHEMA: &str = schema_modules![
 /// Suggested Target counts as confirmed on qualified pointing alone, where
 /// version 32 also required an agreeing `OBJECT` alias (D-W124); a version 32
 /// catalog is upgraded to it (`project_inputs::upgrade_from_32`). Version 34
-/// adds the editable session name and notes (`sessions.name`, `sessions.notes`,
-/// LIB-FR-28, #2225); a version 33 catalog is upgraded to it
-/// (`session_edit::upgrade_from_33`), every name and note unset. Version 35
+/// adds `associations.recorded`, the association the library had recorded
+/// before a user's confirmation replaced it; a version 33 catalog is upgraded
+/// to it.
+/// Version 35 adds the editable session name and notes (`sessions.name`,
+/// `sessions.notes`, LIB-FR-28): a version 34 catalog is upgraded to it
+/// (`session_edit::upgrade_from_34`), every name and note unset. Version 36
 /// stores a camera's Mono or OSC kind and sensor geometry on the camera, so a
-/// camera no rig mounts keeps them (J15 S2); a version 34 catalog is upgraded
-/// to it (`rigs::cameras::upgrade_from_34`). Version 36 stores a subject's
+/// camera no rig mounts keeps them (J15 S2); a version 35 catalog is upgraded
+/// to it (`rigs::cameras::upgrade_from_35`). Version 37 stores a subject's
 /// optional deadline and a goal template's deadline rule
 /// (`project_subjects.deadline`, `goal_templates.deadline`, PRJ-FR-23); a
-/// version 35 catalog is upgraded to it (`projects::upgrade_from_35`), with
-/// no deadline anywhere. Version 37 records who changed a calibration pin
-/// (`session_calibration_history.actor`, J11 S6); a version 36 catalog's saved
-/// history rows are kept, marked "legacy"
-/// (`calibration::upgrade_history_actor`). Every schema change takes the next
-/// version, and an older catalog is upgraded one version at a time
-/// ([`upgrade_step`]); a version
+/// version 36 catalog is upgraded to it (`projects::upgrade_from_36`), with
+/// no deadline anywhere. Version 38 records when an adoption review is spent
+/// (`adoption_reviews.spent_at`, CAL-AC-09) and each Move to Trash of an
+/// adoption's own leftover copy (`own_copy_trash_attempts`); a version 37
+/// catalog is upgraded to it (`calibration::upgrade_from_37`), spending each
+/// open review an earlier source-drift failure left. Version 39 records who
+/// changed a calibration pin (`session_calibration_history.actor`, J11 S6); a
+/// version 38 catalog's saved history rows are kept, marked "legacy"
+/// (`calibration::upgrade_from_38`). Every schema
+/// change takes the next version, and an older catalog is upgraded one
+/// version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 37;
+pub const SCHEMA_VERSION: i64 = 39;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -264,7 +271,7 @@ mod snapshot;
 mod submissions;
 pub use planning::{
     night_plan_id, CalendarInputs, CalendarPlanning, DeliveryClaim, DeliveryOutcome,
-    SubscriptionWrite, HOME_CRITERIA_ID, PLANNING_SETTINGS_ID, REMINDER_LEAD_TIME_ID,
+    ReviewedCriteria, SubscriptionWrite, PLANNING_SETTINGS_ID, REMINDER_LEAD_TIME_ID,
 };
 pub use snapshot::ReadSnapshot;
 pub use submissions::Submission;
@@ -272,11 +279,14 @@ mod calibration;
 use calibration::pinned_calibration_kinds;
 
 pub use calibration::{
-    CalibrationInputDetail, CalibrationInputSummary, HeldLight, InputCopy, InputGroup, InputMember,
-    InputQuery, ProjectDarkBasis, StoredMaster,
+    CalibrationInputDetail, CalibrationInputSummary, CalibrationPreview, DraftInput, DraftKind,
+    DraftLight, HeldLight, InputCopy, InputGroup, InputMember, InputQuery, OfferRead, OwnCopyBasis,
+    OwnCopyTrashAttempt, ProjectDarkBasis, Receiver, Receiving, StoredMaster,
 };
 #[cfg(all(test, unix))]
 extern crate self as persistence_library;
+#[cfg(feature = "test-counters")]
+mod test_pauses;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/mod.rs"]
 mod test_support;
@@ -296,9 +306,16 @@ mod activity_feed;
 pub use activity_feed::RUNNING_IDS_SQL;
 mod import;
 mod session_filters;
+mod session_quality;
+mod sessions_browse;
+pub use session_quality::{MeasurementColumn, QualityCounts, SessionMeasurements};
+pub use sessions_browse::{
+    GroupTotal, QualityFacet, RigCount, RigFacet, SessionBrowse, SessionBrowseQuery, SessionFacets,
+    SessionGroup, SessionRig, SessionSort, SessionSortColumn, StatusCounts,
+};
 mod storage;
 mod storage_overview;
-pub use storage_overview::{ArchiveOwner, DuplicateCopy, VerifiedTransfer};
+pub use storage_overview::{ArchiveOwner, DuplicateCopy, SessionDuplicates, VerifiedTransfer};
 mod location_inventory;
 pub use location_inventory::LocationFootprint;
 pub mod footprint;
@@ -343,10 +360,13 @@ pub use held_frames::read_held_frames;
 #[doc(hidden)]
 pub use project_inputs::read_desired;
 mod project_inputs;
-pub use project_inputs::{NewGroup, SessionAdd};
+pub use project_inputs::{NewGroup, ProjectConsequence, ProjectOutcome, SessionAdd};
 // The F4 workflow settings: read by intake and matching, saved by Settings.
 mod lookup_provider;
 pub use lookup_provider::LOOKUP_PROVIDER_ID;
+// Settings edits, refused and failed saves, recorded for Activity.
+mod settings_activity;
+pub use settings_activity::{NamingChange, SettingsAttempt, SettingsOutcome, SETTINGS_SUBJECT};
 mod plan_criteria;
 pub use plan_criteria::{LIBRARY_CRITERIA_ID, UPGRADE_FROM};
 mod workflow_settings;
@@ -467,6 +487,10 @@ pub enum SessionFilter {
     /// none). A Target associated by agreeing evidence counts as confirmed
     /// (D-W124).
     NeedsTarget,
+    /// The review queue: sessions with a confirmed Target and rig whose
+    /// review is not finished, as their readiness reads (LIB-FR-17,
+    /// LIB-FR-20).
+    NeedsReview,
     /// Sessions with a confirmed Target, or one associated by agreeing
     /// evidence, that are neither a Project's candidate nor a member of any
     /// Project's run.
@@ -474,6 +498,9 @@ pub enum SessionFilter {
     /// The calibration queue: sessions with a kind neither pinned nor No,
     /// Ready or not, and sessions whose pinned file changed or went missing.
     NeedsCalibration,
+    /// Sessions with a live frame whose SHA-256 more than one live copy in
+    /// registered locations holds (LIB-FR-22); see [`SessionSummary::duplicates`].
+    Duplicates,
 }
 
 /// A page of Sessions: light sessions of Captures locations (LIB-FR-16), newest
@@ -505,6 +532,21 @@ pub struct SessionSummary {
     pub provisional: bool,
     /// Successor sessions when this record was superseded by a regroup.
     pub successors: Vec<Uuid>,
+    /// The confirmed rig as named now; `None` is No rig (EQB-FR-05).
+    #[serde(default)]
+    pub rig: Option<SessionRig>,
+    /// Copies of the session's live frames beyond one per content, and their
+    /// bytes (LIB-FR-22); `None` when there are none, and under the Trashed
+    /// filter, whose frames never count.
+    #[serde(default)]
+    pub duplicates: Option<SessionDuplicates>,
+    /// Captures in each recorded quality state (VSEL-FR-05).
+    #[serde(default)]
+    pub quality_counts: QualityCounts,
+    /// Median measurements of the session's frames; a column with no value
+    /// is Not measured (VSEL-FR-05).
+    #[serde(default)]
+    pub measurements: SessionMeasurements,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -548,6 +590,11 @@ pub struct CorrectionOutcome {
     /// Superseded session records, preserved unchanged for traceability.
     pub predecessors: Vec<Session>,
     pub lineage: Option<SessionLineage>,
+    /// What the regroup does to each Project holding a replaced session: carried
+    /// into its successors, released, or kept by a frozen Project (D-W100). Empty
+    /// in a plan stored before this field existed.
+    #[serde(default)]
+    pub project_consequences: Vec<ProjectConsequence>,
 }
 
 /// Durable reviewed correction plan; confirming it re-validates every input.
@@ -613,11 +660,50 @@ pub trait SourceProbe: Send + Sync + 'static {
     fn root_identity(&self, location: &Location) -> Result<FileIdentity>;
 }
 
+#[derive(Default)]
+struct ScanMarks {
+    /// The scan also verifies unreviewed frames holding a bound digest.
+    verify_content: bool,
+    /// Set by the scan's supervisor to stop content hashing between files.
+    canceled: Option<Arc<AtomicBool>>,
+    /// The frames the operation's rehash progress counts (`RunCounts`).
+    counts: RunCounts,
+}
+
+/// The frames one operation's rehash progress counts, by asset id. `kept` are
+/// the frames the arm counted kept that no read of this scan has revoked;
+/// `owed` every frame it counted owed, from the arm, a revoked keep or a read
+/// of a return the arm left out; `read` the frames of `owed` it read. Each frame
+/// counts once: `rehash_kept` is `kept`, `rehash_total` is `owed`, and
+/// `rehashed` is `read`. A frame the scan ends Trashed or Missing leaves all
+/// three (`uncount_departed`).
+#[derive(Clone, Default)]
+struct RunCounts {
+    kept: HashSet<Uuid>,
+    owed: HashSet<Uuid>,
+    read: HashSet<Uuid>,
+}
+
 pub struct Catalog {
     writer: Mutex<SqliteConnection>,
     /// Durable options the writer was opened with; a replacement writer reuses them.
     writer_options: SqliteConnectOptions,
     readers: SqlitePool,
+    /// Per-operation process state (`begin_content_verify_scan`, `watch_cancel`):
+    /// not schema, since a scan does not survive a restart. A verification an
+    /// interruption left unfinished stays marked pending in the catalog, and the
+    /// next scan, whatever its kind, reads the remaining files.
+    content_verify: std::sync::Mutex<HashMap<Uuid, ScanMarks>>,
+    /// The last rehash of the adopted masters' library copies
+    /// ([`Catalog::verify_adopted_masters`]): a copy gone or changed that no
+    /// scan has recorded yet, an unindexed copy included (CAL-FR-08).
+    ///
+    /// shortcut: held in memory, so a restart forgets it until the next
+    /// rehash, which listing, matching, Confirm and Reassign each run first;
+    /// persist it if a read without a rehash must see it. `None` until the
+    /// first rehash since the catalog opened. Its revision orders matching
+    /// against later rehashes ([`calibration::MasterChecksState`]).
+    master_checks: std::sync::Mutex<calibration::MasterChecksState>,
     /// Test-only call made on the search thread before each stale-root search.
     #[cfg(test)]
     stale_search_hook: Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>,
@@ -720,6 +806,8 @@ impl Catalog {
             writer: Mutex::new(writer),
             writer_options,
             readers,
+            content_verify: std::sync::Mutex::default(),
+            master_checks: std::sync::Mutex::default(),
             #[cfg(test)]
             stale_search_hook: Arc::default(),
         })
@@ -1074,16 +1162,106 @@ impl Catalog {
         Ok(operation)
     }
 
-    /// Record a new scan of a failed subtree; uncertain scopes never imply Missing.
+    /// Record a Running scan that also rehashes every asset holding a bound digest.
+    ///
+    /// A scan hashes only decided, aliased and Trashed frames: stats that equal the
+    /// recorded ones keep any other frame's digest, so a rewrite that restores size,
+    /// mtime and file id leaves it bound to bytes that are gone. This scan hashes
+    /// those frames too, and a digest that differs replaces the bound one through
+    /// the usual refresh, which records the observation, links the copies that
+    /// shared the old bytes and invalidates inferences made on them. Its progress
+    /// counts every frame it reads. An interruption leaves the unread frames marked
+    /// pending, and the next scan resumes them: a frame already verified since the
+    /// run began is kept unless a scan found it Missing or Unreadable since, one
+    /// verified earlier is read again, and a verification begun after a scan of the
+    /// whole location ended the run reads every frame afresh. The mark lives only
+    /// for this operation.
+    ///
+    /// The frames it will read are marked pending, and the run begun, in the
+    /// transaction that follows the begin, before any file is read: a scan lost
+    /// before its first batch commits still leaves them owed to the next one. A
+    /// location that is not available is armed by its first readable pass instead.
     ///
     /// # Errors
-    /// `InvalidInput` for the root scope or an escaping path.
-    pub async fn retry_scope(&self, location_id: Uuid, scope: NativePath) -> Result<ScanOperation> {
-        if components(&scope).is_empty() {
-            return Err(LibraryError::InvalidInput(
-                "retry needs a subtree; scan the whole location instead".into(),
-            ));
+    /// As [`Self::begin_scan`].
+    pub async fn begin_content_verify_scan(
+        &self,
+        location_id: Uuid,
+        scope: Option<NativePath>,
+    ) -> Result<ScanOperation> {
+        let operation = self.begin_scan(location_id, scope).await?;
+        self.marks().entry(operation.id).or_default().verify_content = true;
+        match self.arm_verify_scan(operation.id, location_id).await {
+            Ok(armed) => Ok(armed),
+            Err(error) => {
+                let _ = self.abort_scan(operation.id, ScanState::Failed, &error.to_string()).await;
+                self.end_scan_marks(operation.id);
+                Err(error)
+            }
         }
+    }
+
+    async fn arm_verify_scan(
+        &self,
+        operation_id: Uuid,
+        location_id: Uuid,
+    ) -> Result<ScanOperation> {
+        Ok(write_txn!(self, |conn| {
+            let location = load_location(conn, location_id).await?;
+            if location.availability == Availability::Available {
+                let op = load_operation_row(conn, operation_id).await?;
+                if let Some(counts) = arm_verification(conn, &op, true).await? {
+                    self.record_counts(op.id, counts);
+                }
+            }
+            load_operation(conn, operation_id).await?
+        }))
+    }
+
+    /// Let the operation's content hashing stop between files once `canceled` is
+    /// set, so a cancellation does not wait for the rest of a batch to be read.
+    /// The binding ends with the operation.
+    pub fn watch_cancel(&self, operation_id: Uuid, canceled: Arc<AtomicBool>) {
+        self.marks().entry(operation_id).or_default().canceled = Some(canceled);
+    }
+
+    fn marks(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, ScanMarks>> {
+        self.content_verify.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn verifies_content(&self, operation_id: Uuid) -> bool {
+        self.marks().get(&operation_id).is_some_and(|marks| marks.verify_content)
+    }
+
+    fn cancel_flag(&self, operation_id: Uuid) -> Option<Arc<AtomicBool>> {
+        self.marks().get(&operation_id).and_then(|marks| marks.canceled.clone())
+    }
+
+    /// The frames the operation's progress counts. An arm or batch whose
+    /// transaction rolls back leaves them as they were; the arm then runs again.
+    fn record_counts(&self, operation_id: Uuid, counts: RunCounts) {
+        self.marks().entry(operation_id).or_default().counts = counts;
+    }
+
+    /// shortcut: held in memory with the other scan marks, so a catalog reopened
+    /// mid-scan revokes no keep and may count a return twice (never another
+    /// frame's keep); persist it if a scan ever outlives its catalog.
+    fn run_counts(&self, operation_id: Uuid) -> RunCounts {
+        self.marks().get(&operation_id).map(|marks| marks.counts.clone()).unwrap_or_default()
+    }
+
+    /// The operation reached a terminal state: its marks end.
+    fn end_scan_marks(&self, operation_id: Uuid) {
+        self.marks().remove(&operation_id);
+    }
+
+    /// Record a new scan of a failed scope; uncertain scopes never imply Missing.
+    /// The root is a valid scope: a full scan a restart stopped retries it whole
+    /// (spec 063 FR-039).
+    ///
+    /// # Errors
+    /// As [`Self::begin_scan`]: `InvalidInput` for an escaping path or a running scan.
+    pub async fn retry_scope(&self, location_id: Uuid, scope: NativePath) -> Result<ScanOperation> {
         self.begin_scan(location_id, Some(scope)).await
     }
 
@@ -1121,8 +1299,13 @@ impl Catalog {
             drop(writer);
             return Err(scoped(error, location.path, Some(location.id)));
         }
-        arm_verification(&mut txn, &op).await?;
-        let changed = observe_batch(&mut txn, &op, &location, &files, &issues, &digests).await?;
+        let mut counts = match arm_verification(&mut txn, &op, self.verifies_content(op.id)).await?
+        {
+            Some(armed) => armed,
+            None => self.run_counts(op.id),
+        };
+        let changed =
+            observe_batch(&mut txn, &op, &location, &files, &issues, &digests, &mut counts).await?;
         let recorded = load_operation_row(&mut txn, op.id).await?.progress;
         record_progress(&mut txn, op.id, &walked_progress(&recorded, &batch.progress)).await?;
         regroup(&mut txn, &changed.regroup, &changed.before, &mut grouping, Cause::Scan(op.id))
@@ -1132,6 +1315,7 @@ impl Catalog {
         let status = load_operation(&mut txn, op.id).await?;
         txn.commit().await?;
         drop(writer);
+        self.record_counts(op.id, counts);
         Ok(status)
     }
 
@@ -1180,20 +1364,27 @@ impl Catalog {
         });
         let outcome = match verified {
             Ok(proven) => {
-                let finish =
-                    FinishInput { observation, pending: &pending, digests: &digests, proven };
+                let finish = FinishInput {
+                    observation,
+                    pending: &pending,
+                    digests: &digests,
+                    verify_content: self.verifies_content(op.id),
+                    counts: self.run_counts(op.id),
+                    proven,
+                };
                 finish_verified(&mut txn, &op, &location, finish, &mut grouping).await?;
                 Ok(())
             }
             Err(error) => {
                 downgrade(&mut txn, &op, &location, &error).await?;
-                finish_unverified(&mut txn, &op, observation).await?;
+                finish_unverified(&mut txn, &op, observation, &self.run_counts(op.id)).await?;
                 Err(scoped(error, location.path.clone(), Some(location.id)))
             }
         };
         let status = load_operation(&mut txn, op.id).await?;
         txn.commit().await?;
         drop(writer);
+        self.end_scan_marks(op.id);
         outcome.map(|()| status)
     }
 
@@ -1218,6 +1409,7 @@ impl Catalog {
             ));
         }
         let reason = valid_reason(reason)?;
+        let counts = self.run_counts(operation_id);
         let operation = write_txn!(self, |conn| {
             let op = load_operation_row(conn, operation_id).await?;
             require_running(&op)?;
@@ -1229,9 +1421,11 @@ impl Catalog {
             add_issue(conn, op.id, &op.scope, reason, availability, ScanIssueKind::Note).await?;
             let mut incomplete = op.incomplete.clone();
             push_unique(&mut incomplete, op.scope.clone());
-            finalize_operation(conn, op.id, state, &op.progress, &[], &incomplete).await?;
+            let progress = uncount_departed(conn, &counts, op.progress.clone()).await?;
+            finalize_operation(conn, op.id, state, &progress, &[], &incomplete).await?;
             load_operation(conn, op.id).await?
         });
+        self.end_scan_marks(operation_id);
         Ok(operation)
     }
 
@@ -1273,6 +1467,7 @@ impl Catalog {
         let op = load_operation_row(&mut conn, operation_id).await?;
         let location = load_location(&mut conn, op.location_id).await?;
         let run = rehash_run(&mut conn, &op).await?;
+        let verify = self.verifies_content(operation_id);
         let mut work = Vec::new();
         for file in files.iter().copied() {
             let matched =
@@ -1281,10 +1476,19 @@ impl Catalog {
             let AssetMatch::Existing(asset) = &matched else {
                 continue;
             };
+            // Another volume is a recorded issue of the observation, not a read.
+            if !same_volume(&file.fingerprint.identity.volume, &location.identity.volume) {
+                continue;
+            }
             let trashed = asset.availability == Availability::Trashed;
+            let returning = restore_needs_read(asset);
             let rehash = !trashed
-                && (asset.quality != Quality::Unreviewed || aliased_copy(&mut conn, asset).await?);
+                && (asset.quality != Quality::Unreviewed
+                    || asset.verification_pending
+                    || (verify && asset.fingerprint.content_sha256.is_some())
+                    || aliased_copy(&mut conn, asset).await?);
             if trashed
+                || returning
                 || (rehash && !(rehash_kept(asset, run) && unchanged_observation(asset, file)))
             {
                 let key = path_key(&file.relative_path);
@@ -1296,21 +1500,22 @@ impl Catalog {
             return Ok(HashMap::new());
         }
         let root = SourceRoot::new(location)?;
+        let canceled = self.cancel_flag(operation_id);
         blocking(move || {
-            Ok(work
-                .into_iter()
-                .map(|(key, relative, fingerprint)| {
-                    let digest = relative.relative_path().and_then(|relative| {
-                        hash_contained(
-                            &root,
-                            &relative,
-                            fingerprint.size_bytes,
-                            fingerprint.modified_ns,
-                        )
-                    });
-                    (key, digest)
-                })
-                .collect())
+            let mut digests = HashMap::with_capacity(work.len());
+            for (key, relative, fingerprint) in work {
+                // Between files: the rest of a batch on a slow share is not read for a
+                // scan that was canceled. A file left unread records no digest, as an
+                // unreadable one does.
+                if canceled.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                    break;
+                }
+                let digest = relative
+                    .relative_path()
+                    .and_then(|relative| hash_observed(&root, &relative, &fingerprint));
+                digests.insert(key, digest);
+            }
+            Ok(digests)
         })
         .await
     }
@@ -1511,8 +1716,10 @@ impl Members {
             None
             | Some(
                 SessionFilter::NeedsTarget
+                | SessionFilter::NeedsReview
                 | SessionFilter::NotInAnyProject
-                | SessionFilter::NeedsCalibration,
+                | SessionFilter::NeedsCalibration
+                | SessionFilter::Duplicates,
             ) => Self::Live,
             Some(SessionFilter::Trashed) => Self::Trashed,
         }
@@ -1698,9 +1905,22 @@ impl Catalog {
                     "confirmation expectations differ from the reviewed preview".into(),
                 ));
             }
+            let revisions = project_revisions(conn).await?;
             let outcome =
                 correct_in_txn(conn, expected, &preview.corrections, &mut grouping, correction_id)
                     .await?;
+            if let Some(project) = changed_project(
+                &preview.proposal.project_consequences,
+                &outcome.project_consequences,
+            ) {
+                // The revision before the refused carry, not the one it bumped.
+                let current = revisions.get(&project).copied().unwrap_or_default();
+                return Err(LibraryError::Conflict {
+                    id: project,
+                    current,
+                    successors: Vec::new(),
+                });
+            }
             sqlx::query(
                 "UPDATE correction_previews SET state = 'confirmed', correction_id = ?1, \
                  confirmed_at = ?2 WHERE id = ?3 AND state = 'pending'",
@@ -2149,6 +2369,7 @@ impl Catalog {
                     provenance: Provenance::Inferred { rule: ASSESSMENT_CONFLICT_RULE.into() },
                     observation_basis: member_basis(conn, session_id).await?,
                     decision_revision: row.session.decision_revision,
+                    recorded: None,
                 };
                 upsert_association(conn, &association, &now()?).await?;
                 Some(association)
@@ -2864,7 +3085,7 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
                 return Err(LibraryError::InvalidInput("catalog has no schema version".into()));
             }
             Some(version) if (UPGRADE_FROM..SCHEMA_VERSION).contains(&version) => {
-                // One step at a time, before this version's DDL: each step
+                // One version at a time, before this version's DDL: each step
                 // brings its own DDL and records the version it reached.
                 for from in version..SCHEMA_VERSION {
                     upgrade_step(&mut txn, from).await?;
@@ -2878,6 +3099,7 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
             Some(_) => {}
         }
     }
+    settings_activity::activity_records_upgrade(&mut txn).await?;
     sqlx::raw_sql(SCHEMA).execute(&mut *txn).await?;
     if fresh {
         plan_criteria::seed_library(&mut txn, None).await?;
@@ -2903,10 +3125,16 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         30 => plan_criteria::upgrade_from_30(conn).await?,
         31 => planning::upgrade_from_31(conn).await?,
         32 => project_inputs::upgrade_from_32(conn).await?,
-        33 => session_edit::upgrade_from_33(conn).await?,
-        34 => rigs::cameras::upgrade_from_34(conn).await?,
-        35 => projects::upgrade_from_35(conn).await?,
-        36 => calibration::upgrade_history_actor(conn).await?,
+        33 => {
+            sqlx::query("ALTER TABLE associations ADD COLUMN recorded TEXT")
+                .execute(&mut *conn)
+                .await?;
+        }
+        34 => session_edit::upgrade_from_34(conn).await?,
+        35 => rigs::cameras::upgrade_from_35(conn).await?,
+        36 => projects::upgrade_from_36(conn).await?,
+        37 => calibration::upgrade_from_37(conn).await?,
+        38 => calibration::upgrade_from_38(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
@@ -3695,17 +3923,27 @@ async fn location_provisional(conn: &mut SqliteConnection, id: Uuid) -> Result<b
 /// decided live asset in its scope, and every live copy whose recorded digest
 /// carries a live decided copy's decision in another location.
 ///
-/// With none of the location's assets still verification pending, or once a
-/// scan of the whole location reached its end, a new run begins at the
+/// With no unfinished run (`unfinished_rehash`), a new run begins at the
 /// operation's start and marks each of them pending. Otherwise an interruption
 /// or unmount left the run unfinished and this operation resumes it
 /// (LIB-FR-19): an asset the run already rehashed is kept, and only the
 /// remaining ones are pending, so their count is what this scan sets out to
-/// hash. Each successful rehash clears the mark; a canceled scan or a failed
+/// hash. A resume with no remaining file reads nothing: trashing the last one
+/// does not finish the run, only a scan that reaches its end does. Each
+/// successful rehash clears the mark; a canceled scan or a failed
 /// rehash leaves it. Offline scans never get here, so offline inputs keep their
 /// last-observed quality. A Trashed frame is in the OS Trash, so it awaits no
 /// rehash (LIB-FR-18).
-async fn arm_verification(conn: &mut SqliteConnection, op: &OperationRow) -> Result<()> {
+///
+/// A content-verify scan (`verify_content`) also counts and marks every unreviewed
+/// frame with a bound digest, so its progress and an interrupted run's resume
+/// cover the reads it makes. A frame still marked pending from an interrupted
+/// verification is part of any later scan's run, ordinary or not.
+async fn arm_verification(
+    conn: &mut SqliteConnection,
+    op: &OperationRow,
+    verify_content: bool,
+) -> Result<Option<RunCounts>> {
     let armed = sqlx::query(
         "UPDATE scan_operations SET verification_armed = 1 WHERE id = ?1 AND verification_armed = 0",
     )
@@ -3714,7 +3952,7 @@ async fn arm_verification(conn: &mut SqliteConnection, op: &OperationRow) -> Res
     .await?
     .rows_affected();
     if armed == 0 {
-        return Ok(());
+        return Ok(None);
     }
     let run = unfinished_rehash(conn, op.location_id).await?;
     if run.is_none() {
@@ -3726,10 +3964,11 @@ async fn arm_verification(conn: &mut SqliteConnection, op: &OperationRow) -> Res
     }
     let key = path_key(&op.scope);
     let rows = sqlx::query(
-        "SELECT a.id, a.path_key, a.content_sha256, a.verification_pending, a.last_verified_at \
+        "SELECT a.id, a.path_key, a.content_sha256, a.verification_pending, a.last_verified_at, \
+         a.availability \
          FROM live_assets a WHERE a.location_id = ?1 \
          AND a.availability <> 'missing' AND substr(a.path_key, 1, ?2) = ?3 \
-         AND (a.quality <> 'unreviewed' OR (a.content_sha256 IS NOT NULL AND (EXISTS ( \
+         AND (a.quality <> 'unreviewed' OR a.verification_pending = 1 OR (a.content_sha256 IS NOT NULL AND (?4 = 1 OR EXISTS ( \
              SELECT 1 FROM live_assets d WHERE d.content_sha256 = a.content_sha256 \
              AND d.location_id <> a.location_id) \
              OR EXISTS (SELECT 1 FROM copy_links k JOIN live_assets r ON r.id = k.right_id \
@@ -3740,10 +3979,12 @@ async fn arm_verification(conn: &mut SqliteConnection, op: &OperationRow) -> Res
     .bind(op.location_id.to_string())
     .bind(i64::try_from(key.len()).map_err(|_| LibraryError::InvalidInput("path too long".into()))?)
     .bind(key)
+    .bind(i64::from(verify_content))
     .fetch_all(&mut *conn)
     .await?;
     let mut progress =
         ScanProgress { rehash_total: 0, rehashed: 0, rehash_kept: 0, ..op.progress.clone() };
+    let mut counts = RunCounts::default();
     for row in &rows {
         if !within(&path_from_key(&row.try_get::<Vec<u8>, _>("path_key")?)?, &op.scope) {
             continue;
@@ -3751,37 +3992,38 @@ async fn arm_verification(conn: &mut SqliteConnection, op: &OperationRow) -> Res
         let pending = row.try_get::<i64, _>("verification_pending")? == 1;
         let digest: Option<String> = row.try_get("content_sha256")?;
         let verified_at: Option<String> = row.try_get("last_verified_at")?;
-        if !pending && digest.is_some() && verified_since(verified_at.as_deref(), run) {
+        let stored: Availability = from_text(&row.try_get::<String, _>("availability")?)?;
+        let verified = verified_since(verified_at.as_deref(), run);
+        let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
+        // Provisional: a read of this scan revokes it (`revoke_keep`).
+        if rehash_arm(pending, digest.is_some(), stored, verified) == RehashArm::Kept {
             progress.rehash_kept += 1;
+            counts.kept.insert(id);
             continue;
         }
         progress.rehash_total += 1;
+        counts.owed.insert(id);
         if !pending {
             sqlx::query("UPDATE assets SET verification_pending = 1 WHERE id = ?1")
-                .bind(row.try_get::<String, _>("id")?)
+                .bind(id.to_string())
                 .execute(&mut *conn)
                 .await?;
         }
     }
-    record_progress(conn, op.id, &progress).await
+    record_progress(conn, op.id, &progress).await?;
+    Ok(Some(counts))
 }
 
-/// When the location's unfinished rehash run began: some of its assets are still
-/// verification pending since then, and no scan of the whole location reached
-/// its end since (LIB-FR-19).
+/// When the location's unfinished rehash run began: a scan began or resumed it
+/// and no scan has finished it since (`end_rehash_run`). Whether any asset is
+/// still pending does not decide it: a remaining file trashed or read before a
+/// cancel leaves the run unfinished, so its completed hashes stay kept
+/// (LIB-FR-19, LIB-AC-20).
 async fn unfinished_rehash(
     conn: &mut SqliteConnection,
     location_id: Uuid,
 ) -> Result<Option<time::OffsetDateTime>> {
-    let pending: bool = sqlx::query_scalar(PENDING_IN_LOCATION)
-        .bind(location_id.to_string())
-        .fetch_one(&mut *conn)
-        .await?;
-    if pending {
-        rehash_started_at(conn, location_id).await
-    } else {
-        Ok(None)
-    }
+    rehash_started_at(conn, location_id).await
 }
 
 /// When the location's latest rehash run began.
@@ -3797,19 +4039,29 @@ async fn rehash_started_at(
     Ok(started.as_deref().and_then(instant))
 }
 
-/// End the location's rehash run once a scan of its whole scope reached its end
-/// (Completed or Partial). A decided frame it could not hash stays pending, but
-/// the next scan begins a new run that rechecks every decided frame instead of
-/// keeping this run's rehashes (D19). Only a canceled, failed or root-lost scan,
-/// or a scan of a subtree, leaves the run for the next scan to resume
-/// (LIB-FR-19).
+/// End the location's rehash run once a scan reached its end (Completed or
+/// Partial) over the whole location, or over a subtree with none of the
+/// location's assets left pending. A decided frame it could not hash stays
+/// pending, but the next scan begins a new run that rechecks every decided frame
+/// instead of keeping this run's rehashes (D19). A canceled, failed or root-lost
+/// scan, or a subtree scan that leaves files pending elsewhere, leaves the run
+/// for the next scan to resume (LIB-FR-19).
 async fn end_rehash_run(
     conn: &mut SqliteConnection,
     op: &OperationRow,
     terminal: bool,
 ) -> Result<()> {
-    if !terminal || !components(&op.scope).is_empty() {
+    if !terminal {
         return Ok(());
+    }
+    if !components(&op.scope).is_empty() {
+        let pending: bool = sqlx::query_scalar(PENDING_IN_LOCATION)
+            .bind(op.location_id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+        if pending {
+            return Ok(());
+        }
     }
     sqlx::query("UPDATE locations SET rehash_started_at = NULL WHERE id = ?1")
         .bind(op.location_id.to_string())
@@ -3848,11 +4100,79 @@ async fn rehash_run(
 
 /// A rehash the current run already completed (LIB-FR-19): the asset is no longer
 /// pending and its digest was verified since the run began, so its bytes are not
-/// hashed again while its observation is unchanged.
+/// hashed again while its observation is unchanged. A frame `restore_needs_read`
+/// holds never keeps it: its return is a read.
 fn rehash_kept(asset: &Asset, run: Option<time::OffsetDateTime>) -> bool {
-    !asset.verification_pending
+    !restore_needs_read(asset)
+        && !asset.verification_pending
         && asset.fingerprint.content_sha256.is_some()
         && verified_since(asset.last_verified_at.as_deref(), run)
+}
+
+/// INVARIANT (restore): a frame that holds a bound digest and whose stored item
+/// state is Missing, Unreadable or in an identity conflict becomes Available only with a
+/// digest a scan read from its current bytes after that finding. Without that
+/// read it keeps its state, and the scan records an issue on its path and leaves
+/// that scope incomplete. Matching stats and a verification made before the
+/// finding never stand in for the read, whatever the scan's kind (ordinary,
+/// content-verify, retry), how an earlier one ended (canceled, resumed) or
+/// whether the location was Offline in between.
+///
+/// This is the one predicate: `decided_digests` reads every frame it holds,
+/// `rehash_kept` never keeps one, `rehash_arm` never counts one kept, and
+/// `refresh_asset`, the only scan write of `availability = 'available'`, refuses
+/// one without a digest. It reads the item's stored state (`scan_asset_from_row`),
+/// never the state reads report: until a batch marks a remounted location
+/// observed it still reads Offline, which would mask the finding.
+///
+/// Offline is the location's absence, not evidence about an item: it neither
+/// sets nor clears the hold. A frame the location took Offline as Available
+/// keeps its identity and a rehash the run completed across the remount
+/// (LIB-FR-19), on the same stats any ordinary scan trusts; only a read proves
+/// its bytes. A Trashed frame has the stricter rule of `observe_trashed`: any
+/// return needs a read. A frame with no bound digest claims nothing about its
+/// bytes and returns on its stats.
+fn restore_needs_read(asset: &Asset) -> bool {
+    held_for_read(asset.availability, asset.fingerprint.content_sha256.is_some())
+}
+
+/// The restore predicate over a stored item state and whether a digest is bound.
+fn held_for_read(stored: Availability, digest_bound: bool) -> bool {
+    digest_bound
+        && matches!(
+            stored,
+            Availability::Missing | Availability::Unreadable | Availability::IdentityConflict
+        )
+}
+
+/// How a rehash run's arm counts one frame it covers (`RunCounts`). A frame is
+/// never both kept and read.
+///
+/// A scan arms its frames before the walk observes them, so the arm's `Kept` is
+/// provisional: it stands for the bytes the run hashed. When the walk reads the
+/// frame anyway (its stats moved while the location was Offline or not, or it
+/// was put back from the Trash), the frame is a remaining file of the run, not a
+/// completed hash (LIB-FR-19, LIB-AC-20): `revoke_keep` makes it `Owed`, and its
+/// read counts once, as the rehash it settles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RehashArm {
+    /// Verified since the run began and not held by the restore predicate.
+    Kept,
+    /// Owed a read in this scan.
+    Owed,
+}
+
+fn rehash_arm(
+    pending: bool,
+    digest_bound: bool,
+    stored: Availability,
+    verified_since_run: bool,
+) -> RehashArm {
+    if !pending && digest_bound && verified_since_run && !held_for_read(stored, digest_bound) {
+        RehashArm::Kept
+    } else {
+        RehashArm::Owed
+    }
 }
 
 fn verified_since(verified_at: Option<&str>, run: Option<time::OffsetDateTime>) -> bool {
@@ -3886,7 +4206,10 @@ struct FinishInput<'a> {
     /// The observation's files and issues no batch of this operation applied.
     pending: &'a Pending<'a>,
     digests: &'a DigestMap,
-    /// Root folder identity proven by a remount-stable file id.
+    /// The operation also verifies the content of unreviewed frames with a bound digest.
+    verify_content: bool,
+    /// The frames the operation's progress counts (`ScanMarks::counts`).
+    counts: RunCounts,
     proven: bool,
 }
 
@@ -3956,7 +4279,8 @@ where
     G: Grouping,
 {
     let observation = input.observation;
-    arm_verification(conn, op).await?;
+    let mut counts =
+        arm_verification(conn, op, input.verify_content).await?.unwrap_or(input.counts);
     let changed = observe_batch(
         conn,
         op,
@@ -3964,6 +4288,7 @@ where
         &input.pending.files,
         &input.pending.issues,
         input.digests,
+        &mut counts,
     )
     .await?;
     regroup(conn, &changed.regroup, &changed.before, grouping, Cause::Scan(op.id)).await?;
@@ -4002,14 +4327,61 @@ where
         }
         other => other,
     };
+    finalize_with_progress(conn, &op, observation, &counts, state, &complete, &incomplete).await
+}
+
+/// Finalize with the scan's final progress: the walk's counts plus its own
+/// hashing (`walked_progress`), less the frames it ends Trashed or Missing.
+async fn finalize_with_progress(
+    conn: &mut SqliteConnection,
+    op: &OperationRow,
+    observation: &ScanObservation,
+    counts: &RunCounts,
+    state: ScanState,
+    complete: &[NativePath],
+    incomplete: &[NativePath],
+) -> Result<()> {
     let progress = walked_progress(&op.progress, &observation.progress);
-    finalize_operation(conn, op.id, state, &progress, &complete, &incomplete).await
+    let progress = uncount_departed(conn, counts, progress).await?;
+    finalize_operation(conn, op.id, state, &progress, complete, incomplete).await
+}
+
+/// Drop from the scan's counts every frame it ends Trashed or Missing: every
+/// query and total excludes a Trashed frame (LIB-FR-18), so a frame trashed
+/// mid-scan is neither owed nor kept, and a frame the scan marks Missing has no
+/// bytes left to hash. Counts a reopened catalog lost (`run_counts`) drop
+/// nothing.
+async fn uncount_departed(
+    conn: &mut SqliteConnection,
+    counts: &RunCounts,
+    mut progress: ScanProgress,
+) -> Result<ScanProgress> {
+    for id in counts.owed.union(&counts.kept) {
+        let availability: String =
+            sqlx::query_scalar("SELECT availability FROM assets WHERE id = ?1")
+                .bind(id.to_string())
+                .fetch_one(&mut *conn)
+                .await?;
+        if !matches!(from_text(&availability)?, Availability::Trashed | Availability::Missing) {
+            continue;
+        }
+        let drop = |count: &mut u64, set: &HashSet<Uuid>| {
+            if set.contains(id) {
+                *count = count.saturating_sub(1);
+            }
+        };
+        drop(&mut progress.rehash_total, &counts.owed);
+        drop(&mut progress.rehashed, &counts.read);
+        drop(&mut progress.rehash_kept, &counts.kept);
+    }
+    Ok(progress)
 }
 
 async fn finish_unverified(
     conn: &mut SqliteConnection,
     op: &OperationRow,
     observation: &ScanObservation,
+    counts: &RunCounts,
 ) -> Result<()> {
     let op = load_operation_row(conn, op.id).await?;
     let mut incomplete = op.incomplete.clone();
@@ -4021,8 +4393,7 @@ async fn finish_unverified(
         ScanState::Completed | ScanState::Partial => ScanState::Partial,
         other => other,
     };
-    let progress = walked_progress(&op.progress, &observation.progress);
-    finalize_operation(conn, op.id, state, &progress, &[], &incomplete).await
+    finalize_with_progress(conn, &op, observation, counts, state, &[], &incomplete).await
 }
 
 /// The walk's counts plus the hashing this operation recorded itself: duplicate
@@ -4081,24 +4452,29 @@ async fn observe_batch(
     files: &[&ScanFile],
     issues: &[&ScanIssue],
     digests: &DigestMap,
+    counts: &mut RunCounts,
 ) -> Result<BatchChanges> {
     let observed_at = now()?;
     // Runs after `arm_verification`, so the operation has begun or resumed its run.
     let run = rehash_started_at(conn, op.location_id).await?;
     let mut changed = BatchChanges::default();
     for file in files.iter().copied() {
-        match digests.get(&path_key(&file.relative_path)) {
+        let read = digests.get(&path_key(&file.relative_path));
+        if read.is_some() {
+            revoke_keep(conn, op, location, file, counts).await?;
+        }
+        match read {
             Some(Err(error)) => {
                 let issue = ScanIssue {
                     relative_path: file.relative_path.clone(),
-                    reason: format!("reviewed frame could not be content-verified: {error}"),
+                    reason: format!("frame could not be content-verified: {error}"),
                     availability: Availability::Unreadable,
                 };
                 record_issue(conn, op, &issue).await?;
             }
             digest => {
                 let digest = digest.and_then(|digest| digest.as_ref().ok()).cloned();
-                let observed = ObservedFile { file, digest, run };
+                let observed = ObservedFile { file, digest, run, counts: &mut *counts };
                 match observe_file(conn, op, location, observed, &observed_at).await? {
                     Change::Unchanged => {}
                     Change::Inserted(id) => {
@@ -4128,6 +4504,7 @@ struct ObservedFile<'a> {
     digest: Option<String>,
     /// When the rehash run this operation takes part in began.
     run: Option<time::OffsetDateTime>,
+    counts: &'a mut RunCounts,
 }
 
 enum Change {
@@ -4151,6 +4528,43 @@ struct BatchChanges {
     evidence: BTreeSet<Uuid>,
     /// The `regroup` assets as they were before the batch.
     before: BTreeMap<Uuid, Asset>,
+}
+
+/// The walk reads a frame (`decided_digests` put it in its work). A keep the arm
+/// counted for it stood for the bytes the run hashed, and a frame read is never
+/// also kept: its stats moved or it came back from the Trash, so it is a remaining
+/// file of the run (LIB-FR-19). It becomes owed, and the read that follows settles
+/// it once in `clear_verified`; a failed read leaves it owed. Only a frame of
+/// `counts.kept` gives up a keep, so a frame the arm left out (Trashed, Missing,
+/// outside the filter) never takes another frame's.
+async fn revoke_keep(
+    conn: &mut SqliteConnection,
+    op: &OperationRow,
+    location: &Location,
+    file: &ScanFile,
+    counts: &mut RunCounts,
+) -> Result<()> {
+    let matched = find_asset(conn, location, &file.relative_path, &file.fingerprint, op.id).await?;
+    let AssetMatch::Existing(stored) = matched else {
+        return Ok(());
+    };
+    if !counts.kept.remove(&stored.id) {
+        return Ok(());
+    }
+    counts.owed.insert(stored.id);
+    sqlx::query("UPDATE assets SET verification_pending = 1 WHERE id = ?1")
+        .bind(stored.id.to_string())
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "UPDATE scan_operations SET progress = json_set(progress, '$.rehashKept', \
+         max(coalesce(json_extract(progress, '$.rehashKept'), 0) - 1, 0), '$.rehashTotal', \
+         coalesce(json_extract(progress, '$.rehashTotal'), 0) + 1) WHERE id = ?1",
+    )
+    .bind(op.id.to_string())
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 async fn observe_file(
@@ -4184,7 +4598,8 @@ async fn observe_file(
     fingerprint.content_sha256 = observed.digest;
     match find_asset(conn, location, &file.relative_path, &fingerprint, op.id).await? {
         AssetMatch::Existing(stored) if stored.availability == Availability::Trashed => {
-            observe_trashed(conn, op, *stored, file, fingerprint, observed_at).await
+            observe_trashed(conn, op, *stored, file, fingerprint, observed_at, observed.counts)
+                .await
         }
         // A rehash the resumed run already completed stands for these unchanged
         // bytes: they are not hashed again (LIB-FR-19).
@@ -4193,10 +4608,13 @@ async fn observe_file(
                 && rehash_kept(&stored, observed.run)
                 && unchanged_observation(&stored, file) =>
         {
-            refresh_asset(conn, op, &stored, file, fingerprint, observed_at).await
+            refresh_asset(conn, op, &stored, file, fingerprint, observed_at, observed.counts).await
         }
+        // A frame `restore_needs_read` holds is refused by `refresh_asset` instead.
         AssetMatch::Existing(stored)
-            if stored.quality != Quality::Unreviewed && fingerprint.content_sha256.is_none() =>
+            if stored.quality != Quality::Unreviewed
+                && fingerprint.content_sha256.is_none()
+                && !restore_needs_read(&stored) =>
         {
             let issue = ScanIssue {
                 relative_path: file.relative_path.clone(),
@@ -4207,7 +4625,7 @@ async fn observe_file(
             Ok(Change::Unchanged)
         }
         AssetMatch::Existing(stored) => {
-            refresh_asset(conn, op, &stored, file, fingerprint, observed_at).await
+            refresh_asset(conn, op, &stored, file, fingerprint, observed_at, observed.counts).await
         }
         AssetMatch::Unproven(candidates) => {
             let reason = "path is a case/normalization variant of a catalog record \
@@ -4252,6 +4670,7 @@ async fn observe_trashed(
     file: &ScanFile,
     fingerprint: ObservationFingerprint,
     observed_at: &str,
+    counts: &mut RunCounts,
 ) -> Result<Change> {
     if fingerprint.content_sha256.is_none() {
         let issue = ScanIssue {
@@ -4267,7 +4686,7 @@ async fn observe_trashed(
     }
     trash::close_episode(conn, stored.id, observed_at).await?;
     // The session holding the record regains a live member either way.
-    match refresh_asset(conn, op, &stored, file, fingerprint, observed_at).await? {
+    match refresh_asset(conn, op, &stored, file, fingerprint, observed_at, counts).await? {
         Change::Unchanged => Ok(Change::Refreshed { id: stored.id, regroup: None }),
         changed => Ok(changed),
     }
@@ -4298,7 +4717,7 @@ async fn find_asset(
         .fetch_optional(&mut *conn)
         .await?;
     if let Some(row) = exact {
-        return asset_from_row(&row).map(|asset| AssetMatch::Existing(Box::new(asset)));
+        return scan_asset_from_row(&row).map(|asset| AssetMatch::Existing(Box::new(asset)));
     }
     let volume = &location.identity.volume;
     if volume.case != PathSensitivity::Insensitive
@@ -4318,7 +4737,7 @@ async fn find_asset(
     .await?;
     let mut variants = Vec::new();
     for row in &rows {
-        let asset = asset_from_row(row)?;
+        let asset = scan_asset_from_row(row)?;
         if asset.relative_path.same_on(path, volume) {
             variants.push(asset);
         }
@@ -4349,12 +4768,32 @@ async fn refresh_asset(
     file: &ScanFile,
     fingerprint: ObservationFingerprint,
     observed_at: &str,
+    counts: &mut RunCounts,
 ) -> Result<Change> {
+    // The restore invariant is enforced here, at the one scan write that makes a
+    // frame Available: a held frame whose bytes were not read keeps its state.
+    let returning = restore_needs_read(stored);
+    if returning && fingerprint.content_sha256.is_none() {
+        add_issue(
+            conn,
+            op.id,
+            &file.relative_path,
+            "returning frame was not content-verified in this scan",
+            Availability::Unreadable,
+            ScanIssueKind::Item,
+        )
+        .await?;
+        mark_scope_incomplete(conn, op.id, &file.relative_path).await?;
+        return Ok(Change::Unchanged);
+    }
+    // A return from a state the arm leaves out: held by the restore predicate,
+    // or put back from the Trash (LIB-FR-18).
+    let returned = returning || stored.availability == Availability::Trashed;
     let unchanged = fingerprint_matches(&stored.fingerprint, &fingerprint)
         && stored.format == file.format
         && stored.observed == file.metadata;
     if unchanged {
-        clear_verified(conn, op.id, stored.id, &fingerprint, observed_at).await?;
+        clear_verified(conn, op.id, stored.id, &fingerprint, observed_at, returned, counts).await?;
         let mut retained = stored.fingerprint.clone();
         if retained.content_sha256.is_none() {
             retained.content_sha256 = fingerprint.content_sha256;
@@ -4405,20 +4844,25 @@ async fn refresh_asset(
     .execute(&mut *conn)
     .await?;
     insert_observation(conn, stored.id, op.id, sequence, &fingerprint, file, observed_at).await?;
-    clear_verified(conn, op.id, stored.id, &fingerprint, observed_at).await?;
+    clear_verified(conn, op.id, stored.id, &fingerprint, observed_at, returned, counts).await?;
     let regroup = (effective != stored.effective).then(|| Box::new(stored.clone()));
     Ok(Change::Refreshed { id: stored.id, regroup })
 }
 
 /// A content digest taken in this scan finishes the asset's pending rehash and
-/// is its last completed verification. Each pending rehash it finishes counts in
-/// the operation's progress.
+/// is its last completed verification. A read that finishes a pending rehash or
+/// returns the frame (`returned`) counts once in `rehashed`. It counts in
+/// `rehash_total` too only when the scan had not counted the frame owed yet
+/// (`RunCounts::owed`): a return the arm left out, Missing or Trashed, and not a
+/// frame the arm counted owed and that was trashed and put back before the walk.
 async fn clear_verified(
     conn: &mut SqliteConnection,
     operation_id: Uuid,
     id: Uuid,
     fingerprint: &ObservationFingerprint,
     verified_at: &str,
+    returned: bool,
+    counts: &mut RunCounts,
 ) -> Result<()> {
     if fingerprint.content_sha256.is_none() {
         return Ok(());
@@ -4438,15 +4882,23 @@ async fn clear_verified(
             .bind(id.to_string())
             .execute(&mut *conn)
             .await?;
-    } else {
-        sqlx::query(
-            "UPDATE scan_operations SET progress = json_set(progress, '$.rehashed', \
-             coalesce(json_extract(progress, '$.rehashed'), 0) + 1) WHERE id = ?1",
-        )
-        .bind(operation_id.to_string())
-        .execute(&mut *conn)
-        .await?;
     }
+    if finished == 0 && !returned {
+        return Ok(());
+    }
+    // A pending frame was counted owed when it was marked, by this scan's arm or
+    // revoke or, after a reopen lost `counts`, by the arm that marked it.
+    let newly_owed = counts.owed.insert(id) && finished == 0;
+    counts.read.insert(id);
+    sqlx::query(
+        "UPDATE scan_operations SET progress = json_set(progress, '$.rehashTotal', \
+         coalesce(json_extract(progress, '$.rehashTotal'), 0) + ?2, '$.rehashed', \
+         coalesce(json_extract(progress, '$.rehashed'), 0) + 1) WHERE id = ?1",
+    )
+    .bind(operation_id.to_string())
+    .bind(i64::from(newly_owed))
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
@@ -4550,8 +5002,8 @@ async fn record_issue(
     mark_scope_incomplete(conn, op.id, &scope).await?;
     let key = path_key(&scope);
     let rows = sqlx::query(
-        "SELECT id, path_key FROM live_assets WHERE location_id = ?1 \
-         AND substr(path_key, 1, ?2) = ?3",
+        "SELECT id, path_key, availability, content_sha256 FROM live_assets \
+         WHERE location_id = ?1 AND substr(path_key, 1, ?2) = ?3",
     )
     .bind(op.location_id.to_string())
     .bind(i64::try_from(key.len()).map_err(|_| LibraryError::InvalidInput("path too long".into()))?)
@@ -4559,9 +5011,14 @@ async fn record_issue(
     .fetch_all(&mut *conn)
     .await?;
     let availability = to_text(&issue.availability)?;
+    let issue_holds = held_for_read(issue.availability, true);
     for row in &rows {
         let path = path_from_key(&row.try_get::<Vec<u8>, _>("path_key")?)?;
-        if within(&path, &scope) {
+        let stored: Availability = from_text(&row.try_get::<String, _>("availability")?)?;
+        let bound = row.try_get::<Option<String>, _>("content_sha256")?.is_some();
+        // An Offline root issue is the location's absence: it never clears the
+        // restore hold an item finding set (`restore_needs_read`).
+        if within(&path, &scope) && (issue_holds || !held_for_read(stored, bound)) {
             sqlx::query("UPDATE assets SET availability = ?1 WHERE id = ?2")
                 .bind(availability.as_str())
                 .bind(row.try_get::<String, _>("id")?)
@@ -4722,11 +5179,26 @@ async fn load_operation_issues(
 ) -> Result<ScanOperation> {
     let id = row.id;
     let rows = sqlx::query(
-        "SELECT path_key, reason, availability FROM scan_issues WHERE operation_id = ?1 ORDER BY id",
+        "SELECT path_key, reason, availability, kind FROM scan_issues WHERE operation_id = ?1 ORDER BY id",
     )
     .bind(id.to_string())
     .fetch_all(&mut *conn)
     .await?;
+    let mut interrupted_scope = None;
+    for issue in &rows {
+        let kind: ScanIssueKind = from_text(&issue.try_get::<String, _>("kind")?)?;
+        if kind == ScanIssueKind::Interrupted {
+            interrupted_scope = Some(path_from_key(&issue.try_get::<Vec<u8>, _>("path_key")?)?);
+            break;
+        }
+    }
+    // One Retry of the stopped scope must cover every incomplete scope; when one
+    // lies outside it (the location went offline mid-scan), retry the root.
+    if let Some(scope) = &interrupted_scope {
+        if row.incomplete.iter().any(|incomplete| !within(incomplete, scope)) {
+            interrupted_scope = Some(root_scope(scope));
+        }
+    }
     let issues = rows
         .iter()
         .map(|issue| {
@@ -4746,6 +5218,7 @@ async fn load_operation_issues(
         issues,
         complete_scopes: row.complete,
         incomplete_scopes: row.incomplete,
+        interrupted_scope,
         started_at: row.started_at,
         finished_at: row.finished_at,
     })
@@ -4857,8 +5330,14 @@ where
     let associations = load_associations(&mut tx, id).await?;
     let lineage = session_lineage(&mut tx, id).await?;
     let successors = successors_of(&mut tx, &row).await?;
+    let rig = sessions_browse::session_rig(&mut tx, id).await?;
+    let duplicates = storage_overview::session_duplicates(&mut tx, &[id]).await?.remove(&id);
+    let mut summary = view.summary(row, &assets, successors, Members::Live);
+    summary.rig = rig;
+    summary.duplicates = duplicates;
+    let full = view.full_copies();
+    view.fill_quality(&mut tx, &mut summary, &assets, Members::Live, &full).await?;
     tx.commit().await?;
-    let summary = view.summary(row, &assets, successors, Members::Live);
     Ok(SessionDetail { summary, assets, members, associations, lineage })
 }
 
@@ -5032,7 +5511,7 @@ async fn regroup<G>(
     before: &BTreeMap<Uuid, Asset>,
     grouping: &mut G,
     cause: Cause,
-) -> Result<Option<SessionLineage>>
+) -> Result<Option<Regrouped>>
 where
     G: Grouping,
 {
@@ -5081,6 +5560,13 @@ where
     let context =
         GroupContext { prior: &prior, old_session_of: &old_session_of, assets: &closure_assets };
     commit_plan(conn, plan, &context, cause).await
+}
+
+/// A regroup's lineage with what it did to the Projects holding the sessions
+/// it replaced.
+struct Regrouped {
+    lineage: SessionLineage,
+    consequences: Vec<ProjectConsequence>,
 }
 
 /// Every input asset must belong to exactly one candidate and nothing else,
@@ -5242,7 +5728,7 @@ async fn commit_plan(
     plan: GroupPlan,
     context: &GroupContext<'_>,
     cause: Cause,
-) -> Result<Option<SessionLineage>> {
+) -> Result<Option<Regrouped>> {
     for (id, candidate, _) in &plan.kept {
         // The framing's ordinal follows its anchor's capture order, which an
         // earlier framing arriving later moves on.
@@ -5301,8 +5787,8 @@ async fn commit_plan(
         grouping_revision,
     };
     insert_lineage(conn, &lineage, cause, &created_at).await?;
-    project_inputs::carry_regrouped(conn, &lineage).await?;
-    Ok(Some(lineage))
+    let consequences = project_inputs::carry_regrouped(conn, &lineage).await?;
+    Ok(Some(Regrouped { lineage, consequences }))
 }
 
 /// An asset moved when its capture key or its framing's anchor changed.
@@ -5341,6 +5827,7 @@ impl Inheritance<'_> {
     ) -> Option<Association> {
         let mut first: Option<&Association> = None;
         let mut shared = true;
+        let mut recorded_agrees = true;
         let mut user_decided = false;
         let mut values = BTreeSet::new();
         for asset in self.members {
@@ -5357,6 +5844,7 @@ impl Inheritance<'_> {
                     );
                     let first = *first.get_or_insert(association);
                     shared &= association.subject_id == first.subject_id;
+                    recorded_agrees &= association.recorded == first.recorded;
                 }
                 // A conflict still waiting for the user's review is carried
                 // forward with its values; it never dissolves into a fresh guess.
@@ -5384,6 +5872,9 @@ impl Inheritance<'_> {
                 session_id: self.session_id,
                 observation_basis,
                 decision_revision: 0,
+                // Predecessors that recorded different histories leave the
+                // merged session's history unknown.
+                recorded: if recorded_agrees { first.recorded.clone() } else { None },
                 ..first.clone()
             });
         }
@@ -5399,6 +5890,7 @@ impl Inheritance<'_> {
             provenance: Provenance::Inferred { rule: INHERITANCE_RULE.into() },
             observation_basis,
             decision_revision: 0,
+            recorded: None,
         })
     }
 }
@@ -5683,10 +6175,24 @@ async fn summarize_rows(
     }
     let sessions: Vec<Uuid> = rows.iter().map(|row| row.session.id).collect();
     let view = CaptureView::read(conn, &sessions, &all).await?;
+    let mut duplicates = match members {
+        Members::Live => storage_overview::session_duplicates(conn, &sessions).await?,
+        Members::Trashed => HashMap::new(),
+    };
     let mut summaries = Vec::with_capacity(rows.len());
+    // Quality and measurements read the copies' decisions and fingerprints.
+    let full: HashMap<Uuid, Asset> = load_copies::<Asset>(conn, &view.copy_ids())
+        .await?
+        .into_iter()
+        .map(|asset| (asset.id, asset))
+        .collect();
     for (row, span) in rows.into_iter().zip(spans) {
         let successors = successors_of(conn, &row).await?;
-        summaries.push(view.summary(row, &all[span], successors, members));
+        let mut summary = view.summary(row, &all[span.clone()], successors, members);
+        summary.rig = sessions_browse::session_rig(conn, summary.session.id).await?;
+        summary.duplicates = duplicates.remove(&summary.session.id);
+        view.fill_quality(conn, &mut summary, &all[span], members, &full).await?;
+        summaries.push(summary);
     }
     Ok(summaries)
 }
@@ -5863,6 +6369,17 @@ fn read_availability(row: &SqliteRow) -> Result<Availability> {
         (_, Availability::Available, stored) | (_, _, stored @ Availability::Missing) => stored,
         (_, location, _) => location,
     })
+}
+
+/// A copy as a scan judges it: with its stored item state instead of the state
+/// reads report. A scan's first batch marks a remounted location observed only
+/// after it decided which files to hash and restore, so until then the location
+/// still reads Offline, which masks an item a scan found Unreadable or in an
+/// identity conflict (the restore invariant at `restore_needs_read`).
+fn scan_asset_from_row(row: &SqliteRow) -> Result<Asset> {
+    let mut asset = asset_from_row(row)?;
+    asset.availability = from_text(&row.try_get::<String, _>("availability")?)?;
+    Ok(asset)
 }
 
 fn asset_from_row(row: &SqliteRow) -> Result<Asset> {
@@ -6140,8 +6657,12 @@ where
             before.insert(*asset_id, asset);
         }
     }
-    let lineage =
+    let regrouped =
         regroup(conn, &changed, &before, grouping, Cause::Correction(correction_id)).await?;
+    let (lineage, project_consequences) = match regrouped {
+        Some(Regrouped { lineage, consequences }) => (Some(lineage), consequences),
+        None => (None, Vec::new()),
+    };
     invalidate_inferences(conn, &changed).await?;
     let ids: BTreeSet<Uuid> = by_asset.keys().copied().collect();
     let assets = load_assets(conn, &ids).await?;
@@ -6152,7 +6673,53 @@ where
         Some(lineage) => load_sessions(conn, &lineage.predecessors).await?,
         None => Vec::new(),
     };
-    Ok(CorrectionOutcome { correction_id, assets, sessions, predecessors, lineage })
+    Ok(CorrectionOutcome {
+        correction_id,
+        assets,
+        sessions,
+        predecessors,
+        lineage,
+        project_consequences,
+    })
+}
+
+/// The committed revision of every Project, read before a correction's carry
+/// advances the ones it writes.
+async fn project_revisions(conn: &mut SqliteConnection) -> Result<BTreeMap<Uuid, Revision>> {
+    let rows = sqlx::query("SELECT id, revision FROM projects").fetch_all(&mut *conn).await?;
+    rows.iter()
+        .map(|row| {
+            Ok((parse_uuid(&row.try_get::<String, _>("id")?)?, revision(row.try_get("revision")?)?))
+        })
+        .collect()
+}
+
+/// The first Project whose reviewed consequence no longer holds, if any. Rows
+/// are matched by Project and replaced session, so an added or removed hold
+/// names the Project that gained or lost it. Session ids are new on every run,
+/// so a successor is compared by `successor_keys` (its frames and the place it
+/// takes); every other field is compared as reviewed.
+fn changed_project(
+    reviewed: &[ProjectConsequence],
+    current: &[ProjectConsequence],
+) -> Option<Uuid> {
+    let stable = |items: &[ProjectConsequence]| -> BTreeMap<(Uuid, Uuid), ProjectConsequence> {
+        items
+            .iter()
+            .cloned()
+            .map(|mut item| {
+                item.successor_session_ids.clear();
+                ((item.project_id, item.predecessor_session_id), item)
+            })
+            .collect()
+    };
+    let (reviewed, current) = (stable(reviewed), stable(current));
+    reviewed
+        .keys()
+        .chain(current.keys())
+        .filter(|key| reviewed.get(key) != current.get(key))
+        .min()
+        .map(|(project, _)| *project)
 }
 
 /// Inferred (non-Confirmed) associations of the current sessions holding changed
@@ -6371,6 +6938,8 @@ async fn upsert_target(
 }
 
 async fn load_target(conn: &mut SqliteConnection, id: Uuid) -> Result<TargetRecord> {
+    #[cfg(feature = "test-counters")]
+    test_pauses::target_read(id).await;
     let row = sqlx::query("SELECT * FROM targets WHERE id = ?1")
         .bind(id.to_string())
         .fetch_optional(&mut *conn)
@@ -6675,8 +7244,25 @@ async fn confirm_one(
     updated_at: &str,
 ) -> Result<Association> {
     let decision_revision = session.decision_revision + 1;
-    let evidence = load_association(conn, session.id, kind)
-        .await?
+    let prior = load_association(conn, session.id, kind).await?;
+    // The first confirmation keeps what was recorded before it; a later one
+    // keeps that snapshot rather than the user's own earlier choice.
+    let recorded = match &prior {
+        Some(prior) if prior.state == AssociationState::Confirmed => prior.recorded.clone(),
+        Some(prior) => Some(RecordedAssociation {
+            subject_id: prior.subject_id,
+            state: prior.state.clone(),
+            evidence: prior.evidence.clone(),
+            provenance: prior.provenance.clone(),
+        }),
+        None => Some(RecordedAssociation {
+            subject_id: None,
+            state: AssociationState::Unresolved,
+            evidence: Vec::new(),
+            provenance: Provenance::Inferred { rule: "none-recorded".into() },
+        }),
+    };
+    let evidence = prior
         .filter(|prior| prior.subject_id == Some(subject))
         .map(|prior| prior.evidence)
         .unwrap_or_default();
@@ -6689,6 +7275,7 @@ async fn confirm_one(
         provenance: Provenance::User,
         observation_basis: member_basis(conn, session.id).await?,
         decision_revision,
+        recorded,
     };
     upsert_association(conn, &association, updated_at).await?;
     if kind == AssociationKind::Equipment {
@@ -6775,6 +7362,7 @@ async fn record_suggestion(
         provenance: item.provenance.clone(),
         observation_basis: basis,
         decision_revision: row.session.decision_revision,
+        recorded: None,
     };
     upsert_association(conn, &association, updated_at).await?;
     Ok(association)
@@ -6792,12 +7380,13 @@ async fn upsert_association(
     };
     sqlx::query(
         "INSERT INTO associations (session_id, kind, target_id, equipment_id, state, evidence, \
-         provenance, observation_basis, decision_revision, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (session_id, kind) DO UPDATE \
+         provenance, observation_basis, decision_revision, updated_at, recorded) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT (session_id, kind) DO UPDATE \
          SET target_id = excluded.target_id, equipment_id = excluded.equipment_id, \
          state = excluded.state, evidence = excluded.evidence, provenance = excluded.provenance, \
          observation_basis = excluded.observation_basis, \
-         decision_revision = excluded.decision_revision, updated_at = excluded.updated_at",
+         decision_revision = excluded.decision_revision, updated_at = excluded.updated_at, \
+         recorded = excluded.recorded",
     )
     .bind(association.session_id.to_string())
     .bind(kind_text(association.kind))
@@ -6809,6 +7398,7 @@ async fn upsert_association(
     .bind(to_json(&association.observation_basis)?)
     .bind(db_revision(association.decision_revision)?)
     .bind(updated_at)
+    .bind(association.recorded.as_ref().map(to_json).transpose()?)
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -6829,6 +7419,11 @@ fn association_from_row(row: &SqliteRow) -> Result<Association> {
         provenance: from_json(&row.try_get::<String, _>("provenance")?)?,
         observation_basis: from_json(&row.try_get::<String, _>("observation_basis")?)?,
         decision_revision: revision(row.try_get("decision_revision")?)?,
+        recorded: row
+            .try_get::<Option<String>, _>("recorded")?
+            .as_deref()
+            .map(from_json)
+            .transpose()?,
     })
 }
 
@@ -6939,11 +7534,57 @@ impl<T: CaptureCopy> CaptureView<T> {
             successors,
             location_ids: location_ids.into_iter().collect(),
             session: row.session,
+            rig: None,
+            duplicates: None,
+            quality_counts: QualityCounts::default(),
+            measurements: SessionMeasurements::default(),
         }
+    }
+
+    /// Every copy the view read, across its captures.
+    fn copy_ids(&self) -> BTreeSet<Uuid> {
+        self.copies.values().flatten().map(CaptureCopy::id).collect()
+    }
+
+    /// A summary's quality counts and measurements over the copies it counts
+    /// as captures, each capture judged over all of its copies in `full`. The
+    /// browse rows and the session detail both read them here.
+    async fn fill_quality(
+        &self,
+        conn: &mut SqliteConnection,
+        summary: &mut SessionSummary,
+        assets: &[T],
+        members: Members,
+        full: &HashMap<Uuid, Asset>,
+    ) -> Result<()> {
+        let counted: Vec<&T> = assets
+            .iter()
+            .filter(|asset| asset.availability() != Availability::Retired && members.holds(*asset))
+            .collect();
+        summary.quality_counts = session_quality::quality_counts(counted.iter().map(|asset| {
+            let key = self.key(asset);
+            let copies: Vec<&Asset> = self
+                .copies
+                .get(key)
+                .into_iter()
+                .flatten()
+                .filter_map(|copy| full.get(&copy.id()))
+                .collect();
+            (key, capture_quality(&copies))
+        }));
+        let measured: Vec<&Asset> =
+            counted.iter().filter_map(|asset| full.get(&asset.id())).collect();
+        summary.measurements = session_quality::session_measurements(conn, &measured).await?;
+        Ok(())
     }
 }
 
 impl CaptureView {
+    /// Every copy the view read, by id.
+    fn full_copies(&self) -> HashMap<Uuid, Asset> {
+        self.copies.values().flatten().map(|copy| (copy.id, copy.clone())).collect()
+    }
+
     /// These assets grouped by logical capture.
     fn group<'a>(&self, assets: &'a [Asset]) -> BTreeMap<String, Vec<&'a Asset>> {
         let mut groups: BTreeMap<String, Vec<&Asset>> = BTreeMap::new();
@@ -7019,6 +7660,47 @@ fn capture_quality(copies: &[&Asset]) -> ApplicableQuality {
         }
         quality => quality,
     }
+}
+
+/// Each session's capture states over its live copies and over its Trashed
+/// ones, each capture judged as the session's members judge it (D16).
+async fn session_quality_states(
+    conn: &mut SqliteConnection,
+) -> Result<(HashMap<Uuid, HashSet<Quality>>, HashMap<Uuid, HashSet<Quality>>)> {
+    let rows = sqlx::query(
+        "SELECT id, session_id FROM assets WHERE session_id IS NOT NULL \
+         AND availability <> 'retired'",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut session_of = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
+        session_of.insert(id, parse_uuid(&row.try_get::<String, _>("session_id")?)?);
+    }
+    let ids: BTreeSet<Uuid> = session_of.keys().copied().collect();
+    let assets: Vec<Asset> = load_copies(conn, &ids).await?;
+    let (key_of, copies) = logical_captures(conn, &assets).await?;
+    let mut quality_of: HashMap<&str, ApplicableQuality> = HashMap::new();
+    let (mut live, mut trashed): (HashMap<Uuid, HashSet<Quality>>, HashMap<_, _>) =
+        (HashMap::new(), HashMap::new());
+    for asset in &assets {
+        let key = key_of.get(&asset.id).map_or("", String::as_str);
+        let quality = *quality_of.entry(key).or_insert_with(|| {
+            capture_quality(
+                &copies.get(key).map(|found| found.iter().collect::<Vec<_>>()).unwrap_or_default(),
+            )
+        });
+        let (Some(state), Some(session)) =
+            (session_quality::counted_state(quality), session_of.get(&asset.id))
+        else {
+            continue;
+        };
+        let held =
+            if asset.availability == Availability::Trashed { &mut trashed } else { &mut live };
+        held.entry(*session).or_default().insert(state);
+    }
+    Ok((live, trashed))
 }
 
 /// Each D16 copy query, read as full assets (`$full`) and as copy briefs
@@ -7929,6 +8611,29 @@ fn hash_contained(
     Ok(hex::encode(hasher.finalize()))
 }
 
+/// SHA-256 of the file a scan observed, read from one handle opened without
+/// following links: the handle must carry the observed volume, file id, size and
+/// nanosecond mtime before and after the read, and the folders above it must be
+/// unchanged. A file swapped in with the same stats between the walk and the open
+/// is refused as changed, so its digest is never taken for the observed file.
+fn hash_observed(
+    root: &SourceRoot,
+    relative: &Path,
+    observed: &ObservationFingerprint,
+) -> Result<String> {
+    let (mut file, chain) = open_contained(root, relative)?;
+    require_recorded_handle(root, relative, &file, observed)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(
+        &mut HashingReader { inner: &mut file, hasher: &mut hasher },
+        &mut std::io::sink(),
+    )
+    .map_err(|error| LibraryError::from_io(&root.path.join(relative), &error))?;
+    require_recorded_handle(root, relative, &file, observed)?;
+    chain.verify_unchanged()?;
+    Ok(hex::encode(hasher.finalize()))
+}
+
 /// SHA-256 of the `recorded` file below `root`, read from one handle opened
 /// without following links: the live root must be the registered volume and
 /// folder before and after the read, as `read_contained_source` checks it; the
@@ -8483,6 +9188,33 @@ mod tests {
 
     use super::*;
 
+    /// `rehash_arm` over every combination of its inputs: a frame the restore
+    /// predicate holds is never kept, and a settled frame the run verified is.
+    /// The walk's revocation of a keep is covered by `tests/content_verify_model.rs`.
+    #[test]
+    fn rehash_arm_never_keeps_a_held_frame() {
+        let states = [
+            Availability::Available,
+            Availability::Offline,
+            Availability::Missing,
+            Availability::Unreadable,
+            Availability::IdentityConflict,
+        ];
+        let mut cells = 0;
+        for stored in states {
+            for bits in 0..8 {
+                let (pending, bound, verified) = (bits & 1 == 1, bits & 2 == 2, bits & 4 == 4);
+                let armed = rehash_arm(pending, bound, stored, verified);
+                let settled = !pending && bound && verified;
+                let keepable = matches!(stored, Availability::Available | Availability::Offline);
+                let cell = format!("{stored:?} {pending} {bound} {verified}");
+                assert_eq!(armed == RehashArm::Kept, settled && keepable, "{cell}");
+                cells += 1;
+            }
+        }
+        assert_eq!(cells, 40);
+    }
+
     fn large_target() -> TargetCandidate {
         TargetCandidate {
             id: Uuid::new_v4(),
@@ -8794,7 +9526,7 @@ mod tests {
     }
 
     /// Two locations on their own volumes with `sessions` single-frame sessions each.
-    async fn indexed_catalog(dir: &Path, sessions: usize) -> Catalog {
+    pub async fn indexed_catalog(dir: &Path, sessions: usize) -> Catalog {
         let catalog = Catalog::open(&dir.join("catalog.sqlite")).await.unwrap();
         for index in 0..2 {
             let root = dir.join(format!("root{index}"));

@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! A camera's Mono or OSC kind and sensor geometry live on the camera (J15 S2,
-//! spec 072 PLAN-EQ-FR-02/05; astro_plan-p7vfk, schema version 35):
+//! spec 072 PLAN-EQ-FR-02/05; astro_plan-p7vfk, schema version 36):
 //! - a camera no rig mounts saves and reads them back after a reopen, and
 //!   refuses a zero, negative or non-finite value;
 //! - a rig whose latest version mounts the camera reads them from the camera,
 //!   and saving the rig's own values never changes the camera;
-//! - a version 34 catalog takes each value the rigs mounting the camera agree
+//! - a version 35 catalog takes each value the rigs mounting the camera agree
 //!   on, and leaves it unknown where they disagree or none has one.
 #![cfg(unix)]
 
@@ -184,7 +184,7 @@ async fn a_rig_reads_the_kind_and_sensor_of_the_camera_its_latest_version_mounts
         "the latest version's camera is the source"
     );
 
-    // A stored fallback no u32 holds (a version 34 rig could keep one) is
+    // A stored fallback no u32 holds (a version 35 rig could keep one) is
     // kept as it is, never read back: renaming the rig still saves.
     let mut conn = raw(&fx.db).await;
     exec(
@@ -206,7 +206,7 @@ async fn a_rig_reads_the_kind_and_sensor_of_the_camera_its_latest_version_mounts
     conn.close().await.unwrap();
 }
 
-// ── Version 33 upgrade ───────────────────────────────────────────────────────
+// ── Version 36 upgrade ───────────────────────────────────────────────────────
 
 const AT: &str = "2026-01-01T00:00:00Z";
 
@@ -218,7 +218,7 @@ async fn exec(conn: &mut SqliteConnection, sql: &'static str, binds: &[&str]) {
     query.execute(&mut *conn).await.unwrap();
 }
 
-async fn v34_camera(conn: &mut SqliteConnection, id: Uuid, model: &str, alias: &str) {
+async fn v35_camera(conn: &mut SqliteConnection, id: Uuid, model: &str, alias: &str) {
     exec(
         conn,
         "INSERT INTO cameras (id, model, model_key, alias, alias_key, no_darks, no_bias, \
@@ -230,7 +230,7 @@ async fn v34_camera(conn: &mut SqliteConnection, id: Uuid, model: &str, alias: &
 
 /// A rig with `geometry` (kind, pixel size, width, height; `""` is unknown)
 /// and one version mounting `camera` from `valid_from`.
-async fn v34_rig(
+async fn v35_rig(
     conn: &mut SqliteConnection,
     camera: Uuid,
     valid_from: &str,
@@ -247,11 +247,11 @@ async fn v34_rig(
         &[&id.to_string(), geometry[0], geometry[1], geometry[2], geometry[3], AT],
     )
     .await;
-    v34_version(conn, id, camera, valid_from).await;
+    v35_version(conn, id, camera, valid_from).await;
     id
 }
 
-async fn v34_version(conn: &mut SqliteConnection, rig: Uuid, camera: Uuid, valid_from: &str) {
+async fn v35_version(conn: &mut SqliteConnection, rig: Uuid, camera: Uuid, valid_from: &str) {
     let optics = format!("{{\"cameraId\":\"{camera}\"}}");
     exec(
         conn,
@@ -286,36 +286,36 @@ async fn camera_columns(db: &Path) -> Vec<(String, String, i64)> {
 }
 
 #[tokio::test]
-async fn a_version_34_catalog_takes_the_geometry_its_rigs_agree_on() {
+async fn a_version_35_catalog_takes_the_geometry_its_rigs_agree_on() {
     let fx = Fixture::new();
     let options = SqliteConnectOptions::new().filename(&fx.db).create_if_missing(true);
     let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
-    sqlx::raw_sql(include_str!("fixtures/catalog_v34.sql")).execute(&mut conn).await.unwrap();
+    sqlx::raw_sql(include_str!("fixtures/catalog_v35.sql")).execute(&mut conn).await.unwrap();
     let (agreed, split, unused, remounted, unholdable) =
         (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    v34_camera(&mut conn, agreed, "ASI2600MM", "A").await;
-    v34_camera(&mut conn, split, "ASI2600MM", "B").await;
-    v34_camera(&mut conn, unused, "ASI2600MM", "C").await;
-    v34_camera(&mut conn, remounted, "ASI2600MM", "D").await;
-    v34_camera(&mut conn, unholdable, "ASI2600MM", "E").await;
+    v35_camera(&mut conn, agreed, "ASI2600MM", "A").await;
+    v35_camera(&mut conn, split, "ASI2600MM", "B").await;
+    v35_camera(&mut conn, unused, "ASI2600MM", "C").await;
+    v35_camera(&mut conn, remounted, "ASI2600MM", "D").await;
+    v35_camera(&mut conn, unholdable, "ASI2600MM", "E").await;
     // Two rigs agree on everything but the height, which only one gives.
-    v34_rig(&mut conn, agreed, "2026-01-01", ["mono", "3.76", "6248", "4176"]).await;
-    v34_rig(&mut conn, agreed, "2026-01-01", ["mono", "3.76", "6248", ""]).await;
+    v35_rig(&mut conn, agreed, "2026-01-01", ["mono", "3.76", "6248", "4176"]).await;
+    v35_rig(&mut conn, agreed, "2026-01-01", ["mono", "3.76", "6248", ""]).await;
     // Two rigs agree on the kind only.
-    v34_rig(&mut conn, split, "2026-01-01", ["osc", "3.76", "6248", "4176"]).await;
-    v34_rig(&mut conn, split, "2026-01-01", ["osc", "4.63", "4144", "2822"]).await;
+    v35_rig(&mut conn, split, "2026-01-01", ["osc", "3.76", "6248", "4176"]).await;
+    v35_rig(&mut conn, split, "2026-01-01", ["osc", "4.63", "4144", "2822"]).await;
     // Rigs agree on a width no u32 holds, and disagree on the pixel size by
-    // a value below zero that version 34 kept: every value counts.
-    v34_rig(&mut conn, unholdable, "2026-01-01", ["mono", "3.76", "4294967296", ""]).await;
-    v34_rig(&mut conn, unholdable, "2026-01-01", ["mono", "-1", "4294967296", ""]).await;
+    // a value below zero that version 35 kept: every value counts.
+    v35_rig(&mut conn, unholdable, "2026-01-01", ["mono", "3.76", "4294967296", ""]).await;
+    v35_rig(&mut conn, unholdable, "2026-01-01", ["mono", "-1", "4294967296", ""]).await;
     // An infinite pixel size every rig agrees on is not one the camera holds.
     let infinite = Uuid::new_v4();
-    v34_camera(&mut conn, infinite, "ASI2600MM", "F").await;
-    v34_rig(&mut conn, infinite, "2026-01-01", ["", "1e999", "", ""]).await;
+    v35_camera(&mut conn, infinite, "ASI2600MM", "F").await;
+    v35_rig(&mut conn, infinite, "2026-01-01", ["", "1e999", "", ""]).await;
     // A rig that once mounted `remounted` now mounts `agreed`: only its latest
     // version counts, so `remounted` takes nothing from it.
-    let moved = v34_rig(&mut conn, remounted, "2026-01-01", ["mono", "3.76", "6248", "4176"]).await;
-    v34_version(&mut conn, moved, agreed, "2026-06-01").await;
+    let moved = v35_rig(&mut conn, remounted, "2026-01-01", ["mono", "3.76", "6248", "4176"]).await;
+    v35_version(&mut conn, moved, agreed, "2026-06-01").await;
     conn.close().await.unwrap();
 
     let catalog = Catalog::open(&fx.db).await.unwrap();

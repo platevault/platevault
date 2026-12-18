@@ -18,13 +18,15 @@ use std::sync::Arc;
 
 use desktop_shell::commands::library_dialogs::DataDirectory;
 use desktop_shell::commands::project_wrap_up::WrapUpTrash;
-use platevault_core::custody::trash::OsTrash;
+use platevault_core::custody::trash::{MoveRefused, OsTrash};
 use platevault_core::library::Library;
 use platevault_core::targets::{user_target, ObjectType, TargetQuery, UserTargetInput, ICRS_FRAME};
 use platevault_core::{
-    AssociationState, ColorKind, Equipment, LibraryErrorCode, LocationRole, MeasurementMethod,
-    NativePath, ProjectInput, ProjectLifecycle, Provenance, SiteInput, SkyCoordinates,
-    SubjectInput, TrashSupport, TrashUnsupported, WrapUpOutcome, WrapUpStep,
+    AssociationState, Camera, CaptureMetadata, Classification, ColorKind, Equipment, FileIdentity,
+    InputKind, LibraryErrorCode, LocationRole, MasterOrigin, MasterProvenance, MeasurementMethod,
+    NativePath, ObservationFingerprint, PathSensitivity, ProjectInput, ProjectLifecycle,
+    Provenance, ReviewedSource, SiteInput, SkyCoordinates, SubjectInput, TrashSupport,
+    TrashUnsupported, VolumeIdentity, WrapUpOutcome, WrapUpStep,
 };
 use serde_json::{json, Value};
 use support::{Ipc, NOT_FOUND};
@@ -45,8 +47,12 @@ impl OsTrash for NoTrash {
         }
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
-        Err(format!("test Trash refuses {}", entry.display()))
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
+        Err(format!("test Trash refuses {}", entry.display()).into())
     }
 }
 
@@ -121,6 +127,7 @@ impl Shell {
                 desktop_shell::commands::session_calibration::calibration_decline,
                 desktop_shell::commands::session_calibration::calibration_hide_master,
                 desktop_shell::commands::session_calibration::calibration_better_matches,
+                desktop_shell::commands::session_calibration::calibration_candidates,
                 desktop_shell::commands::session_calibration::calibration_restore_master,
                 desktop_shell::commands::session_calibration::calibration_add_master_version,
                 desktop_shell::commands::session_calibration::calibration_master_versions,
@@ -132,6 +139,7 @@ impl Shell {
                 desktop_shell::commands::archive_destinations::archive_default_set,
                 desktop_shell::commands::sessions_archive::sessions_archive_review,
                 desktop_shell::commands::sessions_archive::sessions_archive,
+                desktop_shell::commands::sessions_archive::archive_retry,
                 desktop_shell::commands::library_cleanup::library_cleanup_review,
                 desktop_shell::commands::library_cleanup::library_cleanup,
                 desktop_shell::commands::view_previous::project_previous_items,
@@ -143,6 +151,7 @@ impl Shell {
                 desktop_shell::commands::project_wrap_up::project_wrap_up_archive_review,
                 desktop_shell::commands::workflow_settings::workflow_settings_get,
                 desktop_shell::commands::workflow_settings::workflow_settings_save,
+                desktop_shell::commands::plan_criteria::planning_library_criteria,
                 desktop_shell::commands::lookup_provider::lookup_provider_get,
                 desktop_shell::commands::lookup_provider::lookup_provider_save,
                 desktop_shell::commands::setup::library_setup_state,
@@ -266,6 +275,7 @@ fn clean_up_nothing(shell: &Shell, project: Uuid) -> (Value, Value) {
                 "projectId": project,
                 "desiredRevision": review["desiredRevision"],
                 "generation": review["generation"],
+                "digest": review["digest"],
                 "selected": [],
             } }),
         )
@@ -296,6 +306,7 @@ fn project_inputs_family_takes_its_arguments() {
                 "sessionId": session,
                 "targetId": Uuid::new_v4(),
                 "expected": { "groupingRevision": 1, "calibrationGeneration": 1 },
+                "targetId": Uuid::new_v4(),
             }],
             "groupId": null,
         }),
@@ -435,7 +446,13 @@ fn project_get_reports_a_closed_project_lifecycle() {
         }
         library
             .catalog()
-            .close_project(project, revision, &MeasurementMethod::new("platevault.stars", 1), &[])
+            .close_project(
+                project,
+                revision,
+                &MeasurementMethod::new("platevault.stars", 1),
+                &[],
+                platevault_core::ArchiveOriginals::Trash,
+            )
             .await
             .expect("close Project without an archive");
     });
@@ -561,6 +578,7 @@ fn calibration_family_lists_the_queue_and_takes_reassign_arguments() {
             "kind": "dark",
             "input": { "form": "master", "masterId": Uuid::new_v4(), "revision": 1 },
             "expectedGeneration": 1,
+            "cautions": [{ "caution": "rotation_warning", "degrees": "4" }],
         }),
         NOT_FOUND,
         session,
@@ -643,6 +661,13 @@ fn calibration_pin_family_takes_confirm_and_no_arguments() {
         NOT_FOUND,
         session,
     );
+    // Reassign's offers are read for one kind of one known session.
+    shell.refuses(
+        "calibration_candidates",
+        &json!({ "sessionId": session, "kind": "dark" }),
+        NOT_FOUND,
+        session,
+    );
 }
 
 #[test]
@@ -662,8 +687,285 @@ fn master_versions_name_the_master_they_refuse() {
         "calibration_add_master_version",
         &json!({ "masterId": master, "versionId": version }),
         NOT_FOUND,
-        version,
+        master,
     );
+    // A master offered as a version of itself: the reason and the master it
+    // names cross the wire, not English text.
+    let error = shell.refusal(
+        "calibration_add_master_version",
+        &json!({ "masterId": master, "versionId": master }),
+        LibraryErrorCode::InvalidInput,
+        master,
+    );
+    assert_eq!(
+        error["masterRefusal"],
+        json!({ "reason": "self_version", "master": master, "projects": [] })
+    );
+}
+
+/// The row of one adopted master (`adopted_masters`), for the refusals a
+/// test reaches without a file adoption: the columns the checks read.
+struct MasterSeed {
+    kind: InputKind,
+    observed: CaptureMetadata,
+    sha: char,
+    camera: Option<Uuid>,
+    hidden: bool,
+}
+
+/// A dark of 2026-10-`day`: the settings a version must share are all known.
+fn dark_seed(day: u8, sha: char) -> MasterSeed {
+    let observed = CaptureMetadata {
+        camera: Some("ASI2600MM".into()),
+        binning_x: Some(1),
+        binning_y: Some(1),
+        width: Some(6248),
+        height: Some(4176),
+        exposure_seconds: Some(300.0),
+        gain: Some(100.0),
+        offset: Some(50),
+        set_temperature_c: Some(-10.0),
+        date_obs: Some(format!("2026-10-{day:02}T01:00:00")),
+        ..CaptureMetadata::default()
+    };
+    MasterSeed { kind: InputKind::Dark, observed, sha, camera: None, hidden: false }
+}
+
+fn flat_seed(day: u8, sha: char, filter: &str, telescope: &str) -> MasterSeed {
+    let mut seed = dark_seed(day, sha);
+    seed.kind = InputKind::Flat;
+    seed.observed.filter = Some(filter.into());
+    seed.observed.telescope = Some(telescope.into());
+    seed.observed.focal_length_mm = Some(250.0);
+    seed
+}
+
+impl Shell {
+    /// Insert `seed` as an adopted master; its id.
+    fn master(&self, seed: &MasterSeed) -> Uuid {
+        use sqlx::Connection as _;
+        let (id, location, review) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let sha = seed.sha.to_string().repeat(64);
+        let relative_path = NativePath::from_path(Path::new(&format!("masters/{id}.fits")));
+        let fingerprint = ObservationFingerprint {
+            identity: FileIdentity {
+                volume: VolumeIdentity {
+                    filesystem: "ext4".into(),
+                    stable_id: Some("volume".into()),
+                    file_ids_stable: true,
+                    case: PathSensitivity::Sensitive,
+                    normalization: PathSensitivity::Sensitive,
+                },
+                file_id: None,
+            },
+            size_bytes: 1,
+            modified_ns: 0,
+            content_sha256: Some(sha.clone()),
+        };
+        let provenance = MasterProvenance {
+            review_id: review,
+            source: ReviewedSource {
+                asset_id: None,
+                location_id: Some(location),
+                offer: None,
+                relative_path: relative_path.clone(),
+                fingerprint: fingerprint.clone(),
+                sha256: sha.clone(),
+            },
+            origin: MasterOrigin::Location {
+                location_id: location,
+                location_name: "Calibration".into(),
+                relative_path,
+            },
+            adopted_at: "2026-10-20T00:00:00Z".into(),
+            tool_output: None,
+        };
+        let classification = Classification { kind: seed.kind, master: None };
+        let kind = serde_json::to_value(seed.kind).unwrap();
+        let path_key = [&[0_u8][..], format!("masters/{id}.fits").as_bytes()].concat();
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(self.dir.path().join("catalog.sqlite"))
+            .foreign_keys(false);
+        tauri::async_runtime::block_on(async {
+            let mut conn = sqlx::sqlite::SqliteConnection::connect_with(&options).await.unwrap();
+            sqlx::query(
+                "INSERT INTO adopted_masters (id, revision, kind, location_id, path_key, \
+                 fingerprint, content_sha256, classification, observed, review_id, provenance, \
+                 adopted_at, camera_id, camera_basis, hidden_at) \
+                 VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, '2026-10-20T00:00:00Z', \
+                 ?11, ?12, ?13)",
+            )
+            .bind(id.to_string())
+            .bind(kind.as_str().unwrap())
+            .bind(location.to_string())
+            .bind(path_key)
+            .bind(serde_json::to_string(&fingerprint).unwrap())
+            .bind(&sha)
+            .bind(serde_json::to_string(&classification).unwrap())
+            .bind(serde_json::to_string(&seed.observed).unwrap())
+            .bind(review.to_string())
+            .bind(serde_json::to_string(&provenance).unwrap())
+            .bind(seed.camera.map(|camera| camera.to_string()))
+            .bind(seed.camera.map(|_| "confirmed"))
+            .bind(seed.hidden.then_some("2026-10-21T00:00:00Z"))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        });
+        id
+    }
+
+    /// A Project named `name` whose recorded snapshot pins `master` as a flat.
+    fn project_using(&self, name: &str, master: Uuid) {
+        use sqlx::Connection as _;
+        let project = Uuid::new_v4();
+        let snapshot = json!({
+            "projectId": project,
+            "appliedGeneration": null,
+            "sessions": [{ "flat": { "masterId": master } }],
+        });
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(self.dir.path().join("catalog.sqlite"));
+        tauri::async_runtime::block_on(async {
+            let mut conn = sqlx::sqlite::SqliteConnection::connect_with(&options).await.unwrap();
+            sqlx::query(
+                "INSERT INTO projects (id, name, revision, created_at, updated_at) \
+                 VALUES (?1, ?2, 1, '2026-10-20', '2026-10-20')",
+            )
+            .bind(project.to_string())
+            .bind(name)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO project_snapshots (project_id, applied_generation, snapshot, taken_at) \
+                 VALUES (?1, NULL, ?2, '2026-10-20')",
+            )
+            .bind(project.to_string())
+            .bind(snapshot.to_string())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        });
+    }
+
+    /// `cmd` refused with `reason` naming `master` and the Projects `projects`.
+    fn refused_master(
+        &self,
+        cmd: &str,
+        args: &Value,
+        reason: &str,
+        master: Uuid,
+        projects: &[&str],
+    ) {
+        let error = self.refusal(cmd, args, LibraryErrorCode::InvalidInput, master);
+        assert_eq!(
+            error["masterRefusal"],
+            json!({ "reason": reason, "master": master, "projects": projects }),
+            "{cmd} {args}"
+        );
+    }
+
+    fn add_version(&self, master: Uuid, version: Uuid, reason: &str, named: Uuid) {
+        let args = json!({ "masterId": master, "versionId": version });
+        self.refused_master("calibration_add_master_version", &args, reason, named, &[]);
+    }
+}
+
+/// 0paqm: each refusal of Add version and Hide crosses IPC as its reason code
+/// and the master it names (the record or the candidate, by which one is at
+/// fault), not as English text.
+#[test]
+fn master_version_refusals_cross_ipc_as_reason_and_master() {
+    let shell = Shell::new();
+    let record = shell.master(&dark_seed(1, 'a'));
+    let other = shell.master(&dark_seed(2, 'b'));
+    let third = shell.master(&dark_seed(3, 'c'));
+
+    // Both ends of a refused call differ, so each reason names the right side.
+    let versioned = shell
+        .call("calibration_add_master_version", &json!({ "masterId": record, "versionId": other }));
+    assert_eq!(versioned.as_array().map(Vec::len), Some(2), "{versioned}");
+    shell.add_version(other, third, "already_a_version", other);
+    shell.add_version(third, record, "has_versions", record);
+    shell.add_version(third, other, "has_versions", other);
+
+    let hidden = shell.master(&MasterSeed { hidden: true, ..dark_seed(4, 'd') });
+    shell.add_version(hidden, third, "hidden", hidden);
+    shell.add_version(third, hidden, "hidden", hidden);
+
+    let twin = shell.master(&dark_seed(5, 'c'));
+    shell.add_version(third, twin, "duplicate", twin);
+
+    let flat = shell.master(&flat_seed(6, 'e', "Ha", "RedCat"));
+    shell.add_version(third, flat, "kind_differs", flat);
+    let flat_oiii = shell.master(&flat_seed(6, 'f', "OIII", "RedCat"));
+    shell.add_version(flat, flat_oiii, "channel_differs", flat_oiii);
+    let flat_train = shell.master(&flat_seed(6, '1', "Ha", "Other"));
+    shell.add_version(flat, flat_train, "optical_train_differs", flat_train);
+
+    let mut other_camera = dark_seed(7, '2');
+    other_camera.observed.camera = Some("ASI294MM".into());
+    let other_camera = shell.master(&other_camera);
+    shell.add_version(third, other_camera, "camera_differs", other_camera);
+    let mut warm = dark_seed(7, '3');
+    warm.observed.gain = Some(200.0);
+    let warm = shell.master(&warm);
+    shell.add_version(third, warm, "settings_differ", warm);
+
+    let mut undated = dark_seed(8, '4');
+    undated.observed.date_obs = None;
+    let undated = shell.master(&undated);
+    shell.add_version(undated, third, "no_capture_date", undated);
+    shell.add_version(third, undated, "no_capture_date", undated);
+
+    // Hide: a hidden master, and a master a Project uses with its names.
+    shell.refused_master(
+        "calibration_hide_master",
+        &json!({ "masterId": hidden }),
+        "already_hidden",
+        hidden,
+        &[],
+    );
+    let used = shell.master(&dark_seed(9, '5'));
+    shell.project_using("Zeta", used);
+    shell.project_using("Alpha", used);
+    shell.refused_master(
+        "calibration_hide_master",
+        &json!({ "masterId": used }),
+        "used_by_project",
+        used,
+        &["Alpha", "Zeta"],
+    );
+}
+
+/// 0paqm: a camera refusal names the master whose camera is unresolved, from
+/// either side of the call.
+#[test]
+fn camera_ambiguous_refusal_names_the_unresolved_master() {
+    let shell = Shell::new();
+    let camera = |alias: &str| Camera {
+        id: Uuid::new_v4(),
+        model: "ASI2600MM".into(),
+        alias: Some(alias.into()),
+        no_darks: false,
+        no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
+        revision: 0,
+    };
+    let cameras = tauri::async_runtime::block_on(
+        shell.library().catalog().save_cameras(&[camera("First"), camera("Second")]),
+    )
+    .expect("two cameras of one model");
+    let ambiguous = shell.master(&dark_seed(1, 'a'));
+    let other_ambiguous = shell.master(&dark_seed(2, 'b'));
+    let confirmed = shell.master(&MasterSeed { camera: Some(cameras[0].id), ..dark_seed(3, 'c') });
+    shell.add_version(ambiguous, confirmed, "camera_ambiguous", ambiguous);
+    shell.add_version(confirmed, ambiguous, "camera_ambiguous", ambiguous);
+    shell.add_version(ambiguous, other_ambiguous, "camera_ambiguous", ambiguous);
 }
 
 #[test]
@@ -692,12 +994,11 @@ fn project_group_removal_and_view_settings_take_their_arguments() {
         })
     };
     shell.refuses("project_set_view_settings", &settings("GROUP", "PANEL"), NOT_FOUND, project);
-    // Keywords arrive through their validating constructor: two that read the
-    // same never reach the handler.
-    let same = shell
-        .invoke("project_set_view_settings", &settings("PANEL", "panel"))
-        .expect_err("same keywords");
-    assert!(same.is_string(), "Tauri refuses the keywords itself: {same}");
+    // Keywords decode as any string (STO-IMP-FR-09): two that read the same
+    // reach the handler, which checks them on save, after it finds the
+    // Project. The WBPP refusal is tested against the stored Project in
+    // `persistence-library`'s `workflow_settings` tests.
+    shell.refuses("project_set_view_settings", &settings("PANEL", "panel"), NOT_FOUND, project);
 }
 
 #[test]
@@ -764,6 +1065,17 @@ fn sessions_archive_family_takes_its_arguments() {
         NOT_FOUND,
         destination,
     );
+    let storage = Uuid::new_v4();
+    shell.refuses(
+        "archive_retry",
+        &json!({ "request": {
+            "storageOperationId": storage,
+            "seq": 0,
+            "itemRevision": 1,
+        } }),
+        NOT_FOUND,
+        storage,
+    );
 }
 
 #[test]
@@ -817,6 +1129,7 @@ fn clean_up_family_reviews_and_records_the_step() {
             "projectId": unknown,
             "desiredRevision": 1,
             "generation": null,
+            "digest": "",
             "selected": [unix_path("View/Lights/frame.fits")],
         } }),
         NOT_FOUND,
@@ -901,10 +1214,12 @@ fn wrap_up_archive_review_family_lays_out_for_a_destination() {
     assert!(review["digest"].as_str().is_some_and(|digest| digest.len() == 64), "{review}");
 }
 
-/// The library's workflow settings (D-W114; CAL-FR-15, J36 S8, PLAN-FR-02):
+/// The library's workflow settings (D-W114; CAL-FR-15, J36 S8):
 /// the defaults at revision 0, a save of non-defaults with its expected
 /// revision, a stale save refused naming the settings, and an invalid one
-/// refused naming the settings and the field that failed.
+/// refused naming the settings and the field that failed. The Moon curves
+/// are the library planning criteria (D-W175): the document carries no
+/// `moonAvoidance`, and a save naming it is refused with nothing stored.
 #[test]
 fn workflow_settings_family_reads_and_saves_with_revisions() {
     let shell = Shell::new();
@@ -914,12 +1229,11 @@ fn workflow_settings_family_reads_and_saves_with_revisions() {
     assert_eq!(read["settings"]["viewMode"], json!("symlinks"));
     assert_eq!(read["settings"]["calibration"]["keepRawFrames"], json!(false));
     assert_eq!(read["settings"]["calibration"]["oldMasterAfterDays"], json!(90));
-    assert_eq!(read["settings"]["moonAvoidance"]["OIII"]["distanceDeg"], json!(110.0));
+    assert!(read["settings"].get("moonAvoidance").is_none(), "{read}");
 
     let mut changed = read["settings"].clone();
     changed["viewMode"] = json!("copies");
     changed["calibration"] = json!({"keepRawFrames": true, "oldMasterAfterDays": 30});
-    changed["moonAvoidance"]["Ha"] = json!({"distanceDeg": 45.0, "widthDays": 5.0});
     let saved =
         shell.call("workflow_settings_save", &json!({"settings": changed, "expectedRevision": 0}));
     assert_eq!(saved, json!({"settings": changed, "revision": 1}));
@@ -932,15 +1246,29 @@ fn workflow_settings_family_reads_and_saves_with_revisions() {
         settings,
     );
     let mut invalid = changed.clone();
-    invalid["moonAvoidance"]["SII"] = json!({"distanceDeg": 60.0, "widthDays": 0.0});
+    invalid["calibration"]["oldMasterAfterDays"] = json!(0);
     let refused = shell.refusal(
         "workflow_settings_save",
         &json!({"settings": invalid, "expectedRevision": 1}),
         LibraryErrorCode::InvalidInput,
         settings,
     );
-    assert_eq!(refused["field"], json!("moonAvoidance.SII.widthDays"), "{refused}");
+    assert_eq!(refused["field"], json!("calibration.oldMasterAfterDays"), "{refused}");
     assert_eq!(shell.call("workflow_settings_get", &json!({})), saved, "nothing else stored");
+
+    let criteria = shell.call("planning_library_criteria", &json!({}));
+    let mut moon = changed.clone();
+    moon["moonAvoidance"] = criteria["criteria"]["moon"].clone();
+    moon["moonAvoidance"]["Ha"] = json!({"distanceDeg": 45.0, "widthDays": 5.0});
+    let refused = shell.refusal(
+        "workflow_settings_save",
+        &json!({"settings": moon, "expectedRevision": 1}),
+        LibraryErrorCode::InvalidInput,
+        settings,
+    );
+    assert_eq!(refused["field"], json!("moonAvoidance"), "{refused}");
+    assert_eq!(shell.call("workflow_settings_get", &json!({})), saved, "nothing stored");
+    assert_eq!(shell.call("planning_library_criteria", &json!({})), criteria, "no Moon write");
 }
 
 /// The Target lookup provider (064 LIB-FR-13): online off with CDS Sesame at

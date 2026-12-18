@@ -78,28 +78,15 @@ opens on Home, the control-panel dashboard. Done means:
 
 ### S5 — Start the scan with one denied location {#S5}
 
-- **Do:** Outside PlateVault, remove read permission from `Astro-T7/Calibration`. In the Scan section, read **Start scan**, then set Home's planning criteria:
-  - Minimum altitude 25°
-  - Darkness Astronomical
-  - Moon No limit
-  - Shortest window 60 min
-
-  Click **Start scan**.
-- **Expect:** The Scan section asks for Home's planning criteria and fills in no value. After **Start scan**, progress shows these counts:
+- **Do:** Outside PlateVault, remove read permission from `Astro-T7/Calibration`. In the Scan section, read **Start scan**, then click it.
+- **Expect:** The Scan section shows no planning criterion (D-W175). After **Start scan**, progress shows these counts:
   - files discovered and metadata read;
   - unsupported items, at least the P2 note file;
   - unreadable items and completed scope.
 
   The Calibration row names the access failure and offers **Choose folder again** and **Retry**. Both Captures locations keep indexing.
-- **Expect (negative):** The denied folder is not reported as empty, and none of its files is labelled Missing. With Home's planning criteria missing or invalid, **Start scan** starts no scan and saves nothing: each missing or invalid field turns invalid (red outline, `aria-invalid`) and the first is focused.
+- **Expect (negative):** The denied folder is not reported as empty, and none of its files is labelled Missing. **Start scan** saves no planning criteria.
 - **Trace:** flow A3, A4 · LIB-FR-03, LIB-FR-06, LIB-FR-07, LIB-FR-31 · LIB-AC-07, LIB-AC-47 · D-W170
-
-### S5a — Press Start scan and Open library with invalid criteria {#S5a}
-
-- **Do:** Before the valid S5 values are saved, clear Minimum altitude and Shortest window, then click **Start scan**. Click **Open library**. Restore the S5 values.
-- **Expect:** Both clicks leave setup open. Each invalid field turns invalid (red outline, `aria-invalid`) and the first is focused. No blocked-scan sentence appears.
-- **Expect (negative):** No scan starts, nothing is saved and setup is not left.
-- **Trace:** LIB-FR-31 · LIB-AC-47 · D-W170
 
 ### S6 — Browse while indexing runs {#S6}
 
@@ -112,7 +99,7 @@ opens on Home, the control-panel dashboard. Done means:
 
 - **Do:** When both Captures locations finish indexing, on Home, read Tonight. Open Targets and search for `NGC 7000`.
 - **Expect:** Tonight reads `No site` and offers **Add site**, which leads to Settings › Observing sites. Targets opens on My targets, with tonight in its header date picker and a toggle to Browse catalogues. My targets lists NGC 7000, because its sessions are indexed, not as a favourite and with no Project badge. The altitude column draws no sparkline and the page offers **Add site**. The search lists NGC 7000 from the bundled catalogues with its source, and the result shows it is in My targets, so clicking it would open NGC 7000 and add nothing (PLAN-TGT-FR-03). The results read `SIMBAD off` or `SIMBAD unreachable`, never `SIMBAD searched`.
-- **Expect (negative):** No window, altitude or Img time is computed for an assumed location or for criteria other than those from S5. Searching writes nothing: this step clicks no result row, and the search adds no Target to My targets.
+- **Expect (negative):** No window, altitude or Img time is computed for an assumed location or for criteria other than the library criteria. Searching writes nothing: this step clicks no result row, and the search adds no Target to My targets.
 - **Trace:** PLAN-FR-11 · PLAN-AC-12 · PLAN-TGT-FR-01, PLAN-TGT-FR-03 · PLAN-TGT-AC-03, PLAN-TGT-AC-04, PLAN-TGT-AC-15 · D-W17, D-W39, D-W170 · HARNESS-V5-IA.md §Screens S1 (Tonight), S10, S11 · HARNESS-V5-FEEDBACK-R1.md §Round 6 "Targets opens on My targets"
 
 ### S7 — Recover the denied location {#S7}
@@ -127,7 +114,7 @@ opens on Home, the control-panel dashboard. Done means:
 - **Do:** After indexing completes, open the Calibration library, then Sessions. Open the status bar's ℹ info counter.
 - **Expect:** The Calibration library lists one calibration process for each raw calibration session in P4. Each reads `Calibration → stack`, with the steps Stack, Detect, Import, Register and Raws, and Stack reads To do. The ℹ counter's menu names `Calibration · <n>` (`<n> to stack`), where n is the number of those processes, and that entry opens the Calibration library filtered to them. Sessions lists no calibration session. Indexing also matches calibration to the light sessions (LIB-FR-23, CAL-FR-02, CAL-FR-04, CAL-FR-19 to CAL-FR-21). The raw darks and bias are pinned to the six RedCat sessions, the Ha flats to the 18 Sep session and the OIII flats to the 30 Sep session, each taken the same night as those lights. Flats taken outside the default same-or-next-night window are only suggested (CAL-FR-20): the OIII flats, taken on 30 Sep, for 12, 24 and 26 Sep, and the Ha flats, taken on 18 Sep, for 28 Sep. The other-camera session's darks, flats and bias read not found, because no raw set in P4 comes from its camera or optical train. So only 18 and 30 Sep are settled. 26 Sep's calibration stays unsettled until the user confirms its suggestion (S10a), and indexing never waits for it (LIB-FR-24). Sessions' **Needs calibration** filter lists every session whose calibration isn't settled, Ready or not (LIB-FR-17), so it lists the five unsettled sessions while their frames are Unreviewed.
 - **Expect (negative):** No process starts Stack by itself. No tool is launched, and no master or stacking folder is written. No raw frame goes to the OS Trash (P5 still matches). No master made from P4's raw frames is listed.
-- **Trace:** LIB-FR-23, LIB-FR-24, LIB-FR-26 · CAL-FR-02, CAL-FR-09, CAL-FR-19 to CAL-FR-23 · D-W101, D-W102, D-W103, D-W104, D-W105
+- **Trace:** LIB-FR-23 (primary), LIB-FR-24, LIB-FR-26 · CAL-FR-02, CAL-FR-09, CAL-FR-19 to CAL-FR-23 · D-W101, D-W102, D-W103, D-W104, D-W105
 
 ### S8 — Inspect the resulting sessions {#S8}
 
@@ -158,7 +145,7 @@ opens on Home, the control-panel dashboard. Done means:
   - The ⚠ counter opens Sessions filtered to the rows its warnings affect, 24 Sep among them.
   - The ℹ counter opens a menu naming `Calibration · <n>` for the S7a processes waiting to stack, and `Sessions · <n>` for the sessions not in a Project.
 - **Expect (negative):** Neither filter assigns a session to a Project. No session is suggested to any Project, because no Project exists. Home shows no Sessions box, issues strip or summary line, and no counter opens a list of issues.
-- **Trace:** cross-flow "Missing OBJECT" · LIB-FR-17 · LIB-AC-18 · PRJ-FR-17, PRJ-FR-19 · PRJ-AC-20 · D-W33, D-W43, D-W78, D-W89, D-W92, D-W105 · HARNESS-V5-IA.md §Screens S12 · HARNESS-V5-FEEDBACK-R1.md §Round 5 (P-SB3, Home has no issues strip)
+- **Trace:** cross-flow "Missing OBJECT" · LIB-FR-17 (primary) · LIB-AC-18 · PRJ-FR-17, PRJ-FR-19 · PRJ-AC-20 · D-W33, D-W43, D-W78, D-W89, D-W92, D-W105 · HARNESS-V5-IA.md §Screens S12 · HARNESS-V5-FEEDBACK-R1.md §Round 5 (P-SB3, Home has no issues strip)
 
 ### S9b — Edit detected rigs and enter missing camera data {#S9b}
 
@@ -168,7 +155,7 @@ opens on Home, the control-panel dashboard. Done means:
   - After the edits the rigs read `RedCat` and `Esprit`, each still with one rig version, because editing a name changes no component (PLAN-EQ-FR-07). After the camera edits, `RedCat`'s field of view reads about 5.4° × 3.6° and `Esprit`'s about 1.2° × 1.2°.
   - 30 Sep's rig evidence now names `RedCat`, still Associated and not Confirmed.
 - **Expect (negative):** Editing changes no source byte (P5), no folder name and no session's Target, frame count or association status. No third rig appears, and 28 Sep's rig evidence still reads Needs review. No session's rig reads Confirmed before S10.
-- **Trace:** LIB-FR-05 · PLAN-EQ-FR-01, PLAN-EQ-FR-02, PLAN-EQ-FR-05, PLAN-EQ-FR-07 · D11, D-W76, D-W87, D-W104 · HARNESS-V5-IA.md §Screens S16 (Equipment) · HARNESS-V5-FEEDBACK-R1.md §Round 6 "Rigs: detection plus manual add" · HARNESS-V5-FEEDBACK-R1.md Round 9 C2 (one Edit… verb)
+- **Trace:** LIB-FR-05 (primary) · PLAN-EQ-FR-01, PLAN-EQ-FR-02, PLAN-EQ-FR-05, PLAN-EQ-FR-07 · D11, D-W76, D-W87, D-W104 · HARNESS-V5-IA.md §Screens S16 (Equipment) · HARNESS-V5-FEEDBACK-R1.md §Round 6 "Rigs: detection plus manual add" · HARNESS-V5-FEEDBACK-R1.md Round 9 C2 (one Edit… verb)
 
 ### S10 — Confirm and correct associations in the catalog {#S10}
 
@@ -183,7 +170,7 @@ opens on Home, the control-panel dashboard. Done means:
 - **Do:** Open the 26 Sep session's details and read its darks, flats and bias. On flats, confirm the suggested OIII flats.
 - **Expect:** Before the confirmation, darks and bias read pinned, and flats read suggested with the OIII flats' capture date, 30 Sep, and their evidence. After it, flats read pinned to the OIII flats, so the 26 Sep session's calibration is settled. Each kind offers **Reassign…**. **Needs calibration** then lists 4 sessions, without 26 Sep.
 - **Expect (negative):** Indexing never confirmed the suggestion by itself. Confirming changes no source byte (P5), no file in `Astro-T7/Calibration` and no other session's calibration.
-- **Trace:** LIB-FR-17, LIB-FR-23 · CAL-FR-05, CAL-FR-20 · D-W102, D-W105
+- **Trace:** LIB-FR-17 (primary), LIB-FR-23 · CAL-FR-05, CAL-FR-20 · D-W102, D-W105
 
 ### S11 — See a failed catalog write {#S11}
 
@@ -281,7 +268,7 @@ opens on Home, the control-panel dashboard. Done means:
   At S6a, clicking NGC 7000's search result would open it, because a click on a result adds it or opens it and no result row has an Add button.
   Evidence: HARNESS-V5-FEEDBACK-R1.md §Round 11 (OWNER, 2026-10-23) and §Round 6 "Clicking a result" on ui-harness-v5 @ 5dc245244; D-W142, D-W144, D-W152, FR-032 · by: SpecAmend (intent-gated)
 - **Δ10** 2026-10-29 · S5, S6a · behavior-change
-  The setup wizard's Index step asks for Home's planning criteria, which have no defaults. S5 sets them before indexing starts. S6a computes nothing under assumed criteria.
+  Superseded by D-W175: setup asks for no planning criteria. The library criteria are seeded, and S6a still has no site, so it computes no window, altitude or Img time (PLAN-AC-12).
   Evidence: D-W170, LIB-FR-31, LIB-AC-47, PLAN-FR-11 · owner's answer, 2026-10-29, astro-plan-0v2o0.4 · by: Amend5Fix (intent-gated)
 - **Δ11** 2026-12-09 · S1, S4, S5 · behavior-change
   First-run setup is one page at `/setup` with no step header: language, locations, then Scan. Welcome lists nothing PlateVault does or never does, and no step is called Index; **Start indexing** reads **Start scan**. `/setup/locations` and `/setup/index` redirect to `/setup`.

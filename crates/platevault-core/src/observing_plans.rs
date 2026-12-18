@@ -10,23 +10,26 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use persistence_library::{Catalog, SubscriptionWrite};
+use persistence_library::{
+    Catalog, ReadSnapshot, ReviewedCriteria, SubscriptionWrite, LIBRARY_CRITERIA_ID,
+};
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::library::{blocking, Library};
 use crate::notifier::{Clock, Notifier, SystemClock};
 use crate::reminders::{self, ReminderScheduler};
+use crate::targets_list::{curves_of, library_band_curves, strip_bands_in};
 use crate::{
-    calendar, planning, AppClosedDelivery, CalendarExportOutcome, CalendarExportReview,
-    CalendarFile, CalendarSnapshot, Darkness, DefaultSiteSaved, EnableReminders, ExportSelection,
-    HomeCriteria, LibraryError, NativePath, NightMoonLimit, NightSky, ObservingSite,
-    ObservingWindow, PermissionState, PlanCalendarQuery, PlanCalendarReview, PlanCriteria,
-    PlanNight, PlannedTarget, PlanningSites, ReminderInput, ReminderLeadTime, ReminderReview,
-    ReminderStatus, ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved,
-    SubscriptionState, UnavailableReason, WindowMoonSeparation, WindowQuery, WindowSet,
+    calendar, planning, AppClosedDelivery, BandNight, CalendarExportOutcome, CalendarExportReview,
+    CalendarFile, CalendarSnapshot, Darkness, DefaultSiteSaved, EffectivePlanCriteria,
+    EnableReminders, ExportSelection, LibraryError, NativePath, NightMoonLimit, NightSky,
+    ObservingSite, ObservingWindow, PermissionState, PlanCalendarQuery, PlanCalendarReview,
+    PlanNight, PlannedBands, PlannedTarget, PlanningSites, ReminderCriteria, ReminderInput,
+    ReminderLeadTime, ReminderReview, ReminderStatus, ReminderSubscription, Revision, SiteInput,
+    SiteRemoved, SiteSaved, SubscriptionState, TargetRecord, UnavailableReason, WindowKey,
+    WindowMoonSeparation, WindowQuery, WindowSet,
 };
-use sha2::{Digest as _, Sha256};
 
 /// The planning runtime: the attached notification adapter, the wall clock,
 /// and the reminder scheduler, which exists only while a notifier is attached
@@ -64,8 +67,21 @@ impl PlanningRuntime {
     }
 
     fn start(&mut self) {
+        self.launch(ReminderScheduler::spawn);
+    }
+
+    /// [`start`](Self::start) at start-up, which reconciles missed and open
+    /// windows once before the first pass (PLAN-FR-06).
+    fn start_up(&mut self) {
+        self.launch(ReminderScheduler::start_up);
+    }
+
+    fn launch(
+        &mut self,
+        spawn: fn(Arc<Catalog>, Arc<dyn Notifier>, Arc<dyn Clock>) -> ReminderScheduler,
+    ) {
         if let Some(notifier) = &self.notifier {
-            self.scheduler = Some(ReminderScheduler::spawn(
+            self.scheduler = Some(spawn(
                 Arc::clone(&self.catalog),
                 Arc::clone(notifier),
                 Arc::clone(&self.clock),
@@ -97,7 +113,9 @@ impl PreparedCalendar {
 impl Library {
     /// Attach the OS notification adapter and the wall clock, replacing any
     /// earlier ones, and start the scheduler only when a persisted
-    /// subscription is enabled.
+    /// subscription is enabled. Attaching is `PlateVault`'s start-up: the
+    /// scheduler first reconciles windows missed while it was closed and the
+    /// windows open now (PLAN-FR-06).
     ///
     /// # Errors
     /// `PersistenceFailure` when the subscriptions cannot be read; the
@@ -115,7 +133,9 @@ impl Library {
         runtime.notifier = Some(notifier);
         runtime.clock = clock;
         let enabled = self.any_enabled().await?;
-        runtime.sync(enabled).await;
+        if enabled {
+            runtime.start_up();
+        }
         drop(runtime);
         Ok(())
     }
@@ -175,36 +195,6 @@ impl Library {
         Ok(removed)
     }
 
-    /// Home's stored criteria (PLAN-FR-11/12); none at revision 0 until the
-    /// user sets them.
-    ///
-    /// # Errors
-    /// See [`Catalog::home_criteria`].
-    pub async fn home_criteria(&self) -> Result<HomeCriteria, LibraryError> {
-        self.catalog().home_criteria().await
-    }
-
-    /// Home's criteria for the criteria dialog: unreadable recorded criteria
-    /// read as none at the row's own revision, so the dialog can repair them.
-    ///
-    /// # Errors
-    /// See [`Catalog::editable_home_criteria`].
-    pub async fn editable_home_criteria(&self) -> Result<HomeCriteria, LibraryError> {
-        self.catalog().editable_home_criteria().await
-    }
-
-    /// Save Home's criteria over revision `expected` (0 when never saved).
-    ///
-    /// # Errors
-    /// See [`Catalog::save_home_criteria`].
-    pub async fn save_home_criteria(
-        &self,
-        expected: Revision,
-        criteria: &PlanCriteria,
-    ) -> Result<HomeCriteria, LibraryError> {
-        self.catalog().save_home_criteria(expected, criteria).await
-    }
-
     /// The default reminder lead time (PLAN-FR-06) a new reminder starts
     /// from; 12 hours at revision 0 until the user changes it.
     ///
@@ -230,9 +220,11 @@ impl Library {
     /// Observing windows of a saved Target at a saved site, computed off the
     /// async workers. Read-only: it writes nothing and starts nothing.
     ///
-    /// With `moon_curves`, each night's Moon limit comes from the saved
-    /// Moon-avoidance curves of that rig selection's Filters strip bands, as
-    /// the Targets list's Img time does (PLAN-FR-02).
+    /// Each night's Moon limit comes from the effective Moon-avoidance curves
+    /// of that rig selection's Filters strip bands (all seven without
+    /// `moon_curves`), as the Targets list's Img time does (PLAN-FR-02). The
+    /// criteria are the query's, else the effective criteria of
+    /// `project_id` (never the rig selection's Project), else the library's.
     ///
     /// # Errors
     /// `InvalidInput` for an invalid query; `NotFound` for an unknown Target,
@@ -242,20 +234,25 @@ impl Library {
     }
 
     /// [`Self::compute_windows`] with the Moon limit each night was planned
-    /// under, one per night with `moon_curves`, none without.
+    /// under, one per night with `moon_curves`, none without, and each
+    /// band's own windows per night.
     async fn compute_windows_limited(
         &self,
         query: &WindowQuery,
-    ) -> Result<(WindowSet, Vec<NightMoonLimit>), LibraryError> {
+    ) -> Result<(WindowSet, Vec<NightMoonLimit>, Vec<BandNight>), LibraryError> {
         query.validate()?;
         let target = self.catalog().target(query.target_id).await?;
         let site = self.catalog().site(query.site_id).await?;
-        let curves = match query.moon_curves {
-            Some(rigs) => self.strip_curves(rigs).await?,
-            None => Vec::new(),
-        };
+        let mut snapshot = self.catalog().read_snapshot().await?;
+        let context = window_context(&mut snapshot, query).await;
+        snapshot.release().await?;
+        let (criteria, bands) = context?;
+        let curves = curves_of(&criteria.values.moon, &bands);
         let query = query.clone();
-        blocking(move || planning::compute_windows_under(&target, &site, &query, &curves)).await
+        blocking(move || {
+            planning::compute_windows_under(&target, &site, &query, &criteria, &curves)
+        })
+        .await
     }
 
     /// The Moon and the darkness window of one night at a saved site, the
@@ -294,23 +291,35 @@ impl Library {
         let permission = self.permission().await;
         let now = self.now().await;
         let designation = target.candidate.designation.clone();
-        let query = reminders::schedule_query(input.target_id, &site, input.criteria, now)?;
+        let criteria =
+            self.catalog().effective_plan_criteria(input.project_id, Some(&input.criteria)).await?;
+        let reminder_criteria = ReminderCriteria::MoonCurves { criteria };
+        let query = reminders::schedule_query(input.target_id, &site, now)?;
         let windows = {
             let site = site.clone();
-            blocking(move || planning::compute_windows(&target, &site, &query)).await?
+            blocking(move || reminders::compute_for(&target, &site, &query, &reminder_criteria))
+                .await?
         };
+        let upcoming =
+            reminders::prospective_reminders(input, &reminder_criteria, &site, &windows, now);
+        let moon_limits = windows
+            .moon_limits
+            .into_iter()
+            .filter(|limit| upcoming.iter().any(|reminder| reminder.night == limit.night))
+            .collect();
         Ok(ReminderReview {
             target_id: input.target_id,
             designation,
             site: site.basis(),
             time_zone: site.time_zone.clone(),
             settings_revision: sites.settings_revision,
-            criteria: input.criteria,
+            criteria: reminder_criteria,
             lead_minutes: input.lead_minutes,
             permission,
             app_closed_delivery: AppClosedDelivery::UNAVAILABLE,
             subscription_revision: subscription.map(|subscription| subscription.revision),
-            upcoming: reminders::prospective_reminders(input, &site, &windows, now),
+            upcoming,
+            moon_limits,
         })
     }
 
@@ -331,6 +340,30 @@ impl Library {
     ) -> Result<ReminderSubscription, LibraryError> {
         request.reminder.validate().map_err(|error| error.within_field("reminder"))?;
         default_site(&self.catalog().list_sites().await?)?;
+        // The reviewed criteria must still be the current ones: the library
+        // first, then the Project's override. Nothing is stored otherwise.
+        let criteria = self
+            .catalog()
+            .effective_plan_criteria(request.reminder.project_id, Some(&request.reminder.criteria))
+            .await?;
+        if criteria.library_revision != request.library_revision {
+            return Err(LibraryError::Conflict {
+                id: LIBRARY_CRITERIA_ID,
+                current: criteria.library_revision,
+                successors: Vec::new(),
+            });
+        }
+        if let Some((project, current)) =
+            request.reminder.project_id.zip(criteria.override_revision)
+        {
+            if request.override_revision != Some(current) {
+                return Err(LibraryError::Conflict {
+                    id: project,
+                    current,
+                    successors: Vec::new(),
+                });
+            }
+        }
         let permission = self.activation_permission().await;
         let (state, block_reason) = match permission.block_reason() {
             None => (SubscriptionState::Enabled, None),
@@ -343,11 +376,15 @@ impl Library {
                 site_id: request.site_id,
                 site_revision: request.site_revision,
                 settings_revision: request.settings_revision,
-                criteria: request.reminder.criteria,
+                criteria: ReminderCriteria::MoonCurves { criteria },
                 lead_minutes: request.reminder.lead_minutes,
                 expected: request.expected_revision,
                 state,
                 block_reason,
+                reviewed: Some(ReviewedCriteria {
+                    library_revision: request.library_revision,
+                    project: request.reminder.project_id.zip(request.override_revision),
+                }),
             })
             .await?;
         self.sync_reminders().await;
@@ -426,44 +463,8 @@ impl Library {
         selection: &ExportSelection,
     ) -> Result<CalendarExportReview, LibraryError> {
         selection.validate()?;
-        let (set, limits) = self.compute_windows_limited(&selection.query).await?;
-        let basis = &set.basis;
-        let mut windows: Vec<ObservingWindow> = Vec::with_capacity(selection.window_keys.len());
-        for key in &selection.window_keys {
-            let Some(window) = set.windows().find(|window| window.key == *key) else {
-                return Err(LibraryError::WindowConflict {
-                    key: *key,
-                    site: basis.site.name.clone(),
-                    current: basis.target_revision,
-                });
-            };
-            if !windows.iter().any(|selected| selected.key == *key) {
-                windows.push(window.clone());
-            }
-        }
-        windows.sort_by_key(|window| (window.start_utc, window.key));
-        let first_night = selection.query.first_night;
-        let last_night = first_night
-            .checked_add(time::Duration::days(i64::from(selection.query.nights) - 1))
-            .ok_or_else(|| {
-                LibraryError::InvalidInput(format!("nights after {first_night} are out of range"))
-            })?;
-        let moon_limits = limits
-            .into_iter()
-            .filter(|limit| windows.iter().any(|window| window.night == limit.night))
-            .collect();
-        let snapshot = CalendarSnapshot {
-            target_id: basis.target_id,
-            target_revision: basis.target_revision,
-            designation: basis.designation.clone(),
-            site: basis.site.clone(),
-            time_zone: basis.time_zone.clone(),
-            first_night,
-            last_night,
-            criteria: basis.criteria,
-            windows,
-            moon_limits,
-        };
+        let (set, limits, _) = self.compute_windows_limited(&selection.query).await?;
+        let snapshot = snapshot_of(&set, limits, &selection.query, &selection.window_keys)?;
         let snapshot_digest = calendar::snapshot_digest(&snapshot)?;
         let suggested_file_name = suggested_file_name(&snapshot);
         Ok(CalendarExportReview { snapshot, snapshot_digest, suggested_file_name })
@@ -502,8 +503,14 @@ impl Library {
     /// the query's site and nights, as [`Self::review_calendar_export`]
     /// reviews one Target's. A Target gets the windows of the nights whose
     /// plan holds it, no others; one with no such window has no snapshot.
-    /// The digest covers each night's plan, so a plan changed after review
-    /// refuses the export. Writes nothing.
+    /// The batch is one criteria revision: the plan, the criteria, the site,
+    /// the strip bands and every Target are read in one read transaction, the
+    /// criteria are resolved once, and every Target's windows and snapshot
+    /// are computed under that one [`EffectivePlanCriteria`]; a save committed
+    /// meanwhile is not seen. The digest ([`calendar::plan_digest`]) binds
+    /// that revision, so export, which recomputes, refuses the review once a
+    /// save moved it. A plan changed after review that leaves the snapshots
+    /// equal keeps the review valid. Writes nothing.
     ///
     /// # Errors
     /// `InvalidInput` for a night range outside the supported calendar; the
@@ -517,25 +524,33 @@ impl Library {
             .first_night
             .checked_add(time::Duration::days(i64::from(query.nights.max(1)) - 1))
             .ok_or_else(|| LibraryError::invalid_field("nights", "nights: past the calendar"))?;
-        let plans = self.catalog().planned_targets(query.first_night, last).await?;
-        // Each Target with the nights whose plan holds it, in id order.
-        let mut members: BTreeMap<Uuid, BTreeSet<Date>> = BTreeMap::new();
-        for (night, targets) in &plans {
-            for target in targets {
-                members.entry(*target).or_default().insert(*night);
-            }
-        }
+        let mut snapshot = self.catalog().read_snapshot().await?;
+        let read = plan_batch_in(&mut snapshot, query, last).await;
+        snapshot.release().await?;
+        let PlanBatch { criteria, site: site_record, members, bands: strip } = read?;
+        let curves = curves_of(&criteria.values.moon, &strip);
         let mut snapshots: Vec<CalendarSnapshot> = Vec::new();
         let mut planned = Vec::new();
-        for (target, nights) in &members {
-            let designation = self.catalog().target(*target).await?.candidate.designation;
-            planned.push(PlannedTarget { target_id: *target, designation });
-            let windows = query.for_target(*target);
-            // shortcut: computes each Target's windows twice (here and in the
-            // review); share the computation if a long plan makes it slow.
-            let keys: Vec<_> = self
-                .compute_windows(&windows)
+        let mut bands = Vec::new();
+        let mut kept = Vec::new();
+        for (target, nights) in members {
+            planned.push(PlannedTarget {
+                target_id: target.candidate.id,
+                designation: target.candidate.designation.clone(),
+            });
+            let mut windows = query.for_target(target.candidate.id);
+            windows.criteria = Some(criteria.values);
+            windows.validate()?;
+            let computed = {
+                let (target, site, windows, curves) =
+                    (target.clone(), site_record.clone(), windows.clone(), curves.clone());
+                blocking(move || {
+                    planning::compute_windows_under(&target, &site, &windows, &criteria, &curves)
+                })
                 .await?
+            };
+            let (set, limits, banded) = computed;
+            let keys: Vec<_> = set
                 .nights
                 .iter()
                 .filter(|night| nights.contains(&night.night))
@@ -544,27 +559,27 @@ impl Library {
             if keys.is_empty() {
                 continue;
             }
-            let selection = ExportSelection { query: windows, window_keys: keys };
-            snapshots.push(self.review_calendar_export(&selection).await?.snapshot);
+            let banded: Vec<_> =
+                banded.into_iter().filter(|band| nights.contains(&band.night)).collect();
+            if !banded.is_empty() {
+                bands.push(PlannedBands { target_id: target.candidate.id, nights: banded });
+            }
+            snapshots.push(snapshot_of(&set, limits, &windows, &keys)?);
+            kept.push(target);
         }
-        let snapshot_digest = hex::encode(Sha256::digest(serde_json::to_vec(&(
-            plans.iter().collect::<Vec<_>>(),
-            &snapshots,
-        ))?));
-        let site_record = self.catalog().site(query.site_id).await?;
+        let snapshot_digest = calendar::plan_digest(&criteria, &snapshots)?;
         let mut moon_separations = Vec::new();
-        for snapshot in &snapshots {
-            let target = self.catalog().target(snapshot.target_id).await?;
+        for (snapshot, target) in snapshots.iter().zip(&kept) {
             for window in &snapshot.windows {
                 let middle = window.start_utc + (window.end_utc - window.start_utc) / 2;
-                if let Some(deg) = planning::moon_separation_deg(&target, &site_record, middle)? {
+                if let Some(deg) = planning::moon_separation_deg(target, &site_record, middle)? {
                     moon_separations
                         .push(WindowMoonSeparation { key: window.key, moon_separation_deg: deg });
                 }
             }
         }
         let (first_night, count, level) =
-            (query.first_night, query.nights, query.criteria.darkness);
+            (query.first_night, query.nights, criteria.values.darkness);
         let night_site = site_record.clone();
         let nights = blocking(move || {
             let mut listed = Vec::new();
@@ -587,12 +602,14 @@ impl Library {
         let suggested_file_name =
             format!("Plan-{}-{}-to-{}.ics", slug(&site), query.first_night, last);
         Ok(PlanCalendarReview {
+            criteria,
             planned,
             snapshots,
             snapshot_digest,
             suggested_file_name,
             nights,
             moon_separations,
+            bands,
         })
     }
 
@@ -611,10 +628,14 @@ impl Library {
         // The digest first: a plan cleared after review is a stale review,
         // so the dialog refreshes, not a refused export.
         if review.snapshot_digest != digest {
+            // An empty recomputed batch names the library criteria, whose
+            // save may be what emptied it.
             let (id, current) = review
                 .snapshots
                 .first()
-                .map_or((Uuid::nil(), 0), |first| (first.target_id, first.target_revision));
+                .map_or((LIBRARY_CRITERIA_ID, review.criteria.library_revision), |first| {
+                    (first.target_id, first.target_revision)
+                });
             return Err(LibraryError::Conflict { id, current, successors: Vec::new() });
         }
         if review.snapshots.is_empty() {
@@ -757,4 +778,114 @@ fn suggested_file_name(snapshot: &CalendarSnapshot) -> String {
         snapshot.first_night,
         snapshot.last_night
     )
+}
+
+/// The effective criteria and the Filters strip bands a window query is
+/// planned under, read in `snapshot`: the query's criteria over the
+/// effective criteria of `query.project_id` alone, else over the library's;
+/// the strip's bands, or all seven without a rig selection. The rig
+/// selection names bands only, never a criteria Project.
+async fn window_context(
+    snapshot: &mut ReadSnapshot,
+    query: &WindowQuery,
+) -> Result<(EffectivePlanCriteria, Vec<crate::Band>), LibraryError> {
+    let criteria =
+        snapshot.effective_plan_criteria(query.project_id, query.criteria.as_ref()).await?;
+    let bands = match query.moon_curves {
+        Some(selection) => strip_bands_in(snapshot, selection).await?,
+        None => {
+            library_band_curves(&criteria.values.moon).into_iter().map(|(band, _)| band).collect()
+        }
+    };
+    Ok((criteria, bands))
+}
+
+/// Everything a batch export review reads, from one read transaction.
+struct PlanBatch {
+    criteria: EffectivePlanCriteria,
+    site: ObservingSite,
+    /// Each planned Target with the nights whose plan holds it, in id order.
+    members: Vec<(TargetRecord, BTreeSet<Date>)>,
+    bands: Vec<crate::Band>,
+}
+
+/// Read a batch export review's inputs in `snapshot`: the plans from
+/// `query.first_night` to `last`, the batch criteria (the query's over the
+/// library's), the site, the strip bands and every planned Target.
+async fn plan_batch_in(
+    snapshot: &mut ReadSnapshot,
+    query: &PlanCalendarQuery,
+    last: Date,
+) -> Result<PlanBatch, LibraryError> {
+    let plans = snapshot.planned_targets(query.first_night, last).await?;
+    let mut nights_of: BTreeMap<Uuid, BTreeSet<Date>> = BTreeMap::new();
+    for (night, targets) in &plans {
+        for target in targets {
+            nights_of.entry(*target).or_default().insert(*night);
+        }
+    }
+    let criteria = snapshot.effective_plan_criteria(None, query.criteria.as_ref()).await?;
+    let site = snapshot.site(query.site_id).await?;
+    let bands = match query.moon_curves {
+        Some(selection) => strip_bands_in(snapshot, selection).await?,
+        None => {
+            library_band_curves(&criteria.values.moon).into_iter().map(|(band, _)| band).collect()
+        }
+    };
+    let mut members = Vec::with_capacity(nights_of.len());
+    for (id, nights) in nights_of {
+        members.push((snapshot.target(id).await?, nights));
+    }
+    Ok(PlanBatch { criteria, site, members, bands })
+}
+
+/// The calendar snapshot of `keys` in `set`: those windows in time order,
+/// each once, with the Moon limits of their nights and `set`'s basis.
+///
+/// # Errors
+/// `WindowConflict` naming the key, the site and the Target's revision when a
+/// key is not in `set`; `InvalidInput` when the night range leaves the
+/// calendar.
+fn snapshot_of(
+    set: &WindowSet,
+    limits: Vec<NightMoonLimit>,
+    query: &WindowQuery,
+    keys: &[WindowKey],
+) -> Result<CalendarSnapshot, LibraryError> {
+    let basis = &set.basis;
+    let mut windows: Vec<ObservingWindow> = Vec::with_capacity(keys.len());
+    for key in keys {
+        let Some(window) = set.windows().find(|window| window.key == *key) else {
+            return Err(LibraryError::WindowConflict {
+                key: *key,
+                site: basis.site.name.clone(),
+                current: basis.target_revision,
+            });
+        };
+        if !windows.iter().any(|selected| selected.key == *key) {
+            windows.push(window.clone());
+        }
+    }
+    windows.sort_by_key(|window| (window.start_utc, window.key));
+    let first_night = query.first_night;
+    let last_night =
+        first_night.checked_add(time::Duration::days(i64::from(query.nights) - 1)).ok_or_else(
+            || LibraryError::InvalidInput(format!("nights after {first_night} are out of range")),
+        )?;
+    let moon_limits = limits
+        .into_iter()
+        .filter(|limit| windows.iter().any(|window| window.night == limit.night))
+        .collect();
+    Ok(CalendarSnapshot {
+        target_id: basis.target_id,
+        target_revision: basis.target_revision,
+        designation: basis.designation.clone(),
+        site: basis.site.clone(),
+        time_zone: basis.time_zone.clone(),
+        first_night,
+        last_night,
+        criteria: basis.criteria,
+        windows,
+        moon_limits,
+    })
 }

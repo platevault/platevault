@@ -50,6 +50,8 @@ pub use planning::*;
 mod plan_criteria;
 pub use plan_criteria::*;
 mod calibration;
+#[cfg(feature = "wire")]
+pub mod plan_criteria_ts;
 pub use calibration::*;
 mod calibration_process;
 pub use calibration_process::*;
@@ -102,6 +104,8 @@ mod session_framing;
 pub use session_framing::*;
 mod project_inputs;
 pub use project_inputs::*;
+mod project_picker;
+pub use project_picker::*;
 mod project_view;
 pub use project_view::*;
 mod project_lifecycle;
@@ -186,10 +190,20 @@ pub enum LibraryError {
     /// names: `field` crosses IPC, `message` is the English diagnostic.
     #[error("invalid input: {message}")]
     InvalidField { field: FieldPath, message: String },
+    /// A master version or Hide refused for a named reason (CAL-FR-14,
+    /// CAL-FR-16); the wire code is `invalid_input` and the response carries
+    /// the reason and the master it names.
+    #[error("{message}")]
+    MasterRefused { refusal: MasterRefusal, message: String },
     #[error("not found: {0}")]
     NotFound(String),
     #[error("revision conflict for {id}; current revision {current}")]
     Conflict { id: Uuid, current: Revision, successors: Vec<Uuid> },
+    /// A request whose approved items were refused as a whole: each is gone
+    /// or changed since its review, and nothing was done. The wire code is
+    /// `conflict`; the response names every refused item.
+    #[error("revision conflict for {id}; current revision {current}; {} approved item(s) refused", .refused.len())]
+    ApprovalRefused { id: Uuid, current: Revision, refused: Box<[TrashRefusal]> },
     /// A selected window `key` is not among the windows recomputed at `site`;
     /// `current` is its Target's revision. The wire code is `conflict`.
     #[error(
@@ -214,6 +228,12 @@ pub enum LibraryError {
     /// the English diagnostic.
     #[error("filesystem identity conflict: {detail}")]
     ViewDrift { drift: Box<ViewDrift>, detail: String },
+    /// Adoption met `PlateVault`'s own unregistered copy at the destination: a
+    /// verified copy an earlier adoption left there (CAL-FR-07, CAL-AC-08). The
+    /// response's identity names that adoption operation and its scope the
+    /// copy; the client offers a reviewed Move to Trash for it.
+    #[error("PlateVault's own copy is at the destination: {detail}")]
+    OwnCopy { operation_id: Uuid, detail: String },
     #[error("access denied: {0}")]
     AccessDenied(String),
     #[error("source unavailable: {0}")]
@@ -308,6 +328,9 @@ pub enum LibraryErrorCode {
     /// The Project's profile isn't evidenced read-only, so Symlinks is
     /// refused and Copies offered.
     InputWriteRisk,
+    /// Adoption met `PlateVault`'s own unregistered copy at the destination; a
+    /// reviewed Move to Trash for that copy is offered.
+    OwnCopy,
 }
 
 impl LibraryErrorCode {
@@ -333,6 +356,7 @@ impl LibraryErrorCode {
             Self::CorrectionFormatUnpatchable => "correction_format_unpatchable",
             Self::SessionNotReady => "session_not_ready",
             Self::InputWriteRisk => "input_write_risk",
+            Self::OwnCopy => "own_copy",
         }
     }
 
@@ -355,7 +379,8 @@ impl LibraryErrorCode {
             | Self::CorrectionUnpatchable
             | Self::CorrectionFormatUnpatchable
             | Self::SessionNotReady
-            | Self::InputWriteRisk => RetryAction::Review,
+            | Self::InputWriteRisk
+            | Self::OwnCopy => RetryAction::Review,
             Self::UnsupportedFormat | Self::Canceled => RetryAction::None,
         }
     }
@@ -386,7 +411,9 @@ pub struct ErrorResponse {
     /// A `conflict`'s current revision.
     pub current_revision: Option<Revision>,
     /// The records that superseded a `conflict`'s record.
-    pub successors: Vec<Uuid>,
+    // A boxed slice, so the response stays below the workspace's
+    // `large-error-threshold`.
+    pub successors: Box<[Uuid]>,
     /// The selected window a `conflict` found missing from the windows
     /// recomputed at its site; the key names the Target and the site. Boxed,
     /// like `correction`, so the response stays below the workspace's
@@ -403,6 +430,63 @@ pub struct ErrorResponse {
     /// since Apply; boxed so the response stays below the workspace's
     /// `large-error-threshold`.
     pub drift: Option<Box<ViewDrift>>,
+    /// Why an `invalid_input` refusal of a master version or Hide refused,
+    /// and the master it names; boxed like `drift`.
+    pub master_refusal: Option<Box<MasterRefusal>>,
+    // Every approved item a Trash conflict turned back: its id and path,
+    // and why (gone or changed since its review).
+    pub refused: Box<[TrashRefusal]>,
+}
+
+/// Why a master cannot be added as a version or hidden (CAL-FR-14,
+/// CAL-FR-16): the stable reason, the id of the master it names and, for
+/// `used_by_project`, the names of the Projects using it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct MasterRefusal {
+    pub reason: MasterRefusalReason,
+    pub master: Uuid,
+    pub projects: Vec<String>,
+}
+
+impl MasterRefusal {
+    /// A refusal of `master` for `reason` that names no Project.
+    #[must_use]
+    pub const fn new(reason: MasterRefusalReason, master: Uuid) -> Self {
+        Self { reason, master, projects: Vec::new() }
+    }
+}
+
+/// The reason a master version or Hide is refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum MasterRefusalReason {
+    /// A master offered as a version of itself.
+    SelfVersion,
+    /// The record is itself a version of another master.
+    AlreadyAVersion,
+    /// The offered master already has versions or belongs to a record.
+    HasVersions,
+    /// A hidden master gets no versions and is no version.
+    Hidden,
+    /// The offered master holds the bytes of a version already there.
+    Duplicate,
+    KindDiffers,
+    CameraDiffers,
+    /// A flat's filter differs.
+    ChannelDiffers,
+    OpticalTrainDiffers,
+    /// Binning, sensor size, gain, offset, readout mode or temperature.
+    SettingsDiffer,
+    NoCaptureDate,
+    /// Several cameras of this model; name the camera first.
+    CameraAmbiguous,
+    /// Hide of a master that is already hidden.
+    AlreadyHidden,
+    /// Hide of a master a Project uses; `projects` names them.
+    UsedByProject,
 }
 
 /// The View entries that differ from their Apply snapshot: the first few by
@@ -524,8 +608,10 @@ impl LibraryError {
             }
             error @ (Self::Context { .. }
             | Self::Conflict { .. }
+            | Self::ApprovalRefused { .. }
             | Self::WindowConflict { .. }
             | Self::StalePrefill { .. }
+            | Self::OwnCopy { .. }
             | Self::CorrectionUndeliverable { .. }) => error,
             error => {
                 Self::Context { error: Box::new(error), scope: None, identity: Some(identity) }
@@ -538,15 +624,19 @@ impl LibraryError {
     #[must_use]
     pub fn code(&self) -> LibraryErrorCode {
         match self {
-            Self::InvalidInput(_) | Self::InvalidField { .. } => LibraryErrorCode::InvalidInput,
-            Self::NotFound(_) => LibraryErrorCode::NotFound,
-            Self::Conflict { .. } | Self::WindowConflict { .. } | Self::StalePrefill { .. } => {
-                LibraryErrorCode::Conflict
+            Self::InvalidInput(_) | Self::InvalidField { .. } | Self::MasterRefused { .. } => {
+                LibraryErrorCode::InvalidInput
             }
+            Self::NotFound(_) => LibraryErrorCode::NotFound,
+            Self::Conflict { .. }
+            | Self::WindowConflict { .. }
+            | Self::ApprovalRefused { .. }
+            | Self::StalePrefill { .. } => LibraryErrorCode::Conflict,
             Self::IdentityConflict(_) | Self::ViewDrift { .. } => {
                 LibraryErrorCode::IdentityConflict
             }
             Self::AccessDenied(_) => LibraryErrorCode::AccessDenied,
+            Self::OwnCopy { .. } => LibraryErrorCode::OwnCopy,
             Self::SourceUnavailable(_) => LibraryErrorCode::SourceUnavailable,
             Self::UnsupportedFormat(_) => LibraryErrorCode::UnsupportedFormat,
             Self::MetadataUnreadable(_) => LibraryErrorCode::MetadataUnreadable,
@@ -579,17 +669,24 @@ impl LibraryError {
             scope,
             retry: code.retry(),
             current_revision: None,
-            successors: Vec::new(),
+            successors: Box::default(),
             window: None,
             correction: None,
             field: None,
             drift: None,
+            master_refusal: None,
+            refused: Box::default(),
         };
         match self {
             Self::Conflict { id, current, successors } => {
                 response.identity = Some(*id);
                 response.current_revision = Some(*current);
-                response.successors.clone_from(successors);
+                response.successors = successors.as_slice().into();
+            }
+            Self::ApprovalRefused { id, current, refused } => {
+                response.identity = Some(*id);
+                response.current_revision = Some(*current);
+                response.refused.clone_from(refused);
             }
             Self::StalePrefill { session_id, .. } => response.identity = Some(*session_id),
             Self::WindowConflict { key, current, .. } => {
@@ -608,7 +705,12 @@ impl LibraryError {
                 }));
             }
             Self::InvalidField { field, .. } => response.field = Some(field.clone()),
+            Self::MasterRefused { refusal, .. } => {
+                response.identity = Some(refusal.master);
+                response.master_refusal = Some(Box::new(refusal.clone()));
+            }
             Self::ViewDrift { drift, .. } => response.drift = Some(drift.clone()),
+            Self::OwnCopy { operation_id, .. } => response.identity = Some(*operation_id),
             _ => {}
         }
         response
@@ -951,7 +1053,7 @@ pub enum Availability {
     /// total excludes it. The catalog's `live_assets` view leaves these rows out.
     Trashed,
 }
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum Quality {
@@ -1434,32 +1536,6 @@ pub enum EvidenceItem {
     Conflict { field: String, values: Vec<String> },
 }
 
-/// Whether an association in `state` with `evidence` counts as confirmed for
-/// Needs a Target, Not in any Project, Ready and coverage (LIB-FR-05,
-/// LIB-FR-17, LIB-FR-20, D-W124): confirmed by the user, or associated by
-/// agreeing pointing evidence, a Suggested row whose qualified `Footprint`
-/// shows every frame's pointing inside the Target and no conflict. Qualified
-/// `Coordinates` mean only that the camera field holds the Target's centre,
-/// which never associates; an `OBJECT` alias never assigns either: both are
-/// labels (PRJ-FR-09, VSEL-FR-03). Admission decides this in Rust
-/// (`admission::current_target_association`); the `project_sessions_admit_ready`
-/// trigger does not read the Target association.
-#[must_use]
-pub fn counts_as_confirmed(state: &AssociationState, evidence: &[EvidenceItem]) -> bool {
-    match state {
-        AssociationState::Confirmed => true,
-        AssociationState::Suggested => {
-            let geometry = evidence
-                .iter()
-                .any(|item| matches!(item, EvidenceItem::Footprint { qualified: true, .. }));
-            let conflicting =
-                evidence.iter().any(|item| matches!(item, EvidenceItem::Conflict { .. }));
-            geometry && !conflicting
-        }
-        AssociationState::Unresolved | AssociationState::NeedsReview => false,
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -1472,6 +1548,26 @@ pub struct Association {
     pub provenance: Provenance,
     pub observation_basis: BTreeMap<Uuid, ObservationFingerprint>,
     pub decision_revision: Revision,
+    /// What the library had recorded before the user's confirmation replaced
+    /// it: the automatic subject and state, or Unresolved with no subject when
+    /// nothing was recorded. `None` while the row is still the automatic
+    /// record, and for a confirmation made before this was kept. The first
+    /// confirmation's snapshot stays through later ones. A regrouped session
+    /// inherits it only when every predecessor recorded the same one; mixed
+    /// history leaves it `None`.
+    #[serde(default)]
+    pub recorded: Option<RecordedAssociation>,
+}
+
+/// An association as it was recorded before the user confirmed one (LIB-FR-20).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct RecordedAssociation {
+    pub subject_id: Option<Uuid>,
+    pub state: AssociationState,
+    pub evidence: Vec<EvidenceItem>,
+    pub provenance: Provenance,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1527,8 +1623,9 @@ pub struct ScanProgress {
     #[serde(default)]
     pub duplicates_verified: u64,
     /// Decided frames, and copies carrying a decided copy's digest, this scan
-    /// set out to rehash (D19). A scan resuming an interrupted rehash counts
-    /// only the remaining files (LIB-FR-19).
+    /// set out to rehash (D19), less those it ends Trashed or Missing
+    /// (LIB-FR-18). A scan resuming an interrupted rehash counts only the
+    /// remaining files (LIB-FR-19).
     #[serde(default)]
     pub rehash_total: u64,
     /// Of those, the rehashes this scan completed so far.
@@ -1587,6 +1684,11 @@ pub struct ScanOperation {
     pub issues: Vec<ScanIssue>,
     pub complete_scopes: Vec<NativePath>,
     pub incomplete_scopes: Vec<NativePath>,
+    /// The scope to retry for a scan a restart stopped (spec 063 FR-039), else
+    /// none: the scope it was running over, or the root when an incomplete scope
+    /// lies outside that. It holds every incomplete scope, so one Retry resumes them all.
+    #[serde(default)]
+    pub interrupted_scope: Option<NativePath>,
     pub started_at: String,
     pub finished_at: Option<String>,
 }

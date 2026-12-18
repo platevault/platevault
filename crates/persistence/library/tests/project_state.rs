@@ -63,7 +63,10 @@ async fn close(catalog: &Catalog, project: Uuid) -> ClosedProject {
     for step in [WrapUpStep::CleanUp, WrapUpStep::Trash] {
         catalog.record_wrap_up_step(project, revision, step, WrapUpOutcome::Skipped).await.unwrap();
     }
-    catalog.close_project(project, revision, &method(), &[]).await.unwrap()
+    catalog
+        .close_project(project, revision, &method(), &[], platevault_model::ArchiveOriginals::Trash)
+        .await
+        .unwrap()
 }
 
 /// PRJ-FR-14, PRJ-AC-15: only the user closes a Project. Every goal met
@@ -128,7 +131,16 @@ async fn close_locks_for_good_with_a_calibration_snapshot() {
     assert!(ProjectLifecycle::Closed.transition(ProjectLifecycle::Open).is_err(), "no Reopen");
     let reopen = catalog.reopen_wrap_up_step(project, WrapUpStep::CleanUp).await.unwrap_err();
     assert_eq!(kind(&reopen), "invalid_input", "{reopen}");
-    let again = catalog.close_project(project, desired.revision, &method(), &[]).await.unwrap_err();
+    let again = catalog
+        .close_project(
+            project,
+            desired.revision,
+            &method(),
+            &[],
+            platevault_model::ArchiveOriginals::Trash,
+        )
+        .await
+        .unwrap_err();
     assert_eq!(kind(&again), "invalid_input", "{again}");
 
     let status = catalog.wrap_up_status(project).await.unwrap();
@@ -169,7 +181,10 @@ async fn wrap_up_runs_its_steps_in_order_and_reopens_back_to_front() {
         .await
         .unwrap_err();
     assert_eq!(kind(&stale), "conflict", "{stale}");
-    let closing = catalog.close_project(project, revision, &method(), &[]).await.unwrap_err();
+    let closing = catalog
+        .close_project(project, revision, &method(), &[], platevault_model::ArchiveOriginals::Trash)
+        .await
+        .unwrap_err();
     assert_eq!(kind(&closing), "invalid_input", "{closing}");
 
     let operation = catalog.begin_clean_up(project, revision).await.unwrap();

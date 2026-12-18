@@ -3,15 +3,17 @@
  * the planning fields in components/domain. PlanCriteriaFields empty, as
  * setup's Index step first shows it (no value filled in, D-W170), and
  * filled with a Moon separation; PlanCriteriaDialog over no stored
- * criteria; MoonLimitsDialog over one workflow
- * settings document, whose Save only resolves here. Captions are reviewer
+ * criteria; MoonLimitsDialog over one library planning
+ * criteria record, whose Save only resolves here. Captions are reviewer
  * labels; bands are band names.
  */
 import { useState } from "react"
-import type { WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { LibraryPlanCriteria } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { FieldErrors } from "@/components/app/form-dialog"
+import { curveInvalid, type MoonAvoidance } from "@/components/domain/moon-curve"
 import { MoonLimitsDialog } from "@/components/domain/moon-limits"
+import { WhyGuidance } from "@/components/domain/why-guidance"
 import { CriteriaFilterBar } from "@/components/domain/plan-criteria-filter"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
 import { type CriteriaDraft, type CriteriaField, criteriaErrors, draftOf } from "@/components/domain/plan-criteria"
@@ -21,17 +23,13 @@ import { ComponentSection, Specimen } from "./specimen"
 
 const CURVE = { distanceDeg: 120, widthDays: 7 }
 
-const WORKFLOW: WorkflowSettingsRecord_Serialize = {
+const LIBRARY_CRITERIA: LibraryPlanCriteria = {
   revision: 3,
-  settings: {
-    framing: { minOverlapPercent: 80, panelOverlapPercent: [5, 40], maxCentreOffsetArcmin: 5, maxRotationDeg: 2 },
-    flats: { fineWithinDeg: 1, offeredWithinDeg: 5, windowNights: 1 },
-    darkBias: { windowDays: 90 },
-    keywords: { group: "GROUP", panel: "PANEL" },
-    viewMode: "symlinks",
-    calibration: { keepRawFrames: false, oldMasterAfterDays: 180 },
-    moonAvoidance: { L: CURVE, R: CURVE, G: CURVE, B: CURVE, Ha: { distanceDeg: 60, widthDays: 5 }, SII: { distanceDeg: 60, widthDays: 5 }, OIII: CURVE },
-    storage: { lowSpacePercent: 10, defaultArchive: null },
+  criteria: {
+    minAltitudeDeg: 30,
+    darkness: "astronomical",
+    moon: { L: CURVE, R: CURVE, G: CURVE, B: CURVE, Ha: { distanceDeg: 60, widthDays: 5 }, SII: { distanceDeg: 60, widthDays: 5 }, OIII: CURVE },
+    minDurationMinutes: 60,
   },
 }
 
@@ -49,6 +47,7 @@ function Criteria({ initial, showErrors }: { initial: CriteriaDraft; showErrors:
 function FilterRow() {
   const m = useMessages()
   const [values, setValues] = useState(draftOf({ minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 60 }))
+  const [moon, setMoon] = useState<MoonAvoidance>(LIBRARY_CRITERIA.criteria.moon)
   return (
     <CriteriaFilterBar
       controls={null}
@@ -56,6 +55,7 @@ function FilterRow() {
       values={values}
       set={(patch) => setValues((v) => ({ ...v, ...patch }))}
       invalid={(field) => criteriaErrors(m, values)[field] !== undefined}
+      moon={{ label: m.criteria_moon(), values: moon, set: (band, field, value) => setMoon((v) => ({ ...v, [band]: { ...v[band], [field]: value } })), invalid: (band, field) => curveInvalid(moon[band])[field] }}
       active
       matchLabel={m.filter_bar_matches({ count: 3, n: "3" })}
       onClear={() => setValues(draftOf(null))}
@@ -68,7 +68,7 @@ export function PlanningFieldsCatalogue() {
   const [open, setOpen] = useState(false)
   const [criteriaOpen, setCriteriaOpen] = useState(false)
   return (
-    <ComponentSection components={["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog", "CriteriaFilterBar"]} description={m.catalogue_planning_fields_desc()}>
+    <ComponentSection components={["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog", "MoonBandFields", "CriteriaFilterBar", "WhyGuidance"]} description={m.catalogue_planning_fields_desc()}>
       <div className="grid max-w-3xl gap-4">
         <Specimen caption={m.catalogue_planning_fields_empty()}>
           <Criteria initial={draftOf(null)} showErrors={false} />
@@ -83,13 +83,16 @@ export function PlanningFieldsCatalogue() {
           <Button variant="outline" onClick={() => setCriteriaOpen(true)}>
             {m.home_set_criteria()}
           </Button>
-          <PlanCriteriaDialog record={{ criteria: null, revision: 0 }} open={criteriaOpen} onOpenChange={setCriteriaOpen} save={async () => ({ ok: true, data: null })} />
+          <PlanCriteriaDialog record={LIBRARY_CRITERIA} open={criteriaOpen} onOpenChange={setCriteriaOpen} save={async () => ({ ok: true, data: null })} />
         </Specimen>
         <Specimen caption={m.catalogue_planning_fields_moon()}>
           <Button variant="outline" onClick={() => setOpen(true)}>
             {m.tonight_moon_limits()}
           </Button>
-          <MoonLimitsDialog record={WORKFLOW} open={open} onOpenChange={setOpen} save={async () => ({ ok: true, data: null })} />
+          <MoonLimitsDialog record={LIBRARY_CRITERIA} open={open} onOpenChange={setOpen} save={async () => ({ ok: true, data: null })} />
+        </Specimen>
+        <Specimen caption={m.target_why_guidance()}>
+          <WhyGuidance m={m} bands={["L", "Ha"]} curves={LIBRARY_CRITERIA.criteria.moon} />
         </Specimen>
       </div>
     </ComponentSection>

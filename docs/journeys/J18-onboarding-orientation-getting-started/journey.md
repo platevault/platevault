@@ -47,9 +47,9 @@ first Apply builds the Project's View from the original sessions.
 
 ### S1 — Orientation walk launches automatically after setup {#S1}
 
-- **Do:** On the setup page, add `Empty/Captures` as the Captures location and leave Calibration unset. In the Scan section, leave Home's planning criteria as seeded and click **Start scan**. When indexing has finished, click **Open library**.
+- **Do:** On the setup page, add `Empty/Captures` as the Captures location and leave Calibration unset. In the Scan section, click **Start scan**. When indexing has finished, click **Open library**.
 - **Expect:** Setup closes and hands over to Home, and the orientation walk opens at its first stop without any further click. On the `desktop-ui` lane, setup's locations show a Windows Developer Mode row reading Off, with **Open Windows settings** and **Check again**, and the Scan section stays available; on the `desktop-ui-macos` lane it shows no such row.
-- **Expect (negative):** Neither setup nor the walk creates a demo, sample or placeholder session, Project or Target record anywhere. The walk is only an overlay on an empty, real library. Developer Mode being off blocks nothing in setup. The Scan section shows the seeded criteria (30°, Astronomical, 60 min) before any edit, and Home plans under them with no step from the user.
+- **Expect (negative):** Neither setup nor the walk creates a demo, sample or placeholder session, Project or Target record anywhere. The walk is only an overlay on an empty, real library. Developer Mode being off blocks nothing in setup. The Scan section shows no planning criterion, and Home plans under the seeded library criteria (30°, Astronomical, 60 min) with no step from the user (LIB-AC-47, D-W175).
 - **Trace:** LIB-FR-01 (primary), LIB-FR-03, LIB-FR-10, LIB-FR-27, LIB-FR-31 · LIB-AC-35 · PLAN-FR-11 (`specs/072-observing-plans/spec.md:142`; `crates/platevault-model/src/plan_criteria.rs:55-58`; `crates/platevault-core/tests/home_criteria.rs:33-46` (a new catalog reads the seed at revision 1); `apps/desktop-ui/src/features/settings/setup-pages.tsx:134-142,239` (Setup reads the stored criteria and renders them in the Scan section)) · PRJ-FR-17, PREP-FR-15 · D-W89, D-W117, D-W170, D-W172 · product decision 2026-07-18 (spec 056 FR-001) · prototype src/features/t1/setup/setup-pages.tsx · HARNESS-V5-FEEDBACK-R1.md §Round 7 P-PREP3 ("Windows prerequisite": checked in setup)
 
 ### S2 — Complete the walk end to end {#S2}
@@ -57,22 +57,22 @@ first Apply builds the Project's View from the original sessions.
 - **Do:** Use Next to advance through every stop, then finish the walk at the last stop.
 - **Expect:** The walk has one stop per main navigation entry, in navigation order, except that Home's stop comes last. The stops are Projects, Targets, Sessions and Calibration from the source list, Import from the toolbar, then Activity and Settings, and Home last (provisional list, G7). Every stop brings its page into view, and Back returns to the prior stop and its page. The last stop points at Home's dashboard (S6) with Home in view. Finishing the last stop closes the walk.
 - **Expect (negative):** No stop mentions an Inbox, "File into library" or a sidebar Getting started trigger, and no stop points at a page that the v5 source list or toolbar does not offer. Provisional (G7): the walk is modal, so clicking outside its tooltip neither dismisses it nor acts on the underlying page, and only Next, Back, Skip and Escape control it.
-- **Trace:** product decision 2026-07-18 (spec 056 FR-002, FR-003) · LIB-FR-10, LIB-FR-27 · LIB-AC-35 · PRJ-FR-17, PRJ-FR-22 · D-W7, D-W11, D-W24, D-W89, D-W117 · HARNESS-V5-IA.md §Source list
+- **Trace:** product decision 2026-07-18 (spec 056 FR-002, FR-003). LIB-FR-10, LIB-FR-27 (primary) · LIB-AC-35. PRJ-FR-17, PRJ-FR-22 · D-W7, D-W11, D-W24, D-W89, D-W117 · HARNESS-V5-IA.md §Source list
 
 ### S3 — Skip the walk instead of finishing it {#S3}
 
-- **Do:** From a fresh, not-yet-oriented install, add `Empty/Captures`, set Home's planning criteria, click **Start scan**, and click **Open library** when indexing has finished. Click Skip on any stop of the walk. On a second fresh install, do the same and press Escape on any stop of the walk.
+- **Do:** From a fresh, not-yet-oriented install, add `Empty/Captures`, click **Start scan**, and click **Open library** when indexing has finished. Click Skip on any stop of the walk. On a second fresh install, do the same and press Escape on any stop of the walk.
 - **Expect:** Open library closes setup and hands over to Home, and the walk opens at its first stop without any further click. Skip and Escape each close the walk immediately from whichever stop it was on.
 - **Expect:** Skipping is recorded as equivalent to finishing for "never auto-runs twice" (S4). Skip and finish are the two terminal outcomes of the same one-time walk.
 - **Expect (negative):** Skip and Escape add no scan and change no planning criterion after Open library.
 - **Trace:** LIB-FR-01, LIB-FR-27, LIB-FR-31 · LIB-AC-01, LIB-AC-35 · D-W117, D-W170, D-W172
 
-### S3a — Invalid criteria block Open library {#S3a}
+### S3a — Open library needs no criteria {#S3a}
 
-- **Do:** On a fresh install, add `Empty/Captures` and clear a saved planning criterion, then click **Open library**. Restore a valid value.
-- **Expect:** Setup stays open. Each invalid field turns invalid (red outline, `aria-invalid`) and the first is focused. No blocked-scan sentence appears.
-- **Expect (negative):** Nothing is saved, no scan starts and setup is not left.
-- **Trace:** LIB-FR-31 · LIB-AC-47 · D-W170
+- **Do:** On a fresh install, add `Empty/Captures`, do not click **Start scan**, and click **Open library**.
+- **Expect:** Setup closes and hands over to Home. The Scan section showed no planning criterion, so no field blocked the exit.
+- **Expect (negative):** No field turns invalid and no blocked sentence appears. Home plans under the seeded library criteria.
+- **Trace:** LIB-FR-31 · LIB-AC-47 · D-W175
 
 ### S4 — The walk never auto-runs a second time {#S4}
 
@@ -90,7 +90,7 @@ first Apply builds the Project's View from the original sessions.
 ### S6 — Read the Home dashboard {#S6}
 
 - **Do:** With the walk closed (S2 or S3), read Home's sections and the source list.
-- **Expect:** Home shows Pending ingestions, Pending work and Open work on the left, and Status, Tonight and the calendar on the right at 1280 px or wider. Below that width the same sections appear in one column in that order. Each section shows at most 5 rows before **All N ›**. Home has no tabs or header buttons. J18 has no site, so Tonight shows its no-site state after S1 and after an S3 exit.
+- **Expect:** At 1280 px or wider Home has two columns. The first three sections, Pending ingestions, Pending work and Open work, form the left column, and the last three, Status, Tonight and the calendar, form the right column. The i-th left section shares a row with the i-th right section, so Pending ingestions sits beside Status and Pending work beside Tonight. Open work, third on the left, keeps a full-width row under those rows. Below that width the six sections appear in one column in that default order. Each section shows at most 5 rows before **All N ›**. Home has no tabs or header buttons. J18 has no site, so Tonight shows its no-site state after S1 and after an S3 exit.
 - **Expect (negative):** Home shows no setup checklist, summary line above its sections or alerts list. The source list remains navigation only.
 - **Trace:** PRJ-FR-17 (primary), PRJ-FR-19, PRJ-FR-22 · PLAN-FR-11 · D-W89, D-W170
 
@@ -106,7 +106,7 @@ first Apply builds the Project's View from the original sessions.
 - **Do:** On the `desktop-ui` lane, read Home's Status section. Open Settings › Applications and read the Windows Developer Mode row. Choose **Open Windows settings**, turn Developer Mode on, return to PlateVault and click **Check again**. On the `desktop-ui-macos` lane, read Home's Status section and Settings › Applications only.
 - **Expect:** With no operation running, Status reads **Nothing running.** On the `desktop-ui` lane, the Developer Mode row reads Off, with **Open Windows settings** and **Check again**, and after **Check again** it reads On. On the `desktop-ui-macos` lane, Settings › Applications shows no Developer Mode row.
 - **Expect (negative):** Home shows no Developer Mode item or progress count. **Open Windows settings** alone does not change the row, and the check creates, links or moves no file.
-- **Trace:** PRJ-FR-17, PRJ-FR-22 · PREP-FR-04, PREP-FR-15 · D-W81, D-W89, D-W98
+- **Trace:** PRJ-FR-17 (primary), PRJ-FR-22 · PREP-FR-04, PREP-FR-15 · D-W81, D-W89, D-W98
 
 ### S9 — Import real captures and finish their review {#S9}
 
@@ -114,7 +114,7 @@ first Apply builds the Project's View from the original sessions.
 - **Expect:** For `Untyped/`, the preview holds both frames, the start button is unavailable, and the sheet reads `Only held files`. No session is created.
 - **Expect:** The Card-1 preview shows the session's darks, flats and bias as not found, then as No darks, No flats and No bias after the choices. The import's summary reads `30 frames · <size> · 1 session`, and the session lands with its 30 frames Unreviewed. The finished import offers **Review sessions** (provisional copy), which opens that session's Review step, the first session in the Sessions "Needs review" filter. After **Mark rest usable** all 30 frames read Usable, and **Finish review** makes the session Ready. Sessions then lists one Ready session with confirmed Target NGC 7000 and settled calibration, and it is in neither the Needs review nor the Needs calibration filter.
 - **Expect (negative):** Neither the held-only `Untyped/` source nor closing the sheet creates a session or changes Home. No Inbox and no later filing step appears. The session is not Ready before **Finish review**. No demo or sample session is created: the only frames are the user's own 30 imported ones.
-- **Trace:** STO-IMP-FR-02, STO-IMP-FR-06, STO-IMP-AC-11 · LIB-FR-16, LIB-FR-20, LIB-FR-23, LIB-FR-24 · CAL-FR-05 · PIX-FR-18 · D-W11, D-W24, D-W78, D-W105 · PRJ-FR-17, PRJ-FR-22 · HARNESS-V5-FEEDBACK-R1.md Round 9 C10, C14
+- **Trace:** STO-IMP-FR-02 (primary), STO-IMP-FR-06, STO-IMP-AC-11 · LIB-FR-16, LIB-FR-20, LIB-FR-23, LIB-FR-24 · CAL-FR-05 · PIX-FR-18 · D-W11, D-W24, D-W78, D-W105 · PRJ-FR-17, PRJ-FR-22 · HARNESS-V5-FEEDBACK-R1.md Round 9 C10, C14
 
 ### S9a — Create a real Project {#S9a}
 
@@ -128,7 +128,7 @@ first Apply builds the Project's View from the original sessions.
 - **Do:** On the `First light` Project page, add the Card-1 session from Suggestions, inspect its group and calibration in Sessions and Calibrate, then open View and choose **Apply…**. Review the sheet and proceed. Open the Project's Output section.
 - **Expect:** The Card-1 session is suggested because it is Ready with settled calibration, and it is added only after the user selects it. On the `desktop-ui` lane the Developer Mode check reads On (S7a), so the Symlinks Apply is not refused; on the `desktop-ui-macos` lane no Developer Mode check runs. On both lanes Apply builds `View/` from the original session, swaps it in and reports the Project's first applied View. Output lists Results in `Output/`; it is empty until the user saves or copies a Result there.
 - **Expect (negative):** No file changes before Apply, no original is changed or moved, and no tool writes into `Output/`.
-- **Trace:** PRJ-FR-07, PRJ-FR-08 · VSEL-FR-03, VSEL-FR-12, VSEL-FR-14, VSEL-FR-16 · PREP-FR-06, PREP-FR-07, PREP-FR-15 · RES-FR-01 · D-W81, D-W94, D-W96, D-W98, D-W100, D-W105
+- **Trace:** PRJ-FR-07 (primary), PRJ-FR-08 · VSEL-FR-03, VSEL-FR-12, VSEL-FR-14, VSEL-FR-16 · PREP-FR-06, PREP-FR-07, PREP-FR-15 · RES-FR-01 · D-W81, D-W94, D-W96, D-W98, D-W100, D-W105
 
 ### S9c — Home keeps its sections across a relaunch {#S9c}
 
@@ -220,7 +220,7 @@ steps above were checked against it.
   The Project is the processing unit: the first Project View is built with Apply, and Results live in Output/. Home now has six sections, no header buttons and no setup checklist, so nothing ticks: SC6 and SC8 are retired, G3 and G5 are dissolved, and S18 opens the first Project from Open work instead of testing the checklist. S9 finishes the Card-1 session's review and sets No darks, No flats and No bias in the import review, so it is Ready with settled calibration before S9b adds it. On Windows, S7a turns Developer Mode on, so S9b's Symlinks Apply isn't refused.
   Evidence: D-W78, D-W81, D-W89, D-W93 to D-W106, PRJ-FR-07, PRJ-FR-17, PRJ-FR-22, LIB-FR-23, LIB-FR-24, VSEL-FR-16, PREP-FR-06, PREP-FR-15, RES-FR-01 · by: SpecF4Writer2 (intent-gated)
 - **Δ7** 2026-10-16 · S1, S2, S3, S5, +SC10 · behavior-change
-  Setup hands over to Home, and every way out of setup, Set up later and Index later included, launches the walk once (S3 now takes those two exits). The walk has one stop per main navigation entry, with Home's stop last, and Settings › Help replays it. G4 is dissolved.
+  Setup hands over to Home, and its one exit, Open library (D-W173), launches the walk once. The walk has one stop per main navigation entry, with Home's stop last, and Settings › Help replays it. G4 is dissolved.
   Evidence: D-W117 (owner's second batch of 2026-10-16) in PR #1804, LIB-FR-21, LIB-FR-27, LIB-AC-35 · by: EncodeOwnerAnswers2 (intent-gated)
 - **Δ8** 2026-10-17 · S9 · behavior-change
   The finished import offers **Review sessions**, which opens the imported session's Review step, the first in the Sessions "Needs review" queue, so S9 reviews the session there.

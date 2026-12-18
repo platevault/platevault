@@ -121,7 +121,7 @@ function MasterDetail({ master, names }: { master: Master; names: ReadonlyMap<st
   const m = useMessages()
   const client = useQueryClient()
   const id = masterId(master)
-  const sessions = useQuery(allSessionsQuery(client))
+  const sessions = useQuery(allSessionsQuery(null))
   const admissions = useQueries({ queries: (sessions.data ?? []).map((s) => admissionQuery(s.session.id)) })
   const rows: SessionRow[] = (sessions.data ?? []).map((s, i) => ({ id: s.session.id, label: sessionLabel(m, s.session), admission: admissions[i]?.data, readError: admissions[i]?.error }))
   const pinOf = (row: SessionRow) => row.admission?.calibration[master.kind]

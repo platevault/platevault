@@ -23,9 +23,9 @@ import { BoxTable } from "@/components/app/box"
 import type { Blocker, Column } from "@/components/app/contracts"
 import { useFollowLink } from "@/components/app/links"
 import { ActionError, Notice, TableSkeleton } from "@/components/app/feedback"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
-import { formatCount } from "@/lib/format"
+import { formatCount, formatDate } from "@/lib/format"
 import { type Messages, verbatim } from "@/lib/i18n"
 import { MixedDarksNotice } from "@/components/domain/mixed-darks-notice"
 import { applyBlocker } from "./apply-words"
@@ -66,7 +66,10 @@ function calibrationSources(m: Messages, entries: readonly ViewPlanEntry[], sess
 
 function pinText(m: Messages, pin: SettledPin_Serialize, sessionName: (id: string) => string): string {
   if (pin.state === "declined") return m.calibrate_declined()
-  return inputText(m, pin.target.input, sessionName)
+  const { input, captured } = pin.target
+  // A master is named by its capture date, as in the planned check (068 CAL-FR-05).
+  if (input.form === "master" && captured) return m.calibrate_master_dated({ date: formatDate(captured), revision: input.revision })
+  return inputText(m, input, sessionName)
 }
 
 function inputText(m: Messages, input: InputRef, sessionName: (id: string) => string): string {
@@ -156,8 +159,9 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
       <CalibrationDiagram
         groups={diagram}
         mixedDarks={darks?.mixed ? { versions: darks.versions, sessionName } : undefined}
+        onRetryRead={(id) => void intake[held.indexOf(id)]?.refetch()}
         loading={inputs.isPending}
-        error={inputs.error ? { message: diagramFailure ? failureMessage(m, diagramFailure) : m.action_failure_unreachable(), onRetry: () => void inputs.refetch() } : undefined}
+        error={inputs.error ? { message: diagramFailure ? readFailureMessage(m, diagramFailure) : m.action_failure_unreachable(), onRetry: () => void inputs.refetch() } : undefined}
       />
     ),
   })
@@ -169,7 +173,7 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
     content: (
       <>
         {darks?.mixed ? <MixedDarksNotice versions={darks.versions} sessionName={sessionName} /> : null}
-        {mixedBias ? <Notice tone="warning" className="m-2" title={m.calibration_diagram_mixed_bias()} /> : null}
+        {mixedBias ? <Notice tone="warning" className="m-2 w-auto" title={m.calibration_diagram_mixed_bias()} /> : null}
         <BoxTable
           label={m.calibrate_check_title()}
           rows={sources}
@@ -226,6 +230,6 @@ function FrozenCalibration({ header, chrome }: Pick<ProjectTabProps, "header" | 
 function ReadState({ read }: { read: { error: unknown; refetch: () => unknown } }) {
   const m = useMessages()
   const failure = read.error ? failureOf(read.error) : null
-  if (read.error) return <ActionError message={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void read.refetch()} />
+  if (read.error) return <ActionError message={failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void read.refetch()} />
   return <TableSkeleton rows={4} columns={3} label={m.common_loading()} />
 }

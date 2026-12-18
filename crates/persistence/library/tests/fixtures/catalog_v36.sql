@@ -1,6 +1,6 @@
 -- Copyright (C) 2024-2026 Sjors Robroek
 -- SPDX-License-Identifier: AGPL-3.0-only
--- A version 36 catalog, as #2355 created it at 2c92479b9: the schema modules of
+-- A version 36 catalog, as main created it at b0995cdd4: the schema modules of
 -- crates/persistence/library/src/lib.rs at that commit, joined in SCHEMA order.
 -- Generated, never edited: tests/support upgrades from it.
 
@@ -307,6 +307,8 @@ CREATE TABLE IF NOT EXISTS associations (
     observation_basis TEXT NOT NULL,
     decision_revision INTEGER NOT NULL,
     updated_at TEXT NOT NULL,
+    -- JSON of the automatic record a user confirmation replaced; NULL otherwise.
+    recorded TEXT,
     PRIMARY KEY (session_id, kind),
     CHECK (kind = 'target' OR target_id IS NULL),
     CHECK (kind = 'equipment' OR equipment_id IS NULL)
@@ -467,7 +469,7 @@ CREATE TABLE IF NOT EXISTS cameras (
     revision INTEGER NOT NULL CHECK (revision > 0),
     updated_at TEXT NOT NULL,
     -- Mono or OSC and the sensor, from the camera alone; NULL while unknown.
-    -- Last, as version 35 added them, so an upgraded table has the same columns.
+    -- Last, as version 36 added them, so an upgraded table has the same columns.
     color_kind TEXT CHECK (color_kind IN ('mono', 'osc')),
     pixel_size_um REAL CHECK (pixel_size_um IS NULL OR pixel_size_um BETWEEN 4.9e-324 AND 1.7976931348623157e308),
     sensor_width_px INTEGER CHECK (sensor_width_px IS NULL OR sensor_width_px BETWEEN 1 AND 4294967295),
@@ -706,6 +708,19 @@ CREATE TABLE IF NOT EXISTS adopted_masters (
 CREATE INDEX IF NOT EXISTS adopted_masters_source ON adopted_masters (source_asset_id)
     WHERE source_asset_id IS NOT NULL;
 
+-- Dated versions of a library master (CAL-FR-14): each row makes an adopted
+-- master a version of the record `master_id`, which is never itself a
+-- version. A master in no row is a record of one version. Pins name the
+-- version, so adding one moves no session.
+CREATE TABLE IF NOT EXISTS adopted_master_versions (
+    version_id TEXT PRIMARY KEY NOT NULL REFERENCES adopted_masters (id),
+    master_id TEXT NOT NULL REFERENCES adopted_masters (id),
+    added_at TEXT NOT NULL,
+    CHECK (version_id <> master_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS adopted_master_versions_master
+    ON adopted_master_versions (master_id);
+
 -- One confirmation of a review; each lifecycle phase commits before the next
 -- file effect. At most one operation of a review runs at a time.
 CREATE TABLE IF NOT EXISTS adoption_operations (
@@ -907,9 +922,6 @@ CREATE TABLE IF NOT EXISTS project_subjects (
     target_id TEXT NOT NULL REFERENCES targets (id),
     name TEXT CHECK (name IS NULL OR length(trim(name)) > 0),
     position INTEGER NOT NULL,
-    -- The optional "Finish by" night or season window as JSON (PRJ-FR-23);
-    -- last, as version 36 added it, so an upgraded table has the same columns.
-    deadline TEXT,
     UNIQUE (project_id, target_id),
     UNIQUE (project_id, id)
 ) STRICT;
@@ -949,15 +961,12 @@ CREATE INDEX IF NOT EXISTS project_goals_project ON project_goals (project_id, p
 
 -- User goal templates; the built-in ones live in code. Applying a template
 -- copies its values into a Project, so a later edit changes no Project.
--- `deadline` is the deadline rule applying the template sets, as JSON
--- (PRJ-FR-23); NULL sets none. Last, as version 36 added it.
 CREATE TABLE IF NOT EXISTS goal_templates (
     id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL CHECK (length(trim(name)) > 0),
     goals TEXT NOT NULL,
     revision INTEGER NOT NULL CHECK (revision > 0),
-    updated_at TEXT NOT NULL,
-    deadline TEXT
+    updated_at TEXT NOT NULL
 ) STRICT;
 
 -- The goals of a removed subject, kept hidden (D-W128, PRJ-FR-02): each
@@ -1347,15 +1356,19 @@ INSERT OR IGNORE INTO import_transfers (storage_op_id, op_id)
 -- Copyright (C) 2024-2026 Sjors Robroek
 -- SPDX-License-Identifier: AGPL-3.0-only
 --
--- Refusals and failed saves for Activity (astro-plan-wre19.24). Each row is a
--- finished fact: what was attempted, what it affected, why it did not happen
--- and the command that repeats it. The table is additive and idempotent, so a
--- catalog of this schema version gains it on open.
+-- Activity's one durable record (astro-plan-wre19.24, astro_plan-bsgbt, FR-131).
+-- Each row is a finished fact: what was attempted, what it affected and either
+-- why it did not happen (a refusal or failed save, with the command that
+-- repeats it) or what a committed settings edit changed (its value before and
+-- after, as JSON text). A save that left the value as it was has no row.
+-- A catalog made before `settings_edit` existed is rebuilt on open
+-- (`activity_records_upgrade`), keeping its rows and carrying in each edit an
+-- older `settings_edits` table held.
 
 CREATE TABLE IF NOT EXISTS activity_records (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE,
-    kind TEXT NOT NULL CHECK (kind IN ('refusal', 'failed_save')),
+    kind TEXT NOT NULL CHECK (kind IN ('refusal', 'failed_save', 'settings_edit')),
     action TEXT NOT NULL CHECK (trim(action) <> ''),
     subject_kind TEXT NOT NULL CHECK (trim(subject_kind) <> ''),
     subject_id TEXT,
@@ -1364,7 +1377,12 @@ CREATE TABLE IF NOT EXISTS activity_records (
     retry_command TEXT,
     retry_payload TEXT,
     recorded_at TEXT NOT NULL,
-    CHECK ((retry_command IS NULL) = (retry_payload IS NULL))
+    before_value TEXT,
+    after_value TEXT,
+    CHECK ((retry_command IS NULL) = (retry_payload IS NULL)),
+    CHECK ((kind = 'settings_edit') = (before_value IS NOT NULL AND after_value IS NOT NULL)),
+    CHECK ((before_value IS NULL) = (after_value IS NULL)),
+    CHECK (before_value IS NULL OR before_value <> after_value)
 ) STRICT;
 
 -- Copyright (C) 2024-2026 Sjors Robroek
@@ -2572,6 +2590,21 @@ WHEN OLD.outcome IS NOT NULL
     OR NEW.asset_id IS NOT OLD.asset_id OR NEW.to_path IS NOT OLD.to_path
     OR (OLD.repointed_at IS NOT NULL AND NEW.repointed_at IS NOT OLD.repointed_at)
 BEGIN SELECT RAISE(ABORT, 'an archive move settles once and keeps its identity'); END;
+
+-- When each archive move settled, and what it was refused at
+-- (`ArchiveRefused`): the file, its unverified copy, a kept-View link or the
+-- archive folder, so Activity names the real subject of its reason and ends
+-- a Sessions > Archive when its last move settled, not when its last copy
+-- verified. Written with the move's outcome; a move settled before this
+-- table existed has none. `refused` is NULL for an archived move.
+CREATE TABLE IF NOT EXISTS archive_move_settlements (
+    storage_operation_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    refused TEXT CHECK (refused IN ('file', 'unverified_copy', 'view_link', 'archive_folder')),
+    settled_at TEXT NOT NULL,
+    PRIMARY KEY (storage_operation_id, seq),
+    FOREIGN KEY (storage_operation_id, seq) REFERENCES archive_moves (storage_operation_id, seq)
+) STRICT;
 
 -- A kept-View link an archive repointed (D-W111, STO-FR-06): recorded beside
 -- the frozen manifest, so a Closed Project's sessions, goals, snapshot and

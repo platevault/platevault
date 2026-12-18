@@ -528,6 +528,55 @@ pub enum ErrorCode {
     /// (062 contracts/sessions-groups-proposals.md `mosaic.revision_not_found`).
     #[serde(rename = "mosaic.revision_not_found")]
     MosaicRevisionNotFound,
+    /// A proposal ID is unknown
+    /// (062 contracts/sessions-groups-proposals.md `relation_proposal.not_found`).
+    #[serde(rename = "relation_proposal.not_found")]
+    RelationProposalNotFound,
+    /// A decision already exists for the proposal
+    /// (062 contracts/sessions-groups-proposals.md `relation_proposal.not_pending`).
+    #[serde(rename = "relation_proposal.not_pending")]
+    RelationProposalNotPending,
+    /// Evidence, a source head, or a subject revision changed
+    /// (062 contracts/sessions-groups-proposals.md `relation_proposal.stale`).
+    #[serde(rename = "relation_proposal.stale")]
+    RelationProposalStale,
+    /// Membership violates target, uniqueness, or supersession rules
+    /// (062 contracts/sessions-groups-proposals.md `relation_proposal.invalid_membership`).
+    #[serde(rename = "relation_proposal.invalid_membership")]
+    RelationProposalInvalidMembership,
+    /// Proposed lineage would contain a cycle
+    /// (062 contracts/sessions-groups-proposals.md `relation_proposal.lineage_cycle`).
+    #[serde(rename = "relation_proposal.lineage_cycle")]
+    RelationProposalLineageCycle,
+    /// A manual proposal omits a required missing-evidence code
+    /// (062 contracts/sessions-groups-proposals.md
+    /// `relation_proposal.manual_evidence_disclosure_incomplete`).
+    #[serde(rename = "relation_proposal.manual_evidence_disclosure_incomplete")]
+    RelationProposalManualEvidenceDisclosureIncomplete,
+    /// A requested matching-settings revision does not exist
+    /// (062 contracts/matching-settings.md `matching_settings.revision_not_found`).
+    #[serde(rename = "matching_settings.revision_not_found")]
+    MatchingSettingsRevisionNotFound,
+    /// A settings value violates its hard bounds
+    /// (062 contracts/matching-settings.md `matching_settings.out_of_bounds`).
+    #[serde(rename = "matching_settings.out_of_bounds")]
+    MatchingSettingsOutOfBounds,
+    /// A settings cross-field constraint fails
+    /// (062 contracts/matching-settings.md `matching_settings.cross_constraint`).
+    #[serde(rename = "matching_settings.cross_constraint")]
+    MatchingSettingsCrossConstraint,
+    /// A valid risky settings value lacks acknowledgement
+    /// (062 contracts/matching-settings.md `matching_settings.warning_unacknowledged`).
+    #[serde(rename = "matching_settings.warning_unacknowledged")]
+    MatchingSettingsWarningUnacknowledged,
+    /// An expected revision differs from the accepted revision
+    /// (062 contracts/README.md `concurrency.stale_revision`).
+    #[serde(rename = "concurrency.stale_revision")]
+    ConcurrencyStaleRevision,
+    /// A command ID was used with a different canonical payload
+    /// (062 contracts/README.md `idempotency.payload_mismatch`).
+    #[serde(rename = "idempotency.payload_mismatch")]
+    IdempotencyPayloadMismatch,
     /// A cursor does not match the query or cannot be decoded
     /// (062 contracts/README.md `pagination.cursor_invalid`).
     #[serde(rename = "pagination.cursor_invalid")]
@@ -568,6 +617,53 @@ mod tests {
         let s = wire(v);
         let back: ErrorCode = serde_json::from_str(&s).expect("deserialize");
         assert_eq!(back, v, "round-trip failed for {s}");
+    }
+
+    #[test]
+    fn exact_wire_strings_for_matching_settings() {
+        assert_eq!(
+            wire(ErrorCode::MatchingSettingsRevisionNotFound),
+            r#""matching_settings.revision_not_found""#
+        );
+        assert_eq!(
+            wire(ErrorCode::MatchingSettingsOutOfBounds),
+            r#""matching_settings.out_of_bounds""#
+        );
+        assert_eq!(
+            wire(ErrorCode::MatchingSettingsCrossConstraint),
+            r#""matching_settings.cross_constraint""#
+        );
+        assert_eq!(
+            wire(ErrorCode::MatchingSettingsWarningUnacknowledged),
+            r#""matching_settings.warning_unacknowledged""#
+        );
+        assert_eq!(wire(ErrorCode::ConcurrencyStaleRevision), r#""concurrency.stale_revision""#);
+        assert_eq!(
+            wire(ErrorCode::IdempotencyPayloadMismatch),
+            r#""idempotency.payload_mismatch""#
+        );
+    }
+
+    #[test]
+    fn exact_wire_strings_for_relation_proposals() {
+        assert_eq!(wire(ErrorCode::RelationProposalNotFound), r#""relation_proposal.not_found""#);
+        assert_eq!(
+            wire(ErrorCode::RelationProposalNotPending),
+            r#""relation_proposal.not_pending""#
+        );
+        assert_eq!(
+            wire(ErrorCode::RelationProposalManualEvidenceDisclosureIncomplete),
+            r#""relation_proposal.manual_evidence_disclosure_incomplete""#
+        );
+        assert_eq!(wire(ErrorCode::RelationProposalStale), r#""relation_proposal.stale""#);
+        assert_eq!(
+            wire(ErrorCode::RelationProposalInvalidMembership),
+            r#""relation_proposal.invalid_membership""#
+        );
+        assert_eq!(
+            wire(ErrorCode::RelationProposalLineageCycle),
+            r#""relation_proposal.lineage_cycle""#
+        );
     }
 
     #[test]

@@ -19,7 +19,8 @@ use std::sync::Arc;
 
 use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::{
-    AdoptedMaster, BetterMatch, InputKind, InputRef, Revision, SessionCalibration, SessionNeeds,
+    AdoptedMaster, BetterMatch, InputKind, InputRef, MatchCaution, MatchOffer, Revision,
+    SessionCalibration, SessionNeeds,
 };
 use tauri::State;
 use uuid::Uuid;
@@ -45,7 +46,9 @@ pub async fn calibration_needs(library: State<'_, Arc<Library>>) -> Reply<Vec<Se
 /// `NotFound` for an unknown session; `Conflict` (with successors for a
 /// superseded session) for another generation than `expected_generation`;
 /// `InvalidInput` for an input of another kind or one a hard check refuses;
-/// `SourceUnavailable` when a frame to hash can't be read.
+/// `SourceUnavailable` when a frame to hash can't be read; `Conflict` when
+/// the input's cautions are no longer `cautions`, the ones the user reviewed,
+/// so the old pin stays.
 #[tauri::command]
 #[specta::specta]
 pub async fn calibration_reassign(
@@ -54,9 +57,10 @@ pub async fn calibration_reassign(
     kind: InputKind,
     input: InputRef,
     expected_generation: Revision,
+    cautions: Vec<MatchCaution>,
 ) -> Reply<SessionCalibration> {
     library
-        .reassign_calibration(session_id, kind, input, expected_generation)
+        .reassign_calibration(session_id, kind, input, expected_generation, Some(&cautions))
         .await
         .map_err(fail(Some(session_id)))
 }
@@ -89,7 +93,8 @@ pub async fn calibration_unassign(
 /// # Errors
 /// `NotFound` for an unknown session; `Conflict` (with successors for a
 /// superseded session) for another generation than `expected_generation`;
-/// `InvalidInput` when the kind has no suggestion.
+/// `InvalidInput` when the kind has no suggestion, or its master's library
+/// copy is missing or drifted.
 #[tauri::command]
 #[specta::specta]
 pub async fn calibration_confirm(
@@ -100,7 +105,7 @@ pub async fn calibration_confirm(
 ) -> Reply<SessionCalibration> {
     library
         .catalog()
-        .confirm_calibration(session_id, kind, expected_generation)
+        .confirm_calibration(session_id, kind, expected_generation, InventoryProbe::default())
         .await
         .map_err(fail(Some(session_id)))
 }
@@ -168,7 +173,7 @@ pub async fn calibration_add_master_version(
     master_id: Uuid,
     version_id: Uuid,
 ) -> Reply<Vec<AdoptedMaster>> {
-    library.add_master_version(master_id, version_id).await.map_err(fail(Some(version_id)))
+    library.add_master_version(master_id, version_id).await.map_err(fail(None))
 }
 
 /// The dated versions of a library master, in capture order (CAL-FR-14).
@@ -197,4 +202,21 @@ pub async fn calibration_better_matches(
     library: State<'_, Arc<Library>>,
 ) -> Reply<Vec<BetterMatch>> {
     library.better_matches().await.map_err(fail(None))
+}
+
+/// Every input matching offers one kind of a light session, best first, with
+/// its evaluation and cautions (CAL-FR-05): what Reassign offers, the top one
+/// included. Read-only; no pin changes.
+///
+/// # Errors
+/// `NotFound` for an unknown session; `InvalidInput` for one that is not a
+/// light session; `PersistenceFailure` for an unreadable catalog.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_candidates(
+    library: State<'_, Arc<Library>>,
+    session_id: Uuid,
+    kind: InputKind,
+) -> Reply<Vec<MatchOffer>> {
+    library.calibration_candidates(session_id, kind).await.map_err(fail(Some(session_id)))
 }

@@ -27,11 +27,13 @@ mod support;
 
 use std::path::Path;
 
-use persistence_library::{Catalog, InputQuery, SessionFilter, SessionQuery};
+use persistence_library::{
+    ApplyRecord, Catalog, InputQuery, SessionBrowseQuery, SessionFilter, SessionQuery,
+};
 use platevault_model::{
-    AdmissionBasis, AdmissionBlocker, ApplyPhase, AssociationState, EvidenceItem, ExpectedAsset,
-    InputKind, LocationRole, PinHealth, PinState, ProjectLifecycle, ProjectOperationKind, Quality,
-    SessionReadiness,
+    AdmissionBasis, AdmissionBlocker, ApplyPhase, AssociationState, Availability, EvidenceItem,
+    ExpectedAsset, InputKind, LocationRole, NativePath, PinHealth, PinState, ProjectLifecycle,
+    ProjectOperationKind, Quality, SessionReadiness,
 };
 use project_state_support::{ha_frames, world, World};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
@@ -44,7 +46,7 @@ const SHA: &str = "a3f1c2d4e5b6a7980123456789abcdef0123456789abcdef0123456789abc
 const OPTICS: &str =
     r#"{"cameraId":null,"telescopeId":null,"focalLengthMm":"250","reducerId":null}"#;
 
-const F4_TABLES: [&str; 23] = [
+const F4_TABLES: [&str; 24] = [
     "apply_foreign_items",
     "apply_kept_moves",
     "apply_operations",
@@ -65,6 +67,7 @@ const F4_TABLES: [&str; 23] = [
     "session_cameras",
     "session_reviews",
     "session_rig_versions",
+    "view_drift",
     "view_manifest_entries",
     "view_manifests",
     "view_previous_items",
@@ -341,8 +344,8 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(version, 37);
-    assert_eq!(persistence_library::SCHEMA_VERSION, 37);
+    assert_eq!(version, 39);
+    assert_eq!(persistence_library::SCHEMA_VERSION, 39);
     let tables: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             .fetch_all(&mut conn)
@@ -475,10 +478,70 @@ async fn pin_scanned_flat(f4: &F4) -> (platevault_model::Location, std::path::Pa
     let generation =
         catalog.session_calibration(session, DiskProbe).await.unwrap().calibration.generation;
     catalog
-        .reassign_calibration(session, InputKind::Flat, input, generation, &rules, DiskProbe)
+        .reassign_calibration(session, InputKind::Flat, input, generation, None, &rules, DiskProbe)
         .await
         .unwrap();
     (flats, root)
+}
+
+/// A pinned flat on an unplugged drive reads intact for health and is named
+/// offline beside it, so the diagram can show Offline instead of Pinned.
+#[tokio::test]
+async fn a_pinned_flat_on_an_offline_drive_is_named_offline() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let session: Uuid = f4.session.parse().unwrap();
+    let catalog = &f4.world.catalog;
+    let (flats, _root) = pin_scanned_flat(&f4).await;
+    let before = catalog.session_admission(session).await.unwrap();
+    assert!(before.offline.is_empty(), "an online pin is not offline");
+    catalog.mark_location_unavailable(flats.id, Availability::Offline, "unplugged").await.unwrap();
+    let admission = catalog.session_admission(session).await.unwrap();
+    assert!(matches!(admission.calibration.flat, PinState::Pinned { .. }), "the pin stays");
+    assert_eq!(admission.health.flat, PinHealth::Intact);
+    assert_eq!(admission.offline, vec![InputKind::Flat]);
+}
+
+/// Health and offline come from one observation of each pin: while a scan
+/// flips the pinned flat between offline and missing, admission reads either
+/// Offline or Missing, never an intact pin that is not offline (Pinned).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn health_and_offline_are_one_observation_of_the_pin() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let session: Uuid = f4.session.parse().unwrap();
+    let (flats, _root) = pin_scanned_flat(&f4).await;
+    let mut writer = raw(&f4.world.fx.db).await;
+    let location = flats.id.to_string();
+    ok(
+        &mut writer,
+        "UPDATE assets SET availability = 'offline' WHERE location_id = ?1",
+        &[&location],
+    )
+    .await;
+    let flips = tokio::spawn(async move {
+        for _ in 0..400 {
+            ok(
+                &mut writer,
+                "UPDATE assets SET availability = CASE availability \
+                 WHEN 'offline' THEN 'missing' ELSE 'offline' END WHERE location_id = ?1",
+                &[&location],
+            )
+            .await;
+            tokio::task::yield_now().await;
+        }
+    });
+    let catalog = &f4.world.catalog;
+    while !flips.is_finished() {
+        let admission = catalog.session_admission(session).await.unwrap();
+        assert!(
+            admission.health.flat != PinHealth::Intact || admission.offline == [InputKind::Flat],
+            "an intact flat that is not offline reads Pinned: {:?} {:?}",
+            admission.health.flat,
+            admission.offline
+        );
+    }
+    flips.await.unwrap();
 }
 
 /// D-W113, LIB-FR-23: a settled session whose pinned flat changed or went
@@ -510,6 +573,19 @@ async fn a_settled_session_whose_pinned_flat_drifted_still_joins() {
     }
 }
 
+/// Whether the Sessions browse lists `session` under Needs calibration, and
+/// that facet's count.
+async fn browse_calibration(catalog: &Catalog, session: Uuid) -> (bool, u64) {
+    let query = SessionBrowseQuery {
+        status: Some(SessionFilter::NeedsCalibration),
+        limit: 100,
+        ..Default::default()
+    };
+    let browse = catalog.sessions_browse_hashed(&query, DiskProbe).await.unwrap();
+    let rowed = browse.rows.iter().any(|row| row.session.id == session);
+    (rowed, browse.facets.status.needs_calibration)
+}
+
 /// LIB-AC-33, LIB-FR-17: a session waits in Needs calibration, in the queue,
 /// its rows and its count, while its pinned flat is changed or missing, with
 /// the pin kept, and leaves all three once the recorded bytes return and a
@@ -518,9 +594,12 @@ async fn a_settled_session_whose_pinned_flat_drifted_still_joins() {
 async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
     // Which read loads first after the restore: each must resolve the pin
     // itself, without another read warming the digest.
-    for (drift, lead) in
-        [(PinHealth::Changed, "queue"), (PinHealth::Missing, "count"), (PinHealth::Changed, "rows")]
-    {
+    for (drift, lead) in [
+        (PinHealth::Changed, "queue"),
+        (PinHealth::Missing, "count"),
+        (PinHealth::Changed, "rows"),
+        (PinHealth::Changed, "browse"),
+    ] {
         let mut f4 = F4::new().await;
         f4.admissible().await;
         let session: Uuid = f4.session.parse().unwrap();
@@ -583,6 +662,8 @@ async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
             let rows = catalog.list_sessions_hashed(&query, DiskProbe).await.unwrap();
             rows.iter().any(|row| row.session.id == session)
         };
+        let browsed =
+            if lead == "browse" { Some(browse_calibration(catalog, session).await) } else { None };
         let (listed, counted, rowed) = match lead {
             "queue" => {
                 let listed = in_queue().await;
@@ -597,6 +678,12 @@ async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
                 (in_queue().await, count().await, rowed)
             }
         };
+        let (browse_rowed, browse_count) = match browsed {
+            Some(first) => first,
+            None => browse_calibration(catalog, session).await,
+        };
+        assert!(!browse_rowed, "{drift:?}, {lead} first: the session leaves the browse rows");
+        assert_eq!(browse_count, settled_count, "{drift:?}, {lead} first: and its browse count");
         assert!(!rowed, "{drift:?}, {lead} first: the session leaves the rows");
         assert!(!listed, "{drift:?}, {lead} first: the session leaves the queue");
         assert_eq!(counted, settled_count, "{drift:?}, {lead} first: and its count");
@@ -800,6 +887,7 @@ async fn a_restored_pin_read_from_another_drive_keeps_no_digest() {
             InputKind::Flat,
             input,
             generation,
+            None,
             &rules,
             recorded_drive.clone(),
         )
@@ -1002,22 +1090,23 @@ async fn an_upgraded_version_32_suggestion_without_a_footprint_never_admits() {
         &[&f4.session, &evidence],
     )
     .await;
-    // Roll the catalog back to version 32, with its trigger and columns
-    // (and without version 34's session columns, version 35's camera columns
-    // and version 36's deadline columns).
+    // Roll the catalog back to version 32, with its trigger and columns.
     sqlx::raw_sql(
         "DROP TRIGGER project_sessions_admit_ready; \
-         ALTER TABLE sessions DROP COLUMN name; \
-         ALTER TABLE sessions DROP COLUMN notes; \
          ALTER TABLE targets DROP COLUMN size_major_arcmin; \
          ALTER TABLE targets DROP COLUMN size_minor_arcmin; \
          ALTER TABLE targets DROP COLUMN size_pa_deg; \
+         ALTER TABLE associations DROP COLUMN recorded; \
+         ALTER TABLE sessions DROP COLUMN name; \
+         ALTER TABLE sessions DROP COLUMN notes; \
          ALTER TABLE cameras DROP COLUMN color_kind; \
          ALTER TABLE cameras DROP COLUMN pixel_size_um; \
          ALTER TABLE cameras DROP COLUMN sensor_width_px; \
          ALTER TABLE cameras DROP COLUMN sensor_height_px; \
          ALTER TABLE project_subjects DROP COLUMN deadline; \
          ALTER TABLE goal_templates DROP COLUMN deadline; \
+         ALTER TABLE adoption_reviews DROP COLUMN spent_at; \
+         DROP TABLE own_copy_trash_attempts; \
          UPDATE catalog_meta SET value = 32 WHERE key = 'schema_version'",
     )
     .execute(&mut f4.conn)
@@ -1383,6 +1472,51 @@ async fn an_apply_journal_stops_with_a_known_code_that_agrees_with_its_outcome()
     )
     .await;
     ok(&mut f4.conn, settle, &[&apply, "failed", r#"{"code":"view_unreadable","count":2}"#]).await;
+}
+
+/// PREP-FR-18 (astro_plan-b5497): the wait names the application Windows
+/// Restart Manager found holding the View, and a wait recorded before the
+/// holder was stored, a bare `NativePath`, reads as naming none.
+#[tokio::test]
+async fn the_recorded_wait_names_its_holder_and_an_older_wait_names_none() {
+    let mut f4 = F4::new().await;
+    let apply = f4.reserve("apply").await.unwrap();
+    f4.building(&apply, "1", "copies").await.unwrap();
+    ok(
+        &mut f4.conn,
+        "INSERT INTO apply_operations (operation_id, project_id, generation, phase, expected, \
+         updated_at) VALUES (?1, ?2, 1, 'reserved', '{}', ?3)",
+        &[&apply, &f4.project, AT],
+    )
+    .await;
+    ok(
+        &mut f4.conn,
+        "UPDATE apply_operations SET phase = 'build_verified' WHERE operation_id = ?1",
+        &[&apply],
+    )
+    .await;
+    let operation: Uuid = apply.parse().unwrap();
+    let held = NativePath::from_path(Path::new("/p/NGC 7000/View"));
+    let catalog = &f4.world.catalog;
+    let wait = catalog.record_apply_wait(operation, &held, Some("PixInsight")).await.unwrap();
+    assert_eq!(wait.holder.as_deref(), Some("PixInsight"));
+    let ApplyRecord::Unsettled(progress) = catalog.apply_record(operation).await.unwrap() else {
+        panic!("unsettled")
+    };
+    assert_eq!(progress.waiting, Some(wait), "the status read names the holder");
+
+    let bare = serde_json::to_string(&held).unwrap();
+    ok(
+        &mut f4.conn,
+        "UPDATE apply_operations SET waiting_held = ?2 WHERE operation_id = ?1",
+        &[&apply, &bare],
+    )
+    .await;
+    let ApplyRecord::Unsettled(progress) = catalog.apply_record(operation).await.unwrap() else {
+        panic!("unsettled")
+    };
+    let waiting = progress.waiting.unwrap();
+    assert_eq!((waiting.held, waiting.holder), (held, None));
 }
 
 /// PREP-FR-03/04: a Symlinks View places links and, for a corrected frame,

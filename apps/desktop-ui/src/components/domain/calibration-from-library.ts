@@ -7,12 +7,12 @@
  * check is the library's, and a session whose pins are not read yet reads
  * as waiting, never as pinned.
  */
-import type { ApplyPreview_Serialize, CriterionId, InputKind, InputRef, PinHealth as StoredHealth, PinState_Serialize, ProjectCapture_Serialize, ProjectInputs_Serialize, SessionAdmission_Serialize, ViewPlanEntry } from "@/api/ipc"
+import type { ApplyPreview_Serialize, CriterionId, InputKind, InputRef, MatchCaution, PinHealth as StoredHealth, PinState_Serialize, ProjectCapture_Serialize, ProjectInputs_Serialize, SessionAdmission_Serialize, ViewPlanEntry } from "@/api/ipc"
 import { formatDate, formatNight } from "@/lib/format"
-import { type MessageRef, msg, verbatim } from "@/lib/i18n"
+import { type MessageRef, joinRefs, msg, verbatim } from "@/lib/i18n"
 import { calibrationSourceLink } from "./calibration-choices"
 import type { DiagramCalibration, DiagramGroup, DiagramNight } from "./calibration-diagram"
-import type { CalibrationSource, MatchCriterion, MatchCriterionName, MatchEvidence, PinHealth, PinKind } from "./calibration-model"
+import { CRITERION_NAME, type CalibrationSource, type MatchCriterion, type MatchCriterionName, type MatchEvidence, type PinHealth, type PinKind } from "./calibration-model"
 
 /** The kinds in the order a light set reads them. */
 const ORDER: readonly PinKind[] = ["flat", "dark", "bias"]
@@ -69,6 +69,35 @@ export function sourceOf(input: NonNullable<PinState_Serialize["target"]>["input
   return input.form === "master" ? { type: "master", masterId: input.masterId, versionId: String(input.revision) } : { type: "raw", sessionId: input.sessionId }
 }
 
+/** Why matching only suggested a source, one caution each, as the library recorded it (CAL-AC-26). Flats count nights, darks and bias days. */
+export function cautionRefs(kind: PinKind, cautions: readonly MatchCaution[]): MessageRef[] {
+  return cautions.map((c): MessageRef => {
+    switch (c.caution) {
+      case "criterion_unknown":
+        return msg("calibration_caution_unknown", { checks: joinRefs(c.criteria.map((id) => CRITERION_NAME[CRITERION[id]]), ", ") })
+      case "outside_window":
+        return kind === "flat" ? msg("calibration_caution_outside_nights", { count: c.window }) : msg("calibration_caution_outside_days", { count: c.window })
+      case "age_unknown":
+        return msg("calibration_caution_age_unknown")
+      case "rotation_warning":
+        return msg("calibration_caution_rotation", { degrees: c.degrees })
+      case "unavailable":
+        return msg("calibration_caution_unavailable")
+      case "ranking_tie":
+        return msg("calibration_caution_tie")
+    }
+  })
+}
+
+/** A value as JSON with its object keys sorted, so equal values read the same. */
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_, v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v))
+
+/** The cautions in full as one key: the same key is the same cautions, in any order; one added, removed or changed in any field, a tie included, is another key. */
+export function cautionKey(cautions: readonly MatchCaution[]): string {
+  return JSON.stringify(cautions.map(canonical).sort())
+}
+
 /** Why this match, as the library recorded it with the pin or suggestion; `night` is the lights' observing night. */
 export function evidenceOf(target: NonNullable<PinState_Serialize["target"]>, night: string | null): MatchEvidence {
   const criteria: MatchCriterion[] = target.evaluation.criteria.map((c) => ({
@@ -93,15 +122,17 @@ export function sourceName(target: NonNullable<PinState_Serialize["target"]>, ra
 
 function cell(kind: PinKind, admission: SessionAdmission_Serialize | undefined, unreadable: boolean, night: string | null, mixed: boolean, words: DiagramWords): DiagramCalibration {
   const waiting: DiagramCalibration = { kind, choice: { state: "waiting" }, source: null, link: null, master: null, evidence: null, health: "ok", mixed }
-  // A pin read that failed is unreadable, never waiting: the library may hold a pin the diagram could not read.
-  if (!admission) return unreadable ? { ...waiting, health: "unreadable" } : waiting
+  // A pin read that failed reads as a read failure, never waiting or offline: the library may hold a pin the diagram could not read.
+  if (!admission) return unreadable ? { ...waiting, health: "read-failed" } : waiting
   const pin = admission.calibration[kind]
-  const health = HEALTH[admission.health[kind]]
+  // A file on an offline drive makes no claim on integrity (it reads intact), so offline is read beside health and beats a pin that reads ok.
+  const stored = HEALTH[admission.health[kind]]
+  const health = stored === "ok" && admission.offline.includes(kind) ? "unreadable" : stored
   if (pin.state === "unresolved") return { ...waiting, health }
   if (pin.state === "declined") return { ...waiting, choice: { state: "none", by: pin.origin === "camera_default" ? "camera-default" : "user" }, health }
   const source = sourceOf(pin.target.input)
   const choice: DiagramCalibration["choice"] = pin.state === "pinned" ? { state: "pinned", by: pin.origin === "automatic" ? "matching" : "user" } : { state: "suggested" }
-  return { kind, choice, source: sourceName(pin.target, words.session), link: calibrationSourceLink(source), master: null, evidence: evidenceOf(pin.target, night), health, mixed }
+  return { kind, choice, source: sourceName(pin.target, words.session), link: source.type === "master" ? null : calibrationSourceLink(source), master: null, evidence: evidenceOf(pin.target, night), health, mixed }
 }
 
 /** One dark version a mixed settings key pins, and the sessions that pin it. */

@@ -30,10 +30,11 @@ use skymath::{
 use time::{Date, Duration, OffsetDateTime, UtcOffset};
 
 use crate::{
-    Band, Darkness, DarknessWindow, ImgTimeZeroReason, LibraryError, MoonAvoidanceCurve,
-    MoonCriterion, MoonPhase, NightMoon, NightMoonLimit, NightPlan, NightSky, NoWindowReason,
-    ObservingSite, ObservingWindow, PlanCriteria, TargetRecord, WindowBasis, WindowKey,
-    WindowQuery, WindowSet, WindowUnavailableReason, ALTITUDE_SAMPLES,
+    Band, BandNight, Darkness, DarknessWindow, EffectivePlanCriteria, ImgTimeZeroReason,
+    LibraryError, LibraryPlanCriteria, MoonAvoidance, MoonAvoidanceCurve, MoonCriterion, MoonPhase,
+    NightMoon, NightMoonLimit, NightPlan, NightSky, NoWindowReason, ObservingSite, ObservingWindow,
+    PlanCriteria, PlanCriteriaValues, TargetRecord, WindowBasis, WindowKey, WindowQuery, WindowSet,
+    WindowUnavailableReason, ALTITUDE_SAMPLES,
 };
 
 /// How every window is computed; named in each window basis.
@@ -115,37 +116,80 @@ fn separation_criterion(min_separation_deg: f64) -> MoonCriterion {
     }
 }
 
-/// Compute the windows of one Target at one site. The query names the night
-/// range and the criteria; the site is a parameter and nothing is stored.
+/// Compute the windows of one Target at one site under the effective
+/// `criteria` the caller resolved (the query's own `criteria` and `project_id`
+/// are resolved by the caller, never read here). Each night's Moon limit is
+/// taken from `curves`, each the saved curve of its band (PLAN-FR-02): per
+/// night, each curve's criterion at that night's Moon age plans the night as
+/// the Targets list grades a band, and the night lists the windows of the
+/// curve that leaves the most window time, the band whose clear minutes are
+/// the row's Img time. With no curves (a context with no band) no Moon rule
+/// applies. The basis keeps `criteria`; the Moon limit each night was planned
+/// under comes with the set, one per night, none with no curves, and so do
+/// each band's own windows on each night, one [`BandNight`] per curve per
+/// night: a band's windows depend on its own curve alone.
 ///
 /// # Errors
 /// `InvalidInput` for an invalid query, a query naming another Target or site,
 /// an unbundled zone or an invalid site position.
-pub fn compute_windows(
-    target: &TargetRecord,
-    site: &ObservingSite,
-    query: &WindowQuery,
-) -> Result<WindowSet, LibraryError> {
-    compute_windows_under(target, site, query, &[]).map(|(set, _)| set)
-}
-
-/// [`compute_windows`] with each night's Moon limit taken from `curves`, each
-/// the saved curve of its band (PLAN-FR-02): per night, each curve's
-/// criterion at that night's Moon age plans the night as the Targets list
-/// grades a band, and the night lists the windows of the curve that leaves
-/// the most window time, the band whose clear minutes are the row's Img
-/// time. With no curves, `query.criteria`'s Moon criterion plans every night.
-/// The basis keeps `query.criteria`; the Moon limit each night was planned
-/// under comes with the set, one per night, none with no curves.
-///
-/// # Errors
-/// As [`compute_windows`].
 pub fn compute_windows_under(
     target: &TargetRecord,
     site: &ObservingSite,
     query: &WindowQuery,
+    criteria: &EffectivePlanCriteria,
     curves: &[(Band, MoonAvoidanceCurve)],
-) -> Result<(WindowSet, Vec<NightMoonLimit>), LibraryError> {
+) -> Result<(WindowSet, Vec<NightMoonLimit>, Vec<BandNight>), LibraryError> {
+    compute_with(
+        target,
+        site,
+        query,
+        criteria.values.with_moon(MoonCriterion::None),
+        criteria,
+        curves,
+    )
+}
+
+/// The fixed-criterion calculator (contract v4.1, Reminders): the windows of
+/// one Target under a flat [`PlanCriteria`] whose Moon criterion plans every
+/// night, with no curves. Only a reminder stored before D-W175 is planned
+/// this way; the basis names the flat values under the seed Moon curves at
+/// library revision 0, so it never matches a curves subscription.
+///
+/// # Errors
+/// As [`compute_windows_under`].
+pub fn compute_windows_fixed(
+    target: &TargetRecord,
+    site: &ObservingSite,
+    query: &WindowQuery,
+    criteria: &PlanCriteria,
+) -> Result<WindowSet, LibraryError> {
+    criteria.validate()?;
+    compute_with(target, site, query, *criteria, &fixed_basis(criteria), &[]).map(|(set, ..)| set)
+}
+
+/// The basis a fixed-criterion window set names: the flat values under the
+/// seed Moon curves at library revision 0. It is never shown to a client.
+#[must_use]
+pub fn fixed_basis(criteria: &PlanCriteria) -> EffectivePlanCriteria {
+    EffectivePlanCriteria::library(&LibraryPlanCriteria {
+        criteria: PlanCriteriaValues {
+            min_altitude_deg: criteria.min_altitude_deg,
+            darkness: criteria.darkness,
+            moon: MoonAvoidance::SPEC_047,
+            min_duration_minutes: criteria.min_duration_minutes,
+        },
+        revision: 0,
+    })
+}
+
+fn compute_with(
+    target: &TargetRecord,
+    site: &ObservingSite,
+    query: &WindowQuery,
+    flat: PlanCriteria,
+    criteria: &EffectivePlanCriteria,
+    curves: &[(Band, MoonAvoidanceCurve)],
+) -> Result<(WindowSet, Vec<NightMoonLimit>, Vec<BandNight>), LibraryError> {
     query.validate()?;
     if query.target_id != target.candidate.id || query.site_id != site.id {
         return Err(LibraryError::InvalidInput(format!(
@@ -160,14 +204,20 @@ pub fn compute_windows_under(
         designation: target.candidate.designation.clone(),
         site: site.basis(),
         time_zone: site.time_zone.clone(),
-        criteria: query.criteria,
+        criteria: *criteria,
         method: METHOD.into(),
     };
     let position = match position(target) {
         Ok(position) => position,
         Err(reason) => {
             return Ok((
-                WindowSet { basis, nights: Vec::new(), unavailable_reason: Some(reason) },
+                WindowSet {
+                    basis,
+                    nights: Vec::new(),
+                    unavailable_reason: Some(reason),
+                    moon_limits: Vec::new(),
+                },
+                Vec::new(),
                 Vec::new(),
             ))
         }
@@ -175,11 +225,12 @@ pub fn compute_windows_under(
     let sky = Sky {
         position,
         location: location(site)?,
-        criteria: query.criteria,
+        criteria: flat,
         floor_deg: site.obstruction_floor_deg,
     };
     let mut nights = Vec::new();
     let mut limits = Vec::new();
+    let mut bands = Vec::new();
     let mut night = query.first_night;
     for index in 0..query.nights {
         if index > 0 {
@@ -188,18 +239,64 @@ pub fn compute_windows_under(
         let plan = if curves.is_empty() {
             plan_night(&sky, &zone, target, site, &sky.night(&zone, night)?)?
         } else {
-            let (limit, plan) = best_curve_night(&sky, &zone, target, site, night, curves)?;
+            let (limit, plan, banded) = best_curve_night(&sky, &zone, target, site, night, curves)?;
             limits.push(limit);
+            bands.extend(banded);
             plan
         };
         nights.push(plan);
     }
-    Ok((WindowSet { basis, nights, unavailable_reason: None }, limits))
+    let moon_limits = limits.clone();
+    Ok((WindowSet { basis, nights, unavailable_reason: None, moon_limits }, limits, bands))
+}
+
+/// The Moon limit of each of `curves`' bands on the context's night, in
+/// `curves` order: the band's saved curve at the night's Moon age. It depends
+/// on nothing else, so every reply reporting limits (Targets, Tonight, the
+/// calendar, Project planning) takes them from here.
+#[must_use]
+pub fn night_moon_limits(
+    context: &NightContext,
+    curves: &[(Band, MoonAvoidanceCurve)],
+) -> Vec<NightMoonLimit> {
+    let age = context.moon_age_days();
+    curves
+        .iter()
+        .map(|(band, curve)| NightMoonLimit {
+            night: context.night(),
+            band: *band,
+            moon: curve_criterion(*curve, age),
+        })
+        .collect()
+}
+
+/// [`night_moon_limits`] for each of `nights` nights from `first_night` at
+/// `site`, in night then `curves` order.
+///
+/// # Errors
+/// `InvalidInput` for invalid criteria, an unbundled zone, an invalid site
+/// position or a night outside the supported calendar.
+pub fn moon_limits_over(
+    site: &ObservingSite,
+    first_night: Date,
+    nights: u32,
+    criteria: &PlanCriteria,
+    curves: &[(Band, MoonAvoidanceCurve)],
+) -> Result<Vec<NightMoonLimit>, LibraryError> {
+    let mut limits = Vec::new();
+    let mut night = first_night;
+    for index in 0..nights {
+        if index > 0 {
+            night = night.next_day().ok_or_else(|| out_of_range(night))?;
+        }
+        limits.extend(night_moon_limits(&NightContext::new(site, night, criteria)?, curves));
+    }
+    Ok(limits)
 }
 
 /// The night's plan under the curve, of `curves`, that leaves the most
 /// window minutes, with that curve's band and criterion; the first such
-/// curve on a tie.
+/// curve on a tie. Each curve's own windows come with it, in `curves` order.
 fn best_curve_night(
     sky: &Sky,
     zone: &TimeZone,
@@ -207,25 +304,41 @@ fn best_curve_night(
     site: &ObservingSite,
     night: Date,
     curves: &[(Band, MoonAvoidanceCurve)],
-) -> Result<(NightMoonLimit, NightPlan), LibraryError> {
+) -> Result<(NightMoonLimit, NightPlan, Vec<BandNight>), LibraryError> {
     let context = NightContext::of(zone.clone(), sky.location, sky.criteria, sky.floor_deg, night)?;
     let age = context.moon_age_days();
     let mut best: Option<(u32, NightMoonLimit, NightPlan)> = None;
-    let mut tried: Vec<MoonCriterion> = Vec::new();
+    let mut tried: Vec<(MoonCriterion, NightPlan, u32)> = Vec::new();
+    let mut bands = Vec::with_capacity(curves.len());
+    let longest = |plan: &NightPlan| plan.windows.iter().map(|w| w.duration_minutes).max();
+    let free_sky =
+        Sky { criteria: PlanCriteria { moon: MoonCriterion::None, ..sky.criteria }, ..*sky };
+    let free = longest(&plan_night(&free_sky, zone, target, site, &free_sky.spans(&context))?);
     for (band, curve) in curves {
         let moon = curve_criterion(*curve, age);
-        if tried.contains(&moon) {
-            continue;
-        }
-        tried.push(moon);
-        let banded = Sky { criteria: PlanCriteria { moon, ..sky.criteria }, ..*sky };
-        let plan = plan_night(&banded, zone, target, site, &banded.spans(&context))?;
-        let total: u32 = plan.windows.iter().map(|window| window.duration_minutes).sum();
-        if best.as_ref().is_none_or(|(most, _, _)| total > *most) {
-            best = Some((total, NightMoonLimit { night, band: *band, moon }, plan));
-        }
+        let (plan, total) =
+            if let Some((_, plan, total)) = tried.iter().find(|(known, ..)| *known == moon) {
+                (plan.clone(), *total)
+            } else {
+                let banded = Sky { criteria: PlanCriteria { moon, ..sky.criteria }, ..*sky };
+                let plan = plan_night(&banded, zone, target, site, &banded.spans(&context))?;
+                let total: u32 = plan.windows.iter().map(|window| window.duration_minutes).sum();
+                tried.push((moon, plan.clone(), total));
+                if best.as_ref().is_none_or(|(most, _, _)| total > *most) {
+                    best = Some((total, NightMoonLimit { night, band: *band, moon }, plan.clone()));
+                }
+                (plan, total)
+            };
+        bands.push(BandNight {
+            night,
+            band: *band,
+            moon,
+            grade: crate::goal_grades::band_grade(longest(&plan), free),
+            windows: plan.windows,
+            clear_minutes: total,
+        });
     }
-    best.map(|(_, limit, plan)| (limit, plan))
+    best.map(|(_, limit, plan)| (limit, plan, bands))
         .ok_or_else(|| LibraryError::InvalidInput("no Moon-avoidance curve".into()))
 }
 
@@ -455,7 +568,7 @@ fn local_noon(zone: &TimeZone, date: Date) -> Result<OffsetDateTime, LibraryErro
 /// The Target-independent intervals of one night at one site under one set
 /// of criteria: the night's bounds, its dark interval and where the Moon is
 /// up, above the site's obstruction floor (FR-044). Every Target of a Targets list page shares one, so each listed window
-/// comes from the same computation as [`compute_windows`].
+/// comes from the same computation as [`compute_windows_under`].
 #[derive(Clone)]
 pub struct NightContext {
     zone: TimeZone,
@@ -583,7 +696,7 @@ const HALF_SYNODIC_DAYS: f64 = 29.530_589 / 2.0;
 const OPPOSITION_SCAN_DAYS: u16 = 366;
 
 /// One Target's values for one night (PLAN-TGT-FR-04/05): its windows,
-/// exactly as [`compute_windows`] lists them for that night, and the Targets
+/// exactly as [`compute_windows_under`] lists them for that night, and the Targets
 /// list columns computed from the same intervals.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TargetNight {
@@ -655,7 +768,7 @@ pub fn moon_split_minutes(context: &NightContext, windows: &[ObservingWindow]) -
 }
 
 /// One Target's windows of the context's night, exactly as
-/// [`compute_windows`] lists them for that night and criteria, without the
+/// [`compute_windows_under`] lists them for that night and criteria, without the
 /// Targets list's other values.
 ///
 /// # Errors
@@ -973,7 +1086,8 @@ fn plan_night(
             NoWindowReason::ShorterThanMinimum
         }
     });
-    Ok(NightPlan { night: spans.night, windows, no_window_reason })
+    let visible = !intersect(&spans.dark, &spans.visible).is_empty();
+    Ok(NightPlan { night: spans.night, windows, no_window_reason, visible })
 }
 
 /// Round a span inward to whole minutes, then step each boundary inward until

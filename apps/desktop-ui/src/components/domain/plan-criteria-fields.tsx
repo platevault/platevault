@@ -35,9 +35,10 @@ export function PlanCriteriaFields({ values, set, errorOf, quiet = false, moon: 
   const choose = { value: "" as const, label: m.status_not_set(), disabled: true }
   return (
     <>
-      <NumberField label={m.criteria_min_altitude()} unit={m.criteria_unit_degrees()} min={0} max={89.9} step={1} value={values.minAltitudeDeg} onChange={(minAltitudeDeg) => set({ minAltitudeDeg })} {...problem("minAltitudeDeg")} />
+      <NumberField label={m.criteria_min_altitude()} tip={m.criteria_min_altitude_tip()} unit={m.criteria_unit_degrees()} min={0} max={89.9} step={1} value={values.minAltitudeDeg} onChange={(minAltitudeDeg) => set({ minAltitudeDeg })} {...problem("minAltitudeDeg")} />
       <SelectField
         label={m.criteria_darkness()}
+        tip={m.criteria_darkness_tip()}
         value={values.darkness}
         options={[choose, ...DARKNESS.map((value) => ({ value, label: darkness[value] }))]}
         onChange={(next) => set({ darkness: next })}
@@ -46,6 +47,7 @@ export function PlanCriteriaFields({ values, set, errorOf, quiet = false, moon: 
       {showMoon ? (
       <SelectField
         label={m.criteria_moon()}
+        tip={m.criteria_moon_tip()}
         value={values.moon}
         options={[choose, ...MOON.map((value) => ({ value, label: moon[value] }))]}
         onChange={(next) => set({ moon: next })}
@@ -53,9 +55,9 @@ export function PlanCriteriaFields({ values, set, errorOf, quiet = false, moon: 
       />
       ) : null}
       {showMoon && values.moon === "min_separation" ? (
-        <NumberField label={m.criteria_min_separation()} unit={m.criteria_unit_degrees()} min={1} max={179} step={1} value={values.minSeparationDeg} onChange={(minSeparationDeg) => set({ minSeparationDeg })} {...problem("minSeparationDeg")} />
+        <NumberField label={m.criteria_min_separation()} tip={m.criteria_min_separation_tip()} unit={m.criteria_unit_degrees()} min={1} max={179} step={1} value={values.minSeparationDeg} onChange={(minSeparationDeg) => set({ minSeparationDeg })} {...problem("minSeparationDeg")} />
       ) : null}
-      <NumberField label={m.criteria_min_duration()} unit={m.criteria_unit_minutes()} min={1} max={1440} step={5} value={values.minDurationMinutes} onChange={(minDurationMinutes) => set({ minDurationMinutes })} {...problem("minDurationMinutes")} />
+      <NumberField label={m.criteria_min_duration()} tip={m.criteria_min_duration_tip()} unit={m.criteria_unit_minutes()} min={1} max={1440} step={5} value={values.minDurationMinutes} onChange={(minDurationMinutes) => set({ minDurationMinutes })} {...problem("minDurationMinutes")} />
     </>
   )
 }

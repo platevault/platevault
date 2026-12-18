@@ -14,13 +14,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use platevault_model::{
     builtin_goal_templates, validate_goals, validate_project_name, validate_rigs,
     validate_subjects, ApplicableQuality, Asset, AssetReference, Availability, CaptureInclusion,
-    CaptureMetadata, DeadlineRule, DuplicateRequest, EntrySource, ExclusionBasis, GoalIdentity,
-    GoalInput, GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput, InclusionBasis,
-    LibraryError, MeasurementMethod, MeasurementOutcome, MeasurementRecord, MetricId, MetricState,
-    MetricValue, Microseconds, Project, ProjectCandidate, ProjectDesired, ProjectGoal,
-    ProjectInput, ProjectQuery, ProjectSubject, ProjectSuggestion, ProjectSummary,
-    ProjectViewSettings, QualityCriterion, RecordValidity, ReferenceEntry, ReferenceKind, Revision,
-    SubjectDeadline, SubjectInput, Units,
+    CaptureMetadata, ColorKind, DeadlineRule, DuplicateRequest, EntrySource, ExclusionBasis,
+    GoalIdentity, GoalInput, GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput,
+    HoldingProject, InclusionBasis, LibraryError, MeasurementMethod, MeasurementOutcome,
+    MeasurementRecord, MetricId, MetricState, MetricValue, Microseconds, Project, ProjectCandidate,
+    ProjectDesired, ProjectGoal, ProjectInput, ProjectQuery, ProjectSubject, ProjectSuggestion,
+    ProjectSummary, ProjectViewSettings, QualityCriterion, RecordValidity, ReferenceEntry,
+    ReferenceKind, Revision, SubjectDeadline, SubjectInput, Units,
 };
 
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 use super::admission;
 use super::project_inputs::{self, NewGroup};
+use super::rigs::cameras::load_session_camera;
 use super::{
     capture_quality, db_revision, from_json, from_text, json_ids, load_assets, load_equipment,
     load_target, measurements, next_revision, now, parse_uuid, require_revision, revision, to_json,
@@ -262,6 +263,31 @@ impl Catalog {
         read_project_summaries(&mut conn, query, || async {}).await
     }
 
+    /// Every Project holding `session_id`, whatever its lifecycle, in name then
+    /// id order: one indexed read of `project_sessions`, never capped.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn projects_holding_session(&self, session_id: Uuid) -> Result<Vec<HoldingProject>> {
+        let mut conn = self.reader().await?;
+        sqlx::query(
+            "SELECT p.id, p.name FROM project_sessions ps \
+             JOIN projects p ON p.id = ps.project_id \
+             WHERE ps.session_id = ?1 ORDER BY p.name, p.id",
+        )
+        .bind(session_id.to_string())
+        .fetch_all(&mut *conn)
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(HoldingProject {
+                id: parse_uuid(&row.try_get::<String, _>("id")?)?,
+                name: row.try_get("name")?,
+            })
+        })
+        .collect()
+    }
+
     /// The Project's candidates, derived now: every current session whose Target
     /// counts as confirmed and is a subject's Target, and whose confirmed rig is a
     /// Project rig, with its frames outside the Trash, whether the Project holds it
@@ -458,14 +484,17 @@ pub async fn insert_project(conn: &mut SqliteConnection, input: &ProjectInput) -
     input.validate()?;
     let id = Uuid::new_v4();
     let at = now()?;
+    // A new Project starts in the Settings default View mode.
+    let (settings, _) = crate::workflow_settings::read_workflow_settings(conn).await?;
     sqlx::query(
-        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, 1, ?4, ?4)",
+        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at, view_mode) \
+         VALUES (?1, ?2, ?3, 1, ?4, ?4, ?5)",
     )
     .bind(id.to_string())
     .bind(input.name.trim())
     .bind(notes(input.notes.as_deref()))
     .bind(&at)
+    .bind(to_text(&settings.view_mode)?)
     .execute(&mut *conn)
     .await?;
     write_subjects(conn, id, &input.subjects).await?;
@@ -844,9 +873,9 @@ async fn copy_subjects(conn: &mut SqliteConnection, project: Uuid, source: &Proj
     Ok(())
 }
 
-/// Version 35 to 36: add the subject deadline and the goal template's
+/// Version 36 to 37: add the subject deadline and the goal template's
 /// deadline rule (PRJ-FR-23), both unset.
-pub async fn upgrade_from_35(conn: &mut SqliteConnection) -> Result<()> {
+pub async fn upgrade_from_36(conn: &mut SqliteConnection) -> Result<()> {
     for statement in [
         "ALTER TABLE project_subjects ADD COLUMN deadline TEXT",
         "ALTER TABLE goal_templates ADD COLUMN deadline TEXT",
@@ -998,6 +1027,7 @@ pub async fn load_project(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
         subjects: load_subjects(conn, id).await?,
         rig_ids: rig_ids.iter().map(|rig| parse_uuid(rig)).collect::<Result<_>>()?,
         goals: goal_rows(conn, id).await?.into_iter().map(|row| row.goal).collect(),
+        plan_criteria: crate::plan_criteria::read_project_for_display(conn, id).await?.effective,
     })
 }
 
@@ -1208,6 +1238,10 @@ struct Holding {
 struct Frame {
     light: Option<bool>,
     channel: Option<String>,
+    /// The colour kind of the rig confirmed on each session that holds or
+    /// suggests the frame; `None` for no confirmed rig, a rig without a kind,
+    /// or confirmed rigs that disagree.
+    session_kinds: Vec<Option<ColorKind>>,
     exposure: Option<Microseconds>,
     quality: ApplicableQuality,
     /// The median FWHM in arcseconds; `None` without a valid measured value
@@ -1216,6 +1250,16 @@ struct Frame {
     /// The subjects whose suggestions hold it.
     candidate_of: BTreeSet<Uuid>,
     holdings: Vec<Holding>,
+}
+
+impl Frame {
+    /// Every session that holds or suggests the frame is confirmed on a mono
+    /// rig. An unresolved or mixed kind is not mono: the frame keeps counting
+    /// as it did before camera-aware matching.
+    fn is_mono(&self) -> bool {
+        !self.session_kinds.is_empty()
+            && self.session_kinds.iter().all(|kind| *kind == Some(ColorKind::Mono))
+    }
 }
 
 /// Trashed copies and copies of retired locations count toward no total.
@@ -1240,6 +1284,7 @@ pub async fn progress_basis(
     let (of_asset, copies) = content_frames(&captures, &assets);
     let copy_ids: BTreeSet<Uuid> = copies.iter().flatten().map(|copy| copy.id).collect();
     let mut records = measurements::latest_records(conn, &copy_ids, &method.name).await?;
+    let mut kinds: HashMap<Uuid, Option<ColorKind>> = HashMap::new();
     let mut frames: Vec<Frame> =
         copies.iter().map(|copies| frame_of(copies, &mut records, method)).collect();
     for held in held {
@@ -1254,6 +1299,8 @@ pub async fn progress_basis(
             continue;
         };
         let counts = capture.inclusion.admits(project_inputs::live_quality(&live_copies));
+        let kind = session_kind(conn, &mut kinds, capture.session_id).await?;
+        frames[index].session_kinds.push(kind);
         frames[index].holdings.push(Holding {
             subject_id: held.subject_id,
             group_id: held.group_id,
@@ -1261,9 +1308,11 @@ pub async fn progress_basis(
         });
     }
     for (candidate, _) in &suggested {
+        let kind = session_kind(conn, &mut kinds, candidate.session_id).await?;
         for asset in &candidate.asset_ids {
             let Some(&index) = of_asset.get(asset) else { continue };
             frames[index].candidate_of.insert(candidate.subject_id);
+            frames[index].session_kinds.push(kind);
         }
     }
     let goals = project.goals.iter().map(|goal| goal_progress(goal, &frames)).collect();
@@ -1370,6 +1419,7 @@ fn frame_of(
     });
     Frame {
         light: effective.is_light(),
+        session_kinds: Vec::new(),
         channel: effective
             .filter
             .as_deref()
@@ -1382,6 +1432,49 @@ fn frame_of(
         candidate_of: BTreeSet::new(),
         holdings: Vec::new(),
     }
+}
+
+/// The colour kind of the camera `session` was captured with, never of a
+/// rig's current camera: the camera its raw set reads, else the camera of the
+/// rig version the session recorded ([`load_session_camera`]), so a later
+/// camera swap on the rig leaves its history alone. Only a session with no
+/// resolvable camera falls back to the rig's own stored kind, as before
+/// camera-aware matching: `None` for no confirmed rig, a rig without a kind,
+/// or confirmed rigs that disagree. A camera of no kind also reads the rig's
+/// own kind, as a rig does.
+async fn session_kind(
+    conn: &mut SqliteConnection,
+    kinds: &mut HashMap<Uuid, Option<ColorKind>>,
+    session: Uuid,
+) -> Result<Option<ColorKind>> {
+    if let Some(kind) = kinds.get(&session) {
+        return Ok(*kind);
+    }
+    let camera_kind =
+        load_session_camera(conn, session).await?.and_then(|camera| camera.color_kind);
+    let kind = match camera_kind {
+        Some(kind) => Some(kind),
+        None => rig_own_kind(conn, session).await?,
+    };
+    kinds.insert(session, kind);
+    Ok(kind)
+}
+
+/// The kind stored on the rigs confirmed on `session`, not read through any
+/// camera: the one kind they all agree on, else `None`.
+async fn rig_own_kind(conn: &mut SqliteConnection, session: Uuid) -> Result<Option<ColorKind>> {
+    let kinds: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT e.color_kind FROM associations a JOIN equipment e ON e.id = a.equipment_id \
+         WHERE a.session_id = ?1 AND a.kind = 'equipment' AND a.state = 'confirmed'",
+    )
+    .bind(session.to_string())
+    .fetch_all(&mut *conn)
+    .await?;
+    let kinds: Vec<Option<ColorKind>> = kinds
+        .iter()
+        .map(|kind| kind.as_deref().map(from_text).transpose())
+        .collect::<Result<_>>()?;
+    Ok(kinds.first().copied().flatten().filter(|first| kinds.iter().all(|k| *k == Some(*first))))
 }
 
 /// A median FWHM in arcseconds: an arcsecond value as recorded, a pixel value
@@ -1435,7 +1528,10 @@ fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgress {
     };
     let channel = goal.goal.channel();
     for frame in frames {
-        if frame.light == Some(false) || frame.channel.as_deref() != channel {
+        if frame.light == Some(false)
+            || frame.channel.as_deref() != channel
+            || (channel.is_none() && frame.is_mono())
+        {
             continue;
         }
         let mut held = frame.holdings.iter().filter(|holding| {
@@ -1520,17 +1616,7 @@ impl Catalog {
                 )));
             }
             let id = Uuid::new_v4();
-            let at = now()?;
-            sqlx::query(
-                "INSERT INTO projects (id, name, notes, revision, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, 1, ?4, ?4)",
-            )
-            .bind(id.to_string())
-            .bind(request.name.trim())
-            .bind(if request.notes { notes(source.notes.as_deref()) } else { None })
-            .bind(&at)
-            .execute(&mut *conn)
-            .await?;
+            insert_duplicate_row(conn, id, request, &source).await?;
             if request.settings {
                 copy_view_settings(conn, id, &desired.settings).await?;
             }
@@ -1554,6 +1640,30 @@ impl Catalog {
         });
         Ok(project)
     }
+}
+
+/// The duplicate's own row. Without "View settings" it starts in the Settings
+/// default mode, as a new Project does; with them the source's mode is copied after.
+async fn insert_duplicate_row(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    request: &DuplicateRequest,
+    source: &Project,
+) -> Result<()> {
+    let at = now()?;
+    let (defaults, _) = crate::workflow_settings::read_workflow_settings(conn).await?;
+    sqlx::query(
+        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at, view_mode) \
+         VALUES (?1, ?2, ?3, 1, ?4, ?4, ?5)",
+    )
+    .bind(id.to_string())
+    .bind(request.name.trim())
+    .bind(if request.notes { notes(source.notes.as_deref()) } else { None })
+    .bind(&at)
+    .bind(to_text(&defaults.view_mode)?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Copy the source's groups that hold a chosen session or carry a goal the
@@ -1876,6 +1986,61 @@ mod tests {
             decision_revision: 0,
             state: AssociationState::Confirmed,
             provenance: Provenance::User,
+        }
+    }
+
+    /// The applied OSC broadband built-in counts an OSC light with no FILTER;
+    /// the Dual-band built-in and a named-filter goal do not.
+    #[test]
+    fn the_osc_broadband_goal_counts_an_unfiltered_light_and_no_other_channel_does() {
+        use platevault_model::{
+            builtin_goal_templates, ApplicableQuality, GoalSpec, Microseconds, ProjectGoal,
+            QualityCriterion,
+        };
+        use std::collections::BTreeSet;
+
+        let subject = Uuid::new_v4();
+        let group = Uuid::new_v4();
+        let frame = |mono: bool| super::Frame {
+            light: Some(true),
+            channel: None,
+            session_kinds: vec![mono.then_some(platevault_model::ColorKind::Mono)],
+            exposure: Microseconds::from_seconds(300.0),
+            quality: ApplicableQuality::Usable,
+            fwhm_arcsec: None,
+            candidate_of: BTreeSet::new(),
+            holdings: vec![super::Holding {
+                subject_id: Some(subject),
+                group_id: group,
+                counts: true,
+            }],
+        };
+        let frames = [frame(false)];
+        let progress = |goal: GoalSpec| {
+            let goal =
+                ProjectGoal { id: Uuid::new_v4(), subject_id: subject, group_id: None, goal };
+            super::goal_progress(&goal, &frames)
+        };
+        let builtin = |name: &str| {
+            builtin_goal_templates()
+                .into_iter()
+                .find(|template| template.name == name)
+                .map(|template| template.goals[0].clone())
+                .expect("a built-in")
+        };
+        let osc = progress(builtin("OSC broadband"));
+        assert_eq!((osc.captured.frames, osc.in_project.frames), (1, 1));
+        let mono = [frame(true)];
+        let none = super::goal_progress(&osc.goal, &mono);
+        assert_eq!((none.captured.frames, none.in_project.frames), (0, 0), "mono");
+        let ha = GoalSpec::Integration {
+            channel: Some("Ha".into()),
+            goal_seconds: 3600,
+            quality_bars: vec![QualityCriterion::UsableOnly],
+        };
+        for (name, other) in [("dual-band", builtin("OSC dual-band")), ("Ha", ha)] {
+            let none = progress(other);
+            assert_eq!((none.captured.frames, none.in_project.frames), (0, 0), "{name}");
         }
     }
 

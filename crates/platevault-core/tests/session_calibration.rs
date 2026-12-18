@@ -11,6 +11,12 @@
 //! only kinds still waiting; a restart finishes what was left pending; the
 //! user confirms, says No or reassigns against the generation they saw; a
 //! changed pinned file keeps its pin and waits in Needs calibration.
+//! Spec 068 regression tests (astro_plan-9rh9k): a confirmation changes no
+//! evidence and no other session (CAL-AC-03), another optical train's flat is
+//! never offered (CAL-AC-14), an intake split by rotation matches each half
+//! on its own angle (CAL-AC-31), a reassignment replaces a camera-default No
+//! (CAL-FR-22), a rematch never overrides a reassigned pin, and a saved flat
+//! rotation limit is what the next ingestion matches with (CAL-AC-32).
 
 #[path = "support/apply.rs"]
 mod apply_support;
@@ -307,10 +313,25 @@ impl World {
     }
 
     async fn status(&self) -> SessionCalibrationStatus {
-        self.catalog()
-            .session_calibration(self.light().await.id, InventoryProbe::default())
-            .await
-            .unwrap()
+        self.status_of(self.light().await.id).await
+    }
+
+    async fn status_of(&self, session: Uuid) -> SessionCalibrationStatus {
+        self.catalog().session_calibration(session, InventoryProbe::default()).await.unwrap()
+    }
+
+    /// The flat pin state of `session`.
+    async fn flat_of(&self, session: Uuid) -> PinState {
+        let status = self.catalog().session_calibration(session, InventoryProbe::default());
+        status.await.unwrap().calibration.flat
+    }
+
+    /// The light sessions waiting in Needs calibration, and their filter count.
+    async fn waiting(&self) -> (Vec<SessionNeeds>, u64) {
+        let catalog = self.catalog();
+        let queue = catalog.needs_calibration(InventoryProbe::default()).await.unwrap();
+        let counts = catalog.session_filter_counts(InventoryProbe::default()).await.unwrap();
+        (queue, counts.needs_calibration)
     }
 
     /// The flat pin state of `session`.
@@ -342,7 +363,7 @@ fn pinned(state: &PinState) -> Option<(InputRef, PinOrigin)> {
 
 fn suggested(state: &PinState) -> Option<InputRef> {
     match state {
-        PinState::Suggested { target } => Some(target.input),
+        PinState::Suggested { target, .. } => Some(target.input),
         _ => None,
     }
 }
@@ -463,6 +484,208 @@ async fn a_no_over_many_sessions_names_the_session_it_refuses_and_declines_none(
     assert_eq!(world.status().await.calibration, before, "the known session took no No");
 }
 
+/// CAL-FR-05, CAL-AC-26: a suggestion keeps the cautions it was offered with
+/// after a reload, and the candidates read lists every input matching offers
+/// for the kind, best first, without changing any pin.
+#[tokio::test]
+async fn a_suggestion_keeps_its_cautions_and_candidates_list_every_offer() {
+    let world = world(false).await;
+    let mut all = calibration();
+    all.extend(frames(&FARTHER_DARKS, "DARK", None, 300.0, "2026-08-01"));
+    world.ingest(true, &all).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let before = world.status().await.calibration;
+    let PinState::Suggested { target, cautions } = &before.flat else {
+        panic!("the lights' rig is not confirmed: {:?}", before.flat);
+    };
+    assert!(!cautions.is_empty(), "a suggestion records why it is not pinned");
+
+    let World { _temp, db, library, .. } = world;
+    drop(library);
+    let reopened = Library::open(&db, None).await.unwrap();
+    let reloaded =
+        reopened.catalog().session_calibration(light, InventoryProbe::default()).await.unwrap();
+    assert_eq!(reloaded.calibration.flat, before.flat, "its cautions survive a reload");
+
+    let flats = reopened.calibration_candidates(light, InputKind::Flat).await.unwrap();
+    assert_eq!(flats.first().map(|offer| &offer.target.input), Some(&target.input));
+    assert_eq!(flats[0].cautions, *cautions);
+    let darks = reopened.calibration_candidates(light, InputKind::Dark).await.unwrap();
+    assert_eq!(darks.len(), 2, "the pinned dark and the farther one: {darks:#?}");
+    assert_eq!(Some(&darks[0].target.input), before.dark.target().map(|t| &t.input));
+    for offer in &darks {
+        offer.target.validate().expect("a candidate carries a target a pin could record");
+    }
+    let after =
+        reopened.catalog().session_calibration(light, InventoryProbe::default()).await.unwrap();
+    assert_eq!(after.calibration, reloaded.calibration, "reading changes no pin");
+}
+
+/// CAL-FR-05: a Choose pick is refused when the input's cautions are no
+/// longer the ones the user reviewed, same input and same generation; the old
+/// state stays, and the pick with the current cautions pins it.
+#[tokio::test]
+async fn a_pick_whose_reviewed_cautions_changed_keeps_the_old_pin() {
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let before = world.status().await.calibration;
+    let flats = world.library.calibration_candidates(light, InputKind::Flat).await.unwrap();
+    let offer = flats.first().expect("a flat is offered").clone();
+    assert!(!offer.cautions.is_empty(), "the offered flat is cautioned: {offer:#?}");
+
+    // The user reviewed it with one caution fewer than it has now.
+    let reviewed = &offer.cautions[1..];
+    let refused = world
+        .library
+        .reassign_calibration(
+            light,
+            InputKind::Flat,
+            offer.target.input,
+            before.generation,
+            Some(reviewed),
+        )
+        .await;
+    assert!(matches!(refused, Err(LibraryError::Conflict { .. })), "{refused:?}");
+    let kept = world.status().await.calibration;
+    assert_eq!(kept, before, "the old state survives and the generation is unchanged");
+
+    let taken = world
+        .library
+        .reassign_calibration(
+            light,
+            InputKind::Flat,
+            offer.target.input,
+            before.generation,
+            Some(&offer.cautions),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pinned(&taken.flat).map(|(input, _)| input), Some(offer.target.input));
+}
+
+/// Choose ▸ on `input` with the `reviewed` cautions is refused as stale: the
+/// old state survives at its generation, and the candidates still offer the
+/// input with its current cautions, `now`, for the user to review.
+async fn assert_pick_refused(
+    world: &World,
+    kind: InputKind,
+    input: InputRef,
+    reviewed: &[MatchCaution],
+    now: &[MatchCaution],
+) {
+    let light = world.light().await.id;
+    let before = world.status().await.calibration;
+    let refused = world
+        .library
+        .reassign_calibration(light, kind, input, before.generation, Some(reviewed))
+        .await;
+    assert!(matches!(refused, Err(LibraryError::Conflict { .. })), "{refused:?}");
+    assert_eq!(world.status().await.calibration, before, "the old state survives");
+    let offers = world.library.calibration_candidates(light, kind).await.unwrap();
+    let shown = offers.iter().find(|offer| offer.target.input == input).expect("still offered");
+    assert_eq!(shown.cautions, now, "the current warnings are shown");
+}
+
+/// CAL-FR-05: a tie that began after the user reviewed the top dark refuses
+/// the pick, though the input and generation are the same.
+#[tokio::test]
+async fn a_pick_reviewed_before_a_ranking_tie_keeps_the_old_pin() {
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let reviewed = world.library.calibration_candidates(light, InputKind::Dark).await.unwrap();
+    assert_eq!(reviewed.len(), 1, "one dark, no tie yet: {reviewed:#?}");
+
+    // A distinct set the same distance from the light, on the other side.
+    let mut tied = calibration();
+    tied.extend(frames(&TIED_DARKS, "DARK", None, 300.0, "2026-10-12"));
+    world.ingest(true, &tied).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let darks = world.library.calibration_candidates(light, InputKind::Dark).await.unwrap();
+    let top = &darks[0];
+    assert!(top.cautions.contains(&MatchCaution::RankingTie), "{darks:#?}");
+    let earlier = reviewed.iter().find(|offer| offer.target.input == top.target.input);
+    let earlier = earlier.map_or(&[][..], |offer| &offer.cautions[..]);
+    assert!(!earlier.contains(&MatchCaution::RankingTie));
+    assert_pick_refused(&world, InputKind::Dark, top.target.input, earlier, &top.cautions).await;
+}
+
+/// CAL-FR-05: a tie the user reviewed that is gone refuses the pick.
+#[tokio::test]
+async fn a_pick_reviewed_with_a_ranking_tie_now_gone_keeps_the_old_pin() {
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let flats = world.library.calibration_candidates(light, InputKind::Flat).await.unwrap();
+    let offer = &flats[0];
+    assert!(!offer.cautions.contains(&MatchCaution::RankingTie), "{offer:#?}");
+    let mut reviewed = offer.cautions.clone();
+    reviewed.push(MatchCaution::RankingTie);
+    assert_pick_refused(&world, InputKind::Flat, offer.target.input, &reviewed, &offer.cautions)
+        .await;
+}
+
+/// CAL-FR-05: one caution's value changed since the review refuses the pick;
+/// the same cautions in another order are the same review and pin it.
+#[tokio::test]
+async fn a_pick_whose_reviewed_caution_changed_value_keeps_the_old_pin() {
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let flats = world.library.calibration_candidates(light, InputKind::Flat).await.unwrap();
+    let offer = flats[0].clone();
+    let changed: Vec<MatchCaution> = offer
+        .cautions
+        .iter()
+        .map(|caution| match caution {
+            // The review settled one check that is unknown now, and left another open.
+            MatchCaution::CriterionUnknown { criteria } => MatchCaution::CriterionUnknown {
+                criteria: criteria
+                    .iter()
+                    .map(|id| {
+                        if *id == CriterionId::Rotation {
+                            CriterionId::RigVersion
+                        } else {
+                            CriterionId::Rotation
+                        }
+                    })
+                    .collect(),
+            },
+            other => other.clone(),
+        })
+        .collect();
+    assert_ne!(changed, offer.cautions, "one caution's value differs: {offer:#?}");
+    assert_pick_refused(&world, InputKind::Flat, offer.target.input, &changed, &offer.cautions)
+        .await;
+
+    let before = world.status().await.calibration;
+    let reordered: Vec<MatchCaution> = offer.cautions.iter().rev().cloned().collect();
+    let taken = world
+        .library
+        .reassign_calibration(
+            light,
+            InputKind::Flat,
+            offer.target.input,
+            before.generation,
+            Some(&reordered),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pinned(&taken.flat).map(|(input, _)| input), Some(offer.target.input));
+}
+
 #[tokio::test]
 async fn opening_the_library_matches_what_a_crash_left_pending() {
     let world = world(false).await;
@@ -537,10 +760,14 @@ async fn confirm_no_and_reassign_check_the_generation_the_user_saw() {
     let seen = world.status().await.calibration;
     assert!(suggested(&seen.flat).is_some());
     let catalog = world.catalog();
-    let stale = catalog.confirm_calibration(light, InputKind::Flat, seen.generation - 1).await;
+    let stale = catalog
+        .confirm_calibration(light, InputKind::Flat, seen.generation - 1, InventoryProbe::default())
+        .await;
     assert!(matches!(stale, Err(LibraryError::Conflict { .. })), "{stale:?}");
-    let confirmed =
-        catalog.confirm_calibration(light, InputKind::Flat, seen.generation).await.unwrap();
+    let confirmed = catalog
+        .confirm_calibration(light, InputKind::Flat, seen.generation, InventoryProbe::default())
+        .await
+        .unwrap();
     assert_eq!(
         pinned(&confirmed.flat),
         Some((world.raw_set(FLATS[0]).await, PinOrigin::Confirmed))
@@ -550,7 +777,7 @@ async fn confirm_no_and_reassign_check_the_generation_the_user_saw() {
     let dark = world.raw_set(DARKS[0]).await;
     let wrong_kind = world
         .library
-        .reassign_calibration(light, InputKind::Flat, dark, confirmed.generation)
+        .reassign_calibration(light, InputKind::Flat, dark, confirmed.generation, None)
         .await;
     assert!(matches!(wrong_kind, Err(LibraryError::InvalidInput(_))), "{wrong_kind:?}");
     let declined = catalog
@@ -561,7 +788,7 @@ async fn confirm_no_and_reassign_check_the_generation_the_user_saw() {
     assert_eq!(declined.dark, PinState::Declined { origin: DeclineOrigin::User });
     let reassigned = world
         .library
-        .reassign_calibration(light, InputKind::Dark, dark, declined.generation)
+        .reassign_calibration(light, InputKind::Dark, dark, declined.generation, None)
         .await
         .unwrap();
     assert_eq!(pinned(&reassigned.dark), Some((dark, PinOrigin::Reassigned)), "over a No too");
@@ -682,11 +909,11 @@ async fn removing_a_pin_leaves_the_kind_unassigned_and_the_history_keeps_each_pi
 }
 
 /// J11 S6 upgrade: a catalog whose calibration history has no actor column
-/// (PR #2354 at 330d9a752, stepped to version 36) opens at the current
+/// (PR #2354 at 330d9a752, stepped to version 38) opens at the current
 /// version. Each saved row keeps its sequence and pins and reads as "legacy";
 /// the next removal is recorded once, as the user's.
 #[tokio::test]
-async fn a_version_36_history_gains_the_actor_and_keeps_each_saved_row() {
+async fn a_version_38_history_gains_the_actor_and_keeps_each_saved_row() {
     use sqlx::Connection as _;
     let world = world(false).await;
     let mut calibration = calibration();
@@ -721,7 +948,7 @@ async fn a_version_36_history_gains_the_actor_and_keeps_each_saved_row() {
              (session_id, kind, before_pin, after_pin, recorded_at) \
              VALUES (NEW.session_id, NEW.kind, OLD.pin, NEW.pin, NEW.decided_at); \
          END; \
-         UPDATE catalog_meta SET value = 36 WHERE key = 'schema_version';",
+         UPDATE catalog_meta SET value = 38 WHERE key = 'schema_version';",
     )
     .execute(&mut conn)
     .await
@@ -1158,7 +1385,13 @@ async fn a_strictly_closer_dark_is_a_better_match_and_never_replaces_the_pin() {
     // Reassign takes it; then nothing is better.
     world
         .library
-        .reassign_calibration(light, InputKind::Dark, closer_set, after.calibration.generation)
+        .reassign_calibration(
+            light,
+            InputKind::Dark,
+            closer_set,
+            after.calibration.generation,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(world.library.better_matches().await.unwrap(), []);
@@ -1363,6 +1596,7 @@ fn issues_but_calibration(view: &IssueView) -> Vec<&Issue> {
 /// master again takes the hint away.
 #[cfg(unix)]
 #[tokio::test]
+#[allow(clippy::too_many_lines, reason = "one scenario: hide, restore and hide again")]
 async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned() {
     const WAITING: [&str; 2] = ["2026-10-03/Ha_001.fits", "2026-10-03/Ha_002.fits"];
 
@@ -1380,23 +1614,10 @@ async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned
 
     // Hide it before any session uses it; then the waiting lights arrive.
     assert!(world.library.hide_master(master).await.unwrap().is_empty(), "no session used it yet");
-    let waiting_frames: Vec<_> = WAITING
-        .iter()
-        .map(|path| ((*path).into(), meta("LIGHT", Some("Ha"), 300.0, "2026-10-03")))
-        .collect();
     let mut all_lights = lights();
-    all_lights.extend(waiting_frames);
+    all_lights.extend(frames(&WAITING, "LIGHT", Some("Ha"), 300.0, "2026-10-03"));
     world.ingest(false, &all_lights).await;
-    let waiting_asset = world.asset(false, WAITING[0]).await.id;
-    let waiting = world
-        .catalog()
-        .list_sessions(&SessionQuery::default())
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|summary| summary.session)
-        .find(|session| session.asset_ids.contains(&waiting_asset))
-        .unwrap();
+    let waiting = session_of(&world, WAITING[0]).await;
     world.catalog().confirm_equipment(&[expected_session(&waiting)], world.rig.id).await.unwrap();
     world.library.match_pending_calibration().await.unwrap();
     let waiting_flat = || world.flat_of(waiting.id);
@@ -1464,6 +1685,371 @@ async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned
         world.library.issues().await.unwrap(),
         hidden,
         "hiding again restores the issue view exactly as it was while hidden"
+    );
+}
+
+/// The light session holding the asset at `path`.
+async fn session_of(world: &World, path: &str) -> Session {
+    let asset = world.asset(false, path).await.id;
+    let summaries = world.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+    summaries.into_iter().map(|s| s.session).find(|s| s.asset_ids.contains(&asset)).unwrap()
+}
+
+/// `frames` with `change` applied to every frame's metadata.
+fn changed(
+    mut frames: Vec<(String, CaptureMetadata)>,
+    change: impl Fn(&mut CaptureMetadata),
+) -> Vec<(String, CaptureMetadata)> {
+    for (_, metadata) in &mut frames {
+        change(metadata);
+    }
+    frames
+}
+
+/// The criteria a suggestion leaves unknown.
+fn unknown(state: &PinState) -> Vec<CriterionId> {
+    let target = state.target().expect("an offered target");
+    target
+        .evaluation
+        .criteria
+        .iter()
+        .filter(|row| row.verdict == Verdict::Unknown)
+        .map(|row| row.criterion)
+        .collect()
+}
+
+/// CAL-AC-03: confirming a flat suggestion whose optical-train criterion is
+/// unknown on session A changes neither the flats' evidence nor session B,
+/// which still shows the criterion as unknown.
+#[tokio::test]
+async fn confirming_a_suggestion_changes_neither_the_flats_evidence_nor_another_session() {
+    const SHORT: [&str; 2] = ["2026-10-01/Ha_180s_001.fits", "2026-10-01/Ha_180s_002.fits"];
+    let world = world(false).await;
+    // Flats with no TELESCOP or FOCALLEN: the optical train is unknown.
+    world
+        .ingest(
+            true,
+            &changed(calibration(), |m| {
+                m.telescope = None;
+                m.focal_length_mm = None;
+            }),
+        )
+        .await;
+    let mut all = lights();
+    all.extend(frames(&SHORT, "LIGHT", Some("Ha"), 180.0, "2026-10-01"));
+    world.ingest(false, &all).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let a = world.light().await.id;
+    let b = session_of(&world, SHORT[0]).await.id;
+    assert_ne!(a, b);
+    let flats = world.raw_set(FLATS[0]).await;
+    let catalog = world.catalog();
+    let seen_a =
+        catalog.session_calibration(a, InventoryProbe::default()).await.unwrap().calibration;
+    let seen_b =
+        catalog.session_calibration(b, InventoryProbe::default()).await.unwrap().calibration;
+    for seen in [&seen_a, &seen_b] {
+        assert_eq!(suggested(&seen.flat), Some(flats), "the lights' rig is not confirmed");
+        assert!(unknown(&seen.flat).contains(&CriterionId::OpticalTrain), "{:#?}", seen.flat);
+    }
+    let evidence = || async {
+        let inputs = world.library.calibration_inputs(&InputQuery::default()).await.unwrap();
+        let row = inputs.into_iter().find(|row| row.input.input() == Some(flats)).unwrap();
+        serde_json::to_value(row).unwrap()
+    };
+    let before = evidence().await;
+
+    let confirmed = catalog
+        .confirm_calibration(a, InputKind::Flat, seen_a.generation, InventoryProbe::default())
+        .await
+        .unwrap();
+    assert_eq!(pinned(&confirmed.flat), Some((flats, PinOrigin::Confirmed)));
+    assert_eq!(evidence().await, before, "the flats' evidence is unchanged");
+    let after_b =
+        catalog.session_calibration(b, InventoryProbe::default()).await.unwrap().calibration;
+    assert_eq!(after_b.flat, seen_b.flat, "session B still shows the criterion as unknown");
+    assert_eq!(after_b.generation, seen_b.generation, "session B is not touched");
+}
+
+/// CAL-AC-14: a flat shot on another optical train is not offered on the
+/// session path; the lights' own train's flat is still found beside it.
+#[tokio::test]
+async fn another_optical_trains_flat_is_not_offered() {
+    const OTHER: [&str; 2] =
+        ["flats/2026-09-30/Other_Ha_001.fits", "flats/2026-09-30/Other_Ha_002.fits"];
+    let world = world(false).await;
+    world.ingest(false, &lights()).await;
+    let other = changed(frames(&OTHER, "FLAT", Some("Ha"), 2.0, "2026-09-30"), |m| {
+        m.telescope = Some("Other 80".into());
+        m.focal_length_mm = Some(400.0);
+    });
+    world.ingest(true, &other).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    assert_eq!(
+        world.status().await.calibration.flat,
+        PinState::Unresolved,
+        "only the other train's flat exists"
+    );
+
+    let mut both = other;
+    both.extend(frames(&FLATS, "FLAT", Some("Ha"), 2.0, "2026-10-01"));
+    world.ingest(true, &both).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let own = world.raw_set(FLATS[0]).await;
+    assert_eq!(
+        pinned(&world.status().await.calibration.flat),
+        Some((own, PinOrigin::Automatic)),
+        "the lights' own train is pinned, never the other"
+    );
+}
+
+/// CAL-AC-31: intake splits one night at 10 and 95 degrees (production
+/// grouping). Flats at 10 degrees pin on the first session and are not
+/// offered to the second.
+#[tokio::test]
+async fn flats_at_ten_degrees_pin_on_the_first_split_and_are_not_offered_to_the_second() {
+    const AT_95: [&str; 2] = ["2026-10-01/Ha_95_001.fits", "2026-10-01/Ha_95_002.fits"];
+    let margins = FramingMargins::default();
+    let world = world(false).await;
+    let flats = frames(&FLATS, "FLAT", Some("Ha"), 2.0, "2026-10-01");
+    world.ingest_with(true, &flats, Intake(&margins)).await;
+    // Pointing is what lets intake split lights by framing.
+    let pointed = |m: &mut CaptureMetadata| {
+        m.ra_deg = Some(314.7);
+        m.dec_deg = Some(44.3);
+    };
+    let mut all = changed(lights(), pointed);
+    all.extend(changed(frames(&AT_95, "LIGHT", Some("Ha"), 300.0, "2026-10-01"), |m| {
+        pointed(m);
+        m.mechanical_rotation_deg = Some(95.0);
+    }));
+    world.ingest_with(false, &all, Intake(&margins)).await;
+    let first = session_of(&world, LIGHTS[0]).await;
+    let second = session_of(&world, AT_95[0]).await;
+    assert_ne!(first.id, second.id, "intake split the night by rotation");
+    assert_eq!(session_of(&world, LIGHTS[1]).await.id, first.id);
+    assert_eq!(session_of(&world, AT_95[1]).await.id, second.id);
+    world
+        .catalog()
+        .confirm_equipment(&[expected_session(&first), expected_session(&second)], world.rig.id)
+        .await
+        .unwrap();
+    world.library.match_pending_calibration().await.unwrap();
+
+    let flats = world.raw_set(FLATS[0]).await;
+    let catalog = world.catalog();
+    let first = catalog
+        .session_calibration(first.id, InventoryProbe::default())
+        .await
+        .unwrap()
+        .calibration
+        .flat;
+    let second = catalog
+        .session_calibration(second.id, InventoryProbe::default())
+        .await
+        .unwrap()
+        .calibration
+        .flat;
+    assert_eq!(pinned(&first), Some((flats, PinOrigin::Automatic)));
+    assert_eq!(second, PinState::Unresolved, "95 degrees from the flats' 10");
+}
+
+/// CAL-FR-22: a reassignment replaces the No a camera's Don't use darks
+/// settled, and says so with its own origin.
+#[tokio::test]
+async fn reassign_replaces_a_camera_default_no() {
+    let world = world(true).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    let status = world.status().await.calibration;
+    assert_eq!(status.dark, PinState::Declined { origin: DeclineOrigin::CameraDefault });
+
+    let dark = world.raw_set(DARKS[0]).await;
+    let reassigned = world
+        .library
+        .reassign_calibration(
+            world.light().await.id,
+            InputKind::Dark,
+            dark,
+            status.generation,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(pinned(&reassigned.dark), Some((dark, PinOrigin::Reassigned)));
+    assert_eq!(world.status().await.calibration.dark, reassigned.dark);
+}
+
+/// A rematch never overrides a reassigned pin. Bias stays unresolved, so a
+/// closer dark arriving later does match this light again.
+#[tokio::test]
+async fn a_rematch_never_overrides_a_reassigned_pin() {
+    let world = world(false).await;
+    let mut all = frames(&FLATS, "FLAT", Some("Ha"), 2.0, "2026-10-01");
+    all.extend(frames(&DARKS, "DARK", None, 300.0, "2026-09-20"));
+    all.extend(frames(&FARTHER_DARKS, "DARK", None, 300.0, "2026-08-01"));
+    world.ingest(true, &all).await;
+    world.ingest(false, &lights()).await;
+    world.confirm_rig().await;
+    let light = world.light().await.id;
+    assert_eq!(world.library.match_pending_calibration().await.unwrap(), [light]);
+    let matched = world.status().await.calibration;
+    assert_eq!(matched.bias, PinState::Unresolved, "no bias yet");
+    let farther = world.raw_set(FARTHER_DARKS[0]).await;
+    let reassigned = world
+        .library
+        .reassign_calibration(light, InputKind::Dark, farther, matched.generation, None)
+        .await
+        .unwrap();
+    assert_eq!(pinned(&reassigned.dark), Some((farther, PinOrigin::Reassigned)));
+
+    all.extend(frames(&CLOSER_DARKS, "DARK", None, 300.0, "2026-09-30"));
+    world.ingest(true, &all).await;
+    assert_eq!(
+        world.library.match_pending_calibration().await.unwrap(),
+        [light],
+        "the closer dark matched this light again"
+    );
+    let dark = world.status().await.calibration.dark;
+    assert_eq!(pinned(&dark), Some((farther, PinOrigin::Reassigned)), "the user's choice stays");
+    assert_eq!(dark, reassigned.dark, "its target is unchanged");
+}
+
+/// CAL-AC-32: a saved flat rotation limit of 4° is what the next ingestion
+/// matches with. Flats 4.5° away, offered under the 5° default, are not
+/// offered; flats 3.5° away still are, with a warning.
+#[tokio::test]
+async fn the_next_ingestion_matches_flats_with_the_saved_rotation_limit() {
+    const TURNED: [&str; 2] = ["2026-10-01/Ha_180s_001.fits", "2026-10-01/Ha_180s_002.fits"];
+    let world = world(false).await;
+    let catalog = world.catalog();
+    let (settings, revision) = catalog.workflow_settings().await.unwrap();
+    assert_eq!(settings.flats.offered_within_deg, 5.0, "the default");
+    let saved = WorkflowSettings {
+        flats: FlatRules { offered_within_deg: 4.0, ..settings.flats },
+        ..settings
+    };
+    catalog.save_workflow_settings(revision, &saved).await.unwrap();
+    assert_eq!(catalog.workflow_settings().await.unwrap().0.flats.offered_within_deg, 4.0);
+
+    world.ingest(true, &calibration()).await;
+    let mut all = changed(lights(), |m| m.mechanical_rotation_deg = Some(14.5));
+    all.extend(changed(frames(&TURNED, "LIGHT", Some("Ha"), 180.0, "2026-10-01"), |m| {
+        m.mechanical_rotation_deg = Some(13.5);
+    }));
+    world.ingest(false, &all).await;
+    let far = session_of(&world, LIGHTS[0]).await;
+    let near = session_of(&world, TURNED[0]).await;
+    catalog
+        .confirm_equipment(&[expected_session(&far), expected_session(&near)], world.rig.id)
+        .await
+        .unwrap();
+    world.library.match_pending_calibration().await.unwrap();
+
+    let flats = world.raw_set(FLATS[0]).await;
+    let far = catalog
+        .session_calibration(far.id, InventoryProbe::default())
+        .await
+        .unwrap()
+        .calibration
+        .flat;
+    let near = catalog
+        .session_calibration(near.id, InventoryProbe::default())
+        .await
+        .unwrap()
+        .calibration
+        .flat;
+    assert_eq!(far, PinState::Unresolved, "4.5° is past the saved 4° limit");
+    assert_eq!(suggested(&near), Some(flats), "3.5° is within it, with a warning");
+}
+
+/// CAL-AC-04: a detected master flat that was never adopted is never pinned
+/// or suggested; raw flats arriving beside it are what the session takes.
+#[tokio::test]
+async fn a_detected_master_that_is_not_adopted_is_never_pinned_or_suggested() {
+    const MASTER: &str = "masters/2026-10-01/masterFlat_Ha.fits";
+    let world = world(false).await;
+    let mut master = frames(&[MASTER], "MASTER FLAT", Some("Ha"), 2.0, "2026-10-01");
+    master[0].1.stack_count = Some(30);
+    world.ingest(true, &master).await;
+    let inputs = world.library.calibration_inputs(&InputQuery::default()).await.unwrap();
+    let candidate = world.asset(true, MASTER).await.id;
+    let row = inputs.iter().find(|row| row.member_assets.contains(&candidate)).unwrap();
+    assert_eq!(row.form, InputForm::Candidate, "detected, not adopted");
+    world.ingest(false, &lights()).await;
+    world.confirm_rig().await;
+    // The Project's own unadopted Processing offer (CAL-FR-06): a generated
+    // Ha master flat of the same night, left offered.
+    let target = world
+        .catalog()
+        .save_target(
+            &TargetCandidate {
+                id: Uuid::new_v4(),
+                designation: "NGC 7000".into(),
+                aliases: Vec::new(),
+                common_name: None,
+                object_type: "nebula".into(),
+                coordinates: None,
+                provenance: Provenance::User,
+                provider_id: None,
+                angular_size: None,
+                catalogues: Vec::new(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let project = world
+        .catalog()
+        .create_project(&ProjectInput {
+            name: "NGC 7000".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: target.candidate.id, name: None }],
+            rig_ids: vec![world.rig.id],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let classification = Classification {
+        kind: InputKind::Flat,
+        master: Some(MasterEvidence {
+            basis: MasterBasis::HeaderStackCount,
+            stack_count: Some(30),
+            detector: "test".into(),
+        }),
+    };
+    let offer = world
+        .catalog()
+        .offer_processing_master(
+            project.id,
+            &NativePath::from_path(Path::new("WBPP/master/masterFlat_Ha.xisf")),
+            &"cd".repeat(32),
+            &classification,
+            Some("2026-10-01"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(offer.state, MasterOfferState::Offered);
+    world.library.match_pending_calibration().await.unwrap();
+    assert_eq!(world.status().await.calibration.flat, PinState::Unresolved, "never offered");
+    assert_eq!(
+        world.catalog().processing_master_offers(project.id).await.unwrap(),
+        [offer],
+        "the offer is still unadopted"
+    );
+
+    let mut both = master;
+    both.extend(frames(&FLATS, "FLAT", Some("Ha"), 2.0, "2026-10-01"));
+    world.ingest(true, &both).await;
+    world.library.match_pending_calibration().await.unwrap();
+    assert_eq!(
+        pinned(&world.status().await.calibration.flat),
+        Some((world.raw_set(FLATS[0]).await, PinOrigin::Automatic)),
+        "the raw flats, never the candidate"
     );
 }
 
@@ -1547,7 +2133,7 @@ async fn adding_a_dated_version_moves_no_pin_and_hide_takes_the_whole_master() {
     assert_eq!(darks, [d1, d2], "a dark master takes a dated version too");
     let refused = world.library.add_master_version(d1, warm).await.unwrap_err();
     assert!(
-        matches!(&refused, LibraryError::InvalidInput(message) if message.contains("temperature")),
+        matches!(&refused, LibraryError::MasterRefused { message, .. } if message.contains("temperature")),
         "a dark of another set temperature is a new master: {refused:?}"
     );
 
@@ -1591,7 +2177,7 @@ async fn adding_a_dated_version_moves_no_pin_and_hide_takes_the_whole_master() {
     ] {
         let refused = world.library.add_master_version(master, version).await.unwrap_err();
         assert!(
-            matches!(&refused, LibraryError::InvalidInput(message) if message.contains(reason)),
+            matches!(&refused, LibraryError::MasterRefused { message, .. } if message.contains(reason)),
             "{master} + {version}: {refused:?}"
         );
     }
@@ -1660,7 +2246,7 @@ async fn hide_names_a_project_on_another_version(world: &World, record: &InputRe
     assert_eq!(names, ["Late Ha"], "the confirmation names the Project on another version");
     let refused = world.library.hide_master(record.id()).await.unwrap_err();
     assert!(
-        matches!(&refused, LibraryError::InvalidInput(message) if message.contains("Late Ha")),
+        matches!(&refused, LibraryError::MasterRefused { message, .. } if message.contains("Late Ha")),
         "{refused:?}"
     );
 }
@@ -1708,7 +2294,7 @@ async fn a_version_needs_known_settings_and_one_camera() {
     for (master, version, reason) in [(ids[0], ids[1], "gain"), (ids[2], ids[3], "optical train")] {
         let refused = world.library.add_master_version(master, version).await.unwrap_err();
         assert!(
-            matches!(&refused, LibraryError::InvalidInput(message) if message.contains(reason)),
+            matches!(&refused, LibraryError::MasterRefused { message, .. } if message.contains(reason)),
             "a missing {reason} is unknown, not a match: {refused:?}"
         );
     }
@@ -1731,7 +2317,7 @@ async fn a_version_needs_known_settings_and_one_camera() {
     world.catalog().save_cameras(&[first, twin]).await.unwrap();
     let refused = world.library.add_master_version(ids[4], ids[5]).await.unwrap_err();
     assert!(
-        matches!(&refused, LibraryError::InvalidInput(message) if message.contains("several cameras")),
+        matches!(&refused, LibraryError::MasterRefused { message, .. } if message.contains("several cameras")),
         "two cameras of one model are not one master: {refused:?}"
     );
 }

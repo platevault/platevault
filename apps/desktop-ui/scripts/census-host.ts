@@ -12,7 +12,7 @@
 import type { CleanUpReview, Profile, HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize, WrapUpStatus, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
 import { reviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
 import { catalog, refusal, settingsHost } from "@/features/settings/__fixtures__/settings-host"
-import { candidate, CRITERIA, DARKNESS, NIGHT, row, SITE, targetDetail, targetsPage, host as targetsHost } from "@/features/targets/__fixtures__/targets-host"
+import { candidate, DARKNESS, EFFECTIVE, NIGHT, row, SITE, targetDetail, targetsPage, host as targetsHost } from "@/features/targets/__fixtures__/targets-host"
 
 /** The detail pages the census measures, by the records this host serves. */
 export const PROJECT_ID = "prj_cygnus"
@@ -41,6 +41,7 @@ const LIBRARY_SESSION: LibrarySession_Serialize = {
     lineage: [],
   },
   targetAssessments: [{ candidate: M31, state: "suggested", evidence: [{ kind: "alias", normalized: "m31", agrees: true }], provenance: { source: "user" } }],
+  currentTarget: null,
 }
 
 const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", executable: path("/Applications/PixInsight.app"), args: ["{view}"], correctionRoute: "patched_copies", capabilityEvidence: {}, revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" }
@@ -69,7 +70,7 @@ const TONIGHT: Tonight_Serialize = {
   site: SITE,
   timeZone: "Europe/Amsterdam",
   night: "2026-10-29",
-  criteria: CRITERIA,
+  criteria: EFFECTIVE,
   goals: [],
   nextGoodNight: { state: "no_gradable_goal" },
   windows: [
@@ -93,12 +94,13 @@ const TONIGHT: Tonight_Serialize = {
     },
   ],
   moon: null,
+  moonLimits: [],
   darkness: null,
   method: "skymath",
   unavailableReason: null,
 }
 const DASHBOARD: HomeDashboard_Serialize = {
-  topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 },
+  topLine: { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0, duplicates: 0 },
   actions: ["import", "new_project", "plan_tonight"],
   projects: [],
   newSessions: { needsTarget: [], notInProject: [], unreviewed: [], readyToAdd: [] },
@@ -120,21 +122,22 @@ const homeDashboard = () => ((globalThis as { __PV_CENSUS_HOME__?: string }).__P
 const CALENDAR: PlanningCalendar_Serialize = {
   site: SITE,
   timeZone: "Europe/Amsterdam",
-  criteria: CRITERIA,
+  criteria: EFFECTIVE,
   nights: [
-    { night: NIGHT, moon: { illumination: 0.42, phase: "waxing_gibbous", ageDays: 10.2, riseUtc: "2026-10-29T13:05:00Z", setUtc: null }, darkness: DARKNESS, darkSeconds: 38_100, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
-    { night: "2026-10-30", moon: { illumination: null, phase: "full", ageDays: 0, riseUtc: null, setUtc: null }, darkness: null, darkSeconds: 0, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
+    { night: NIGHT, moon: { illumination: 0.42, phase: "waxing_gibbous", ageDays: 10.2, riseUtc: "2026-10-29T13:05:00Z", setUtc: null }, moonLimits: [], darkness: DARKNESS, darkSeconds: 38_100, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
+    { night: "2026-10-30", moon: { illumination: null, phase: "full", ageDays: 0, riseUtc: null, setUtc: null }, moonLimits: [], darkness: null, darkSeconds: 0, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
   ],
   method: "skymath",
   unavailableReason: null,
 }
 
 const WINDOWS: WindowSet_Serialize = {
-  basis: { targetId: TARGET_ID, targetRevision: 1, designation: "M 31", site: SITE, timeZone: "Europe/Amsterdam", criteria: CRITERIA, method: "skymath" },
+  basis: { targetId: TARGET_ID, targetRevision: 1, designation: "M 31", site: SITE, timeZone: "Europe/Amsterdam", criteria: EFFECTIVE, method: "skymath" },
   nights: [
-    { night: NIGHT, windows: [TONIGHT.windows[0]!.window], noWindowReason: null },
-    { night: "2026-10-30", windows: [], noWindowReason: "never_dark" },
+    { night: NIGHT, windows: [TONIGHT.windows[0]!.window], noWindowReason: null, visible: true },
+    { night: "2026-10-30", windows: [], noWindowReason: "never_dark", visible: true },
   ],
+  moonLimits: [],
   unavailableReason: null,
 }
 
@@ -144,11 +147,12 @@ const ADMISSION: SessionAdmission_Serialize = {
   intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed: true, rigId: "rig-1", reviewFinished: false, unreviewedFrames: 6, changedFrames: 0 },
   calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
   health: { bias: "intact", dark: "intact", flat: "intact" },
+  offline: [],
   blockers: [{ blocker: "not_ready", readiness: "needs_review" }],
 }
 
 const PREFERENCES: PreferencesView = {
-  preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true },
+  preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true, automaticUpdateChecks: true, releaseCandidates: false },
   fallbacks: [],
 }
 
@@ -163,16 +167,20 @@ const RIGS = catalog().rigs
 /** Answers this host gives itself, before the area fixtures. */
 const ANSWERS: LibraryAnswers = {
   library_preferences: () => PREFERENCES,
+  library_update_status: () => ({ phase: "idle", version: null, body: null, error: null }),
+  library_update_offer: () => ({ version: null, channel: "in-app" }),
+  library_update_check_on_startup: () => null,
   home_dashboard: homeDashboard,
   import_list: () => [],
   library_new_captures: () => ({ locations: [] }),
   library_list_sessions: () => [LIBRARY_SESSION.detail.summary],
-  library_session_filter_counts: () => ({ needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }),
+  library_session_filter_counts: () => ({ needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0, duplicates: 0 }),
   library_session: () => LIBRARY_SESSION,
   project_list: () => [PROJECT],
-  project_get: () => ({ id: PROJECT_ID, name: PROJECT.name, notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [] }) satisfies Project,
+  project_get: () => ({ id: PROJECT_ID, name: PROJECT.name, notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [], planCriteria: EFFECTIVE }) satisfies Project,
   project_rows: () => [{ ...PROJECT, work: null }],
   project_inputs: () => INPUTS,
+  project_holding_session: () => [],
   project_progress: () => ({ projectId: PROJECT_ID, revision: 4, goals: [], warnings: [], deadlines: [] }),
   // Wrap up… in the Project menu (D-W180): an open Project at its first step.
   project_wrap_up_status: () => ({ projectId: PROJECT_ID, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up", transitions: [] }) satisfies WrapUpStatus,
@@ -182,7 +190,9 @@ const ANSWERS: LibraryAnswers = {
       projectId: PROJECT_ID,
       desiredRevision: 4,
       generation: 1,
-      entries: [{ path: path("/Astro/Projects/Cygnus HOO/View/L_001.fit"), kind: { kind: "placed", seq: 1, placement: { kind: "copy" } }, sizeBytes: 48_000_000, preselected: true, otherProjects: [], retainedOriginal: { evidence: "missing" } }],
+      digest: "c",
+      locations: [{ folder: path("View"), support: { support: "supported" }, movable: 1, blocked: 0 }],
+      entries: [{ path: path("/Astro/Projects/Cygnus HOO/View/L_001.fit"), kind: { kind: "placed", seq: 1, placement: { kind: "copy" } }, sizeBytes: 48_000_000, preselected: true, otherProjects: [], retainedOriginal: { evidence: "missing" }, evidence: { identity: null, sha256: null, linkTarget: null }, action: { action: "trash" } }],
     }) satisfies CleanUpReview,
   project_previous_items: () => [],
   archive_destinations: () => [],
@@ -196,10 +206,13 @@ const ANSWERS: LibraryAnswers = {
     site: SITE,
     timeZone: "Europe/Amsterdam",
     unavailableReason: null,
+    criteria: EFFECTIVE,
+    moonLimits: [],
     planner: { projectId: PROJECT_ID, projectName: PROJECT.name, targetIds: [TARGET_ID], rigIds: [] },
     subjects: [],
   }),
   targets_get: () => targetDetail(row(M31)),
+  planning_plan: () => ({ night: NIGHT, targets: [], revision: 3, updatedAt: null }),
   library_target_coverage: () => ({
     targetId: TARGET_ID,
     coveredLocationIds: ["loc-1"],
@@ -241,6 +254,7 @@ const ANSWERS: LibraryAnswers = {
 const SHELL_ANSWERS: Record<string, () => unknown> = {
   "plugin:app|version": () => "0.0.0-census",
   library_native_menu_set_labels: () => null,
+  library_reminder_open_take: () => null,
 }
 
 /** The rejection review-host gives a command it has no case for. */
@@ -257,6 +271,8 @@ export function handle(command: string, args?: unknown): unknown {
   const fields = (args ?? {}) as Record<string, unknown>
   if (command === "plugin:event|listen") return fields.handler ?? 1
   if (command === "plugin:event|unlisten") return null
+  // The library window's boot-ready and the splash's replay request (spec 057) need no answer.
+  if (command === "plugin:event|emit") return null
   const own = (ANSWERS as Record<string, ((args: Record<string, unknown>) => unknown) | undefined>)[command] ?? SHELL_ANSWERS[command]
   if (own) return own(fields)
   if (command.startsWith("pix_")) {

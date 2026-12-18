@@ -204,6 +204,7 @@ pub async fn settings_update(
         Some(o) => o.clone(),
         None => return Ok(()), // Nothing to persist.
     };
+    refuse_retired_keys(&obj)?;
 
     for (key, value) in obj {
         // Only persist keys that are known to the settings use case.
@@ -225,6 +226,29 @@ pub async fn settings_update(
     }
 
     Ok(())
+}
+
+/// Keys no write may set any more. `plannerMoonAvoidance` moved to the
+/// library's planning criteria (D-W175, `planning_save_library_criteria`).
+const RETIRED_KEYS: &[&str] = &["plannerMoonAvoidance"];
+
+/// Refuse the whole update, storing nothing, when it names a retired key:
+/// `value.invalid` with a field error on `key`.
+fn refuse_retired_keys(values: &serde_json::Map<String, Value>) -> Result<(), ContractError> {
+    let Some(key) = RETIRED_KEYS.iter().find(|key| values.contains_key(**key)) else {
+        return Ok(());
+    };
+    Err(ContractError::new(
+        contracts_core::error_code::ErrorCode::ValueInvalid,
+        format!("{key} is no longer a setting; save the library planning criteria instead"),
+        contracts_core::ErrorSeverity::Blocking,
+        false,
+    )
+    .with_field_error(contracts_core::FieldError {
+        field: "key".to_owned(),
+        code: "value.invalid".to_owned(),
+        message: format!("{key} moved to the library planning criteria"),
+    }))
 }
 
 // ── Additional commands (richer per-key surface) ──────────────────────────────
@@ -344,5 +368,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn planner_moon_avoidance_is_refused_and_other_keys_pass() {
+        let retired = serde_json::json!({"plannerMoonAvoidance": {}, "logLevel": "debug"});
+        let error =
+            super::refuse_retired_keys(retired.as_object().expect("object")).expect_err("refused");
+        assert_eq!(error.code, contracts_core::error_code::ErrorCode::ValueInvalid);
+        assert_eq!(error.field_errors[0].field, "key");
+        let other = serde_json::json!({"logLevel": "debug"});
+        assert!(super::refuse_retired_keys(other.as_object().expect("object")).is_ok());
     }
 }

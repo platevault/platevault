@@ -201,7 +201,10 @@ function Spacer({ height, columns }: { height: number; columns: number }) {
 
 export interface DataTableSelection<T> {
   selected: string[]
-  onChange: (ids: string[]) => void
+  /** `via: "row"` marks a Ctrl/Cmd or Shift row gesture (see `rowGestures`), so a host can tell it from the header's select-all. */
+  onChange: (ids: string[], via?: "row") => void
+  /** Opt in to Ctrl/Cmd-click toggling and Shift-click range selection on a row's own cells. Off: a row click never changes the selection. */
+  rowGestures?: boolean
   /** Accessible name fragment for the row checkbox, e.g. the session name. */
   rowLabel: (row: T) => string
   isSelectable?: (row: T) => boolean
@@ -523,6 +526,8 @@ export function DataTable<T>({
     if (!stickyFirstColumn || !container || !table) return
     const update = () => {
       const end = container.scrollWidth - container.clientWidth
+      // The visible width: a state row (load failure, empty) keeps its message and Retry inside it, whatever the scroll.
+      container.style.setProperty("--frame-w", `${container.clientWidth}px`)
       container.dataset.scrollStart = String(container.scrollLeft > 0)
       container.dataset.scrollEnd = String(container.scrollLeft < end - 1)
     }
@@ -733,6 +738,8 @@ export function DataTable<T>({
     selection.onChange(next)
   }
 
+  const selectionAnchor = useRef<string | null>(null)
+
   function toggleRow(id: string, checked: boolean) {
     if (!selection) return
     selection.onChange(checked ? [...selection.selected, id] : selection.selected.filter((s) => s !== id))
@@ -797,11 +804,32 @@ export function DataTable<T>({
     }
   }
 
+  // Shift-click on a row's own cells selects rows, not the text between them; controls and plain drags keep the browser's behaviour.
+  const noShiftTextSelect = (event: MouseEvent<HTMLTableRowElement>) => {
+    if (event.shiftKey && !(event.target as HTMLElement).closest(ROW_CONTROLS)) event.preventDefault()
+  }
+
   // Only clicks on the row's own DOM count: portalled menus and dialogs opened from a row bubble here through React.
   const rowClick = (row: T) => (event: MouseEvent<HTMLTableRowElement>) => {
     const target = event.target as HTMLElement
     if (!event.currentTarget.contains(target) || target.closest(ROW_CONTROLS)) return
     if (window.getSelection()?.isCollapsed === false) return
+    // Ctrl/Cmd toggles the row, Shift selects from the last clicked row to this one (PIX-FR-15).
+    if (selection?.rowGestures && (event.ctrlKey || event.metaKey || event.shiftKey) && (selection.isSelectable?.(row) ?? true)) {
+      const id = getRowId(row)
+      const anchor = selectionAnchor.current
+      const from = event.shiftKey && anchor !== null ? selectable.findIndex((r) => getRowId(r) === anchor) : -1
+      if (from >= 0) {
+        const to = selectable.findIndex((r) => getRowId(r) === id)
+        const range = selectable.slice(Math.min(from, to), Math.max(from, to) + 1).map(getRowId)
+        selection.onChange([...new Set([...selection.selected, ...range])], "row")
+      } else {
+        selection.onChange(selectedSet.has(id) ? selection.selected.filter((s) => s !== id) : [...selection.selected, id], "row")
+        selectionAnchor.current = id
+      }
+    } else if (selection?.rowGestures) {
+      selectionAnchor.current = getRowId(row)
+    }
     onRowClick?.(row)
   }
   /** Enter on the row opens it (`onRowClick`, else its primary action); Space selects it. Its controls keep both keys. */
@@ -891,6 +919,8 @@ export function DataTable<T>({
   // A table that scrolls sideways is a named, keyboard-focusable region, so the columns past the pinned one can be reached (WCAG 2.1.1).
   // shortcut: set for every pinned table, not only a narrow one, as the frame's overflow is not measured; add a measure if the extra tab stop bothers.
   const scrollRegion = stickyFirstColumn ? { role: "region", "aria-label": m.table_scroll_region({ name: label }), tabIndex: 0 } : undefined
+  // A sideways-scrolling table's state row spans every column; its content holds to the visible frame (less the cell's px-4).
+  const stateFit = stickyFirstColumn ? "sticky left-4 w-[calc(var(--frame-w)-2rem)]" : undefined
 
   const sortHeader = (column: Column<T>, active: boolean, direction: "asc" | "desc") => {
     const Arrow = active && direction === "desc" ? ArrowDown : ArrowUp
@@ -935,6 +965,7 @@ export function DataTable<T>({
   const table = (
     <Table
       ref={tableRef}
+      data-datatable=""
       className={cn(fillsBox && "h-full")}
       aria-rowcount={rowsShown ? lines.list.length + 1 : undefined}
       onContextMenu={menuEnabled ? onContextMenu : undefined}
@@ -1000,17 +1031,19 @@ export function DataTable<T>({
       ) : error ? (
         <TableBody>
           <TableRow kind="state">
-            <td colSpan={columnCount} className="p-4">
+            <td colSpan={columnCount} className="px-4 py-1.5">
               {/* ghost/sm: a combination /projects already renders, so the load failure adds no census combo (ocyuc.26). */}
-              <ActionError message={error.message} onRetry={error.onRetry} retryVariant="ghost" />
+              <div className={stateFit}>
+                <ActionError message={error.message} onRetry={error.onRetry} retryVariant="ghost" />
+              </div>
             </td>
           </TableRow>
         </TableBody>
       ) : sorted.length === 0 ? (
         <TableBody>
           <TableRow kind="state">
-            <td colSpan={columnCount} className="p-4">
-              {empty ?? <p className="text-sm text-muted-foreground">{m.table_no_rows()}</p>}
+            <td colSpan={columnCount} className="px-4 py-1.5">
+              <div className={stateFit}>{empty ?? <p className="text-sm text-muted-foreground">{m.table_no_rows()}</p>}</div>
             </td>
           </TableRow>
         </TableBody>
@@ -1066,7 +1099,8 @@ export function DataTable<T>({
                     // A row that acts (click to act, or a primary action) tints under the pointer; the others stay still.
                     interactive={onRowClick !== undefined || primary !== null}
                     tabIndex={roving ? (inCurrentRow && id === currentRowId ? 0 : -1) : undefined}
-                    onClick={onRowClick ? rowClick(row) : undefined}
+                    onClick={onRowClick || selection?.rowGestures ? rowClick(row) : undefined}
+                    onMouseDown={selection?.rowGestures ? noShiftTextSelect : undefined}
                     onKeyDown={roving ? rowKey(row, id, primary, canSelect, isSelected) : undefined}
                     className={cn(roving && "outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring", rowClassName?.(row))}
                   >

@@ -76,7 +76,10 @@ if [ ! -f "$POLICY" ]; then
   exit 1
 fi
 
-declared="$(jq -r '.required_status_checks.contexts[]' "$POLICY" | sort -u)"
+# One `context<TAB>app_id` line per required check. The app id binds a context to
+# the app that publishes it (15368 GitHub Actions, 128106 the CLA app, -1 any app).
+declared_apps="$(jq -r '.required_status_checks.checks[] | "\(.context)\t\(.app_id)"' "$POLICY" | sort -u)"
+declared="$(printf '%s\n' "$declared_apps" | cut -f1 | sort -u)"
 
 if [ -z "$declared" ]; then
   echo "FAIL: $POLICY declares no required contexts." >&2
@@ -115,6 +118,20 @@ fi
 
 echo "OK: pv-watch-queue.sh matches $(basename "$POLICY") ($(printf '%s\n' "$declared" | grep -c .) contexts)."
 
+# The fixture is the watcher's only test data, so it has to name every required
+# context too, or the suite measures a different list than the one it guards.
+fixture_missing=""
+while IFS= read -r ctx; do
+  [ -n "$ctx" ] || continue
+  grep -qF "$ctx" "$FIXTURE" || fixture_missing="$fixture_missing$ctx"$'\n'
+done <<<"$declared"
+if [ -n "$fixture_missing" ]; then
+  echo "FAIL: $FIXTURE does not name these required contexts:" >&2
+  printf '    %s' "$fixture_missing" >&2
+  exit 1
+fi
+echo "OK: the bats fixture names every required context."
+
 # --- (2) advisory: the checked-in policy vs live protection ------------------
 
 command -v gh >/dev/null 2>&1 || {
@@ -127,7 +144,7 @@ command -v gh >/dev/null 2>&1 || {
 # unreachable API would hide the removal of the last required check.
 if ! live="$(
   gh api "repos/$REPO/branches/$BRANCH/protection" \
-    --jq '.required_status_checks.contexts // [] | .[]' 2>/dev/null
+    --jq '.required_status_checks.checks // [] | .[] | "\(.context)\t\(.app_id // -1)"' 2>/dev/null
 )"; then
   echo "NOTE: could not read branch protection for $REPO@$BRANCH (offline, or"
   echo "      the token lacks repo scope); skipping the live comparison."
@@ -135,8 +152,9 @@ if ! live="$(
 fi
 live="$(printf '%s\n' "$live" | grep -v '^$' | sort -u || true)"
 
-live_missing="$(comm -13 <(printf '%s\n' "$declared") <(printf '%s\n' "$live"))"
-live_extra="$(comm -23 <(printf '%s\n' "$declared") <(printf '%s\n' "$live"))"
+# Compared as context + app id, so a context rebound to another app is drift too.
+live_missing="$(comm -13 <(printf '%s\n' "$declared_apps") <(printf '%s\n' "$live"))"
+live_extra="$(comm -23 <(printf '%s\n' "$declared_apps") <(printf '%s\n' "$live"))"
 
 if [ -z "$live_missing" ] && [ -z "$live_extra" ]; then
   echo "OK: $(basename "$POLICY") matches live protection on $REPO@$BRANCH."

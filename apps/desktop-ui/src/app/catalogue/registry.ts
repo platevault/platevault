@@ -54,7 +54,7 @@ export const CATALOGUE: CatalogueEntry[] = [
   { id: "status", components: ["StatusBadge", "StatusBadges", "Pill", "CountBadge"], Entry: StatusCatalogue },
   { id: "data", components: ["KeyValueList", "Stat", "PathText", "DigestText", "DateText", "ChannelCoverage", "FilterChips", "EvidenceList", "UnknownValue"], Entry: DataCatalogue },
   { id: "operation", components: ["OperationPanel", "Label", "Select", "SelectContent", "SelectItem", "SelectTrigger", "SelectValue"], Entry: OperationCatalogue },
-  { id: "page", components: ["PageBody", "Section"], Entry: PageCatalogue },
+  { id: "page", components: ["PageBody", "Section", "ScrollRegion"], Entry: PageCatalogue },
   { id: "previews", components: ["HoverCard", "HoverCardTrigger", "HoverCardContent", "Preview", "BlockersPreview", "BlockersBody", "Blockable", "UsedByPreview", "MasterPreview"], Entry: PreviewsCatalogue },
   { id: "dialogs", components: ["ConfirmDialog", "FileTable", "FileReview", "FormDialog", "DialogFooter"], Entry: DialogsCatalogue },
   { id: "pickers", components: ["NightPicker", "SitePicker", "SiteLocationField", "TargetPicker", "DisplayMenu"], Entry: PickersCatalogue },
@@ -65,7 +65,7 @@ export const CATALOGUE: CatalogueEntry[] = [
   },
   { id: "f4", components: ["CalibrationDiagram", "CalibrationChoices", "CalibrationChoiceBadge", "MixedDarksNotice", "MixedDarksHover", "ViewFolderTree", "PlaceLink", "DuplicatesBadge", "ReadinessBadge", "MasterAgeBadge", "LocationFreeSpace", "NoSavedRigs", "StageCell", "GoalsCell", "ProjectCell"], Entry: F4Catalogue },
   { id: "goal-fields", components: ["GoalKindsFields", "GoalValuesEditor"], Entry: GoalFieldsCatalogue },
-  { id: "planning-fields", components: ["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog", "CriteriaFilterBar"], Entry: PlanningFieldsCatalogue },
+  { id: "planning-fields", components: ["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog", "MoonBandFields", "CriteriaFilterBar", "WhyGuidance"], Entry: PlanningFieldsCatalogue },
   { id: "step-flow", components: ["StepStrip", "StepFooter", "CurrentLink"], Entry: StepFlowCatalogue },
   {
     id: "data-table",
@@ -92,6 +92,7 @@ export const CATALOGUE: CatalogueEntry[] = [
       "TextAreaField",
       "FieldGroup",
       "NumberField",
+      "DateField",
       "SliderField",
       "Slider",
       "SelectField",
@@ -117,7 +118,7 @@ export const CATALOGUE: CatalogueEntry[] = [
     Entry: TemplatesCatalogue,
   },
   { id: "grade-badges", components: ["GradeBadges", "GradePill"], Entry: GradeBadgesCatalogue },
-  { id: "app-frame", components: ["AppFrame", "SetupFrame", "MainArea"], Entry: AppFrameCatalogue },
+  { id: "app-frame", components: ["AppFrame", "SetupFrame", "MainArea", "SplashFrame"], Entry: AppFrameCatalogue },
   {
     id: "status-bar",
     components: [
@@ -133,13 +134,14 @@ export const CATALOGUE: CatalogueEntry[] = [
       "ListRows",
       "ListOperationRow",
       "ListNotice",
+      "ListEmptyRow",
     ],
     Entry: StatusBarCatalogue,
   },
   { id: "palette", components: ["CommandPalette", "PaletteTrigger"], Entry: PaletteCatalogue },
   { id: "walk", components: ["CoachWalk"], Entry: WalkCatalogue },
   { id: "workspace", components: ["Workspace"], Entry: WorkspaceCatalogue },
-  { id: "glyph-tips", components: ["Lock", "InfoTip"], Entry: GlyphTipsCatalogue },
+  { id: "glyph-tips", components: ["Lock", "InfoTip", "TipText"], Entry: GlyphTipsCatalogue },
   {
     id: "primitives",
     components: [

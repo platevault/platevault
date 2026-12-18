@@ -38,6 +38,7 @@ pub mod planning_project;
 pub mod preferences;
 pub mod project_groups;
 pub mod project_output;
+pub mod project_picker;
 pub mod project_progress;
 pub mod projects;
 pub mod reminders;

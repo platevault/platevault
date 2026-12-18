@@ -38,6 +38,10 @@ pub(crate) use identity::inode_only::{reads_inode_only, with_inode_only_ids};
 mod browse;
 pub use browse::{browse_folder, browse_roots};
 
+#[path = "inventory/held.rs"]
+mod held;
+pub(crate) use held::HeldFile;
+
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata};
@@ -59,12 +63,12 @@ use crate::{
 
 #[cfg(unix)]
 pub(crate) use identity::file_id;
-#[cfg(windows)]
-pub(crate) use identity::link_count;
 #[cfg(target_os = "macos")]
 pub(crate) use identity::run_bounded;
 pub use identity::FolderId;
 use identity::Stamp;
+#[cfg(windows)]
+pub(crate) use identity::{file_node, link_count};
 #[cfg(test)]
 pub(crate) use identity::{HandleVolume, Probed};
 pub(crate) use identity::{OsVolumes, VolumeCache, VolumeProbe};
@@ -215,6 +219,66 @@ pub(crate) fn probe_fingerprint_in(
         )
     })?;
     Ok(fingerprint(file_id, &meta, &volume, modified_ns))
+}
+
+/// The metadata of the entry `held` keeps open, read through `held` itself.
+///
+/// # Errors
+/// The read's I/O error.
+#[cfg(target_os = "linux")]
+pub(crate) fn held_metadata(held: &fs::File) -> std::io::Result<Metadata> {
+    #[cfg(test)]
+    if let Some(kind) = HELD_METADATA_FAULT.with(std::cell::Cell::get) {
+        return Err(kind.into());
+    }
+    held.metadata()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    /// Test-only: an error [`held_metadata`] answers on this thread instead
+    /// of reading.
+    pub(crate) static HELD_METADATA_FAULT: std::cell::Cell<Option<std::io::ErrorKind>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// An original's fingerprint, proven readable, from one no-follow handle
+/// ([`HeldFile`]): the file is opened once without following a link, its
+/// fingerprint is taken through that handle, and one read through it proves
+/// the user can read it. A path swapped after the open changes nothing the
+/// answer is about: the fingerprint and the readability are those of the one
+/// file held. Apply's copy step re-verifies the file against the same
+/// recorded fingerprint (`apply::files::snapshot`). `recorded` is the volume
+/// the file was recorded on, as [`HeldFile::volume`] takes it.
+///
+/// # Errors
+/// The open's or read's I/O error (`NotFound` when it is absent), as
+/// [`probe_fingerprint`] for what the handle holds.
+pub fn probe_readable_fingerprint(
+    path: &Path,
+    recorded: Option<&VolumeIdentity>,
+) -> Result<ObservationFingerprint, LibraryError> {
+    let held = HeldFile::open(path)?;
+    #[cfg(test)]
+    run_after_open_hook();
+    let observed = held.fingerprint(recorded)?;
+    held.check_readable()?;
+    Ok(observed)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: what [`probe_readable_fingerprint`] runs on this thread
+    /// right after it opens the file, to swap the path under it.
+    static AFTER_OPEN_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_after_open_hook() {
+    if let Some(hook) = AFTER_OPEN_HOOK.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
 }
 
 /// A location root's same-session continuity evidence, taken when new-capture
@@ -1360,6 +1424,124 @@ mod swapped_folders {
         assert!(swapped);
         assert_eq!(entry, Entry::Unobserved, "read through the swapped folder");
         assert_eq!(entry_at(&root, stamp, frame), Entry::Other, "below a link");
+    }
+}
+
+/// One no-follow handle answers the fingerprint and the readability probe, so
+/// a path swapped between them can't make them describe two files.
+#[cfg(test)]
+mod single_handle_probe {
+    use super::*;
+
+    fn swap_after_open(swap: impl FnOnce() + 'static) {
+        AFTER_OPEN_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(swap)));
+    }
+
+    #[test]
+    fn a_path_swapped_after_the_open_does_not_change_which_file_is_described() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("Ha_001.fits");
+        let other = dir.path().join("other.fits");
+        fs::write(&original, vec![1_u8; 100]).unwrap();
+        fs::write(&other, b"short").unwrap();
+        let before = probe_fingerprint(&original).unwrap();
+
+        let (moved, replacement) = (dir.path().join("moved.fits"), other);
+        let path = original.clone();
+        swap_after_open(move || {
+            fs::rename(&path, &moved).unwrap();
+            fs::rename(&replacement, &path).unwrap();
+        });
+        let probed = probe_readable_fingerprint(&original, None).unwrap();
+
+        assert_eq!(probed.size_bytes, before.size_bytes, "the file held, not the swapped-in one");
+        assert_eq!(probed.modified_ns, before.modified_ns);
+        assert_eq!(probed.identity, before.identity);
+        assert_eq!(fs::metadata(&original).unwrap().len(), 5, "the swap did happen");
+    }
+
+    /// Linux, macOS and Windows each qualify the volume from the handle
+    /// (`fstat` device and `fstatfs`, `fstatfs`, the handle's volume
+    /// information), and agree with what the path names while nothing is
+    /// swapped.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn the_volume_read_from_the_handle_is_the_one_the_path_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Ha_001.fits");
+        fs::write(&path, vec![1_u8; 100]).unwrap();
+
+        let from_handle = HeldFile::open(&path).unwrap().volume(None).unwrap();
+
+        assert_eq!(from_handle, probe_fingerprint(&path).unwrap().identity.volume);
+    }
+
+    /// The name a held file was opened by cannot supply its volume: once the
+    /// name is gone, or the name given for it is on another drive or file
+    /// system, the volume and the fingerprint are still those of the file the
+    /// handle holds.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn the_volume_does_not_come_from_the_name_the_file_was_opened_by() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Ha_001.fits");
+        fs::write(&path, vec![1_u8; 100]).unwrap();
+        let before = probe_fingerprint(&path).unwrap();
+
+        let held = HeldFile::open(&path).unwrap();
+        fs::rename(&path, dir.path().join("moved.fits")).unwrap();
+        assert!(fs::symlink_metadata(&path).is_err(), "the name names nothing now");
+
+        assert_eq!(held.volume(None).unwrap(), before.identity.volume);
+        assert_eq!(held.fingerprint(None).unwrap().identity, before.identity);
+        held.check_readable().unwrap();
+    }
+
+    /// [`the_volume_does_not_come_from_the_name_the_file_was_opened_by`] with
+    /// the name on another volume: a drive letter that holds nothing on
+    /// Windows, the device file system on Unix. A probe that asked the name
+    /// for the volume would fail or answer for that other volume.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn a_held_file_named_on_another_volume_keeps_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Ha_001.fits");
+        fs::write(&path, vec![1_u8; 100]).unwrap();
+        let before = probe_fingerprint(&path).unwrap();
+        let open = fs::File::open(&path).unwrap();
+        let meta = open.metadata().unwrap();
+        let elsewhere = if cfg!(windows) { r"Q:\nowhere\Ha_001.fits" } else { "/dev/null" };
+
+        let held = HeldFile::adopt(Path::new(elsewhere), open, meta);
+
+        assert_eq!(held.volume(None).unwrap(), before.identity.volume);
+        assert_eq!(held.fingerprint(None).unwrap().identity, before.identity);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_swapped_in_after_the_open_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("Ha_001.fits");
+        let target = dir.path().join("target.fits");
+        fs::write(&original, vec![1_u8; 100]).unwrap();
+        fs::write(&target, b"short").unwrap();
+        let before = probe_fingerprint(&original).unwrap();
+
+        let path = original.clone();
+        let moved = dir.path().join("moved.fits");
+        swap_after_open(move || {
+            fs::rename(&path, &moved).unwrap();
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+        });
+        let probed = probe_readable_fingerprint(&original, None).unwrap();
+
+        assert_eq!(probed.size_bytes, 100);
+        assert_eq!(probed.identity, before.identity);
+        assert!(
+            probe_readable_fingerprint(&original, None).is_err(),
+            "a link is refused when opened"
+        );
     }
 }
 

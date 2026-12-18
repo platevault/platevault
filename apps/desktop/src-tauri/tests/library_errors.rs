@@ -14,8 +14,9 @@ use std::path::Path;
 
 use platevault_core::{
     ApplyStop, EntryEvidence, EntryKind, FileIdentity, ForeignItem, ForeignItemFailure,
-    ForeignItemState, LibraryError, LibraryErrorCode, NativePath, ObservationFingerprint,
-    PatchRefusal, PathSensitivity, ViewDrift, VolumeIdentity, WindowKey,
+    ForeignItemState, LibraryError, LibraryErrorCode, MasterRefusal, MasterRefusalReason,
+    NativePath, ObservationFingerprint, PatchRefusal, PathSensitivity, ViewDrift, VolumeIdentity,
+    WindowKey,
 };
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -39,6 +40,7 @@ fn every_variant() -> Vec<LibraryError> {
         LibraryError::NotFound(text()),
         LibraryError::Conflict { id, current: 3, successors: vec![Uuid::new_v4()] },
         LibraryError::WindowConflict { key, site: DIAGNOSTIC.into(), current: 2 },
+        LibraryError::ApprovalRefused { id, current: 3, refused: Box::default() },
         LibraryError::StalePrefill { session_id: id, current: Some(Uuid::new_v4()) },
         LibraryError::IdentityConflict(text()),
         LibraryError::AccessDenied(text()),
@@ -77,6 +79,11 @@ fn every_variant() -> Vec<LibraryError> {
             }),
             detail: text(),
         },
+        LibraryError::OwnCopy { operation_id: id, detail: text() },
+        LibraryError::MasterRefused {
+            refusal: MasterRefusal::new(MasterRefusalReason::Hidden, id),
+            message: text(),
+        },
     ];
     let variant = |error: &LibraryError| match error {
         LibraryError::InvalidInput(_) => 0,
@@ -100,10 +107,13 @@ fn every_variant() -> Vec<LibraryError> {
         LibraryError::InputWriteRisk(_) => 18,
         LibraryError::InvalidField { .. } => 19,
         LibraryError::ViewDrift { .. } => 20,
-        LibraryError::StalePrefill { .. } => 21,
+        LibraryError::ApprovalRefused { .. } => 21,
+        LibraryError::StalePrefill { .. } => 22,
+        LibraryError::OwnCopy { .. } => 23,
+        LibraryError::MasterRefused { .. } => 24,
     };
     let seen: BTreeSet<usize> = errors.iter().map(variant).collect();
-    assert_eq!(seen, (0..=21).collect(), "one error per variant");
+    assert_eq!(seen, (0..=24).collect(), "one error per variant");
     errors
 }
 
@@ -128,6 +138,7 @@ const fn code_index(code: LibraryErrorCode) -> usize {
         LibraryErrorCode::CorrectionFormatUnpatchable => 15,
         LibraryErrorCode::SessionNotReady => 16,
         LibraryErrorCode::InputWriteRisk => 17,
+        LibraryErrorCode::OwnCopy => 18,
     }
 }
 
@@ -211,7 +222,7 @@ fn every_library_error_has_a_code_every_catalogue_words() {
         );
         codes.insert(code_index(code));
     }
-    assert_eq!(codes, (0..=17).collect(), "every code is some variant's");
+    assert_eq!(codes, (0..=18).collect(), "every code is some variant's");
 }
 
 /// One stop per [`ApplyStop`] variant. The match makes a new variant fail to

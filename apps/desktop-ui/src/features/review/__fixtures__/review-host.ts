@@ -29,6 +29,7 @@ import type {
   StarRecord,
   ThumbnailEntry_Serialize,
 } from "@/api/ipc"
+import { countsOf } from "../model"
 
 export const SESSION_ID = "8f0c5e2a-3d1b-4c7e-9a6f-1b2c3d4e5f60"
 export const FRAME_WIDTH = 1200
@@ -138,7 +139,7 @@ function tile(level: number, x: number, y: number, width: number, height: number
 }
 
 function refusal(code: LibraryErrorCode, retry: ErrorResponse["retry"], currentRevision: number | null = null): ErrorResponse {
-  return { code, identity: null, scope: null, retry, currentRevision, successors: [], window: null, correction: null, field: null, drift: null }
+  return { code, identity: null, scope: null, retry, currentRevision, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
 }
 
 /** A refusal the library sends, for a test's `refuse` map. */
@@ -265,6 +266,10 @@ export interface ReviewHost {
   calls: { command: string; args: Record<string, unknown> }[]
   /** While set, marks wait for it before they answer. */
   hold: Promise<void> | null
+  /** Each `pix_session_review_list` takes the next of these and answers once it settles, as a slow catalog read would. */
+  listHolds: Promise<void>[]
+  /** While set, `pix_finish_review` answers once it settles. */
+  finishHold: Promise<void> | null
   /** While set, `pix_start_measurement` answers once it settles, as a slow catalog write would. */
   startHold: Promise<void> | null
   /** Each mark answers this many ms later, after a timer, as a catalog write over IPC does. */
@@ -307,6 +312,8 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
     starsHold: null,
     calls: [],
     hold: null,
+    listHolds: [],
+    finishHold: null,
     startHold: null,
     markDelayMs: 0,
     unqueued: [],
@@ -317,7 +324,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
       host.frames = host.frames.map((f) => (queued.includes(f.asset.id) ? { ...f, state: frame(f.asset, 3.0).state } : f))
       host.run = { ...run, revision: run.revision + 1, state: "completed", counters: { ...run.counters, measured: run.counters.remaining, remaining: 0 }, finishedAt: "2026-10-13T08:20:00Z" }
     },
-    handle: (command, payload) => answer(command, payload),
+    handle: (command, payload) => (command === "pix_session_review_list" && host.listHolds.length > 0 ? host.listHolds.shift()!.then(() => answer(command, payload)) : answer(command, payload)),
     picked: wirePath(IMPORT_CSV),
     importReview: null,
     importHold: null,
@@ -330,8 +337,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
     if (refused) return Promise.reject(refused)
     switch (command) {
       case "pix_session_review_list": {
-        const counts = { all: host.frames.length, picked: 0, rejected: 0, unreviewed: 0 }
-        for (const f of host.frames) counts[f.label] += 1
+        const counts = countsOf(host.frames)
         const list: SessionReviewList_Serialize = { sessionId: SESSION_ID, groupingRevision: host.groupingRevision, filter: "all", counts, frames: structuredClone(host.frames) }
         // A token preset names every frame by its template and place; the path stays the file's (PIX-FR-16).
         const names = args.names as { kind: "file_name" } | { kind: "tokens"; template: string } | null | undefined
@@ -358,7 +364,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         const { expectedGroupingRevision } = args as { expectedGroupingRevision: number }
         if (expectedGroupingRevision !== host.groupingRevision) return Promise.reject(refusal("conflict", "review", host.groupingRevision))
         if (host.frames.some((f) => f.label === "unreviewed")) return Promise.reject(refusal("invalid_input", "none"))
-        return host.groupingRevision
+        return Promise.resolve(host.finishHold).then(() => host.groupingRevision)
       }
       case "pix_start_measurement": {
         const { assets } = args as { assets: string[] }
