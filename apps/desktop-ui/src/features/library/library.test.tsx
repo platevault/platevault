@@ -2423,6 +2423,24 @@ describe("Sessions list: verified duplicates (LIB-FR-22)", () => {
     expect(await screen.findByText(m.sessions_filter_duplicates())).toBeInTheDocument()
   })
 
+  it("reads every page of the Duplicates filter, so a session past the first 500 is found and opens its review", async () => {
+    const base = summary()
+    const at = (n: number) => ({ ...base, session: { ...base.session, id: `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`, key: `capture-v1|type=light|night=2026-09-13@date-loc-noon|filter=Ha|exposure_s=300|n=${n === 501 ? "needle501" : n}` }, duplicates: { copies: 2, bytes: 104_000_000 } })
+    const all = Array.from({ length: SESSION_PAGE + 1 }, (_, i) => at(i + 1))
+    const { calls } = eventHost((command, args) => {
+      if (command === "library_session_filter_counts") return { ...counts, duplicates: all.length }
+      if (command === "library_list_sessions") {
+        const { filter, offset, limit } = args as { filter: string | null; offset: number; limit: number }
+        return filter === "duplicates" ? all.slice(offset, offset + limit) : []
+      }
+      return emptyHome(command)
+    })
+    const { user, router } = renderAt("/sessions?filter=duplicates&q=needle501")
+    await user.click(await screen.findByRole("button", { name: "2 copies · 104 MB" }))
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/sessions/${all[SESSION_PAGE]!.session.id}/duplicates`))
+    expect(calls.filter((c) => c === "library_list_sessions").length).toBeGreaterThanOrEqual(2)
+  })
+
   it("reads a factual empty state when no session has duplicates", async () => {
     eventHost((command) => (command === "library_session_filter_counts" ? { ...counts, duplicates: 0 } : emptyHome(command)))
     renderAt("/sessions?filter=duplicates")

@@ -123,8 +123,9 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const sessionFilter = filter === "all" || filter === "needs-review" ? null : FILTERS[filter]
   const pending = String(search.pending) === "1"
   // Trashed lists frames (LIB-FR-18), not sessions: the sessions read is left off there.
-  // Pending work counts every session, so its list reads every page, not the first 500.
-  const sessions = useQuery({ ...(pending ? allSessionsQuery(sessionFilter) : sessionsQuery(sessionFilter)), enabled: filter !== "trashed" })
+  // Pending work counts every session, and the Duplicates facet counts the whole library (LIB-FR-22), so those lists read every page, not the first 500.
+  const everySession = pending || filter === "duplicates"
+  const sessions = useQuery({ ...(everySession ? allSessionsQuery(sessionFilter) : sessionsQuery(sessionFilter)), enabled: filter !== "trashed" })
   const trashed = useQuery({ ...trashedAssetsQuery(), enabled: filter === "trashed" })
   const queue = useReviewQueue(useQueryClient(), filter === "needs-review")
   const counts = useQuery(filterCountsQuery())
@@ -281,7 +282,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
       title={m.nav_sessions()}
       notice={latest === "cleanup" ? (cleanupNotice ?? reportNotice) : (reportNotice ?? cleanupNotice)}
       actions={[{ id: "library-cleanup", label: m.library_cleanup_title(), opensDialog: true, run: () => setCleaning(true) }]}
-      summary={(filter === "needs-review" ? !queue.pending : sessions.data) ? [!pending && listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed }), ...scope].join(" · ") : undefined}
+      summary={(filter === "needs-review" ? !queue.pending : sessions.data) ? [!everySession && listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed }), ...scope].join(" · ") : undefined}
       table={{
         label: m.sessions_table_label({ filter: filterLabel(m, filter) }),
         rows,

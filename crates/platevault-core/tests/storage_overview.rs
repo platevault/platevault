@@ -274,6 +274,25 @@ async fn session_reads_count_verified_duplicate_copies() {
     }
 }
 
+/// A fourth Captures location holding one frame no other location has (its
+/// own filter and content), so its session shares no digest with `Duplicates`.
+async fn unique_frame(library: &Arc<Library>, root: &Path) -> Uuid {
+    let path = root.join("Disk D").join("M42/light_001.fits");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let fields = [
+        ("IMAGETYP", "'LIGHT'"),
+        ("FILTER", "'OIII'"),
+        ("EXPTIME", "120"),
+        ("DATE-OBS", "'2026-08-05T22:40:00'"),
+    ];
+    support::fits(&path, &fields).unwrap();
+    let location = register(library, &root.join("Disk D"), "Disk D").await;
+    assert_eq!(scan_support::scan_to_end(library, location.id).await.state, ScanState::Completed);
+    let copies = library.catalog().location_assets(location.id).await.unwrap();
+    assert_eq!(copies.len(), 1, "one frame in the unique location");
+    copies[0].id
+}
+
 /// LIB-FR-22, J38 S11: a session's Duplicates review lists one group per
 /// verified duplicated SHA-256 with every live copy and its location, under
 /// the rule the row counts use. The Trashed `Disk C` copy is in no group; a
@@ -285,8 +304,16 @@ async fn session_duplicates_list_each_group_with_every_live_copy() {
     let library = Library::open(&root.join("library.sqlite"), None).await.unwrap();
     let duplicates = Duplicates::new(&library, &root).await;
     let size = fs::metadata(&duplicates.paths[0]).unwrap().len();
+    let unique = unique_frame(&library, &root).await;
     let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
     let live = &duplicates.assets[..2];
+    let alone = sessions
+        .iter()
+        .find(|summary| summary.session.asset_ids.contains(&unique))
+        .expect("the unique frame has a session");
+    assert!(alone.session.asset_ids.iter().all(|id| !duplicates.assets.contains(id)), "{alone:#?}");
+    let groups = library.session_duplicates(alone.session.id).await.unwrap();
+    assert!(groups.is_empty(), "a session with no shared digest reads no group: {groups:#?}");
     let mut holding = 0;
     for summary in &sessions {
         let groups = library.session_duplicates(summary.session.id).await.unwrap();
