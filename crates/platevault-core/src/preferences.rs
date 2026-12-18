@@ -29,8 +29,13 @@ use serde_json::{Map, Value};
 
 use crate::{
     AppearancePreferences, FallbackReason, LibraryError, PreferenceChange, PreferenceFallback,
-    PreferenceField, PreferencesView, SystemThemes, ThemeId, ThemeScheme,
+    PreferenceField, PreferencesReset, PreferencesView, SystemThemes, ThemeId, ThemeScheme,
+    UndoStore, UndoToken,
 };
+use uuid::Uuid;
+
+/// Most Undo entries kept; an older one is dropped and its Undo refused.
+const KEPT_UNDO: usize = 64;
 
 /// The store's file name inside the directory the shell gives it.
 pub const PREFERENCES_FILE: &str = "preferences.json";
@@ -55,6 +60,12 @@ struct State {
     view: PreferencesView,
     /// The file's object as last read or written.
     file: Map<String, Value>,
+    /// Moves with every save, from any window (063 FR-029): an Undo applies
+    /// only while it is still the revision its action left.
+    revision: u64,
+    /// Issued, unused Undo entries: the preferences an action replaced and
+    /// the revision it left. Memory only, so a restart refuses every older token.
+    undo: Vec<(Uuid, AppearancePreferences, u64)>,
 }
 
 impl PreferenceStore {
@@ -72,7 +83,7 @@ impl PreferenceStore {
                 "stored preference read as its default"
             );
         }
-        Self { path, state: Mutex::new(State { view, file }) }
+        Self { path, state: Mutex::new(State { view, file, revision: 0, undo: Vec::new() }) }
     }
 
     /// The preferences in effect.
@@ -105,6 +116,69 @@ impl PreferenceStore {
         })
     }
 
+    /// [`Self::restore_defaults`] that answers its Undo (063 FR-029): the
+    /// preferences it replaced stay in the store under the token, with the
+    /// revision this save left; `None` when they already were the defaults.
+    ///
+    /// # Errors
+    /// As [`Self::restore_defaults`].
+    pub fn restore_defaults_undoable(&self) -> Result<PreferencesReset, LibraryError> {
+        let mut state = self.lock();
+        let before = state.view.preferences;
+        let view = self.save_locked(&mut state, |next| {
+            *next = AppearancePreferences::default();
+            Ok(&FIELDS)
+        })?;
+        if before == view.preferences {
+            return Ok(PreferencesReset { view, undo: None });
+        }
+        let id = Uuid::new_v4();
+        let after = state.revision;
+        state.undo.push((id, before, after));
+        if state.undo.len() > KEPT_UNDO {
+            state.undo.remove(0);
+        }
+        let undo = Some(UndoToken {
+            id,
+            store: UndoStore::Preferences,
+            entity: "preferences".to_owned(),
+            after_version: after,
+        });
+        drop(state);
+        Ok(PreferencesReset { view, undo })
+    }
+
+    /// Undo (063 FR-029): under the store's one lock, while no save from any
+    /// window has moved the revision since the action, write every preference
+    /// it replaced back in one file write; returns the preferences in effect.
+    ///
+    /// # Errors
+    /// `Conflict` for a token that is unknown, used or stale, with nothing
+    /// written; `PersistenceFailure` when the file can't be written, which
+    /// leaves the file and memory as they were and keeps the token.
+    pub fn undo(&self, token: &UndoToken) -> Result<PreferencesView, LibraryError> {
+        let refused =
+            || LibraryError::Conflict { id: token.id, current: 0, successors: Vec::new() };
+        let mut state = self.lock();
+        let at = state.undo.iter().position(|(id, _, _)| *id == token.id).ok_or_else(refused)?;
+        let (kept, before, after) = state.undo.remove(at);
+        if token.store != UndoStore::Preferences
+            || after != token.after_version
+            || state.revision != after
+        {
+            return Err(refused());
+        }
+        let result = self.save_locked(&mut state, |next| {
+            *next = before;
+            Ok(&FIELDS)
+        });
+        if result.is_err() {
+            state.undo.push((kept, before, after));
+        }
+        drop(state);
+        result
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         // A panic mid-change leaves the last value both memory and file agree on.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -121,6 +195,17 @@ impl PreferenceStore {
         ) -> Result<&'static [PreferenceField], LibraryError>,
     ) -> Result<PreferencesView, LibraryError> {
         let mut state = self.lock();
+        self.save_locked(&mut state, edit)
+    }
+
+    /// [`Self::save`] under a lock the caller holds; moves the revision.
+    fn save_locked(
+        &self,
+        state: &mut State,
+        edit: impl FnOnce(
+            &mut AppearancePreferences,
+        ) -> Result<&'static [PreferenceField], LibraryError>,
+    ) -> Result<PreferencesView, LibraryError> {
         let mut preferences = state.view.preferences;
         let fields = edit(&mut preferences)?;
         let mut file = state.file.clone();
@@ -132,6 +217,7 @@ impl PreferenceStore {
         self.write(&file)?;
         state.file = file;
         state.view.preferences = preferences;
+        state.revision += 1;
         Ok(state.view.clone())
     }
 

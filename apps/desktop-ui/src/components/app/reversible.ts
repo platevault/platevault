@@ -6,13 +6,21 @@
  * `reversible()` declares such an action once for every area: the Undo runs
  * the action's inverse with what the write returned, so an inverse that
  * needs the write's answer (a Project's new revision) has it.
+ *
+ * `undoable()` is the one rule for an action whose write answers an Undo
+ * token (`UndoToken`): the backend wrote the new values and kept the values
+ * they replaced, read in that same transaction, under the token. Undo hands
+ * the token back (`libraryUndo`): the backend restores every replaced value
+ * in one transaction while the entity is still at the version the action
+ * left, or refuses it as stale and changes nothing. This module never reads,
+ * computes or supplies a before-image.
  */
-import type { ActionResult, ErrorResponse } from "@/api/ipc"
+import type { ActionResult, ErrorResponse, UndoToken } from "@/api/ipc"
+import { library } from "@/api/ipc"
 import type { Action } from "./contracts"
 import type { RunOutcome } from "./run-result"
-import type { LibraryCommand } from "@/api/ipc"
 
-/** What Undo shows and runs, for an action whose inverse needs only what the write returned (a revision-checked write). */
+/** What Undo shows and runs: the outcome the notice names, and the inverse of the write. */
 export interface Reverse<T> {
   message: string
   run: (data: T) => RunOutcome
@@ -22,114 +30,59 @@ export interface Reverse<T> {
   reread: () => Promise<void>
 }
 
-/**
- * What Undo shows and runs for an action that changes state: compare-and-restore.
- * Undo restores only while the state still equals what the action left, and awaits the durable write.
- */
-export interface Guarded<T, S> {
+/** What an `undoable()` action's notice shows and re-reads. */
+export interface Undo {
   message: string
-  /** The library command the action writes, named in the refusal when a later change is found. */
-  command: LibraryCommand
-  /** Reads every field the action writes, fresh from the library. It is read before the write and when Undo runs. */
-  read: () => Promise<ActionResult<S>>
-  /**
-   * The state the action left, taken from the write's own answer and the state it read first, never from a later read:
-   * a change another window makes right after the write must not count as part of what this action left.
-   */
-  after: (data: T, before: S) => S
-  /** Puts `before` back, conditional on `after` wherever the library can check it; resolves once the write is durable. */
-  restore: (before: S, after: S, data: T) => Promise<ActionResult<unknown>>
-  /** Whether the action changed anything (default: `before` differs from `after`); a write that reports it changed nothing offers no Undo. */
-  changed?: (data: T, before: S, after: S) => boolean
+  /** Re-reads what the action and its Undo change, after the Undo answers. */
   reread: () => Promise<void>
+  /** Sends the token (default `libraryUndo`); a store that queues its own writes sends it in their order. */
+  send?: (token: UndoToken) => Promise<ActionResult<unknown>>
 }
 
-/** Structural equality of two states: primitives, arrays and plain objects. */
-export function sameState(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false
-  if (Array.isArray(a) !== Array.isArray(b)) return false
-  const left = a as Record<string, unknown>
-  const right = b as Record<string, unknown>
-  const keys = Object.keys(left)
-  return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key) && sameState(left[key], right[key]))
-}
-
-/** The refusal when the state is no longer what the action left: something else changed it, so Undo writes nothing. */
-function stale<T>(command: LibraryCommand): ActionResult<T> {
-  return {
-    ok: false,
-    failure: {
-      source: "library",
-      command,
-      error: { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] },
+/**
+ * The action that runs `write` at once and offers Undo with the token it answered (none when it changed nothing).
+ * Undo sends only the token; the backend decides whether it still applies.
+ */
+export function undoable(action: Omit<Action, "run" | "confirm" | "quick">, write: () => Promise<ActionResult<UndoToken | null>>, undo: Undo): Action {
+  return reversible(action, write, {
+    message: undo.message,
+    changed: (token) => token !== null,
+    run: async (token) => {
+      if (token === null) return undefined
+      const result = await (undo.send ?? library.libraryUndo)(token)
+      if (!result.ok) return afterUndo(result, undo.reread)
+      await undo.reread()
+      return result
     },
-  }
-}
-
-function isGuarded<T, S>(reverse: Reverse<T> | Guarded<T, S>): reverse is Guarded<T, S> {
-  return "read" in reverse
-}
-
-interface Receipt<T, S> {
-  before: S
-  after: S
-  data: T
+    reread: undo.reread,
+  })
 }
 
 /**
  * The action that runs `write` at once and offers Undo once it succeeds
  * (`QuickAction` one-click in actions.tsx). Open page keeps it as declared:
  * it still runs at once, without a confirm.
- *
- * One rule for every action that changes state (`Guarded`): the action reads the state it changes before the
- * write and takes the state it left from the write's own answer; Undo reads the state again and restores
- * `before` only while it still equals that, else it refuses and writes nothing. A later save, or any other change, therefore wins over Undo. The Undo's write
- * is awaited, so the notice never reports success before it is persisted.
  */
-export function reversible<T, S>(action: Omit<Action, "run" | "confirm" | "quick">, write: (before: S) => Promise<ActionResult<T>>, reverse: Guarded<T, S>): Action
-export function reversible<T>(action: Omit<Action, "run" | "confirm" | "quick">, write: () => Promise<ActionResult<T>>, reverse: Reverse<T>): Action
-export function reversible<T, S>(action: Omit<Action, "run" | "confirm" | "quick">, write: (before: S) => Promise<ActionResult<T>>, reverse: Reverse<T> | Guarded<T, S>): Action {
+export function reversible<T>(action: Omit<Action, "run" | "confirm" | "quick">, write: () => Promise<ActionResult<T>>, reverse: Reverse<T>): Action {
   // The runner asks for the Undo just before `run`, so each run fills the box its own notice reads.
-  let box: { receipt?: Receipt<T, S> } = {}
+  let box: { data?: T } = {}
   return {
     ...action,
     run: async () => {
       const mine = box
-      if (!isGuarded(reverse)) {
-        const result = await (write as () => Promise<ActionResult<T>>)()
-        if (result.ok) mine.receipt = { before: undefined as S, after: undefined as S, data: result.data }
-        return result
-      }
-      const before = await reverse.read()
-      if (!before.ok) return before
-      const result = await write(before.data)
-      if (!result.ok) return result
-      mine.receipt = { before: before.data, after: reverse.after(result.data, before.data), data: result.data }
+      const result = await write()
+      if (result.ok) mine.data = result.data
       return result
     },
     quick: {
       oneClick: {
         undo: () => {
-          const mine: { receipt?: Receipt<T, S> } = {}
+          const mine: { data?: T } = {}
           box = mine
           return {
             message: reverse.message,
-            run: async () => {
-              const receipt = mine.receipt
-              if (receipt === undefined) return undefined
-              if (!isGuarded(reverse)) return reverse.run(receipt.data)
-              const now = await reverse.read()
-              if (!now.ok) return now
-              if (!sameState(now.data, receipt.after)) return stale(reverse.command)
-              return reverse.restore(receipt.before, receipt.after, receipt.data)
-            },
-            offered: () => {
-              const receipt = mine.receipt
-              if (receipt === undefined) return false
-              if (!isGuarded(reverse)) return reverse.changed?.(receipt.data) ?? true
-              return reverse.changed?.(receipt.data, receipt.before, receipt.after) ?? !sameState(receipt.before, receipt.after)
-            },
+            run: () => (mine.data === undefined ? undefined : reverse.run(mine.data)),
+            offered: () => mine.data !== undefined && (reverse.changed?.(mine.data) ?? true),
             reread: reverse.reread,
           }
         },

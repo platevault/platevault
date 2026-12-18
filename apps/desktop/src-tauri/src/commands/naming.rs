@@ -61,32 +61,27 @@ pub async fn naming_save(
     }
 }
 
-/// [`naming_save`], only while the frame type's stored override is still
-/// `expected` (`None`: no override): the check and the write are one
-/// transaction, so an Undo never overwrites a template saved since.
+/// Use default (063 FR-029): drop the frame type's override and answer the
+/// Undo that puts it back, refused after any later save of that frame type;
+/// `None` when it had none.
 ///
 /// # Errors
-/// As [`naming_save`]; `Conflict` when the stored override is not `expected`.
+/// `PersistenceFailure` when the write or its record cannot commit.
 #[tauri::command]
 #[specta::specta]
-pub async fn naming_save_if(
+pub async fn naming_use_default(
     library: State<'_, Arc<Library>>,
     events: State<'_, ActivityEvents>,
     frame_type: NamingFrameType,
-    template: String,
-    expected: Option<String>,
-) -> Reply<NamingTemplate> {
+) -> Reply<Option<platevault_core::UndoToken>> {
     // Activity words it as the naming save it is.
     let attempt = attempt("naming_save", None);
-    match library
-        .save_naming_template_if_recorded(frame_type, &template, expected.as_deref(), &attempt)
-        .await
-    {
-        Ok((saved, row)) => {
+    match library.use_default_naming(frame_type, &attempt).await {
+        Ok((undo, row)) => {
             if let Some(row) = row {
                 events.announce(&row);
             }
-            Ok(saved)
+            Ok(undo)
         }
         Err(error) => {
             record_error(&library, &events, &attempt, &error).await;

@@ -521,6 +521,49 @@ impl Library {
         .await
     }
 
+    /// Use Settings (063 FR-029): drop this import's own limits over
+    /// `expected_revision`, so it splits with the Settings default again.
+    /// Answers the Undo, holding the limits it dropped as recorded at that
+    /// revision; `None` when the import had none.
+    ///
+    /// # Errors
+    /// As [`Self::set_import_split_limits`].
+    pub async fn use_settings_split(
+        &self,
+        id: Uuid,
+        expected_revision: u64,
+    ) -> Result<Option<crate::UndoToken>, LibraryError> {
+        let mut dropped = None;
+        let op = self
+            .revise_preview(id, expected_revision, |record, _| {
+                dropped = record.split_override.take();
+                Ok(())
+            })
+            .await?;
+        Ok(dropped.map(|limits| {
+            self.issue_entry(
+                format!("import/{id}"),
+                op.revision,
+                crate::undo::Entry::ImportSplit { id, limits: Some(limits), after: op.revision },
+            )
+        }))
+    }
+
+    /// Undo of [`Self::use_settings_split`]: put `limits` back while the import
+    /// is still at `after`, the revision the action left.
+    pub(crate) async fn restore_import_split(
+        &self,
+        id: Uuid,
+        limits: Option<SplitLimits>,
+        after: u64,
+    ) -> Result<ImportOperation, LibraryError> {
+        self.revise_preview(id, after, |record, _| {
+            record.split_override = limits;
+            Ok(())
+        })
+        .await
+    }
+
     /// The sessions the import's lights would form with `limits`, for import
     /// review to recalculate live as its sliders move (CF2). Reads the
     /// recorded preview and saves nothing.

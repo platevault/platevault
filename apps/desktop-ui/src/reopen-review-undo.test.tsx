@@ -1,6 +1,8 @@
 /**
  * Spec 063 FR-029 in the Library: Reopen review on a Ready session runs at
- * once, and its Undo notice puts the review record back with its completion time. The library host is
+ * once, and its Undo notice hands back the token the Reopen answered; the
+ * library keeps the record it removed and restores it only while the session
+ * is unchanged since (063 FR-029). The library host is
  * mocked as in routes.test.tsx: the review fixture answers the workspace and
  * the session reads answer intake.
  */
@@ -21,8 +23,8 @@ import { createAppRouter } from "@/routes"
 const TEST_MS = 30_000
 /** Longer than the Undo toast stays up (components/ui/toast.tsx: 8 s). */
 const UNDO_WINDOW_MS = 8_500
-/** The completion time the reopened review record held. */
-const COMPLETED_AT = "2026-12-01T10:00:00Z"
+/** The token the library answers a Reopen with. */
+const TOKEN = { id: "00000000-0000-4000-8000-000000000009", store: "library", entity: `session-review/${SESSION_ID}`, afterVersion: 2 }
 
 ;(SVGElement.prototype as unknown as { getComputedTextLength: () => number }).getComputedTextLength ??= () => 24
 
@@ -76,7 +78,7 @@ function serve({ held = 4 }: { held?: number } = {}) {
   const review = reviewHost({ marked: 6 })
   let ready = true
   // The grouping revision the library holds, which a regroup elsewhere moves past the one this page shows.
-  const library = { revision: held }
+  const library = { revision: held, version: 1 }
   mockIPC((command, payload) => {
     if (command === "plugin:event|listen") return (payload as { handler?: unknown } | undefined)?.handler
     if (command === "plugin:event|unlisten") return null
@@ -88,12 +90,16 @@ function serve({ held = 4 }: { held?: number } = {}) {
       // As the library answers: a session regrouped since is refused, and its newer record stays.
       if ((payload as { expectedGroupingRevision?: number }).expectedGroupingRevision !== library.revision) throw refusal("conflict", "review", library.revision)
       ready = false
-      return COMPLETED_AT
+      library.version += 1
+      return TOKEN
     }
-    if (command === "pix_restore_review") {
+    if (command === "library_undo") {
       review.calls.push({ command, args: (payload ?? {}) as Record<string, unknown> })
+      // As the library answers: a Finish, Reopen or regroup since moved the version, and nothing is written.
+      if (library.version !== TOKEN.afterVersion || library.revision !== held) throw refusal("conflict", "review")
+      library.version += 1
       ready = true
-      return 4
+      return null
     }
     if (command === "pix_finish_review") {
       review.handle(command, payload)
@@ -117,7 +123,7 @@ function renderSession() {
 
 describe("Library › session Review › Reopen review (063 FR-029)", () => {
   it(
-    "runs at once, and Undo restores the review record with the completion time it had",
+    "runs at once, and Undo sends only the token the Reopen answered",
     async () => {
       const review = serve()
       const user = renderSession()
@@ -127,7 +133,7 @@ describe("Library › session Review › Reopen review (063 FR-029)", () => {
       expect(commandsSent(review, "pix_reopen_review").map((c) => c.args)).toEqual([{ sessionId: SESSION_ID, expectedGroupingRevision: 4 }])
 
       await user.click(await screen.findByRole("button", { name: m.wrapup_undo() }))
-      await waitFor(() => expect(commandsSent(review, "pix_restore_review").map((c) => c.args)).toEqual([{ sessionId: SESSION_ID, expectedGroupingRevision: 4, finishedAt: COMPLETED_AT }]), { timeout: TEST_MS })
+      await waitFor(() => expect(commandsSent(review, "library_undo").map((c) => c.args)).toEqual([{ token: TOKEN }]), { timeout: TEST_MS })
       // Finish would stamp a new completion time: Undo never calls it.
       expect(commandsSent(review, "pix_finish_review")).toEqual([])
     },
@@ -154,11 +160,12 @@ describe("Library › session Review › Reopen review (063 FR-029)", () => {
       const user = renderSession()
       await user.click(await screen.findByRole("button", { name: m.stepflow_reopen_review() }, { timeout: TEST_MS }))
       const undo = await screen.findByRole("button", { name: m.wrapup_undo() })
-      // A scan elsewhere regrouped the session, and its review was finished again at the new revision.
-      review.library.revision = 5
+      // A Finish elsewhere moved the session's review version.
+      review.library.version += 1
       await user.click(undo)
       expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
-      expect(commandsSent(review, "pix_restore_review")).toEqual([])
+      expect(commandsSent(review, "library_undo")).toHaveLength(1)
+      expect(commandsSent(review, "pix_finish_review")).toEqual([])
     },
     TEST_MS,
   )

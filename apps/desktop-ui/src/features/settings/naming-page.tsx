@@ -24,7 +24,7 @@ import { PathText } from "@/components/app/data"
 import { type TemplateToken, TextField, TokenTable } from "@/components/app/fields"
 import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
-import { reversible } from "@/components/app/reversible"
+import { undoable } from "@/components/app/reversible"
 import { SettingsSection } from "@/components/app/settings"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import type { Messages } from "@/lib/i18n"
@@ -201,24 +201,11 @@ function TemplateRow({ template }: { template: NamingTemplate }) {
               }}
             />
             <ActionButton
-              action={reversible(
+              action={undoable(
                 { id: `use-default-${template.frameType}`, label: defaultLabel, unavailable: template.overridden ? undefined : { action: defaultLabel, reason: m.settings_at_defaults(), blockers: [] } },
-                // The write names the override this page shows, and the library checks it in its own transaction: a template saved since is refused, never overwritten.
-                () => settingsWrite(client, () => library.namingSaveIf(template.frameType, template.defaultTemplate, expectedOverride(template))),
-                {
-                  message: m.store_saved_naming_default({ type: name }),
-                  command: "namingSaveIf",
-                  after: (): NamingState => ({ overridden: false, template: template.defaultTemplate }),
-                  read: async () => {
-                    const fresh = await library.namingGet()
-                    if (!fresh.ok) return fresh
-                    const stored = fresh.data.find((t) => t.frameType === template.frameType)
-                    return { ok: true as const, data: { overridden: stored?.overridden ?? false, template: stored?.template ?? template.defaultTemplate } }
-                  },
-                  // Back to the template it replaced, only while the stored override is still the default this action wrote.
-                  restore: (before, after) => settingsWrite(client, () => library.namingSaveIf(template.frameType, before.template, expectedOverride(after))),
-                  reread: () => invalidateSettingsReads(client),
-                },
+                // The library drops the override and keeps the one it dropped, read in that transaction, for the Undo.
+                () => settingsWrite(client, () => library.namingUseDefault(template.frameType)),
+                { message: m.store_saved_naming_default({ type: name }), reread: () => invalidateSettingsReads(client) },
               )}
             />
           </>
@@ -226,15 +213,6 @@ function TemplateRow({ template }: { template: NamingTemplate }) {
     />
   )
 }
-
-/** A frame type's stored template as a write's guard sees it. */
-interface NamingState {
-  overridden: boolean
-  template: string
-}
-
-/** The override a conditional save expects to find: `null` when none is stored. */
-const expectedOverride = (state: NamingState) => (state.overridden ? state.template : null)
 
 const KEYWORD = /^[A-Za-z][A-Za-z0-9-]*$/
 

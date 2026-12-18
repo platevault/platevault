@@ -30,8 +30,8 @@ import { type ReactNode, useId, useState } from "react"
 import { type DetectedApplication, library, type NativePathWire, type Profile, type ProfileInput, type ProfileKind, type ViewMode } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
+import { undoable } from "@/components/app/reversible"
 import { ActionButton, useAction } from "@/components/app/actions"
-import { reversible } from "@/components/app/reversible"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { PathText } from "@/components/app/data"
 import { Section } from "@/components/app/page"
@@ -42,7 +42,7 @@ import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import type { Messages } from "@/lib/i18n"
 import { DeveloperModeSection } from "./developer-mode"
 import { Read } from "./parts"
-import { profilesQuery, scopeKey, invalidateSettingsReads, settingsWrite, workflowQuery } from "./queries"
+import { invalidateSettingsReads, profilesQuery, scopeKey, settingsWrite, workflowQuery } from "./queries"
 
 const KINDS: readonly ProfileKind[] = ["wbpp", "siril", "seti", "generic"]
 const TOKENS = ["view"] as const
@@ -218,19 +218,11 @@ function ProjectDefaultsSection() {
               ]}
               onChange={(viewMode) =>
                 runner.run(
-                  // Reversible (063 FR-029): saved over the revision this page shows; Undo saves the earlier mode only while the settings are still as this write left them.
-                  reversible(
-                    { id: "default-view-mode", label },
-                    () => settingsWrite(client, () => library.workflowSettingsSave({ ...record.settings, viewMode }, record.revision)),
-                    {
-                      message: m.settings_view_mode_notice({ mode: viewMode === "symlinks" ? m.domain_mode_symlink() : m.domain_mode_copy() }),
-                      command: "workflowSettingsSave",
-                      read: () => library.workflowSettingsGet(),
-                      after: (saved) => saved,
-                      restore: (before, after) => settingsWrite(client, () => library.workflowSettingsSave({ ...after.settings, viewMode: before.settings.viewMode }, after.revision)),
-                      reread: () => invalidateSettingsReads(client),
-                    },
-                  ),
+                  // Reversible (063 FR-029): saved over the revision this page shows; the library keeps what it replaced for the Undo.
+                  undoable({ id: "default-view-mode", label }, () => settingsWrite(client, () => library.workflowSettingsSaveUndoable({ ...record.settings, viewMode }, record.revision)), {
+                    message: m.settings_view_mode_notice({ mode: viewMode === "symlinks" ? m.domain_mode_symlink() : m.domain_mode_copy() }),
+                    reread: () => invalidateSettingsReads(client),
+                  }),
                 )
               }
             />

@@ -24,7 +24,8 @@ use sqlx::Connection;
 use uuid::Uuid;
 
 use super::activity_feed::RECORD_ACTOR;
-use super::naming::{read_overrides, write_override};
+use super::naming::{clear_overrides, read_overrides, write_override};
+use super::undo::{Preimage, Undo};
 use super::{now, Catalog, Result};
 
 /// The subject kind every settings record carries.
@@ -169,48 +170,44 @@ impl Catalog {
         change: NamingChange<'_>,
         attempt: &SettingsAttempt,
         render: impl Fn(&[(NamingFrameType, String)]) -> Value + Send,
-    ) -> Result<Option<ActivityOperation>> {
+    ) -> Result<(Option<ActivityOperation>, Option<Undo>)> {
         let subject = ActivitySubject {
             kind: SETTINGS_SUBJECT.into(),
             id: attempt.subject_id,
             label: attempt.label.clone(),
         };
-        let row = write_txn!(self, |conn| {
+        let saved = write_txn!(self, |conn| {
             let before = read_overrides(conn).await?;
-            match change {
+            let stored_before = |frame_type: NamingFrameType| {
+                before.iter().find(|(held, _)| *held == frame_type).map(|(_, t)| t.clone())
+            };
+            let undo = match change {
                 NamingChange::Set(frame_type, template) => {
-                    write_override(conn, frame_type, template).await?;
-                }
-                NamingChange::SetIf { frame_type, stored, expected } => {
-                    let current = before
-                        .iter()
-                        .find(|(held, _)| *held == frame_type)
-                        .map(|(_, template)| template.as_str());
-                    // Read inside the transaction: a save that landed since the caller read is not overwritten.
-                    if current != expected {
-                        return Err(LibraryError::Conflict {
-                            id: Uuid::nil(),
-                            current: 0,
-                            successors: Vec::new(),
-                        });
-                    }
-                    write_override(conn, frame_type, stored).await?;
+                    let replaced = stored_before(frame_type);
+                    let after = write_override(conn, frame_type, template).await?;
+                    // Undo only for a change: a save of the value already stored offers none.
+                    (replaced.as_deref() != template).then_some(Undo {
+                        preimage: Preimage::Naming { frame_type, stored: replaced },
+                        after,
+                    })
                 }
                 NamingChange::ClearAll => {
-                    sqlx::query("DELETE FROM naming_templates").execute(&mut *conn).await?;
+                    clear_overrides(conn).await?;
+                    None
                 }
-            }
+            };
             let after = read_overrides(conn).await?;
             let (before, after) = (render(&before), render(&after));
-            if before == after {
+            let row = if before == after {
                 None
             } else {
                 let change =
                     ActivityChange { before: before.to_string(), after: after.to_string() };
                 Some(insert_settings_edit(conn, &attempt.action, subject, change).await?)
-            }
+            };
+            (row, undo)
         });
-        Ok(row)
+        Ok(saved)
     }
 }
 
@@ -219,9 +216,6 @@ impl Catalog {
 pub enum NamingChange<'a> {
     /// Store a frame type's override, or delete it with `None`.
     Set(NamingFrameType, Option<&'a str>),
-    /// [`Self::Set`], only while the frame type's stored override is still
-    /// `expected` (`None`: no override). Otherwise `Conflict`, and nothing is written.
-    SetIf { frame_type: NamingFrameType, stored: Option<&'a str>, expected: Option<&'a str> },
     /// Delete every override.
     ClearAll,
 }

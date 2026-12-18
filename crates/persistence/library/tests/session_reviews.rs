@@ -10,7 +10,7 @@
 mod project_state_support;
 mod support;
 
-use persistence_library::SessionQuery;
+use persistence_library::{Preimage, SessionQuery};
 use platevault_model::{ExpectedAsset, Quality, SessionReadiness};
 use project_state_support::world;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
@@ -122,7 +122,7 @@ async fn reopen_at_a_stale_grouping_revision_keeps_the_newer_record() {
 }
 
 #[tokio::test]
-async fn restore_puts_back_the_completion_record_and_never_replaces_a_later_one() {
+async fn undo_of_reopen_puts_back_the_record_and_never_replaces_a_later_one() {
     let world = world().await;
     let catalog = &world.catalog;
     let session = world.session().await;
@@ -130,53 +130,61 @@ async fn restore_puts_back_the_completion_record_and_never_replaces_a_later_one(
     let assets: Vec<ExpectedAsset> = detail.assets.iter().map(expected).collect();
     catalog.set_quality(&assets, Quality::Usable, DiskProbe).await.unwrap();
     catalog.finish_session_review(session.id, session.grouping_revision).await.unwrap();
+    let readiness =
+        || async { catalog.session_admission(session.id).await.unwrap().intake.readiness() };
 
-    let finished_at =
-        catalog.reopen_session_review(session.id, session.grouping_revision).await.unwrap();
-    assert!(finished_at.is_some(), "Reopen names the completion time it removed");
-
-    // A stale grouping revision refuses, and writes nothing.
-    let stale = catalog
-        .restore_session_review(session.id, session.grouping_revision + 1, "2020-01-01T00:00:00Z")
+    // Clean Undo: the record comes back with the completion time it had.
+    let undo = catalog
+        .reopen_session_review(session.id, session.grouping_revision)
         .await
-        .unwrap_err();
-    assert!(matches!(stale, platevault_model::LibraryError::Conflict { .. }), "{stale:?}");
-    assert_eq!(
-        catalog.session_admission(session.id).await.unwrap().intake.readiness(),
-        SessionReadiness::NeedsReview
-    );
-
-    // The record comes back with the time it had, not a new one.
-    catalog
-        .restore_session_review(session.id, session.grouping_revision, "2020-01-01T00:00:00Z")
-        .await
+        .unwrap()
         .unwrap();
-    assert_eq!(
-        catalog.session_admission(session.id).await.unwrap().intake.readiness(),
-        SessionReadiness::Ready
-    );
-    assert_eq!(
-        catalog
-            .reopen_session_review(session.id, session.grouping_revision)
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("2020-01-01T00:00:00Z")
-    );
-
-    // A review finished since is not replaced by the older record.
-    catalog.finish_session_review(session.id, session.grouping_revision).await.unwrap();
-    let later = catalog
-        .restore_session_review(session.id, session.grouping_revision, "2020-01-01T00:00:00Z")
+    let Preimage::SessionReview { finished_at, .. } = &undo.preimage else { panic!() };
+    let finished_at = finished_at.clone().unwrap();
+    assert_eq!(readiness().await, SessionReadiness::NeedsReview);
+    catalog.undo(&undo).await.unwrap();
+    assert_eq!(readiness().await, SessionReadiness::Ready);
+    let again = catalog
+        .reopen_session_review(session.id, session.grouping_revision)
         .await
-        .unwrap_err();
+        .unwrap()
+        .unwrap();
+    let Preimage::SessionReview { finished_at: kept, .. } = &again.preimage else { panic!() };
+    assert_eq!(kept.as_deref(), Some(finished_at.as_str()));
+
+    // Double Undo: the first moved the version, so the same Undo is refused.
+    catalog.undo(&again).await.unwrap();
+    let twice = catalog.undo(&again).await.unwrap_err();
+    assert!(matches!(twice, platevault_model::LibraryError::Conflict { .. }), "{twice:?}");
+
+    // Stale: a Finish since moved the version; the newer record stays.
+    let stale = catalog
+        .reopen_session_review(session.id, session.grouping_revision)
+        .await
+        .unwrap()
+        .unwrap();
+    catalog.finish_session_review(session.id, session.grouping_revision).await.unwrap();
+    let later = catalog.undo(&stale).await.unwrap_err();
     assert!(matches!(later, platevault_model::LibraryError::Conflict { .. }), "{later:?}");
-    assert_ne!(
-        catalog
-            .reopen_session_review(session.id, session.grouping_revision)
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("2020-01-01T00:00:00Z")
-    );
+    let newer = catalog
+        .reopen_session_review(session.id, session.grouping_revision)
+        .await
+        .unwrap()
+        .unwrap();
+    let Preimage::SessionReview { finished_at: newer, .. } = &newer.preimage else { panic!() };
+    assert_ne!(newer.as_deref(), Some(finished_at.as_str()), "the later Finish's record stayed");
+
+    // Stale: a frame was marked since the Reopen; the review stays open over the new mark.
+    catalog.finish_session_review(session.id, session.grouping_revision).await.unwrap();
+    let marked = catalog
+        .reopen_session_review(session.id, session.grouping_revision)
+        .await
+        .unwrap()
+        .unwrap();
+    let detail = catalog.session(session.id).await.unwrap();
+    let first: Vec<ExpectedAsset> = detail.assets.iter().take(1).map(expected).collect();
+    catalog.set_quality(&first, Quality::Unusable, DiskProbe).await.unwrap();
+    let over = catalog.undo(&marked).await.unwrap_err();
+    assert!(matches!(over, platevault_model::LibraryError::Conflict { .. }), "{over:?}");
+    assert_eq!(readiness().await, SessionReadiness::NeedsReview);
 }

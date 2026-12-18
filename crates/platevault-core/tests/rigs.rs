@@ -337,26 +337,40 @@ async fn not_now_hides_a_value_and_show_restores_it() {
 }
 
 #[tokio::test]
-async fn a_batch_hides_and_shows_in_one_transaction_and_a_strict_batch_refuses_whole() {
+async fn a_batch_hides_in_one_transaction_and_an_older_undo_never_removes_a_newer_hide() {
     let fx = HalphaTest::new().await;
     fx.confirm_redcat().await;
+    let lib = &fx.library;
+    let rig = fx.redcat.id;
     let values = vec![" Halpha ".to_owned(), "OIII".to_owned()];
-    let changed =
-        fx.library.set_rig_filters_hidden(fx.redcat.id, &values, true, false).await.unwrap();
-    assert_eq!(changed, vec!["Halpha".to_owned(), "OIII".to_owned()]);
-    // A repeat changes nothing, and says so.
-    let again =
-        fx.library.set_rig_filters_hidden(fx.redcat.id, &values, true, false).await.unwrap();
-    assert_eq!(again, Vec::<String>::new());
-
-    // One value already shown: a strict batch refuses all of it, and the other stays hidden.
-    fx.library.set_rig_filter_hidden(fx.redcat.id, "OIII", false).await.unwrap();
-    let refused =
-        fx.library.set_rig_filters_hidden(fx.redcat.id, &values, false, true).await.unwrap_err();
-    assert_eq!(refused.code(), LibraryErrorCode::Conflict);
     let hidden =
-        platevault_core::RigHiddenFilter { equipment_id: fx.redcat.id, value: "Halpha".into() };
-    assert_eq!(fx.library.rig_hidden_filters().await.unwrap(), vec![hidden], "nothing was written");
+        |value: &str| platevault_core::RigHiddenFilter { equipment_id: rig, value: value.into() };
+    // Clean Undo: both values come back shown.
+    let token = lib.set_rig_filters_hidden(rig, &values, true).await.unwrap().unwrap();
+    assert_eq!(lib.rig_hidden_filters().await.unwrap(), vec![hidden("Halpha"), hidden("OIII")]);
+    // A repeat changes nothing and offers no Undo.
+    assert!(lib.set_rig_filters_hidden(rig, &values, true).await.unwrap().is_none());
+    lib.undo(&token).await.unwrap();
+    assert_eq!(lib.rig_hidden_filters().await.unwrap(), vec![]);
+    // Double Undo is refused: the token was used.
+    assert_eq!(lib.undo(&token).await.unwrap_err().code(), LibraryErrorCode::Conflict);
+
+    // r3 finding 3: window A hides Halpha, B shows and hides it again; A's Undo is stale.
+    let a = lib.set_rig_filters_hidden(rig, &values[..1], true).await.unwrap().unwrap();
+    lib.set_rig_filter_hidden(rig, "Halpha", false).await.unwrap();
+    lib.set_rig_filter_hidden(rig, "Halpha", true).await.unwrap();
+    assert_eq!(lib.undo(&a).await.unwrap_err().code(), LibraryErrorCode::Conflict);
+    assert_eq!(
+        lib.rig_hidden_filters().await.unwrap(),
+        vec![hidden("Halpha")],
+        "the newer hide stays"
+    );
+
+    // Show, then Undo: the hidden rows come back as they were, hidden times included.
+    let show = lib.set_rig_filters_hidden(rig, &values[..1], false).await.unwrap().unwrap();
+    assert_eq!(lib.rig_hidden_filters().await.unwrap(), vec![]);
+    lib.undo(&show).await.unwrap();
+    assert_eq!(lib.rig_hidden_filters().await.unwrap(), vec![hidden("Halpha")]);
 }
 
 #[tokio::test]

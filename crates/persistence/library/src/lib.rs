@@ -86,6 +86,7 @@ const SCHEMA: &str = schema_modules![
     "project_output.sql",
     "project_wrap_up.sql",
     "issues.sql",
+    "entity_versions.sql",
 ];
 /// The one version of the whole [`SCHEMA`] list, recorded by `schema.sql`'s
 /// `catalog_meta` row. There are no migrations: a catalog recording any other
@@ -402,6 +403,8 @@ pub use settings_activity::{NamingChange, SettingsAttempt, SettingsOutcome, SETT
 pub use settings_audit::SETTINGS_TABLES;
 mod plan_criteria;
 pub use plan_criteria::{LIBRARY_CRITERIA_ID, UPGRADE_FROM};
+mod undo;
+pub use undo::{Preimage, Undo};
 mod workflow_settings;
 pub use workflow_settings::WORKFLOW_SETTINGS_ID;
 // First-run setup: not started, finished or deferred (setup.sql).

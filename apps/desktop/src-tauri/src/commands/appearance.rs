@@ -57,8 +57,34 @@ pub async fn library_change_preference(
 #[specta::specta]
 pub async fn library_restore_default_preferences(
     store: State<'_, Arc<PreferenceStore>>,
-) -> Reply<PreferencesView> {
-    store.restore_defaults().map_err(fail(None))
+) -> Reply<platevault_core::PreferencesReset> {
+    store.restore_defaults_undoable().map_err(fail(None))
+}
+
+/// Undo a reversible action (063 FR-029) with the token it answered: one
+/// write that puts back everything the action replaced while its entity is
+/// still at the version the action left. Answers the preferences in effect
+/// for a preferences Undo, `None` for a library one.
+///
+/// # Errors
+/// `Conflict` for a token that is unknown, used or stale, with nothing
+/// changed; as the entity's own save otherwise.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_undo(
+    store: State<'_, Arc<PreferenceStore>>,
+    library: State<'_, Arc<platevault_core::library::Library>>,
+    token: platevault_core::UndoToken,
+) -> Reply<Option<PreferencesView>> {
+    let entity = Some(token.id);
+    match token.store {
+        platevault_core::UndoStore::Preferences => {
+            store.undo(&token).map(Some).map_err(fail(entity))
+        }
+        platevault_core::UndoStore::Library => {
+            library.undo(&token).await.map(|()| None).map_err(fail(entity))
+        }
+    }
 }
 
 /// The plugin whose initialization script carries the stored preferences

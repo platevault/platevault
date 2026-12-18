@@ -198,23 +198,23 @@ impl Library {
         equipment_id: Uuid,
         value: &str,
         hidden: bool,
-    ) -> Result<bool, LibraryError> {
+    ) -> Result<(), LibraryError> {
         self.catalog().set_rig_filter_hidden(equipment_id, value, hidden).await
     }
 
-    /// Not now or Show for several FILTER values on a rig in one transaction;
-    /// returns the values that changed. `strict` refuses the whole batch as
-    /// `Conflict` when any value is already in the target state.
+    /// Not now or Show for several FILTER values on a rig in one transaction,
+    /// all or none; answers the Undo (063 FR-029), `None` when nothing changed.
+    /// A rig's hidden values are one entity: any later hide or show refuses it.
     ///
     /// # Errors
-    /// As [`Self::set_rig_filter_hidden`]; `Conflict` for a strict batch.
+    /// As [`Self::set_rig_filter_hidden`].
     pub async fn set_rig_filters_hidden(
         &self,
         equipment_id: Uuid,
         values: &[String],
         hidden: bool,
-        strict: bool,
-    ) -> Result<Vec<String>, LibraryError> {
-        self.catalog().set_rig_filters_hidden(equipment_id, values, hidden, strict).await
+    ) -> Result<Option<crate::UndoToken>, LibraryError> {
+        let undo = self.catalog().set_rig_filters_hidden(equipment_id, values, hidden).await?;
+        Ok(self.issue(undo))
     }
 }

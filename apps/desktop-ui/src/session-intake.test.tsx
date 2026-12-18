@@ -76,7 +76,7 @@ function install(initiallyReady: boolean) {
     if (command === "pix_reopen_review") {
       review.calls.push({ command, args: (payload ?? {}) as Record<string, unknown> })
       ready = false
-      return "2026-12-01T10:00:00Z"
+      return { id: "00000000-0000-4000-8000-000000000005", store: "library", entity: `session-review/${SESSION_ID}`, afterVersion: 1 }
     }
     if (command === "pix_finish_review") {
       const done = review.handle(command, payload)

@@ -69,7 +69,7 @@ impl Library {
         attempt: &SettingsAttempt,
     ) -> Result<(NamingTemplate, Option<ActivityOperation>), LibraryError> {
         let (saved, stored) = prepare_save(frame_type, template)?;
-        let row = self
+        let (row, _) = self
             .catalog()
             .save_naming_recorded(NamingChange::Set(frame_type, stored), attempt, |overrides| {
                 template_value(&template_of(frame_type, overrides))
@@ -78,30 +78,24 @@ impl Library {
         Ok((saved, row))
     }
 
-    /// [`Self::save_naming_template_recorded`], only while the frame type's
-    /// stored override is still `expected` (`None`: no override), checked
-    /// inside the write's transaction.
+    /// Use default (063 FR-029): drop the frame type's override, recording the
+    /// edit, and answer the Undo holding the override it dropped, read in the
+    /// same transaction; `None` when there was none.
     ///
     /// # Errors
-    /// As [`Self::save_naming_template_recorded`]; `Conflict` when the stored
-    /// override is not `expected`, with nothing written.
-    pub async fn save_naming_template_if_recorded(
+    /// `PersistenceFailure` when the write or the record cannot commit.
+    pub async fn use_default_naming(
         &self,
         frame_type: NamingFrameType,
-        template: &str,
-        expected: Option<&str>,
         attempt: &SettingsAttempt,
-    ) -> Result<(NamingTemplate, Option<ActivityOperation>), LibraryError> {
-        let (saved, stored) = prepare_save(frame_type, template)?;
-        let row = self
+    ) -> Result<(Option<crate::UndoToken>, Option<ActivityOperation>), LibraryError> {
+        let (row, undo) = self
             .catalog()
-            .save_naming_recorded(
-                NamingChange::SetIf { frame_type, stored, expected },
-                attempt,
-                |overrides| template_value(&template_of(frame_type, overrides)),
-            )
+            .save_naming_recorded(NamingChange::Set(frame_type, None), attempt, |overrides| {
+                template_value(&template_of(frame_type, overrides))
+            })
             .await?;
-        Ok((saved, row))
+        Ok((self.issue(undo), row))
     }
 
     /// Delete every override and return the per-type defaults.
@@ -131,7 +125,7 @@ impl Library {
                     .into()
             })
             .await?;
-        Ok((NamingFrameType::ALL.map(|class| template_of(class, &[])).to_vec(), row))
+        Ok((NamingFrameType::ALL.map(|class| template_of(class, &[])).to_vec(), row.0))
     }
 
     /// Live preview: validate an unsaved template and resolve it against

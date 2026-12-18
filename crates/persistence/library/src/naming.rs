@@ -44,6 +44,32 @@ impl Catalog {
         Ok(())
     }
 
+    /// Undo (063 FR-029): put the frame type's override back to `stored`
+    /// while its version is still `after`, in one audited transaction;
+    /// returns the version the Undo leaves.
+    ///
+    /// # Errors
+    /// `Conflict` when a save since moved the version, with nothing written.
+    pub async fn restore_naming(
+        &self,
+        frame_type: NamingFrameType,
+        stored: Option<&str>,
+        after: u64,
+    ) -> Result<u64> {
+        let version = audited_write!(
+            self,
+            &crate::settings_audit::NAMING,
+            crate::settings_audit::naming_snapshot,
+            |conn| {
+                let current =
+                    crate::undo::version(conn, crate::undo::NAMING, frame_type.as_str()).await?;
+                crate::undo::require(uuid::Uuid::nil(), current, after)?;
+                write_override(conn, frame_type, stored).await?
+            }
+        );
+        Ok(version)
+    }
+
     /// Delete every override, so each frame type reads its default.
     ///
     /// # Errors
@@ -54,7 +80,7 @@ impl Catalog {
             &crate::settings_audit::NAMING,
             crate::settings_audit::naming_snapshot,
             |conn| {
-                sqlx::query("DELETE FROM naming_templates").execute(&mut *conn).await?;
+                clear_overrides(conn).await?;
             }
         );
         Ok(())
@@ -80,12 +106,13 @@ pub async fn read_overrides(conn: &mut SqliteConnection) -> Result<Vec<(NamingFr
     Ok(overrides)
 }
 
-/// Store `template` as the frame type's override, or delete it when `None`.
+/// Store `template` as the frame type's override, or delete it when `None`,
+/// and move the frame type's version (Undo, 063 FR-029); returns the new version.
 pub async fn write_override(
     conn: &mut SqliteConnection,
     frame_type: NamingFrameType,
     template: Option<&str>,
-) -> Result<()> {
+) -> Result<u64> {
     match template {
         Some(template) => {
             sqlx::query(
@@ -104,5 +131,14 @@ pub async fn write_override(
                 .await?
         }
     };
+    crate::undo::bump(conn, crate::undo::NAMING, frame_type.as_str()).await
+}
+
+/// Delete every override, moving every frame type's version.
+pub async fn clear_overrides(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query("DELETE FROM naming_templates").execute(&mut *conn).await?;
+    for frame_type in NamingFrameType::ALL {
+        crate::undo::bump(conn, crate::undo::NAMING, frame_type.as_str()).await?;
+    }
     Ok(())
 }

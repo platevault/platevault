@@ -9,21 +9,16 @@
  * under Keyboard here as in Settings › Help (LIB-AC-45, J40 S9). The app has one
  * density, so there is no density control.
  */
-import { getPreferences, persisted, restoreDefaultPreferences, setLocale, setSingleKeyShortcuts, setSystemThemes, setTheme, useMessages, usePreferences, type Preferences } from "@/app/preferences"
+import { restoreDefaultPreferences, undoPreferences, useMessages, usePreferences } from "@/app/preferences"
 import { SingleKeyShortcutsField } from "@/app/shortcuts"
 import { DEFAULT_SYSTEM_THEMES, DEFAULT_THEME } from "@/app/themes"
 import { ActionButton } from "@/components/app/actions"
-import { reversible, sameState } from "@/components/app/reversible"
+import { undoable } from "@/components/app/reversible"
 import { SettingsRow, SettingsSection } from "@/components/app/settings"
 import { ThemePicker } from "@/components/app/theme-picker"
 import { SettingsPage } from "@/components/templates/settings-page"
 import { DEFAULT_LOCALE } from "@/lib/i18n"
 import { LanguageField } from "./language-field"
-
-/** The preferences Restore defaults changes. */
-function chosen({ theme, systemThemes, locale, singleKeyShortcuts }: Preferences) {
-  return { theme, systemThemes: { dark: systemThemes.dark, light: systemThemes.light }, locale, singleKeyShortcuts }
-}
 
 export function AppearancePage() {
   const m = useMessages()
@@ -37,26 +32,11 @@ export function AppearancePage() {
         title={m.settings_group_general()}
         actions={
           <ActionButton
-            action={reversible(
+            action={undoable(
               { id: "restore-appearance-defaults", label, unavailable: atDefaults ? { action: label, reason: m.settings_at_defaults(), blockers: [] } : undefined },
-              () => persisted(restoreDefaultPreferences),
-              {
-                message: m.appearance_restored_notice(),
-                command: "libraryRestoreDefaultPreferences",
-                read: async () => ({ ok: true as const, data: chosen(getPreferences()) }),
-                // Restore defaults sets every field to its default, whatever it was.
-                after: () => ({ theme: DEFAULT_THEME, systemThemes: { ...DEFAULT_SYSTEM_THEMES }, locale: DEFAULT_LOCALE, singleKeyShortcuts: true }),
-                // Every field Restore changed goes back, and the notice settles only once the store has answered each write.
-                restore: (before, after) =>
-                  persisted(() => {
-                    if (before.theme !== after.theme) setTheme(before.theme)
-                    if (!sameState(before.systemThemes, after.systemThemes)) setSystemThemes(before.systemThemes)
-                    if (before.locale !== after.locale) setLocale(before.locale)
-                    if (before.singleKeyShortcuts !== after.singleKeyShortcuts) setSingleKeyShortcuts(before.singleKeyShortcuts)
-                  }),
-                // The preferences are local and applied at once, so there is nothing to re-read.
-                reread: async () => {},
-              },
+              restoreDefaultPreferences,
+              // The store restores every replaced preference in one write, or none once any window saved since.
+              { message: m.appearance_restored_notice(), send: undoPreferences, reread: async () => {} },
             )}
           />
         }

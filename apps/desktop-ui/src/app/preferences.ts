@@ -19,7 +19,7 @@
  * `m.*()`, and `useMessages()` re-renders a component when it changes.
  */
 import { useSyncExternalStore } from "react"
-import { type ActionResult, type AppearancePreferences, inShell, type LibraryFailure, library, type PreferenceChange, type PreferencesView } from "../api/ipc"
+import { type ActionResult, type AppearancePreferences, inShell, type LibraryFailure, library, type PreferenceChange, type PreferencesReset, type PreferencesView, type UndoToken } from "../api/ipc"
 import { failureMessage } from "../components/app/run-result"
 import { DEFAULT_LOCALE, isLocale, type Locale, m } from "../lib/i18n"
 import { defineCustomClientStrategy } from "../paraglide/runtime"
@@ -113,48 +113,15 @@ function enqueue(step: () => Promise<void>, what: string): void {
   })
 }
 
-/** What a save settled as: the store's own answer, or `ok` outside the shell where nothing is persisted. */
-type Saved = ActionResult<unknown>
-const NOT_PERSISTED: Saved = { ok: true, data: undefined }
-
-/** Queue a store write; `persisted` can wait for the store's answer. */
 function save(write: () => Promise<ActionResult<PreferencesView>>, what: string): void {
   changed = true
-  const saved = new Promise<Saved>((resolve) => {
-    if (!inShell()) return resolve(NOT_PERSISTED)
-    enqueue(async () => {
-      try {
-        const result = await write()
-        if (!result.ok) {
-          console.error(`PlateVault could not save the ${what} preference`, result.failure)
-          await reportUnsaved(result.failure)
-        }
-        resolve(result)
-      } catch (error) {
-        resolve({ ok: false, failure: { source: "ipc", command: "libraryChangePreference", detail: String(error) } })
-        throw error
-      }
-    }, `saving the ${what} preference`)
-  })
-  collecting?.push(saved)
-}
-
-/** The saves a running `change` queues, collected so `persisted` can wait for them. */
-let collecting: Promise<Saved>[] | null = null
-
-/**
- * Runs `change` (any of the setters) and resolves once the store has answered every save it queued: the first
- * refusal, or success. A caller that reports success to the user waits on this, so a refused write is never reported saved.
- */
-export async function persisted(change: () => void): Promise<ActionResult<unknown>> {
-  const mine: Promise<Saved>[] = []
-  collecting = mine
-  try {
-    change()
-  } finally {
-    collecting = null
-  }
-  return (await Promise.all(mine)).find((result) => !result.ok) ?? NOT_PERSISTED
+  if (!inShell()) return
+  enqueue(async () => {
+    const result = await write()
+    if (result.ok) return
+    console.error(`PlateVault could not save the ${what} preference`, result.failure)
+    await reportUnsaved(result.failure)
+  }, `saving the ${what} preference`)
 }
 
 /** A save that failed says why in a toast; the choice still applies until PlateVault restarts. */
@@ -200,10 +167,40 @@ export function setSingleKeyShortcuts(enabled: boolean): void {
   change({ singleKeyShortcuts: enabled }, { field: "singleKeyShortcuts", enabled })
 }
 
-/** Restore defaults (LIB-FR-21): the theme, the "system" pair, the language and the shortcut preference. */
-export function restoreDefaultPreferences(): void {
-  update(DEFAULTS)
-  save(() => library.libraryRestoreDefaultPreferences(), "default")
+/**
+ * Restore defaults (LIB-FR-21, 063 FR-029): the theme, the "system" pair, the language and the shortcut preference, in
+ * one store write; this window then shows the preferences the store answered. Resolves with the write's Undo token,
+ * `null` when nothing changed or outside the shell; a refused write applies nothing.
+ */
+export async function restoreDefaultPreferences(): Promise<ActionResult<UndoToken | null>> {
+  changed = true
+  if (!inShell()) {
+    update(DEFAULTS)
+    return { ok: true, data: null }
+  }
+  // Behind the saves queued before it, so it answers for the store as they left it.
+  const result = await new Promise<ActionResult<PreferencesReset>>((resolve) => {
+    enqueue(async () => resolve(await library.libraryRestoreDefaultPreferences()), "restoring the default preferences")
+  })
+  if (!result.ok) return result
+  update(chosen(result.data.view.preferences))
+  return { ok: true, data: result.data.undo }
+}
+
+/**
+ * Restore defaults' Undo: queued behind this window's saves, so one made after Restore reaches the store first and the
+ * store refuses the Undo as stale. This window then shows what the store holds, restored or not.
+ */
+export async function undoPreferences(token: UndoToken): Promise<ActionResult<PreferencesView | null>> {
+  changed = true
+  return new Promise((resolve) => {
+    enqueue(async () => {
+      const result = await library.libraryUndo(token)
+      resolve(result)
+      const shown = result.ok ? result : await library.libraryPreferences()
+      if (shown.ok && shown.data) update(chosen(shown.data.preferences))
+    }, "undoing Restore defaults")
+  })
 }
 
 /** Current preferences, for event handlers outside React. */

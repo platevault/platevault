@@ -197,47 +197,59 @@ describe("Import review split limits (LIB-FR-24)", () => {
     const sets: unknown[] = []
     mockIPC((command, args) => {
       if (command === "import_status") return importOp({ splitLimits: { maxCentreOffsetArcmin: 12, maxRotationDeg: 3 }, splitOverridden: true })
-      if (command === "import_set_split_limits") {
+      if (command === "import_use_settings_split") {
         sets.push(args)
-        return importOp({ revision: 4 })
+        return null
       }
       return null
     })
     const user = renderReview()
     expect(await centre()).toHaveAttribute("aria-valuetext", m.import_split_arcmin({ count: 12, value: "12" }))
     await user.click(await screen.findByRole("button", { name: m.import_split_use_settings() }))
-    expect(sets).toEqual([{ id: "imp-1", expectedRevision: 3, limits: null }])
+    expect(sets).toEqual([{ id: "imp-1", expectedRevision: 3 }])
   })
 
-  /** An import with its own limits, answering as the library does: a write moves the revision and the limits. */
+  /** An import with its own limits, answering as the library does: Use Settings keeps the limits it dropped under a token, and Undo restores them only at the revision it left. */
   function ownLimitsHost() {
     const own = { maxCentreOffsetArcmin: 12, maxRotationDeg: 3 }
     const held = { revision: 3, limits: own as typeof own | null }
     const sets: unknown[] = []
+    const undos: unknown[] = []
+    let kept: { after: number; limits: typeof own | null } | null = null
+    const token = { id: "00000000-0000-4000-8000-000000000003", store: "library", entity: "import/imp-1", afterVersion: 4 }
     mockIPC((command, args) => {
       if (command === "import_status") return held.limits ? importOp({ revision: held.revision, splitLimits: held.limits, splitOverridden: true }) : importOp({ revision: held.revision })
-      if (command === "import_set_split_limits") {
+      if (command === "import_use_settings_split") {
         sets.push(args)
-        const asked = args as { expectedRevision: number; limits: typeof own | null }
-        if (asked.expectedRevision !== held.revision) throw conflict
+        if ((args as { expectedRevision: number }).expectedRevision !== held.revision) throw conflict
+        kept = { after: held.revision + 1, limits: held.limits }
         held.revision += 1
-        held.limits = asked.limits
-        return importOp({ revision: held.revision })
+        held.limits = null
+        return token
+      }
+      if (command === "library_undo") {
+        undos.push(args)
+        const entry = kept
+        kept = null
+        if (!entry || entry.after !== held.revision) throw conflict
+        held.revision += 1
+        held.limits = entry.limits
+        return null
       }
       return null
     })
-    return { sets, held, own }
+    return { sets, undos, held, own, token }
   }
 
-  it("Undo of Use Settings puts the import's own limits back at the revision the write returned", async () => {
-    const { sets, own } = ownLimitsHost()
+  it("Undo of Use Settings sends only the token, and the import's own limits come back", async () => {
+    const { sets, undos, held, own, token } = ownLimitsHost()
     const user = renderReview()
     await user.click(await screen.findByRole("button", { name: m.import_split_use_settings() }))
     expect(await screen.findByText(m.import_split_settings_notice())).toBeInTheDocument()
     await user.click(await screen.findByRole("button", { name: m.wrapup_undo() }))
-    await waitFor(() => expect(sets).toHaveLength(2))
-    expect(sets[0]).toEqual({ id: "imp-1", expectedRevision: 3, limits: null })
-    expect(sets[1]).toEqual({ id: "imp-1", expectedRevision: 4, limits: own })
+    await waitFor(() => expect(undos).toEqual([{ token }]))
+    expect(sets).toEqual([{ id: "imp-1", expectedRevision: 3 }])
+    expect(held.limits).toEqual(own)
   })
 
   it("Undo of Use Settings refuses after the import changed since, and writes nothing", async () => {
@@ -250,6 +262,7 @@ describe("Import review split limits (LIB-FR-24)", () => {
     held.limits = { maxCentreOffsetArcmin: 9, maxRotationDeg: 9 }
     await user.click(undo)
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(held.limits).toEqual({ maxCentreOffsetArcmin: 9, maxRotationDeg: 9 })
     expect(sets).toHaveLength(1)
   })
 

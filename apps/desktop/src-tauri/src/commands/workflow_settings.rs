@@ -86,6 +86,46 @@ pub async fn workflow_settings_save(
     }
 }
 
+/// [`workflow_settings_save`] that answers its Undo (063 FR-029): the
+/// settings it replaced go back while they are still at the revision this
+/// save left; `None` when it changed nothing.
+///
+/// # Errors
+/// As [`workflow_settings_save`].
+#[tauri::command]
+#[specta::specta]
+pub async fn workflow_settings_save_undoable(
+    library: State<'_, Arc<Library>>,
+    events: State<'_, ActivityEvents>,
+    settings: Raw<WorkflowSettings, WorkflowSettings>,
+    expected_revision: Revision,
+) -> Reply<Option<platevault_core::UndoToken>> {
+    let attempt = SettingsAttempt {
+        action: "workflow_settings_save".into(),
+        subject_id: Some(WORKFLOW_SETTINGS_ID),
+        label: "Workflow settings".into(),
+        retry: None,
+    };
+    let saved = match decode(settings) {
+        Ok(decoded) => {
+            library.save_workflow_settings_undoable(expected_revision, &decoded, &attempt).await
+        }
+        Err(error) => Err(error),
+    };
+    match saved {
+        Ok((undo, row)) => {
+            if let Some(row) = row {
+                events.announce(&row);
+            }
+            Ok(undo)
+        }
+        Err(error) => {
+            record_error(&library, &events, &attempt, &error).await;
+            Err(fail(Some(WORKFLOW_SETTINGS_ID))(error))
+        }
+    }
+}
+
 fn decode(
     settings: Raw<WorkflowSettings, WorkflowSettings>,
 ) -> Result<WorkflowSettings, LibraryError> {

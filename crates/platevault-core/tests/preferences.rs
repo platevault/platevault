@@ -101,6 +101,70 @@ fn restore_defaults_resets_every_preference() {
     assert_eq!(PreferenceStore::open(&path).view().preferences, AppearancePreferences::default());
 }
 
+/// Restore defaults' Undo (063 FR-029, r3 finding 1): every preference it
+/// replaced comes back in one write, but only while no save from any window
+/// has moved the store since; a failed write changes nothing and keeps the
+/// token; a used token, or one from before a restart, is refused.
+#[test]
+fn restore_defaults_undo_is_all_or_nothing_and_refused_once_stale() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("store");
+    let path = dir.join(PREFERENCES_FILE);
+    let store = PreferenceStore::open(&path);
+    store
+        .change(PreferenceChange::Theme {
+            choice: ThemeChoice::Fixed { theme: ThemeId::PlatevaultLight },
+        })
+        .unwrap();
+    store.change(PreferenceChange::SingleKeyShortcuts { enabled: false }).unwrap();
+    let chosen = store.view().preferences;
+    let conflict = |result: Result<PreferencesView, LibraryError>| {
+        assert_eq!(result.unwrap_err().code(), LibraryErrorCode::Conflict);
+    };
+
+    // Clean Undo, then double Undo.
+    let reset = store.restore_defaults_undoable().unwrap();
+    assert_eq!(reset.view.preferences, AppearancePreferences::default());
+    let token = reset.undo.unwrap();
+    assert_eq!(store.undo(&token).unwrap().preferences, chosen);
+    assert_eq!(PreferenceStore::open(&path).view().preferences, chosen);
+    conflict(store.undo(&token));
+
+    // Stale: window B saved System after A restored defaults; A's Undo keeps System.
+    let token = store.restore_defaults_undoable().unwrap().undo.unwrap();
+    store.change(PreferenceChange::Theme { choice: ThemeChoice::System }).unwrap();
+    conflict(store.undo(&token));
+    assert_eq!(store.view().preferences.theme, ThemeChoice::System);
+    assert_eq!(PreferenceStore::open(&path).view().preferences.theme, ThemeChoice::System);
+
+    // Failure mid-restore: the file can't be written; nothing changes and the token stays good.
+    store
+        .change(PreferenceChange::Theme { choice: ThemeChoice::Fixed { theme: ThemeId::Nord } })
+        .unwrap();
+    let before = store.view().preferences;
+    let token = store.restore_defaults_undoable().unwrap().undo.unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let failed = store.undo(&token).unwrap_err();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(failed.code(), LibraryErrorCode::PersistenceFailure);
+        assert_eq!(store.view().preferences, AppearancePreferences::default());
+        assert_eq!(
+            PreferenceStore::open(&path).view().preferences,
+            AppearancePreferences::default()
+        );
+    }
+    assert_eq!(store.undo(&token).unwrap().preferences, before);
+
+    // After a restart no older token is known.
+    let token = store.restore_defaults_undoable().unwrap().undo.unwrap();
+    drop(store);
+    conflict(PreferenceStore::open(&path).undo(&token));
+    assert_eq!(PreferenceStore::open(&path).view().preferences, AppearancePreferences::default());
+}
+
 /// An unknown stored value reads as its default with the reason recorded;
 /// the others keep their stored values, and the file is left as it was
 /// until a preference is next changed.

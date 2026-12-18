@@ -24,6 +24,7 @@ use sqlx::{Connection, Row};
 use uuid::Uuid;
 
 use super::settings_activity::{insert_settings_edit, SettingsAttempt, SETTINGS_SUBJECT};
+use super::undo::{Preimage, Undo};
 use super::{
     conflict, db_revision, from_json, load_location, location_from_row, now, revision, to_json,
     Catalog, Result,
@@ -130,6 +131,23 @@ impl Catalog {
         settings: &WorkflowSettings,
         attempt: &SettingsAttempt,
     ) -> Result<(Revision, Option<ActivityOperation>)> {
+        let (next, row, _) =
+            self.save_workflow_settings_undoable(expected, settings, attempt).await?;
+        Ok((next, row))
+    }
+
+    /// [`Self::save_workflow_settings_recorded`] that also returns its Undo
+    /// (063 FR-029): the settings it replaced, read in its transaction, and
+    /// the revision it left; `None` when it changed nothing.
+    ///
+    /// # Errors
+    /// As [`Self::save_workflow_settings_recorded`].
+    pub async fn save_workflow_settings_undoable(
+        &self,
+        expected: Revision,
+        settings: &WorkflowSettings,
+        attempt: &SettingsAttempt,
+    ) -> Result<(Revision, Option<ActivityOperation>, Option<Undo>)> {
         settings.validate()?;
         let subject = ActivitySubject {
             kind: SETTINGS_SUBJECT.into(),
@@ -138,6 +156,10 @@ impl Catalog {
         };
         let saved = write_txn!(self, |conn| {
             let (before, next) = write_workflow_settings(conn, expected, settings).await?;
+            let undo = (&before != settings).then(|| Undo {
+                preimage: Preimage::Workflow { settings: before.clone(), archive: false },
+                after: next,
+            });
             let (before, after) = (to_value(&before)?, to_value(settings)?);
             let row = if before == after {
                 None
@@ -146,9 +168,68 @@ impl Catalog {
                     ActivityChange { before: before.to_string(), after: after.to_string() };
                 Some(insert_settings_edit(conn, &attempt.action, subject, change).await?)
             };
-            (next, row)
+            (next, row, undo)
         });
         Ok(saved)
+    }
+
+    /// [`Self::set_default_archive`] that also returns its Undo (063 FR-029).
+    ///
+    /// # Errors
+    /// As [`Self::set_default_archive`].
+    pub async fn set_default_archive_undoable(
+        &self,
+        location: Option<Uuid>,
+        expected: Revision,
+    ) -> Result<Option<Undo>> {
+        let undo = audited_write!(
+            self,
+            &crate::settings_audit::ARCHIVE_DEFAULT,
+            crate::settings_audit::archive_default_snapshot,
+            |conn| {
+                let (mut settings, _) = read_workflow_settings(conn).await?;
+                let before = settings.clone();
+                settings.storage.default_archive = location;
+                settings.validate()?;
+                let (_, next) = write_workflow_settings(conn, expected, &settings).await?;
+                (before != settings).then_some(Undo {
+                    preimage: Preimage::Workflow { settings: before, archive: true },
+                    after: next,
+                })
+            }
+        );
+        Ok(undo)
+    }
+
+    /// Undo (063 FR-029): write `before` back over revision `after`, in one
+    /// audited transaction; returns the revision it leaves. A save since moved
+    /// the revision, so it is refused as `Conflict` and nothing is written.
+    ///
+    /// # Errors
+    /// `Conflict` for a moved revision; `InvalidInput` when `before` names a
+    /// Default archive that is no longer an archive destination.
+    pub async fn restore_workflow_settings(
+        &self,
+        before: &WorkflowSettings,
+        after: Revision,
+        archive: bool,
+    ) -> Result<Revision> {
+        let next = if archive {
+            audited_write!(
+                self,
+                &crate::settings_audit::ARCHIVE_DEFAULT,
+                crate::settings_audit::archive_default_snapshot,
+                |conn| { write_workflow_settings(conn, after, before).await?.1 }
+            )
+        } else {
+            audited_write!(
+                self,
+                &crate::settings_audit::WORKFLOW,
+                crate::settings_audit::workflow_snapshot,
+                |conn| { write_workflow_settings(conn, after, before).await?.1 }
+            )
+        };
+        Ok(next)
     }
 }
 

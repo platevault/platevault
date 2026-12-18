@@ -636,8 +636,7 @@ pub async fn rig_hidden_filters(library: State<'_, Arc<Library>>) -> Reply<Vec<R
 }
 
 /// Not now (`hidden`) or Show for one unknown FILTER value on a rig. Writes no
-/// filter list, session or observation. Returns whether it changed anything: a
-/// repeat, such as a second window's Not now, changes nothing.
+/// filter list, session or observation.
 ///
 /// # Errors
 /// `InvalidInput` for an empty value; `NotFound` for an unknown rig.
@@ -648,7 +647,7 @@ pub async fn rig_filter_set_hidden(
     equipment_id: Uuid,
     value: String,
     hidden: bool,
-) -> Reply<bool> {
+) -> Reply<()> {
     library
         .set_rig_filter_hidden(equipment_id, &value, hidden)
         .await
@@ -656,13 +655,12 @@ pub async fn rig_filter_set_hidden(
 }
 
 /// Not now (`hidden`) or Show for several unknown FILTER values on a rig, in
-/// one transaction: all of them are written or none. Returns the values that
-/// changed. `strict` (an Undo) refuses the batch as `Conflict` when any value
-/// is already in the target state, so it restores only what its action left.
+/// one transaction: all of them are written or none. Answers the Undo
+/// (063 FR-029) that puts the rig's hidden values back exactly, refused after
+/// any later hide or show on the rig; `None` when nothing changed.
 ///
 /// # Errors
-/// `InvalidInput` for an empty value; `NotFound` for an unknown rig;
-/// `Conflict` for a strict batch.
+/// `InvalidInput` for an empty value; `NotFound` for an unknown rig.
 #[tauri::command]
 #[specta::specta]
 pub async fn rig_filters_set_hidden(
@@ -670,10 +668,9 @@ pub async fn rig_filters_set_hidden(
     equipment_id: Uuid,
     values: Vec<String>,
     hidden: bool,
-    strict: bool,
-) -> Reply<Vec<String>> {
+) -> Reply<Option<platevault_core::UndoToken>> {
     library
-        .set_rig_filters_hidden(equipment_id, &values, hidden, strict)
+        .set_rig_filters_hidden(equipment_id, &values, hidden)
         .await
         .map_err(fail(Some(equipment_id)))
 }

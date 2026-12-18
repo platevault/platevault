@@ -33,7 +33,7 @@ function serve(opts: { hiddenGate?: Promise<void>; failUnknown?: () => boolean }
       .filter((r) => !r.filters.filters.some((f) => f.matchValues.includes("Halpha")))
       .map((r) => ({ equipmentId: r.equipment.id, rigName: r.equipment.name, values: [{ value: "Halpha", sessionIds: [SESSION] }] }))
   mockIPC(async (command, args) => {
-    const a = (args ?? {}) as { equipmentId?: string; values?: string[]; hidden?: boolean; strict?: boolean; filters?: RigFilterInput[] }
+    const a = (args ?? {}) as { equipmentId?: string; values?: string[]; hidden?: boolean; filters?: RigFilterInput[] }
     if (command === "rig_unknown_filters") {
       if (opts.failUnknown?.()) throw new Error("boom")
       return unknown()
@@ -49,7 +49,8 @@ function serve(opts: { hiddenGate?: Promise<void>; failUnknown?: () => boolean }
       const changed = values.filter((value) => was(value) !== a.hidden)
       hidden = hidden.filter((h) => !(h.equipmentId === a.equipmentId && changed.includes(h.value)))
       if (a.hidden) hidden = [...hidden, ...changed.map((value) => ({ equipmentId: a.equipmentId ?? "", value }))]
-      return changed
+      // The library's answer: an Undo token, none when nothing changed.
+      return changed.length > 0 ? { id: "00000000-0000-4000-8000-000000000004", store: "library", entity: `rig-filters/${a.equipmentId}`, afterVersion: 1 } : null
     }
     return host.handler(command, args)
   })
@@ -109,12 +110,12 @@ describe.each(LOCALES)("Settings › Equipment unknown filters in %s", (locale) 
       await user.click(within(shown).getByRole("button", { name: m.equipment_not_now() }))
       await waitFor(() => expect(screen.queryByText(TITLE())).toBeNull())
       expect(screen.getByText(m.equipment_hidden())).toBeVisible()
-      expect(host.sent("rig_filters_set_hidden")).toEqual([{ equipmentId: "rig-1", values: ["Halpha"], hidden: true, strict: false }])
+      expect(host.sent("rig_filters_set_hidden")).toEqual([{ equipmentId: "rig-1", values: ["Halpha"], hidden: true }])
 
       await user.click(screen.getByRole("button", { name: m.equipment_show() }))
       await notice()
       expect(screen.queryByText(m.equipment_hidden())).toBeNull()
-      expect(host.sent("rig_filters_set_hidden").at(-1)).toEqual({ equipmentId: "rig-1", values: ["Halpha"], hidden: false, strict: false })
+      expect(host.sent("rig_filters_set_hidden").at(-1)).toEqual({ equipmentId: "rig-1", values: ["Halpha"], hidden: false })
       expect(host.sent("rig_filters_save")).toEqual([])
       expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha", "OIII"])
     },

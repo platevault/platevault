@@ -3000,6 +3000,38 @@ async fn the_import_override_changes_only_that_import() {
 
 // ── Imports rejoining sessions already in the catalog (D-W107) ──────────────
 
+/// Use Settings' Undo (063 FR-029): the limits it dropped, as recorded at the
+/// revision it checked, come back while the import is still at the revision it
+/// left; a later write, a used token or a restart refuse it and change nothing.
+#[tokio::test]
+async fn use_settings_undo_restores_the_dropped_limits_only_at_the_revision_it_left() {
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let preview = fixture.preview().await;
+    let own = library
+        .set_import_split_limits(preview.id, preview.revision, Some(limits(10.0, 5.0)))
+        .await
+        .unwrap();
+    let token = library.use_settings_split(preview.id, own.revision).await.unwrap().unwrap();
+    let dropped = library.import_operation(preview.id).await.unwrap();
+    assert!(!dropped.split_overridden);
+    assert_eq!(token.after_version, dropped.revision);
+    // Clean Undo, then double Undo.
+    library.undo(&token).await.unwrap();
+    let back = library.import_operation(preview.id).await.unwrap();
+    assert_eq!((back.split_limits, back.split_overridden), (limits(10.0, 5.0), true));
+    assert!(matches!(library.undo(&token).await, Err(LibraryError::Conflict { .. })));
+    // Nothing to drop: no Undo.
+    let token = library.use_settings_split(preview.id, back.revision).await.unwrap().unwrap();
+    let none = library.import_operation(preview.id).await.unwrap();
+    assert!(library.use_settings_split(preview.id, none.revision).await.unwrap().is_none());
+    // Stale: the import was written since (the refused write above moved nothing, the empty one did).
+    assert!(matches!(library.undo(&token).await, Err(LibraryError::Conflict { .. })));
+    let still = library.import_operation(preview.id).await.unwrap();
+    assert!(!still.split_overridden, "the later write stands");
+}
+
 /// A second import source with `shots` named `{prefix}_{index}.fits`.
 fn card_with(fixture: &Fixture, name: &str, shots: &[Pointed]) -> PathBuf {
     let card = fixture.temp.path().join("share").join(name);

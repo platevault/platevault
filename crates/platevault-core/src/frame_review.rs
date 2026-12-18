@@ -182,9 +182,8 @@ impl FrameReview {
     }
 
     /// Reopen Review for a Ready session, deleting only its session review row.
-    /// Returns the completion time the row held, for [`Self::restore_review`].
-    ///
-    /// The session must still be at `expected_grouping_revision`.
+    /// The session must still be at `expected_grouping_revision`. The removed
+    /// row is the Undo's to put back (063 FR-029), held by `library`.
     ///
     /// # Errors
     /// `NotFound` for an unknown session; `Conflict` for a stale grouping
@@ -193,26 +192,8 @@ impl FrameReview {
         &self,
         session_id: Uuid,
         expected_grouping_revision: platevault_model::Revision,
-    ) -> Result<Option<String>, LibraryError> {
+    ) -> Result<Option<persistence_library::Undo>, LibraryError> {
         self.shared.catalog.reopen_session_review(session_id, expected_grouping_revision).await
-    }
-
-    /// Put back the review row Reopen removed, with its completion time.
-    ///
-    /// # Errors
-    /// `Conflict` for a stale grouping revision or a review row that exists
-    /// again; `InvalidInput` for remaining Unreviewed live captures or a
-    /// superseded session; `NotFound` for an unknown session.
-    pub async fn restore_review(
-        &self,
-        session_id: Uuid,
-        expected_grouping_revision: platevault_model::Revision,
-        finished_at: &str,
-    ) -> Result<platevault_model::Revision, LibraryError> {
-        self.shared
-            .catalog
-            .restore_session_review(session_id, expected_grouping_revision, finished_at)
-            .await
     }
 
     /// The Running run, if any.

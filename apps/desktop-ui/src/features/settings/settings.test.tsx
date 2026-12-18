@@ -647,7 +647,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       const row = (await screen.findByRole("rowheader", { name: "Cold" })).closest("tr") as HTMLElement
       await user.click(within(row).getByRole("button", { name: new RegExp("Cold") }))
       await user.click(await screen.findByRole("menuitem", { name: named(m.settings_make_default()) }))
-      await waitFor(() => expect(host.sent("archive_default_set")).toEqual([{ location: "loc-2", expectedRevision: 5 }]))
+      await waitFor(() => expect(host.sent("archive_default_make")).toEqual([{ location: "loc-2", expectedRevision: 5 }]))
       await waitFor(() => expect(within(section).getByText("Cold")).toBeInTheDocument())
       // The new Default offers no Make default.
       const cold = (await screen.findByRole("rowheader", { name: "Cold" })).closest("tr") as HTMLElement

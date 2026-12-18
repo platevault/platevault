@@ -1,6 +1,6 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { AppearancePreferences, ErrorResponse, PreferencesView } from "@/api/ipc"
+import type { AppearancePreferences, ErrorResponse, PreferencesView, UndoToken } from "@/api/ipc"
 import { m } from "@/lib/i18n"
 
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }))
@@ -21,6 +21,19 @@ const stored: AppearancePreferences = {
 async function load() {
   return import("./preferences")
 }
+
+/** The preferences Restore defaults sets, as the store answers them. */
+const defaults = (): AppearancePreferences => ({
+  theme: { mode: "fixed", theme: "platevault-dark" },
+  systemThemes: { dark: "platevault-dark", light: "platevault-light" },
+  language: "en-GB",
+  singleKeyShortcuts: true,
+  automaticUpdateChecks: true,
+  releaseCandidates: false,
+})
+
+/** An Undo token as the store answers one. */
+const TOKEN: UndoToken = { id: "00000000-0000-4000-8000-000000000001", store: "preferences", entity: "preferences", afterVersion: 3 }
 
 function inShell(answer: (command: string, args: unknown) => unknown): [string, unknown][] {
   const calls: [string, unknown][] = []
@@ -144,31 +157,6 @@ describe("preferences", () => {
     expect(window.localStorage).toHaveLength(0)
   })
 
-  it("`persisted` answers once the store has answered every write, and names the one it refused", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {})
-    const english = view({ ...stored, language: "en-GB" })
-    const answered: string[] = []
-    const calls = inShell(async (command, args) => {
-      if (command !== "library_change_preference") return english
-      const field = (args as { change: { field: string } }).change.field
-      await new Promise((resolve) => setTimeout(resolve, 5))
-      answered.push(field)
-      return field === "language" ? Promise.reject(UNSAVED) : english
-    })
-    const { persisted, setLocale, setTheme } = await load()
-    await vi.waitFor(() => expect(calls).toHaveLength(1))
-
-    const result = await persisted(() => {
-      setTheme("nord")
-      setLocale("pt-BR")
-    })
-
-    // Both writes were answered before it returned, so a caller never reports success ahead of the store.
-    expect(answered).toEqual(["theme", "language"])
-    expect(result.ok).toBe(false)
-    expect((await persisted(() => setTheme("platevault-light"))).ok).toBe(true)
-  })
-
   it("a failure to report an unsaved change never skips a later save", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {})
     toast.mockImplementationOnce(() => {
@@ -193,11 +181,12 @@ describe("preferences", () => {
 
   it("Restore defaults returns PlateVault Dark, the PlateVault pair, English (UK) and shortcuts on", async () => {
     window.__PLATEVAULT_PREFERENCES__ = view({ ...stored, theme: { mode: "system" } })
-    const calls = inShell(() => view(stored))
+    const calls = inShell((command) => (command === "library_restore_default_preferences" ? { view: view(defaults()), undo: TOKEN } : view(stored)))
     const { getPreferences, restoreDefaultPreferences } = await load()
     await vi.waitFor(() => expect(calls).toHaveLength(1))
 
-    restoreDefaultPreferences()
+    // The window shows what the store answered, and the store's Undo token is handed on.
+    expect(await restoreDefaultPreferences()).toEqual({ ok: true, data: TOKEN })
 
     expect(getPreferences()).toEqual({
       theme: "platevault-dark",

@@ -14,16 +14,10 @@ import { ActionBar } from "@/components/app/actions"
 import { KeyValueList } from "@/components/app/data"
 import { ActionError } from "@/components/app/feedback"
 import { SliderField } from "@/components/app/fields"
-import { reversible } from "@/components/app/reversible"
+import { undoable } from "@/components/app/reversible"
 import { readFailureMessage } from "@/components/app/run-result"
 import { numberText } from "@/lib/format"
 import { importQuery } from "./queries"
-
-/** What Use Settings changes: the override and the revision it is saved at. */
-interface SplitState {
-  revision: number
-  splitLimits: SplitLimits
-}
 
 type Limits = { maxCentreOffsetArcmin: number; maxRotationDeg: number }
 
@@ -91,7 +85,7 @@ export function SplitLimitsFields({ op, editable, write, split }: { op: ImportOp
   }
   const failure = pending && preview.isError ? failureOf(preview.error) : null
   const client = useQueryClient()
-  const invalidateImport = () => client.invalidateQueries({ queryKey: importQuery(op.id).queryKey })
+  const reread = () => client.invalidateQueries({ queryKey: importQuery(op.id).queryKey })
   return (
     <>
         <SliderField
@@ -139,22 +133,11 @@ export function SplitLimitsFields({ op, editable, write, split }: { op: ImportOp
                 ]
               : op.splitOverridden
                 ? [
-                    // Reversible (063 FR-029): runs at once, over the revision this page shows; Undo sets the override back only while the import is still as this write left it.
-                    reversible(
-                      { id: "settings-split", label: m.import_split_use_settings() },
-                      () => write(() => library.importSetSplitLimits(op.id, op.revision, null)),
-                      {
-                        message: m.import_split_settings_notice(),
-                        command: "importSetSplitLimits",
-                        read: async () => {
-                          const status = await library.importStatus(op.id)
-                          return status.ok ? { ok: true as const, data: { revision: status.data.revision, splitLimits: status.data.splitLimits } } : status
-                        },
-                        after: (saved): SplitState => ({ revision: saved.revision, splitLimits: saved.splitLimits }),
-                        restore: (before, after) => write(() => library.importSetSplitLimits(op.id, after.revision, before.splitLimits)),
-                        reread: () => invalidateImport(),
-                      },
-                    ),
+                    // Reversible (063 FR-029): runs at once over the revision this page shows; the library keeps the limits it dropped for the Undo.
+                    undoable({ id: "settings-split", label: m.import_split_use_settings() }, () => write(() => library.importUseSettingsSplit(op.id, op.revision)), {
+                      message: m.import_split_settings_notice(),
+                      reread,
+                    }),
                   ]
                 : []
           }
