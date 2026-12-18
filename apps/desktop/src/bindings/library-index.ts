@@ -28,6 +28,15 @@ export const commands = {
 	 */
 	libraryStartScan: (locationId: string) => typedError<ScanOperation, ErrorResponse>(__TAURI_INVOKE("library_start_scan", { locationId })),
 	/**
+	 *  Like [`library_start_scan`], and also read every frame that holds a bound
+	 *  digest, so a rewrite that kept its size, mtime and file id is found. It reads
+	 *  those files in full, so the user asks for it.
+	 * 
+	 *  # Errors
+	 *  As [`library_start_scan`].
+	 */
+	libraryStartContentVerifyScan: (locationId: string) => typedError<ScanOperation, ErrorResponse>(__TAURI_INVOKE("library_start_content_verify_scan", { locationId })),
+	/**
 	 *  Durable counts, scopes, per-item issues and state of one scan.
 	 * 
 	 *  # Errors
@@ -342,6 +351,16 @@ export const commands = {
 	 *  `SourceUnavailable` if the platform is not Windows or the opener refuses.
 	 */
 	libraryOpenDeveloperSettings: () => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_open_developer_settings")),
+	/**
+	 *  Ask for a `.csv` file in the native save dialog and write `csv` there
+	 *  (Activity export, J13 S5, S11). A canceled dialog writes nothing and
+	 *  answers `false`.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a blank or path-like `file_name`; `SourceUnavailable`
+	 *  when the dialog or the write failed.
+	 */
+	activityExport: (fileName: string, csv: string) => typedError<boolean, ErrorResponse>(__TAURI_INVOKE("activity_export", { fileName, csv })),
 	/**
 	 *  Whether Windows Developer Mode is on, read from the registry without
 	 *  touching any folder (J18 S7a: the check creates, links or moves no file).
@@ -1055,6 +1074,18 @@ export const commands = {
 	 */
 	sessionsArchive: (selection: ArchiveSelection) => typedError<ArchiveProgress, ErrorResponse>(__TAURI_INVOKE("sessions_archive", { selection })),
 	/**
+	 *  Retry one archive file, Wrap up's or Sessions > Archive's, that settled
+	 *  blocked or with its source retained (071 STO-FR-08): it resumes from its
+	 *  recorded journal work, unattended like Close. Returns the archive's
+	 *  progress once it settles.
+	 * 
+	 *  # Errors
+	 *  `Conflict` when the file moved since the user saw it; `InvalidInput` while
+	 *  the archive runs or for a file with no recorded work to retry; `NotFound`
+	 *  for an unknown archive or file; journal and catalog failures.
+	 */
+	archiveRetry: (request: ArchiveRetryRequest) => typedError<ArchiveProgress, ErrorResponse>(__TAURI_INVOKE("archive_retry", { request })),
+	/**
 	 *  Both library clean-ups as they open. Read-only.
 	 * 
 	 *  # Errors
@@ -1506,6 +1537,14 @@ export const commands = {
 	 */
 	calibrationRetry: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_retry", { processId })),
 	/**
+	 *  Whether a process's raw frames may go to the OS Trash, and what stands
+	 *  in the way. A read: nothing moves.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown process.
+	 */
+	calibrationRawsRetirement: (processId: string) => typedError<RawsRetirement, ErrorResponse>(__TAURI_INVOKE("calibration_raws_retirement", { processId })),
+	/**
 	 *  Suggest a type for each frame of `session_id` from a sampled read of its
 	 *  pixels and its exposure, with the frame's recorded `IMAGETYP` and a flag
 	 *  when a strong measurement contradicts it. Never re-types a frame.
@@ -1572,6 +1611,34 @@ export const commands = {
 	 *  start; `IdentityConflict` naming the entries that changed since Apply.
 	 */
 	projectViewOpen: (projectId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("project_view_open", { projectId })),
+	/**
+	 *  Whether the Project's applied View is verified, or unverified after a
+	 *  refused Open until its bytes return or a new Apply replaces it
+	 *  (PREP-FR-10).
+	 * 
+	 *  # Errors
+	 *  `NotFound` without an applied View.
+	 */
+	projectViewStatus: (projectId: string) => typedError<ViewStatus, ErrorResponse>(__TAURI_INVOKE("project_view_status", { projectId })),
+	/**
+	 *  The Project's latest Apply, read without its operation id so Apply details
+	 *  survives Close and a reload; `None` when it was never applied (PREP-FR-10).
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	projectApplyLatest: (projectId: string) => typedError<
+/**  This process runs it; `cancel_requested` once Cancel asked it to stop. */
+({ state: "running"; progress: ApplyProgress; cancelRequested: boolean }) & { error?: never; report?: never } | 
+/**
+ *  Unsettled with nothing running it, so the Project stays reserved
+ *  until the next start restores the old View or finishes it. `error`
+ *  is why its run broke off in this process; `None` when no run in this
+ *  process reported one, as when `PlateVault` closed during it.
+ */
+({ state: "stopped"; progress: ApplyProgress; error: ErrorResponse | null }) & { cancelRequested?: never; report?: never } | 
+/**  It ended, with the report it settled with. */
+({ state: "settled"; report: ApplyReport_Serialize }) & { cancelRequested?: never; error?: never; progress?: never } | null, ErrorResponse>(__TAURI_INVOKE("project_apply_latest", { projectId })),
 	/**
 	 *  Show the Project's `View/` in the file manager (PREP-FR-10).
 	 * 
@@ -2625,6 +2692,9 @@ export const STARTUP_STATUS_EVENT = "library_startup_status" as const;
 export const STARTUP_STATUS_REQUEST_EVENT = "library_startup_status_request" as const;
 
 /* Types */
+/**  Who performed a recorded action: the user, or the app on its own. */
+export type ActivityActor = "user" | "system";
+
 /**  A committed settings edit's value before and after, each as JSON text. */
 export type ActivityChange = {
 	before: string,
@@ -2669,6 +2739,7 @@ export type ActivityOperation = {
 	subject: ActivitySubject | null,
 	retry: ActivityRetry | null,
 	change: ActivityChange | null,
+	actor: ActivityActor | null,
 };
 
 /**  A refusal or failed save to record. `operation` names what was attempted. */
@@ -3431,12 +3502,15 @@ export type ApplyStop =
 
 /**
  *  Apply's wait for a tool (PREP-FR-18): "Waiting for a tool to release a
- *  file in View", with the folder a tool holds a file in and when the wait
- *  began (RFC 3339, UTC). Recorded by the journal while it is
- *  `BuildVerified`, and cleared in the write that moves it on.
+ *  file in View", with the folder a tool holds a file in, the application
+ *  holding it when Windows Restart Manager names one (`None` elsewhere or
+ *  when it names none), and when the wait began (RFC 3339, UTC). Recorded by
+ *  the journal while it is `BuildVerified`, and cleared in the write that
+ *  moves it on.
  */
 export type ApplyWait = {
 	held: NativePathWire,
+	holder: string | null,
 	since: string,
 };
 
@@ -3516,6 +3590,22 @@ export type ArchiveMove = {
 	repointed: boolean,
 	outcome: ArchiveMoveOutcome | null,
 	reason: ItemReason | null,
+	/**  The verified-transfer journal phase; `Settled` once it has an outcome. */
+	phase: ItemPhase,
+	/**  The journal item's revision; [`ArchiveRetryRequest`] echoes it. */
+	itemRevision: number,
+	/**
+	 *  The destination re-read matched the source snapshot at some point,
+	 *  as the journal recorded it.
+	 */
+	destinationVerified: boolean,
+	/**  Each kept-View link that read this file when the archive was confirmed. */
+	references: ArchiveReference[],
+	/**
+	 *  Retry is offered: [`ArchiveRetryRequest`] for this file would be
+	 *  accepted (the backend's own rule, `ArchiveRun::retryable`).
+	 */
+	retryable: boolean,
 };
 
 export type ArchiveMoveOutcome = 
@@ -3553,6 +3643,46 @@ export type ArchiveProgress = {
 	moves: ArchiveMove[],
 	/**  The kept-View links repointed so far. */
 	repointedLinks: KeptViewLink[],
+	/**  The bytes retiring every file's source would free. */
+	expectedReclaimBytes: number,
+	/**
+	 *  The bytes of the sources the journal recorded moved to the OS Trash.
+	 *  They still take space on their volume until the Trash is emptied.
+	 */
+	trashedBytes: number,
+	/**
+	 *  The bytes the archive measurably freed; `None` while unmeasured,
+	 *  since a source in the OS Trash frees nothing yet.
+	 */
+	observedReclaimBytes: number | null,
+};
+
+/**  One kept-View link of an archived file and where it stands. */
+export type ArchiveReference = {
+	link: KeptViewLink,
+	state: ArchiveReferenceState,
+};
+
+/**  Where one kept-View link of an archived file stands (STO-FR-07). */
+export type ArchiveReferenceState = 
+/**  Repointed to the archive copy and recorded. */
+"completed" | 
+/**  Its file has no outcome yet; the link still reads the source. */
+"pending" | 
+/**
+ *  Its file settled without this link repointed; the link reads the
+ *  source, which stays.
+ */
+"blocked" | 
+/**  Its file settled uncertain; where the link reads is not proven. */
+"uncertain";
+
+/**  Retry one settled archive file from its recorded journal work (STO-FR-08). */
+export type ArchiveRetryRequest = {
+	storageOperationId: string,
+	seq: number,
+	/**  [`ArchiveMove::item_revision`] as the user saw it. */
+	itemRevision: number,
 };
 
 /**
@@ -5379,6 +5509,11 @@ export type ErrorResponse = {
 	 *  `large-error-threshold`.
 	 */
 	drift: ViewDrift | null,
+	/**
+	 *  Why an `invalid_input` refusal of a master version or Hide refused,
+	 *  and the master it names; boxed like `drift`.
+	 */
+	masterRefusal: MasterRefusal | null,
 	refused: TrashRefusal[],
 };
 
@@ -7495,6 +7630,21 @@ export type IssueView = {
 	pages: IssuePageCount[],
 };
 
+/**  Durable progress of one item. */
+export type ItemPhase = 
+/**  Reviewed; nothing written or moved. */
+"pending" | 
+/**  A partial copy, recorded by identity, exists beside the destination. */
+"writing" | 
+/**  The destination name holds the recorded copy, not yet re-read. */
+"installed" | 
+/**  The re-read destination matched the source snapshot; the source is retained. */
+"destination_verified" | 
+/**  The move to the OS Trash was about to be requested; its result is not recorded. */
+"retiring" | 
+/**  The outcome is recorded. */
+"settled";
+
 /**
  *  Why one item didn't finish: a stable `code` the client words, and an
  *  English `detail` that is diagnostic text for logs and tests, never
@@ -7881,6 +8031,40 @@ export type MasterProvenance_Serialize = {
 	toolOutput?: ToolOutput_Serialize | null,
 };
 
+/**
+ *  Why a master cannot be added as a version or hidden (CAL-FR-14,
+ *  CAL-FR-16): the stable reason, the id of the master it names and, for
+ *  `used_by_project`, the names of the Projects using it.
+ */
+export type MasterRefusal = {
+	reason: MasterRefusalReason,
+	master: string,
+	projects: string[],
+};
+
+/**  The reason a master version or Hide is refused. */
+export type MasterRefusalReason = 
+/**  A master offered as a version of itself. */
+"self_version" | 
+/**  The record is itself a version of another master. */
+"already_a_version" | 
+/**  The offered master already has versions or belongs to a record. */
+"has_versions" | 
+/**  A hidden master gets no versions and is no version. */
+"hidden" | 
+/**  The offered master holds the bytes of a version already there. */
+"duplicate" | "kind_differs" | "camera_differs" | 
+/**  A flat's filter differs. */
+"channel_differs" | "optical_train_differs" | 
+/**  Binning, sensor size, gain, offset, readout mode or temperature. */
+"settings_differ" | "no_capture_date" | 
+/**  Several cameras of this model; name the camera first. */
+"camera_ambiguous" | 
+/**  Hide of a master that is already hidden. */
+"already_hidden" | 
+/**  Hide of a master a Project uses; `projects` names them. */
+"used_by_project";
+
 /**  Why an offered input is not pinned automatically. */
 export type MatchCaution = 
 /**  Criteria neither side's evidence settles. */
@@ -7917,6 +8101,18 @@ export type MatchOffer_Serialize = {
 	target: PinTarget_Serialize,
 	/**  Empty when every check passed inside the window. */
 	cautions: MatchCaution[],
+};
+
+/**
+ *  One measurement column of a session row: the median over its measured
+ *  frames. `median` `None` is Not measured.
+ */
+export type MeasurementColumn = {
+	median: number | null,
+	/**  Units the frames declared; the most common when they differ. */
+	units: Units | null,
+	/**  Frames that contributed a value. */
+	frames: number,
 };
 
 /**  A stable category for a failed frame measurement. */
@@ -10143,6 +10339,16 @@ export type Provenance = { source: "seed"; dataset: string } | { source: "user" 
 export type Quality = "unreviewed" | "usable" | "unusable";
 
 /**
+ *  Logical captures of a session in each recorded quality state. A capture
+ *  counts once however many copies it has.
+ */
+export type QualityCounts = {
+	unreviewed: number,
+	usable: number,
+	unusable: number,
+};
+
+/**
  *  The one criterion a quality bar names. A member without the measurement the
  *  criterion needs reads unknown and counts toward no goal (PV-PRJ progress).
  */
@@ -10155,6 +10361,13 @@ export type QualityCriterion =
  *  pixel scale is unknown cannot be judged (PRJ-FR-03).
  */
 { criterion: "max_fwhm_median"; maxArcsec: number | null };
+
+/**  The quality-state facet's counts: sessions holding a capture in each state. */
+export type QualityFacet = {
+	unreviewed: number,
+	usable: number,
+	unusable: number,
+};
 
 /**
  *  The review label of a frame's library quality (PIX-FR-14), in sort
@@ -10188,6 +10401,20 @@ export type RawsOutcome =
  *  (stack count, kind, criteria) is shown, and nothing moves them.
  */
 "pending_review";
+
+/**
+ *  Whether a process's raw frames may go to the OS Trash: the frames Stack
+ *  handed over, the master's stack count, and what stands in the way.
+ */
+export type RawsRetirement = {
+	processId: string,
+	revision: number,
+	/**  The raw frames Stack handed over. */
+	handed: number,
+	stackCount: number | null,
+	/**  Empty when nothing stands in the way. */
+	blockers: RetirementBlocker[],
+};
 
 /**
  *  A session an open Project suggests and doesn't hold (PRJ-FR-09,
@@ -10618,6 +10845,54 @@ export type RetireSession = {
 	groupingRevision: number,
 	/**  The location's copies among the session's members. */
 	assetIds: string[],
+};
+
+/**
+ *  Why a process's raw frames cannot go to the OS Trash as they stand
+ *  (CAL-FR-27; astro_plan-pq6ad). A code, worded by the client.
+ */
+export type RetirementBlock = 
+/**  Raws has not run: no master is registered for the set. */
+"not_registered" | 
+/**  Stack froze no raw frames, so none is known to be in the master. */
+"no_handed_raws" | 
+/**
+ *  The master's IMAGETYP does not name the set's kind; a file name is
+ *  never evidence.
+ */
+"kind_not_in_header" | 
+/**  The master records no stack count (NCOMBINE or STACKCNT). */
+"count_unknown" | 
+/**  The master's stack count differs from the raw frames handed over. */
+"count_differs" | 
+/**
+ *  A matching value the set and its master both leave unrecorded:
+ *  unknown, never a match.
+ */
+"value_unknown";
+
+/**  One reason the raws cannot go to the OS Trash as they stand. */
+export type RetirementBlocker = {
+	block: RetirementBlock,
+	/**  The value, for `ValueUnknown`. */
+	field: EvidenceField | null,
+	/**
+	 *  Whether the user's explicit confirmation clears it. `false` means
+	 *  confirmation cannot clear it, not that nothing can. The two
+	 *  pre-registration blockers clear on different conditions:
+	 *  `NoHandedRaws` clears once Stack has frozen at least one raw frame;
+	 *  `NotRegistered` clears only when the process has a registered master
+	 *  (Register Done) and its Raws step is Done. Raws runs only after
+	 *  Register is done (CAL-FR-27, `specs/068-calibration-inputs/spec.md:106`;
+	 *  the steps are CAL-FR-26, `spec.md:105`), so a read between Register
+	 *  finishing and Raws finishing still reports `NotRegistered`.
+	 *  Only on an already registered process is there no re-Stack, since a
+	 *  registered process refuses a new Stack and its raw frames stay where
+	 *  they are. One registered before Detect recorded `headerKind` reads
+	 *  `KindNotInHeader` the same way; the kind is never taken from the
+	 *  file name.
+	 */
+	confirmable: boolean,
 };
 
 export type RetryAction = "retry" | "review" | "none";
@@ -11148,8 +11423,9 @@ export type ScanProgress = {
 	duplicatesVerified?: number,
 	/**
 	 *  Decided frames, and copies carrying a decided copy's digest, this scan
-	 *  set out to rehash (D19). A scan resuming an interrupted rehash counts
-	 *  only the remaining files (LIB-FR-19).
+	 *  set out to rehash (D19), less those it ends Trashed or Missing
+	 *  (LIB-FR-18). A scan resuming an interrupted rehash counts only the
+	 *  remaining files (LIB-FR-19).
 	 */
 	rehashTotal?: number,
 	/**  Of those, the rehashes this scan completed so far. */
@@ -11271,6 +11547,8 @@ export type SessionBrowseQuery = {
 	status?: SessionFilter | null,
 	rig?: RigFacet | null,
 	withIssues?: boolean,
+	/**  Sessions holding a capture in this quality state (VSEL-FR-05). */
+	quality?: Quality | null,
 	search?: string | null,
 	sort?: SessionSort,
 	group?: SessionGroup,
@@ -11343,6 +11621,7 @@ export type SessionFacets = {
 	status: StatusCounts,
 	rig: RigCount[],
 	withIssues: number,
+	quality: QualityFacet,
 };
 
 /**  A Sessions filter (LIB-FR-17, LIB-FR-18). */
@@ -11475,6 +11754,14 @@ export type SessionLineage = {
 	groupingRevision: number,
 };
 
+/**  A session row's measurement columns. */
+export type SessionMeasurements = {
+	stars: MeasurementColumn,
+	fwhm: MeasurementColumn,
+	eccentricity: MeasurementColumn,
+	hfr: MeasurementColumn,
+};
+
 /**
  *  One logical capture of a session (D16): every recorded physical copy joined by
  *  equal SHA-256 across registered locations or by a recorded copy link, Missing
@@ -11560,6 +11847,13 @@ export type SessionSummary = {
 	successors: string[],
 	/**  The confirmed rig as named now; `None` is No rig (EQB-FR-05). */
 	rig?: SessionRig | null,
+	/**  Captures in each recorded quality state (VSEL-FR-05). */
+	qualityCounts?: QualityCounts,
+	/**
+	 *  Median measurements of the session's frames; a column with no value
+	 *  is Not measured (VSEL-FR-05).
+	 */
+	measurements?: SessionMeasurements,
 };
 
 /**
@@ -13141,6 +13435,21 @@ export type ViewPlanEntry = {
 	placement: EntryPlacement,
 	sizeBytes: number,
 };
+
+/**
+ *  Whether the installed View still holds what Apply placed (PREP-FR-10):
+ *  `Unverified` from a refused Open until a later Open finds the bytes back,
+ *  or a new Apply replaces the View. `drift` names the first changed entries
+ *  the refusal named.
+ */
+export type ViewStatus = 
+/**
+ *  No refused Open has recorded a change since Apply, or a later Open
+ *  found the bytes back.
+ */
+{ state: "verified" } | 
+/**  The last Open was refused for the changed entries `drift` names. */
+{ state: "unverified"; drift: ViewDrift };
 
 export type VolumeIdentity = {
 	filesystem: string,

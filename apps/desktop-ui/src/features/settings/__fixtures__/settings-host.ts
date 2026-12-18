@@ -198,7 +198,7 @@ export function catalog(over: Partial<Catalog> = {}): Catalog {
 
 /** The library's structured refusal, as the generated client receives it. */
 export function refusal(code: ErrorResponse["code"], retry: ErrorResponse["retry"] = "retry", currentRevision: number | null = null, field: ErrorResponse["field"] = null): ErrorResponse {
-  return { code, identity: null, scope: null, retry, currentRevision, successors: [], window: null, correction: null, field, drift: null, refused: [] }
+  return { code, identity: null, scope: null, retry, currentRevision, successors: [], window: null, correction: null, field, drift: null, masterRefusal: null, refused: [] }
 }
 
 /**
@@ -310,7 +310,8 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         state.locations = state.locations.map((s) => (s === old ? { ...s, location: reselected, failure: null } : s))
         return reselected
       }
-      case "library_start_scan": {
+      case "library_start_scan":
+      case "library_start_content_verify_scan": {
         const started = scan(`scan-${next++}`, a.locationId as string, "running")
         state.scans = [started, ...state.scans]
         return started

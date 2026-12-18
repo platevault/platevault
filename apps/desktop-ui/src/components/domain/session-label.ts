@@ -24,6 +24,7 @@ export function keyParts(key: string): { night: string | null; filter: string | 
 
 /** "18 Sep · Ha · 300 s · framing 2"; a dash for an unnamed night, "{night} no filter" without a filter. */
 export function sessionLabel(m: Messages, session: Session): string {
+  if (session.name) return session.name
   const { night, filter, exposure } = keyParts(session.key)
   const nightText = night ? formatNight(night) : "–"
   const ordinal = session.framing?.ordinal ?? 1

@@ -1027,3 +1027,194 @@ async fn reveal_is_unavailable_without_the_installed_folder_identity() {
 
     assert_eq!(refused.code(), LibraryErrorCode::NotFound, "{refused:?}");
 }
+
+/// The names an unverified View carries, by entry display path.
+fn unverified(status: ViewStatus) -> (Vec<String>, u32) {
+    match status {
+        ViewStatus::Unverified { drift } => {
+            (drift.entries.iter().map(NativePath::display).collect(), drift.more)
+        }
+        ViewStatus::Verified => panic!("the View reads verified"),
+    }
+}
+
+/// PREP-FR-10: a refused Open records the changed entries on the View, which
+/// reads unverified, still, after a second refusal, until a later Open finds
+/// the bytes back.
+#[cfg(unix)]
+#[tokio::test]
+async fn open_drift_keeps_the_view_unverified_until_the_bytes_return() {
+    let bin = tempfile::tempdir().unwrap();
+    let (world, _) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
+    let launcher = Recorder::default();
+    assert_eq!(world.library.view_status(world.project).await.unwrap(), ViewStatus::Verified);
+    let target = original(&world);
+    let modified = fs::metadata(&target).unwrap().modified().unwrap();
+    let snapshot = rewrite_in_place(&target);
+
+    world.library.open_view(world.project, &launcher).await.unwrap_err();
+    let (entries, more) = unverified(world.library.view_status(world.project).await.unwrap());
+    assert_eq!((entries.len(), more), (1, 0), "{entries:?}");
+    assert!(entries[0].contains("Light_001"), "{entries:?}");
+
+    world.library.open_view(world.project, &launcher).await.unwrap_err();
+    assert_eq!(unverified(world.library.view_status(world.project).await.unwrap()).0, entries);
+
+    fs::write(&target, snapshot).unwrap();
+    fs::File::options().write(true).open(&target).unwrap().set_modified(modified).unwrap();
+    world.library.open_view(world.project, &launcher).await.unwrap();
+    assert_eq!(world.library.view_status(world.project).await.unwrap(), ViewStatus::Verified);
+    assert_eq!(launcher.count(), 1);
+}
+
+/// PREP-FR-10 / PREP-AC-15: restoring the bytes in place without resetting
+/// the modification time recovers the View. Staleness follows the file and
+/// its content, so a changed stat with the same bytes is re-hashed and accepted.
+#[cfg(unix)]
+#[tokio::test]
+async fn restoring_the_bytes_without_the_old_time_recovers_the_view() {
+    let bin = tempfile::tempdir().unwrap();
+    let (world, _) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
+    let launcher = Recorder::default();
+    let target = original(&world);
+    let modified = fs::metadata(&target).unwrap().modified().unwrap();
+    let snapshot = rewrite_in_place(&target);
+    world.library.open_view(world.project, &launcher).await.unwrap_err();
+    unverified(world.library.view_status(world.project).await.unwrap());
+
+    fs::write(&target, snapshot).unwrap();
+    let later = modified + std::time::Duration::from_secs(60);
+    fs::File::options().write(true).open(&target).unwrap().set_modified(later).unwrap();
+    assert_ne!(fs::metadata(&target).unwrap().modified().unwrap(), modified);
+    world.library.open_view(world.project, &launcher).await.unwrap();
+
+    assert_eq!(world.library.view_status(world.project).await.unwrap(), ViewStatus::Verified);
+    assert_eq!(launcher.count(), 1);
+}
+
+/// Identical bytes under a new modification time never drifted: Open opens.
+#[cfg(unix)]
+#[tokio::test]
+async fn identical_bytes_with_a_new_time_open() {
+    let bin = tempfile::tempdir().unwrap();
+    let (world, _) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
+    let launcher = Recorder::default();
+    let target = original(&world);
+    let modified = fs::metadata(&target).unwrap().modified().unwrap();
+    let later = modified + std::time::Duration::from_secs(60);
+    fs::File::options().write(true).open(&target).unwrap().set_modified(later).unwrap();
+
+    world.library.open_view(world.project, &launcher).await.unwrap();
+
+    assert_eq!(world.library.view_status(world.project).await.unwrap(), ViewStatus::Verified);
+    assert_eq!(launcher.count(), 1);
+}
+
+/// Different bytes with the recorded size and time are still refused: the
+/// digest decides, not the stat.
+#[cfg(unix)]
+#[tokio::test]
+async fn different_bytes_with_the_same_size_and_time_are_refused() {
+    let bin = tempfile::tempdir().unwrap();
+    let (world, _) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
+    let launcher = Recorder::default();
+    let target = original(&world);
+    let (size, modified) = {
+        let meta = fs::metadata(&target).unwrap();
+        (meta.len(), meta.modified().unwrap())
+    };
+    rewrite_in_place(&target);
+    let meta = fs::metadata(&target).unwrap();
+    assert_eq!((meta.len(), meta.modified().unwrap()), (size, modified));
+
+    world.library.open_view(world.project, &launcher).await.unwrap_err();
+
+    assert_eq!(launcher.count(), 0);
+    unverified(world.library.view_status(world.project).await.unwrap());
+}
+
+/// A size change is refused, and the View recovers once the size and bytes
+/// return, whatever the time.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_size_change_is_refused_until_the_bytes_return() {
+    let bin = tempfile::tempdir().unwrap();
+    let (world, _) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
+    let launcher = Recorder::default();
+    let target = original(&world);
+    let before = fs::read(&target).unwrap();
+    let mut longer = before.clone();
+    longer.push(0);
+    fs::write(&target, &longer).unwrap();
+
+    world.library.open_view(world.project, &launcher).await.unwrap_err();
+    unverified(world.library.view_status(world.project).await.unwrap());
+
+    fs::write(&target, &before).unwrap();
+    world.library.open_view(world.project, &launcher).await.unwrap();
+    assert_eq!(world.library.view_status(world.project).await.unwrap(), ViewStatus::Verified);
+    assert_eq!(launcher.count(), 1);
+}
+
+/// A new Apply installs a new View, which has no recorded drift.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_apply_replaces_an_unverified_view() {
+    let bin = tempfile::tempdir().unwrap();
+    let (world, _) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
+    let launcher = Recorder::default();
+    let frames = view_frames(&world);
+    rewrite_in_place(&world.view().join(&frames[0]));
+    world.library.open_view(world.project, &launcher).await.unwrap_err();
+    unverified(world.library.view_status(world.project).await.unwrap());
+
+    let report = world.apply().await;
+
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+    assert_eq!(world.library.view_status(world.project).await.unwrap(), ViewStatus::Verified);
+}
+
+#[tokio::test]
+async fn a_project_with_no_view_has_no_view_status() {
+    let world = world(ViewMode::Copies).await;
+
+    let refused = world.library.view_status(world.project).await.unwrap_err();
+
+    assert_eq!(refused.code(), LibraryErrorCode::NotFound, "{refused:?}");
+}
+
+/// The last Apply report reads by Project, with no operation id, and reads
+/// the same as by the id.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_latest_apply_reads_by_project_without_an_operation_id() {
+    let bin = tempfile::tempdir().unwrap();
+    let mut world = world(ViewMode::Copies).await;
+    assert!(world.library.latest_apply_status(world.project).await.unwrap().is_none());
+    let profile = world
+        .catalog()
+        .create_profile(&profile_input("Siril", Some(&executable(bin.path()))))
+        .await
+        .unwrap();
+    world
+        .sql(
+            "UPDATE projects SET profile_id = ?2 WHERE id = ?1",
+            &[&world.project.to_string(), &profile.id.to_string()],
+        )
+        .await;
+    let first = world.apply().await;
+
+    let latest = world.library.latest_apply_status(world.project).await.unwrap();
+    assert_eq!(latest, Some(world.library.apply_status(first.operation_id).await.unwrap()));
+    assert!(matches!(latest, Some(ApplyStatus::Settled { .. })), "{latest:?}");
+
+    let second = world.apply().await;
+    assert_ne!(second.operation_id, first.operation_id);
+    let latest = world.library.latest_apply_status(world.project).await.unwrap();
+    assert_eq!(latest, Some(world.library.apply_status(second.operation_id).await.unwrap()));
+
+    // The latest report is stored, not held by the running library.
+    world.reopen().await;
+    let reloaded = world.library.latest_apply_status(world.project).await.unwrap();
+    assert_eq!(reloaded, latest);
+}
