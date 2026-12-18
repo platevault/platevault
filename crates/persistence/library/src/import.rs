@@ -112,14 +112,15 @@ impl Catalog {
     }
 
     /// Record what the folder at import source `path` is now: `seen` is its
-    /// identity, `None` while nothing can be read there. The path's epoch
-    /// moves when that differs from the folder seen last (STO-IMP-FR-06); the
-    /// first observation of a path starts it at 0.
+    /// identity, `None` while nothing can be read there (STO-IMP-FR-06).
     ///
-    /// Every spelling of one folder shares one epoch: the path is keyed by
-    /// its components ([`source_key`]), and a folder seen gone or replaced
-    /// at one path also moves the epoch of every other path last seen at
-    /// that folder (a link or a case the components do not fold).
+    /// The epoch belongs to the folder, not to the path: every spelling that
+    /// was ever seen at a folder (by its components, [`source_key`], or by
+    /// the folder's identity: a link, a folded case) shares its epoch and
+    /// its last seen presence for good, also while the folder is gone. A
+    /// folder seen gone through any spelling, or seen back after that, moves
+    /// the epoch; so does a path leaving the folder for another. Epochs are
+    /// drawn from one counter, so a value is never handed out twice.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog.
@@ -129,46 +130,70 @@ impl Catalog {
         seen: Option<&FileIdentity>,
     ) -> Result<SourceEpoch> {
         let key = source_key(path);
-        let seen_json = seen.map(to_json).transpose()?;
         let epoch = write_txn!(self, |conn| {
-            let row =
-                sqlx::query("SELECT epoch, identity FROM import_source_epochs WHERE path = ?1")
+            let at: Option<i64> =
+                sqlx::query_scalar("SELECT folder FROM import_source_paths WHERE path = ?1")
                     .bind(&key)
                     .fetch_optional(&mut *conn)
                     .await?;
-            let epoch = match row {
-                None => 0,
-                Some(row) => {
-                    let epoch = u64::try_from(row.try_get::<i64, _>("epoch")?).unwrap_or(0);
-                    let last: Option<FileIdentity> = row
-                        .try_get::<Option<String>, _>("identity")?
-                        .map(|text| from_json(&text))
-                        .transpose()?;
-                    let same = match (seen, &last) {
-                        (Some(seen), Some(last)) => seen.is_recorded(last),
-                        (None, None) => true,
-                        _ => false,
+            let (folder, epoch) = match seen {
+                Some(seen) => {
+                    let (folder, epoch) = match seen_folder(conn, seen).await? {
+                        Some((folder, epoch, true)) => (folder, epoch),
+                        Some((folder, _, false)) => {
+                            (folder, move_folder(conn, folder, true).await?)
+                        }
+                        None => {
+                            let epoch = next_epoch(conn).await?;
+                            let folder = sqlx::query_scalar(
+                                "INSERT INTO import_source_folders (identity, epoch, present) \
+                                 VALUES (?1, ?2, 1) RETURNING id",
+                            )
+                            .bind(to_json(seen)?)
+                            .bind(epoch)
+                            .fetch_one(&mut *conn)
+                            .await?;
+                            (folder, epoch)
+                        }
                     };
-                    if same {
-                        return Ok(SourceEpoch { epoch, available: seen.is_some() });
+                    if let Some(left) = at.filter(|&left| left != folder) {
+                        move_folder(conn, left, false).await?;
                     }
-                    if let Some(lost) = &last {
-                        move_aliases(conn, &key, lost).await?;
+                    (folder, SourceEpoch { epoch: as_epoch(epoch), available: true })
+                }
+                None => {
+                    if let Some(folder) = at {
+                        let (epoch, present): (i64, bool) = sqlx::query_as(
+                            "SELECT epoch, present FROM import_source_folders WHERE id = ?1",
+                        )
+                        .bind(folder)
+                        .fetch_one(&mut *conn)
+                        .await?;
+                        let epoch =
+                            if present { move_folder(conn, folder, false).await? } else { epoch };
+                        (folder, SourceEpoch { epoch: as_epoch(epoch), available: false })
+                    } else {
+                        let epoch = next_epoch(conn).await?;
+                        let folder = sqlx::query_scalar(
+                            "INSERT INTO import_source_folders (identity, epoch, present) \
+                             VALUES (NULL, ?1, 0) RETURNING id",
+                        )
+                        .bind(epoch)
+                        .fetch_one(&mut *conn)
+                        .await?;
+                        (folder, SourceEpoch { epoch: as_epoch(epoch), available: false })
                     }
-                    epoch + 1
                 }
             };
             sqlx::query(
-                "INSERT INTO import_source_epochs (path, epoch, identity) VALUES (?1, ?2, ?3) \
-                 ON CONFLICT (path) DO UPDATE SET epoch = excluded.epoch, \
-                 identity = excluded.identity",
+                "INSERT INTO import_source_paths (path, folder) VALUES (?1, ?2) \
+                 ON CONFLICT (path) DO UPDATE SET folder = excluded.folder",
             )
             .bind(&key)
-            .bind(i64::try_from(epoch).unwrap_or(i64::MAX))
-            .bind(&seen_json)
+            .bind(folder)
             .execute(&mut *conn)
             .await?;
-            SourceEpoch { epoch, available: seen.is_some() }
+            epoch
         });
         Ok(epoch)
     }
@@ -709,8 +734,8 @@ async fn require_epoch(
     let row = match path {
         Some(path) => {
             sqlx::query(
-                "SELECT epoch, identity IS NOT NULL AS available FROM import_source_epochs \
-                 WHERE path = ?1",
+                "SELECT f.epoch, f.present AS available FROM import_source_paths p \
+                 JOIN import_source_folders f ON f.id = p.folder WHERE p.path = ?1",
             )
             .bind(source_key(&path_from_key(&path)?))
             .fetch_optional(&mut *conn)
@@ -730,26 +755,51 @@ async fn require_epoch(
     }
 }
 
-/// Move the epoch of every source path other than `key` last seen at folder
-/// `lost` (STO-IMP-FR-06): the folder went away or was replaced, so evidence
-/// read through any spelling of it no longer stands.
-async fn move_aliases(conn: &mut SqliteConnection, key: &[u8], lost: &FileIdentity) -> Result<()> {
+/// The folder of import sources last seen at identity `seen`: its id, epoch
+/// and whether it was there at the last look (STO-IMP-FR-06).
+async fn seen_folder(
+    conn: &mut SqliteConnection,
+    seen: &FileIdentity,
+) -> Result<Option<(i64, i64, bool)>> {
     let rows = sqlx::query(
-        "SELECT path, identity FROM import_source_epochs WHERE path <> ?1 AND identity IS NOT NULL",
+        "SELECT id, identity, epoch, present FROM import_source_folders \
+         WHERE identity IS NOT NULL ORDER BY id",
     )
-    .bind(key)
     .fetch_all(&mut *conn)
     .await?;
     for row in rows {
         let identity: FileIdentity = from_json(&row.try_get::<String, _>("identity")?)?;
-        if identity.is_recorded(lost) || lost.is_recorded(&identity) {
-            sqlx::query("UPDATE import_source_epochs SET epoch = epoch + 1 WHERE path = ?1")
-                .bind(row.try_get::<Vec<u8>, _>("path")?)
-                .execute(&mut *conn)
-                .await?;
+        if identity.is_recorded(seen) || seen.is_recorded(&identity) {
+            return Ok(Some((row.try_get("id")?, row.try_get("epoch")?, row.try_get("present")?)));
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+/// Move the epoch of `folder`, now seen there (`present`) or not: evidence
+/// read through any spelling of it before no longer stands. Returns the new
+/// epoch.
+async fn move_folder(conn: &mut SqliteConnection, folder: i64, present: bool) -> Result<i64> {
+    let epoch = next_epoch(conn).await?;
+    sqlx::query("UPDATE import_source_folders SET epoch = ?2, present = ?3 WHERE id = ?1")
+        .bind(folder)
+        .bind(epoch)
+        .bind(present)
+        .execute(&mut *conn)
+        .await?;
+    Ok(epoch)
+}
+
+/// An epoch no import source folder has had: one past the highest, since
+/// epochs only grow.
+async fn next_epoch(conn: &mut SqliteConnection) -> Result<i64> {
+    Ok(sqlx::query_scalar("SELECT coalesce(max(epoch), -1) + 1 FROM import_source_folders")
+        .fetch_one(&mut *conn)
+        .await?)
+}
+
+fn as_epoch(epoch: i64) -> u64 {
+    u64::try_from(epoch).unwrap_or(0)
 }
 
 /// The epoch key of an import source path (STO-IMP-FR-06): its components,
@@ -759,7 +809,7 @@ async fn move_aliases(conn: &mut SqliteConnection, key: &[u8], lost: &FileIdenti
 /// stand before it). A Windows path also folds ASCII case.
 ///
 /// shortcut: non-ASCII case and links are not folded here; the folder
-/// identity in [`move_aliases`] joins those once both spellings were seen.
+/// identity in [`seen_folder`] joins those once both spellings were seen.
 fn source_key(path: &NativePath) -> Vec<u8> {
     let (tag, units): (u8, Vec<u16>) = match path {
         NativePath::UnixBytes(bytes) => (0, bytes.iter().map(|&byte| u16::from(byte)).collect()),

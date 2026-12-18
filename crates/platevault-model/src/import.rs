@@ -589,19 +589,25 @@ pub struct ImportItemRecord {
 
 /// How often the folder at an import source path was seen to change
 /// (STO-IMP-FR-06): the epoch moves each time an observation finds it gone,
-/// back, or another folder. Every preview of the path shares it.
+/// or back after that, or a path leaves it for another folder. Every preview
+/// of the folder, through any spelling, shares it.
 ///
 /// The availability model:
 ///
-/// - **Root identity.** A source is keyed by its path's components, so
-///   `card`, `card/` and `share/./card` are one source and `card`, `cardx`
-///   two. A folder seen gone or replaced at one key also moves the epoch of
-///   every key last seen at that folder, which joins spellings the
-///   components do not (a link, a folded case).
+/// - **Root identity.** An epoch belongs to a folder, not to a path. A path
+///   is keyed by its components, so `card`, `card/` and `share/./card` are
+///   one path and `card`, `cardx` two; every path seen at a folder (matched
+///   by identity: a link, a folded case) keeps that folder while it is
+///   gone, so a loss seen through one spelling, the first or any later one,
+///   moves the epoch every other spelling reads. Epoch values come from one
+///   counter and are never reused.
 /// - **Observation.** A look at the folder and its record are two steps. A
 ///   look is recorded, then the folder is looked at again; the epoch handed
-///   back is the one a look taken after its record agreed with. Every call
-///   that answers `SourceUnavailable` records the loss before it returns.
+///   back is the one a look taken after its record agreed with, and what the
+///   user is shown (a preview's or a saved source's availability) is that
+///   same look. Every call that answers `SourceUnavailable`, a root that
+///   cannot be listed included, records the loss before it returns; any
+///   other failed call looks at the source first.
 /// - **Probe window.** A pass reads files between a confirmed look at its
 ///   start and one at its end. Each digest is tagged with the epoch at the
 ///   start; a pass whose end epoch differs reads again.

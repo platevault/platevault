@@ -34,6 +34,7 @@ const CHECK: ImportCheck = ImportCheck {
     settle_interval: Duration::from_millis(40),
     between_checks: None,
     after_hash: None,
+    before_listing: None,
 };
 
 type Hook = Box<dyn Fn(&Path) + Send + Sync>;
@@ -498,6 +499,7 @@ async fn growing_file_waits_to_settle() {
         settle_interval: Duration::from_millis(20),
         between_checks: Some(grow),
         after_hash: None,
+        before_listing: None,
     };
     let check = growing_check;
 

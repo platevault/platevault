@@ -26,6 +26,7 @@ const CHECK: ImportCheck = ImportCheck {
     settle_interval: Duration::from_millis(20),
     between_checks: None,
     after_hash: Some(pause_seam),
+    before_listing: None,
 };
 
 const SOURCES: usize = 2;

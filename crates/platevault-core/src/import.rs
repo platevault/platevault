@@ -92,11 +92,19 @@ pub struct ImportCheck {
     /// Test seam: called with the source folder right after a file's hash is
     /// kept, so a test can drop the source at a fixed file of the pass.
     pub after_hash: Option<fn(&Path)>,
+    /// Test seam: called with the source folder right before it is listed,
+    /// so a test can drop the source between the look and the listing.
+    pub before_listing: Option<fn(&Path)>,
 }
 
 impl Default for ImportCheck {
     fn default() -> Self {
-        Self { settle_interval: DEFAULT_SETTLE_INTERVAL, between_checks: None, after_hash: None }
+        Self {
+            settle_interval: DEFAULT_SETTLE_INTERVAL,
+            between_checks: None,
+            after_hash: None,
+            before_listing: None,
+        }
     }
 }
 
@@ -187,26 +195,13 @@ impl Library {
     /// `PersistenceFailure` for an unreadable catalog.
     pub async fn import_sources(&self) -> Result<Vec<SavedSourceView>, LibraryError> {
         let sources = self.catalog().import_sources().await?;
-        let views = blocking(move || {
-            Ok(sources
-                .into_iter()
-                .map(|source| {
-                    let root = source.path.to_path_buf();
-                    let availability = root
-                        .as_ref()
-                        .map_or(Availability::Unreadable, |root| folder_availability(root));
-                    let seen = root.ok().and_then(|root| seen_folder(&root));
-                    (SavedSourceView { source, availability }, seen)
-                })
-                .collect::<Vec<_>>())
-        })
-        .await?;
-        let mut seen_views = Vec::with_capacity(views.len());
-        for (view, seen) in views {
-            self.catalog().observe_import_source(&view.source.path, seen.as_ref()).await?;
-            seen_views.push(view);
+        let mut views = Vec::with_capacity(sources.len());
+        for source in sources {
+            // The availability listed is the look recorded (STO-IMP-FR-06).
+            let (_, seen) = self.observe(&source.path).await?;
+            views.push(SavedSourceView { source, availability: seen.availability });
         }
-        Ok(seen_views)
+        Ok(views)
     }
 
     /// Preview an import of every frame below a source folder. Nothing is
@@ -1028,22 +1023,32 @@ impl Library {
     /// at a look taken after it was written. A folder that changes under
     /// every attempt is recorded gone.
     async fn source_epoch(&self, path: &NativePath) -> Result<SourceEpoch, LibraryError> {
+        Ok(self.observe(path).await?.0)
+    }
+
+    /// [`Self::source_epoch`] with the look it confirmed, so an answer shown
+    /// to the user comes from the same observation as the epoch that admits
+    /// the evidence beside it.
+    async fn observe(&self, path: &NativePath) -> Result<(SourceEpoch, Look), LibraryError> {
         let mut seen = look(path).await?;
         for _ in 0..PASS_ATTEMPTS {
-            let epoch = self.catalog().observe_import_source(path, seen.as_ref()).await?;
+            let epoch = self.catalog().observe_import_source(path, seen.seen.as_ref()).await?;
             let again = look(path).await?;
-            if same_folder(seen.as_ref(), again.as_ref()) {
-                return Ok(epoch);
+            if same_folder(seen.seen.as_ref(), again.seen.as_ref()) {
+                return Ok((epoch, again));
             }
             seen = again;
         }
-        self.catalog().observe_import_source(path, None).await
+        let gone = Look { availability: Availability::Offline, seen: None };
+        Ok((self.catalog().observe_import_source(path, None).await?, gone))
     }
 
     /// Record the loss `result` reports before the caller hears of it
     /// (STO-IMP-FR-06): a call that answers `SourceUnavailable` has seen the
     /// source gone, so every digest read through it before then stops
-    /// standing, whatever the next look finds.
+    /// standing, whatever the next look finds. Any other failure may be the
+    /// source going away under a read (a folder below the root, a file):
+    /// the source is looked at then, and a loss found is recorded.
     async fn recording_loss<T>(
         &self,
         path: &NativePath,
@@ -1052,6 +1057,8 @@ impl Library {
         if let Err(error) = &result {
             if reports_loss(error) {
                 self.catalog().observe_import_source(path, None).await?;
+            } else {
+                self.source_epoch(path).await?;
             }
         }
         result
@@ -1273,6 +1280,9 @@ impl Library {
         check: ImportCheck,
     ) -> Result<Vec<ImportItemRecord>, LibraryError> {
         let listing = root.to_path_buf();
+        if let Some(hook) = check.before_listing {
+            hook(root);
+        }
         let listed = blocking(move || list_frames(&listing)).await?;
         let present: HashSet<NativePath> = listed
             .iter()
@@ -2240,20 +2250,19 @@ impl Library {
     // ── View ─────────────────────────────────────────────────────────────────
 
     async fn import_view(&self, mut record: ImportRecord) -> Result<ImportOperation, LibraryError> {
-        let source = record.source_path.to_path_buf();
-        let identity = record.source_identity.clone();
-        let source_availability = blocking(move || {
-            Ok(source.map_or(Availability::Unreadable, |root| source_state(&root, &identity)))
-        })
-        .await?;
-        if record.state == ImportState::Previewed {
-            let epoch = self.source_epoch(&record.source_path).await?;
+        let source_availability = if record.state == ImportState::Previewed {
+            // One observation gives both the availability shown and the
+            // epoch that admits the digests beside it (STO-IMP-FR-06).
+            let (epoch, seen) = self.observe(&record.source_path).await?;
             if hold_stale(&mut record.items, epoch) {
                 let margins = self.import_margins(&record).await?;
                 let (source_id, id) = (record.source_id, record.id);
                 self.route(source_id, id, &record.choices, &margins, &mut record.items).await?;
             }
-        }
+            seen.against(&record.source_identity)
+        } else {
+            look(&record.source_path).await?.against(&record.source_identity)
+        };
         let locations = self.active_locations().await?;
         let margins = self.import_margins(&record).await?;
         let (sessions, receiving) = self.reviewed_sessions(&record.items, &margins).await?;
@@ -2486,10 +2495,46 @@ fn hold_stale(items: &mut [ImportItemRecord], now: SourceEpoch) -> bool {
 }
 
 /// One look at the folder at import source `path` (STO-IMP-FR-06).
-async fn look(path: &NativePath) -> Result<Option<FileIdentity>, LibraryError> {
+async fn look(path: &NativePath) -> Result<Look, LibraryError> {
     match path.to_path_buf() {
-        Ok(root) => blocking(move || Ok(seen_folder(&root))).await,
-        Err(_) => Ok(None),
+        Ok(root) => blocking(move || Ok(look_at(&root))).await,
+        Err(_) => Ok(Look { availability: Availability::Unreadable, seen: None }),
+    }
+}
+
+/// What one look at an import source folder found: how it reads and, while
+/// a folder can be read there, its identity (the epoch's observation).
+#[derive(Clone, Debug)]
+struct Look {
+    availability: Availability,
+    seen: Option<FileIdentity>,
+}
+
+impl Look {
+    /// The availability of the source a preview recorded at `recorded`
+    /// (LIB-FR-19), from this look alone. The mount point an unmounted share
+    /// leaves is on another volume and reads Offline; another folder on the
+    /// same volume reads as an identity conflict.
+    fn against(&self, recorded: &FileIdentity) -> Availability {
+        match &self.seen {
+            None => self.availability,
+            Some(seen) if same_identity(seen, recorded) => Availability::Available,
+            Some(seen) if seen.volume == recorded.volume => Availability::IdentityConflict,
+            Some(_) => Availability::Offline,
+        }
+    }
+}
+
+fn look_at(root: &Path) -> Look {
+    match folder_availability(root) {
+        Availability::Available => match inventory::observe_folder_identity(root) {
+            Ok(seen) => Look { availability: Availability::Available, seen: Some(seen) },
+            Err(error) => Look {
+                availability: root_failure(&error).unwrap_or(Availability::Offline),
+                seen: None,
+            },
+        },
+        availability => Look { availability, seen: None },
     }
 }
 
@@ -2508,15 +2553,6 @@ fn reports_loss(error: &LibraryError) -> bool {
         LibraryError::Context { error, .. } => reports_loss(error),
         LibraryError::SourceUnavailable(_) => true,
         _ => false,
-    }
-}
-
-/// The identity of the folder at an import source path now, `None` while
-/// nothing can be read there (the epoch's observation).
-fn seen_folder(root: &Path) -> Option<FileIdentity> {
-    match folder_availability(root) {
-        Availability::Available => inventory::observe_folder_identity(root).ok(),
-        _ => None,
     }
 }
 
@@ -2862,16 +2898,7 @@ fn folder_availability(root: &Path) -> Availability {
 /// and reads Offline; another folder on the same volume reads as an identity
 /// conflict.
 fn source_state(root: &Path, recorded: &FileIdentity) -> Availability {
-    match folder_availability(root) {
-        Availability::Available => {}
-        availability => return availability,
-    }
-    match inventory::observe_folder_identity(root) {
-        Ok(observed) if same_identity(&observed, recorded) => Availability::Available,
-        Ok(observed) if observed.volume == recorded.volume => Availability::IdentityConflict,
-        Ok(_) => Availability::Offline,
-        Err(error) => root_failure(&error).unwrap_or(Availability::Offline),
-    }
+    look_at(root).against(recorded)
 }
 
 /// A location's folder, only while it is the registered volume and folder
@@ -2980,15 +3007,29 @@ fn platform_writability(root: &Path) -> Writability {
 
 /// Every FITS/XISF frame below `root`, relative and sorted. Links are not
 /// followed and dot-files (such as macOS `._` companion files) are skipped.
+/// A failure to list `root` itself is the source going away
+/// (`SourceUnavailable`, STO-IMP-FR-06); one below it is that folder's own.
 fn list_frames(root: &Path) -> Result<Vec<(PathBuf, u64)>, LibraryError> {
+    let failure = |folder: &Path, error: &std::io::Error| {
+        if folder == root {
+            LibraryError::Context {
+                error: Box::new(LibraryError::SourceUnavailable(format!(
+                    "the import source could not be listed: {error}"
+                ))),
+                scope: Some(NativePath::from_path(root)),
+                identity: None,
+            }
+        } else {
+            LibraryError::from_io(folder, error)
+        }
+    };
     let mut frames = Vec::new();
     let mut folders = vec![PathBuf::new()];
     while let Some(relative) = folders.pop() {
         let folder = root.join(&relative);
-        let entries =
-            fs::read_dir(&folder).map_err(|error| LibraryError::from_io(&folder, &error))?;
+        let entries = fs::read_dir(&folder).map_err(|error| failure(&folder, &error))?;
         for entry in entries {
-            let entry = entry.map_err(|error| LibraryError::from_io(&folder, &error))?;
+            let entry = entry.map_err(|error| failure(&folder, &error))?;
             let name = entry.file_name();
             if name.as_encoded_bytes().first() == Some(&b'.') {
                 continue;

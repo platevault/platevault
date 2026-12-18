@@ -261,6 +261,7 @@ pub async fn running_import(world: &World) -> ImportOperation {
         settle_interval: Duration::from_millis(40),
         between_checks: None,
         after_hash: None,
+        before_listing: None,
     };
     let preview = world
         .library

@@ -68,14 +68,25 @@ CREATE TABLE IF NOT EXISTS import_items (
 -- Import new: frames imported earlier from the same saved source, by digest.
 CREATE INDEX IF NOT EXISTS import_items_sha256 ON import_items (sha256) WHERE sha256 IS NOT NULL;
 
--- The availability epoch of each import source path (STO-IMP-FR-06). It moves
--- each time an observation finds the folder at the path gone, back, or another
--- folder; `identity` is the folder last seen there (JSON), NULL while gone.
+-- The availability epoch of each folder an import source path was seen at
+-- (STO-IMP-FR-06). It moves, to a value never used before, each time any path
+-- of the folder finds it gone, or back after that, and when a path leaves it
+-- for another folder. `identity` is the folder's identity (JSON), NULL for a
+-- path that never found a folder; `present` is the last look's answer.
 -- A preview's digest stands only while the epoch it was read under is current.
-CREATE TABLE IF NOT EXISTS import_source_epochs (
-    path BLOB PRIMARY KEY NOT NULL,
+CREATE TABLE IF NOT EXISTS import_source_folders (
+    id INTEGER PRIMARY KEY,
+    identity TEXT,
     epoch INTEGER NOT NULL CHECK (epoch >= 0),
-    identity TEXT
+    present INTEGER NOT NULL CHECK (present IN (0, 1))
+) STRICT;
+
+-- The folder each import source path (by its components) was last seen at.
+-- A path keeps its folder while the folder is gone, so every spelling of it
+-- shares the folder's epoch across a loss.
+CREATE TABLE IF NOT EXISTS import_source_paths (
+    path BLOB PRIMARY KEY NOT NULL,
+    folder INTEGER NOT NULL REFERENCES import_source_folders (id)
 ) STRICT;
 
 -- The items still pointed at a transfer, for the backfill below.
