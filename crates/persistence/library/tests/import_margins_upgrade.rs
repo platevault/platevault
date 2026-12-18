@@ -45,9 +45,9 @@ async fn a_version_39_catalog_upgrades_to_40() {
     upgrades_to_40(include_str!("fixtures/catalog_v39.sql")).await;
 }
 
-async fn upgrades_to_40(ddl: &str) {
-    let fx = Fixture::new();
-    let options = SqliteConnectOptions::new().filename(&fx.db).create_if_missing(true);
+/// A catalog from `ddl` at `db` with one running import; its id.
+async fn old_catalog_with_a_running_import(db: &Path, ddl: &str) -> Uuid {
+    let options = SqliteConnectOptions::new().filename(db).create_if_missing(true);
     let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(ddl.to_owned())).execute(&mut conn).await.unwrap();
     let identity = FileIdentity {
@@ -73,21 +73,29 @@ async fn upgrades_to_40(ddl: &str) {
     .await
     .unwrap();
     conn.close().await.unwrap();
+    id
+}
+
+async fn recorded_version(db: &Path) -> i64 {
+    let mut conn = raw(db).await;
+    let version = sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    version
+}
+
+async fn upgrades_to_40(ddl: &str) {
+    let fx = Fixture::new();
+    let id = old_catalog_with_a_running_import(&fx.db, ddl).await;
 
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let record = catalog.import_record(id).await.unwrap();
     assert_eq!(record.state, ImportState::Running);
     assert_eq!(record.started_margins, None, "an earlier start recorded none");
     catalog.close().await.unwrap();
-
-    let mut conn = raw(&fx.db).await;
-    let version: i64 =
-        sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
-            .fetch_one(&mut conn)
-            .await
-            .unwrap();
-    conn.close().await.unwrap();
-    assert_eq!((version, SCHEMA_VERSION), (40, 40));
+    assert_eq!((recorded_version(&fx.db).await, SCHEMA_VERSION), (40, 40));
 
     let fresh = Fixture::new();
     Catalog::open(&fresh.db).await.unwrap().close().await.unwrap();
