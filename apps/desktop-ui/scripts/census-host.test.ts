@@ -25,6 +25,12 @@ describe("census mock host", () => {
     expect(rig?.equipment.id).toBe("rig-1")
   })
 
+  it("answers project_plan_criteria with an effective override revision of 0 for an unsaved override", async () => {
+    const read = (await Promise.resolve(handle("project_plan_criteria", {}))) as { revision: number; effective: { overrideRevision: number | null } }
+    expect(read.revision).toBe(0)
+    expect(read.effective.overrideRevision).toBe(read.revision)
+  })
+
   it("refuses rig_filters_get for unknown equipment, as the real host does", () => {
     expect(() => handle("rig_filters_get", { equipmentId: "no-such-rig" })).toThrow(expect.objectContaining({ code: "not_found" }))
   })

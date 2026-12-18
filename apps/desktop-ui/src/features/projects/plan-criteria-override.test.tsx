@@ -28,7 +28,7 @@ const read = (project: boolean): ProjectPlanCriteria => ({
   projectId: P,
   override: { minAltitudeDeg: project ? 45 : null, darkness: null, moon: {}, minDurationMinutes: null },
   revision: project ? 2 : 0,
-  effective: { values: { ...LIBRARY, minAltitudeDeg: project ? 45 : 30 }, sources: sourcesOf(project), libraryRevision: 1, projectId: P, overrideRevision: project ? 2 : null },
+  effective: { values: { ...LIBRARY, minAltitudeDeg: project ? 45 : 30 }, sources: sourcesOf(project), libraryRevision: 1, projectId: P, overrideRevision: project ? 2 : 0 },
 })
 
 const summary: ProjectSummary = { id: P, name: "NGC 7000 HOO", lifecycle: "open", revision: 4, subjects: [], rigCount: 0, goalCount: 0 }
