@@ -31,11 +31,12 @@ use crate::project_groups::{
     group_folders, panel_name, place_sessions, require_distinct_folders, split_name, PlacementPlan,
     SessionToPlace,
 };
+use crate::rig::rig_field_of_view;
 use crate::{
-    AdmissionBasis, AdmissionRefusal, ExpectedSession, FramingEvidence, GroupKeywords, GroupName,
-    GroupOrigin, HeldFrame, LibraryError, OpticsSignature, PendingChange, Project, ProjectAdded,
-    ProjectDesired, ProjectGroup, ProjectInput, ProjectSuggestion, ProjectViewSettings,
-    ReferenceKind, Revision, SessionPlacement,
+    AdmissionBasis, AdmissionRefusal, ExpectedSession, FieldOfView, FramingEvidence, GroupKeywords,
+    GroupName, GroupOrigin, HeldFrame, LibraryError, OpticsSignature, PendingChange, Project,
+    ProjectAdded, ProjectDesired, ProjectGroup, ProjectInput, ProjectSuggestion,
+    ProjectViewSettings, ReferenceKind, Revision, SessionPlacement,
 };
 
 /// One session to add, at the admission basis the user saw (`None` takes
@@ -403,16 +404,42 @@ impl Library {
             .session_rig_version(add.session_id)
             .await?
             .map_or(UNKNOWN_OPTICS, |version| version.optics);
+        let field = self.rig_field(&optics).await?;
         let detail = catalog.session(add.session_id).await?;
         Ok(SessionToPlace {
             session_id: add.session_id,
             rig_id,
             rig_name: catalog.equipment(rig_id).await?.name,
             optics,
+            field,
             framing: detail.summary.session.framing.as_ref().map(FramingEvidence::from),
             expected: add.expected,
             target_id: add.target_id,
         })
+    }
+
+    /// The field of view of `optics` (PRJ-FR-31, PLAN-EQ-FR-05): its camera's
+    /// sensor at the telescope's focal length times the reducer's factor;
+    /// `None` when any is unknown. Placement and the picker measure coverage
+    /// on it.
+    pub(crate) async fn rig_field(
+        &self,
+        optics: &OpticsSignature,
+    ) -> Result<Option<FieldOfView>, LibraryError> {
+        let catalog = self.catalog();
+        let camera = match optics.camera_id {
+            Some(id) => match catalog.camera(id).await {
+                Ok(camera) => Some(camera),
+                Err(LibraryError::NotFound(_)) => None,
+                Err(error) => return Err(error),
+            },
+            None => None,
+        };
+        let reducer = match optics.reducer_id {
+            Some(id) => catalog.reducers().await?.into_iter().find(|reducer| reducer.id == id),
+            None => None,
+        };
+        Ok(rig_field_of_view(optics, camera.as_ref(), reducer.as_ref()))
     }
 
     /// The optics of the rig's latest version; unknown without one.

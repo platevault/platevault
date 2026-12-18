@@ -20,6 +20,7 @@ use platevault_core::project_groups::{
     group_folders, place_sessions, require_distinct_folders, PlacementPlan, SessionToPlace,
 };
 use platevault_core::projects::SessionToAdd;
+use platevault_core::rig::rig_field_of_view;
 use platevault_core::*;
 use uuid::Uuid;
 
@@ -452,6 +453,8 @@ fn to_place(
         rig_id: rig.0,
         rig_name: rig.1.into(),
         optics,
+        // The rig's field stands in as the framing's own.
+        field: framing.and_then(|framing| framing.field),
         framing,
         expected: None,
         target_id: Uuid::nil(),
@@ -564,13 +567,52 @@ fn sessions_group_by_the_coverage_setting() {
     assert_eq!(groups(&pair(4.9), &coverage(70.0)), 1, "a 70 % setting merges the 80 % pair");
     assert_eq!(groups(&pair(1.25), &coverage(97.0)), 2, "a 97 % setting splits the 95 % pair");
 
-    // Without a sky angle the field has no orientation: the limits decide.
+    // Without a sky angle the field has no orientation: the rule must hold
+    // at every orientation.
     let unoriented = |shift: f64| FramingEvidence { sky_angle_deg: None, ..small(shift) };
+    let pair_unoriented = |shift: f64| {
+        [
+            to_place(12, redcat, optics(250.0), Some(unoriented(0.0))),
+            to_place(13, redcat, optics(250.0), Some(unoriented(shift))),
+        ]
+    };
+    assert_eq!(groups(&pair_unoriented(4.9), &coverage(90.0)), 2, "80 % on the worst axis");
+    assert_eq!(groups(&pair_unoriented(1.25), &coverage(90.0)), 1, "95 % on the worst axis");
+
+    // Fields that cannot overlap at any orientation never join: two 0.6′
+    // squares 1.2′ apart, one rotation.
+    let tiny = |shift_arcmin: f64| FramingEvidence {
+        dec_deg: 44.3 + shift_arcmin / 60.0,
+        rotator_deg: Some(12.4),
+        sky_angle_deg: None,
+        field: Some(FieldOfView { width_deg: 0.6 / 60.0, height_deg: 0.6 / 60.0 }),
+        ..small(0.0)
+    };
     let sessions = [
-        to_place(12, redcat, optics(250.0), Some(unoriented(0.0))),
-        to_place(13, redcat, optics(250.0), Some(unoriented(4.9))),
+        to_place(20, redcat, optics(250.0), Some(tiny(0.0))),
+        to_place(21, redcat, optics(250.0), Some(tiny(1.2))),
     ];
-    assert_eq!(groups(&sessions, &coverage(90.0)), 1);
+    assert_eq!(groups(&sessions, &coverage(90.0)), 2, "no overlap at any orientation");
+
+    // Coverage is measured on the rig's field, not the one the framing
+    // recorded from its headers: a header reporting 3° would cover 98 % of
+    // the 4.9′ shift, the rig's 25′ field covers 80 %.
+    let header_field = |shift: f64| FramingEvidence {
+        field: Some(FieldOfView { width_deg: 3.0, height_deg: 3.0 }),
+        ..small(shift)
+    };
+    let rig_field = Some(FieldOfView { width_deg: 25.0 / 60.0, height_deg: 25.0 / 60.0 });
+    let sessions = [
+        SessionToPlace {
+            field: rig_field,
+            ..to_place(22, redcat, optics(250.0), Some(header_field(0.0)))
+        },
+        SessionToPlace {
+            field: rig_field,
+            ..to_place(23, redcat, optics(250.0), Some(header_field(4.9)))
+        },
+    ];
+    assert_eq!(groups(&sessions, &coverage(90.0)), 2, "the rig's field decides");
 
     // A session without pointing stays "Framing unknown" in its rig's group.
     let sessions = [
@@ -598,6 +640,47 @@ fn sessions_group_by_the_coverage_setting() {
         to_place(19, redcat, telescope(2), Some(small(0.0))),
     ];
     assert_eq!(groups(&sessions, &coverage(90.0)), 1);
+}
+
+/// PRJ-FR-31, PLAN-EQ-FR-05: a rig's field comes from its camera's sensor at
+/// the telescope's focal length times the reducer's factor, and is unknown
+/// when any of them is.
+#[test]
+fn the_rig_field_is_the_sensor_at_the_effective_focal_length() {
+    let camera = Camera {
+        id: Uuid::from_u128(5),
+        model: "ASI2600MM".into(),
+        alias: None,
+        no_darks: false,
+        no_bias: false,
+        color_kind: None,
+        pixel_size_um: Some(3.76),
+        sensor_width_px: Some(6248),
+        sensor_height_px: Some(4176),
+        revision: 0,
+    };
+    let reducer = Reducer { id: Uuid::from_u128(6), name: "0.8x".into(), factor: 0.8, revision: 0 };
+    let plain = OpticsSignature::new(Some(camera.id), None, Some(250.0), None).unwrap();
+    let reduced =
+        OpticsSignature::new(Some(camera.id), None, Some(250.0), Some(reducer.id)).unwrap();
+
+    let bare = rig_field_of_view(&plain, Some(&camera), None).unwrap();
+    let wide = rig_field_of_view(&reduced, Some(&camera), Some(&reducer)).unwrap();
+    let at_200 = rig_field_of_view(
+        &OpticsSignature::new(Some(camera.id), None, Some(200.0), None).unwrap(),
+        Some(&camera),
+        None,
+    )
+    .unwrap();
+    assert!((wide.width_deg - at_200.width_deg).abs() < 1e-9, "250 mm x 0.8 is 200 mm");
+    assert!(wide.width_deg > bare.width_deg, "a reducer widens the field");
+    assert!(
+        rig_field_of_view(&reduced, Some(&camera), None).is_none(),
+        "a named reducer is needed"
+    );
+    assert!(rig_field_of_view(&plain, None, None).is_none(), "no camera, no field");
+    let unsized_camera = Camera { sensor_width_px: None, ..camera.clone() };
+    assert!(rig_field_of_view(&plain, Some(&unsized_camera), None).is_none());
 }
 
 /// VSEL-AC-17, PRJ-FR-31: a Project of two subjects on one rig and optics

@@ -32,6 +32,8 @@ pub struct PickerSession {
     pub rig_name: String,
     /// The confirmed rig's field of view, when its equipment gives one.
     pub equipment_field: Option<FieldOfView>,
+    /// The optics' field of view, which coverage is measured on.
+    pub field: Option<FieldOfView>,
     pub optics: OpticsSignature,
     /// `None` for a session without pointing.
     pub framing: Option<FramingEvidence>,
@@ -86,8 +88,15 @@ fn row(
     session: PickerSession,
     margins: &FramingMargins,
 ) -> Result<PickerRow, LibraryError> {
-    let PickerSession { candidate, target_designation, rig_name, equipment_field, optics, framing } =
-        session;
+    let PickerSession {
+        candidate,
+        target_designation,
+        rig_name,
+        equipment_field,
+        field,
+        optics,
+        framing,
+    } = session;
     let plan = place_sessions(
         &project.groups,
         &[SessionToPlace {
@@ -96,6 +105,7 @@ fn row(
             rig_name: rig_name.clone(),
             optics,
             framing,
+            field,
             expected: None,
             target_id: candidate.target_id,
         }],
@@ -237,6 +247,7 @@ impl Library {
                     .designation,
                 rig_name: equipment.name.clone(),
                 equipment_field: field_of_view(&equipment),
+                field: self.rig_field(&optics).await?,
                 optics,
                 framing,
                 candidate,

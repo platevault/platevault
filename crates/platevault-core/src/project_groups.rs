@@ -32,8 +32,8 @@ use uuid::Uuid;
 use crate::grouping::framing_offset;
 use crate::layout::{folder_token, group_folder, name_key};
 use crate::{
-    AdmissionBasis, FramingEvidence, FramingMargins, GroupKeywords, GroupName, GroupOrigin,
-    LibraryError, OpticsSignature, ProjectDesired, ProjectGroup, SessionPlacement,
+    AdmissionBasis, FieldOfView, FramingEvidence, FramingMargins, GroupKeywords, GroupName,
+    GroupOrigin, LibraryError, OpticsSignature, ProjectDesired, ProjectGroup, SessionPlacement,
 };
 use targeting::matching::PANEL_OVERLAP_TOLERANCE_PERCENT;
 
@@ -49,6 +49,11 @@ pub struct SessionToPlace {
     pub optics: OpticsSignature,
     /// `None` for a session without pointing.
     pub framing: Option<FramingEvidence>,
+    /// The field of view of the rig version's optics (PLAN-EQ-FR-05): what
+    /// coverage is measured on, whatever field the framing's header recorded;
+    /// `None` when unknown, which leaves the centre and rotation limits to
+    /// decide.
+    pub field: Option<FieldOfView>,
     /// The basis the user reviewed, carried to the add.
     pub expected: Option<AdmissionBasis>,
     /// The Target the user saw the session on, carried to the add.
@@ -123,8 +128,10 @@ pub fn place_sessions(
                 && candidate.holds_only(session.target_id)
         };
         let joined = match &session.framing {
-            Some(framing) => nearest(candidates.iter().filter(fits), framing, margins)
-                .map(|group| (group, SessionPlacement::Framing)),
+            Some(framing) => {
+                nearest(candidates.iter().filter(fits), framing, session.field, margins)
+                    .map(|group| (group, SessionPlacement::Framing))
+            }
             None => candidates
                 .iter()
                 .find(fits)
@@ -187,12 +194,13 @@ fn same_optics(left: &OpticsSignature, right: &OpticsSignature) -> bool {
 fn nearest<'a>(
     groups: impl Iterator<Item = &'a Candidate>,
     framing: &FramingEvidence,
+    field: Option<FieldOfView>,
     margins: &FramingMargins,
 ) -> Option<Uuid> {
     let mut best: Option<(f64, Uuid)> = None;
     for group in groups {
         let Some(anchor) = &group.framing else { continue };
-        let Some(offset) = framing_offset(anchor, framing, margins) else { continue };
+        let Some(offset) = framing_offset(anchor, framing, field, margins) else { continue };
         if best.is_none_or(|(nearest, _)| offset < nearest) {
             best = Some((offset, group.id));
         }
@@ -458,7 +466,6 @@ pub(crate) fn framing_footprint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::FieldOfView;
     use target_match::{compare_footprints, FootprintProvenance, ImageParity, SkyFootprint};
 
     fn framing(dec_deg: f64) -> FramingEvidence {

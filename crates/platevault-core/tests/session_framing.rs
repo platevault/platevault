@@ -438,16 +438,36 @@ fn intake_splits_a_framing_the_fields_cover_by_less_than_the_setting() {
     );
 }
 
-/// Coverage needs a field on the sky: with ROTATANG alone (no sky angle) the
-/// centre and rotation limits decide, as before.
+/// Without a sky angle the fields have no orientation: they join only when
+/// the coverage holds at every orientation (a 4.9′ shift on a 25′ field covers
+/// 80 % on its worst axis, 1.25′ covers 95 %), and fields that cannot overlap
+/// at any orientation never join, however alike their rotation reads.
 #[test]
-fn without_a_sky_angle_the_centre_and_rotation_limits_decide() {
+fn without_a_sky_angle_fields_join_only_when_coverage_holds_at_every_orientation() {
+    let unoriented = |offset: f64| {
+        lights(&[
+            Shot::at(0).pixel_um(SMALL_PIXEL_UM),
+            Shot::at(1).pixel_um(SMALL_PIXEL_UM).offset(offset),
+        ])
+    };
+
+    assert_eq!(group(&unoriented(4.9)).sessions.len(), 2, "80 % at the worst orientation");
+    assert_eq!(group(&unoriented(1.25)).sessions.len(), 1, "95 % at the worst orientation");
+}
+
+/// 4 pixels of 10.9 µm behind 250 mm: a 0.6′ square field.
+const TINY_PIXEL_UM: f64 = 10.9;
+
+/// Two 0.6′ squares with centres 1.2′ apart and one ROTATANG cannot overlap at
+/// any orientation (their corner reach sums to under 0.85′): two sessions.
+#[test]
+fn disjoint_fields_without_a_sky_angle_are_two_framings() {
     let assets = lights(&[
-        Shot::at(0).pixel_um(SMALL_PIXEL_UM),
-        Shot::at(1).pixel_um(SMALL_PIXEL_UM).offset(4.9),
+        Shot::at(0).pixel_um(TINY_PIXEL_UM),
+        Shot::at(1).pixel_um(TINY_PIXEL_UM).offset(1.2),
     ]);
 
-    assert_eq!(group(&assets).sessions.len(), 1);
+    assert_eq!(group(&assets).sessions.len(), 2);
 }
 
 // ── Intake: real scans of a Captures location ────────────────────────────────
