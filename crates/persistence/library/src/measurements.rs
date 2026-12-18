@@ -271,6 +271,36 @@ impl Catalog {
         run: Uuid,
         record: &MeasurementRecord,
     ) -> Result<MeasurementRun> {
+        self.settle_record(run, record, false).await
+    }
+
+    /// [`Self::record_measurement`] for a record whose digest the measuring read
+    /// hashed from the very bytes it decoded (PIX-FR-01). In the same write
+    /// transaction that commits the record, that digest becomes the digest of
+    /// an asset that holds none, so the record reads Valid with no rehash and
+    /// no later step can bind a digest to bytes it did not hash. The digest is
+    /// stored as given, never rehashed or looked up. Nothing is bound for a
+    /// Retired asset, an asset that holds a digest or a pending rehash, a
+    /// fingerprint that changed since the read, or a source that no longer
+    /// matches its recorded handle; the record is then stored as by
+    /// [`Self::record_measurement`] and reads Stale until a rehash proves it.
+    ///
+    /// # Errors
+    /// As [`Self::record_measurement`].
+    pub async fn record_measured(
+        &self,
+        run: Uuid,
+        record: &MeasurementRecord,
+    ) -> Result<MeasurementRun> {
+        self.settle_record(run, record, true).await
+    }
+
+    async fn settle_record(
+        &self,
+        run: Uuid,
+        record: &MeasurementRecord,
+        bind: bool,
+    ) -> Result<MeasurementRun> {
         if record.run_id != run {
             return Err(LibraryError::InvalidInput(format!(
                 "measurement {} belongs to run {}, not {run}",
@@ -295,6 +325,9 @@ impl Catalog {
                 add_issue(conn, run, &issue(asset.id, RETIRED_ISSUE)).await?;
             } else if fingerprint_matches(&asset.fingerprint, &record.basis.fingerprint) {
                 store_record(conn, record).await?;
+                if bind {
+                    bind_measured_digest(conn, &asset, record).await?;
+                }
             } else {
                 add_issue(conn, run, &issue(asset.id, CHANGED_ISSUE)).await?;
             }
@@ -302,58 +335,6 @@ impl Catalog {
             load_run(conn, run).await?
         });
         Ok(run)
-    }
-
-    /// Bind the digest of a committed measurement to its asset when the asset
-    /// holds none, so the record reads Valid (PIX-FR-01). The measurement read
-    /// hashed every byte it decoded through the contained, handle-checked open;
-    /// that is a completed hash of the asset's current bytes. Nothing is bound
-    /// when the record is not the committed record of its asset, the asset holds
-    /// a digest or a pending rehash, its fingerprint changed since, or its
-    /// source no longer matches the fingerprint. Returns whether a digest was
-    /// bound. The only write outside the measurement tables.
-    ///
-    /// # Errors
-    /// `NotFound` for an unknown asset or location; `PersistenceFailure`.
-    pub async fn bind_measured_digest(&self, record: &MeasurementRecord) -> Result<bool> {
-        let Some(sha256) = record.basis.sha256() else {
-            return Ok(false);
-        };
-        Ok(write_txn!(self, |conn| {
-            let committed: Option<i64> = sqlx::query_scalar(
-                "SELECT 1 FROM measurement_records WHERE id = ?1 AND asset_id = ?2 \
-                 AND content_sha256 = ?3",
-            )
-            .bind(record.id.to_string())
-            .bind(record.asset_id.to_string())
-            .bind(sha256)
-            .fetch_optional(&mut *conn)
-            .await?;
-            let asset = load_asset(conn, record.asset_id).await?;
-            if committed.is_none()
-                || asset.fingerprint.content_sha256.is_some()
-                || asset.verification_pending
-                || asset.availability == Availability::Retired
-                || !fingerprint_matches(&asset.fingerprint, &record.basis.fingerprint)
-            {
-                return Ok(false);
-            }
-            let root = SourceRoot::new(load_location(conn, asset.location_id).await?)?;
-            require_unchanged_contained(
-                &root,
-                &asset.relative_path.relative_path()?,
-                &asset.fingerprint,
-            )?;
-            let mut fingerprint = asset.fingerprint.clone();
-            fingerprint.content_sha256 = Some(sha256.to_owned());
-            sqlx::query("UPDATE assets SET fingerprint = ?1, last_verified_at = ?2 WHERE id = ?3")
-                .bind(to_json(&fingerprint)?)
-                .bind(now()?)
-                .bind(asset.id.to_string())
-                .execute(&mut *conn)
-                .await?;
-            true
-        }))
     }
 
     /// Settle one queued frame with an issue: a source that was offline,
@@ -752,6 +733,39 @@ async fn add_issue(conn: &mut SqliteConnection, run: Uuid, issue: &RunIssue) -> 
     .await?;
     sqlx::query("UPDATE measurement_runs SET unavailable = unavailable + 1 WHERE id = ?1")
         .bind(run.to_string())
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Store the digest the measuring read hashed as the digest of an asset that
+/// holds none, in the transaction that commits the record. The caller's digest
+/// is stored as given; size and mtime only decide whether it may be bound at
+/// all, never that bytes are equal. Skips, and so leaves the record to read
+/// Stale, whenever the asset's observation or source handle no longer matches.
+async fn bind_measured_digest(
+    conn: &mut SqliteConnection,
+    asset: &Asset,
+    record: &MeasurementRecord,
+) -> Result<()> {
+    let Some(sha256) = record.basis.sha256() else {
+        return Ok(());
+    };
+    if asset.fingerprint.content_sha256.is_some() || asset.verification_pending {
+        return Ok(());
+    }
+    let root = SourceRoot::new(load_location(conn, asset.location_id).await?)?;
+    if require_unchanged_contained(&root, &asset.relative_path.relative_path()?, &asset.fingerprint)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let mut fingerprint = asset.fingerprint.clone();
+    fingerprint.content_sha256 = Some(sha256.to_owned());
+    sqlx::query("UPDATE assets SET fingerprint = ?1, last_verified_at = ?2 WHERE id = ?3")
+        .bind(to_json(&fingerprint)?)
+        .bind(now()?)
+        .bind(asset.id.to_string())
         .execute(&mut *conn)
         .await?;
     Ok(())

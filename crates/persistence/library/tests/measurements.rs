@@ -916,43 +916,53 @@ async fn earlier_records_stay_history_per_content_digest_and_read_valid_when_byt
     assert_eq!(records[0].validity, RecordValidity::Stale, "equal stats never read valid");
 }
 
-/// A measurement's own hash binds to an asset that holds no digest, so the
-/// record reads valid with no rehash. Nothing binds for a record that was
-/// never committed, for another digest, or while a rehash is pending.
+/// A measurement's own hash binds, in the transaction that commits its record,
+/// to an asset that holds no digest, so the record reads valid with no rehash.
+/// A record committed without the bind, an asset that holds a digest and an
+/// asset with a pending rehash bind nothing.
 #[tokio::test]
-async fn a_committed_measurement_binds_its_digest_to_an_unhashed_asset_once() {
+async fn a_measured_record_binds_its_stream_digest_to_an_unhashed_asset_once() {
     let mut ix = indexed().await;
     let id = [ix.assets[0].id];
     assert_eq!(ix.assets[0].fingerprint.content_sha256, None);
-    let run = ix.catalog.begin_measurement_run(&method(), &id, 0).await.unwrap();
     let sha = sha_of(&ix.path(0));
-    let measured = record(&ix.assets[0], run.operation_id, 1, &sha, false);
-    assert!(
-        !ix.catalog.bind_measured_digest(&measured).await.unwrap(),
-        "a record that is not committed binds nothing"
-    );
-    ix.catalog.record_measurement(run.operation_id, &measured).await.unwrap();
+
+    // Committed without the bind: recording alone proves nothing.
+    let run = ix.catalog.begin_measurement_run(&method(), &id, 0).await.unwrap();
+    let plain = record(&ix.assets[0], run.operation_id, 1, &sha, false);
+    ix.catalog.record_measurement(run.operation_id, &plain).await.unwrap();
     ix.catalog.finish_measurement_run(run.operation_id, RunState::Completed).await.unwrap();
+    ix.refresh().await;
+    assert_eq!(ix.assets[0].fingerprint.content_sha256, None);
     let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
     assert_eq!(records[0].validity, RecordValidity::Stale, "recording alone proves nothing");
 
-    assert!(ix.catalog.bind_measured_digest(&measured).await.unwrap());
+    // Committed with the stream digest: valid at once, bound exactly as given.
+    let run = ix.catalog.begin_measurement_run(&method(), &id, 0).await.unwrap();
+    let measured = record(&ix.assets[0], run.operation_id, 1, &sha, false);
+    ix.catalog.record_measured(run.operation_id, &measured).await.unwrap();
+    ix.catalog.finish_measurement_run(run.operation_id, RunState::Completed).await.unwrap();
     ix.refresh().await;
     assert_eq!(ix.assets[0].fingerprint.content_sha256.as_deref(), Some(sha.as_str()));
     let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
     assert_eq!(records[0].validity, RecordValidity::Valid);
-    assert!(
-        !ix.catalog.bind_measured_digest(&measured).await.unwrap(),
-        "an asset that holds a digest keeps it"
-    );
+
+    // An asset that holds a digest keeps it.
+    let run = ix.catalog.begin_measurement_run(&method(), &id, 0).await.unwrap();
+    let again = record(&ix.assets[0], run.operation_id, 1, &sha, false);
+    ix.catalog.record_measured(run.operation_id, &again).await.unwrap();
+    ix.catalog.finish_measurement_run(run.operation_id, RunState::Completed).await.unwrap();
+    ix.refresh().await;
+    assert_eq!(ix.assets[0].fingerprint.content_sha256.as_deref(), Some(sha.as_str()));
 
     // A pending rehash binds nothing: the stored digest may be of earlier bytes.
     let pending = [ix.assets[1].id];
+    set_pending(&ix, pending[0], true).await;
     let run = ix.catalog.begin_measurement_run(&method(), &pending, 0).await.unwrap();
     let other = record(&ix.assets[1], run.operation_id, 1, &sha_of(&ix.path(1)), false);
-    ix.catalog.record_measurement(run.operation_id, &other).await.unwrap();
-    set_pending(&ix, pending[0], true).await;
-    assert!(!ix.catalog.bind_measured_digest(&other).await.unwrap());
+    ix.catalog.record_measured(run.operation_id, &other).await.unwrap();
+    ix.refresh().await;
+    assert_eq!(ix.assets[1].fingerprint.content_sha256, None);
 }
 
 /// Mark `asset` rehash pending, as a rehash run does, keeping its digest.
@@ -1009,4 +1019,33 @@ async fn a_pending_rehash_proves_no_digest_for_validity_or_import() {
     assert_eq!(records[0].record.as_ref(), Some(&measured), "kept as history");
     assert_eq!(records[0].validity, RecordValidity::Stale);
     assert_eq!(candidate(ix.catalog.import_candidates(&id).await.unwrap()), None);
+}
+
+/// PIX-AC-10 (n2ikv fix2): a record committed from earlier bytes never reads
+/// valid once the bytes are rewritten in place under equal size and mtime. Size
+/// and mtime are only hints: the catalog offers no step that binds a digest to
+/// an asset after the commit, so no digest proves the rewritten bytes.
+#[tokio::test]
+async fn bytes_rewritten_in_place_after_a_measurement_never_read_valid() {
+    let mut ix = indexed().await;
+    let id = [ix.assets[0].id];
+    let original = std::fs::read(ix.path(0)).unwrap();
+    let modified = std::fs::metadata(ix.path(0)).unwrap().modified().unwrap();
+    let run = ix.catalog.begin_measurement_run(&method(), &id, 0).await.unwrap();
+    let measured = record(&ix.assets[0], run.operation_id, 1, &sha_of(&ix.path(0)), false);
+    ix.catalog.record_measurement(run.operation_id, &measured).await.unwrap();
+    let mut replaced = original.clone();
+    replaced[0] ^= 0x01;
+    rewrite_keeping_mtime(&ix, 0, &replaced, modified);
+    assert_ne!(sha_of(&ix.path(0)), measured.basis.sha256().unwrap());
+    ix.catalog.finish_measurement_run(run.operation_id, RunState::Completed).await.unwrap();
+    ix.refresh().await;
+    assert_eq!(ix.assets[0].fingerprint.content_sha256, None, "no digest was computed since");
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].validity, RecordValidity::Stale, "other bytes never read valid");
+
+    // A rehash of the rewritten bytes proves them: the record's digest differs.
+    ix.catalog.verify_digest(id[0], DiskProbe).await.unwrap();
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].validity, RecordValidity::Stale);
 }
