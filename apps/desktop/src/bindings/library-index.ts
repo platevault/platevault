@@ -28,6 +28,15 @@ export const commands = {
 	 */
 	libraryStartScan: (locationId: string) => typedError<ScanOperation, ErrorResponse>(__TAURI_INVOKE("library_start_scan", { locationId })),
 	/**
+	 *  Like [`library_start_scan`], and also read every frame that holds a bound
+	 *  digest, so a rewrite that kept its size, mtime and file id is found. It reads
+	 *  those files in full, so the user asks for it.
+	 * 
+	 *  # Errors
+	 *  As [`library_start_scan`].
+	 */
+	libraryStartContentVerifyScan: (locationId: string) => typedError<ScanOperation, ErrorResponse>(__TAURI_INVOKE("library_start_content_verify_scan", { locationId })),
+	/**
 	 *  Durable counts, scopes, per-item issues and state of one scan.
 	 * 
 	 *  # Errors
@@ -11323,8 +11332,9 @@ export type ScanProgress = {
 	duplicatesVerified?: number,
 	/**
 	 *  Decided frames, and copies carrying a decided copy's digest, this scan
-	 *  set out to rehash (D19). A scan resuming an interrupted rehash counts
-	 *  only the remaining files (LIB-FR-19).
+	 *  set out to rehash (D19), less those it ends Trashed or Missing
+	 *  (LIB-FR-18). A scan resuming an interrupted rehash counts only the
+	 *  remaining files (LIB-FR-19).
 	 */
 	rehashTotal?: number,
 	/**  Of those, the rehashes this scan completed so far. */

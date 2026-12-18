@@ -2323,6 +2323,7 @@
   "location_folder_unchanged": "Pasta não alterada",
   "location_remap_saved": "Remapeamento salvo",
   "location_rescan": "Reescanear",
+  "location_verify_content": "Verificar conteúdo",
   "location_choose_again": "Escolher de novo",
   "settings_locate_named": "Localizar {name}",
   "location_choose_folder_for": "Escolher pasta para {name}",
@@ -2693,6 +2694,7 @@
   "location_unread_folders_since": "Pastas que nenhuma varredura leu desde que falharam",
   "location_scan_history_capped": "Resultados de varreduras mais antigas não verificados: só as {n} varreduras mais recentes foram lidas, então uma pasta que falhou antes pode não aparecer aqui. Um Reescanear concluído verifica todas as pastas.",
   "location_scan_status_running": "Escaneando {name}: {found} encontrados, {read} lidos",
+  "location_scan_status_hashing": "Escaneando {name}: {found} encontrados, {read} lidos, {hashed} de {total} verificados",
   "location_scan_status_completed": "{name}: varredura concluída",
   "location_scan_status_partial": [
     {
