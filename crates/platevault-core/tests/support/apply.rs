@@ -331,7 +331,13 @@ pub struct World {
 
 /// The world with the Ha and OIII sessions held, the View in `mode`.
 pub async fn world(mode: ViewMode) -> World {
-    let world = catalogued(mode).await;
+    world_at(mode, Path::new("Astro-T7/Calibration")).await
+}
+
+/// The world with the Calibration location at `calibration` under the
+/// temporary folder, which may be a name that isn't valid text.
+pub async fn world_at(mode: ViewMode, calibration: &Path) -> World {
+    let world = catalogued_at(mode, calibration).await;
     world.hold(HA[0]).await;
     world.hold(OIII[0]).await;
     world
@@ -339,19 +345,27 @@ pub async fn world(mode: ViewMode) -> World {
 
 /// The world with no session held yet.
 pub async fn catalogued(mode: ViewMode) -> World {
+    catalogued_at(mode, Path::new("Astro-T7/Calibration")).await
+}
+
+async fn catalogued_at(mode: ViewMode, calibration: &Path) -> World {
     let temp = tempfile::tempdir().unwrap();
     let db = temp.path().join("library.sqlite");
     let library = Library::open(&db, None).await.unwrap();
     let mut locations = Vec::new();
     for (name, role) in [
-        ("Astro-T7/Captures", LocationRole::Captures),
-        ("Astro-T7/Calibration", LocationRole::Calibration),
+        (Path::new("Astro-T7/Captures"), LocationRole::Captures),
+        (calibration, LocationRole::Calibration),
     ] {
         let root = temp.path().join(name);
         fs::create_dir_all(&root).unwrap();
         let root = fs::canonicalize(root).unwrap();
         let location = library
-            .register_location(NativePath::from_path(&root), name.into(), role)
+            .register_location(
+                NativePath::from_path(&root),
+                name.to_string_lossy().into_owned(),
+                role,
+            )
             .await
             .unwrap();
         locations.push((location, root));

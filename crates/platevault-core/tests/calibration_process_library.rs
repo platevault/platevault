@@ -51,7 +51,11 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
-    let world = apply_support::world(ViewMode::Symlinks).await;
+    fixture_at(Path::new("Astro-T7/Calibration")).await
+}
+
+async fn fixture_at(calibration: &Path) -> Fixture {
+    let world = apply_support::world_at(ViewMode::Symlinks, calibration).await;
     // The fixture's masters are 4×4; the raws' catalog evidence says so too.
     world
         .sql("UPDATE assets SET effective = json_set(effective, '$.width', 4, '$.height', 4)", &[])
@@ -733,6 +737,30 @@ async fn any_application_is_handed_the_original_raws() {
         assert!(originals.contains(path), "a copy was handed over: {}", path.display());
     }
     assert_eq!(fs::read_dir(&launch.view).unwrap().count(), 0, "no staging copy is made");
+}
+
+/// A raw frame under a parent folder whose name isn't valid text is still
+/// handed to the application, as the exact native path.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_raw_under_a_non_utf8_parent_is_handed_over_unchanged() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let parent = std::ffi::OsStr::from_bytes(b"capture-\xff");
+    let fx = fixture_at(&Path::new("Astro-T7").join(parent).join("Calibration")).await;
+    let originals = fx.raw_darks();
+    assert!(originals.iter().all(|path| path.to_str().is_none()), "the fixture is not UTF-8");
+    fx.stack().await;
+    let launch = fx.launcher.0.lock().unwrap()[0].clone();
+    for raw in &originals {
+        assert!(
+            launch.args.iter().any(|arg| Path::new(arg) == raw),
+            "{} is handed over: {:?}",
+            raw.display(),
+            launch.args
+        );
+    }
+    assert!(fx.raws_in_place(), "no raw moved");
 }
 
 /// Review 4, blocker 4: Import resumed after its file reached the

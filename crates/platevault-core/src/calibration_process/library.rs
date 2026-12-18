@@ -9,6 +9,7 @@
 //! session's frames stay in place. No code here moves a raw frame.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -630,17 +631,12 @@ impl ProcessEffects for Effects<'_> {
         let folder = process.output_folder.as_ref().map(NativePath::to_path_buf).transpose()?;
         let folder = folder.unwrap_or_default();
         // The application the user chose reads the raw frames where they are.
-        let mut inputs = Vec::with_capacity(process.raws_frozen.len());
+        // Each path goes to the OS as it is: a folder or file name that isn't
+        // valid text must not stop the handoff.
+        let mut inputs: Vec<OsString> = Vec::with_capacity(process.raws_frozen.len());
         for raw in &process.raws_frozen {
             let path = raw.root.to_path_buf()?.join(raw.relative_path.to_path_buf()?);
-            // shortcut: arguments carry UTF-8 paths only; a non-UTF-8 raw path
-            // refuses Stack until profiles take a file list.
-            let Some(path) = path.to_str() else {
-                return Err(
-                    LibraryError::invalid_field("raws", "a raw frame's path is not UTF-8").into()
-                );
-            };
-            inputs.push(path.to_owned());
+            inputs.push(path.into_os_string());
         }
         let output = folder.to_str().map(ToOwned::to_owned).ok_or_else(|| {
             LibraryError::invalid_field("outputFolder", "the output folder is not UTF-8")
@@ -654,7 +650,8 @@ impl ProcessEffects for Effects<'_> {
         .await?;
         let refusal = match prepared {
             Ok(()) => {
-                let mut args = profile.launch_args(&output);
+                let mut args: Vec<OsString> =
+                    profile.launch_args(&output).into_iter().map(OsString::from).collect();
                 args.extend(inputs);
                 let launch = ViewLaunch {
                     profile_id,

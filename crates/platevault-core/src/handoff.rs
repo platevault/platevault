@@ -12,6 +12,7 @@
 //! no Project state, so a failed launch leaves the Project as it was.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -35,8 +36,9 @@ use crate::{
 pub struct ViewLaunch {
     pub profile_id: Uuid,
     pub executable: PathBuf,
-    /// One entry per launch argument, `{view}` already replaced.
-    pub args: Vec<String>,
+    /// One entry per launch argument, `{view}` already replaced. Native
+    /// strings, so a path that isn't valid text reaches the application as is.
+    pub args: Vec<OsString>,
     pub view: PathBuf,
     /// The folder the application starts in: Siril's working sets in
     /// `Processing/Siril/`, so it never writes into `View/` (PREP-FR-07);
@@ -267,7 +269,16 @@ impl Library {
         }
         self.catalog().clear_view_drift(project_id, installed.generation).await?;
         let args = view_args(&profile, &view).map_err(|error| error.concerning(project_id))?;
-        Ok((ViewLaunch { profile_id: profile.id, executable, args, view, working }, stamp))
+        Ok((
+            ViewLaunch {
+                profile_id: profile.id,
+                executable,
+                args: args.into_iter().map(OsString::from).collect(),
+                view,
+                working,
+            },
+            stamp,
+        ))
     }
 
     /// Verify the applied View, then hand it to the profile's application.
