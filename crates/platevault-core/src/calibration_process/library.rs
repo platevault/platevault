@@ -1670,10 +1670,12 @@ fn header_kind(metadata: &CaptureMetadata) -> Option<InputKind> {
 /// registered for them, a header kind, a stack count equal to the frames
 /// handed over and every matching value known (astro_plan-pq6ad, findings
 /// 1, 2 and 4). A count or unknown value the user may confirm. The other
-/// blockers cannot be confirmed away: `NotRegistered` and `NoHandedRaws`
-/// clear once the process stacks and registers (CAL-FR-27,
-/// `specs/068-calibration-inputs/spec.md:106`); on an already registered
-/// process there is no re-Stack, so its raws stay in place.
+/// blockers cannot be confirmed away. `NoHandedRaws` clears once Stack
+/// freezes a raw frame. `NotRegistered` clears only with a registered
+/// master and Raws Done: Raws runs only after Register is done (CAL-FR-27,
+/// `specs/068-calibration-inputs/spec.md:106`), so a read between the two
+/// saves still reports it. On an already registered process there is no
+/// re-Stack, so its raws stay in place.
 fn retirement(process: &CalibrationProcess) -> RawsRetirement {
     let block = |block, field, confirmable| RetirementBlocker { block, field, confirmable };
     let handed = u32::try_from(process.raws_frozen.len()).unwrap_or(u32::MAX);

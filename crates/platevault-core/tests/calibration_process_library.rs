@@ -1994,26 +1994,48 @@ async fn a_process_registered_without_a_header_kind_is_held_for_good() {
     assert!(fx.raws_untouched(), "the read and the refused Stack move no raw");
 }
 
-/// Review r2: blockers read before Stack and Register are not permanent.
-/// The same process, once it has stacked and registered a master, reports
-/// neither of them.
+/// Review r2 and r4: the blockers read before Stack and Register clear as
+/// one process steps through its states. `NoHandedRaws` clears at Stack;
+/// `NotRegistered` clears only once the master is registered and Raws is
+/// Done (CAL-FR-27). One fixture and one process id throughout.
 #[tokio::test]
 async fn pre_registration_blockers_clear_on_registration() {
-    let before = fixture().await;
-    let process = before.dark_process().await;
-    let (_, rows) = blockers_of(&before, process.id).await;
-    assert!(rows.contains(&(RetirementBlock::NotRegistered, None, false)), "{rows:?}");
-    assert!(rows.contains(&(RetirementBlock::NoHandedRaws, None, false)), "{rows:?}");
-    let stacked = before.stack().await;
-    assert_eq!(stacked.id, process.id, "the same process goes on to Stack");
-    let (read, rows) = blockers_of(&before, stacked.id).await;
+    let fx = fixture().await;
+    let has = |rows: &[(RetirementBlock, Option<EvidenceField>, bool)], block| {
+        rows.iter().any(|row| row.0 == block)
+    };
+    // Not registered: both blockers hold.
+    let id = fx.dark_process().await.id;
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert!(has(&rows, RetirementBlock::NotRegistered), "{rows:?}");
+    assert!(has(&rows, RetirementBlock::NoHandedRaws), "{rows:?}");
+    // Stacked: the hand-off is known, no master yet.
+    assert_eq!(fx.stack().await.id, id, "the same process goes on to Stack");
+    let (read, rows) = blockers_of(&fx, id).await;
     assert_eq!(read.handed, 2);
-    assert!(!rows.iter().any(|row| row.0 == RetirementBlock::NoHandedRaws), "{rows:?}");
-    let after = fixture().await;
-    let id = registered_dark(&after, "master_dark_300s.fits", &DARK_MASTER).await;
-    let (_, rows) = blockers_of(&after, id).await;
-    assert!(!rows.iter().any(|row| row.0 == RetirementBlock::NotRegistered), "{rows:?}");
-    assert!(!rows.iter().any(|row| row.0 == RetirementBlock::NoHandedRaws), "{rows:?}");
+    assert!(!has(&rows, RetirementBlock::NoHandedRaws), "{rows:?}");
+    assert!(has(&rows, RetirementBlock::NotRegistered), "{rows:?}");
+    // Registered, Raws not Done (the runner saves Register Done, then Raws
+    // Running, then Raws Done): still blocked.
+    fx.write_master().await;
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let catalog = fx.library().catalog();
+    let mut process = catalog.calibration_process(id).await.unwrap();
+    assert_eq!(process.steps.register.state, StepState::Done, "{:?}", process.steps);
+    assert_eq!(process.steps.raws.state, StepState::Done, "{:?}", process.steps);
+    assert!(process.master_id.is_some());
+    process.steps.raws = StepRecord { state: StepState::Running, ..StepRecord::todo() };
+    catalog.save_calibration_process(&mut process).await.unwrap();
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert!(has(&rows, RetirementBlock::NotRegistered), "{rows:?}");
+    assert!(!has(&rows, RetirementBlock::NoHandedRaws), "{rows:?}");
+    // The watch finishes Raws on the same process: both blockers clear.
+    fx.library().calibration_watch(&fx.host, true).await.unwrap();
+    let done = catalog.calibration_process(id).await.unwrap();
+    assert_eq!(done.steps.raws.state, StepState::Done, "{:?}", done.steps);
+    let (_, rows) = blockers_of(&fx, id).await;
+    assert!(!has(&rows, RetirementBlock::NotRegistered), "{rows:?}");
+    assert!(!has(&rows, RetirementBlock::NoHandedRaws), "{rows:?}");
 }
 
 /// A process still stacking has no registered master, no header kind and

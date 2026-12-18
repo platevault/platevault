@@ -10652,10 +10652,14 @@ export type RetirementBlocker = {
 	field: EvidenceField | null,
 	/**
 	 *  Whether the user's explicit confirmation clears it. `false` means
-	 *  confirmation cannot clear it, not that nothing can. `NotRegistered`
-	 *  and `NoHandedRaws` read before Stack and Register clear once the
-	 *  process stacks and registers its master (CAL-FR-27, Raws runs only
-	 *  after Register is done; `specs/068-calibration-inputs/spec.md:106`).
+	 *  confirmation cannot clear it, not that nothing can. The two
+	 *  pre-registration blockers clear on different conditions:
+	 *  `NoHandedRaws` clears once Stack has frozen at least one raw frame;
+	 *  `NotRegistered` clears only when the process has a registered master
+	 *  (Register Done) and its Raws step is Done. Raws runs only after
+	 *  Register is done (CAL-FR-27, `specs/068-calibration-inputs/spec.md:106`;
+	 *  the steps are CAL-FR-26, `spec.md:105`), so a read between Register
+	 *  finishing and Raws finishing still reports `NotRegistered`.
 	 *  Only on an already registered process is there no re-Stack, since a
 	 *  registered process refuses a new Stack and its raw frames stay where
 	 *  they are. One registered before Detect recorded `headerKind` reads
