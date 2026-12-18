@@ -249,7 +249,7 @@ fi
 # selector must not stop it, which `!cancelled()` provides.
 lint_if() {
   python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml frontend="$1" draft="$2" \
-    changes_result="$3" | awk -F'\t' '$1 == "frontend-lint" {print $2}'
+    changes_result="$3" "result.select-runner-light=$4" | awk -F'\t' '$1 == "frontend-lint" {print $2}'
 }
 lint_case() {
   local name="$1" want="$2" got
@@ -262,11 +262,13 @@ lint_case() {
     fail=1
   fi
 }
-lint_case "frontend changes" true true false success
-lint_case "draft" false true true success
-lint_case "change detection failed" false true false failure
-lint_case "change detection skipped" false true false skipped
-lint_case "no frontend changes" false false false success
+lint_case "selector succeeded" true true false success success
+lint_case "selector failed" true true false success failure
+lint_case "selector skipped" true true false success skipped
+lint_case "draft" false true true success skipped
+lint_case "change detection failed" false true false failure success
+lint_case "change detection skipped" false true false skipped skipped
+lint_case "no frontend changes" false false false success success
 
 # gate-if-eval.py strips a leading `!cancelled() &&` and nothing else.
 eval_dir=$(mktemp -d)
@@ -375,9 +377,16 @@ routing_mutant "guard removed from rust-selection if:, comment kept" rust-select
 # Same on a routed job, with a new comment naming the guard above the `if:`.
 routing_mutant "guard replaced by a comment on rust-tests" rust-tests \
   're.sub(r"(?ms)^(    if: >-\n.*?)!cancelled\(\)", r"    # !cancelled() is not here\n\1true", body, count=1)'
+# A required aggregate with a block-list `needs:` loses `if: always()`: its selector
+# ancestor is several entries deep in the list.
+routing_mutant "always() removed from the integration gate" integration \
+  're.sub(r"(?m)^    if: always\(\)\n", "", body, count=1)'
 # A routed job loses its `if:` altogether.
 routing_mutant "if: removed from a routed job" rust-tests \
   're.sub(r"(?ms)^    if: .*?(?=^    [a-z-]+:)", "", body, count=1)'
+# The fallback names the pool instead of a hosted runner.
+routing_mutant "fallback label is the pool" rust-tests \
+  're.sub(r"\x27\"ubuntu-latest\"\x27", "\x27\"self-hosted\"\x27", body, count=1)'
 # A routed job loses the hosted default.
 routing_mutant "hosted default removed" rust-tests \
   're.sub(r"\s*\|\|\s*\x27\"[^\"]+\"\x27", "", body, count=1)'
