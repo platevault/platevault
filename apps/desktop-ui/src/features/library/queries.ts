@@ -33,6 +33,13 @@ export const filterCountsQuery = () => libraryQuery("librarySessionFilterCounts"
 /** One page of the Sessions read, `offset` sessions in. */
 export const sessionsPageQuery = (filter: SessionFilter | null, offset: number) => libraryQuery("libraryListSessions", null, false, filter, offset, SESSION_PAGE)
 export const sessionsQuery = (filter: SessionFilter | null) => sessionsPageQuery(filter, 0)
+/** Every session of `filter`, all pages: the Calibration master detail lists every session to assign to. */
+export const allSessionsQuery = (filter: SessionFilter | null) =>
+  queryOptions({
+    // A limit of MAX_SAFE_INTEGER keys "every page" apart from the first-page read.
+    queryKey: libraryKey("libraryListSessions", null, false, filter, 0, Number.MAX_SAFE_INTEGER),
+    queryFn: () => readAllPages((offset) => data(library.libraryListSessions(null, false, filter, offset, SESSION_PAGE))),
+  })
 /** What one Sessions browse read narrows, sorts and groups by: everything but the page (EQB-FR-03). */
 export type SessionsBrowse = Omit<SessionBrowseQuery, "after" | "limit">
 /** The Sessions page's one read (EQB-FR-16): its first page, the matched-set total, group totals and every facet count. */
