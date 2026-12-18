@@ -66,10 +66,12 @@ pub fn source_revision_set_digest(revision_ids: &[String]) -> String {
 ///
 /// - `relation_proposal.not_found`, `relation_proposal.not_pending`.
 /// - `concurrency.stale_revision` for another `expectedProposalRevision`.
-/// - `relation_proposal.stale` when the source digest differs, a source
-///   revision is no longer the group's accepted head (a `panel_group` ref),
-///   or a referenced session's metadata-resolution head moved since the
-///   proposal was written (a `session` ref).
+/// - `relation_proposal.stale` when the source digest differs, a source or
+///   donor revision is no longer its group's accepted head (a `panel_group`
+///   ref), the representative the revision would keep is not the stamped
+///   one, or a basis session's metadata- or equipment-resolution head moved
+///   since the proposal was written (a `session` ref). The basis is listed in
+///   the freshness model of [`crate::proposal_preconditions`].
 /// - `relation_proposal.invalid_membership` when the scope does not name the
 ///   group's target, a session is outside the scope, a session is already in
 ///   an active group that the proposal does not retire, a moving group keeps
@@ -145,6 +147,8 @@ struct Plan<'a> {
     head: PanelGroupRevisionRow,
     /// The accepted membership, in order.
     members: Vec<i64>,
+    /// The stamped kept representative of the accepted revision.
+    representative: i64,
     /// `(group row, head generation)` of every group this proposal retires.
     moving: Vec<(i64, i64)>,
 }
@@ -240,7 +244,10 @@ async fn preconditions<'a>(
         &scoped,
     ));
 
-    // Every referenced session keeps the evidence revision the proposal used.
+    // Every donor group keeps the head stamped when the proposal was written.
+    guard!(pre::donor_heads(conn, proposal_id, &inputs.lineage, &inputs.donor_revisions).await?);
+
+    // Every basis session keeps the evidence revision the proposal used.
     let mut referenced = inputs.subject_sessions.clone();
     for member in &inputs.member_sessions {
         if !referenced.iter().any(|(row, _)| row == &member.0) {
@@ -305,6 +312,15 @@ async fn preconditions<'a>(
         }
     }
     guard!(pre::no_supersession_pair(conn, proposal_id, &members).await?);
+    let representative = if members.contains(&head.representative_session_row_id) {
+        head.representative_session_row_id
+    } else {
+        *members.first().ok_or_else(|| internal("empty panel revision"))?
+    };
+    guard!(
+        pre::kept_representative(conn, proposal_id, &inputs.session_evidence, representative)
+            .await?
+    );
 
     for (holder, _) in &moving {
         if panels::lineage_cycle_exists(conn, *holder, group.row_id).await.map_err(storage)? {
@@ -317,7 +333,7 @@ async fn preconditions<'a>(
                 })));
         }
     }
-    Ok(Ok(Plan { inputs, expected, group, head, members, moving }))
+    Ok(Ok(Plan { inputs, expected, group, head, members, representative, moving }))
 }
 
 /// Check [`preconditions`] and apply the proposal. The outer `Err` rolls back
@@ -336,7 +352,7 @@ async fn apply(
         Ok(plan) => plan,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    let Plan { inputs, expected, group, head, members, moving } = plan;
+    let Plan { inputs, expected, group, head, members, representative, moving } = plan;
     let proposal_id = request.proposal_id.as_str();
 
     // ── Writes ───────────────────────────────────────────────────────────────
@@ -346,11 +362,6 @@ async fn apply(
         .enumerate()
         .map(|(i, row)| (*row, i64::try_from(i).unwrap_or(i64::MAX)))
         .collect();
-    let representative = if members.contains(&head.representative_session_row_id) {
-        head.representative_session_row_id
-    } else {
-        *members.first().ok_or_else(|| internal("empty panel revision"))?
-    };
     let revision_public_id = uuid_v7();
     let new_revision = panels::append_panel_revision(
         conn,

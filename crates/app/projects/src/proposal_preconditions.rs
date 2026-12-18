@@ -13,6 +13,31 @@
 //! The guards that read return `Result<Result<T, ContractError>, ContractError>`
 //! like the commands: the outer `Err` is a storage failure (rolls back), the
 //! inner `Err` a refusal to record.
+//!
+//! ## Freshness model (FR-048)
+//!
+//! A panel proposal's equipment evidence compares sessions; it depends on
+//! these facts, which `relation_proposal.manual.create` stamps and
+//! `relation_proposal.accept` rechecks inside its `BEGIN IMMEDIATE`
+//! transaction before any write:
+//!
+//! | Fact | Stamped as | Refusal at accept |
+//! | --- | --- | --- |
+//! | each source panel revision | `proposal_panel_revision_input` | [`source_head`]: `relation_proposal.stale`, `panel_group` ref |
+//! | each donor group's head (a lineage predecessor the accept retires) | `proposal_donor_revision` | [`donor_heads`]: `relation_proposal.stale`, `panel_group` ref |
+//! | the kept source representative | `proposal_session_evidence`, role `kept_representative` | [`kept_representative`]: `relation_proposal.stale`, `session` ref |
+//! | the metadata- and equipment-resolution heads of the kept representative, every proposed member, every subject, every other source member and every donor member | `proposal_session_evidence` | [`session_evidence`]: `relation_proposal.stale`, `session` ref |
+//!
+//! Adding or removing a member of a source or donor group, or changing its
+//! representative, writes a new head revision; a session's equipment or
+//! metadata change moves its resolution head. Each edit between create and
+//! accept therefore moves one stamped fact.
+//!
+//! Create itself guards the time between measurement and submission:
+//! [`equipment_claim`] refuses an `equipment: compatible` claim that the
+//! current resolutions of the sessions the accepted revision holds contradict,
+//! as [`settings_revision`] refuses evidence measured under other settings
+//! (`sessions-groups-proposals.md:663-669`).
 
 use contracts_core::error_code::ErrorCode;
 use contracts_core::sessions::heterogeneity::shared::ContractRange;
@@ -125,6 +150,48 @@ pub fn rotation_ranges(
     Ok(stored)
 }
 
+/// Guard: an `equipment: compatible` claim holds for the current accepted
+/// equipment resolutions of `reference` (the kept representative, or the
+/// first member when the kind keeps none) and every other session the
+/// accepted revision holds (`compared`: the proposed members and, for
+/// `panel_add`, the kept source members): each has a head
+/// with a camera, an optical profile and a focal length, all equal to the
+/// reference's, and none is `red`. Refuses with `validation.request_invalid`
+/// on `evidence.equipment`.
+///
+/// shortcut: compatibility is exact equality of camera, optical profile and
+/// focal length; a tolerance belongs in the matching settings once they
+/// carry one.
+pub async fn equipment_claim(
+    conn: &mut SqliteConnection,
+    reference: i64,
+    members: &[i64],
+) -> Checked<()> {
+    let contradicted = || Ok(Err(invalid("evidence.equipment", "contradicts_current_equipment")));
+    let Some(basis) = w::session_equipment_facts(conn, reference).await.map_err(storage)? else {
+        return contradicted();
+    };
+    if basis.camera_row_id.is_none()
+        || basis.optical_profile_row_id.is_none()
+        || basis.focal_length_um.is_none()
+        || basis.comparison_severity == "red"
+    {
+        return contradicted();
+    }
+    for member in members {
+        let facts = w::session_equipment_facts(conn, *member).await.map_err(storage)?;
+        let Some(facts) = facts else { return contradicted() };
+        if facts.camera_row_id != basis.camera_row_id
+            || facts.optical_profile_row_id != basis.optical_profile_row_id
+            || facts.focal_length_um != basis.focal_length_um
+            || facts.comparison_severity == "red"
+        {
+            return contradicted();
+        }
+    }
+    Ok(Ok(()))
+}
+
 // ── Both commands ────────────────────────────────────────────────────────────
 
 /// The target scope a proposal declares.
@@ -195,21 +262,70 @@ pub async fn source_head(
     Ok(Ok((group, head)))
 }
 
-/// Guard (FR-048): every referenced session keeps the metadata- and
+/// Guard (FR-048): every donor group (a lineage predecessor) is active and
+/// keeps the head revision stamped when the proposal was written; a donor
+/// with no stamp is stale too.
+pub async fn donor_heads(
+    conn: &mut SqliteConnection,
+    proposal_id: &str,
+    lineage: &[(i64, i64)],
+    stamped: &[(i64, i64)],
+) -> Checked<()> {
+    let mut refs = Vec::new();
+    for (donor, _) in lineage {
+        let (group, head) = panels::fetch_panel_group_head(conn, *donor).await.map_err(storage)?;
+        let kept = stamped.iter().any(|(g, r)| g == donor && *r == head.row_id);
+        if group.status != "active" || !kept {
+            refs.push(panel_ref(&group, &head));
+        }
+    }
+    if refs.is_empty() {
+        Ok(Ok(()))
+    } else {
+        Ok(Err(stale(proposal_id, &refs)))
+    }
+}
+
+/// Guard (FR-048): the representative the accepted revision keeps is the
+/// one stamped `kept_representative` when the proposal was written.
+pub async fn kept_representative(
+    conn: &mut SqliteConnection,
+    proposal_id: &str,
+    stamped: &[w::SessionStamp],
+    chosen: i64,
+) -> Checked<()> {
+    if stamped.iter().any(|s| s.basis_role == "kept_representative" && s.session_row_id == chosen) {
+        return Ok(Ok(()));
+    }
+    let id = w::session_public_id(conn, chosen).await.map_err(storage)?;
+    Ok(Err(stale(proposal_id, &[json!({ "entityType": "session", "entityId": id })])))
+}
+
+/// Guard (FR-048): every basis session keeps the metadata- and
 /// equipment-resolution heads stamped when the proposal was written. A
-/// session with no stamp is stale too. The stale ref carries the revision of
-/// the head that moved, metadata first.
+/// referenced session with no stamp is stale too. The stale ref carries the
+/// revision of the head that moved, metadata first.
 pub async fn session_evidence(
     conn: &mut SqliteConnection,
     proposal_id: &str,
-    sessions: &[(i64, String)],
-    stamped: &[(i64, Option<i64>, Option<i64>)],
+    referenced: &[(i64, String)],
+    stamped: &[w::SessionStamp],
 ) -> Checked<()> {
+    let mut sessions: Vec<(i64, &str)> =
+        stamped.iter().map(|s| (s.session_row_id, s.session_public_id.as_str())).collect();
+    for (row, id) in referenced {
+        if !sessions.iter().any(|(r, _)| r == row) {
+            sessions.push((*row, id.as_str()));
+        }
+    }
     let mut refs = Vec::new();
     for (row, id) in sessions {
-        let metadata = w::session_resolution_head(conn, *row).await.map_err(storage)?;
-        let equipment = w::session_equipment_head(conn, *row).await.map_err(storage)?;
-        let stamp = stamped.iter().find(|(s, _, _)| s == row).map(|(_, m, e)| (*m, *e));
+        let metadata = w::session_resolution_head(conn, row).await.map_err(storage)?;
+        let equipment = w::session_equipment_head(conn, row).await.map_err(storage)?;
+        let stamp = stamped
+            .iter()
+            .find(|s| s.session_row_id == row)
+            .map(|s| (s.resolution_row_id, s.equipment_resolution_row_id));
         let revision = match stamp {
             Some((m, e)) if m == metadata && e == equipment => continue,
             Some((m, _)) if m == metadata => match equipment {

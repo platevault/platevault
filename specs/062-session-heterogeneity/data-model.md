@@ -959,6 +959,14 @@ the scope's targets are its `proposal_target_scope` rows and the disclosed
 missing codes are its envelope's `relation_evidence_missing_code` rows. A
 proposal with no envelope is neither listed nor queryable.
 
+`proposal_session_evidence` stamps the metadata- and equipment-resolution
+heads of every session a panel proposal's evidence depends on, with its
+`basis_role`: the kept source representative, the proposed members, the
+subjects, the other source members and the donor members.
+`proposal_donor_revision` stamps the head revision of each donor group.
+Acceptance refuses with `relation_proposal.stale` when any stamped head
+moved or the representative it would keep is not the stamped one.
+
 ### `relation_decision_snapshot`
 
 Acceptance, rejection, and correction create one immutable decision snapshot

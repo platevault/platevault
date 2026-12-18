@@ -441,31 +441,105 @@ pub async fn equipment_resolution_revision(
     .await?)
 }
 
-/// Stamp the metadata- and equipment-resolution heads each referenced
-/// session has now.
+/// Why a session is in a proposal's equipment basis, as stored in
+/// `proposal_session_evidence.basis_role`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BasisRole {
+    KeptRepresentative,
+    Member,
+    Subject,
+    SourceMember,
+    DonorMember,
+}
+
+impl BasisRole {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::KeptRepresentative => "kept_representative",
+            Self::Member => "member",
+            Self::Subject => "subject",
+            Self::SourceMember => "source_member",
+            Self::DonorMember => "donor_member",
+        }
+    }
+}
+
+/// Stamp the metadata- and equipment-resolution heads each basis session
+/// has now. A session listed twice keeps its first role, so callers pass the
+/// kept representative first.
 pub async fn insert_session_evidence(
     conn: &mut SqliteConnection,
     proposal_row_id: i64,
-    session_rows: &[i64],
+    sessions: &[(i64, BasisRole)],
 ) -> DbResult<()> {
-    for row in session_rows {
+    for (row, role) in sessions {
         sqlx::query(
             "INSERT OR IGNORE INTO proposal_session_evidence
-                 (proposal_row_id, session_row_id, resolution_row_id, equipment_resolution_row_id)
+                 (proposal_row_id, session_row_id, resolution_row_id, equipment_resolution_row_id,
+                  basis_role)
              SELECT ?, ?,
                     (SELECT head_resolution_row_id FROM session_metadata_resolution_head
                      WHERE session_row_id = ?),
                     (SELECT head_resolution_row_id FROM session_equipment_resolution_head
-                     WHERE session_row_id = ?)",
+                     WHERE session_row_id = ?),
+                    ?",
         )
         .bind(proposal_row_id)
         .bind(row)
         .bind(row)
         .bind(row)
+        .bind(role.as_str())
         .execute(&mut *conn)
         .await?;
     }
     Ok(())
+}
+
+/// Stamp each donor group's accepted head revision.
+pub async fn insert_donor_revisions(
+    conn: &mut SqliteConnection,
+    proposal_row_id: i64,
+    donors: &[(i64, i64)],
+) -> DbResult<()> {
+    for (group, revision) in donors {
+        sqlx::query("INSERT OR IGNORE INTO proposal_donor_revision VALUES (?, ?, ?)")
+            .bind(proposal_row_id)
+            .bind(group)
+            .bind(revision)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
+/// The equipment a session's accepted equipment-resolution head resolves.
+#[derive(Clone, Debug, Eq, PartialEq, sqlx::FromRow)]
+pub struct EquipmentFacts {
+    pub camera_row_id: Option<i64>,
+    pub optical_profile_row_id: Option<i64>,
+    /// Reported focal length, else the calculated one.
+    pub focal_length_um: Option<i64>,
+    pub comparison_severity: String,
+}
+
+/// [`EquipmentFacts`] of a session's equipment head; `None` without a head.
+pub async fn session_equipment_facts(
+    conn: &mut SqliteConnection,
+    session_row_id: i64,
+) -> DbResult<Option<EquipmentFacts>> {
+    Ok(sqlx::query_as(
+        "SELECT r.camera_row_id, r.optical_profile_row_id,
+                COALESCE(r.focal_length_reported_um, r.focal_length_calculated_um)
+                    AS focal_length_um,
+                r.comparison_severity
+         FROM session_equipment_resolution_head h
+         JOIN session_equipment_resolution r ON r.row_id = h.head_resolution_row_id
+         WHERE h.session_row_id = ?",
+    )
+    .bind(session_row_id)
+    .fetch_optional(&mut *conn)
+    .await?)
 }
 
 /// `(predecessor, replacement)` supersession pairs with both sessions in
@@ -490,6 +564,16 @@ pub async fn superseded_pairs(
     Ok(pairs)
 }
 
+/// One stamped basis session of a proposal.
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct SessionStamp {
+    pub session_row_id: i64,
+    pub session_public_id: String,
+    pub basis_role: String,
+    pub resolution_row_id: Option<i64>,
+    pub equipment_resolution_row_id: Option<i64>,
+}
+
 /// What `relation_proposal.accept` reads of a pending proposal.
 #[derive(Clone, Debug)]
 pub struct ProposalInputs {
@@ -505,9 +589,10 @@ pub struct ProposalInputs {
     pub subject_sessions: Vec<(i64, String)>,
     /// Proposed member sessions `(row_id, public_id)` in ordinal order.
     pub member_sessions: Vec<(i64, String)>,
-    /// The `(metadata, equipment)` resolution heads stamped per referenced
-    /// session.
-    pub session_evidence: Vec<(i64, Option<i64>, Option<i64>)>,
+    /// The resolution heads stamped per basis session.
+    pub session_evidence: Vec<SessionStamp>,
+    /// `(donor group row, stamped head revision row)` per donor group.
+    pub donor_revisions: Vec<(i64, i64)>,
     /// Canonical target rows of the target scope in ordinal order.
     pub scope_targets: Vec<i64>,
     /// Proposed lineage `(predecessor group row, successor group row)`.
@@ -548,8 +633,17 @@ pub async fn proposal_inputs(
     .fetch_all(&mut *conn)
     .await?;
     let session_evidence = sqlx::query_as(
-        "SELECT session_row_id, resolution_row_id, equipment_resolution_row_id
-         FROM proposal_session_evidence WHERE proposal_row_id = ?",
+        "SELECT e.session_row_id, s.public_id AS session_public_id, e.basis_role,
+                e.resolution_row_id, e.equipment_resolution_row_id
+         FROM proposal_session_evidence e JOIN session s ON s.row_id = e.session_row_id
+         WHERE e.proposal_row_id = ? ORDER BY e.session_row_id",
+    )
+    .bind(row_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let donor_revisions = sqlx::query_as(
+        "SELECT panel_group_row_id, panel_revision_row_id FROM proposal_donor_revision
+         WHERE proposal_row_id = ?",
     )
     .bind(row_id)
     .fetch_all(&mut *conn)
@@ -592,6 +686,7 @@ pub async fn proposal_inputs(
         subject_sessions,
         member_sessions,
         session_evidence,
+        donor_revisions,
         scope_targets,
         lineage,
         manual,

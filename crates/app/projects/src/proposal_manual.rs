@@ -20,13 +20,14 @@
 
 use contracts_core::error_code::ErrorCode;
 use contracts_core::sessions::heterogeneity::relations::{
-    ManualRelationCreateRequest, ManualRelationCreateResponse, ManualRelationKind,
+    EvidenceTernary, ManualRelationCreateRequest, ManualRelationCreateResponse, ManualRelationKind,
     ManualTargetScope, RelationEvidence,
 };
 use contracts_core::sessions::heterogeneity::{CanonicalId, SafeText};
 use contracts_core::ContractError;
 use persistence_lifecycle::repositories::events::insert_event_conn;
 use persistence_sessions::repositories::change_sequence::insert_repository_change;
+use persistence_topology::repositories::panels;
 use persistence_topology::repositories::proposal_reads as reads;
 use persistence_topology::repositories::proposal_writes as w;
 use persistence_topology::repositories::proposals::{self, InsertProposal, ProposalAudit};
@@ -65,8 +66,10 @@ fn not_found(code: ErrorCode, field: &str, id: &str) -> ContractError {
 /// # Errors
 ///
 /// - `validation.request_invalid` for a mosaic kind, proposed edges, an
-///   out-of-range measurement, an empty or inverted rotation range or a
-///   reused envelope ID.
+///   out-of-range measurement, an empty or inverted rotation range, a
+///   reused envelope ID, or an `equipment: compatible` claim the current
+///   equipment resolutions contradict (`evidence.equipment`,
+///   `contradicts_current_equipment`; see `pre::equipment_claim`).
 /// - `relation_proposal.manual_evidence_disclosure_incomplete` when an
 ///   unavailable measurement has no code in `missingEvidenceCodes`.
 /// - `matching_settings.revision_not_found` when no settings head exists, and
@@ -368,6 +371,52 @@ async fn apply(
         refuse_with!(e);
     }
 
+    // The equipment basis (freshness model in `proposal_preconditions`): the
+    // representative the accepted revision keeps, the other source members
+    // and each donor group's head and members.
+    let mut source_members = Vec::new();
+    let mut kept = None;
+    for (i, row) in source_rows.iter().enumerate() {
+        let revision = panels::fetch_panel_revision_by_row_id(conn, *row).await.map_err(storage)?;
+        if i == 0 {
+            kept = match request.relation_kind {
+                ManualRelationKind::PanelAdd => Some(revision.representative_session_row_id),
+                ManualRelationKind::PanelReplace => {
+                    Some(if member_rows.contains(&revision.representative_session_row_id) {
+                        revision.representative_session_row_id
+                    } else {
+                        member_rows
+                            .first()
+                            .copied()
+                            .unwrap_or(revision.representative_session_row_id)
+                    })
+                }
+                _ => None,
+            };
+        }
+        source_members.extend(w::revision_session_rows(conn, *row).await.map_err(storage)?);
+    }
+    let mut donors = Vec::new();
+    let mut donor_members = Vec::new();
+    for (predecessor, _) in &lineage_rows {
+        let (_, head) =
+            panels::fetch_panel_group_head(conn, *predecessor).await.map_err(storage)?;
+        donors.push((*predecessor, head.row_id));
+        donor_members.extend(w::revision_session_rows(conn, head.row_id).await.map_err(storage)?);
+    }
+    if request.evidence.equipment == EvidenceTernary::Compatible {
+        if let Some(reference) = kept.or_else(|| member_rows.first().copied()) {
+            // The accepted revision keeps the source members of a `panel_add`.
+            let mut compared = member_rows.clone();
+            if request.relation_kind == ManualRelationKind::PanelAdd {
+                compared.extend(source_members.iter().filter(|r| **r != reference));
+            }
+            if let Err(e) = pre::equipment_claim(conn, reference, &compared).await? {
+                refuse_with!(e);
+            }
+        }
+    }
+
     // Measurements in stored units.
     let footprint = evidence
         .footprint_coverage_percent
@@ -497,8 +546,16 @@ async fn apply(
     .map_err(storage)?;
     w::insert_panel_revision_inputs(conn, proposal_row, &source_rows).await.map_err(storage)?;
     w::insert_session_inputs(conn, proposal_row, &subject_rows).await.map_err(storage)?;
-    let referenced: Vec<i64> = subject_rows.iter().chain(&member_rows).copied().collect();
-    w::insert_session_evidence(conn, proposal_row, &referenced).await.map_err(storage)?;
+    let basis: Vec<(i64, w::BasisRole)> = kept
+        .iter()
+        .map(|r| (*r, w::BasisRole::KeptRepresentative))
+        .chain(member_rows.iter().map(|r| (*r, w::BasisRole::Member)))
+        .chain(subject_rows.iter().map(|r| (*r, w::BasisRole::Subject)))
+        .chain(source_members.iter().map(|r| (*r, w::BasisRole::SourceMember)))
+        .chain(donor_members.iter().map(|r| (*r, w::BasisRole::DonorMember)))
+        .collect();
+    w::insert_session_evidence(conn, proposal_row, &basis).await.map_err(storage)?;
+    w::insert_donor_revisions(conn, proposal_row, &donors).await.map_err(storage)?;
     w::insert_panel_memberships(conn, proposal_row, destination, &member_rows)
         .await
         .map_err(storage)?;

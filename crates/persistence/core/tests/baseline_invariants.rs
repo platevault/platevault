@@ -47,8 +47,8 @@ async fn baseline_schema_and_seed_match_oracle_counts() {
     // Oracle excludes SQLite internals and _sqlx_migrations: 309 application
     // tables, indexes, and views come from 0001, and 0002 adds 4 tables and
     // 4 unique indexes for the relation evidence envelope, and 0003 adds the
-    // manual relation review, proposal session evidence and rotation bound
-    // tables.
+    // manual relation review, proposal session evidence, proposal donor
+    // revision and rotation bound tables.
     // (The rtree virtual table for frame footprints contributes 4 entries: the
     // virtual table itself plus 3 shadow tables created automatically.)
     assert_eq!(
@@ -58,7 +58,7 @@ async fn baseline_schema_and_seed_match_oracle_counts() {
              AND name NOT LIKE 'sqlite_%' AND name != '_sqlx_migrations'",
         )
         .await,
-        320
+        321
     );
 
     for (table, expected) in [
