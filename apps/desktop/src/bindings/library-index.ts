@@ -644,6 +644,14 @@ export const commands = {
 	 */
 	projectInputs: (projectId: string) => typedError<ProjectInputs_Serialize, ErrorResponse>(__TAURI_INVOKE("project_inputs", { projectId })),
 	/**
+	 *  The Projects that hold session `session_id`, closed ones included, by name:
+	 *  the session page's links. One read; no per-Project inputs.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	projectHoldingSession: (sessionId: string) => typedError<HoldingProject[], ErrorResponse>(__TAURI_INVOKE("project_holding_session", { sessionId })),
+	/**
 	 *  The Ready sessions the Project could take, its suggestions first, each
 	 *  with its match reason, blockers, field of view and provenance, separation,
 	 *  overlap and the group an add would put it in. Read-only.
@@ -6305,6 +6313,12 @@ export type HeldFrameState =
  *  "Trashed" (LIB-FR-18); like Unresolved, no decision transfers.
  */
 "trashed";
+
+/**  A Project that holds a session, of any lifecycle. */
+export type HoldingProject = {
+	id: string,
+	name: string,
+};
 
 /**  Home's first section (PRJ-FR-17 section 1). */
 export type HomeAction = "import" | "new_project" | "plan_tonight";
