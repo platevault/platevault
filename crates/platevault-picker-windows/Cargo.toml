@@ -1,0 +1,43 @@
+[package]
+name = "platevault_picker_windows"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+# astro_plan-0l2j1: the Windows folder picker behind a safe API that answers
+# the chosen folder as its UTF-16 units. The dialog plugin's rfd 0.16.0 adapter
+# reads the chosen path with `String::from_utf16(..).unwrap()`, so a folder
+# whose name holds an unpaired surrogate (legal on NTFS) panicked its dialog
+# thread and the path never came back. The COM calls are FFI, so this crate
+# alone allows `unsafe` at their call sites and the application crates keep the
+# workspace `forbid`. Empty on every other target.
+[target.'cfg(windows)'.dependencies]
+# `CoInitializeEx`, `CoCreateInstance` and `CoTaskMemFree` (`Win32_System_Com`),
+# the file dialog class and its option and name flags (`Win32_UI_Shell`, with
+# `Win32_UI_Shell_Common` it needs), and `HWND` (`Win32_Foundation`); the
+# version the other Windows FFI crates already lock.
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+] }
+
+# The workspace table with `unsafe_code` at `deny` instead of `forbid`, so the
+# FFI call sites can allow it. Keep the rest in step with the workspace
+# `[workspace.lints]`.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+disallowed_methods = "allow"
+use_self = "warn"
+redundant_pub_crate = "warn"
+derive_partial_eq_without_eq = "warn"
+redundant_clone = "warn"
+needless_collect = "warn"
+significant_drop_tightening = "warn"
+or_fun_call = "warn"
+cognitive_complexity = "warn"

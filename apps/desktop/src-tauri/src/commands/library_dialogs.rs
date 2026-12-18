@@ -400,7 +400,25 @@ pub async fn library_pick_folder(app: AppHandle) -> Result<Option<NativePath>, E
         )
         .await,
     );
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        // The COM dialog needs no app handle.
+        drop(app);
+        // Not the dialog plugin: its rfd adapter decodes the chosen name with
+        // `String::from_utf16(..).unwrap()`, so a name with an unpaired
+        // surrogate never came back. The COM dialog hands over the wide units.
+        let chosen = tauri::async_runtime::spawn_blocking(platevault_picker_windows::pick_folder)
+            .await
+            .map_err(|error| {
+                LibraryError::SourceUnavailable(format!("the picker was interrupted: {error}"))
+            })
+            .and_then(|chosen| {
+                chosen.map_err(|error| LibraryError::SourceUnavailable(error.to_string()))
+            })
+            .and_then(wide_picked);
+        chosen.map_err(fail(None))
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let dialog = app.dialog().file();
         // The panel blocks its caller until it closes, so it never runs on an
@@ -409,6 +427,24 @@ pub async fn library_pick_folder(app: AppHandle) -> Result<Option<NativePath>, E
             tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_folder()).await;
         native(chosen)
     }
+}
+
+/// A Windows picker's answer, the folder's UTF-16 units as chosen, as a
+/// library path. The payload is the units themselves, so an unpaired
+/// surrogate stays; nothing here decodes them.
+///
+/// # Errors
+/// `InvalidInput` for an answer with no units.
+#[cfg(any(windows, test))]
+fn wide_picked(units: Option<Vec<u16>>) -> Result<Option<NativePath>, LibraryError> {
+    units
+        .map(|units| {
+            if units.is_empty() {
+                return Err(LibraryError::InvalidInput("the picker answered no local path".into()));
+            }
+            Ok(NativePath::WindowsUtf16(units))
+        })
+        .transpose()
 }
 
 /// Pick a file.
@@ -751,6 +787,63 @@ mod tests {
     use platevault_core::LibraryErrorCode;
 
     use super::*;
+
+    /// A Windows folder whose name holds an unpaired surrogate: NTFS keeps it,
+    /// and it is not text, so only the wide units say which folder it is.
+    fn lone_surrogate_folder() -> Vec<u16> {
+        let mut units: Vec<u16> = r"C:\Lights ".encode_utf16().collect();
+        units.push(0xD800);
+        units.extend("_x".encode_utf16());
+        units
+    }
+
+    /// astro_plan-0l2j1: the Windows picker's units reach the library path
+    /// whole, over the wire and back, and stay apart from the folder whose
+    /// name holds U+FFFD, the text a lossy decode would have made of them.
+    #[test]
+    fn a_windows_folder_with_a_lone_surrogate_is_picked_with_its_units() {
+        let units = lone_surrogate_folder();
+        let picked = wide_picked(Some(units.clone())).unwrap().unwrap();
+        assert_eq!(picked, NativePath::WindowsUtf16(units.clone()));
+
+        let replaced: Vec<u16> = String::from_utf16_lossy(&units).encode_utf16().collect();
+        assert_ne!(replaced, units, "the lossy text is a different name");
+        assert_ne!(picked, wide_picked(Some(replaced)).unwrap().unwrap());
+
+        let wire = serde_json::to_string(&picked).unwrap();
+        assert_eq!(serde_json::from_str::<NativePath>(&wire).unwrap(), picked);
+    }
+
+    /// Only a cancel is no folder; an answer with no units is refused.
+    #[test]
+    fn a_canceled_windows_picker_answers_nothing_and_an_empty_answer_is_refused() {
+        assert_eq!(wide_picked(None).unwrap(), None);
+        let error = wide_picked(Some(Vec::new())).unwrap_err();
+        assert_eq!(error.code(), LibraryErrorCode::InvalidInput);
+    }
+
+    /// picker -> `NativePath` -> Apply: an `OsString` built from wide units
+    /// with a lone surrogate comes back from the picker's answer as the same
+    /// `OsString`, and the folder is the one on disk. No live Windows picker
+    /// runs here; the COM dialog is covered by this seam only.
+    #[cfg(windows)]
+    #[test]
+    fn a_lone_surrogate_folder_round_trips_picker_to_apply() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut units: Vec<u16> = temp.path().as_os_str().encode_wide().collect();
+        units.extend("\\Lights ".encode_utf16());
+        units.push(0xD800);
+        let folder = std::ffi::OsString::from_wide(&units);
+        std::fs::create_dir(&folder).unwrap();
+
+        let picked = wide_picked(Some(folder.encode_wide().collect())).unwrap().unwrap();
+        assert_eq!(picked, NativePath::from_path(Path::new(&folder)));
+        let back = picked.to_path_buf().unwrap();
+        assert_eq!(back.as_os_str(), folder.as_os_str());
+        assert!(back.is_dir());
+    }
 
     /// An OS whose reveal and folder opening both succeed or both fail.
     struct Opener {

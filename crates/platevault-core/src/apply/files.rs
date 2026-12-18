@@ -1753,6 +1753,33 @@ mod tests {
         assert_eq!(failures[0].0, NativePath::from_path(&path));
     }
 
+    /// Windows twin of the test above (astro_plan-0l2j1): a name holding an
+    /// unpaired surrogate is reported by its wide units, never as the text
+    /// with U+FFFD in its place.
+    #[cfg(windows)]
+    #[test]
+    fn a_changed_original_with_a_lone_surrogate_is_reported_by_its_native_path() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Lights");
+        fs::create_dir(&root).unwrap();
+        let mut name: Vec<u16> = "Light_".encode_utf16().collect();
+        name.push(0xD800);
+        name.extend(".fits".encode_utf16());
+        let path = root.join(std::ffi::OsString::from_wide(&name));
+        fs::write(&path, b"the chosen bytes").unwrap();
+        let evidence = observe_source(&root, &path).unwrap();
+        fs::write(&path, b"other bytes, a longer file").unwrap();
+
+        let snapshots = BTreeMap::from([(Uuid::nil(), evidence)]);
+        let failures = verify_built(&temp.path().join("View (building)"), &[], &snapshots);
+
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].0, NativePath::from_path(&path));
+        let units: Vec<u16> = path.as_os_str().encode_wide().collect();
+        assert_eq!(failures[0].0, NativePath::WindowsUtf16(units));
+    }
+
     /// Paths as the sheet sends the ticked ones back: the wire's `display` is
     /// replaced by one string, so only the native payload tells them apart.
     fn through_the_wire(paths: &[NativePath]) -> Vec<NativePath> {

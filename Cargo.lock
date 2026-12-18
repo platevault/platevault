@@ -1547,6 +1547,7 @@ dependencies = [
  "platevault_core",
  "platevault_eject_windows",
  "platevault_notify_macos",
+ "platevault_picker_windows",
  "platevault_pixels",
  "rfd",
  "semver",
@@ -4993,6 +4994,13 @@ dependencies = [
  "objc2 0.6.4",
  "objc2-foundation 0.3.2",
  "objc2-user-notifications 0.3.2",
+]
+
+[[package]]
+name = "platevault_picker_windows"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
