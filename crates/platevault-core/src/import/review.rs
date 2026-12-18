@@ -12,28 +12,23 @@
 
 use std::collections::{HashMap, HashSet};
 
-use sha2::{Digest, Sha256};
+use platevault_model::{DecisionBinding, ImportDecisionKind};
 use uuid::Uuid;
 
-use super::image_type_text;
+use super::{decision, image_type_text};
 use crate::grouping::{file_name, group_frames, observing_night, Frame};
 use crate::{
-    CaptureMetadata, FramingMargins, ImportCalibrationChoice, ImportCalibrationInput,
+    CaptureMetadata, FramingMargins, ImportCalibrationChoice, ImportCalibrationInput, ImportItem,
     ImportItemPhase, ImportItemRecord, ImportKindChoice, ImportSession, ImportTargetChoice,
     InputKind, LibraryError, NamingFrameType,
 };
 
 /// A light this import brings in, as intake will read it once indexed.
-struct Light {
+struct Light<'a> {
     seq: u32,
     name: String,
     metadata: CaptureMetadata,
-    choice: Option<ImportTargetChoice>,
-    choice_binding: Option<String>,
-    filed: Option<Uuid>,
-    /// What an answer for the light's session binds to, for this light: its
-    /// seq, the SHA-256 of its reviewed content and its rig version.
-    identity: String,
+    record: &'a ImportItemRecord,
 }
 
 /// A session the lights form, with what decides its Target: its lights'
@@ -44,98 +39,22 @@ pub(super) struct Formed {
     pub choice: Option<ImportTargetChoice>,
     /// The Target routing filed its lead light under.
     pub filed: Option<Uuid>,
-    /// What an answer for this session binds to: [`binding`] of its lights.
+    /// What an answer for this session binds to: its lights' seqs, content
+    /// SHA-256 and rig versions ([`decision::session_of`]).
     pub binding: String,
-    /// The saved-Target generation `choice` was made at.
-    choice_generation: Option<u64>,
+    /// The light whose Target choice `choice` is, with its binding.
+    chooser: Option<(ImportItem, Option<DecisionBinding>)>,
 }
 
 impl Formed {
-    /// The user's Target choice, while the saved Targets are still those of
-    /// `generation`, the ones it was made with: a Target saved, edited or
-    /// removed since asks again.
+    /// The user's Target choice, while it binds to this session at the
+    /// saved-Target `generation`: a Target saved, edited or removed since,
+    /// or another session, asks again.
     pub fn choice_at(&self, generation: u64) -> Option<ImportTargetChoice> {
-        self.choice.filter(|_| self.choice_generation == Some(generation))
+        let (item, recorded) = self.chooser.as_ref()?;
+        let now = decision::target_binding(item, &self.binding, generation)?;
+        self.choice.filter(|_| recorded.as_ref() == Some(&now))
     }
-}
-
-/// The binding a Target choice records: the session's, at the saved-Target
-/// `generation` it was made with.
-fn target_binding(session: &str, generation: u64) -> String {
-    format!("{session}@{generation}")
-}
-
-/// The saved-Target generation of a Target choice recorded with `recorded`,
-/// while it was made for the session of `session`.
-fn choice_generation(recorded: Option<&str>, session: &str) -> Option<u64> {
-    recorded?.strip_prefix(session)?.strip_prefix('@')?.parse().ok()
-}
-
-/// The binding of a session of `lights`: a SHA-256 over each light's seq,
-/// reviewed content SHA-256 and rig version, in seq order. Another member,
-/// a light replaced at its path or a light on another rig version gives
-/// another binding, so the answers made for the session no longer apply.
-fn binding<'a>(lights: impl IntoIterator<Item = &'a Light>) -> String {
-    let mut lights: Vec<&Light> = lights.into_iter().collect();
-    lights.sort_unstable_by_key(|light| light.seq);
-    let mut digest = Sha256::new();
-    for light in lights {
-        digest.update(light.identity.as_bytes());
-        digest.update(b"\n");
-    }
-    hex::encode(digest.finalize())
-}
-
-fn identity(record: &ImportItemRecord) -> String {
-    let item = &record.item;
-    let rig = item.rig.as_ref();
-    format!(
-        "{}:{}:{}:{}",
-        item.seq,
-        item.sha256.as_deref().unwrap_or(""),
-        rig.map(|rig| rig.equipment_id.to_string()).unwrap_or_default(),
-        rig.and_then(|rig| rig.version_id).map(|id| id.to_string()).unwrap_or_default(),
-    )
-}
-
-/// Whether an answer recorded with `recorded` applies to a session whose
-/// binding is `now`. An answer with no binding never applies: it must be
-/// asked again.
-pub(super) fn binds(recorded: Option<&str>, now: &str) -> bool {
-    recorded == Some(now)
-}
-
-/// Take back every session answer (Target, calibration kinds) that no
-/// longer applies: the light's session within `margins` no longer has the
-/// binding it was made for, or, for a Target choice, the saved Targets are
-/// no longer those of `generation`. Whether any was taken back.
-pub(super) fn drop_unbound(
-    items: &mut [ImportItemRecord],
-    margins: &FramingMargins,
-    generation: u64,
-) -> bool {
-    let formed = sessions(items, margins, imported_light);
-    let binding_of: HashMap<u32, usize> = formed
-        .iter()
-        .enumerate()
-        .flat_map(|(index, formed)| formed.session.items.iter().map(move |seq| (*seq, index)))
-        .collect();
-    let mut dropped = false;
-    for record in items.iter_mut() {
-        let item = &mut record.item;
-        let now = binding_of.get(&item.seq).map_or("", |index| formed[*index].binding.as_str());
-        if item.target_choice.is_some()
-            && choice_generation(item.target_binding.as_deref(), now) != Some(generation)
-        {
-            item.target_choice = None;
-            item.target_binding = None;
-            dropped = true;
-        }
-        let before = item.calibration_choice.len();
-        item.calibration_choice.retain(|answered| binds(answered.binding.as_deref(), now));
-        dropped |= item.calibration_choice.len() != before;
-    }
-    dropped
 }
 
 /// The phases of a light that is, or once started will be, imported.
@@ -159,7 +78,10 @@ pub(super) fn effective_metadata(record: &ImportItemRecord) -> Option<CaptureMet
     Some(metadata)
 }
 
-fn lights(items: &[ImportItemRecord], include: impl Fn(&ImportItemRecord) -> bool) -> Vec<Light> {
+fn lights(
+    items: &[ImportItemRecord],
+    include: impl Fn(&ImportItemRecord) -> bool,
+) -> Vec<Light<'_>> {
     items
         .iter()
         .filter(|record| {
@@ -169,15 +91,7 @@ fn lights(items: &[ImportItemRecord], include: impl Fn(&ImportItemRecord) -> boo
             let item = &record.item;
             let mut metadata = effective_metadata(record)?;
             metadata.framing_label.clone_from(&item.framing_label);
-            Some(Light {
-                seq: item.seq,
-                name: file_name(&item.relative_path),
-                metadata,
-                choice: item.target_choice,
-                choice_binding: item.target_binding.clone(),
-                filed: item.target_id,
-                identity: identity(record),
-            })
+            Some(Light { seq: item.seq, name: file_name(&item.relative_path), metadata, record })
         })
         .collect()
 }
@@ -217,7 +131,7 @@ pub(super) fn sessions(
                 .or_else(|| members.first().copied())?;
             let metadata = &lead.metadata;
             let items: Vec<u32> = members.iter().map(|light| light.seq).collect();
-            let binding = binding(members.iter().copied());
+            let binding = decision::session_of(members.iter().map(|light| light.record));
             let session = ImportSession {
                 key: candidate.key,
                 items,
@@ -232,20 +146,24 @@ pub(super) fn sessions(
                 recommended: None,
                 calibration: Vec::new(),
             };
-            let (choice, choice_generation) = members
-                .iter()
-                .find_map(|light| {
-                    let generation = choice_generation(light.choice_binding.as_deref(), &binding)?;
-                    Some((light.choice?, generation))
-                })
-                .unzip();
+            let chooser = members.iter().find(|light| light.record.item.target_choice.is_some());
+            let choice = chooser.and_then(|light| light.record.item.target_choice);
+            let chooser = chooser.map(|light| {
+                let recorded = light
+                    .record
+                    .decisions
+                    .iter()
+                    .find(|decision| decision.kind == ImportDecisionKind::Target)
+                    .map(|decision| decision.binding.clone());
+                (light.record.item.clone(), recorded)
+            });
             Some(Formed {
                 session,
                 frames: members.iter().map(|light| light.metadata.clone()).collect(),
                 choice,
-                filed: lead.filed,
+                filed: lead.record.item.target_id,
                 binding,
-                choice_generation,
+                chooser,
             })
         })
         .collect()
@@ -281,6 +199,7 @@ fn members_of(sessions: &[&ImportSession]) -> HashSet<u32> {
 fn label_items(items: &mut [ImportItemRecord], members: &HashSet<u32>, label: Option<&str>) {
     for record in items.iter_mut().filter(|record| members.contains(&record.item.seq)) {
         record.item.framing_label = label.map(str::to_owned);
+        decision::answered(record, &ImportDecisionKind::Merge);
     }
 }
 
@@ -330,16 +249,16 @@ pub(super) fn resplit(
     Ok(())
 }
 
-/// The session holding `seq` and what an answer for it binds to.
+/// The lights of the session holding `seq`.
 fn answered_session(
     items: &[ImportItemRecord],
     seq: u32,
     margins: &FramingMargins,
-) -> Result<(HashSet<u32>, String), LibraryError> {
+) -> Result<HashSet<u32>, LibraryError> {
     sessions(items, margins, imported_light)
         .into_iter()
         .find(|formed| formed.session.items.contains(&seq))
-        .map(|formed| (formed.session.items.into_iter().collect(), formed.binding))
+        .map(|formed| formed.session.items.into_iter().collect())
         .ok_or_else(|| {
             LibraryError::InvalidInput(format!(
                 "item {seq} is in no session of the import's lights"
@@ -348,20 +267,17 @@ fn answered_session(
 }
 
 /// Record `choice` on every light of the session holding `seq`, so that
-/// choice alone files the session (D-W129), made with the saved Targets of
-/// `generation`.
+/// choice alone files the session (D-W129).
 pub(super) fn choose_target(
     items: &mut [ImportItemRecord],
     seq: u32,
     margins: &FramingMargins,
-    generation: u64,
     choice: ImportTargetChoice,
 ) -> Result<(), LibraryError> {
-    let (members, binding) = answered_session(items, seq, margins)?;
-    let binding = target_binding(&binding, generation);
+    let members = answered_session(items, seq, margins)?;
     for record in items.iter_mut().filter(|record| members.contains(&record.item.seq)) {
         record.item.target_choice = Some(choice);
-        record.item.target_binding = Some(binding.clone());
+        decision::answered(record, &ImportDecisionKind::Target);
     }
     Ok(())
 }
@@ -377,18 +293,14 @@ pub(super) fn choose_calibration(
     choice: Option<ImportCalibrationChoice>,
     reviewed: Option<&ImportCalibrationInput>,
 ) -> Result<(), LibraryError> {
-    let (members, binding) = answered_session(items, seq, margins)?;
+    let members = answered_session(items, seq, margins)?;
     for record in items.iter_mut().filter(|record| members.contains(&record.item.seq)) {
         let answers = &mut record.item.calibration_choice;
         answers.retain(|answered| answered.kind != kind);
         if let Some(choice) = choice {
-            answers.push(ImportKindChoice {
-                kind,
-                choice,
-                reviewed: reviewed.cloned(),
-                binding: Some(binding.clone()),
-            });
+            answers.push(ImportKindChoice { kind, choice, reviewed: reviewed.cloned() });
         }
+        decision::answered(record, &ImportDecisionKind::Calibration { input: kind });
     }
     Ok(())
 }

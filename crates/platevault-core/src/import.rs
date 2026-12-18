@@ -30,6 +30,7 @@
 //! the user can merge or re-split them before the import starts.
 
 mod calibration;
+mod decision;
 pub mod devices;
 mod review;
 
@@ -69,7 +70,7 @@ use crate::{
     StorageRef, TargetCandidate, TransferDestination, UnknownFilter, Writability,
     FRAMING_LABEL_FIELD,
 };
-use platevault_model::{camera_choice_state, camera_question, ImportRoot};
+use platevault_model::{camera_choice_state, camera_question, ImportDecisionKind, ImportRoot};
 
 /// How far apart the two settle checks of a source file are, at least.
 pub const DEFAULT_SETTLE_INTERVAL: Duration = Duration::from_secs(2);
@@ -185,6 +186,7 @@ impl Library {
         let margins = self.framing_margins().await?;
         let (generation, saved) = self.saved_targets_at().await?;
         self.route(source_id, Uuid::nil(), &[], &margins, (generation, &saved), &mut items).await?;
+        decision::mark_shown(&mut items, &margins);
         let draft = ImportDraft { source_id, source_path, source_identity, items };
         let record = self.catalog().record_import(&draft).await?;
         self.import_view(record).await
@@ -308,7 +310,9 @@ impl Library {
         frame_type: Option<NamingFrameType>,
     ) -> Result<ImportOperation, LibraryError> {
         self.revise_preview(id, expected_revision, |record, _| {
-            preview_item(&mut record.items, id, seq)?.item.user_type = frame_type;
+            let record = preview_item(&mut record.items, id, seq)?;
+            record.item.user_type = frame_type;
+            decision::answered(record, &ImportDecisionKind::FrameType);
             Ok(())
         })
         .await
@@ -326,7 +330,9 @@ impl Library {
         excluded: bool,
     ) -> Result<ImportOperation, LibraryError> {
         self.revise_preview(id, expected_revision, |record, _| {
-            preview_item(&mut record.items, id, seq)?.item.excluded = excluded;
+            let record = preview_item(&mut record.items, id, seq)?;
+            record.item.excluded = excluded;
+            decision::answered(record, &ImportDecisionKind::LeaveOut);
             Ok(())
         })
         .await
@@ -379,7 +385,7 @@ impl Library {
         seq: u32,
         target_id: Option<Uuid>,
     ) -> Result<ImportOperation, LibraryError> {
-        let (generation, saved) = self.saved_targets_at().await?;
+        let (_, saved) = self.saved_targets_at().await?;
         let choice = match target_id {
             Some(target_id) => {
                 if self.known_target(&saved, target_id).is_none() {
@@ -390,7 +396,7 @@ impl Library {
             None => ImportTargetChoice::Unclassified,
         };
         self.revise_preview(id, expected_revision, |record, margins| {
-            review::choose_target(&mut record.items, seq, margins, generation, choice)
+            review::choose_target(&mut record.items, seq, margins, choice)
         })
         .await
     }
@@ -509,16 +515,17 @@ impl Library {
             None
         };
         self.revise_preview(id, expected_revision, |record, _| {
-            let item = record
+            let record = record
                 .items
                 .iter_mut()
                 .find(|record| record.item.seq == lead)
-                .map(|record| &mut record.item)
                 .ok_or_else(|| LibraryError::InvalidInput(format!("item {lead}")))?;
+            let item = &mut record.item;
             item.repin_opt_ins.retain(|known| known.session_id != session_id);
             if let Some(reviewed) = reviewed.clone() {
                 item.repin_opt_ins.push(ImportRepinOptIn { session_id, reviewed });
             }
+            decision::answered(record, &ImportDecisionKind::Repin { session_id });
             Ok(())
         })
         .await
@@ -564,6 +571,7 @@ impl Library {
                     )));
                 }
                 record.item.camera_choice = Some(camera_id);
+                decision::answered(record, &ImportDecisionKind::Camera);
             }
             Ok(())
         })
@@ -694,23 +702,21 @@ impl Library {
     ) -> Result<(), LibraryError> {
         let mut items = shown.items.clone();
         self.replan(shown.source_id, shown.id, &shown.choices, margins, &mut items).await?;
-        // The plan inputs Start freezes: each light's session answers, the
-        // Target it files under and its rig version. Cameras keep their own
-        // check at Start (`require_one_camera`, the catalog's Start).
-        let planned = |item: &ImportItem| {
+        // The plan inputs Start freezes: every decision each item holds with
+        // its binding, the session each light is shown in, the Target it
+        // files under and its rig version. Cameras keep their own check at
+        // Start (`require_one_camera`, the catalog's Start).
+        let planned = |record: &ImportItemRecord| {
             (
-                item.target_choice,
-                item.target_binding.clone(),
-                item.calibration_choice.clone(),
-                item.target_id,
-                item.rig.clone(),
+                decision::recorded(record),
+                record.shown.clone(),
+                record.item.target_id,
+                record.item.rig.clone(),
+                record.item.phase,
             )
         };
         let same = items.len() == shown.items.len()
-            && items
-                .iter()
-                .zip(&shown.items)
-                .all(|(now, then)| planned(&now.item) == planned(&then.item));
+            && items.iter().zip(&shown.items).all(|(now, then)| planned(now) == planned(then));
         if same {
             return Ok(());
         }
@@ -1102,6 +1108,12 @@ impl Library {
 
     /// Apply `change` to a preview, given the margins its lights split with
     /// before the change, then route it again with the margins after it.
+    /// The change is refused with `Conflict`, recording nothing, when a
+    /// light's session is no longer the one `expected_revision` showed (the
+    /// Settings margins, a rig version): its answer would be for lights the
+    /// user did not see. The preview is saved as it is now instead, so the
+    /// review reads the new revision. Each decision the change answers binds
+    /// to its subject as the change leaves it.
     async fn revise_preview(
         &self,
         id: Uuid,
@@ -1110,10 +1122,52 @@ impl Library {
     ) -> Result<ImportOperation, LibraryError> {
         let mut record = self.preview_record(id, expected_revision).await?;
         let defaults = self.framing_margins().await?;
+        let (generation, saved) = self.saved_targets_at().await?;
+        let cameras = self.catalog().cameras().await?;
         let before = import_margins(&defaults, &record);
+        let at = |margins| decision::Snapshot {
+            margins,
+            generation: Some(generation),
+            cameras: &cameras,
+            started: false,
+        };
+        if decision::view_moved(&record.items, &before) {
+            let snapshot = at(&before);
+            self.replan_at(
+                record.source_id,
+                id,
+                &record.choices,
+                &snapshot,
+                &saved,
+                &mut record.items,
+            )
+            .await?;
+            let revised = self
+                .catalog()
+                .revise_import(
+                    id,
+                    expected_revision,
+                    &record.source_identity,
+                    &record.choices,
+                    record.split_override.as_ref(),
+                    &record.items,
+                )
+                .await?;
+            return Err(LibraryError::Conflict {
+                id,
+                current: revised.revision,
+                successors: Vec::new(),
+            });
+        }
+        // Every decision held binds before the change, so the change's
+        // answers are the only unbound ones it binds.
+        decision::take_back(&mut record.items, &at(&before));
         change(&mut record, &before)?;
         let margins = import_margins(&defaults, &record);
-        self.replan(record.source_id, id, &record.choices, &margins, &mut record.items).await?;
+        let snapshot = at(&margins);
+        decision::bind_answered(&mut record.items, &snapshot);
+        self.replan_at(record.source_id, id, &record.choices, &snapshot, &saved, &mut record.items)
+            .await?;
         let record = self
             .catalog()
             .revise_import(
@@ -1128,10 +1182,8 @@ impl Library {
         self.import_view(record).await
     }
 
-    /// Route `items` again and take back every answer that no longer binds
-    /// to its session: once before routing, so a Target choice made for
-    /// another session files nothing, and once after, when routing read
-    /// another rig version; a Target choice taken back then routes again.
+    /// Route `items` again with the saved Targets and cameras of now, and
+    /// take back every decision that no longer binds to its subject.
     async fn replan(
         &self,
         source_id: Option<Uuid>,
@@ -1141,12 +1193,38 @@ impl Library {
         items: &mut [ImportItemRecord],
     ) -> Result<(), LibraryError> {
         let (generation, saved) = self.saved_targets_at().await?;
-        let targets = (generation, saved.as_slice());
-        review::drop_unbound(items, margins, generation);
+        let cameras = self.catalog().cameras().await?;
+        let snapshot = decision::Snapshot {
+            margins,
+            generation: Some(generation),
+            cameras: &cameras,
+            started: false,
+        };
+        self.replan_at(source_id, operation_id, choices, &snapshot, &saved, items).await
+    }
+
+    /// Route `items` with one snapshot of the inputs and take back every
+    /// decision that no longer binds: once before routing, so a Target
+    /// choice made for another session files nothing, and once after, when
+    /// routing read another rig version; a decision taken back then routes
+    /// again. Each light records the session this revision shows it in.
+    async fn replan_at(
+        &self,
+        source_id: Option<Uuid>,
+        operation_id: Uuid,
+        choices: &[ImportChoice],
+        snapshot: &decision::Snapshot<'_>,
+        saved: &[TargetCandidate],
+        items: &mut [ImportItemRecord],
+    ) -> Result<(), LibraryError> {
+        let margins = snapshot.margins;
+        let targets = (snapshot.generation.unwrap_or_default(), saved);
+        decision::take_back(items, snapshot);
         self.route(source_id, operation_id, choices, margins, targets, items).await?;
-        if review::drop_unbound(items, margins, generation) {
+        if decision::take_back(items, snapshot) {
             self.route(source_id, operation_id, choices, margins, targets, items).await?;
         }
+        decision::mark_shown(items, margins);
         Ok(())
     }
 
@@ -1300,10 +1378,6 @@ impl Library {
         let listed_paths: HashSet<NativePath> =
             listed.iter().map(|relative| NativePath::from_path(&root.join(relative))).collect();
         add_listed(&mut items, root, &listed, None)?;
-        let reviewed: HashMap<u32, String> = items
-            .iter()
-            .filter_map(|record| Some((record.item.seq, record.item.sha256.clone()?)))
-            .collect();
         let started = Instant::now();
         let mut second = Vec::new();
         for (index, record) in items.iter_mut().enumerate() {
@@ -1329,7 +1403,6 @@ impl Library {
         for index in second {
             self.second_check(&mut items[index]).await?;
         }
-        forget_changed_merges(&mut items, &reviewed);
         Ok(items)
     }
 
@@ -1514,8 +1587,13 @@ impl Library {
         context: &mut RouteContext<'_>,
     ) -> Result<Option<NamingFrameType>, LibraryError> {
         clear_route(&mut record.item);
-        record.item.phase = if record.item.excluded {
+        record.item.phase = if record.item.excluded && decision::left_out(record) {
             ImportItemPhase::Excluded
+        } else if record.item.excluded {
+            // Left out, and changed since: held until answered for the file
+            // as it is now, never imported unasked.
+            record.item.block = Some(ImportBlock::ChangedSinceLeftOut);
+            ImportItemPhase::Blocked
         } else if record.item.block.is_some() {
             ImportItemPhase::Blocked
         } else {
@@ -2524,7 +2602,6 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
             user_type: None,
             framing_label: None,
             target_choice: None,
-            target_binding: None,
             calibration_choice: Vec::new(),
             repin_opt_ins: Vec::new(),
             camera_choice: None,
@@ -2552,6 +2629,8 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
         written: None,
         indexed_asset: None,
         added_root: None,
+        decisions: Vec::new(),
+        shown: None,
     }
 }
 
@@ -2563,34 +2642,6 @@ fn forget_evidence(record: &mut ImportItemRecord) {
     record.item.image_type = None;
     record.item.classification = None;
     record.item.block = None;
-    // The camera answer and the frame type were given for the reviewed
-    // file; a changed or replaced file at this path is asked again.
-    record.item.camera_choice = None;
-    record.item.user_type = None;
-}
-
-/// Take back each merge (framing label) a light whose content changed
-/// since `reviewed` (seq to the SHA-256 the review showed) was part of: the
-/// merge was made for the lights as reviewed, and its lights split by
-/// framing again.
-fn forget_changed_merges(items: &mut [ImportItemRecord], reviewed: &HashMap<u32, String>) {
-    let changed: HashSet<String> = items
-        .iter()
-        .filter(|record| {
-            reviewed
-                .get(&record.item.seq)
-                .is_some_and(|sha256| record.item.sha256.as_ref() != Some(sha256))
-        })
-        .filter_map(|record| record.item.framing_label.clone())
-        .collect();
-    if changed.is_empty() {
-        return;
-    }
-    for record in items.iter_mut() {
-        if record.item.framing_label.as_ref().is_some_and(|label| changed.contains(label)) {
-            record.item.framing_label = None;
-        }
-    }
 }
 
 fn intake_failure(record: &mut ImportItemRecord, error: &LibraryError) {

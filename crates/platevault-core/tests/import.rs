@@ -5244,6 +5244,90 @@ async fn a_light_replaced_at_its_path_is_asked_again() {
     assert_eq!(kind_review(&done.sessions[0], InputKind::Flat).choice, None);
     assert_eq!(catalog_flats(&fixture).await, [(1, false)], "no decline in the catalog");
 }
+
+/// The r7 review, finding 1: Accept on a suggested incoming flat, which is
+/// then replaced at its path by another exposure of the same night. Recheck
+/// takes the Accept back, and the catalog never confirms bytes the user did
+/// not review.
+#[tokio::test]
+async fn an_accepted_incoming_flat_replaced_at_its_path_is_asked_again() {
+    let fixture = Fixture::new().await;
+    let card = &fixture.card;
+    let flat_path = card.join("flats/ha_flat_001.fits");
+    flat(&flat_path, "Ha", "2026-04-09T21:00:00");
+    light(&card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let input = suggested_flat(&preview.sessions[0]);
+    assert_eq!(input.input_id, None, "the premise: the import's own flat is suggested");
+    let accept = Some(ImportCalibrationChoice::Accept);
+    let accepted = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            seq,
+            InputKind::Flat,
+            accept,
+            Some(&input),
+        )
+        .await
+        .unwrap();
+    assert_eq!(kind_review(&accepted.sessions[0], InputKind::Flat).choice, accept);
+
+    frame(
+        &flat_path,
+        &[
+            ("IMAGETYP", "'FLAT'"),
+            ("FILTER", "'Ha'"),
+            ("EXPTIME", "3"),
+            ("DATE-OBS", "'2026-04-09T21:05:00'"),
+            ("INSTRUME", CAMERA),
+        ],
+    );
+    let rechecked = fixture.library.recheck_import(accepted.id, accepted.revision, CHECK).await;
+    let rechecked = rechecked.unwrap();
+    assert_eq!(kind_review(&rechecked.sessions[0], InputKind::Flat).choice, None);
+    assert!(
+        rechecked.items.iter().all(|item| item.calibration_choice.is_empty()),
+        "the Accept is taken back"
+    );
+
+    let done = fixture.run(&rechecked, ImportMode::Copy, &fixture.trash()).await;
+    assert_eq!(done.state, ImportState::Settled);
+    let (_, calibration) = session_flat(&fixture).await;
+    assert!(
+        !matches!(calibration.flat, PinState::Pinned { origin: PinOrigin::Confirmed, .. }),
+        "the replaced flat was never reviewed: {:?}",
+        calibration.flat
+    );
+}
+
+/// The r7 review, finding 3: a light left out, then replaced at its path.
+/// The replacement is held, never imported unasked, until the user answers
+/// for it.
+#[tokio::test]
+async fn a_light_left_out_and_replaced_is_held_until_answered() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let path = fixture.card.join("lights/one.fits");
+    light(&path, Some("M31"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.items[0].seq;
+    let left = library.set_import_excluded(preview.id, preview.revision, seq, true).await.unwrap();
+    assert_eq!(left.items[0].phase, ImportItemPhase::Excluded);
+
+    light(&path, Some("M42"), "OIII", "2026-04-14T22:00:00");
+    let rechecked = library.recheck_import(left.id, left.revision, CHECK).await.unwrap();
+    assert_eq!(rechecked.items[0].phase, ImportItemPhase::Blocked);
+    assert_eq!(rechecked.items[0].block, Some(ImportBlock::ChangedSinceLeftOut));
+    assert!(rechecked.sessions.is_empty(), "the replacement joins no session");
+
+    let again = library.set_import_excluded(left.id, rechecked.revision, seq, true).await.unwrap();
+    assert_eq!(again.items[0].phase, ImportItemPhase::Excluded, "left out as it is now");
+    let taken = library.set_import_excluded(left.id, again.revision, seq, false).await.unwrap();
+    assert_eq!(taken.items[0].phase, ImportItemPhase::Ready, "taken in as it is now");
+}
 //
 // The model (slot-c3vln-r7.md) is written from the specs alone: a session
 // answer binds to the session's lights as reviewed (each light and the
@@ -5272,9 +5356,11 @@ enum Step {
     Remove,
     /// A fifth light at light 0's framing, then Recheck.
     Add,
+    /// Leave out light `i`.
+    LeaveOut(usize),
 }
 
-const STEPS: [Step; 10] = [
+const STEPS: [Step; 12] = [
     Step::NoFlats(0),
     Step::NoFlats(3),
     Step::Unclassified(0),
@@ -5285,6 +5371,8 @@ const STEPS: [Step; 10] = [
     Step::SaveTarget,
     Step::Remove,
     Step::Add,
+    Step::LeaveOut(2),
+    Step::LeaveOut(3),
 ];
 
 const OBJECTS: [&str; 5] = ["NGC7000", "M42", "M31", "M33", "M45"];
@@ -5306,6 +5394,12 @@ struct Model {
     revisions: [Option<u32>; 5],
     /// `None` is the 5′ default; `Some(true)` 2′/3°, `Some(false)` 10′.
     margins: Option<bool>,
+    /// The margins of the import's last revision: the sessions its review
+    /// showed.
+    shown_margins: Option<bool>,
+    /// Each light left out, with the content revision it was left out at:
+    /// held out either way, never imported unasked.
+    left_out: [Option<u32>; 5],
     generation: u32,
     answers: Vec<Answer>,
 }
@@ -5315,15 +5409,22 @@ impl Model {
         Self {
             revisions: [Some(0), Some(0), Some(0), Some(0), None],
             margins: None,
+            shown_margins: None,
+            left_out: [None; 5],
             generation: 0,
             answers: Vec::new(),
         }
     }
 
     /// The sessions the lights form: by framing, `spread_night` gives
-    /// [0][1][2][3] at 2′/3°, [0 1 3][2] at 5′ and [0 1 2 3] at 10′.
+    /// [0][1][2][3] at 2′/3°, [0 1 3][2] at 5′ and [0 1 2 3] at 10′. A light
+    /// left out is in none.
     fn sessions(&self) -> Vec<Vec<usize>> {
-        let groups: &[&[usize]] = match self.margins {
+        self.sessions_at(self.margins)
+    }
+
+    fn sessions_at(&self, margins: Option<bool>) -> Vec<Vec<usize>> {
+        let groups: &[&[usize]] = match margins {
             Some(true) => &[&[0], &[1], &[2], &[3]],
             None => &[&[0, 1, 3], &[2]],
             Some(false) => &[&[0, 1, 2, 3]],
@@ -5334,7 +5435,9 @@ impl Model {
             .map(|group| {
                 (0..5)
                     .filter(|light| {
-                        self.revisions[*light].is_some() && group.contains(&framing(*light))
+                        self.revisions[*light].is_some()
+                            && self.left_out[*light].is_none()
+                            && group.contains(&framing(*light))
                     })
                     .collect::<Vec<_>>()
             })
@@ -5362,20 +5465,45 @@ impl Model {
             .any(|answer| answer.target == target && answer.lights == key && self.binds(answer))
     }
 
-    /// An import revision: answers that no longer bind are taken back.
+    /// An import revision: answers that no longer bind are taken back, and
+    /// the review shows the sessions of now.
     fn revise(&mut self) {
         let answers = std::mem::take(&mut self.answers);
         self.answers = answers.into_iter().filter(|answer| self.binds(answer)).collect();
+        self.shown_margins = self.margins;
+    }
+
+    /// Whether a light's session is no longer the one the last revision
+    /// showed: an edit against it is refused with Conflict, recording
+    /// nothing, and the import is saved as it is now.
+    fn view_moved(&self) -> bool {
+        self.sessions_at(self.shown_margins) != self.sessions()
     }
 
     fn answer(&mut self, light: usize, target: bool) {
-        // A light no longer in the source is in no session: nothing to answer.
-        if self.revisions[light].is_none() {
+        if self.view_moved() {
+            self.revise();
+            return;
+        }
+        // A light no longer in the source, or left out, is in no session:
+        // nothing to answer.
+        if self.revisions[light].is_none() || self.left_out[light].is_some() {
             return;
         }
         let lights = self.key(&self.session_of(light));
         self.answers.retain(|answer| !(answer.target == target && answer.lights == lights));
         self.answers.push(Answer { target, lights, generation: self.generation });
+        self.revise();
+    }
+
+    fn leave_out(&mut self, light: usize) {
+        if self.view_moved() {
+            self.revise();
+            return;
+        }
+        if let Some(revision) = self.revisions[light] {
+            self.left_out[light] = Some(revision);
+        }
         self.revise();
     }
 
@@ -5399,12 +5527,14 @@ impl Model {
                 self.revisions[4].get_or_insert(0);
                 self.revise();
             }
+            Step::LeaveOut(light) => self.leave_out(light),
         }
     }
 
-    /// Start refuses while any answer the review holds no longer binds.
+    /// Start refuses while any answer the review holds no longer binds, or
+    /// the review shows sessions that are no longer the lights'.
     fn start_conflicts(&self) -> bool {
-        self.answers.iter().any(|answer| !self.binds(answer))
+        self.view_moved() || self.answers.iter().any(|answer| !self.binds(answer))
     }
 
     /// What the review shows: each session's lights, whether it holds "No
@@ -5474,7 +5604,8 @@ async fn recheck(library: &Library, view: &ImportOperation) -> ImportOperation {
 
 /// Answer the session holding `light` in the code: "No flats", or
 /// Unclassified with `target`. A light no longer in the source is in no
-/// session, and the answer is refused.
+/// session, and the answer is refused; an answer against a review whose
+/// sessions `moved` is refused with Conflict and records nothing.
 async fn answer_step(
     library: &Library,
     view: &ImportOperation,
@@ -5482,6 +5613,7 @@ async fn answer_step(
     light: usize,
     target: bool,
     absent: bool,
+    moved: bool,
 ) -> ImportOperation {
     let seq = seq_of(view, card, light);
     let answered = if target {
@@ -5492,8 +5624,30 @@ async fn answer_step(
             .choose_import_calibration(view.id, view.revision, seq, InputKind::Flat, no, None)
             .await
     };
-    match answered {
-        Ok(answered) => answered,
+    settled_edit(library, view, answered, light, absent, moved).await
+}
+
+/// The review after an edit: refused with Conflict exactly when the
+/// review's sessions `moved`, with `InvalidInput` only for an `absent` light.
+async fn settled_edit(
+    library: &Library,
+    view: &ImportOperation,
+    edited: Result<ImportOperation, LibraryError>,
+    light: usize,
+    absent: bool,
+    moved: bool,
+) -> ImportOperation {
+    match edited {
+        Ok(answered) => {
+            assert!(!moved, "light {light}: an edit against moved sessions was taken");
+            answered
+        }
+        Err(LibraryError::Conflict { current, .. }) if moved => {
+            let shown = library.import_operation(view.id).await.unwrap();
+            assert_eq!(shown.revision, current);
+            assert!(shown.revision > view.revision, "light {light}: a new revision");
+            shown
+        }
         Err(LibraryError::InvalidInput(_)) if absent => {
             library.import_operation(view.id).await.unwrap()
         }
@@ -5512,7 +5666,15 @@ async fn code_step(
     match step {
         Step::NoFlats(light) | Step::Unclassified(light) => {
             let target = matches!(step, Step::Unclassified(_));
-            answer_step(library, view, card, light, target, model.revisions[light].is_none()).await
+            // A light left out is in no session, as one no longer in the
+            // source.
+            let absent = model.revisions[light].is_none() || model.left_out[light].is_some();
+            answer_step(library, view, card, light, target, absent, model.view_moved()).await
+        }
+        Step::LeaveOut(light) => {
+            let seq = seq_of(view, card, light);
+            let edited = library.set_import_excluded(view.id, view.revision, seq, true).await;
+            settled_edit(library, view, edited, light, false, model.view_moved()).await
         }
         Step::Replace(light) => {
             let revision = model.revisions[light].map_or(0, |revision| revision + 1);
@@ -5636,6 +5798,13 @@ async fn model_named_sequences() {
         vec![Step::NoFlats(0), Step::Add],
         vec![Step::NoFlats(3), Step::Remove],
         vec![Step::NoFlats(0), Step::Margins(false), Step::Replace(2)],
+        // r7 finding 2: "No flats" from the 3-light review after Settings
+        // widened it to 4 lights.
+        vec![Step::Margins(false), Step::NoFlats(0)],
+        // r7 finding 3: a light left out, then replaced at its path.
+        vec![Step::LeaveOut(2), Step::Replace(2)],
+        vec![Step::NoFlats(0), Step::LeaveOut(3), Step::Margins(false)],
+        vec![Step::Margins(true), Step::NoFlats(3), Step::LeaveOut(2), Step::Replace(2)],
     ];
     check_all(named).await;
 }
@@ -5643,7 +5812,7 @@ async fn model_named_sequences() {
 /// A fixed sample of the depth-3 and depth-4 sequences.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn model_sampled_sequences() {
-    assert_eq!(check_all(sampled(397, 11)).await, 28);
+    assert_eq!(check_all(sampled(797, 11)).await, 29);
 }
 
 /// Every depth-3 sequence and every 7th of depth 4. Long: `cargo test --

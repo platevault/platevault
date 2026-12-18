@@ -7403,6 +7403,7 @@
   "import_block_unreadable": "The file can't be read",
   "import_block_source_missing": "The file is no longer in the source",
   "import_block_duplicate_unproven": "May match a library frame that couldn't be hashed",
+  "import_block_changed_since_left_out": "Changed since left out",
   "home_read_failed": "Couldn't read from the library.",
   "home_order_reset": "Order reset",
   "home_reset_order": "Reset order",

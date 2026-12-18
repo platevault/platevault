@@ -6373,7 +6373,12 @@ export type ImportBlock =
 /**  The file is no longer in the source. */
 { kind: "source_missing" } | 
 /**  A library frame may hold these bytes but could not be hashed to prove it. */
-{ kind: "duplicate_unproven"; assetId: string; detail: string };
+{ kind: "duplicate_unproven"; assetId: string; detail: string } | 
+/**
+ *  The file was left out and has changed since: left out again or taken
+ *  in, it is answered for the file as it is now.
+ */
+{ kind: "changed_since_left_out" };
 
 /**
  *  What the user chose for one calibration kind of a new light session in
@@ -6564,14 +6569,6 @@ export type ImportItem_Deserialize = {
 	 */
 	targetChoice?: ImportTargetChoice | null,
 	/**
-	 *  The session `target_choice` was made for: the binding import review
-	 *  takes over its lights as reviewed (each light's seq, content SHA-256
-	 *  and rig version), with the generation of the saved Targets it was
-	 *  made with. The choice applies only while both still hold; `None`
-	 *  never applies.
-	 */
-	targetBinding?: string | null,
-	/**
 	 *  What the user chose in import review for each calibration kind of
 	 *  the light's session (LIB-FR-24); a kind not listed is left to
 	 *  matching.
@@ -6656,14 +6653,6 @@ export type ImportItem_Serialize = {
 	 */
 	targetChoice: ImportTargetChoice | null,
 	/**
-	 *  The session `target_choice` was made for: the binding import review
-	 *  takes over its lights as reviewed (each light's seq, content SHA-256
-	 *  and rig version), with the generation of the saved Targets it was
-	 *  made with. The choice applies only while both still hold; `None`
-	 *  never applies.
-	 */
-	targetBinding: string | null,
-	/**
 	 *  What the user chose in import review for each calibration kind of
 	 *  the light's session (LIB-FR-24); a kind not listed is left to
 	 *  matching.
@@ -6732,13 +6721,6 @@ export type ImportKindChoice_Deserialize = {
 	 *  only a suggestion of this input, never one that replaced it.
 	 */
 	reviewed?: ImportCalibrationInput_Deserialize | null,
-	/**
-	 *  The session the answer was made for: the binding import review takes
-	 *  over its lights as reviewed (each light's seq, content SHA-256 and
-	 *  rig version). It applies only while the light's session has that
-	 *  binding; `None` never applies.
-	 */
-	binding?: string | null,
 };
 
 /**  One kind's choice, as a light records it. */
@@ -6750,13 +6732,6 @@ export type ImportKindChoice_Serialize = {
 	 *  only a suggestion of this input, never one that replaced it.
 	 */
 	reviewed: ImportCalibrationInput_Serialize | null,
-	/**
-	 *  The session the answer was made for: the binding import review takes
-	 *  over its lights as reviewed (each light's seq, content SHA-256 and
-	 *  rig version). It applies only while the light's session has that
-	 *  binding; `None` never applies.
-	 */
-	binding: string | null,
 };
 
 /**  One calibration kind of a new light session in import review. */

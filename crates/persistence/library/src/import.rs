@@ -12,13 +12,14 @@
 use std::collections::HashMap;
 
 use platevault_model::{
-    camera_choice_state, camera_question, CameraChoiceState, CaptureMetadata, EntryEvidence,
-    ExpectedSession, FileIdentity, FramingMargins, ImportBlock, ImportCameraQuestion, ImportChoice,
-    ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportKindChoice,
-    ImportMode, ImportRecord, ImportRepinOptIn, ImportRig, ImportRoot, ImportState,
-    ImportTargetChoice, IssueKind, ItemReason, LibraryError, LocationRole, NamingFallback,
-    NamingFrameType, NativePath, ObservationFingerprint, ReasonCode, Revision, SavedSource,
-    SettleObservation, SplitLimits, StorageRef, UnknownFilter,
+    camera_choice_state, camera_question, CameraChoiceState, CaptureMetadata, DecisionBinding,
+    EntryEvidence, ExpectedSession, FileIdentity, FramingMargins, ImportBlock,
+    ImportCameraQuestion, ImportChoice, ImportDecision, ImportDraft, ImportDuplicate, ImportItem,
+    ImportItemPhase, ImportItemRecord, ImportKindChoice, ImportMode, ImportRecord,
+    ImportRepinOptIn, ImportRig, ImportRoot, ImportState, ImportTargetChoice, IssueKind,
+    ItemReason, LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
+    ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SplitLimits,
+    StorageRef, UnknownFilter,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -42,8 +43,6 @@ struct StoredDetail {
     framing_label: Option<String>,
     #[serde(default)]
     target_choice: Option<ImportTargetChoice>,
-    #[serde(default)]
-    target_binding: Option<String>,
     #[serde(default)]
     calibration_choice: Vec<ImportKindChoice>,
     #[serde(default)]
@@ -72,6 +71,10 @@ struct StoredDetail {
     indexed_asset: Option<Uuid>,
     #[serde(default)]
     added_root: Option<ImportRoot>,
+    #[serde(default)]
+    decisions: Vec<ImportDecision>,
+    #[serde(default)]
+    shown: Option<DecisionBinding>,
 }
 
 impl Catalog {
@@ -666,7 +669,6 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         excluded: item.excluded,
         framing_label: item.framing_label.clone(),
         target_choice: item.target_choice,
-        target_binding: item.target_binding.clone(),
         calibration_choice: item.calibration_choice.clone(),
         repin_opt_ins: item.repin_opt_ins.clone(),
         target_id: item.target_id,
@@ -687,6 +689,8 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         written: record.written.clone(),
         indexed_asset: record.indexed_asset,
         added_root: record.added_root.clone(),
+        decisions: record.decisions.clone(),
+        shown: record.shown.clone(),
     }
 }
 
@@ -885,7 +889,6 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
             excluded: detail.excluded,
             framing_label: detail.framing_label,
             target_choice: detail.target_choice,
-            target_binding: detail.target_binding,
             calibration_choice: detail.calibration_choice,
             repin_opt_ins: detail.repin_opt_ins,
             target_id: detail.target_id,
@@ -920,6 +923,8 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
         written: detail.written,
         indexed_asset: detail.indexed_asset,
         added_root: detail.added_root,
+        decisions: detail.decisions,
+        shown: detail.shown,
     })
 }
 

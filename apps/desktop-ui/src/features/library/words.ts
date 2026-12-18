@@ -140,6 +140,8 @@ export function blockText(m: Messages, block: ImportBlock, locationName: (id: st
       return m.import_block_source_missing()
     case "duplicate_unproven":
       return m.import_block_duplicate_unproven()
+    case "changed_since_left_out":
+      return m.import_block_changed_since_left_out()
   }
 }
 

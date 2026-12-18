@@ -17,6 +17,7 @@ use persistence_library::{CalibrationPreview, DraftInput, DraftKind, DraftLight,
 use platevault_model::camera_choice_state;
 use uuid::Uuid;
 
+use super::decision::{Snapshot, Subjects};
 use super::review::{self, Formed};
 use crate::calibration::Rules;
 use crate::grouping::{file_name, group_frames, Frame};
@@ -28,6 +29,7 @@ use crate::{
     ImportSession, InputKind, InputRef, LibraryError, MatchCamera, PinState, PinTarget, PinnedFile,
     SessionInput, SessionLight,
 };
+use platevault_model::ImportDecisionKind;
 
 /// The marker of an incoming raw set's stand-in id: no catalog id carries it.
 const DRAFT_MARK: u128 = 0xD8AF_u128 << 112;
@@ -38,9 +40,9 @@ fn draft_id(seq: u32) -> Uuid {
 }
 
 /// One raw set the import brings in, as matching will read it once indexed.
-struct Incoming {
-    kind: InputKind,
-    items: Vec<u32>,
+pub(super) struct Incoming {
+    pub kind: InputKind,
+    pub items: Vec<u32>,
     draft: DraftInput,
 }
 
@@ -62,7 +64,7 @@ fn frame_camera(record: &ImportItemRecord, cameras: &[Camera], started: bool) ->
 /// The raw calibration frames the import brings in, grouped as intake will
 /// group them. Masters are adopted, never matched as imported, and are left
 /// out.
-fn incoming(
+pub(super) fn incoming(
     items: &[ImportItemRecord],
     margins: &FramingMargins,
     cameras: &[Camera],
@@ -196,15 +198,22 @@ fn draft_light(items: &[ImportItemRecord], formed: &Formed) -> Option<DraftLight
 }
 
 /// The kinds the user answered on a session: each kind's answer on its lead
-/// light, while it was made for this session as it is now.
-fn session_choices(items: &[ImportItemRecord], formed: &Formed) -> Vec<ImportKindChoice> {
+/// light, while it binds to its subject as it is now.
+fn session_choices(
+    items: &[ImportItemRecord],
+    formed: &Formed,
+    subjects: &Subjects,
+) -> Vec<ImportKindChoice> {
     lead(items, &formed.session)
         .map(|record| {
             record
                 .item
                 .calibration_choice
                 .iter()
-                .filter(|answered| review::binds(answered.binding.as_deref(), &formed.binding))
+                .filter(|answered| {
+                    subjects
+                        .holds(record, &ImportDecisionKind::Calibration { input: answered.kind })
+                })
                 .cloned()
                 .collect()
         })
@@ -263,7 +272,10 @@ impl Library {
         margins: &FramingMargins,
         started: bool,
     ) -> Result<Shown, LibraryError> {
-        let incoming = incoming(items, margins, &self.catalog().cameras().await?, started);
+        let cameras = self.catalog().cameras().await?;
+        let incoming = incoming(items, margins, &cameras, started);
+        let snapshot = Snapshot { margins, generation: None, cameras: &cameras, started };
+        let subjects = Subjects::new(items, &snapshot);
         let drafts: Vec<Option<DraftLight>> =
             formed.iter().map(|formed| draft_light(items, formed)).collect();
         let lights: Vec<DraftLight> = drafts.iter().flatten().cloned().collect();
@@ -280,7 +292,7 @@ impl Library {
                 let Some(kinds) = draft.as_ref().and_then(|_| previewed.next()) else {
                     return Vec::new();
                 };
-                let choices = session_choices(items, formed);
+                let choices = session_choices(items, formed, &subjects);
                 kinds
                     .into_iter()
                     .map(|(kind, read)| {
@@ -323,7 +335,18 @@ impl Library {
                     better_for: receivers(&found.better_for),
                     opted_in: lead
                         .map(|record| {
-                            record.item.repin_opt_ins.iter().map(|opt| opt.session_id).collect()
+                            record
+                                .item
+                                .repin_opt_ins
+                                .iter()
+                                .filter(|opt| {
+                                    subjects.holds(
+                                        record,
+                                        &ImportDecisionKind::Repin { session_id: opt.session_id },
+                                    )
+                                })
+                                .map(|opt| opt.session_id)
+                                .collect()
                         })
                         .unwrap_or_default(),
                 }

@@ -162,6 +162,9 @@ pub enum ImportBlock {
     SourceMissing,
     /// A library frame may hold these bytes but could not be hashed to prove it.
     DuplicateUnproven { asset_id: Uuid, detail: String },
+    /// The file was left out and has changed since: left out again or taken
+    /// in, it is answered for the file as it is now.
+    ChangedSinceLeftOut,
 }
 
 /// A light's confirmed rig, named in the preview.
@@ -217,13 +220,6 @@ pub struct ImportItem {
     /// `None` keeps the one its pointing matches (D-W129).
     #[serde(default)]
     pub target_choice: Option<ImportTargetChoice>,
-    /// The session `target_choice` was made for: the binding import review
-    /// takes over its lights as reviewed (each light's seq, content SHA-256
-    /// and rig version), with the generation of the saved Targets it was
-    /// made with. The choice applies only while both still hold; `None`
-    /// never applies.
-    #[serde(default)]
-    pub target_binding: Option<String>,
     /// What the user chose in import review for each calibration kind of
     /// the light's session (LIB-FR-24); a kind not listed is left to
     /// matching.
@@ -314,12 +310,58 @@ pub struct ImportKindChoice {
     /// only a suggestion of this input, never one that replaced it.
     #[serde(default)]
     pub reviewed: Option<ImportCalibrationInput>,
-    /// The session the answer was made for: the binding import review takes
-    /// over its lights as reviewed (each light's seq, content SHA-256 and
-    /// rig version). It applies only while the light's session has that
-    /// binding; `None` never applies.
-    #[serde(default)]
-    pub binding: Option<String>,
+}
+
+/// One decision of import review: what it decides about the item it is
+/// recorded on (LIB-FR-24, STO-IMP-FR-03).
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum ImportDecisionKind {
+    /// The frame type the user set (`ImportItem::user_type`).
+    FrameType,
+    /// Leave out (`ImportItem::excluded`).
+    LeaveOut,
+    /// A merge (`ImportItem::framing_label`).
+    Merge,
+    /// The camera of a dark or bias (`ImportItem::camera_choice`).
+    Camera,
+    /// The session's Target (`ImportItem::target_choice`).
+    Target,
+    /// One calibration kind's answer (`ImportItem::calibration_choice`).
+    Calibration { input: InputKind },
+    /// An "Also use for" or "Better for" opt-in (`ImportItem::repin_opt_ins`).
+    Repin { session_id: Uuid },
+}
+
+/// The digest of a decision's exact subject as the user decided it: the
+/// decision's value, its subject's members (seq and content SHA-256 each),
+/// and its rig versions, saved-Target generation or calibration input where
+/// they apply. A decision applies only while its subject still has this
+/// digest; the empty binding of a record from before never applies.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DecisionBinding(String);
+
+impl DecisionBinding {
+    /// The binding of a SHA-256 digest.
+    #[must_use]
+    pub fn from_sha256(digest: &[u8]) -> Self {
+        use std::fmt::Write;
+        let mut hex = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            let _ = write!(hex, "{byte:02x}");
+        }
+        Self(hex)
+    }
+}
+
+/// A decision of import review with the binding it was made with. Every
+/// decision an item holds has one; one without it is never applied.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportDecision {
+    pub kind: ImportDecisionKind,
+    pub binding: DecisionBinding,
 }
 
 /// A library session ticked to repin, with the kind's state the user
@@ -579,6 +621,17 @@ pub struct ImportItemRecord {
     /// identity as the source. `None` for the source's own frames.
     #[serde(default)]
     pub added_root: Option<ImportRoot>,
+    /// The binding of each decision the item holds (`ImportItem`'s
+    /// `user_type`, `excluded`, `framing_label`, `camera_choice`,
+    /// `target_choice`, `calibration_choice` and `repin_opt_ins`).
+    #[serde(default)]
+    pub decisions: Vec<ImportDecision>,
+    /// The binding of the light's session as the preview's revision showed
+    /// it: an edit against that revision is refused once the session's
+    /// binding is another, so an answer is never given for lights the user
+    /// did not see.
+    #[serde(default)]
+    pub shown: Option<DecisionBinding>,
 }
 
 /// A folder an import reads from, with the identity it must still have.
