@@ -43,7 +43,7 @@ function rawNamer(m: Messages, summaries: ReturnType<typeof useSessionSummaries>
 /** Read only for now: the session page offers no calibration action yet. */
 const UNUSED = () => undefined
 
-export function SessionCalibration({ session, admission, label }: { session: LibrarySession_Serialize; admission: SessionAdmission_Serialize; label: string }) {
+export function SessionCalibration({ session, admission, label, tableLabel }: { session: LibrarySession_Serialize; admission: SessionAdmission_Serialize; label: string; tableLabel?: string }) {
   const m = useMessages()
   const raw = PIN_KINDS.flatMap((kind) => {
     const target = admission.calibration[kind].target
@@ -53,7 +53,7 @@ export function SessionCalibration({ session, admission, label }: { session: Lib
   const rows = sessionCalibrationRows(session, admission, label, rawNamer(m, summaries))
   return (
     <>
-      <CalibrationChoices label={m.nav_calibration()} rows={rows} groupBySession={false} changeable={false} onConfirm={UNUSED} onPick={UNUSED} onNo={UNUSED} boxed />
+      <CalibrationChoices label={tableLabel ?? m.nav_calibration()} rows={rows} groupBySession={false} changeable={false} onConfirm={UNUSED} onPick={UNUSED} onNo={UNUSED} boxed />
       {admission.calibration.matchingPending ? <Notice tone="info" title={m.session_matching_pending()} /> : null}
     </>
   )
