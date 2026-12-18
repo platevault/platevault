@@ -3669,9 +3669,9 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "Revisar {n} frames novos",
-        "count=*, countPlural=one": "Revisar {n} frame novo",
-        "count=*, countPlural=*": "Revisar {n} frames novos"
+        "count=0, countPlural=*": "{n} sessões precisam de revisão",
+        "count=*, countPlural=one": "{n} sessão precisa de revisão",
+        "count=*, countPlural=*": "{n} sessões precisam de revisão"
       }
     }
   ],

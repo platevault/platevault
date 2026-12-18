@@ -425,10 +425,10 @@ fn shown_deadline(deadlines: &[SubjectDeadlineProgress]) -> Option<SubjectDeadli
 }
 
 fn next_action(reads: &ProjectReads, has_window: impl Fn(Uuid) -> bool) -> NextAction {
-    let frames: u64 = reads.unreviewed.iter().map(|(_, frames)| frames).sum();
-    if frames > 0 {
+    let sessions = count(reads.unreviewed.iter().filter(|(_, frames)| *frames > 0).count());
+    if sessions > 0 {
         return NextAction::ReviewNewFrames {
-            frames,
+            sessions,
             context: ReviewContext::ProjectCandidates { project_id: reads.project.id },
             filter: ReviewFilter::Unreviewed,
         };

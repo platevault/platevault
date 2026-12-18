@@ -3438,8 +3438,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "Review {n} new frame",
-        "countPlural=*": "Review {n} new frames"
+        "countPlural=one": "{n} session needs review",
+        "countPlural=*": "{n} sessions need review"
       }
     }
   ],
