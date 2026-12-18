@@ -114,7 +114,7 @@ fn landing(in_flight: bool, camera: Option<Uuid>, landed: FileRef) -> Landing {
 }
 
 fn refused(decision: &Decision) -> bool {
-    matches!(decision, Decision::Refuse(_))
+    matches!(decision, Decision::Refuse(_) | Decision::Wait(_))
 }
 
 fn check(decision: &Decision, expected: Option<Decision>, cell: &str) {
@@ -334,7 +334,7 @@ fn the_digest_alone_binds_no_camera() {
 }
 
 #[test]
-fn only_never_handled_bytes_store_no_camera_and_only_for_their_file() {
+fn a_master_with_no_chosen_camera_stores_none_and_only_for_its_file() {
     let source = |sha: &str| ReviewedSource {
         asset_id: None,
         location_id: None,
@@ -351,7 +351,7 @@ fn only_never_handled_bytes_store_no_camera_and_only_for_their_file() {
     let (mine, other) = (source("a"), source("b"));
     let confirmed = MasterCamera::for_source(Camera::Confirmed(A), &mine);
     assert_eq!(confirmed.columns(&mine).unwrap(), (Some(A.to_string()), Some("confirmed")));
-    let none = MasterCamera::for_source(Camera::NeverHandled(NoHistory(())), &mine);
+    let none = MasterCamera::for_source(Camera::Unchosen(NoChoice(())), &mine);
     assert_eq!(none.columns(&mine).unwrap(), (None, None));
     assert!(none.columns(&other).is_err(), "a proof for another file");
 }

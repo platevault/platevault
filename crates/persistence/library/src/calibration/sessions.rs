@@ -2616,7 +2616,7 @@ async fn record_input_use(
 
 /// The camera a master names (LIB-FR-26), resolved as matching resolves it.
 /// A master stored with no camera matches by its header model only while no
-/// import of its bytes chose a camera (`adoption::camera::history`); otherwise
+/// record of its bytes chose a camera (`adoption::camera::history`); otherwise
 /// it waits for the user to name the camera (astro_plan-00yon).
 pub(super) async fn master_camera(
     conn: &mut SqliteConnection,

@@ -2004,6 +2004,19 @@ mod tests {
         hex::encode(Sha256::digest(std::fs::read(path).unwrap()))
     }
 
+    /// Whether a handling record of the bytes `sha256` (an adopted master)
+    /// exists.
+    async fn handled(catalog: &Catalog, sha256: &str) -> bool {
+        let mut conn = catalog.reader().await.unwrap();
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM adopted_masters WHERE content_sha256 = ?1)",
+        )
+        .bind(sha256)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap()
+    }
+
     async fn masters(catalog: &Catalog) -> usize {
         let operations =
             catalog.list_adoptions(Some(AdoptionState::Completed), 0, 0).await.unwrap();
@@ -2124,12 +2137,14 @@ mod tests {
     #[tokio::test]
     async fn sqlite_full_before_registration_records_failure_and_registers_nothing() {
         let lib = library(400_000).await;
+        let sha = sha_of(&lib.dir.path().join("Processing/NGC7000/output/master_flat_Ha.fit"));
         let destination = into(&lib, "master_flat_Ha.fit");
         let review = lib
             .catalog
             .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
             .await
             .unwrap();
+        assert!(!handled(&lib.catalog, &sha).await, "never handled before the adoption");
         set_hook(Hook::FullBeforeRegister);
         let error = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
         assert_eq!(error.code(), LibraryErrorCode::PersistenceFailure, "{error}");
@@ -2142,6 +2157,9 @@ mod tests {
         assert_eq!(failed[0].error.as_ref().unwrap().scope, Some(NativePath::from_path(&copy)));
         assert!(copy.exists(), "the installed copy is left in place");
         assert_eq!(masters(&lib.catalog).await, 0, "no master row after reopen");
+        // astro_plan-00yon r6: the copy's bytes exist, but the commit that
+        // would record them failed: no handling record and no master row.
+        assert!(!handled(&lib.catalog, &sha).await, "no handling record without its row");
 
         let retried = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
         assert_eq!(
@@ -2150,6 +2168,7 @@ mod tests {
             "an unlimited retry resumes and registers"
         );
         assert_eq!(masters(&lib.catalog).await, 1);
+        assert!(handled(&lib.catalog, &sha).await, "the registered copy is a handling record");
     }
 
     /// CAL-AC-09: source bytes that change after the copy verified but before
