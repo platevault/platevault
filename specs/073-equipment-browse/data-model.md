@@ -29,10 +29,14 @@ The browse read derives session-owned issues in its own transaction (EQB-FR-16).
 | `status` | `SessionFilter \| null` | The Status option; `null` is All. Trashed switches the members (064 LIB-FR-18). |
 | `rig` | `RigFacet \| null` | See below. |
 | `withIssues` | `bool` | Keep only sessions in the issue set: a session-owned issue that is not dismissed, derived in the browse transaction (EQB-FR-16). |
+| `severity`, `libraryIssues` | `IssueSeverity \| null`, `bool` | Keep only sessions with an issue of that severity that is not dismissed, replacing `withIssues`; `libraryIssues` also counts the Library counts the session is a member of (the status-bar severity links). Narrows before the page is cut. |
+| `dismissedIssues` | `bool` | Show dismissed: keep only sessions holding a dismissed issue, own or a Library count's. |
+| `sessionIds` | `Uuid[] \| null` | Keep only these sessions (Pending work's set). `null` is no narrowing; empty keeps none. |
 | `search` | `String \| null` | Trimmed, case-insensitive substring (EQB-FR-10). Blank is no search. |
 | `sort` | `SessionSort` | Column and direction. Default: `night`, descending, today's order. |
 | `group` | `SessionGroup` | `none`, `night` or `rig`. |
-| `offset`, `limit` | `u32` | Cut after every narrowing, the group order and the sort (EQB-FR-03). `limit` is capped at `MAX_PAGE` (`lib.rs:146`). |
+| `after` | `String \| null` (default `null`) | Keyset cursor: the `next` of the page before; `null` reads the first page. See Paging below. |
+| `limit` | `u32` | Page size, cut after every narrowing, the group order and the sort (EQB-FR-03). `0`, or past `MAX_PAGE` (`lib.rs:184`), reads `MAX_PAGE`. |
 
 ### `RigFacet` (new)
 
@@ -50,12 +54,33 @@ The browse read derives session-owned issues in its own transaction (EQB-FR-16).
 | `column` | `SessionSortColumn` | See the values below. |
 | `descending` | `bool` | |
 
-`SessionSortColumn` values: `session`, `night`, `filter`, `exposure`, `frames`, `availability`, `provisional`, `rig`.
+`SessionSortColumn` values: `session`, `night`, `filter`, `exposure`, `frames`, `duplicates`, `availability`, `provisional`, `rig`.
+
+- `duplicates` orders by the extra copies a session holds (LIB-FR-22); a session with none counts 0.
 
 - `session` orders by night, filter, exposure, then framing ordinal. These are the parts of the label, never its localized text.
 - `rig` orders by current name, then id. No rig comes last in both directions.
 
-Every tie falls back to the default order (newest night first), then session id, so a page boundary is stable.
+Every tie falls back to the default order (newest night first, then the listing order: `date_basis` newest first, then the capture key), then session id. That is a total order, so a page boundary is stable.
+
+### Paging
+
+The browse pages by keyset cursor, never by offset. A page is the matches strictly after the cursor in the total order, at most `limit`. `next` is the cursor of the page's last row, `null` on the last page. The cursor is opaque and belongs to the query that returned it; an unknown cursor is `InvalidInput`.
+
+The contract of a walk (first page, then `next` until `null`):
+
+- A session matched for the whole walk is read exactly once.
+- A session that leaves the set after it was read shifts nothing.
+- A session that joins ahead of the cursor shows on the next walk; one that joins behind it shows on this one.
+- A session whose own sort value changes mid-walk may cross the cursor.
+
+The rule behind these: a page holds the rows that match when it is read and whose key is strictly after the cursor. The cursor is the last row's whole key and its id, and resuming seeks past that tuple without reading the row itself, so removing or editing that row moves nothing. A session put back or edited mid-walk is read on this walk only if its key at the next read is after the cursor; an edited session already read whose key moves ahead of the cursor is read again.
+
+Whole-set readers (Pending work, the rows' Library membership, Home's and Sessions' needs-calibration list, the Needs review queue) walk every page. Their `total` is the rows they read; `groups` and `facets` are the last page's. A write that lands mid-walk refreshes these reads, so the next walk picks up what this one missed.
+
+`library_trashed_assets(sessionId, after, limit)` pages one session's Trashed frames the same way, over (`trashed_at`, episode id) newest first, and returns `TrashedPage { rows, next }`. A frame trashed mid-walk sorts first, so it shows on the next walk.
+
+Both reads also bound a page by bytes. A page stops before the row that would take its JSON reply, `next` cursor included, past 512 KiB, and `next` resumes after the last row sent. The Sessions cursor is exact, never cut: the last row's whole sort key and its session id, so a cursor can be as long as that row's key texts, and its bytes count toward the budget. A cursor of another key shape is `InvalidInput`. A page always holds one row, so a row larger than the budget goes alone on its own page and that reply passes 512 KiB. The envelope (group totals, facets) is never cut; if it alone passes the budget, a page holds its one row. The specs name no reply size. 512 KiB is an implementation figure: `MAX_REPLY_BYTES` in `crates/persistence/library/src/lib.rs`.
 
 ## Response
 
@@ -63,12 +88,13 @@ Every tie falls back to the default order (newest night first), then session id,
 
 | Field | Type | Rule |
 | --- | --- | --- |
-| `rows` | `SessionSummary[]` | The page, in group order then sort order. |
+| `rows` | `SessionSummary[]` | The page, in group order then sort order. Each row's `session.assetIds` holds at most 8 member ids, the first by id; `assetCount` is the full count. A session's members come from its detail read, a Trashed session's frames from `library_trashed_assets`. |
 | `total` | `u64` | Size of the matched set. |
 | `groups` | `GroupTotal[]` | Empty for `group = none`. One entry per group in the matched set, in group order, each counted over the whole matched set. |
 | `facets` | `SessionFacets` | Every facet count (EQB-FR-04). |
+| `next` | `String \| null` | The cursor of the page after this one; `null` on the last page. |
 
-All four fields come from one read transaction on `Catalog::reader` (EQB-FR-16).
+`rows`, `total`, `groups` and `facets` come from one read transaction on `Catalog::reader` (EQB-FR-16).
 
 ### `GroupTotal` (new)
 
