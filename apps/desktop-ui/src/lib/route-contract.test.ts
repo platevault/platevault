@@ -5,10 +5,11 @@
  * are typed by the destination route.
  */
 import { describe, expect, expectTypeOf, it } from "vitest"
+import { defaultParseSearch } from "@tanstack/react-router"
 import { INTAKE_STEPS } from "@/features/library/session-intake"
 import { PROJECT_TABS } from "@/features/projects/project-page"
 import { BUILTIN_PRESETS } from "@/features/targets/targets-model"
-import { IMPORT_STEP_VALUES, INTAKE_STEP_VALUES, overlaySearch, PROJECT_STAGE_VALUES, ROUTE_SEARCH, type RouteSearch, routeLink, routeSearch, searchValidator, stringSearch } from "./route-contract"
+import { IMPORT_STEP_VALUES, INTAKE_STEP_VALUES, overlaySearch, PROJECT_STAGE_VALUES, ROUTE_SEARCH, type RouteSearch, routeLink, routeSearch, searchValidator, stringifySearch, stringSearch } from "./route-contract"
 
 describe("route search validators", () => {
   it("drops a key the route does not declare and keeps a typed key", () => {
@@ -61,6 +62,21 @@ describe("route search validators", () => {
     }
   })
 
+  it("keeps ?rig= as a list, once per picked rig, and drops empty or repeated values (EQB-FR-07)", () => {
+    expect(routeSearch("/sessions")({ rig: ["a", "none", "a", ""] })).toEqual({ rig: ["a", "none"] })
+    expect(routeSearch("/sessions")({ rig: "a" })).toEqual({ rig: ["a"] })
+    expect(routeSearch("/sessions")({ rig: "" })).toEqual({})
+    expect(routeSearch("/sessions")({ group: "rig" })).toEqual({ group: "rig" })
+  })
+
+  it("writes a list as the key repeated, and parseSearch reads it back (EQB-FR-07)", () => {
+    const search = stringifySearch({ rig: ["a", "none"], q: "red", group: "rig" })
+    expect(search).toBe("?q=red&group=rig&rig=a&rig=none")
+    expect(routeSearch("/sessions")(defaultParseSearch(search))).toEqual({ rig: ["a", "none"], q: "red", group: "rig" })
+    expect(stringifySearch({ q: "red" })).toBe("?q=red")
+    expect(stringifySearch({})).toBe("")
+  })
+
   it("carries a search on as plain strings", () => {
     expect(stringSearch({ a: "x", b: 2, c: undefined, d: { e: 1 } })).toEqual({ a: "x", b: "2" })
   })
@@ -94,7 +110,8 @@ describe("typed links", () => {
 })
 
 /** A value `key` of `path` accepts. */
-function sampleValue(path: string, key: string): string {
+function sampleValue(path: string, key: string): string | string[] {
+  if (path === "/sessions" && key === "rig") return ["rig-a", "none"]
   const enums: Record<string, string> = {
     sheet: "import",
     issues: "with-issues",

@@ -98,13 +98,16 @@ export const commands = {
  */
 "duplicates" | null, offset: number, limit: number) => typedError<SessionSummary[], ErrorResponse>(__TAURI_INVOKE("library_list_sessions", { locationId, includeSuperseded, filter, offset, limit })),
 	/**
-	 *  The Sessions "Trashed" filter's frames, newest trash first: each kept record
-	 *  with its last-observed metadata and the operation that trashed it (LIB-FR-18).
+	 *  One page of a session's Trashed frames, newest trash first, from one
+	 *  snapshot: each kept record with its last-observed metadata and the
+	 *  operation that trashed it (LIB-FR-18, LIB-AC-19). `after` is the page
+	 *  before's `next` cursor; `limit` is capped at the library's page cap.
 	 * 
 	 *  # Errors
-	 *  `PersistenceFailure` when the catalog cannot be read.
+	 *  `InvalidInput` for an unknown cursor; `PersistenceFailure` when the catalog
+	 *  cannot be read.
 	 */
-	libraryTrashedAssets: (sessionId: string | null, offset: number, limit: number) => typedError<TrashedAsset_Serialize[], ErrorResponse>(__TAURI_INVOKE("library_trashed_assets", { sessionId, offset, limit })),
+	libraryTrashedAssets: (sessionId: string, after: string | null, limit: number) => typedError<TrashedPage_Serialize, ErrorResponse>(__TAURI_INVOKE("library_trashed_assets", { sessionId, after, limit })),
 	/**
 	 *  Session assets, observed/effective metadata, associations, lineage and
 	 *  offline target assessments.
@@ -11816,12 +11819,18 @@ export type SessionAdmission_Serialize = {
 	blockers: AdmissionBlocker[],
 };
 
-/**  A Sessions browse page. */
+/**
+ *  A Sessions browse page. `rows` stops at `limit` or at the reply's byte
+ *  budget, whichever comes first; each row's `session.assetIds` holds at most
+ *  8 ids, the first by id, and its `assetCount` the full count.
+ */
 export type SessionBrowse = {
 	rows: SessionSummary[],
 	total: number,
 	groups: GroupTotal[],
 	facets: SessionFacets,
+	/**  The cursor of the page after this one; `None` on the last page. */
+	next: string | null,
 };
 
 /**
@@ -11834,12 +11843,39 @@ export type SessionBrowseQuery = {
 	status?: SessionFilter | null,
 	rig?: RigFacet | null,
 	withIssues?: boolean,
+	/**
+	 *  Keep only sessions with an issue of this severity that is not
+	 *  dismissed; replaces `with_issues`. Session-owned issues count; with
+	 *  `library_issues`, so do the Library counts the session is a member of
+	 *  (Needs a Target, Not in any Project, Needs calibration).
+	 */
+	severity?: IssueSeverity | null,
+	libraryIssues?: boolean,
+	/**
+	 *  Show dismissed: keep only sessions holding a dismissed issue, own or a
+	 *  Library count they are a member of; replaces `with_issues`.
+	 */
+	dismissedIssues?: boolean,
+	/**  Keep only these sessions (a link's own set, such as Pending work). */
+	sessionIds?: string[] | null,
 	/**  Sessions holding a capture in this quality state (VSEL-FR-05). */
 	quality?: Quality | null,
 	search?: string | null,
 	sort?: SessionSort,
 	group?: SessionGroup,
-	offset: number,
+	/**
+	 *  Keyset paging: the `next` cursor of the page before, `None` for the
+	 *  first page. The page holds the matches strictly after the cursor in the
+	 *  browse's total order (the group, the sort, the default order, then the
+	 *  session id), at most `limit`. A cursor belongs to the query that
+	 *  returned it. There is no offset: a session that leaves the set after it
+	 *  was read never shifts the ones not yet read, so a session matched for
+	 *  the whole walk is read exactly once; one that joins the set ahead of the
+	 *  cursor shows on the next walk, one that joins behind it on this one. A
+	 *  session whose own sort value changes mid-walk may move across the
+	 *  cursor.
+	 */
+	after?: string | null,
 	limit: number,
 };
 
@@ -12133,8 +12169,11 @@ export type SessionSort = {
 	descending: boolean,
 };
 
-/**  A Sessions sort column; `rig` puts No rig last in both directions. */
-export type SessionSortColumn = "session" | "night" | "filter" | "exposure" | "frames" | "availability" | "provisional" | "rig";
+/**
+ *  A Sessions sort column; `rig` puts No rig last in both directions.
+ *  `duplicates` orders by the extra copies a session holds (LIB-FR-22), none as 0.
+ */
+export type SessionSortColumn = "session" | "night" | "filter" | "exposure" | "frames" | "duplicates" | "availability" | "provisional" | "rig";
 
 export type SessionSummary = {
 	session: Session,
@@ -13554,6 +13593,21 @@ export type TrashedAsset_Serialize = {
 	sessionId: string | null,
 	/**  The open episode. */
 	episode: TrashEpisode,
+};
+
+/**  One page of Trashed frames; `next` reads the page after it, `None` at the end. */
+export type TrashedPage = TrashedPage_Serialize | TrashedPage_Deserialize;
+
+/**  One page of Trashed frames; `next` reads the page after it, `None` at the end. */
+export type TrashedPage_Deserialize = {
+	rows: TrashedAsset_Deserialize[],
+	next: string | null,
+};
+
+/**  One page of Trashed frames; `next` reads the page after it, `None` at the end. */
+export type TrashedPage_Serialize = {
+	rows: TrashedAsset_Serialize[],
+	next: string | null,
 };
 
 /**  Why notification permission is unavailable. */
