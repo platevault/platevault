@@ -39,12 +39,14 @@ vi.mock('@/bindings/index', () => ({
   },
 }));
 
-/** Poll briefly for an async mock to have been called (mirrors theme.test.ts). */
+/**
+ * Wait for an async mock to have been called. Bounded by time, not by a count
+ * of zero-delay ticks: a cold `await import('./theme')` on a loaded runner can
+ * outlast 50 ticks, and a call that lands after the test ends leaks into the
+ * next test's `not.toHaveBeenCalled()`.
+ */
 async function waitForCall(fn: ReturnType<typeof vi.fn>): Promise<void> {
-  for (let i = 0; i < 50; i++) {
-    if (fn.mock.calls.length > 0) return;
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
+  await vi.waitFor(() => expect(fn).toHaveBeenCalled(), { timeout: 5000 });
 }
 
 describe('setThemeChoice — write-through to the settings DB', () => {
