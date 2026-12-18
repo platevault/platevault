@@ -226,13 +226,13 @@ else
   fail=1
 fi
 
-# --- frontend-lint also reads the selector job: its if: against selector outcomes ---
-# frontend-lint must still run when select-runner failed or was skipped (merge_group,
-# or a selector timeout), and must not run on a draft, a failed change detection or
-# a run without frontend changes. A selector that was cancelled never runs lint.
+# --- routed jobs: the `!cancelled()` guard and the selector wiring ---
+# frontend-lint reads the draft flag and the `changes` result besides the lane
+# output. Its `if:` does not read the selector result: a failed or skipped
+# selector must not stop it, which `!cancelled()` provides.
 lint_if() {
   python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml frontend="$1" draft="$2" \
-    changes_result="$3" select_result="$4" | awk -F'\t' '$1 == "frontend-lint" {print $2}'
+    changes_result="$3" | awk -F'\t' '$1 == "frontend-lint" {print $2}'
 }
 lint_case() {
   local name="$1" want="$2" got
@@ -245,21 +245,94 @@ lint_case() {
     fail=1
   fi
 }
-lint_case "selector succeeded" true true false success success
-lint_case "selector failed" true true false success failure
-lint_case "selector skipped" true true false success skipped
-lint_case "selector cancelled" false true false success cancelled
-lint_case "draft" false true true success skipped
-lint_case "change detection failed" false true false failure success
-lint_case "change detection skipped" false true false skipped skipped
-lint_case "no frontend changes" false false false success success
+lint_case "frontend changes" true true false success
+lint_case "draft" false true true success
+lint_case "change detection failed" false true false failure
+lint_case "change detection skipped" false true false skipped
+lint_case "no frontend changes" false false false success
 
-# merge_group never takes the pool: the selector is skipped and lint is pinned to hosted.
-if grep -q "github.event_name != 'merge_group'" .github/workflows/ci.yml \
-  && grep -q "github.event_name == 'merge_group' && 'ubuntu-latest'" .github/workflows/ci.yml; then
-  echo "ok   merge_group skips the selector and pins frontend-lint to ubuntu-latest"
+# gate-if-eval.py strips a leading `!cancelled() &&` and nothing else.
+eval_dir=$(mktemp -d)
+trap 'rm -rf "$eval_dir"' EXIT
+cat >"$eval_dir/guard.yml" <<'YAML'
+jobs:
+  plain:
+    if: needs.changes.outputs.rust == 'true'
+  guarded:
+    if: ${{ !cancelled() && needs.changes.outputs.rust == 'true' }}
+  guarded-folded:
+    if: >-
+      ${{ !cancelled()
+      && needs.changes.result == 'success'
+      && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true') }}
+  cancelled-not-leading:
+    if: ${{ needs.changes.outputs.rust == 'true' && !cancelled() }}
+  cancelled-or:
+    if: ${{ !cancelled() || needs.changes.outputs.rust == 'true' }}
+YAML
+eval_case() { # name want-for-rust=true want-for-rust=false job
+  local name="$1" want_true="$2" want_false="$3" job="$4" got_true got_false
+  got_true=$(python3 scripts/ci/gate-if-eval.py "$eval_dir/guard.yml" rust=true scripts=false | awk -F'\t' -v j="$job" '$1 == j {print $2}')
+  got_false=$(python3 scripts/ci/gate-if-eval.py "$eval_dir/guard.yml" rust=false scripts=false | awk -F'\t' -v j="$job" '$1 == j {print $2}')
+  if [ "$got_true" = "$want_true" ] && [ "$got_false" = "$want_false" ]; then
+    echo "ok   gate-if-eval: $name"
+  else
+    echo "FAIL: gate-if-eval: $name (rust=true want '$want_true' got '$got_true'; rust=false want '$want_false' got '$got_false')"
+    fail=1
+  fi
+}
+eval_case "plain if: still evaluated" true false plain
+eval_case "leading !cancelled() && is stripped" true false guarded
+eval_case "folded guard with the changes result and a group" true false guarded-folded
+eval_case "!cancelled() that is not leading is left out" "" "" cancelled-not-leading
+eval_case "!cancelled() under || is left out" "" "" cancelled-or
+
+# Routing applies to every event: no `merge_group` literal pins a runner and no
+# selector is skipped on merge_group.
+if grep -vE '^\s*cancel-in-progress:' .github/workflows/ci.yml \
+  | grep -qE "merge_group'\s*&&\s*'ubuntu-latest'|event_name\s*!=\s*'merge_group'"; then
+  echo "FAIL: ci.yml pins a runner or skips a selector on merge_group"
+  fail=1
 else
-  echo "FAIL: ci.yml no longer skips select-runner and pins frontend-lint to ubuntu-latest in merge_group"
+  echo "ok   no merge_group literal-hosted pin and no selector skipped on merge_group"
+fi
+# Every job that reads a selector output has the selector in needs, runs under
+# !cancelled(), and defaults to a hosted label; no required aggregate needs a selector.
+routing=$(python3 - <<'PY'
+import re, sys
+lines = open(".github/workflows/ci.yml", encoding="utf-8").read().splitlines()
+jobs, cur = {}, None
+in_jobs = False
+for line in lines:
+    if re.match(r"^jobs:\s*$", line):
+        in_jobs = True
+        continue
+    if in_jobs and re.match(r"^\S", line):
+        in_jobs = False
+    m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line) if in_jobs else None
+    if m:
+        cur = jobs.setdefault(m.group(1), [])
+    elif in_jobs and cur is not None:
+        cur.append(line)
+bad = []
+for name, body in jobs.items():
+    text = "\n".join(body)
+    for sel in sorted(set(re.findall(r"needs\.(select-runner-\w+)\.outputs\.runs-on", text))):
+        if not re.search(r"^    needs:.*\b%s\b" % sel, text, re.M):
+            bad.append("%s reads %s but does not need it" % (name, sel))
+        if "!cancelled()" not in text:
+            bad.append("%s reads %s without !cancelled()" % (name, sel))
+        if not re.search(r"needs\.%s\.outputs\.runs-on \|\| '\"[^\"]+\"'" % sel, text):
+            bad.append("%s has no hosted default for %s" % (name, sel))
+    if name in ("integration", "ui-e2e-gate") and re.search(r"select-runner", text):
+        bad.append("%s needs a selector job" % name)
+print("\n".join(bad))
+PY
+)
+if [ -z "$routing" ]; then
+  echo "ok   routed jobs need their selector, run under !cancelled() and default to hosted; gates never need a selector"
+else
+  printf 'FAIL: %s\n' "$routing"
   fail=1
 fi
 

@@ -327,11 +327,14 @@ jobs:
   # closed. Matches `dead-caller-main`.
   rust-guards:
     name: Rust guards (fmt + ratchets)
-    needs: changes
+    needs: [changes, select-runner-light]
     # `scripts` arms the ratchets too: a scripts-only edit that weakens one must
     # run it against itself.
-    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true'
-    runs-on: ubuntu-latest
+    if: >-
+      ${{ !cancelled()
+      && needs.changes.result == 'success'
+      && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true') }}
+    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -473,13 +476,17 @@ jobs:
   # binary and would put every single-test binary in shard 1 (see e2e.yml).
   rust-tests:
     name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/6)
-    needs: changes
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
+    needs: [changes, select-runner-heavy]
+    if: >-
+      ${{ !cancelled()
+      && needs.changes.result == 'success'
+      && needs.changes.outputs.rust == 'true'
+      && needs.changes.outputs.heavy == 'true' }}
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.select-runner-heavy.outputs.runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -659,11 +666,13 @@ jobs:
   # frontend-only change does not need.
   contracts-drift:
     name: Contract declaration drift (no Rust)
-    needs: changes
+    needs: [changes, select-runner-light]
     if: >-
-      needs.changes.outputs.rust != 'true' &&
-      (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.spec_contracts == 'true')
-    runs-on: ubuntu-latest
+      ${{ !cancelled()
+      && needs.changes.result == 'success'
+      && needs.changes.outputs.rust != 'true'
+      && (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.spec_contracts == 'true') }}
+    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -673,33 +682,32 @@ jobs:
       - uses: ./.github/actions/js-setup
       - run: just check-contracts-ts
 
-  # Frontend lint gates. Linux-only: Biome, ESLint, stylelint and the token/i18n
-  # scripts read `.ts`/`.tsx`/`.css`, all pinned to `eol=lf` in .gitattributes,
-  # so no rule can reach a per-OS difference.
-  # gh-runner-pool: the org's self-hosted x64 runner (the nightwatch-ci host)
-  # takes this one light job on pull requests when it was idle at selection
-  # time, which frees a GitHub-hosted slot. Otherwise the job runs on
-  # ubuntu-latest as before. merge_group never uses the pool: the selector is
-  # skipped and the job runs on ubuntu-latest, so a busy pool can never hold up
-  # a queue entry. The choice is best-effort: another run can take the runner
-  # between selection and dispatch. The pool is only chosen with at least two
-  # idle runners (min-idle below), so one such race cannot leave a pull-request
-  # lint waiting for a label no runner serves.
-  # shortcut: timeout-minutes bounds the run, not the queue wait, and the idle
-  # check reserves nothing, so two simultaneous races could still leave a wait
-  # (GitHub fails a job still queued after 24 hours). Upgrade to a watchdog that
-  # cancels and reruns on ubuntu-latest if a stuck wait is ever seen. A
-  # pool-routed run gets the shorter timeout below.
-  # The host runs one job per org and two across all orgs, so this workflow
-  # sends it only this job. Fork pull requests and Dependabot always get
-  # ubuntu-latest, with no API call and no key. The select step never fails the
-  # job (continue-on-error). If the selector job itself fails or is skipped,
-  # frontend-lint still runs on ubuntu-latest: its `runs-on` reads an empty
-  # output as ubuntu-latest, and its `if:` no longer needs select-runner to
-  # succeed.
-  select-runner:
-    name: Select runner
-    if: ${{ github.event_name != 'merge_group' && !github.event.pull_request.draft }}
+  # gh-runner-pool routing (best-effort). Two selector jobs, one per job class,
+  # each pick a runner for the jobs that name them in `needs`:
+  #   select-runner-light  frontend-lint, frontend-typecheck, rust-guards,
+  #                        contracts-drift, release-scripts   (min-idle 5)
+  #   select-runner-heavy  rust-tests, the six test shards     (min-idle 6)
+  # A class goes to the org's self-hosted x64 pool (labels below) only when at
+  # least min-idle runners (the number of jobs in the class) were idle at
+  # selection time; otherwise its jobs run on ubuntu-latest, as before. A
+  # selected idle runner is not reserved: another run can take it between
+  # selection and dispatch, and timeout-minutes bounds the run, not the queue
+  # wait. Routing applies to every event, merge_group and push to main included.
+  # Fork pull requests, Dependabot and pull_request_target always get
+  # ubuntu-latest (the action's `untrusted` default), with no API call and no key.
+  #
+  # Failure-safe: the select step has continue-on-error, the selector jobs are
+  # never in a required gate's `needs`, and every routed job runs under
+  # `!cancelled()` with `|| '"ubuntu-latest"'` as the runs-on default. A selector
+  # that fails, times out or is skipped leaves an empty output, so its jobs run
+  # on ubuntu-latest. Cancelling the run still cancels them.
+  #
+  # The routed jobs install their own tools: the pool image has git, Node, Python
+  # and curl, but no npm, rustup, pnpm or just. They use no Docker daemon and no
+  # service containers. Jobs that need one stay on ubuntu-latest.
+  select-runner-light:
+    name: Select runner (light)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -708,38 +716,53 @@ jobs:
     steps:
       - id: select
         continue-on-error: true
-        # v3.0.0
-        uses: meabed/select-runner@3ca913ac6067da12e02b01cf4b522178f258bf29
+        uses: meabed/select-runner@3ca913ac6067da12e02b01cf4b522178f258bf29 # v3.0.0
         with:
           # gh-runner-pool-select App (Self-hosted runners: read)
           app-client-id: Iv23liL0O77mmlrJuQgw
           app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
           labels: self-hosted, linux, x64, pool-x86
           fallback: ubuntu-latest
-          # Two idle runners, so one other job taking a runner between selection
-          # and dispatch still leaves one for this job. That bounds the wait the
-          # workflow cannot time out. If the pool has fewer than two runners
-          # for these labels, lint simply stays on ubuntu-latest.
-          min-idle: 2
+          min-idle: 5
 
+  select-runner-heavy:
+    name: Select runner (heavy)
+    # Only rust-tests consumes this, and it runs on merge_group and push, never on
+    # a pull request, so a PR run would spend a hosted job on an unused answer.
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on }}
+    steps:
+      - id: select
+        continue-on-error: true
+        uses: meabed/select-runner@3ca913ac6067da12e02b01cf4b522178f258bf29 # v3.0.0
+        with:
+          # gh-runner-pool-select App (Self-hosted runners: read)
+          app-client-id: Iv23liL0O77mmlrJuQgw
+          app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+          # No pool-x86-large runner is registered in this org yet, so the heavy
+          # class uses pool-x86 too (gh api orgs/platevault/actions/runners).
+          labels: self-hosted, linux, x64, pool-x86
+          fallback: ubuntu-latest
+          min-idle: 6
+
+  # Frontend lint gates. Linux-only: Biome, ESLint, stylelint and the token/i18n
+  # scripts read `.ts`/`.tsx`/`.css`, all pinned to `eol=lf` in .gitattributes,
+  # so no rule can reach a per-OS difference.
   frontend-lint:
     name: Frontend lint
-    needs: [changes, select-runner]
-    # always(): select-runner may be failed or skipped (merge_group, draft) and
-    # lint must still run when change detection succeeded and frontend changed.
-    # !cancelled() keeps cancellation working. The draft rule is unchanged.
+    needs: [changes, select-runner-light]
     if: >-
       ${{ !cancelled()
       && !github.event.pull_request.draft
       && needs.changes.result == 'success'
-      && needs.changes.outputs.frontend == 'true'
-      && contains(fromJSON('["success","failure","skipped"]'), needs.select-runner.result) }}
-    runs-on: >-
-      ${{ github.event_name == 'merge_group' && 'ubuntu-latest'
-      || fromJSON(needs.select-runner.outputs.runs-on || '"ubuntu-latest"') }}
-    # Pool-routed runs have a shorter bound (observed 5 min). The queue wait is
-    # not covered, see the select-runner comment.
-    timeout-minutes: ${{ contains(needs.select-runner.outputs.runs-on, 'self-hosted') && 10 || 20 }}
+      && needs.changes.outputs.frontend == 'true' }}
+    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
+    # Pool-routed runs have a shorter bound (observed 5 min).
+    timeout-minutes: ${{ contains(needs.select-runner-light.outputs.runs-on, 'self-hosted') && 10 || 20 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -788,9 +811,12 @@ jobs:
   # diagnostics for this project. Type errors surface before the slow build.
   frontend-typecheck:
     name: Frontend typecheck + build
-    needs: changes
-    if: needs.changes.outputs.frontend == 'true'
-    runs-on: ubuntu-latest
+    needs: [changes, select-runner-light]
+    if: >-
+      ${{ !cancelled()
+      && needs.changes.result == 'success'
+      && needs.changes.outputs.frontend == 'true' }}
+    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -1252,12 +1278,14 @@ jobs:
   # reads no secret and writes no release.
   release-scripts:
     name: Release scripts (ubuntu-latest)
-    needs: changes
+    needs: [changes, select-runner-light]
     if: >-
-      needs.changes.outputs.scripts == 'true'
+      ${{ !cancelled()
+      && needs.changes.result == 'success'
+      && (needs.changes.outputs.scripts == 'true'
       || contains(needs.changes.outputs.all_files, '.github/workflows/build-installers.yml')
-      || contains(needs.changes.outputs.all_files, '.github/workflows/signed-build-check.yml')
-    runs-on: ubuntu-latest
+      || contains(needs.changes.outputs.all_files, '.github/workflows/signed-build-check.yml')) }}
+    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
