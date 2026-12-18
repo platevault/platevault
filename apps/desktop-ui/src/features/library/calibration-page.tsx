@@ -14,9 +14,11 @@
  * No, a wait and a failed read each read as themselves.
  *
  * Hide (CAL-FR-16) acts on the open master with all its versions after a
- * confirmation that names the sessions it is pinned on; a Project that uses
- * the master refuses it, and the refusal names those Projects. The Hidden
- * view lists hidden masters, each with Restore.
+ * confirmation that names the sessions pinned on any version, as the
+ * library reports them (`calibration_master_use`); Hide stays off until that
+ * read succeeds. A Project that uses the master refuses it, and the refusal
+ * names those Projects. After every Hide or Restore, refused or not, the
+ * lists are read again. The Hidden view lists hidden masters, each with Restore.
  *
  * `?master=` opens one master. Masters and sessions are read page by page
  * until a short page, so a library past one page is listed whole. shortcut:
@@ -44,7 +46,7 @@ import { ListPage } from "@/components/templates/list-page"
 import { formatCount } from "@/lib/format"
 import { type Messages, msg, verbatim } from "@/lib/i18n"
 import { readError } from "./parts"
-import { admissionQuery, allHiddenMastersQuery, allMastersQuery, allSessionsQuery, homeWrite } from "./queries"
+import { admissionQuery, allHiddenMastersQuery, allMastersQuery, allSessionsQuery, homeWrite, invalidateLibraryReads } from "./queries"
 import { goneOffer, inputKey, offerChoices } from "./session-calibration"
 
 type Master = CalibrationInputSummary_Serialize
@@ -84,6 +86,12 @@ export function CalibrationPage() {
   const rows = (showingHidden ? hidden : all).filter(matches)
   const open = showingHidden ? undefined : rows.find((row) => masterId(row) === search.master)
   const usage = useMasterUsage(open)
+  // A Hide or Restore is never patched into the rows: a success and a refusal both read the lists again, so a row another client already changed shows what the library holds.
+  const settle = async <T,>(write: () => Promise<ActionResult<T>>): Promise<ActionResult<T>> => {
+    const result = await homeWrite(client, write)
+    if (!result.ok) await invalidateLibraryReads(client)
+    return result
+  }
   const setMaster = (id: string | undefined) => {
     setRefusal(null)
     void navigate({ to: "/calibration", search: id ? { master: id } : {}, replace: true })
@@ -91,15 +99,17 @@ export function CalibrationPage() {
   const hide = (master: Master): Action => ({
     id: "hide-master",
     label: m.calibration_hide_master(),
-    confirm: { title: m.calibration_hide_master_title({ name: masterName(master) }), summary: usage.usedBy.length ? usage.usedBy.map((row) => row.label).join(", ") : undefined, confirm: { label: m.calibration_hide_master() } },
+    // Hide waits for the backend's usage of every version, so the confirmation names every session it releases.
+    unavailable: usage.ready ? undefined : { action: m.calibration_hide_master(), reason: usage.error ? readError(m, usage.error) : m.common_loading(), blockers: [] },
+    confirm: { title: m.calibration_hide_master_title({ name: masterName(master) }), summary: usage.pinned.length ? usage.pinned.join(", ") : undefined, confirm: { label: m.calibration_hide_master() } },
     run: async () => {
-      const result = await homeWrite(client, () => library.calibrationHideMaster(masterId(master)))
+      const result = await settle(() => library.calibrationHideMaster(masterId(master)))
       setRefusal(!result.ok && result.failure.source === "library" ? (result.failure.error.masterRefusal?.projects.join(", ") ?? null) : null)
       return result
     },
   })
-  const restore = (row: Master): Action => ({ id: `restore-${masterId(row)}`, label: m.verb_restore(), run: () => homeWrite(client, () => library.calibrationRestoreMaster(masterId(row))) })
-  const notice: PageNotice | null = refusal ? { tone: "warning", title: m.calibration_hide_refused({ projects: refusal }) } : null
+  const restore = (row: Master): Action => ({ id: `restore-${masterId(row)}`, label: m.verb_restore(), run: () => settle(() => library.calibrationRestoreMaster(masterId(row))) })
+  const notice: PageNotice | null = refusal ? { tone: "warning", title: m.calibration_hide_refused({ projects: refusal }) } : usage.error ? { tone: "warning", title: readError(m, usage.error) } : null
   const columns: Column<Master>[] = [
     { id: "master", header: m.calibration_master(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: masterName, cell: masterName },
     { id: "kind", header: m.calibration_column_kind(), sortValue: (r) => r.kind, cell: (r) => kindLabel(m, r.kind) },
@@ -171,6 +181,8 @@ function noKind(m: Messages, kind: InputKind): string {
 function useMasterUsage(master: Master | undefined) {
   const m = useMessages()
   const sessions = useQuery({ ...allSessionsQuery(null), enabled: master !== undefined })
+  // The library's own answer for every version of the master: what Hide refuses on and releases.
+  const use = useQuery({ ...libraryQuery("calibrationMasterUse", master ? masterId(master) : ""), enabled: master !== undefined })
   const admissions = useQueries({ queries: master ? (sessions.data ?? []).map((s) => admissionQuery(s.session.id)) : [] })
   const rows: SessionRow[] = (sessions.data ?? []).map((s, i) => ({ id: s.session.id, label: sessionLabel(m, s.session), night: keyParts(s.session.key).night, admission: admissions[i]?.data, readError: admissions[i]?.error }))
   const pinOf = (row: SessionRow) => (master ? row.admission?.calibration[master.kind] : undefined)
@@ -178,7 +190,11 @@ function useMasterUsage(master: Master | undefined) {
     const pin = pinOf(row)
     return pin?.state === "pinned" && pin.target.input.form === "master" && master !== undefined && pin.target.input.masterId === masterId(master)
   }
-  return { sessions, rows, pinOf, usesThis, usedBy: rows.filter(usesThis) }
+  const labels = new Map(rows.map((row) => [row.id, row.label]))
+  // Hide is offered once both reads settled and neither is being read again, so its confirmation never shows a partial or older answer.
+  const ready = use.isSuccess && !use.isFetching && sessions.isSuccess
+  const pinned = ready ? use.data.sessions.map((id) => labels.get(id) ?? id) : []
+  return { sessions, error: use.error ?? sessions.error, ready, pinned, rows, pinOf, usesThis, usedBy: rows.filter(usesThis) }
 }
 type MasterUsage = ReturnType<typeof useMasterUsage>
 

@@ -119,6 +119,8 @@ const LIBRARY_READS: readonly LibraryCommand[] = [
   "libraryListOperations",
   "calibrationNeeds",
   "calibrationListInputs",
+  // Hide's usage read: every version's Projects and pinned sessions, which any calibration write moves.
+  "calibrationMasterUse",
   // A session's Calibration box: what matching offers each kind, and the inputs ranked above a pin.
   "calibrationCandidates",
   "calibrationBetterMatches",
