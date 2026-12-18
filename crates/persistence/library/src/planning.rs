@@ -10,11 +10,11 @@
 //! transaction. Windows and upcoming reminders are never stored here.
 
 use platevault_model::{
-    validate_lead_minutes, BlockReason, DefaultSiteSaved, DeliveryState, HomeCriteria,
-    LibraryError, MoonAvoidance, MoonCriterion, ObservingSite, PlanCriteria, PlanCriteriaValues,
-    PlanRecord, PlanningSettings, PlanningSites, ReminderDelivery, ReminderInput, ReminderLeadTime,
-    ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved, SubscriptionState,
-    WindowKey, DEFAULT_REMINDER_LEAD_MINUTES, MISSED_WHILE_CLOSED,
+    validate_lead_minutes, BlockReason, DefaultSiteSaved, DeliveryState, LibraryError,
+    LibraryPlanCriteria, MoonAvoidance, ObservingSite, PlanRecord, PlanningSettings, PlanningSites,
+    ReminderCriteria, ReminderDelivery, ReminderLeadTime, ReminderSubscription, Revision,
+    SiteInput, SiteRemoved, SiteSaved, SubscriptionState, WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
+    MISSED_WHILE_CLOSED,
 };
 use std::collections::BTreeMap;
 
@@ -27,16 +27,13 @@ use time::{Date, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 use super::{
-    conflict, db_revision, from_json, load_target, next_revision, now, parse_uuid, plan_criteria,
-    revision, to_json, Catalog, Result, MAX_PAGE,
+    conflict, db_revision, load_target, next_revision, now, parse_uuid, plan_criteria, revision,
+    Catalog, Result, MAX_PAGE,
 };
 use crate::plan_criteria::read_library;
 
 /// The identity a Conflict on the planning settings names.
 pub const PLANNING_SETTINGS_ID: Uuid = Uuid::from_u128(0x7a3c_51e0_0072_5000_8000_0000_0000_0001);
-
-/// The identity a Conflict on Home's criteria names.
-pub const HOME_CRITERIA_ID: Uuid = Uuid::from_u128(0x7a3c_51e0_0072_5000_8000_0000_0000_0002);
 
 /// The identity a Conflict on the default reminder lead time names.
 pub const REMINDER_LEAD_TIME_ID: Uuid = Uuid::from_u128(0x7a3c_51e0_0072_5000_8000_0000_0000_0003);
@@ -49,13 +46,26 @@ pub struct SubscriptionWrite {
     pub site_id: Uuid,
     pub site_revision: Revision,
     pub settings_revision: Revision,
-    pub criteria: PlanCriteria,
+    pub criteria: ReminderCriteria,
     pub lead_minutes: u32,
     /// The current subscription revision; `None` when none exists yet.
     pub expected: Option<Revision>,
     /// `Enabled`, or `Blocked` with its reason.
     pub state: SubscriptionState,
     pub block_reason: Option<BlockReason>,
+    /// The criteria revisions the user reviewed, checked inside the write's
+    /// transaction; `None` skips the check (a write with no reviewed
+    /// criteria).
+    pub reviewed: Option<ReviewedCriteria>,
+}
+
+/// The criteria revisions an activation was reviewed under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReviewedCriteria {
+    pub library_revision: Revision,
+    /// The Project and its override revision when the criteria were the
+    /// Project's effective ones.
+    pub project: Option<(Uuid, Revision)>,
 }
 
 /// A window identity to take before its reminder is submitted.
@@ -74,7 +84,7 @@ pub struct DeliveryClaim {
 pub struct CalendarInputs {
     /// The default site's row; none when no default is set.
     pub site: Option<ObservingSite>,
-    pub criteria: HomeCriteria,
+    pub criteria: LibraryPlanCriteria,
     /// Read only with a default site and criteria, which computing a night
     /// needs; none otherwise, so an unreadable setting cannot hide which of
     /// the two is missing.
@@ -214,22 +224,6 @@ impl Catalog {
         let site = load_default_site(&mut tx).await?;
         tx.commit().await?;
         Ok(site)
-    }
-
-    /// The default site's row and Home's criteria from one snapshot, so a
-    /// site switch and a criteria save committed while it reads cannot pair
-    /// one commit's site with another's criteria.
-    ///
-    /// # Errors
-    /// `PersistenceFailure` for an unreadable catalog or recorded criteria
-    /// that are not valid.
-    pub async fn home_basis(&self) -> Result<(Option<ObservingSite>, HomeCriteria)> {
-        let mut conn = self.reader().await?;
-        let mut tx = conn.begin().await?;
-        let site = load_default_site(&mut tx).await?;
-        let criteria = load_home_criteria(&mut tx).await?;
-        tx.commit().await?;
-        Ok((site, criteria))
     }
 
     /// Home's calendar inputs from `first` to `last`, inclusive, from one
@@ -389,101 +383,19 @@ impl Catalog {
         Ok(removed)
     }
 
-    /// Home's criteria: the library planning criteria at their revision
-    /// (contract `plan-criteria-ipc.md` v3), as the flat [`PlanCriteria`]
-    /// Home still computes under. Home's flat Moon criterion is not stored:
-    /// the library's per-band Moon curves replace it, so it reads
-    /// [`MoonCriterion::None`].
-    ///
-    /// # Errors
-    /// `PersistenceFailure` for an unreadable catalog or a recorded library
-    /// row that is missing or not valid.
-    pub async fn home_criteria(&self) -> Result<HomeCriteria> {
-        let mut conn = self.reader().await?;
-        load_home_criteria(&mut conn).await
-    }
-
-    /// Home's criteria for the criteria dialog, which repairs them: as
-    /// [`Self::home_criteria`], but a recorded library row that is not valid
-    /// reads as none at the row's own revision, so a save at that revision
-    /// replaces it and a competing save still conflicts.
+    /// Whether the recorded library criteria are present but not valid, so
+    /// Home can name `CriteriaUnreadable` instead of failing as a whole; a
+    /// save of the library criteria at the row's revision replaces the row.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog or a row whose
     /// revision is not valid.
-    pub async fn editable_home_criteria(&self) -> Result<HomeCriteria> {
-        let mut conn = self.reader().await?;
-        Ok(match plan_criteria::library_row(&mut conn).await? {
-            plan_criteria::LibraryRow::Missing => HomeCriteria { criteria: None, revision: 0 },
-            plan_criteria::LibraryRow::Invalid { revision, .. } => {
-                HomeCriteria { criteria: None, revision }
-            }
-            plan_criteria::LibraryRow::Valid(library) => HomeCriteria {
-                criteria: Some(home_view(&library.criteria)),
-                revision: library.revision,
-            },
-        })
-    }
-
-    /// Whether the recorded library criteria Home reads are present but not
-    /// valid, so Home can offer the criteria dialog instead of failing as a
-    /// whole.
-    ///
-    /// # Errors
-    /// `PersistenceFailure` for an unreadable catalog or a row whose
-    /// revision is not valid.
-    pub async fn home_criteria_corrupt(&self) -> Result<bool> {
+    pub async fn library_criteria_corrupt(&self) -> Result<bool> {
         let mut conn = self.reader().await?;
         Ok(matches!(
             plan_criteria::library_row(&mut conn).await?,
             plan_criteria::LibraryRow::Invalid { .. }
         ))
-    }
-
-    /// Save Home's criteria into the library criteria over revision
-    /// `expected`: the altitude, darkness and minimum duration replace the
-    /// library's, and its Moon curves are kept: a recorded band whose curve
-    /// is not valid takes the seed's, and every valid band keeps its own.
-    /// The library stores no flat Moon rule, so Home's must be
-    /// [`MoonCriterion::None`]; the reply reads back what was stored.
-    ///
-    /// # Errors
-    /// `InvalidInput` naming an invalid criterion, or `moon` for a flat Moon
-    /// rule other than none; `PersistenceFailure` for an unreadable catalog;
-    /// `Conflict` naming
-    /// [`HOME_CRITERIA_ID`] at the current revision when `expected` is stale.
-    /// Nothing is written on failure.
-    pub async fn save_home_criteria(
-        &self,
-        expected: Revision,
-        criteria: &PlanCriteria,
-    ) -> Result<HomeCriteria> {
-        criteria.validate()?;
-        if criteria.moon != MoonCriterion::None {
-            return Err(LibraryError::invalid_field(
-                "moon",
-                "moon: Home cannot save a flat Moon rule; the library's per-band Moon curves \
-                 replace it",
-            ));
-        }
-        let saved = write_txn!(self, |conn| {
-            // The revision alone: a corrupt recorded row must not stop the
-            // save that replaces it (the criteria dialog is its repair).
-            let current = plan_criteria::library_revision(conn).await?;
-            if current != expected {
-                return Err(conflict(HOME_CRITERIA_ID, current));
-            }
-            let moon = plan_criteria::repaired_library_moon(conn).await?;
-            let values = PlanCriteriaValues {
-                min_altitude_deg: criteria.min_altitude_deg,
-                darkness: criteria.darkness,
-                moon,
-                min_duration_minutes: criteria.min_duration_minutes,
-            };
-            let stored = plan_criteria::write_library(conn, &values, current + 1).await?;
-            HomeCriteria { criteria: Some(home_view(&stored.criteria)), revision: stored.revision }
-        });
-        Ok(saved)
     }
 
     /// The default reminder lead time at its revision; 12 hours at revision
@@ -631,12 +543,8 @@ impl Catalog {
         &self,
         write: &SubscriptionWrite,
     ) -> Result<ReminderSubscription> {
-        ReminderInput {
-            target_id: write.target_id,
-            criteria: write.criteria,
-            lead_minutes: write.lead_minutes,
-        }
-        .validate()?;
+        validate_lead_minutes(write.lead_minutes)?;
+        write.criteria.validate().map_err(|error| error.within_field("criteria"))?;
         if !matches!(
             (write.state, write.block_reason),
             (SubscriptionState::Enabled, None) | (SubscriptionState::Blocked, Some(_))
@@ -660,6 +568,20 @@ impl Catalog {
             let site = load_site(conn, write.site_id).await?;
             if site.revision != write.site_revision {
                 return Err(conflict(site.id, site.revision));
+            }
+            // The reviewed criteria must still be current at the write: a save
+            // during the permission prompt advances a revision.
+            if let Some(reviewed) = write.reviewed {
+                let current = plan_criteria::library_revision(conn).await?;
+                if current != reviewed.library_revision {
+                    return Err(conflict(plan_criteria::LIBRARY_CRITERIA_ID, current));
+                }
+                if let Some((project, expected)) = reviewed.project {
+                    let current = plan_criteria::override_revision(conn, project).await?;
+                    if current != expected {
+                        return Err(conflict(project, current));
+                    }
+                }
             }
             let current: Option<i64> = sqlx::query_scalar(
                 "SELECT revision FROM reminder_subscriptions WHERE target_id = ?1",
@@ -685,7 +607,12 @@ impl Catalog {
             .bind(write.site_id.to_string())
             .bind(db_revision(write.site_revision)?)
             .bind(db_revision(write.settings_revision)?)
-            .bind(to_json(&write.criteria)?)
+            .bind(
+                write
+                    .criteria
+                    .to_stored()
+                    .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?,
+            )
             .bind(write.lead_minutes)
             .bind(label(write.state)?)
             .bind(write.block_reason.map(label).transpose()?)
@@ -1022,7 +949,7 @@ pub async fn load_default_site(conn: &mut SqliteConnection) -> Result<Option<Obs
 
 /// The Targets in each night's plan from `first` to `last`, in one ordered
 /// SELECT; nights with an empty plan are left out.
-async fn load_planned_targets(
+pub async fn load_planned_targets(
     conn: &mut SqliteConnection,
     first: Date,
     last: Date,
@@ -1069,10 +996,9 @@ where
         Some(id) => Some(load_site(conn, id).await?),
         None => None,
     };
-    let criteria = load_home_criteria(conn).await?;
-    let planning = if site.is_some() && criteria.criteria.is_some() {
-        // The saved library Moon curves, not the workflow settings' copy.
-        let moon_avoidance = read_library(conn).await?.criteria.moon;
+    let criteria = read_library(conn).await?;
+    let planning = if site.is_some() {
+        let moon_avoidance = criteria.criteria.moon;
         let planned = load_planned_targets(conn, first, last).await?;
         Some(CalendarPlanning { moon_avoidance, planned })
     } else {
@@ -1105,23 +1031,6 @@ async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettings> 
 pub async fn upgrade_from_31(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::query("DROP TABLE IF EXISTS target_plans").execute(&mut *conn).await?;
     Ok(())
-}
-
-/// Home's criteria as [`Catalog::home_criteria`] reads them, on `conn`, so a
-/// caller can read them in its own snapshot.
-pub async fn load_home_criteria(conn: &mut SqliteConnection) -> Result<HomeCriteria> {
-    let library = plan_criteria::read_library(conn).await?;
-    Ok(HomeCriteria { criteria: Some(home_view(&library.criteria)), revision: library.revision })
-}
-
-/// The library criteria as Home's flat [`PlanCriteria`]: no flat Moon rule.
-fn home_view(values: &PlanCriteriaValues) -> PlanCriteria {
-    PlanCriteria {
-        min_altitude_deg: values.min_altitude_deg,
-        darkness: values.darkness,
-        moon: MoonCriterion::None,
-        min_duration_minutes: values.min_duration_minutes,
-    }
 }
 
 async fn load_lead_time(conn: &mut SqliteConnection) -> Result<ReminderLeadTime> {
@@ -1290,7 +1199,9 @@ fn subscription_row(row: &SqliteRow) -> Result<ReminderSubscription> {
         site_name: row.try_get("site_name")?,
         site_revision: revision(row.try_get("site_revision")?)?,
         settings_revision: revision(row.try_get("settings_revision")?)?,
-        criteria: from_json(&row.try_get::<String, _>("criteria")?)?,
+        criteria: ReminderCriteria::from_stored(&row.try_get::<String, _>("criteria")?).map_err(
+            |error| LibraryError::PersistenceFailure(format!("corrupt reminder criteria: {error}")),
+        )?,
         lead_minutes: u32::try_from(lead)
             .map_err(|_| LibraryError::PersistenceFailure(format!("corrupt lead time {lead}")))?,
         state,
@@ -1374,7 +1285,9 @@ fn parse_night(text: &str) -> Result<Date> {
 
 #[cfg(test)]
 mod tests {
-    use platevault_model::{Darkness, MoonCriterion, Provenance, SkyCoordinates, TargetCandidate};
+    use platevault_model::{
+        Darkness, MoonCriterion, PlanCriteria, Provenance, SkyCoordinates, TargetCandidate,
+    };
     use time::macros::{date, datetime};
 
     use super::*;
@@ -1423,16 +1336,19 @@ mod tests {
             site_id: site.id,
             site_revision: 1,
             settings_revision: 1,
-            criteria: PlanCriteria {
-                min_altitude_deg: 30.0,
-                darkness: Darkness::Astronomical,
-                moon: MoonCriterion::None,
-                min_duration_minutes: 60,
+            criteria: ReminderCriteria::FixedMoon {
+                criteria: PlanCriteria {
+                    min_altitude_deg: 30.0,
+                    darkness: Darkness::Astronomical,
+                    moon: MoonCriterion::None,
+                    min_duration_minutes: 60,
+                },
             },
             lead_minutes: 60,
             expected: None,
             state: SubscriptionState::Enabled,
             block_reason: None,
+            reviewed: None,
         };
         catalog.put_reminder_subscription(&write).await.unwrap();
         catalog.limit_writer_pages_for_test().await.unwrap();

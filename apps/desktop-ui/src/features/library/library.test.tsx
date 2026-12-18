@@ -18,7 +18,6 @@ import type {
   ImportOperation_Serialize,
   LibrarySession_Serialize,
   NativePathWire,
-  PlanCriteria,
   RemovableDevice,
   SessionAdmission_Serialize,
   Tonight_Serialize,
@@ -39,6 +38,8 @@ import { SessionPage } from "./session-page"
 import { SessionsPage } from "./sessions-page"
 import { sessionLabel } from "@/components/domain/session-label"
 import { deviceKind, deviceNote } from "./words"
+import { EFFECTIVE, VALUES } from "@/test/plan-criteria"
+import { SEED_CRITERIA } from "@/components/domain/plan-criteria"
 
 const encode = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
 /** A mount point whose name is not UTF-8: the display text cannot rebuild these bytes. */
@@ -1291,7 +1292,6 @@ describe("Session intake", () => {
   })
 })
 
-const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 30 }
 
 /** Tonight at Backyard under CRITERIA, with M 31's window. */
 function tonight(): Tonight_Serialize {
@@ -1311,11 +1311,12 @@ function tonight(): Tonight_Serialize {
     site: { id: "site-1", name: "Backyard", revision: 1, latitudeDeg: 52.09, longitudeDeg: 5.12, elevationM: null, obstructionFloorDeg: 0 },
     timeZone: "Europe/Amsterdam",
     night: "2026-10-29",
-    criteria: CRITERIA,
+    criteria: EFFECTIVE,
     goals: [],
     nextGoodNight: { state: "no_gradable_goal" },
     windows: [{ targetId: "t-m31", designation: "M 31", favourite: true, projects: [], window }],
     moon: null,
+    moonLimits: [],
     darkness: null,
     method: "skymath",
     unavailableReason: null,
@@ -1358,9 +1359,9 @@ describe("Home", () => {
     const host = eventHost((command, args) => {
       if (command === "home_dashboard") {
         asked.push(args)
-        return dashboard({ ...tonight(), night: null, criteria: null, windows: [], nextGoodNight: null, unavailableReason: "criteria_unreadable" })
+        return dashboard({ ...tonight(), night: null, criteria: EFFECTIVE, windows: [], nextGoodNight: null, unavailableReason: "criteria_unreadable" })
       }
-      if (command === "planning_home_criteria") return { criteria: null, revision: 0 }
+      if (command === "planning_library_criteria") return { criteria: VALUES, revision: 1 }
       return emptyHome(command)
     })
     const { user } = renderAt("/")
@@ -1368,13 +1369,33 @@ describe("Home", () => {
     expect(await screen.findAllByText(m.home_criteria_unreadable())).toHaveLength(2)
     expect(host.calls).not.toContain("planning_calendar")
     expect(asked).toEqual([{ tonight: {} }])
-    expect(host.calls).toContain("planning_home_criteria")
+    expect(host.calls).toContain("planning_library_criteria")
     await user.click(await screen.findByRole("button", { name: m.home_set_criteria() }))
     const dialog = await screen.findByRole("dialog", { name: m.home_criteria_title() })
     const altitude = within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_altitude(), unit: m.criteria_unit_degrees() }))
     await user.type(altitude, "95")
     expect(await within(dialog).findByText(m.criteria_error_altitude())).toBeInTheDocument()
-    expect(host.calls).not.toContain("planning_save_home_criteria")
+    expect(host.calls).not.toContain("planning_save_library_criteria")
+  })
+
+  it("repairs an undecodable stored row from the unreadable reason: seed draft, saved over the placeholder's revision, with no readable criteria", async () => {
+    const saved: { criteria: unknown; expectedRevision: unknown }[] = []
+    eventHost((command, args) => {
+      if (command === "home_dashboard") return dashboard({ ...tonight(), night: null, criteria: { ...EFFECTIVE, libraryRevision: 9 }, windows: [], nextGoodNight: null, unavailableReason: "criteria_unreadable" })
+      if (command === "planning_library_criteria") throw PERSISTENCE
+      if (command === "planning_save_library_criteria") {
+        saved.push({ criteria: args.criteria, expectedRevision: args.expectedRevision })
+        return { criteria: args.criteria, revision: 10 }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/")
+    await user.click(await screen.findByRole("button", { name: m.home_set_criteria() }))
+    const dialog = await screen.findByRole("dialog", { name: m.home_criteria_title() })
+    expect(within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_altitude(), unit: m.criteria_unit_degrees() }))).toHaveValue(30)
+    await user.click(within(dialog).getByRole("button", { name: m.home_save_criteria() }))
+    await waitFor(() => expect(saved).toHaveLength(1))
+    expect(saved[0]).toEqual({ criteria: SEED_CRITERIA, expectedRevision: 9 })
   })
 
   it("draws Open work as stages: pips, a goals bar in the goal's unit, waits and the next step as a button", async () => {
@@ -1382,7 +1403,7 @@ describe("Home", () => {
     const row = (id: string, name: string, goals: unknown[], next: unknown) => ({ project: { id, name, lifecycle: "open", revision: 1, subjects: ["NGC 7000"], rigCount: 2 }, goals, pendingChanges: 0, next })
     eventHost((command) => {
       if (command === "home_dashboard") return { ...dashboard(tonight()), projects: [row("p-1", "Cygnus", [goal], { kind: "waits_on_user", step: "sessions", waits: [{ kind: "suggestion_needs_calibration", sessionId: "s1" }] }), row("p-2", "Veil", [], { kind: "add_sessions" })] }
-      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 1 }
+      if (command === "planning_library_criteria") return { criteria: VALUES, revision: 1 }
       return emptyHome(command)
     })
     renderAt("/")
@@ -1406,38 +1427,13 @@ describe("Home", () => {
     expect(within(veil).getByRole("button", { name: m.project_add_sessions() })).toBeInTheDocument()
   })
 
-  it("repairs criteria the dialog read reports unusable, saving at the stored row's revision", async () => {
-    const saved: { criteria: unknown; expectedRevision: unknown }[] = []
-    eventHost((command, args) => {
-      if (command === "home_dashboard") return dashboard({ ...tonight(), night: null, criteria: null, windows: [], nextGoodNight: null, unavailableReason: "criteria_unreadable" })
-      // A corrupt stored row: no usable criteria, but its own revision.
-      if (command === "planning_home_criteria") return { criteria: null, revision: 3 }
-      if (command === "planning_save_home_criteria") {
-        saved.push({ criteria: args.criteria, expectedRevision: args.expectedRevision })
-        return { criteria: args.criteria, revision: 4 }
-      }
-      return emptyHome(command)
-    })
-    const { user } = renderAt("/")
-    await user.click(await screen.findByRole("button", { name: m.home_set_criteria() }))
-    const dialog = await screen.findByRole("dialog", { name: m.home_criteria_title() })
-    await user.type(within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_altitude(), unit: m.criteria_unit_degrees() })), "30")
-    for (const [field, option] of [[m.criteria_darkness(), m.criteria_darkness_astronomical()]]) {
-      await user.click(within(dialog).getByRole("combobox", { name: field }))
-      await user.click(await screen.findByRole("option", { name: option }))
-    }
-    await user.type(within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_duration(), unit: m.criteria_unit_minutes() })), "30")
-    await user.click(within(dialog).getByRole("button", { name: m.home_save_criteria() }))
-    await waitFor(() => expect(saved).toEqual([{ criteria: CRITERIA, expectedRevision: 3 }]))
-  })
-
   it("saves the criteria at the revision read; a conflict reads them again and the next save names the new revision", async () => {
     let revision = 2
     const saved: { criteria: unknown; expectedRevision: unknown }[] = []
     const host = eventHost((command, args) => {
       if (command === "home_dashboard") return dashboard(tonight())
-      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision }
-      if (command === "planning_save_home_criteria") {
+      if (command === "planning_library_criteria") return { criteria: VALUES, revision }
+      if (command === "planning_save_library_criteria") {
         saved.push({ criteria: args.criteria, expectedRevision: args.expectedRevision })
         if (saved.length === 1) {
           revision = 3
@@ -1456,21 +1452,21 @@ describe("Home", () => {
     const save = within(dialog).getByRole("button", { name: m.home_save_criteria() })
     await user.click(save)
     await waitFor(() => expect(saved).toHaveLength(1))
-    expect(saved[0]).toEqual({ criteria: { ...CRITERIA, minAltitudeDeg: 35 }, expectedRevision: 2 })
+    expect(saved[0]).toEqual({ criteria: { ...VALUES, minAltitudeDeg: 35 }, expectedRevision: 2 })
     // The conflict keeps the dialog and the user's value, and the criteria are read again.
-    await waitFor(() => expect(host.calls.filter((c) => c === "planning_home_criteria").length).toBeGreaterThan(1))
+    await waitFor(() => expect(host.calls.filter((c) => c === "planning_library_criteria").length).toBeGreaterThan(1))
     expect(altitude).toHaveValue(35)
     await user.click(save)
     await waitFor(() => expect(saved).toHaveLength(2))
-    expect(saved[1]).toEqual({ criteria: { ...CRITERIA, minAltitudeDeg: 35 }, expectedRevision: 3 })
+    expect(saved[1]).toEqual({ criteria: { ...VALUES, minAltitudeDeg: 35 }, expectedRevision: 3 })
   })
 
   it("shows a library refusal that names a field on that field, until the user changes it", async () => {
     let saves = 0
     eventHost((command) => {
       if (command === "home_dashboard") return dashboard(tonight())
-      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 2 }
-      if (command === "planning_save_home_criteria") {
+      if (command === "planning_library_criteria") return { criteria: VALUES, revision: 2 }
+      if (command === "planning_save_library_criteria") {
         saves += 1
         throw { ...conflict, code: "invalid_input", retry: "retry", currentRevision: null, field: "minDurationMinutes" }
       }
@@ -1506,7 +1502,7 @@ describe("Home", () => {
         const base = dashboard(tonight())
         return { ...base, topLine: { ...base.topLine, needsTarget: 2 }, newSessions: { ...base.newSessions, needsTarget: [row(withObject), row(without)] } }
       }
-      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 1 }
+      if (command === "planning_library_criteria") return { criteria: VALUES, revision: 1 }
       if (command === "library_session") {
         const asked = JSON.stringify(args)
         return [withObject, without].find((r) => asked.includes(r.sessionId))?.read
@@ -1521,7 +1517,7 @@ describe("Home", () => {
   it("renders the dashboard's sections once the criteria are set", async () => {
     eventHost((command) => {
       if (command === "home_dashboard") return dashboard(tonight())
-      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 1 }
+      if (command === "planning_library_criteria") return { criteria: VALUES, revision: 1 }
       return emptyHome(command)
     })
     renderAt("/")

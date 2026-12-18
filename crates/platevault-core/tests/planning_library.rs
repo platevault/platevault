@@ -218,13 +218,14 @@ fn athens_input() -> SiteInput {
     }
 }
 
-fn criteria() -> PlanCriteria {
-    PlanCriteria {
-        min_altitude_deg: 30.0,
-        darkness: Darkness::Astronomical,
-        moon: MoonCriterion::MinSeparation { min_separation_deg: 30.0 },
-        min_duration_minutes: 60,
+/// The seed's scalars under one lenient curve for every band (30° at full
+/// Moon, a narrow window), so the Moon seldom limits a night.
+fn criteria() -> PlanCriteriaValues {
+    let mut values = PlanCriteriaValues::SEED;
+    for band in [Band::L, Band::R, Band::G, Band::B, Band::Ha, Band::Sii, Band::Oiii] {
+        values.moon.set(band, MoonAvoidanceCurve { distance_deg: 30.0, width_days: 0.5 });
     }
+    values
 }
 
 /// The indexed worked subset with NGC 7000 saved and the HOO Project.
@@ -289,7 +290,12 @@ impl Worked {
     }
 
     fn reminder(&self, lead_minutes: u32) -> ReminderInput {
-        ReminderInput { target_id: self.target.candidate.id, criteria: criteria(), lead_minutes }
+        ReminderInput {
+            target_id: self.target.candidate.id,
+            project_id: None,
+            criteria: criteria(),
+            lead_minutes,
+        }
     }
 
     async fn enable(
@@ -307,25 +313,35 @@ impl Worked {
         expected: Option<Revision>,
     ) -> ReminderSubscription {
         let settings = self.library.catalog().list_sites().await.unwrap().settings_revision;
+        let library_revision =
+            self.library.catalog().library_plan_criteria().await.unwrap().revision;
         self.library
             .enable_reminders(&EnableReminders {
                 reminder: self.reminder(lead_minutes),
                 site_id: site.id,
                 site_revision: site.revision,
                 settings_revision: settings,
+                library_revision,
+                override_revision: None,
                 expected_revision: expected,
             })
             .await
             .unwrap()
     }
 
-    fn query(&self, site: &ObservingSite, nights: u32, criteria: PlanCriteria) -> WindowQuery {
+    fn query(
+        &self,
+        site: &ObservingSite,
+        nights: u32,
+        criteria: PlanCriteriaValues,
+    ) -> WindowQuery {
         WindowQuery {
             target_id: self.target.candidate.id,
             site_id: site.id,
             first_night: date!(2026 - 10 - 21),
             nights,
-            criteria,
+            criteria: Some(criteria),
+            project_id: None,
             moon_curves: None,
         }
     }
@@ -475,6 +491,8 @@ async fn reminder_review_and_activation_need_a_default_site_and_explicit_values(
         site_id: backyard.id,
         site_revision: backyard.revision,
         settings_revision: 0,
+        library_revision: 1,
+        override_revision: None,
         expected_revision: None,
     };
     let error = library.enable_reminders(&request).await.unwrap_err();
@@ -506,7 +524,13 @@ async fn reminder_review_and_activation_need_a_default_site_and_explicit_values(
         (review.time_zone.as_str(), review.settings_revision),
         ("Europe/Amsterdam", settings.revision)
     );
-    assert_eq!((review.criteria, review.lead_minutes), (criteria(), 60));
+    let library_criteria = library.catalog().library_plan_criteria().await.unwrap();
+    let expected = platevault_core::EffectivePlanCriteria::library(&library_criteria)
+        .with_request(&criteria());
+    assert_eq!(
+        (review.criteria, review.lead_minutes),
+        (platevault_core::ReminderCriteria::MoonCurves { criteria: expected }, 60)
+    );
     assert_eq!(review.permission, PermissionState::Granted);
     assert_eq!(review.app_closed_delivery, AppClosedDelivery::UNAVAILABLE);
     assert_eq!(review.subscription_revision, None);
@@ -726,7 +750,7 @@ async fn calendar_export_writes_exactly_the_reviewed_snapshot() {
         (snapshot.first_night, snapshot.last_night),
         (date!(2026 - 10 - 21), date!(2026 - 10 - 27))
     );
-    assert_eq!(snapshot.criteria, criteria());
+    assert_eq!(snapshot.criteria.values, criteria());
     assert_eq!(review.snapshot_digest, calendar::snapshot_digest(snapshot).unwrap());
     assert_eq!(review.suggested_file_name, "NGC-7000-Backyard-2026-10-21-to-2026-10-27.ics");
     assert_eq!(worked.planning_rows().await, rows, "a review writes nothing");
@@ -774,7 +798,7 @@ async fn calendar_export_writes_exactly_the_reviewed_snapshot() {
     assert_eq!(kind(&error), "conflict", "{error}");
 
     // New criteria give another snapshot; the written file stays as it was.
-    let wider = PlanCriteria { min_altitude_deg: 20.0, ..criteria() };
+    let wider = PlanCriteriaValues { min_altitude_deg: 20.0, ..criteria() };
     let recomputed = library.compute_windows(&worked.query(&edited.site, 7, wider)).await.unwrap();
     let first = recomputed.windows().next().unwrap().key;
     let other =
@@ -829,7 +853,7 @@ async fn a_plan_calendar_export_holds_every_planned_targets_windows_in_one_file(
         site_id: backyard.id,
         first_night: date!(2026 - 10 - 21),
         nights: 2,
-        criteria: criteria(),
+        criteria: Some(criteria()),
         moon_curves: None,
     };
     let planned = [worked.target.candidate.id, m31.candidate.id];
@@ -931,7 +955,7 @@ async fn a_plan_calendar_export_gives_a_target_only_the_nights_whose_plan_holds_
         site_id: backyard.id,
         first_night: first,
         nights: 2,
-        criteria: criteria(),
+        criteria: Some(criteria()),
         moon_curves: None,
     };
     let windows = |set: WindowSet, night| -> Vec<ObservingWindow> {
@@ -1031,7 +1055,7 @@ async fn clearing_every_reviewed_plan_is_a_conflict_not_an_empty_export() {
         site_id: backyard.id,
         first_night: first,
         nights: 2,
-        criteria: criteria(),
+        criteria: Some(criteria()),
         moon_curves: None,
     };
     let target = worked.target.candidate.id;
@@ -1045,6 +1069,12 @@ async fn clearing_every_reviewed_plan_is_a_conflict_not_an_empty_export() {
     let error =
         library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await.unwrap_err();
     assert_eq!(kind(&error), "conflict", "{error}");
+    // An emptied batch names the library criteria and their revision.
+    assert!(
+        matches!(error, LibraryError::Conflict { id, current, .. }
+            if id == persistence_library::LIBRARY_CRITERIA_ID && current == review.criteria.library_revision),
+        "{error:?}"
+    );
 
     // Re-reviewed, the empty plans' own digest is still refused as empty.
     let empty = library.review_plan_calendar_export(&query).await.unwrap();
@@ -1117,4 +1147,560 @@ async fn the_night_sky_at_a_saved_site_is_read_only() {
     assert_eq!(worked.planning_rows().await, rows, "the night sky writes nothing");
     assert_eq!(worked.library_state().await, state);
     worked.assert_originals();
+}
+
+// ---------------------------------------------------------------------------
+// Review round 2 of #2412 (x12sk)
+// ---------------------------------------------------------------------------
+
+/// An open Project holding NGC 7000, no rigs, and a 50 degree minimum
+/// altitude override over the library's.
+async fn overriding_project(worked: &Worked, min_altitude_deg: f64) -> Uuid {
+    let catalog = worked.library.catalog();
+    let rig = Equipment {
+        id: Uuid::new_v4(),
+        name: "Esprit 100".into(),
+        camera: Some("ASI2600MM".into()),
+        telescope: Some("Esprit 100".into()),
+        focal_length_mm: Some(250.0),
+        pixel_size_um: Some(3.76),
+        sensor_width_px: None,
+        sensor_height_px: None,
+        color_kind: None,
+        decision_revision: 0,
+        state: AssociationState::Confirmed,
+        provenance: Provenance::User,
+    };
+    let rig = catalog.save_equipment(&rig, None).await.unwrap().id;
+    let project = catalog
+        .create_project(&ProjectInput {
+            name: "Override".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: worked.target.candidate.id, name: None }],
+            rig_ids: vec![rig],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let override_ =
+        PlanCriteriaOverride { min_altitude_deg: Some(min_altitude_deg), ..Default::default() };
+    catalog.save_project_plan_criteria(project.id, 0, &override_).await.unwrap();
+    project.id
+}
+
+/// A rig selection names bands only: criteria come from `projectId`, or the
+/// library's. Windows and the plan export used to infer the criteria Project
+/// from `moonCurves`, so Targets and Windows disagreed for one input.
+#[tokio::test]
+async fn criteria_come_from_the_project_id_and_never_from_the_rig_selection() {
+    let worked = Worked::new().await;
+    let library = &worked.library;
+    let (backyard, _athens) = worked.sites().await;
+    let project = overriding_project(&worked, 50.0).await;
+    let mut query = worked.query(&backyard, 2, criteria());
+    query.criteria = None;
+    query.moon_curves = Some(RigSelection::Project { project_id: project });
+
+    let by_rig = library.compute_windows(&query).await.unwrap();
+    assert_eq!(by_rig.basis.criteria.values.min_altitude_deg, 30.0, "the library's");
+    assert_eq!(by_rig.basis.criteria.project_id, None);
+    query.project_id = Some(project);
+    let by_project = library.compute_windows(&query).await.unwrap();
+    assert_eq!(by_project.basis.criteria.values.min_altitude_deg, 50.0, "the Project's");
+    assert_eq!(by_project.basis.criteria.project_id, Some(project));
+
+    // The batch header and every snapshot name the same criteria.
+    let first = date!(2026 - 10 - 21);
+    let plan = PlanCalendarQuery {
+        site_id: backyard.id,
+        first_night: first,
+        nights: 2,
+        criteria: None,
+        moon_curves: Some(RigSelection::Project { project_id: project }),
+    };
+    library.catalog().set_night_planned(worked.target.candidate.id, first, true, 0).await.unwrap();
+    let review = library.review_plan_calendar_export(&plan).await.unwrap();
+    assert!(!review.snapshots.is_empty(), "a window at the library's minimum altitude");
+    assert_eq!(review.criteria.values.min_altitude_deg, 30.0);
+    for snapshot in &review.snapshots {
+        assert_eq!(snapshot.criteria, review.criteria, "header and snapshots agree");
+    }
+}
+
+/// The export digest covers `{criteria, snapshots}`: a Target with no window
+/// added to a night's plan after review leaves the review valid.
+#[tokio::test]
+async fn a_planned_target_without_windows_does_not_stale_the_export_review() {
+    let worked = Worked::new().await;
+    let library = &worked.library;
+    let (backyard, _athens) = worked.sites().await;
+    let south = library.catalog().save_target(&galaxy("Octans", 90.0, -85.0), None).await.unwrap();
+    let (first, second) = (date!(2026 - 10 - 21), date!(2026 - 10 - 22));
+    let query = PlanCalendarQuery {
+        site_id: backyard.id,
+        first_night: first,
+        nights: 2,
+        criteria: Some(criteria()),
+        moon_curves: None,
+    };
+    let target = worked.target.candidate.id;
+    library.catalog().set_night_planned(target, first, true, 0).await.unwrap();
+    library.catalog().set_night_planned(south.candidate.id, first, true, 1).await.unwrap();
+    let review = library.review_plan_calendar_export(&query).await.unwrap();
+    assert_eq!(review.snapshots.len(), 1, "the circumpolar-south Target has no window");
+    assert_eq!(review.planned.len(), 2);
+
+    library.catalog().set_night_planned(south.candidate.id, second, true, 0).await.unwrap();
+    let prepared = library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await;
+    assert!(prepared.is_ok(), "{:?}", prepared.err());
+
+    // The criteria are part of the digest: a library save makes it stale.
+    let saved = library.catalog().library_plan_criteria().await.unwrap();
+    let changed = PlanCriteriaValues { min_duration_minutes: 90, ..saved.criteria };
+    library.catalog().save_library_plan_criteria(saved.revision, &changed).await.unwrap();
+    let query = PlanCalendarQuery { criteria: None, ..query };
+    let error =
+        library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await.unwrap_err();
+    assert_eq!(kind(&error), "conflict", "{error}");
+    worked.assert_originals();
+}
+
+/// A batch review is one criteria revision. The review is parked at its read
+/// of the second Target (id order) and a library save commits then: the
+/// header and every snapshot still carry the revision the batch started on,
+/// and exporting that review is refused as stale.
+#[tokio::test]
+async fn a_library_save_during_a_batch_review_leaves_the_batch_at_one_revision() {
+    let worked = Worked::new().await;
+    let library = &worked.library;
+    let (backyard, _athens) = worked.sites().await;
+    let m31 = library.catalog().save_target(&galaxy("M 31", 10.68, 41.27), None).await.unwrap();
+    let night = date!(2026 - 10 - 21);
+    let query = PlanCalendarQuery {
+        site_id: backyard.id,
+        first_night: night,
+        nights: 1,
+        criteria: None,
+        moon_curves: None,
+    };
+    let mut planned = [worked.target.candidate.id, m31.candidate.id];
+    for (expected, id) in planned.iter().enumerate() {
+        let expected = u64::try_from(expected).unwrap();
+        library.catalog().set_night_planned(*id, night, true, expected).await.unwrap();
+    }
+    planned.sort();
+    let before = library.catalog().library_plan_criteria().await.unwrap();
+    let (parked, resume) =
+        persistence_library::Catalog::pause_next_target_read_for_test(planned[1]);
+    let saving = async {
+        parked.await.unwrap();
+        let changed = PlanCriteriaValues {
+            min_duration_minutes: before.criteria.min_duration_minutes + 1,
+            ..before.criteria
+        };
+        library.catalog().save_library_plan_criteria(before.revision, &changed).await.unwrap();
+        resume.send(()).unwrap();
+    };
+    let (review, ()) = tokio::join!(library.review_plan_calendar_export(&query), saving);
+    let review = review.unwrap();
+    assert_eq!(review.snapshots.len(), 2, "both Targets have windows");
+    assert_eq!(review.criteria.library_revision, before.revision);
+    for snapshot in &review.snapshots {
+        assert_eq!(snapshot.criteria, review.criteria, "{}", snapshot.designation);
+    }
+    let error =
+        library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await.unwrap_err();
+    assert_eq!(kind(&error), "conflict", "{error}");
+    worked.assert_originals();
+}
+
+/// A planned batch with one Target and its windows, and its review.
+async fn one_target_plan_review(worked: &Worked) -> PlanCalendarReview {
+    let (backyard, _athens) = worked.sites().await;
+    let night = date!(2026 - 10 - 21);
+    let target = worked.target.candidate.id;
+    worked.library.catalog().set_night_planned(target, night, true, 0).await.unwrap();
+    let query = PlanCalendarQuery {
+        site_id: backyard.id,
+        first_night: night,
+        nights: 1,
+        criteria: None,
+        moon_curves: None,
+    };
+    let review = worked.library.review_plan_calendar_export(&query).await.unwrap();
+    assert_eq!(review.snapshots.len(), 1);
+    review
+}
+
+/// `value` as JSON text with every object's keys in reverse byte order.
+fn reversed_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by(|(a, _), (b, _)| b.cmp(a));
+            let body: Vec<String> = entries
+                .into_iter()
+                .map(|(k, v)| format!("{}:{}", serde_json::to_string(k).unwrap(), reversed_text(v)))
+                .collect();
+            format!("{{{}}}", body.join(","))
+        }
+        serde_json::Value::Array(items) => {
+            format!("[{}]", items.iter().map(reversed_text).collect::<Vec<_>>().join(","))
+        }
+        leaf => serde_json::to_string(leaf).unwrap(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct DigestInput {
+    criteria: EffectivePlanCriteria,
+    snapshots: Vec<CalendarSnapshot>,
+}
+
+/// The batch digest is SHA-256 over the canonical JSON of the object
+/// `{criteria, snapshots}` (keys in byte order at every depth), computed here
+/// independently of the library; never the tuple or array form.
+#[tokio::test]
+async fn the_batch_digest_hashes_the_canonical_criteria_and_snapshots_object() {
+    let worked = Worked::new().await;
+    let review = one_target_plan_review(&worked).await;
+    let object = serde_json::json!({ "criteria": review.criteria, "snapshots": review.snapshots });
+    let canonical = calendar::canonical_json(&object).unwrap();
+    assert!(canonical.starts_with(b"{\"criteria\":{\"libraryRevision\":"), "sorted keys");
+    assert_eq!(review.snapshot_digest, sha256(&canonical));
+    let tuple = serde_json::to_vec(&(&review.criteria, &review.snapshots)).unwrap();
+    assert_ne!(review.snapshot_digest, sha256(&tuple), "not the array form");
+    // The same values as JSON text with every key order reversed: decoded,
+    // they give the same digest.
+    let shuffled = reversed_text(&object);
+    assert_ne!(shuffled.as_bytes(), canonical.as_slice(), "the reversal changed the order");
+    let input: DigestInput = serde_json::from_str(&shuffled).unwrap();
+    assert_eq!(
+        calendar::plan_digest(&input.criteria, &input.snapshots).unwrap(),
+        review.snapshot_digest
+    );
+    // An empty batch still binds its criteria.
+    let empty = calendar::plan_digest(&review.criteria, &[]).unwrap();
+    let empty_object = serde_json::json!({ "criteria": review.criteria, "snapshots": [] });
+    assert_eq!(empty, sha256(&calendar::canonical_json(&empty_object).unwrap()));
+    worked.assert_originals();
+}
+
+/// The leaves of `value` with their JSON pointer paths.
+fn leaves(value: &serde_json::Value, path: &str, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map {
+                leaves(child, &format!("{path}/{key}"), out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                leaves(child, &format!("{path}/{index}"), out);
+            }
+        }
+        _ => out.push(path.to_owned()),
+    }
+}
+
+/// Values of the same JSON type as `leaf` that differ from it, most likely
+/// valid first.
+fn mutations(leaf: &serde_json::Value) -> Vec<serde_json::Value> {
+    use serde_json::Value;
+    match leaf {
+        Value::Bool(b) => vec![Value::Bool(!b)],
+        Value::Number(n) => {
+            let f = n.as_f64().unwrap();
+            let mut out: Vec<Value> = Vec::new();
+            if let Some(u) = n.as_u64() {
+                out.extend([u + 1, u.saturating_sub(1), u * 2].map(Value::from));
+            }
+            out.extend([f + 1.0, f - 1.0, f / 2.0, f + 0.5].map(Value::from));
+            out.retain(|v| v != leaf);
+            out
+        }
+        Value::String(s) => {
+            let mut out: Vec<Value> = [
+                "civil",
+                "nautical",
+                "astronomical",
+                "library",
+                "project",
+                "request",
+                "skymath",
+                "L",
+                "R",
+                "G",
+                "B",
+                "Ha",
+                "SII",
+                "OIII",
+                "none",
+                "below_horizon",
+                "min_separation",
+            ]
+            .map(Value::from)
+            .to_vec();
+            // The last digit changed: ids, nights and instants stay well formed.
+            if let Some(at) = s.rfind(|c: char| c.is_ascii_digit() && c != '0') {
+                let mut changed = s.clone();
+                changed.replace_range(at..=at, "0");
+                out.push(Value::from(changed));
+            }
+            out.push(Value::from(format!("{s}x")));
+            out.retain(|v| v != leaf);
+            out
+        }
+        Value::Null => vec![Value::from(Uuid::new_v4().to_string()), Value::from(1)],
+        _ => Vec::new(),
+    }
+}
+
+/// Every field of the batch digest input moves the digest: each leaf of
+/// `{criteria, snapshots}` is changed to another value of its type that still
+/// decodes, and the digest of the decoded input differs.
+#[tokio::test]
+async fn every_field_of_the_batch_digest_input_changes_the_digest() {
+    let worked = Worked::new().await;
+    let review = one_target_plan_review(&worked).await;
+    let object = serde_json::json!({ "criteria": review.criteria, "snapshots": review.snapshots });
+    let mut paths = Vec::new();
+    leaves(&object, "", &mut paths);
+    assert!(paths.len() > 40, "{} leaves", paths.len());
+    let mut uncovered = Vec::new();
+    for path in &paths {
+        let leaf = object.pointer(path).unwrap();
+        let mut covered = false;
+        for candidate in mutations(leaf) {
+            let mut changed = object.clone();
+            *changed.pointer_mut(path).unwrap() = candidate;
+            let decoded =
+                serde_json::from_value::<EffectivePlanCriteria>(changed["criteria"].clone())
+                    .and_then(|c| {
+                        serde_json::from_value::<Vec<CalendarSnapshot>>(
+                            changed["snapshots"].clone(),
+                        )
+                        .map(|s| (c, s))
+                    });
+            let Ok((criteria, snapshots)) = decoded else { continue };
+            // A change the types normalise away (for example 30 and 30.0) is not a change.
+            if serde_json::to_value(criteria).unwrap() == object["criteria"]
+                && serde_json::to_value(&snapshots).unwrap() == object["snapshots"]
+            {
+                continue;
+            }
+            let digest = calendar::plan_digest(&criteria, &snapshots).unwrap();
+            assert_ne!(digest, review.snapshot_digest, "{path}");
+            covered = true;
+            break;
+        }
+        if !covered {
+            uncovered.push(path.clone());
+        }
+    }
+    assert_eq!(uncovered, [] as [String; 0], "leaves no valid change reached");
+    worked.assert_originals();
+}
+
+/// What the notification adapter saves while its permission prompt is open.
+enum SavesDuringPrompt {
+    Library,
+    Override(Uuid),
+}
+
+struct Prompting {
+    catalog: Arc<persistence_library::Catalog>,
+    saves: SavesDuringPrompt,
+}
+
+impl Notifier for Prompting {
+    fn permission(&self) -> NotifierFuture<'_, PermissionState> {
+        Box::pin(async { PermissionState::NotDetermined })
+    }
+
+    fn request_permission(&self) -> NotifierFuture<'_, PermissionState> {
+        Box::pin(async move {
+            match self.saves {
+                SavesDuringPrompt::Library => {
+                    let saved = self.catalog.library_plan_criteria().await.unwrap();
+                    let changed = PlanCriteriaValues { min_duration_minutes: 45, ..saved.criteria };
+                    self.catalog
+                        .save_library_plan_criteria(saved.revision, &changed)
+                        .await
+                        .unwrap();
+                }
+                SavesDuringPrompt::Override(project) => {
+                    let saved = self.catalog.project_plan_criteria(project).await.unwrap();
+                    let override_ =
+                        PlanCriteriaOverride { min_altitude_deg: Some(55.0), ..Default::default() };
+                    self.catalog
+                        .save_project_plan_criteria(project, saved.revision, &override_)
+                        .await
+                        .unwrap();
+                }
+            }
+            PermissionState::Granted
+        })
+    }
+
+    fn submit<'a>(&'a self, _notice: &'a ReminderNotice) -> NotifierFuture<'a, SubmitOutcome> {
+        Box::pin(async { SubmitOutcome::Submitted })
+    }
+}
+
+/// A criteria save during the OS permission prompt moves a reviewed
+/// revision: the activation is a Conflict and stores no subscription.
+#[tokio::test]
+async fn a_criteria_save_during_the_permission_prompt_refuses_the_activation() {
+    for project in [false, true] {
+        let worked = Worked::new().await;
+        let library = &worked.library;
+        let (backyard, _athens) = worked.sites().await;
+        let settings = worked.default_site(&backyard).await;
+        let project_id = if project { Some(overriding_project(&worked, 50.0).await) } else { None };
+        let saves = project_id.map_or(SavesDuringPrompt::Library, SavesDuringPrompt::Override);
+        let catalog = library.catalog_shared();
+        library
+            .attach_notifier(Arc::new(Prompting { catalog, saves }), Arc::new(Fixed))
+            .await
+            .unwrap();
+        let reviewed = library.catalog().effective_plan_criteria(project_id, None).await.unwrap();
+        let mut reminder = worked.reminder(60);
+        reminder.project_id = project_id;
+        let rows = worked.planning_rows().await;
+        let error = library
+            .enable_reminders(&EnableReminders {
+                reminder,
+                site_id: backyard.id,
+                site_revision: backyard.revision,
+                settings_revision: settings.revision,
+                library_revision: reviewed.library_revision,
+                override_revision: reviewed.override_revision,
+                expected_revision: None,
+            })
+            .await
+            .unwrap_err();
+        let expected_id = project_id.unwrap_or(persistence_library::LIBRARY_CRITERIA_ID);
+        assert!(
+            matches!(&error, LibraryError::Conflict { id, .. } if *id == expected_id),
+            "project={project}: {error:?}"
+        );
+        assert_eq!(worked.planning_rows().await, rows, "project={project}: nothing stored");
+    }
+}
+
+/// The Planned view enables each Target over the one reviewed revision. A
+/// library save between two Targets refuses the second as a Conflict inside
+/// its write, so every stored subscription of the batch carries the reviewed
+/// revision and the batch never spans two.
+#[tokio::test]
+async fn a_library_save_inside_a_batch_enable_refuses_the_rest_of_the_batch() {
+    let worked = Worked::new().await;
+    let library = &worked.library;
+    let (backyard, _athens) = worked.sites().await;
+    let settings = worked.default_site(&backyard).await;
+    library.attach_notifier(Recording::granted(), Arc::new(Fixed)).await.unwrap();
+    let m31 = library.catalog().save_target(&galaxy("M 31", 10.68, 41.27), None).await.unwrap();
+    let reviewed = library.catalog().effective_plan_criteria(None, None).await.unwrap();
+    let enable = |target_id| EnableReminders {
+        reminder: ReminderInput { target_id, ..worked.reminder(60) },
+        site_id: backyard.id,
+        site_revision: backyard.revision,
+        settings_revision: settings.revision,
+        library_revision: reviewed.library_revision,
+        override_revision: None,
+        expected_revision: None,
+    };
+    let first = library.enable_reminders(&enable(worked.target.candidate.id)).await.unwrap();
+    assert_eq!(first.state, SubscriptionState::Enabled);
+    let saved = library.catalog().library_plan_criteria().await.unwrap();
+    let changed = PlanCriteriaValues { min_duration_minutes: 45, ..saved.criteria };
+    library.catalog().save_library_plan_criteria(saved.revision, &changed).await.unwrap();
+    let rows = worked.planning_rows().await;
+    let error = library.enable_reminders(&enable(m31.candidate.id)).await.unwrap_err();
+    assert!(
+        matches!(&error, LibraryError::Conflict { id, .. } if *id == persistence_library::LIBRARY_CRITERIA_ID),
+        "{error:?}"
+    );
+    assert_eq!(worked.planning_rows().await, rows, "nothing stored for the refused Target");
+    let status = library.reminder_status(0, 100).await.unwrap();
+    assert_eq!(status.subscriptions.len(), 1);
+    let ReminderCriteria::MoonCurves { criteria } = status.subscriptions[0].criteria else {
+        panic!("a new activation stores moon_curves");
+    };
+    assert_eq!(criteria.library_revision, reviewed.library_revision);
+}
+
+fn fixed_criteria(min_separation_deg: f64) -> PlanCriteria {
+    PlanCriteria {
+        min_altitude_deg: 30.0,
+        darkness: Darkness::Astronomical,
+        moon: MoonCriterion::MinSeparation { min_separation_deg },
+        min_duration_minutes: 30,
+    }
+}
+
+/// A legacy subscription keeps the Moon separation it was activated with:
+/// status plans it under that separation, whatever the library's curves say.
+#[tokio::test]
+async fn a_legacy_fixed_moon_subscription_is_planned_under_its_stored_separation() {
+    let worked = Worked::new().await;
+    let library = &worked.library;
+    library.attach_notifier(Recording::granted(), Arc::new(Fixed)).await.unwrap();
+    let (backyard, _athens) = worked.sites().await;
+    let settings = worked.default_site(&backyard).await;
+    let put = |separation: f64, expected| {
+        let write = persistence_library::SubscriptionWrite {
+            target_id: worked.target.candidate.id,
+            site_id: backyard.id,
+            site_revision: backyard.revision,
+            settings_revision: settings.revision,
+            criteria: ReminderCriteria::FixedMoon { criteria: fixed_criteria(separation) },
+            lead_minutes: 60,
+            expected,
+            state: SubscriptionState::Enabled,
+            block_reason: None,
+            reviewed: None,
+        };
+        async move { library.catalog().put_reminder_subscription(&write).await.unwrap() }
+    };
+    let open = put(1.0, None).await;
+    let status = worked.status().await;
+    assert_ne!(status.upcoming, [] as [UpcomingReminder; 0], "no Moon limit leaves windows");
+    assert_eq!(
+        status.subscriptions[0].criteria,
+        ReminderCriteria::FixedMoon { criteria: fixed_criteria(1.0) }
+    );
+    put(179.0, Some(open.revision)).await;
+    let status = worked.status().await;
+    assert_eq!(
+        status.upcoming,
+        [] as [UpcomingReminder; 0],
+        "a 179 degree separation leaves no window, under any library curve"
+    );
+    assert_eq!(
+        status.subscriptions[0].criteria,
+        ReminderCriteria::FixedMoon { criteria: fixed_criteria(179.0) }
+    );
+}
+
+/// A curves subscription keeps the sources and revisions the user reviewed:
+/// a later library save changes neither them nor its upcoming reminders.
+#[tokio::test]
+async fn a_reminder_subscription_keeps_its_reviewed_criteria_after_a_library_save() {
+    let worked = Worked::new().await;
+    let library = &worked.library;
+    library.attach_notifier(Recording::granted(), Arc::new(Fixed)).await.unwrap();
+    let (backyard, _athens) = worked.sites().await;
+    worked.default_site(&backyard).await;
+    worked.enable(&backyard, None).await;
+    let before = worked.status().await;
+    assert_ne!(before.upcoming, [] as [UpcomingReminder; 0]);
+
+    let saved = library.catalog().library_plan_criteria().await.unwrap();
+    let changed = PlanCriteriaValues { min_duration_minutes: 1_440, ..saved.criteria };
+    library.catalog().save_library_plan_criteria(saved.revision, &changed).await.unwrap();
+    let after = worked.status().await;
+    assert_eq!(after.subscriptions[0].criteria, before.subscriptions[0].criteria);
+    assert_eq!(after.upcoming, before.upcoming, "planned under the stored criteria");
 }

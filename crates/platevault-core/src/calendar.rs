@@ -13,11 +13,15 @@ use fs_pathsafe::sync;
 use std::io::Write as _;
 use std::path::Path;
 
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
-use crate::{Band, CalendarSnapshot, Darkness, LibraryError, MoonCriterion, ObservingWindow};
+use crate::{
+    Band, CalendarSnapshot, Darkness, EffectivePlanCriteria, LibraryError, MoonCriterion,
+    ObservingWindow,
+};
 
 const LINE_OCTETS: usize = 75;
 
@@ -35,8 +39,61 @@ pub struct SavedCalendar {
 /// # Errors
 /// `InvalidInput` when an instant cannot be written as RFC 3339.
 pub fn snapshot_digest(snapshot: &CalendarSnapshot) -> Result<String, LibraryError> {
-    let canonical = serde_json::to_vec(snapshot)?;
-    Ok(hex::encode(Sha256::digest(canonical)))
+    Ok(hex::encode(Sha256::digest(canonical_json(snapshot)?)))
+}
+
+/// The canonical JSON both export digests hash: `value`'s serde JSON with the
+/// keys of every object, at every depth, in byte order, and no whitespace.
+/// The bytes then depend on the values alone, never on field declaration or
+/// map insertion order. Field types are the wire types: integers (revisions,
+/// minutes) and floats (degrees, days) as JSON numbers in `serde_json`'s
+/// shortest round-trip form, ids as hyphenated lowercase UUID strings, nights
+/// as `YYYY-MM-DD` and instants as RFC 3339 UTC strings, enums as their tag
+/// strings, an absent optional as `null`. Arrays keep their order.
+///
+/// # Errors
+/// `InvalidInput` when a value cannot be written as JSON.
+pub fn canonical_json(value: &impl Serialize) -> Result<Vec<u8>, LibraryError> {
+    fn sorted(value: serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::Object(map) => {
+                let mut entries: Vec<_> = map.into_iter().collect();
+                entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+                serde_json::Value::Object(
+                    entries.into_iter().map(|(k, v)| (k, sorted(v))).collect(),
+                )
+            }
+            serde_json::Value::Array(items) => {
+                serde_json::Value::Array(items.into_iter().map(sorted).collect())
+            }
+            leaf => leaf,
+        }
+    }
+    Ok(serde_json::to_vec(&sorted(serde_json::to_value(value)?))?)
+}
+
+/// The batch export's digest input: the object `{criteria, snapshots}`,
+/// never a tuple or an array. `criteria` is the batch's
+/// [`EffectivePlanCriteria`] (values, sources, `libraryRevision`,
+/// `projectId`, `overrideRevision`); `snapshots` the Targets'
+/// [`CalendarSnapshot`]s in Target id order.
+#[derive(Serialize)]
+struct PlanDigestInput<'a> {
+    criteria: &'a EffectivePlanCriteria,
+    snapshots: &'a [CalendarSnapshot],
+}
+
+/// SHA-256, lowercase hex, over the canonical JSON ([`canonical_json`]) of
+/// `{criteria, snapshots}`: an empty batch still binds its criteria.
+///
+/// # Errors
+/// As [`canonical_json`].
+pub fn plan_digest(
+    criteria: &EffectivePlanCriteria,
+    snapshots: &[CalendarSnapshot],
+) -> Result<String, LibraryError> {
+    let input = PlanDigestInput { criteria, snapshots };
+    Ok(hex::encode(Sha256::digest(canonical_json(&input)?)))
 }
 
 /// Render the snapshot as an RFC 5545 calendar, deterministically for `stamp`.
@@ -182,7 +239,7 @@ fn local_text(at: OffsetDateTime) -> String {
 }
 
 fn description(snapshot: &CalendarSnapshot, window: &ObservingWindow) -> String {
-    let criteria = &snapshot.criteria;
+    let criteria = &snapshot.criteria.values;
     let darkness = match criteria.darkness {
         Darkness::Civil => "civil darkness (Sun below -6 degrees)",
         Darkness::Nautical => "nautical darkness (Sun below -12 degrees)",
@@ -197,7 +254,7 @@ fn description(snapshot: &CalendarSnapshot, window: &ObservingWindow) -> String 
                 band_name(limit.band)
             )
         }
-        None => moon_text(criteria.moon),
+        None => moon_text(MoonCriterion::None),
     };
     format!(
         "{} from {} ({:.6}, {:.6}), time zone {}. Local {} to {} ({} minutes). \

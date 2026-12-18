@@ -40,15 +40,13 @@ async fn default_site(library: &Library) -> ObservingSite {
     let site = library.save_site(None, None, &input).await.unwrap().site;
     let revision = library.catalog().list_sites().await.unwrap().settings_revision;
     library.set_default_site(Some(site.id), revision).await.unwrap();
+    let mut criteria = PlanCriteriaValues::SEED;
+    criteria.min_duration_minutes = 30;
     library
-        .save_home_criteria(
-            library.home_criteria().await.unwrap().revision,
-            &PlanCriteria {
-                min_altitude_deg: 30.0,
-                darkness: Darkness::Astronomical,
-                moon: MoonCriterion::None,
-                min_duration_minutes: 30,
-            },
+        .catalog()
+        .save_library_plan_criteria(
+            library.catalog().library_plan_criteria().await.unwrap().revision,
+            &criteria,
         )
         .await
         .unwrap();

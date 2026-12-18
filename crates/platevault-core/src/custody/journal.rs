@@ -27,6 +27,10 @@ use crate::{
 };
 use persistence_library::Catalog;
 
+/// A caller's own check, run immediately before an item's source moves to
+/// the OS Trash, after every other check; a refusal keeps the source.
+pub(crate) type RetireCheck = Box<dyn FnOnce() -> Result<(), ItemReason> + Send>;
+
 /// Operations an executor of this process is advancing right now.
 static LIVE: LazyLock<Mutex<HashSet<Uuid>>> = LazyLock::new(Mutex::default);
 
@@ -67,7 +71,7 @@ impl Library {
         trash: Arc<dyn OsTrash>,
     ) -> Result<StorageOperation, LibraryError> {
         let _live = Live::claim(id)?;
-        step(self.catalog(), id, None, &trash).await
+        step(self.catalog(), id, None, &trash, None).await
     }
 
     /// Advance item `seq` of a recorded operation by one durable step, but
@@ -86,7 +90,25 @@ impl Library {
         trash: Arc<dyn OsTrash>,
     ) -> Result<StorageOperation, LibraryError> {
         let _live = Live::claim(id)?;
-        step(self.catalog(), id, Some((seq, revision)), &trash).await
+        step(self.catalog(), id, Some((seq, revision)), &trash, None).await
+    }
+
+    /// As [`Self::step_storage_item`], with `check` run immediately before
+    /// the item's source would move to the OS Trash, on a first retirement
+    /// and on a resumed one alike.
+    ///
+    /// # Errors
+    /// As [`Self::step_storage_operation`].
+    pub(crate) async fn step_storage_item_checked(
+        &self,
+        id: Uuid,
+        seq: u32,
+        revision: Revision,
+        trash: Arc<dyn OsTrash>,
+        check: RetireCheck,
+    ) -> Result<StorageOperation, LibraryError> {
+        let _live = Live::claim(id)?;
+        step(self.catalog(), id, Some((seq, revision)), &trash, Some(check)).await
     }
 
     /// Run or resume a recorded operation until every item has an outcome,
@@ -103,7 +125,7 @@ impl Library {
     ) -> Result<StorageOperation, LibraryError> {
         let _live = Live::claim(id)?;
         loop {
-            let operation = step(self.catalog(), id, None, &trash).await?;
+            let operation = step(self.catalog(), id, None, &trash, None).await?;
             if operation.state == StorageOperationState::Settled {
                 return Ok(operation);
             }
@@ -116,6 +138,7 @@ async fn step(
     id: Uuid,
     expect: Option<(u32, Revision)>,
     trash: &Arc<dyn OsTrash>,
+    check: Option<RetireCheck>,
 ) -> Result<StorageOperation, LibraryError> {
     let mut operation = catalog.storage_operation(id).await?;
     match operation.state {
@@ -127,7 +150,7 @@ async fn step(
         if expect.is_some_and(|expected| expected != (item.seq, item.revision)) {
             return Ok(operation);
         }
-        advance(catalog, id, operation.kind, item, trash).await?;
+        advance(catalog, id, operation.kind, item, trash, check).await?;
         operation = catalog.storage_operation(id).await?;
         stop_after_failed_put_back(catalog, id, &mut operation).await?;
     }
@@ -206,17 +229,18 @@ async fn advance(
     kind: StorageOperationKind,
     item: StorageItem,
     trash: &Arc<dyn OsTrash>,
+    check: Option<RetireCheck>,
 ) -> Result<(), LibraryError> {
     use StorageOperationKind::{Copy, Move, Trash};
     let next = match (kind, item.phase) {
         (Trash, ItemPhase::Pending) | (Move, ItemPhase::DestinationVerified) => {
             let retiring = record(catalog, id, &item, &change(&item, ItemPhase::Retiring)).await?;
-            retire(kind, retiring, trash).await?
+            retire(kind, retiring, trash, check).await?
         }
         (Trash | Move, ItemPhase::Retiring) => {
             let source = item.source.clone();
             if blocking(move || in_place(&source)).await? {
-                retire(kind, item, trash).await?
+                retire(kind, item, trash, check).await?
             } else {
                 (interrupted(&item), item)
             }
@@ -272,11 +296,13 @@ async fn advance(
 }
 
 /// Retire an item's source through the OS Trash. A Move first re-verifies its
-/// destination; every item re-verifies its kept copies and its source (D19).
+/// destination, then runs the caller's `check`; every item re-verifies its
+/// kept copies and its source (D19).
 async fn retire(
     kind: StorageOperationKind,
     item: StorageItem,
     trash: &Arc<dyn OsTrash>,
+    check: Option<RetireCheck>,
 ) -> Result<(ItemChange, StorageItem), LibraryError> {
     let trash = Arc::clone(trash);
     let target = match kind {
@@ -285,9 +311,11 @@ async fn retire(
     };
     let (source, relied_on) = (item.source.clone(), item.relied_on.clone());
     let retirement = blocking(move || {
-        trash::retire(trash.as_ref(), &source, &relied_on, || match &target {
-            Some((destination, written)) => transfer::verify(&source, destination, written),
-            None => Ok(()),
+        trash::retire(trash.as_ref(), &source, &relied_on, || {
+            if let Some((destination, written)) = &target {
+                transfer::verify(&source, destination, written)?;
+            }
+            check.map_or(Ok(()), |check| check())
         })
     })
     .await?;
