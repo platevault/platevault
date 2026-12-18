@@ -28,17 +28,17 @@ needs_json() {
   } | jq -Rn '[inputs | split("\t") | {key: .[0], value: (if .[1] == "__nokey__" then {} else {result: .[1]} end)}] | from_entries'
 }
 
-# case_ NAME EXPECT(pass|fail) GATE LANES JOBS DEFAULT OVERRIDES [DRAFT] [ALL_FILES] [EVENT]
+# case_ NAME EXPECT(pass|fail) GATE LANES JOBS DEFAULT OVERRIDES [DRAFT] [ALL_FILES] [EVENT] [QUEUE_COVERED]
 # LANES is "rust frontend scripts spec_contracts" as true/false (or any other word,
 # to model a missing output). EVENT defaults to merge_group. A job result of
 # __nokey__ drops the result field of that job in NEEDS.
 case_() {
   local name="$1" expect="$2" gate="$3" lanes="$4" jobs="$5" default="$6" overrides="$7"
-  local draft="${8:-false}" all_files="${9:-}" event="${10-merge_group}"
+  local draft="${8:-false}" all_files="${9:-}" event="${10-merge_group}" queue_covered="${11-}"
   local needs rust frontend scripts spec rc=0 out
   read -r rust frontend scripts spec <<<"$lanes"
   needs=$(needs_json "$jobs" "$default" "$overrides")
-  out=$(GATE="$gate" NEEDS="$needs" DRAFT="$draft" RUST="$rust" FRONTEND="$frontend" EVENT="$event" \
+  out=$(GATE="$gate" NEEDS="$needs" DRAFT="$draft" RUST="$rust" FRONTEND="$frontend" EVENT="$event" QUEUE_COVERED="$queue_covered" \
     SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" ALL_FILES="$all_files" bash "$GATES" 2>&1) || rc=$?
   if { [ "$expect" = pass ] && [ "$rc" -ne 0 ]; } || { [ "$expect" = fail ] && [ "$rc" -eq 0 ]; }; then
     echo "FAIL: $name (expected $expect, exit $rc)"
@@ -134,6 +134,23 @@ for event in "" workflow_dispatch schedule; do
   case_ "ui: event '$event' is refused" fail ui "false false false false" "$UI_JOBS" success "$UI_IDLE" false "" "$event"
 done
 
+# --- a push whose exact SHA already passed in the merge queue ---
+# The three jobs that seed no cache may be skipped; everything else stays needed.
+case_ "covered push: workspace tests skipped" pass integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-workspace-tests=skipped" false "" push true
+case_ "covered push: workspace tests succeeded anyway" pass integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE" false "" push true
+case_ "covered push: workspace tests failed" fail integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-workspace-tests=failure" false "" push true
+case_ "covered push: workspace tests cancelled" fail integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-workspace-tests=cancelled" false "" push true
+case_ "covered push: vitest shards still needed" fail integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-tests=skipped" false "" push true
+case_ "covered push: Rust tests still needed" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE rust-tests=skipped" false "" push true
+case_ "covered push: ui-e2e skipped" pass ui "false true false false" "$UI_JOBS" success "ui-e2e=skipped ui-e2e-desktop-ui=skipped release-scripts=skipped" false "" push true
+case_ "covered push: ui-e2e failed" fail ui "false true false false" "$UI_JOBS" success "ui-e2e=failure ui-e2e-desktop-ui=skipped release-scripts=skipped" false "" push true
+case_ "covered push: ui-e2e missing result" fail ui "false true false false" "$UI_JOBS" success "ui-e2e=__nokey__ ui-e2e-desktop-ui=skipped release-scripts=skipped" false "" push true
+case_ "uncovered push: ui-e2e skipped" fail ui "false true false false" "$UI_JOBS" success "ui-e2e=skipped ui-e2e-desktop-ui=skipped release-scripts=skipped" false "" push false
+case_ "push, QUEUE_COVERED unset: ui-e2e skipped" fail ui "false true false false" "$UI_JOBS" success "ui-e2e=skipped ui-e2e-desktop-ui=skipped release-scripts=skipped" false "" push ""
+case_ "merge_group: QUEUE_COVERED true is refused" fail ui "false true false false" "$UI_JOBS" success "ui-e2e=skipped ui-e2e-desktop-ui=skipped release-scripts=skipped" false "" merge_group true
+case_ "pull_request: QUEUE_COVERED true is refused" fail integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE" false "" pull_request true
+case_ "push: QUEUE_COVERED garbage is refused" fail ui "false true false false" "$UI_JOBS" success "ui-e2e=skipped ui-e2e-desktop-ui=skipped release-scripts=skipped" false "" push yes
+
 # --- matrix: event x lane x heavy job x result ---
 # For every event, every heavy job takes each of success, skipped, failure,
 # cancelled, empty and a result field missing, with every other job at its
@@ -202,26 +219,26 @@ echo "ok   $matrix_cases matrix cases ran (event x lane x heavy job x result)"
 # jobs check-gates.sh expects, for the jobs both name.
 drift=0
 bools="true false"
-for rust in $bools; do for frontend in $bools; do for scripts in $bools; do for spec in $bools; do for heavy in $bools; do
+for rust in $bools; do for frontend in $bools; do for scripts in $bools; do for spec in $bools; do for heavy in $bools; do for covered in $bools; do
   for all_files in "docs/a.md" "docs/a.md,.github/workflows/signed-build-check.yml" "docs/a.md,.GitHub/Workflows/BUILD-Installers.yml"; do
     evaluated=$(python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml \
-      "rust=$rust" "frontend=$frontend" "scripts=$scripts" "spec_contracts=$spec" "heavy=$heavy" "all_files=$all_files")
+      "rust=$rust" "frontend=$frontend" "scripts=$scripts" "spec_contracts=$spec" "heavy=$heavy" "queue_covered=$covered" "all_files=$all_files")
     while IFS=$'\t' read -r job cond; do
       case " $INTEGRATION_JOBS $UI_JOBS " in *" $job "*) ;; *) continue ;; esac
       want=false
-      if RUST="$rust" FRONTEND="$frontend" SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" HEAVY="$heavy" ALL_FILES="$all_files" \
+      if RUST="$rust" FRONTEND="$frontend" SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" HEAVY="$heavy" QUEUE_COVERED="$covered" ALL_FILES="$all_files" \
         bash -c 'source <(sed -n "/^expected() {/,/^}/p" scripts/ci/check-gates.sh); expected "$1"' _ "$job"; then
         want=true
       fi
       if [ "$cond" != "$want" ]; then
-        echo "FAIL: $job: its if: is $cond, check-gates.sh expects $want (rust=$rust frontend=$frontend scripts=$scripts spec_contracts=$spec heavy=$heavy all_files=$all_files)"
+        echo "FAIL: $job: its if: is $cond, check-gates.sh expects $want (rust=$rust frontend=$frontend scripts=$scripts spec_contracts=$spec heavy=$heavy queue_covered=$covered all_files=$all_files)"
         drift=1
       fi
     done <<<"$evaluated"
   done
-done; done; done; done; done
+done; done; done; done; done; done
 if [ "$drift" -eq 0 ]; then
-  echo "ok   every gated job's if: matches the expectation table in all 96 lane and file combinations"
+  echo "ok   every gated job's if: matches the expectation table in all 192 lane, queue-coverage and file combinations"
 else
   fail=1
 fi

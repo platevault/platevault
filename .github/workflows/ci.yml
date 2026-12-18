@@ -124,6 +124,10 @@ jobs:
     name: Detect changes (CI)
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The `queue` step lists this workflow's merge_group runs.
+      actions: read
     outputs:
       rust: ${{ steps.decide.outputs.rust }}
       frontend: ${{ steps.decide.outputs.frontend }}
@@ -138,8 +142,28 @@ jobs:
       # contexts still report: skipped jobs count as passing, and the two
       # aggregates (check-gates.sh) expect the heavy jobs only when this is true.
       heavy: ${{ github.event_name != 'pull_request' }}
+      # True only on a push to main whose exact SHA already passed this workflow
+      # in the merge queue AND whose jobs show every workspace-test and Playwright
+      # job green there (scripts/ci/queue-covered.sh): a queue run compares against
+      # merge_group.base_sha and a push against push.before, so a green queue run
+      # can have skipped them. The jobs that seed no cache (the Playwright jobs and
+      # the workspace tests) are then skipped: the queue ran them on the same
+      # tree. Everything else still runs on the push, because the Rust and vitest
+      # jobs fill the caches that queue runs restore, and the aggregates need a
+      # green run of the exact main SHA (scripts/pv-watch-queue.sh). Absent,
+      # failed or unreadable evidence reads as false and runs everything.
+      queue_covered: ${{ steps.queue.outputs.covered || 'false' }}
     steps:
       - uses: actions/checkout@v4
+      - id: queue
+        if: github.event_name == 'push'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: bash scripts/ci/queue-covered.sh
       - uses: dorny/paths-filter@v4
         id: filter
         with:
@@ -278,6 +302,7 @@ jobs:
           bash scripts/ci/test-decide-lanes.sh
           bash scripts/ci/test-check-gates.sh
           bash scripts/ci/test-rust-selection.sh
+          bash scripts/ci/test-queue-covered.sh
           bash scripts/ci/decide-lanes.sh | tee -a "$GITHUB_OUTPUT"
 
       # This job is the only one with no gate, which is what the guard needs: a
@@ -957,7 +982,10 @@ jobs:
   frontend-workspace-tests:
     name: Frontend workspace tests (${{ matrix.shard }}/4)
     needs: changes
-    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy == 'true'
+    if: >-
+      needs.changes.outputs.frontend == 'true'
+      && needs.changes.outputs.heavy == 'true'
+      && needs.changes.outputs.queue_covered != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -1026,6 +1054,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
           EVENT: ${{ github.event_name }}
+          QUEUE_COVERED: ${{ needs.changes.outputs.queue_covered }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}
@@ -1151,7 +1180,10 @@ jobs:
   ui-e2e:
     name: UI mock-mode (Playwright) — shard ${{ matrix.shard }}/3
     needs: changes
-    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy == 'true'
+    if: >-
+      needs.changes.outputs.frontend == 'true'
+      && needs.changes.outputs.heavy == 'true'
+      && needs.changes.outputs.queue_covered != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -1169,7 +1201,10 @@ jobs:
   ui-e2e-desktop-ui:
     name: UI mock-mode (Playwright) — desktop-ui drivers and census
     needs: changes
-    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy == 'true'
+    if: >-
+      needs.changes.outputs.frontend == 'true'
+      && needs.changes.outputs.heavy == 'true'
+      && needs.changes.outputs.queue_covered != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1270,6 +1305,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
           EVENT: ${{ github.event_name }}
+          QUEUE_COVERED: ${{ needs.changes.outputs.queue_covered }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}
