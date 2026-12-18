@@ -24,7 +24,7 @@ const cameras = [
   { cameraId: "cam-b", name: "Cam B" },
 ]
 const dark = (seq: number, chosen: string | null, choices = cameras) =>
-  ({ seq, relativePath: encode(`darks/dark-${seq}.fits`), classification: "dark", userType: null, sizeBytes: 10, excluded: false, phase: "ready", camera: { model: "ASI294", choices, chosen }, omitted: [], fallbacks: [] }) as unknown as ImportItem_Serialize
+  ({ seq, relativePath: encode(`darks/dark-${seq}.fits`), classification: "dark", userType: null, sizeBytes: 10, excluded: false, phase: "ready", camera: { model: "ASI294", choices, chosen }, omitted: [], fallbacks: [], answerRefusals: [] }) as unknown as ImportItem_Serialize
 
 function importOp(revision: number, chosen: string | null, state: ImportOperation_Serialize["state"] = "previewed", choices = cameras): ImportOperation_Serialize {
   return {

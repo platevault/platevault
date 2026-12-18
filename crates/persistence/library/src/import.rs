@@ -16,9 +16,10 @@ use platevault_model::{
     ExpectedSession, FileIdentity, ImportAnswer, ImportAnswerOutcome, ImportAnswerRecord,
     ImportAnswerRefusal, ImportBlock, ImportCameraQuestion, ImportChoice, ImportDraft,
     ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportMode, ImportRecord,
-    ImportRig, ImportState, ImportTargetChoice, IssueKind, ItemReason, LibraryError, LocationRole,
-    NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, ReasonCode, Revision,
-    SavedSource, SettleObservation, SourceEpoch, SplitLimits, StorageRef, UnknownFilter,
+    ImportRig, ImportState, ImportTargetChoice, IssueKind, ItemReason, LibraryError,
+    LibraryErrorCode, LocationRole, NamingFallback, NamingFrameType, NativePath,
+    ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SourceEpoch,
+    SplitLimits, StorageRef, UnknownFilter,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -917,7 +918,7 @@ async fn read_answers(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<Impor
 /// since.
 async fn read_refusals(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<ImportAnswerRefusal>> {
     let rows = sqlx::query(
-        "SELECT p.answer_seq, p.session_id, p.detail FROM import_answer_outcomes p \
+        "SELECT p.answer_seq, p.session_id, p.detail, a.answer FROM import_answer_outcomes p \
          JOIN import_answers a ON a.seq = p.answer_seq \
          WHERE a.op_id = ?1 AND p.outcome = 'refused' AND NOT EXISTS ( \
              SELECT 1 FROM import_answer_outcomes q WHERE q.answer_seq = p.answer_seq \
@@ -930,15 +931,34 @@ async fn read_refusals(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<Impo
     rows.iter()
         .map(|row| {
             let seq: i64 = row.try_get("answer_seq")?;
+            let detail = row.try_get::<Option<String>, _>("detail")?.unwrap_or_default();
+            // A detail no typed reason reads from is shown as it is.
+            let refusal = serde_json::from_str::<StoredRefusal>(&detail).unwrap_or(StoredRefusal {
+                code: LibraryErrorCode::PersistenceFailure,
+                reason: detail,
+            });
+            let kind = match from_json(&row.try_get::<String, _>("answer")?)? {
+                ImportAnswer::Calibration { kind, .. } => Some(kind),
+                ImportAnswer::Repin { .. } => None,
+            };
             Ok(ImportAnswerRefusal {
                 answer_seq: u64::try_from(seq).map_err(|_| {
                     LibraryError::PersistenceFailure(format!("corrupt answer {seq}"))
                 })?,
                 session_id: parse_uuid(&row.try_get::<String, _>("session_id")?)?,
-                reason: row.try_get::<Option<String>, _>("detail")?.unwrap_or_default(),
+                kind,
+                code: refusal.code,
+                reason: refusal.reason,
             })
         })
         .collect()
+}
+
+/// A refused outcome's detail: the refusal's typed reason and its text.
+#[derive(Deserialize)]
+struct StoredRefusal {
+    code: LibraryErrorCode,
+    reason: String,
 }
 
 /// Set `item`'s answers as the latest answer about it to each question says.

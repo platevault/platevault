@@ -16,8 +16,9 @@ use uuid::Uuid;
 
 use crate::{
     Availability, Camera, CameraResolution, CaptureKey, CaptureMetadata, DeclineOrigin,
-    EntryEvidence, FileIdentity, InputKind, ItemReason, LocationRole, MatchCaution, NamingFallback,
-    NamingFrameType, NativePath, ObservationFingerprint, PinState, Revision, SplitLimits,
+    EntryEvidence, FileIdentity, InputKind, ItemReason, LibraryErrorCode, LocationRole,
+    MatchCaution, NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, PinState,
+    Revision, SplitLimits,
 };
 
 /// A source folder saved under a name, for Import new.
@@ -761,6 +762,10 @@ pub struct ImportAnswerRefusal {
     /// The answer, by its seq.
     pub answer_seq: u64,
     pub session_id: Uuid,
+    /// The calibration kind the answer was about; `None` for a repin.
+    pub kind: Option<InputKind>,
+    /// The refusal's typed reason.
+    pub code: LibraryErrorCode,
     pub reason: String,
 }
 

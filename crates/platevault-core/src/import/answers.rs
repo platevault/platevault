@@ -661,7 +661,9 @@ impl Library {
                 }
                 Err(error) if refused(&error) => {
                     tracing::warn!(%error, session = %session.session_id, "import answer refused");
-                    (ImportAnswerOutcome::Refused, Some(error.to_string()))
+                    let detail =
+                        serde_json::json!({ "code": error.code(), "reason": error.to_string() });
+                    (ImportAnswerOutcome::Refused, Some(detail.to_string()))
                 }
                 Err(error) => return Err(error),
             },

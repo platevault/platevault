@@ -6603,6 +6603,10 @@ export type ImportAnswerRefusal = {
 	/**  The answer, by its seq. */
 	answerSeq: number,
 	sessionId: string,
+	/**  The calibration kind the answer was about; `None` for a repin. */
+	kind: InputKind | null,
+	/**  The refusal's typed reason. */
+	code: LibraryErrorCode,
 	reason: string,
 };
 

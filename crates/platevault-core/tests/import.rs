@@ -5848,6 +5848,8 @@ async fn a_refused_answer_shows_on_it_and_its_retry_applies_it() {
     let refusals = item(&ran, "ha_001.fits").answer_refusals.clone();
     assert_eq!(refusals.len(), 1, "the refusal shows on its answer: {refusals:?}");
     assert!(refusals[0].reason.contains("refused"), "{refusals:?}");
+    assert_eq!(refusals[0].kind, Some(InputKind::Flat));
+    assert_eq!(refusals[0].code, LibraryErrorCode::PersistenceFailure, "typed: {refusals:?}");
     // Refused again: still one refusal, still settled.
     let again = fixture.library.retry_import_answer(import, refusals[0].answer_seq).await.unwrap();
     assert_eq!(item(&again, "ha_001.fits").answer_refusals, refusals);
