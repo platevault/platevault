@@ -989,6 +989,7 @@ pub async fn load_project(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
         subjects: load_subjects(conn, id).await?,
         rig_ids: rig_ids.iter().map(|rig| parse_uuid(rig)).collect::<Result<_>>()?,
         goals: goal_rows(conn, id).await?.into_iter().map(|row| row.goal).collect(),
+        plan_criteria: crate::plan_criteria::read_project_for_display(conn, id).await?.effective,
     })
 }
 

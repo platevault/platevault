@@ -10,12 +10,12 @@
 use platevault_core::calendar::render_ics;
 use platevault_core::library::Library;
 use platevault_core::planning::{
-    compute_windows, night_spans, night_windows, target_night, NightContext,
+    compute_windows_fixed, night_spans, night_windows, target_night, NightContext,
 };
 use platevault_core::{
-    CalendarSnapshot, Darkness, MoonCriterion, NoWindowReason, ObservingSite, ObservingWindow,
-    PlanCriteria, Provenance, SiteInput, SkyCoordinates, TargetCandidate, TargetRecord,
-    WindowQuery, WindowSet,
+    Band, CalendarSnapshot, Darkness, MoonAvoidanceCurve, MoonCriterion, NoWindowReason,
+    ObservingSite, ObservingWindow, PlanCriteria, PlanCriteriaValues, Provenance, SiteInput,
+    SkyCoordinates, TargetCandidate, TargetRecord, WindowQuery, WindowSet,
 };
 use skymath::{alt_az, moon_position_topocentric, Angle, Equatorial, Location};
 use time::macros::{date, datetime};
@@ -86,10 +86,11 @@ fn detail(target: &TargetRecord, site: &ObservingSite) -> WindowSet {
         site_id: site.id,
         first_night: FIRST_NIGHT,
         nights: NIGHTS,
-        criteria: low_criteria(),
+        criteria: None,
+        project_id: None,
         moon_curves: None,
     };
-    compute_windows(target, site, &query).unwrap()
+    compute_windows_fixed(target, site, &query, &low_criteria()).unwrap()
 }
 
 fn windows_of(set: &WindowSet) -> Vec<ObservingWindow> {
@@ -148,7 +149,7 @@ fn a_45_degree_floor_bounds_every_usable_window_above_a_10_degree_minimum() {
         "no window ends at the floor"
     );
     // The basis keeps the criteria the caller asked for.
-    assert!((set.basis.criteria.min_altitude_deg - 10.0).abs() < f64::EPSILON);
+    assert!((set.basis.criteria.values.min_altitude_deg - 10.0).abs() < f64::EPSILON);
     assert!((set.basis.site.obstruction_floor_deg - 45.0).abs() < f64::EPSILON);
 }
 
@@ -212,10 +213,11 @@ fn plan(
         site_id: site.id,
         first_night,
         nights,
-        criteria,
+        criteria: None,
+        project_id: None,
         moon_curves: None,
     };
-    compute_windows(target, site, &query).unwrap()
+    compute_windows_fixed(target, site, &query, &criteria).unwrap()
 }
 
 fn location(site: &ObservingSite) -> Location {
@@ -230,6 +232,15 @@ fn location(site: &ObservingSite) -> Location {
 fn moon_altitude(site: &ObservingSite, at: OffsetDateTime) -> f64 {
     let location = location(site);
     alt_az(moon_position_topocentric(at, &location), at, &location).altitude.degrees()
+}
+
+/// The seed's scalars with no Moon limit on any band, so only the altitude can bind.
+fn open_moon() -> PlanCriteriaValues {
+    let mut values = PlanCriteriaValues::SEED;
+    for band in [Band::L, Band::R, Band::G, Band::B, Band::Ha, Band::Sii, Band::Oiii] {
+        values.moon.set(band, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 0.5 });
+    }
+    values
 }
 
 fn minimum(min_altitude_deg: f64) -> PlanCriteria {
@@ -263,7 +274,8 @@ async fn a_visible_target_below_the_minimum_has_no_usable_window_and_keeps_its_r
         site_id: site.id,
         first_night: FIRST_NIGHT,
         nights: NIGHTS,
-        criteria: minimum(min_altitude_deg),
+        criteria: Some(PlanCriteriaValues { min_altitude_deg, ..open_moon() }),
+        project_id: None,
         moon_curves: None,
     };
     let high = library.compute_windows(&query(45.0)).await.unwrap();

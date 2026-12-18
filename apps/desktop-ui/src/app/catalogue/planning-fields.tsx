@@ -80,7 +80,7 @@ export function PlanningFieldsCatalogue() {
           <Button variant="outline" onClick={() => setCriteriaOpen(true)}>
             {m.home_set_criteria()}
           </Button>
-          <PlanCriteriaDialog record={{ criteria: null, revision: 0 }} open={criteriaOpen} onOpenChange={setCriteriaOpen} save={async () => ({ ok: true, data: null })} />
+          <PlanCriteriaDialog record={LIBRARY_CRITERIA} open={criteriaOpen} onOpenChange={setCriteriaOpen} save={async () => ({ ok: true, data: null })} />
         </Specimen>
         <Specimen caption={m.catalogue_planning_fields_moon()}>
           <Button variant="outline" onClick={() => setOpen(true)}>

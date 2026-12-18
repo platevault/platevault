@@ -23,6 +23,7 @@ import { ProjectPage } from "./project-page"
 import { ProjectsPage } from "./projects-page"
 import { pathText } from "./words"
 import { openWrapUp } from "./wrap-up.test-utils"
+import { EFFECTIVE } from "@/test/plan-criteria"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
@@ -676,7 +677,7 @@ describe("A locked Project's Edit…", { timeout: TEST_MS }, () => {
 })
 
 describe("Edit…", { timeout: TEST_MS }, () => {
-  const record: Project = { id: P, name: "Cygnus HOO", notes: null, lifecycle: "open", closedAt: null, revision: 7, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [] }
+  const record: Project = { id: P, name: "Cygnus HOO", notes: null, lifecycle: "open", closedAt: null, revision: 7, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [], planCriteria: EFFECTIVE }
 
   async function openEdit(user: ReturnType<typeof userEvent.setup>, sent: (command: string) => unknown[]) {
     const { client } = renderAt(`/projects/${P}`)
@@ -739,6 +740,7 @@ describe("Subjects and rigs…", { timeout: TEST_MS }, () => {
     updatedAt: "2026-10-01T00:00:00Z",
     subjects: [subject("s1", "t-ngc7000", "NGC 7000"), subject("s2", "t-ic1396", "IC 1396")],
     rigIds: ["rig-redcat", "rig-esprit"],
+    planCriteria: EFFECTIVE,
     goals: [],
   }
   const answers = (over: Record<string, Answer> = {}) => ({
@@ -851,6 +853,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     updatedAt: "2026-10-01T00:00:00Z",
     subjects: [{ id: "s1", targetId: "t-ngc7000", designation: "NGC 7000", name: null, deadline: null }],
     rigIds: ["rig-redcat"],
+    planCriteria: EFFECTIVE,
     goals: [{ id: "g1", subjectId: "s1", kind: "integration", channel: "Ha", goalSeconds: 36_000 }],
   }
   const HOO = { id: "hoo", name: "HOO", builtin: true, revision: 1, goals: [{ kind: "integration", channel: "Ha", goalSeconds: 36_000 }, { kind: "integration", channel: "OIII", goalSeconds: 36_000 }] }
