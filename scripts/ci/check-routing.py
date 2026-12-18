@@ -12,7 +12,9 @@ when the file is clean. Rules:
 * a job with a runner selector anywhere upstream has a status function (`!cancelled()`
   or `always()`) in its job-level `if:`, because Actions skips a job without one when
   an ancestor failed or was skipped;
-* the six routed jobs named in ROUTED read their selector in `runs-on:`;
+* the five routed jobs named in ROUTED read their selector in `runs-on:`;
+* the jobs named in HOSTED (the Rust test shards) stay on a literal `ubuntu-latest`
+  and need no selector, and no selector job exists beyond the ones in SELECTOR_EVENTS;
 * each selector's `if:` runs it on every event the routing contract names (merge queue
   included);
 * `integration` and `ui-e2e-gate` never read or need a selector.
@@ -93,10 +95,9 @@ def needs_of(text):
 
 # What each selector's `if:` must evaluate to per event (a non-draft pull request).
 # Routing applies on every event, the merge queue included; the heavy shards do not
-# run on pull requests at all, so their selector has nothing to select there.
+# run on pull requests at all, so they have no selector (see HOSTED).
 SELECTOR_EVENTS = {
     "select-runner-light": {"pull_request": True, "push": True, "merge_group": True},
-    "select-runner-heavy": {"pull_request": False, "push": True, "merge_group": True},
 }
 
 
@@ -108,8 +109,14 @@ ROUTED = {
     "frontend-lint": "select-runner-light",
     "frontend-typecheck": "select-runner-light",
     "release-scripts": "select-runner-light",
-    "rust-tests": "select-runner-heavy",
 }
+
+# Jobs that must stay on a hosted runner. rust-tests (the six Rust test shards) run
+# the volume-identity tests, which read /dev/disk/by-uuid; the pool's rootless
+# containers lack it and every shard panics with IdentityConflict. Remove a job from
+# here, and add it to ROUTED with a selector, once the pool image provides a stable
+# volume identity.
+HOSTED = ["rust-tests"]
 
 
 def eval_selector_if(expr, event):
@@ -169,6 +176,18 @@ def check(path):
             bad.append("%s: routed job not found in the workflow" % job)
         elif not re.search(r"needs\.%s\.outputs\.runs-on" % sel, job_key(texts[job], "runs-on") or ""):
             bad.append("%s runs-on does not read %s" % (job, sel))
+    for job in HOSTED:
+        if job not in texts:
+            bad.append("%s: hosted job not found in the workflow" % job)
+            continue
+        runs_on = (job_key(texts[job], "runs-on") or "").strip()
+        if runs_on != HOSTED_DEFAULT:
+            bad.append("%s runs-on is '%s', want the literal %s" % (job, runs_on, HOSTED_DEFAULT))
+        if any(dep.startswith("select-runner") for dep in graph[job]):
+            bad.append("%s needs a runner selector but must stay hosted" % job)
+    for name in texts:
+        if name.startswith("select-runner") and name not in SELECTOR_EVENTS:
+            bad.append("%s: unexpected selector job (only %s may exist)" % (name, ", ".join(sorted(SELECTOR_EVENTS))))
     for sel, want in SELECTOR_EVENTS.items():
         if sel not in texts:
             continue
