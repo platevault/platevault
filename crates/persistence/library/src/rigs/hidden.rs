@@ -67,4 +67,58 @@ impl Catalog {
             Ok(done.rows_affected() > 0)
         })
     }
+
+    /// Hide or show several FILTER values on one rig in one transaction.
+    /// Returns the values (trimmed) that changed. With `strict`, a value that
+    /// would not change refuses the whole batch as `Conflict` and nothing is
+    /// written: an Undo restores only the state its action left.
+    ///
+    /// # Errors
+    /// `InvalidInput` for an empty value; `NotFound` for unknown equipment;
+    /// `Conflict` for a strict batch holding a value already in the target state.
+    pub async fn set_rig_filters_hidden(
+        &self,
+        equipment_id: Uuid,
+        values: &[String],
+        hidden: bool,
+        strict: bool,
+    ) -> Result<Vec<String>> {
+        let mut trimmed = Vec::with_capacity(values.len());
+        for value in values {
+            let value = value.trim().to_owned();
+            if value.is_empty() {
+                return Err(LibraryError::invalid_field("value", "the FILTER value is empty"));
+            }
+            trimmed.push(value);
+        }
+        let stamp = now()?;
+        write_txn!(self, |conn| {
+            load_equipment(conn, equipment_id).await?;
+            let mut changed = Vec::new();
+            for value in trimmed {
+                let query = if hidden {
+                    "INSERT INTO rig_hidden_filters (equipment_id, value, hidden_at) \
+                     VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING"
+                } else {
+                    "DELETE FROM rig_hidden_filters WHERE equipment_id = ?1 AND value = ?2"
+                };
+                let done = sqlx::query(query)
+                    .bind(equipment_id.to_string())
+                    .bind(&value)
+                    .bind(&stamp)
+                    .execute(&mut *conn)
+                    .await?;
+                if done.rows_affected() > 0 {
+                    changed.push(value);
+                } else if strict {
+                    return Err(LibraryError::Conflict {
+                        id: equipment_id,
+                        current: 0,
+                        successors: Vec::new(),
+                    });
+                }
+            }
+            Ok(changed)
+        })
+    }
 }

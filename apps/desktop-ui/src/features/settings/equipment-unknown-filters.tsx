@@ -13,7 +13,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useRef, useState } from "react"
-import { type Band, library, type Rig, type RigFilterInput, type RigHiddenFilter } from "@/api/ipc"
+import { type ActionResult, type Band, library, type Rig, type RigFilterInput, type RigHiddenFilter } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -71,7 +71,16 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
   if (!unknown.data || !hidden.data) return null
   const hiddenRows: RigHiddenFilter[] = hidden.data
   const isHidden = (rig: string, value: string) => hiddenRows.some((h) => h.equipmentId === rig && h.value === value)
-  const setHidden = (rig: string, value: string, on: boolean) => settingsWrite(client, () => library.rigFilterSetHidden(rig, value, on))
+  // One transaction for the batch; `strict` (an Undo) refuses it whole when any value is no longer in the state the action left.
+  const setMany = (rig: string, values: string[], on: boolean, strict: boolean) => settingsWrite(client, () => library.rigFiltersSetHidden(rig, values, on, strict))
+  // The rig's hidden values as the library holds them now: the state Not now and Show change.
+  const hiddenOf = (rig: string) => async (): Promise<ActionResult<string[]>> => {
+    const rows = await library.rigHiddenFilters()
+    return rows.ok ? { ok: true, data: rows.data.filter((h) => h.equipmentId === rig).map((h) => h.value).sort() } : rows
+  }
+  // Undo puts back exactly the values the write reported it changed, in one strict batch: it refuses whole if any is no longer in the state the write left.
+  const sortedWith = (list: string[], values: string[]) => [...new Set([...list, ...values])].sort()
+  const sortedWithout = (list: string[], values: string[]) => list.filter((value) => !values.includes(value))
   const rigOf = (id: string) => rigs.find((r) => r.equipment.id === id)
   const addingRig = adding ? rigOf(adding.rig) : undefined
   return (
@@ -90,11 +99,14 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
                   <>
                     <ActionButton action={{ id: "add-unknown-filter", label: m.equipment_add_filter(), kind: "primary", opensDialog: true, run: () => setAdding({ rig: observed.equipmentId, value: v.value }) }} />
                     <ActionButton
-                      action={reversible({ id: "hide-unknown-filter", label: m.equipment_not_now() }, () => setHidden(observed.equipmentId, v.value, true), {
+                      action={reversible({ id: "hide-unknown-filter", label: m.equipment_not_now() }, () => setMany(observed.equipmentId, [v.value], true, false), {
                         message: m.equipment_hidden_notice({ value: v.value }),
-                        // A Not now that changed nothing (another window hid it first) offers no Undo: that hiding is not this action's to undo.
-                        changed: (changed) => changed,
-                        run: () => setHidden(observed.equipmentId, v.value, false),
+                        command: "rigFiltersSetHidden",
+                        // A Not now that changed nothing (another window hid it first) is not this action's to undo.
+                        changed: (values) => values.length > 0,
+                        read: hiddenOf(observed.equipmentId),
+                        after: (changed, hiddenBefore) => sortedWith(hiddenBefore, changed),
+                        restore: (_before, _after, changed) => setMany(observed.equipmentId, changed, false, true),
                         reread: () => invalidateSettingsReads(client),
                       })}
                     />
@@ -110,25 +122,15 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
                   <ActionButton
                     action={reversible(
                       { id: "show-unknown-filters", label: m.equipment_show() },
-                      async () => {
-                        // Only the values this Show unhid go back on Undo.
-                        const shownNow: string[] = []
-                        for (const v of set) {
-                          const result = await setHidden(observed.equipmentId, v.value, false)
-                          if (!result.ok) return result
-                          if (result.data) shownNow.push(v.value)
-                        }
-                        return { ok: true as const, data: shownNow }
-                      },
+                      // Every value of the rig's Hidden line comes back in one transaction, or none does.
+                      () => setMany(observed.equipmentId, set.map((v) => v.value), false, false),
                       {
                         message: m.equipment_shown_notice({ value: formatList(set.map((v) => v.value)) }),
+                        command: "rigFiltersSetHidden",
                         changed: (values) => values.length > 0,
-                        run: async (values) => {
-                          for (const value of values) {
-                            const result = await setHidden(observed.equipmentId, value, true)
-                            if (!result.ok) return result
-                          }
-                        },
+                        read: hiddenOf(observed.equipmentId),
+                        after: (changed, hiddenBefore) => sortedWithout(hiddenBefore, changed),
+                        restore: (_before, _after, changed) => setMany(observed.equipmentId, changed, true, true),
                         reread: () => invalidateSettingsReads(client),
                       },
                     )}

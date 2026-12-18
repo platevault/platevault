@@ -19,6 +19,12 @@ import { readFailureMessage } from "@/components/app/run-result"
 import { numberText } from "@/lib/format"
 import { importQuery } from "./queries"
 
+/** What Use Settings changes: the override and the revision it is saved at. */
+interface SplitState {
+  revision: number
+  splitLimits: SplitLimits
+}
+
 type Limits = { maxCentreOffsetArcmin: number; maxRotationDeg: number }
 
 // shortcut: a limit the read leaves null starts at the documented Settings default (5′, 5°); read Settings once the review carries it.
@@ -84,8 +90,6 @@ export function SplitLimitsFields({ op, editable, write, split }: { op: ImportOp
     return result
   }
   const failure = pending && preview.isError ? failureOf(preview.error) : null
-  // The override as read, for the Undo of Use Settings.
-  const previous = op.splitLimits
   const client = useQueryClient()
   const invalidateImport = () => client.invalidateQueries({ queryKey: importQuery(op.id).queryKey })
   return (
@@ -135,13 +139,19 @@ export function SplitLimitsFields({ op, editable, write, split }: { op: ImportOp
                 ]
               : op.splitOverridden
                 ? [
-                    // Reversible (063 FR-029): runs at once; Undo sets the override back at the revision the write returned, so a change since is refused.
+                    // Reversible (063 FR-029): runs at once, over the revision this page shows; Undo sets the override back only while the import is still as this write left it.
                     reversible(
                       { id: "settings-split", label: m.import_split_use_settings() },
                       () => write(() => library.importSetSplitLimits(op.id, op.revision, null)),
                       {
                         message: m.import_split_settings_notice(),
-                        run: (saved) => write(() => library.importSetSplitLimits(op.id, saved.revision, previous)),
+                        command: "importSetSplitLimits",
+                        read: async () => {
+                          const status = await library.importStatus(op.id)
+                          return status.ok ? { ok: true as const, data: { revision: status.data.revision, splitLimits: status.data.splitLimits } } : status
+                        },
+                        after: (saved): SplitState => ({ revision: saved.revision, splitLimits: saved.splitLimits }),
+                        restore: (before, after) => write(() => library.importSetSplitLimits(op.id, after.revision, before.splitLimits)),
                         reread: () => invalidateImport(),
                       },
                     ),

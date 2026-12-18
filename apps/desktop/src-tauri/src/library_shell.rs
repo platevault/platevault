@@ -328,6 +328,7 @@ macro_rules! library_commands {
             // import
             crate::commands::naming::naming_get,
             crate::commands::naming::naming_save,
+            crate::commands::naming::naming_save_if,
             crate::commands::naming::naming_restore_defaults,
             crate::commands::naming::naming_preview,
             crate::commands::import::import_sources_list,
@@ -358,6 +359,7 @@ macro_rules! library_commands {
             crate::commands::rigs::rig_unknown_filters,
             crate::commands::rigs::rig_hidden_filters,
             crate::commands::rigs::rig_filter_set_hidden,
+            crate::commands::rigs::rig_filters_set_hidden,
             crate::commands::rigs::library_list_rig_filters,
             crate::commands::rigs::library_list_cameras,
             crate::commands::rigs::library_save_camera,

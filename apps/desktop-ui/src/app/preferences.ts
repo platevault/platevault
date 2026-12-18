@@ -113,15 +113,48 @@ function enqueue(step: () => Promise<void>, what: string): void {
   })
 }
 
+/** What a save settled as: the store's own answer, or `ok` outside the shell where nothing is persisted. */
+type Saved = ActionResult<unknown>
+const NOT_PERSISTED: Saved = { ok: true, data: undefined }
+
+/** Queue a store write; `persisted` can wait for the store's answer. */
 function save(write: () => Promise<ActionResult<PreferencesView>>, what: string): void {
   changed = true
-  if (!inShell()) return
-  enqueue(async () => {
-    const result = await write()
-    if (result.ok) return
-    console.error(`PlateVault could not save the ${what} preference`, result.failure)
-    await reportUnsaved(result.failure)
-  }, `saving the ${what} preference`)
+  const saved = new Promise<Saved>((resolve) => {
+    if (!inShell()) return resolve(NOT_PERSISTED)
+    enqueue(async () => {
+      try {
+        const result = await write()
+        if (!result.ok) {
+          console.error(`PlateVault could not save the ${what} preference`, result.failure)
+          await reportUnsaved(result.failure)
+        }
+        resolve(result)
+      } catch (error) {
+        resolve({ ok: false, failure: { source: "ipc", command: "libraryChangePreference", detail: String(error) } })
+        throw error
+      }
+    }, `saving the ${what} preference`)
+  })
+  collecting?.push(saved)
+}
+
+/** The saves a running `change` queues, collected so `persisted` can wait for them. */
+let collecting: Promise<Saved>[] | null = null
+
+/**
+ * Runs `change` (any of the setters) and resolves once the store has answered every save it queued: the first
+ * refusal, or success. A caller that reports success to the user waits on this, so a refused write is never reported saved.
+ */
+export async function persisted(change: () => void): Promise<ActionResult<unknown>> {
+  const mine: Promise<Saved>[] = []
+  collecting = mine
+  try {
+    change()
+  } finally {
+    collecting = null
+  }
+  return (await Promise.all(mine)).find((result) => !result.ok) ?? NOT_PERSISTED
 }
 
 /** A save that failed says why in a toast; the choice still applies until PlateVault restarts. */

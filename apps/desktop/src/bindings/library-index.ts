@@ -1353,10 +1353,15 @@ export const commands = {
 	 *  Reopen Review for a Ready session; only its review record goes. Returns
 	 *  the completion time the record held, which `pix_restore_review` puts back.
 	 * 
+	 *  The session must still be at the grouping revision the caller saw: a
+	 *  session regrouped and finished again since refuses with `Conflict` and
+	 *  keeps its newer record.
+	 * 
 	 *  # Errors
-	 *  `NotFound` for an unknown session; `InvalidInput` unless the session is Ready.
+	 *  `NotFound` for an unknown session; `Conflict` for a stale grouping
+	 *  revision; `InvalidInput` unless the session is Ready.
 	 */
-	pixReopenReview: (sessionId: string) => typedError<string | null, ErrorResponse>(__TAURI_INVOKE("pix_reopen_review", { sessionId })),
+	pixReopenReview: (sessionId: string, expectedGroupingRevision: number) => typedError<string | null, ErrorResponse>(__TAURI_INVOKE("pix_reopen_review", { sessionId, expectedGroupingRevision })),
 	/**
 	 *  Put back the review record Reopen removed, with the completion time it
 	 *  held, at the grouping revision the user reopened it at; returns that
@@ -1711,6 +1716,15 @@ export const commands = {
 	 */
 	namingSave: (frameType: NamingFrameType, template: string) => typedError<NamingTemplate, ErrorResponse>(__TAURI_INVOKE("naming_save", { frameType, template })),
 	/**
+	 *  [`naming_save`], only while the frame type's stored override is still
+	 *  `expected` (`None`: no override): the check and the write are one
+	 *  transaction, so an Undo never overwrites a template saved since.
+	 * 
+	 *  # Errors
+	 *  As [`naming_save`]; `Conflict` when the stored override is not `expected`.
+	 */
+	namingSaveIf: (frameType: NamingFrameType, template: string, expected: string | null) => typedError<NamingTemplate, ErrorResponse>(__TAURI_INVOKE("naming_save_if", { frameType, template, expected })),
+	/**
 	 *  Delete every override and return the per-type defaults.
 	 * 
 	 *  # Errors
@@ -1968,6 +1982,17 @@ export const commands = {
 	 *  `InvalidInput` for an empty value; `NotFound` for an unknown rig.
 	 */
 	rigFilterSetHidden: (equipmentId: string, value: string, hidden: boolean) => typedError<boolean, ErrorResponse>(__TAURI_INVOKE("rig_filter_set_hidden", { equipmentId, value, hidden })),
+	/**
+	 *  Not now (`hidden`) or Show for several unknown FILTER values on a rig, in
+	 *  one transaction: all of them are written or none. Returns the values that
+	 *  changed. `strict` (an Undo) refuses the batch as `Conflict` when any value
+	 *  is already in the target state, so it restores only what its action left.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an empty value; `NotFound` for an unknown rig;
+	 *  `Conflict` for a strict batch.
+	 */
+	rigFiltersSetHidden: (equipmentId: string, values: string[], hidden: boolean, strict: boolean) => typedError<string[], ErrorResponse>(__TAURI_INVOKE("rig_filters_set_hidden", { equipmentId, values, hidden, strict })),
 	/**
 	 *  Every saved rig as [`rig_filters_get`] reads one, by name.
 	 * 

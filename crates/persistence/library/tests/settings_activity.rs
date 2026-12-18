@@ -131,6 +131,29 @@ async fn save_light(
     Ok(row.and_then(|row| row.change).map(|change| format!("{}>{}", change.before, change.after)))
 }
 
+/// An Undo's conditional save writes only while the stored override is still
+/// the one its action left, checked inside the write's transaction.
+#[tokio::test]
+async fn a_conditional_naming_save_refuses_a_template_saved_since() {
+    let fx = Fixture::new();
+    let first = Catalog::open(&fx.db).await.unwrap();
+    let second = Catalog::open(&fx.db).await.unwrap();
+    let light = NamingFrameType::Light;
+    save_light(&first, Some("B")).await.unwrap();
+
+    // Another window saves C after the action left B.
+    save_light(&second, Some("C")).await.unwrap();
+    let stale = NamingChange::SetIf { frame_type: light, stored: Some("A"), expected: Some("B") };
+    let refused = first.save_naming_recorded(stale, &naming_attempt(), light_value).await;
+    assert!(matches!(refused, Err(LibraryError::Conflict { .. })), "{refused:?}");
+    assert_eq!(first.naming_overrides().await.unwrap(), vec![(light, "C".to_owned())]);
+
+    // While the override is still the one expected, it restores, and `None` removes it.
+    let fresh = NamingChange::SetIf { frame_type: light, stored: None, expected: Some("C") };
+    first.save_naming_recorded(fresh, &naming_attempt(), light_value).await.unwrap();
+    assert_eq!(first.naming_overrides().await.unwrap(), Vec::<(NamingFrameType, String)>::new());
+}
+
 /// Two connections open on one catalog file, both started from the default
 /// (A). The first saves B, the second then saves A again: it changed B back to
 /// A, so it records B to A, not an unchanged A to A.

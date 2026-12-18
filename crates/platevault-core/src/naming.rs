@@ -78,6 +78,32 @@ impl Library {
         Ok((saved, row))
     }
 
+    /// [`Self::save_naming_template_recorded`], only while the frame type's
+    /// stored override is still `expected` (`None`: no override), checked
+    /// inside the write's transaction.
+    ///
+    /// # Errors
+    /// As [`Self::save_naming_template_recorded`]; `Conflict` when the stored
+    /// override is not `expected`, with nothing written.
+    pub async fn save_naming_template_if_recorded(
+        &self,
+        frame_type: NamingFrameType,
+        template: &str,
+        expected: Option<&str>,
+        attempt: &SettingsAttempt,
+    ) -> Result<(NamingTemplate, Option<ActivityOperation>), LibraryError> {
+        let (saved, stored) = prepare_save(frame_type, template)?;
+        let row = self
+            .catalog()
+            .save_naming_recorded(
+                NamingChange::SetIf { frame_type, stored, expected },
+                attempt,
+                |overrides| template_value(&template_of(frame_type, overrides)),
+            )
+            .await?;
+        Ok((saved, row))
+    }
+
     /// Delete every override and return the per-type defaults.
     ///
     /// # Errors

@@ -28,7 +28,6 @@ import { reversible } from "@/components/app/reversible"
 import { SettingsSection } from "@/components/app/settings"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import type { Messages } from "@/lib/i18n"
-import { conflictOf } from "./held-save"
 import { Read, readError } from "./parts"
 import { invalidateSettingsReads, namingQuery, settingsWrite, workflowQuery } from "./queries"
 
@@ -204,26 +203,20 @@ function TemplateRow({ template }: { template: NamingTemplate }) {
             <ActionButton
               action={reversible(
                 { id: `use-default-${template.frameType}`, label: defaultLabel, unavailable: template.overridden ? undefined : { action: defaultLabel, reason: m.settings_at_defaults(), blockers: [] } },
-                async () => {
-                  // The before-image is read now, not taken from this render: another window may have saved a template since the page read.
-                  // shortcut: naming_save takes no revision, so a save between this read and the write is still overwritten; upgrade when the library offers a compare-and-set.
-                  const fresh = await library.namingGet()
-                  if (!fresh.ok) return fresh
-                  const before = fresh.data.find((t) => t.frameType === template.frameType)?.template ?? null
-                  const saved = await settingsWrite(client, () => library.namingSave(template.frameType, template.defaultTemplate))
-                  return saved.ok ? { ok: true as const, data: before === template.defaultTemplate ? null : before } : saved
-                },
+                // The write names the override this page shows, and the library checks it in its own transaction: a template saved since is refused, never overwritten.
+                () => settingsWrite(client, () => library.namingSaveIf(template.frameType, template.defaultTemplate, expectedOverride(template))),
                 {
                   message: m.store_saved_naming_default({ type: name }),
-                  changed: (before) => before !== null,
-                  run: async (before) => {
-                    // Only while the stored template is still the default this action wrote: a template saved since is not overwritten.
-                    if (before === null) return
-                    const current = await library.namingGet()
-                    if (!current.ok) return current
-                    if (current.data.find((t) => t.frameType === template.frameType)?.template !== template.defaultTemplate) return conflictOf("namingSave", template.frameType, null)
-                    return settingsWrite(client, () => library.namingSave(template.frameType, before))
+                  command: "namingSaveIf",
+                  after: (): NamingState => ({ overridden: false, template: template.defaultTemplate }),
+                  read: async () => {
+                    const fresh = await library.namingGet()
+                    if (!fresh.ok) return fresh
+                    const stored = fresh.data.find((t) => t.frameType === template.frameType)
+                    return { ok: true as const, data: { overridden: stored?.overridden ?? false, template: stored?.template ?? template.defaultTemplate } }
                   },
+                  // Back to the template it replaced, only while the stored override is still the default this action wrote.
+                  restore: (before, after) => settingsWrite(client, () => library.namingSaveIf(template.frameType, before.template, expectedOverride(after))),
                   reread: () => invalidateSettingsReads(client),
                 },
               )}
@@ -233,6 +226,15 @@ function TemplateRow({ template }: { template: NamingTemplate }) {
     />
   )
 }
+
+/** A frame type's stored template as a write's guard sees it. */
+interface NamingState {
+  overridden: boolean
+  template: string
+}
+
+/** The override a conditional save expects to find: `null` when none is stored. */
+const expectedOverride = (state: NamingState) => (state.overridden ? state.template : null)
 
 const KEYWORD = /^[A-Za-z][A-Za-z0-9-]*$/
 

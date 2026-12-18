@@ -155,6 +155,21 @@ impl Catalog {
                 NamingChange::Set(frame_type, template) => {
                     write_override(conn, frame_type, template).await?;
                 }
+                NamingChange::SetIf { frame_type, stored, expected } => {
+                    let current = before
+                        .iter()
+                        .find(|(held, _)| *held == frame_type)
+                        .map(|(_, template)| template.as_str());
+                    // Read inside the transaction: a save that landed since the caller read is not overwritten.
+                    if current != expected {
+                        return Err(LibraryError::Conflict {
+                            id: Uuid::nil(),
+                            current: 0,
+                            successors: Vec::new(),
+                        });
+                    }
+                    write_override(conn, frame_type, stored).await?;
+                }
                 NamingChange::ClearAll => {
                     sqlx::query("DELETE FROM naming_templates").execute(&mut *conn).await?;
                 }
@@ -178,6 +193,9 @@ impl Catalog {
 pub enum NamingChange<'a> {
     /// Store a frame type's override, or delete it with `None`.
     Set(NamingFrameType, Option<&'a str>),
+    /// [`Self::Set`], only while the frame type's stored override is still
+    /// `expected` (`None`: no override). Otherwise `Conflict`, and nothing is written.
+    SetIf { frame_type: NamingFrameType, stored: Option<&'a str>, expected: Option<&'a str> },
     /// Delete every override.
     ClearAll,
 }

@@ -14,10 +14,11 @@ import { createQueryClient } from "@/api/query"
 import { getPreferences, setSingleKeyShortcuts, setTheme } from "@/app/preferences"
 import { DEFAULT_THEME } from "@/app/themes"
 import { AppRoot } from "@/app/root"
+import { formatList } from "@/lib/format"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { setLocale } from "@/app/preferences"
-import { catalog, location, settingsHost, WORKFLOW } from "./__fixtures__/settings-host"
+import { catalog, location, refusal, settingsHost, WORKFLOW } from "./__fixtures__/settings-host"
 
 const TEST_MS = 30_000
 /** Longer than the Undo toast stays up (components/ui/toast.tsx: 8 s). */
@@ -106,11 +107,29 @@ describe("Settings › Observing sites › Make default", () => {
 /** `naming_*` as the library answers them: a save stores an override (the default stores none), Restore defaults deletes every one. */
 function namingHost(rows: NamingTemplate[]) {
   const state = catalog({ naming: structuredClone(rows) })
-  const host = settingsHost(state)
+  const racing: { after: (() => void) | null } = { after: null }
+  const host = { ...settingsHost(state), racing }
   mockIPC((command, args) => {
-    const a = (args ?? {}) as { frameType?: string; template?: string }
+    const a = (args ?? {}) as { frameType?: string; template?: string; expected?: string | null }
     if (command === "naming_save") {
       host.calls.push({ command, args: a })
+      state.naming = state.naming.map((t) => (t.frameType === a.frameType ? { ...t, template: a.template ?? t.template, overridden: a.template !== t.defaultTemplate } : t))
+      return state.naming.find((t) => t.frameType === a.frameType)
+    }
+    if (command === "naming_get" && racing.after) {
+      // Another window saves right after this read answers, before the write that follows it.
+      const answer = structuredClone(state.naming)
+      const save = racing.after
+      racing.after = null
+      queueMicrotask(save)
+      return answer
+    }
+    if (command === "naming_save_if") {
+      host.calls.push({ command, args: a })
+      const found = state.naming.find((t) => t.frameType === a.frameType)
+      const stored = found?.overridden ? found.template : null
+      // As the library answers: the stored override is checked inside the write.
+      if (stored !== (a.expected ?? null)) throw refusal("conflict", "review")
       state.naming = state.naming.map((t) => (t.frameType === a.frameType ? { ...t, template: a.template ?? t.template, overridden: a.template !== t.defaultTemplate } : t))
       return state.naming.find((t) => t.frameType === a.frameType)
     }
@@ -166,17 +185,18 @@ describe("Settings › Naming (063 FR-029)", () => {
       await useDefault(user)
       expect(await screen.findByText(m.store_saved_naming_default({ type: m.naming_type_lights() }))).toBeInTheDocument()
       noDialog()
-      expect(host.sent("naming_save")).toEqual([{ frameType: "light", template: "{target}/{filter}" }])
+      // The write names the override it read just before it, and the library checks it in its own transaction.
+      expect(host.sent("naming_save_if")).toEqual([{ frameType: "light", template: "{target}/{filter}", expected: "{target}/lights" }])
 
       await user.click(await undoButton())
-      await waitFor(() => expect(host.sent("naming_save").at(-1)).toEqual({ frameType: "light", template: "{target}/lights" }))
+      await waitFor(() => expect(host.sent("naming_save_if").at(-1)).toEqual({ frameType: "light", template: "{target}/lights", expected: null }))
       await waitFor(() => expect(host.state.naming.find((t) => t.frameType === "light")?.overridden).toBe(true))
     },
     TEST_MS,
   )
 
   it(
-    "Undo of Use default restores the template stored when it ran, not the one the page showed",
+    "Use default refuses a page that shows a template another window has replaced, and offers no Undo",
     async () => {
       const host = namingHost([OVERRIDDEN_LIGHT, FLAT])
       const user = renderAt("/settings/naming")
@@ -184,15 +204,15 @@ describe("Settings › Naming (063 FR-029)", () => {
       // Another window saved its own template after this page read.
       host.state.naming = host.state.naming.map((t) => (t.frameType === "light" ? { ...t, template: "{target}/other", overridden: true } : t))
       await useDefault(user)
-      await user.click(await undoButton())
-      await waitFor(() => expect(host.sent("naming_save").at(-1)).toEqual({ frameType: "light", template: "{target}/other" }))
+      await waitFor(() => expect(host.sent("naming_save_if")).toHaveLength(1))
+      expect(screen.queryByRole("button", { name: m.wrapup_undo() })).toBeNull()
       expect(host.state.naming.find((t) => t.frameType === "light")?.template).toBe("{target}/other")
     },
     TEST_MS,
   )
 
   it(
-    "Undo of Use default leaves a template saved since as it is",
+    "Undo of Use default refuses after a template was saved since, and writes nothing",
     async () => {
       const host = namingHost([OVERRIDDEN_LIGHT, FLAT])
       const user = renderAt("/settings/naming")
@@ -202,7 +222,25 @@ describe("Settings › Naming (063 FR-029)", () => {
       host.state.naming = host.state.naming.map((t) => (t.frameType === "light" ? { ...t, template: "{target}/other", overridden: true } : t))
       await user.click(await undoButton())
       await waitFor(() => expect(screen.queryByRole("button", { name: m.wrapup_undo() })).toBeNull())
-      expect(host.sent("naming_save")).toEqual([{ frameType: "light", template: "{target}/{filter}" }])
+      expect(host.sent("naming_save_if")).toHaveLength(1)
+      expect(host.state.naming.find((t) => t.frameType === "light")?.template).toBe("{target}/other")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "Undo of Use default cannot overwrite a template another window saves between its read and its write",
+    async () => {
+      const host = namingHost([OVERRIDDEN_LIGHT, FLAT])
+      const user = renderAt("/settings/naming")
+      await useDefault(user)
+      await undoButton()
+      // The save lands after Undo's read answers the default, before its write: only the library's own check can refuse it.
+      host.racing.after = () => {
+        host.state.naming = host.state.naming.map((t) => (t.frameType === "light" ? { ...t, template: "{target}/other", overridden: true } : t))
+      }
+      await user.click(await undoButton())
+      await waitFor(() => expect(host.sent("naming_save_if")).toHaveLength(2))
       expect(host.state.naming.find((t) => t.frameType === "light")?.template).toBe("{target}/other")
     },
     TEST_MS,
@@ -216,7 +254,7 @@ describe("Settings › Naming (063 FR-029)", () => {
       await useDefault(user)
       await undoButton()
       await endUndoWindow()
-      expect(host.sent("naming_save")).toHaveLength(1)
+      expect(host.sent("naming_save_if")).toHaveLength(1)
     },
     TEST_MS,
   )
@@ -256,29 +294,29 @@ describe("Settings › Appearance › Restore defaults (063 FR-029)", () => {
   )
 
   it(
-    "Undo leaves a language chosen after Restore as it is, and puts back only what Restore changed",
+    "Undo refuses when a language was chosen after Restore, and changes nothing",
     async () => {
       const user = renderAt("/settings/appearance")
       await user.click(await screen.findByRole("button", { name: named(m.settings_restore_defaults()) }))
       const undo = await undoButton()
       act(() => setLocale("pt-BR"))
       await user.click(undo)
-      await waitFor(() => expect(getPreferences()).toMatchObject({ theme: "platevault-light", singleKeyShortcuts: false }))
-      expect(getPreferences().locale).toBe("pt-BR")
+      expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(getPreferences()).toMatchObject({ theme: DEFAULT_THEME, singleKeyShortcuts: true, locale: "pt-BR" })
     },
     TEST_MS,
   )
 
   it(
-    "Undo leaves a theme chosen after Restore as it is",
+    "Undo refuses when a theme was chosen after Restore, and changes nothing",
     async () => {
       const user = renderAt("/settings/appearance")
       await user.click(await screen.findByRole("button", { name: named(m.settings_restore_defaults()) }))
       const undo = await undoButton()
       act(() => setTheme("system"))
       await user.click(undo)
-      await waitFor(() => expect(getPreferences()).toMatchObject({ singleKeyShortcuts: false }))
-      expect(getPreferences().theme).toBe("system")
+      expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(getPreferences()).toMatchObject({ theme: "system", singleKeyShortcuts: true })
     },
     TEST_MS,
   )
@@ -299,28 +337,43 @@ describe("Settings › Appearance › Restore defaults (063 FR-029)", () => {
 describe("Settings › Equipment › Not now on an unknown filter (063 FR-029)", () => {
   const SESSION = "sess-halpha"
   /** `racing`: another window hid the value first, so this window's Not now changes nothing. */
-  function serve({ hiddenAtStart = [], racing = false }: { hiddenAtStart?: RigHiddenFilter[]; racing?: boolean } = {}) {
+  function serve({ hiddenAtStart = [], racing = false, failOn = null }: { hiddenAtStart?: RigHiddenFilter[]; racing?: boolean; failOn?: string | null } = {}) {
     const base = catalog()
     const host = settingsHost(base)
-    let hidden: RigHiddenFilter[] = hiddenAtStart
-    const unknown = (): RigFilterValues[] => base.rigs.map((r: Rig) => ({ equipmentId: r.equipment.id, rigName: r.equipment.name, values: [{ value: "Halpha", sessionIds: [SESSION] }] }))
+    const state = { hidden: hiddenAtStart }
+    const unknown = (): RigFilterValues[] => base.rigs.map((r: Rig) => ({ equipmentId: r.equipment.id, rigName: r.equipment.name, values: ["Halpha", "OIII"].map((value) => ({ value, sessionIds: [SESSION] })) }))
     mockIPC((command, args) => {
-      const a = (args ?? {}) as { equipmentId?: string; value?: string; hidden?: boolean }
+      const a = (args ?? {}) as { equipmentId?: string; values?: string[]; hidden?: boolean; strict?: boolean }
       if (command === "rig_unknown_filters") return unknown()
-      if (command === "rig_hidden_filters") return hidden
-      if (command === "rig_filter_set_hidden") {
+      if (command === "rig_hidden_filters") return state.hidden
+      if (command === "rig_filters_set_hidden") {
         host.calls.push({ command, args: a })
-        const was = hidden.some((h) => h.equipmentId === a.equipmentId && h.value === a.value)
-        hidden = hidden.filter((h) => !(h.equipmentId === a.equipmentId && h.value === a.value))
-        if (a.hidden) hidden = [...hidden, { equipmentId: a.equipmentId ?? "", value: a.value ?? "" }]
-        // As the library answers: whether the write changed anything.
-        return a.hidden ? !was && !racing : was
+        const values = a.values ?? []
+        // As the library answers: one transaction, so a refusal anywhere writes nothing.
+        if (failOn && values.includes(failOn)) throw refusal("persistence_failure", "retry")
+        // Another window hid the values first, so this Not now changes nothing.
+        if (racing) state.hidden = values.map((value) => ({ equipmentId: a.equipmentId ?? "", value }))
+        const isHidden = (value: string) => state.hidden.some((h) => h.equipmentId === a.equipmentId && h.value === value)
+        const changes = values.filter((value) => isHidden(value) !== a.hidden)
+        if (a.strict && changes.length < values.length) throw refusal("conflict", "review")
+        const next = racing ? [] : changes
+        state.hidden = state.hidden.filter((h) => !(h.equipmentId === a.equipmentId && next.includes(h.value)))
+        if (a.hidden) state.hidden = [...state.hidden, ...next.map((value) => ({ equipmentId: a.equipmentId ?? "", value }))]
+        return next
       }
       return host.handler(command, args)
     })
-    return host
+    return { ...host, hiddenNow: () => state.hidden.map((h) => h.value).sort(), hideElsewhere: (value: string) => (state.hidden = [...state.hidden, { equipmentId: "rig-1", value }]) }
   }
   const TITLE = () => m.equipment_unknown_filter({ value: "Halpha", count: 1, n: "1" })
+
+  const RIG = "rig-1"
+  const hide = (value: string, strict: boolean, on: boolean) => ({ equipmentId: RIG, values: [value], hidden: on, strict })
+  const BOTH_HIDDEN: RigHiddenFilter[] = [
+    { equipmentId: RIG, value: "Halpha" },
+    { equipmentId: RIG, value: "OIII" },
+  ]
+  const showBoth = { equipmentId: RIG, values: ["Halpha", "OIII"], hidden: false, strict: false }
 
   it(
     "hides the notice at once, and Undo shows it again",
@@ -332,9 +385,10 @@ describe("Settings › Equipment › Not now on an unknown filter (063 FR-029)",
       expect(await screen.findByText(m.equipment_hidden_notice({ value: "Halpha" }))).toBeInTheDocument()
       noDialog()
       await waitFor(() => expect(screen.queryByText(TITLE())).toBeNull())
+      expect(host.sent("rig_filters_set_hidden")).toEqual([hide("Halpha", false, true)])
 
       await user.click(await undoButton())
-      await waitFor(() => expect(host.sent("rig_filter_set_hidden").at(-1)).toEqual({ equipmentId: "rig-1", value: "Halpha", hidden: false }))
+      await waitFor(() => expect(host.sent("rig_filters_set_hidden").at(-1)).toEqual(hide("Halpha", true, false)))
       expect(await screen.findByText(TITLE())).toBeInTheDocument()
     },
     TEST_MS,
@@ -349,7 +403,7 @@ describe("Settings › Equipment › Not now on an unknown filter (063 FR-029)",
       await user.click(within(shown).getByRole("button", { name: m.equipment_not_now() }))
       await undoButton()
       await endUndoWindow()
-      expect(host.sent("rig_filter_set_hidden")).toHaveLength(1)
+      expect(host.sent("rig_filters_set_hidden")).toHaveLength(1)
       expect(screen.queryByText(TITLE())).toBeNull()
     },
     TEST_MS,
@@ -364,25 +418,55 @@ describe("Settings › Equipment › Not now on an unknown filter (063 FR-029)",
       await user.click(within(shown).getByRole("button", { name: m.equipment_not_now() }))
       expect(await screen.findByText(m.equipment_hidden_notice({ value: "Halpha" }))).toBeInTheDocument()
       expect(screen.queryByRole("button", { name: m.wrapup_undo() })).toBeNull()
-      expect(host.sent("rig_filter_set_hidden")).toHaveLength(1)
+      expect(host.sent("rig_filters_set_hidden")).toHaveLength(1)
     },
     TEST_MS,
   )
 
   it(
-    "Show runs at once, and Undo hides the values it showed again",
+    "Show brings every hidden value back in one write, and Undo hides every one of them again in one write",
     async () => {
-      const host = serve({ hiddenAtStart: [{ equipmentId: "rig-1", value: "Halpha" }] })
+      const host = serve({ hiddenAtStart: BOTH_HIDDEN })
       const user = renderAt("/settings/equipment")
       await user.click(await screen.findByRole("button", { name: m.equipment_show() }))
-      expect(await screen.findByText(m.equipment_shown_notice({ value: "Halpha" }))).toBeInTheDocument()
+      expect(await screen.findByText(m.equipment_shown_notice({ value: formatList(["Halpha", "OIII"]) }))).toBeInTheDocument()
       noDialog()
-      expect(host.sent("rig_filter_set_hidden")).toEqual([{ equipmentId: "rig-1", value: "Halpha", hidden: false }])
+      expect(host.sent("rig_filters_set_hidden")).toEqual([showBoth])
       expect(await screen.findByText(TITLE())).toBeInTheDocument()
 
       await user.click(await undoButton())
-      await waitFor(() => expect(host.sent("rig_filter_set_hidden").at(-1)).toEqual({ equipmentId: "rig-1", value: "Halpha", hidden: true }))
+      await waitFor(() => expect(host.sent("rig_filters_set_hidden").at(-1)).toEqual({ equipmentId: RIG, values: ["Halpha", "OIII"], hidden: true, strict: true }))
       await waitFor(() => expect(screen.queryByText(TITLE())).toBeNull())
+      expect(host.hiddenNow()).toEqual(["Halpha", "OIII"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "Show that fails on the second value leaves both hidden and offers no Undo",
+    async () => {
+      const host = serve({ hiddenAtStart: BOTH_HIDDEN, failOn: "OIII" })
+      const user = renderAt("/settings/equipment")
+      await user.click(await screen.findByRole("button", { name: m.equipment_show() }))
+      await waitFor(() => expect(host.sent("rig_filters_set_hidden")).toHaveLength(1))
+      expect(screen.queryByRole("button", { name: m.wrapup_undo() })).toBeNull()
+      expect(host.hiddenNow()).toEqual(["Halpha", "OIII"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "Undo of Show refuses when a value was hidden again since, and writes nothing",
+    async () => {
+      const host = serve({ hiddenAtStart: BOTH_HIDDEN })
+      const user = renderAt("/settings/equipment")
+      await user.click(await screen.findByRole("button", { name: m.equipment_show() }))
+      const undo = await undoButton()
+      host.hideElsewhere("Halpha")
+      await user.click(undo)
+      expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(host.sent("rig_filters_set_hidden")).toEqual([showBoth])
+      expect(host.hiddenNow()).toEqual(["Halpha"])
     },
     TEST_MS,
   )
@@ -414,6 +498,23 @@ describe("Settings › Locations › Make default archive (063 FR-029)", () => {
       await user.click(await undoButton())
       await waitFor(() => expect(host.sent("archive_default_set").at(-1)).toEqual({ location: "loc-1", expectedRevision: 6 }))
       await waitFor(() => expect(host.state.workflow.settings.storage.defaultArchive).toBe("loc-1"))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "Undo refuses after another save to the workflow settings, and writes nothing",
+    async () => {
+      const host = serve()
+      const user = renderAt("/settings/locations")
+      await makeDefault(user)
+      const undo = await undoButton()
+      // Another window saved the workflow settings after Make default.
+      host.state.workflow = { ...host.state.workflow, revision: host.state.workflow.revision + 1 }
+      await user.click(undo)
+      expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(host.sent("archive_default_set")).toHaveLength(1)
+      expect(host.state.workflow.settings.storage.defaultArchive).toBe("loc-2")
     },
     TEST_MS,
   )
@@ -471,6 +572,24 @@ describe("Settings › Applications › Default View mode (063 FR-029)", () => {
       await waitFor(() => expect(host.sent("workflow_settings_save")).toHaveLength(2))
       expect(host.sent("workflow_settings_save")[1]).toMatchObject({ expectedRevision: revision, settings: { viewMode: before } })
       expect(host.state.workflow.settings.viewMode).toBe(before)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "Undo refuses after another save to the workflow settings, and writes nothing",
+    async () => {
+      const host = settingsHost(catalog())
+      mockIPC(host.handler)
+      const user = renderAt("/settings/applications")
+      const next = host.state.workflow.settings.viewMode === "symlinks" ? m.domain_mode_copy() : m.domain_mode_symlink()
+      await user.click(await screen.findByRole("button", { name: next }))
+      await waitFor(() => expect(host.sent("workflow_settings_save")).toHaveLength(1))
+      const undo = await undoButton()
+      host.state.workflow = { ...host.state.workflow, revision: host.state.workflow.revision + 1 }
+      await user.click(undo)
+      expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(host.sent("workflow_settings_save")).toHaveLength(1)
     },
     TEST_MS,
   )

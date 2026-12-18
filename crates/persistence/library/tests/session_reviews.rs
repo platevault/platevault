@@ -47,14 +47,15 @@ async fn finish_reopen_and_regroup_are_bound_to_current_intake_state() {
 
     let project = world.project("Review remains library-owned", Vec::new()).await;
     let project_before = catalog.project(project.id).await.unwrap();
-    catalog.reopen_session_review(session.id).await.unwrap();
+    catalog.reopen_session_review(session.id, session.grouping_revision).await.unwrap();
     let project_after = catalog.project(project.id).await.unwrap();
     assert_eq!(project_after.revision, project_before.revision, "reopen writes no Project state");
     assert_eq!(
         catalog.session_admission(session.id).await.unwrap().intake.readiness(),
         SessionReadiness::NeedsReview
     );
-    let not_ready = catalog.reopen_session_review(session.id).await.unwrap_err();
+    let not_ready =
+        catalog.reopen_session_review(session.id, session.grouping_revision).await.unwrap_err();
     assert!(matches!(not_ready, platevault_model::LibraryError::InvalidInput(_)), "{not_ready:?}");
 
     catalog.finish_session_review(session.id, session.grouping_revision).await.unwrap();
@@ -101,6 +102,26 @@ async fn finish_reopen_and_regroup_are_bound_to_current_intake_state() {
 }
 
 #[tokio::test]
+async fn reopen_at_a_stale_grouping_revision_keeps_the_newer_record() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let session = world.session().await;
+    let detail = catalog.session(session.id).await.unwrap();
+    let assets: Vec<ExpectedAsset> = detail.assets.iter().map(expected).collect();
+    catalog.set_quality(&assets, Quality::Usable, DiskProbe).await.unwrap();
+    catalog.finish_session_review(session.id, session.grouping_revision).await.unwrap();
+
+    let stale =
+        catalog.reopen_session_review(session.id, session.grouping_revision + 1).await.unwrap_err();
+    assert!(matches!(stale, platevault_model::LibraryError::Conflict { .. }), "{stale:?}");
+    assert_eq!(
+        catalog.session_admission(session.id).await.unwrap().intake.readiness(),
+        SessionReadiness::Ready,
+        "the completion stays"
+    );
+}
+
+#[tokio::test]
 async fn restore_puts_back_the_completion_record_and_never_replaces_a_later_one() {
     let world = world().await;
     let catalog = &world.catalog;
@@ -110,7 +131,8 @@ async fn restore_puts_back_the_completion_record_and_never_replaces_a_later_one(
     catalog.set_quality(&assets, Quality::Usable, DiskProbe).await.unwrap();
     catalog.finish_session_review(session.id, session.grouping_revision).await.unwrap();
 
-    let finished_at = catalog.reopen_session_review(session.id).await.unwrap();
+    let finished_at =
+        catalog.reopen_session_review(session.id, session.grouping_revision).await.unwrap();
     assert!(finished_at.is_some(), "Reopen names the completion time it removed");
 
     // A stale grouping revision refuses, and writes nothing.
@@ -134,7 +156,11 @@ async fn restore_puts_back_the_completion_record_and_never_replaces_a_later_one(
         SessionReadiness::Ready
     );
     assert_eq!(
-        catalog.reopen_session_review(session.id).await.unwrap().as_deref(),
+        catalog
+            .reopen_session_review(session.id, session.grouping_revision)
+            .await
+            .unwrap()
+            .as_deref(),
         Some("2020-01-01T00:00:00Z")
     );
 
@@ -146,7 +172,11 @@ async fn restore_puts_back_the_completion_record_and_never_replaces_a_later_one(
         .unwrap_err();
     assert!(matches!(later, platevault_model::LibraryError::Conflict { .. }), "{later:?}");
     assert_ne!(
-        catalog.reopen_session_review(session.id).await.unwrap().as_deref(),
+        catalog
+            .reopen_session_review(session.id, session.grouping_revision)
+            .await
+            .unwrap()
+            .as_deref(),
         Some("2020-01-01T00:00:00Z")
     );
 }

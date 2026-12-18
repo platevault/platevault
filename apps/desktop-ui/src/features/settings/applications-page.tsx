@@ -218,13 +218,16 @@ function ProjectDefaultsSection() {
               ]}
               onChange={(viewMode) =>
                 runner.run(
-                  // Reversible (063 FR-029): Undo saves the earlier mode at the revision the write returned, so a change since is refused.
+                  // Reversible (063 FR-029): saved over the revision this page shows; Undo saves the earlier mode only while the settings are still as this write left them.
                   reversible(
                     { id: "default-view-mode", label },
                     () => settingsWrite(client, () => library.workflowSettingsSave({ ...record.settings, viewMode }, record.revision)),
                     {
                       message: m.settings_view_mode_notice({ mode: viewMode === "symlinks" ? m.domain_mode_symlink() : m.domain_mode_copy() }),
-                      run: (saved) => settingsWrite(client, () => library.workflowSettingsSave({ ...saved.settings, viewMode: record.settings.viewMode }, saved.revision)),
+                      command: "workflowSettingsSave",
+                      read: () => library.workflowSettingsGet(),
+                      after: (saved) => saved,
+                      restore: (before, after) => settingsWrite(client, () => library.workflowSettingsSave({ ...after.settings, viewMode: before.settings.viewMode }, after.revision)),
                       reread: () => invalidateSettingsReads(client),
                     },
                   ),

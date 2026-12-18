@@ -337,6 +337,29 @@ async fn not_now_hides_a_value_and_show_restores_it() {
 }
 
 #[tokio::test]
+async fn a_batch_hides_and_shows_in_one_transaction_and_a_strict_batch_refuses_whole() {
+    let fx = HalphaTest::new().await;
+    fx.confirm_redcat().await;
+    let values = vec![" Halpha ".to_owned(), "OIII".to_owned()];
+    let changed =
+        fx.library.set_rig_filters_hidden(fx.redcat.id, &values, true, false).await.unwrap();
+    assert_eq!(changed, vec!["Halpha".to_owned(), "OIII".to_owned()]);
+    // A repeat changes nothing, and says so.
+    let again =
+        fx.library.set_rig_filters_hidden(fx.redcat.id, &values, true, false).await.unwrap();
+    assert_eq!(again, Vec::<String>::new());
+
+    // One value already shown: a strict batch refuses all of it, and the other stays hidden.
+    fx.library.set_rig_filter_hidden(fx.redcat.id, "OIII", false).await.unwrap();
+    let refused =
+        fx.library.set_rig_filters_hidden(fx.redcat.id, &values, false, true).await.unwrap_err();
+    assert_eq!(refused.code(), LibraryErrorCode::Conflict);
+    let hidden =
+        platevault_core::RigHiddenFilter { equipment_id: fx.redcat.id, value: "Halpha".into() };
+    assert_eq!(fx.library.rig_hidden_filters().await.unwrap(), vec![hidden], "nothing was written");
+}
+
+#[tokio::test]
 async fn fov_unknown_when_sensor_or_focal_unknown() {
     let close = |value: f64, expected: f64| (value - expected).abs() < 0.01;
     let fov = field_of_view(&redcat()).expect("RedCat has every dimension");

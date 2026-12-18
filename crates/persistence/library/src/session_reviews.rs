@@ -87,11 +87,19 @@ impl Catalog {
     /// Reopen Review for a current Ready session. Deleting the session review
     /// row is the only write; Project changes remain an INPUT diff concern.
     ///
+    /// The session must still be at `expected_grouping_revision`: a session
+    /// regrouped and finished again since is not reopened.
+    ///
     /// # Errors
-    /// `NotFound` for an unknown session; `InvalidInput` unless it is current
-    /// and Ready; `PersistenceFailure` for a corrupt record.
-    pub async fn reopen_session_review(&self, session_id: Uuid) -> Result<Option<String>> {
-        write_txn!(self, |conn| reopen(conn, session_id).await)
+    /// `NotFound` for an unknown session; `Conflict` for a stale grouping
+    /// revision (nothing is deleted); `InvalidInput` unless it is current and
+    /// Ready; `PersistenceFailure` for a corrupt record.
+    pub async fn reopen_session_review(
+        &self,
+        session_id: Uuid,
+        expected_grouping_revision: Revision,
+    ) -> Result<Option<String>> {
+        write_txn!(self, |conn| reopen(conn, session_id, expected_grouping_revision).await)
     }
 
     /// Put back the review record `reopen_session_review` removed, with its
@@ -208,12 +216,19 @@ async fn finishable(
 }
 
 /// Reopen review inside the caller's transaction; returns the completion time of the record it removed.
-pub async fn reopen(conn: &mut SqliteConnection, session_id: Uuid) -> Result<Option<String>> {
+pub async fn reopen(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    expected_grouping_revision: Revision,
+) -> Result<Option<String>> {
     let row = sqlx::query("SELECT grouping_revision, superseded_by FROM sessions WHERE id = ?1")
         .bind(session_id.to_string())
         .fetch_optional(&mut *conn)
         .await?
         .ok_or_else(|| LibraryError::NotFound(format!("session {session_id}")))?;
+    // The revision the caller saw: a record finished at a later one is not this caller's to delete.
+    let grouping_revision = revision(row.try_get("grouping_revision")?)?;
+    require_grouping_revision(session_id, grouping_revision, expected_grouping_revision)?;
     if row.try_get::<Option<String>, _>("superseded_by")?.is_some() {
         return Err(LibraryError::InvalidInput(format!("session {session_id} is superseded")));
     }

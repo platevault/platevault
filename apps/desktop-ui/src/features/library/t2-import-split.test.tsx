@@ -209,22 +209,48 @@ describe("Import review split limits (LIB-FR-24)", () => {
     expect(sets).toEqual([{ id: "imp-1", expectedRevision: 3, limits: null }])
   })
 
-  it("Undo of Use Settings puts the import's own limits back at the revision the write returned", async () => {
+  /** An import with its own limits, answering as the library does: a write moves the revision and the limits. */
+  function ownLimitsHost() {
+    const own = { maxCentreOffsetArcmin: 12, maxRotationDeg: 3 }
+    const held = { revision: 3, limits: own as typeof own | null }
     const sets: unknown[] = []
     mockIPC((command, args) => {
-      if (command === "import_status") return importOp({ splitLimits: { maxCentreOffsetArcmin: 12, maxRotationDeg: 3 }, splitOverridden: true })
+      if (command === "import_status") return held.limits ? importOp({ revision: held.revision, splitLimits: held.limits, splitOverridden: true }) : importOp({ revision: held.revision })
       if (command === "import_set_split_limits") {
         sets.push(args)
-        return importOp({ revision: 4 })
+        const asked = args as { expectedRevision: number; limits: typeof own | null }
+        if (asked.expectedRevision !== held.revision) throw conflict
+        held.revision += 1
+        held.limits = asked.limits
+        return importOp({ revision: held.revision })
       }
       return null
     })
+    return { sets, held, own }
+  }
+
+  it("Undo of Use Settings puts the import's own limits back at the revision the write returned", async () => {
+    const { sets, own } = ownLimitsHost()
     const user = renderReview()
     await user.click(await screen.findByRole("button", { name: m.import_split_use_settings() }))
     expect(await screen.findByText(m.import_split_settings_notice())).toBeInTheDocument()
     await user.click(await screen.findByRole("button", { name: m.wrapup_undo() }))
     await waitFor(() => expect(sets).toHaveLength(2))
-    expect(sets[1]).toEqual({ id: "imp-1", expectedRevision: 4, limits: { maxCentreOffsetArcmin: 12, maxRotationDeg: 3 } })
+    expect(sets[0]).toEqual({ id: "imp-1", expectedRevision: 3, limits: null })
+    expect(sets[1]).toEqual({ id: "imp-1", expectedRevision: 4, limits: own })
+  })
+
+  it("Undo of Use Settings refuses after the import changed since, and writes nothing", async () => {
+    const { sets, held } = ownLimitsHost()
+    const user = renderReview()
+    await user.click(await screen.findByRole("button", { name: m.import_split_use_settings() }))
+    const undo = await screen.findByRole("button", { name: m.wrapup_undo() })
+    // The limits were saved from another window after Use Settings.
+    held.revision += 1
+    held.limits = { maxCentreOffsetArcmin: 9, maxRotationDeg: 9 }
+    await user.click(undo)
+    expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(sets).toHaveLength(1)
   })
 
   it("keeps Apply unavailable until the preview for the current limits has returned", async () => {

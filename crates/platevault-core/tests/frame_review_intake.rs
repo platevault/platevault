@@ -190,7 +190,7 @@ async fn session_intake_marks_update_library_quality_and_finish_reopens() {
         SessionReadiness::Ready
     );
     let before = world.catalog().project(world.project).await.unwrap();
-    world.review().reopen_review(world.session).await.unwrap();
+    world.review().reopen_review(world.session, session.grouping_revision).await.unwrap();
     let after = world.catalog().project(world.project).await.unwrap();
     assert_eq!(after.revision, before.revision, "reopen only deletes session_reviews");
     assert_eq!(
@@ -198,7 +198,7 @@ async fn session_intake_marks_update_library_quality_and_finish_reopens() {
         SessionReadiness::NeedsReview
     );
     assert!(matches!(
-        world.review().reopen_review(world.session).await,
+        world.review().reopen_review(world.session, session.grouping_revision).await,
         Err(LibraryError::InvalidInput(_))
     ));
 }

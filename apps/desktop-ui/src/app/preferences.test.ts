@@ -144,6 +144,31 @@ describe("preferences", () => {
     expect(window.localStorage).toHaveLength(0)
   })
 
+  it("`persisted` answers once the store has answered every write, and names the one it refused", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const english = view({ ...stored, language: "en-GB" })
+    const answered: string[] = []
+    const calls = inShell(async (command, args) => {
+      if (command !== "library_change_preference") return english
+      const field = (args as { change: { field: string } }).change.field
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      answered.push(field)
+      return field === "language" ? Promise.reject(UNSAVED) : english
+    })
+    const { persisted, setLocale, setTheme } = await load()
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+
+    const result = await persisted(() => {
+      setTheme("nord")
+      setLocale("pt-BR")
+    })
+
+    // Both writes were answered before it returned, so a caller never reports success ahead of the store.
+    expect(answered).toEqual(["theme", "language"])
+    expect(result.ok).toBe(false)
+    expect((await persisted(() => setTheme("platevault-light"))).ok).toBe(true)
+  })
+
   it("a failure to report an unsaved change never skips a later save", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {})
     toast.mockImplementationOnce(() => {

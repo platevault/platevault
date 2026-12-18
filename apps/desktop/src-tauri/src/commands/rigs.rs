@@ -655,6 +655,29 @@ pub async fn rig_filter_set_hidden(
         .map_err(fail(Some(equipment_id)))
 }
 
+/// Not now (`hidden`) or Show for several unknown FILTER values on a rig, in
+/// one transaction: all of them are written or none. Returns the values that
+/// changed. `strict` (an Undo) refuses the batch as `Conflict` when any value
+/// is already in the target state, so it restores only what its action left.
+///
+/// # Errors
+/// `InvalidInput` for an empty value; `NotFound` for an unknown rig;
+/// `Conflict` for a strict batch.
+#[tauri::command]
+#[specta::specta]
+pub async fn rig_filters_set_hidden(
+    library: State<'_, Arc<Library>>,
+    equipment_id: Uuid,
+    values: Vec<String>,
+    hidden: bool,
+    strict: bool,
+) -> Reply<Vec<String>> {
+    library
+        .set_rig_filters_hidden(equipment_id, &values, hidden, strict)
+        .await
+        .map_err(fail(Some(equipment_id)))
+}
+
 #[cfg(test)]
 mod tests {
     use platevault_core::{Camera, ColorKind, LibraryError};

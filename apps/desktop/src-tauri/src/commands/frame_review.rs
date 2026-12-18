@@ -466,15 +466,25 @@ pub async fn pix_finish_review(
 /// Reopen Review for a Ready session; only its review record goes. Returns
 /// the completion time the record held, which `pix_restore_review` puts back.
 ///
+/// The session must still be at the grouping revision the caller saw: a
+/// session regrouped and finished again since refuses with `Conflict` and
+/// keeps its newer record.
+///
 /// # Errors
-/// `NotFound` for an unknown session; `InvalidInput` unless the session is Ready.
+/// `NotFound` for an unknown session; `Conflict` for a stale grouping
+/// revision; `InvalidInput` unless the session is Ready.
 #[tauri::command]
 #[specta::specta]
 pub async fn pix_reopen_review(
     library: State<'_, Arc<Library>>,
     session_id: Uuid,
+    expected_grouping_revision: Revision,
 ) -> Reply<Option<String>> {
-    library.frame_review().reopen_review(session_id).await.map_err(fail(Some(session_id)))
+    library
+        .frame_review()
+        .reopen_review(session_id, expected_grouping_revision)
+        .await
+        .map_err(fail(Some(session_id)))
 }
 
 /// Put back the review record Reopen removed, with the completion time it

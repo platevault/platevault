@@ -15,6 +15,7 @@ import { setLocale } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
 import { commandsSent, reviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
+import { refusal } from "@/features/settings/__fixtures__/settings-host"
 import { createAppRouter } from "@/routes"
 
 const TEST_MS = 30_000
@@ -59,10 +60,10 @@ function librarySession() {
   }
 }
 
-function admission(ready: boolean) {
+function admission(ready: boolean, groupingRevision = 4) {
   const unresolved = { state: "unresolved" }
   return {
-    intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed: true, rigId: "rig-1", reviewFinished: ready, unreviewedFrames: 0, changedFrames: 0 },
+    intake: { sessionId: SESSION_ID, groupingRevision, superseded: false, targetConfirmed: true, rigId: "rig-1", reviewFinished: ready, unreviewedFrames: 0, changedFrames: 0 },
     calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
     health: { bias: "intact", dark: "intact", flat: "intact" },
     offline: [],
@@ -71,17 +72,21 @@ function admission(ready: boolean) {
 }
 
 /** A Ready session: Reopen review makes it need review, and Finish review makes it Ready again. */
-function serve() {
+function serve({ held = 4 }: { held?: number } = {}) {
   const review = reviewHost({ marked: 6 })
   let ready = true
+  // The grouping revision the library holds, which a regroup elsewhere moves past the one this page shows.
+  const library = { revision: held }
   mockIPC((command, payload) => {
     if (command === "plugin:event|listen") return (payload as { handler?: unknown } | undefined)?.handler
     if (command === "plugin:event|unlisten") return null
     if (command === "library_session") return librarySession()
-    if (command === "pix_session_intake") return admission(ready)
+    if (command === "pix_session_intake") return admission(ready, library.revision)
     if (command === "pix_reopen_review") {
       // The review fixture does not know this command: record it as it records the others.
       review.calls.push({ command, args: (payload ?? {}) as Record<string, unknown> })
+      // As the library answers: a session regrouped since is refused, and its newer record stays.
+      if ((payload as { expectedGroupingRevision?: number }).expectedGroupingRevision !== library.revision) throw refusal("conflict", "review", library.revision)
       ready = false
       return COMPLETED_AT
     }
@@ -102,7 +107,7 @@ function serve() {
     if (command.startsWith("pix_")) return review.handle(command, payload)
     return null
   })
-  return review
+  return Object.assign(review, { library })
 }
 
 function renderSession() {
@@ -119,12 +124,41 @@ describe("Library › session Review › Reopen review (063 FR-029)", () => {
       await user.click(await screen.findByRole("button", { name: m.stepflow_reopen_review() }, { timeout: TEST_MS }))
       expect(await screen.findByText(m.session_review_reopened_notice())).toBeInTheDocument()
       expect(screen.queryByRole("alertdialog")).toBeNull()
-      expect(commandsSent(review, "pix_reopen_review").map((c) => c.args)).toEqual([{ sessionId: SESSION_ID }])
+      expect(commandsSent(review, "pix_reopen_review").map((c) => c.args)).toEqual([{ sessionId: SESSION_ID, expectedGroupingRevision: 4 }])
 
       await user.click(await screen.findByRole("button", { name: m.wrapup_undo() }))
       await waitFor(() => expect(commandsSent(review, "pix_restore_review").map((c) => c.args)).toEqual([{ sessionId: SESSION_ID, expectedGroupingRevision: 4, finishedAt: COMPLETED_AT }]), { timeout: TEST_MS })
       // Finish would stamp a new completion time: Undo never calls it.
       expect(commandsSent(review, "pix_finish_review")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "Reopen refuses a session regrouped since this page read it, and offers no Undo",
+    async () => {
+      const review = serve({ held: 5 })
+      const user = renderSession()
+      await user.click(await screen.findByRole("button", { name: m.stepflow_reopen_review() }, { timeout: TEST_MS }))
+      await waitFor(() => expect(commandsSent(review, "pix_reopen_review")).toHaveLength(1), { timeout: TEST_MS })
+      expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: m.wrapup_undo() })).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "Undo refuses once the session was regrouped and finished again since, and restores nothing",
+    async () => {
+      const review = serve()
+      const user = renderSession()
+      await user.click(await screen.findByRole("button", { name: m.stepflow_reopen_review() }, { timeout: TEST_MS }))
+      const undo = await screen.findByRole("button", { name: m.wrapup_undo() })
+      // A scan elsewhere regrouped the session, and its review was finished again at the new revision.
+      review.library.revision = 5
+      await user.click(undo)
+      expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(commandsSent(review, "pix_restore_review")).toEqual([])
     },
     TEST_MS,
   )

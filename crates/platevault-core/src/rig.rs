@@ -201,4 +201,20 @@ impl Library {
     ) -> Result<bool, LibraryError> {
         self.catalog().set_rig_filter_hidden(equipment_id, value, hidden).await
     }
+
+    /// Not now or Show for several FILTER values on a rig in one transaction;
+    /// returns the values that changed. `strict` refuses the whole batch as
+    /// `Conflict` when any value is already in the target state.
+    ///
+    /// # Errors
+    /// As [`Self::set_rig_filter_hidden`]; `Conflict` for a strict batch.
+    pub async fn set_rig_filters_hidden(
+        &self,
+        equipment_id: Uuid,
+        values: &[String],
+        hidden: bool,
+        strict: bool,
+    ) -> Result<Vec<String>, LibraryError> {
+        self.catalog().set_rig_filters_hidden(equipment_id, values, hidden, strict).await
+    }
 }

@@ -209,13 +209,26 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
       .catch((error: unknown) => setFinishError(error))
   }
   // A Ready session offers Reopen review: it drops only the review record, so Finish review closes it again (PIX-FR-18).
-  // Reversible (063 FR-029): runs at once; Undo puts the review record back with the completion time it had, at the grouping revision it was reopened at.
-  const reopenReview = reversible({ id: "reopen-review", label: m.stepflow_reopen_review() }, () => homeWrite(client, () => library.pixReopenReview(sessionId)), {
-    message: m.session_review_reopened_notice(),
-    changed: (finishedAt) => finishedAt !== null,
-    run: (finishedAt) => (finishedAt === null ? undefined : homeWrite(client, () => library.pixRestoreReview(sessionId, expectedSession(session).groupingRevision, finishedAt))),
-    reread: () => invalidateLibraryReads(client),
-  })
+  // Reversible (063 FR-029): runs at once over the grouping revision this page shows, so a session regrouped or finished again since is refused, never reopened.
+  // Undo puts the review record back with the completion time it had, and only while the session is still at that revision with no review record.
+  const reopenReview = reversible(
+    { id: "reopen-review", label: m.stepflow_reopen_review() },
+    () => homeWrite(client, () => library.pixReopenReview(sessionId, expectedSession(session).groupingRevision)),
+    {
+      message: m.session_review_reopened_notice(),
+      command: "pixRestoreReview",
+      read: async () => {
+        const read = await library.pixSessionIntake(sessionId)
+        return read.ok ? { ok: true as const, data: { groupingRevision: read.data.intake.groupingRevision, reviewFinished: read.data.intake.reviewFinished } } : read
+      },
+      // The write checked the grouping revision this page showed, which is the one it reopened at.
+      after: (_finishedAt, before) => ({ groupingRevision: before.groupingRevision, reviewFinished: false }),
+      changed: (finishedAt) => finishedAt !== null,
+      // Restored at the revision the reopen checked, never at one read since: a regroup in between is refused, not marked Ready.
+      restore: (before, _after, finishedAt) => (finishedAt === null ? Promise.resolve({ ok: true as const, data: undefined }) : homeWrite(client, () => library.pixRestoreReview(sessionId, before.groupingRevision, finishedAt))),
+      reread: () => invalidateLibraryReads(client),
+    },
+  )
   // Marks and Finish stay read-only until Reopen review succeeds: a Ready session has no open review to write to.
   const reviewReadOnly = current === null ? { reason: m.session_reopen_review_first() } : current === "target" || current === "rig" ? { reason: m.stepflow_finish_first({ step: stepLabel(m, current) }) } : null
   const body =

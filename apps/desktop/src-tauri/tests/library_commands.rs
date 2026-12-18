@@ -558,7 +558,12 @@ fn intake_family_takes_its_arguments() {
         NOT_FOUND,
         asset,
     );
-    shell.refuses("pix_reopen_review", &asked, NOT_FOUND, session);
+    shell.refuses(
+        "pix_reopen_review",
+        &json!({ "sessionId": session, "expectedGroupingRevision": 1 }),
+        NOT_FOUND,
+        session,
+    );
 }
 
 #[test]
