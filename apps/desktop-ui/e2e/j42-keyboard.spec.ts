@@ -158,7 +158,8 @@ test.describe("J42 keyboard-first", () => {
     const flip = async (scope: ReturnType<Page["locator"]>, expected: "true" | "false") => {
       const sw = scope.getByRole("switch", { name: "Single-key shortcuts" })
       let reached = false
-      for (let i = 0; i < 40 && !reached; i++) {
+      await expect(sw).toBeVisible()
+      for (let i = 0; i < 60 && !reached; i++) {
         await page.keyboard.press("Tab")
         reached = await sw.evaluate((el) => el === document.activeElement)
       }

@@ -78,8 +78,8 @@ async fn lead_time_revision_is_apart_from_planning_settings_and_home_criteria() 
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
     let settings = library.catalog().list_sites().await.unwrap().settings_revision;
-    let criteria = library.home_criteria().await.unwrap().revision;
+    let criteria = library.catalog().library_plan_criteria().await.unwrap().revision;
     library.save_reminder_lead_time(0, 60).await.unwrap();
     assert_eq!(library.catalog().list_sites().await.unwrap().settings_revision, settings);
-    assert_eq!(library.home_criteria().await.unwrap().revision, criteria);
+    assert_eq!(library.catalog().library_plan_criteria().await.unwrap().revision, criteria);
 }

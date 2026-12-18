@@ -14,10 +14,10 @@ use std::sync::Arc;
 use platevault_model::{
     AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionPhase, AdoptionReview,
     AdoptionSource, AdoptionState, Availability, CalibrationRules, CandidateRef, CaptureMetadata,
-    Classification, CreatedFile, FileIdentity, LibraryError, LibraryErrorCode, Location,
-    LocationLifecycle, LocationRole, MasterOfferState, MasterOrigin, MasterProvenance, NativePath,
-    ObservationFingerprint, OfferedSource, ProcessingMasterOffer, ReviewState, ReviewedSource,
-    Revision, SourcePlace, VolumeKind,
+    Classification, CreatedFile, FileIdentity, ItemReason, LibraryError, LibraryErrorCode,
+    Location, LocationLifecycle, LocationRole, MasterOfferState, MasterOrigin, MasterProvenance,
+    NativePath, ObservationFingerprint, OfferedSource, OwnCopyTrashOutcome, ProcessingMasterOffer,
+    ReasonCode, RetryAction, ReviewState, ReviewedSource, Revision, SourcePlace, VolumeKind,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -74,7 +74,7 @@ impl Catalog {
                 "expected names another asset than source {asset_id}"
             )));
         }
-        let (asset, listed, source_location, target) = {
+        let (asset, listed, source_location, target, leftovers) = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
             let asset = check_expected_assets(&mut snapshot, std::slice::from_ref(expected))
@@ -85,8 +85,9 @@ impl Catalog {
                 inventory::list_inputs(&mut snapshot, rules, &self.master_checks()).await?;
             let source_location = load_location(&mut snapshot, asset.location_id).await?;
             let target = load_location(&mut snapshot, destination.location_id).await?;
+            let leftovers = leftover_copies(&mut snapshot, destination).await?;
             snapshot.rollback().await?;
-            (asset, listed, source_location, target)
+            (asset, listed, source_location, target, leftovers)
         };
         let wanted = CandidateRef::Candidate { asset_id: asset.id };
         let Some(candidate) = listed.into_iter().find(|listed| listed.summary.input == wanted)
@@ -113,7 +114,9 @@ impl Catalog {
         let asset_id = asset.id;
         let sha256 = blocking(move || {
             verify_online(&target_root, &probe)?;
-            contained_write::require_vacant(&target_root, &relative)?;
+            contained_write::require_vacant(&target_root, &relative).map_err(|occupied| {
+                own_copy_refusal(&target_root, &relative, &probe, &leftovers).unwrap_or(occupied)
+            })?;
             source_root.verify(&probe)?;
             let sha256 = current_digest(&source_root, &source_relative, &reviewed, &probe)
                 .map_err(|error| {
@@ -182,7 +185,7 @@ impl Catalog {
                 None,
             ));
         }
-        let (offer, project_name, target) = {
+        let (offer, project_name, target, leftovers) = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
             let offer = require_offer_open(&mut snapshot, read.offer_id, &read.sha256).await?;
@@ -191,8 +194,9 @@ impl Catalog {
                 .fetch_one(&mut *snapshot)
                 .await?;
             let target = load_location(&mut snapshot, destination.location_id).await?;
+            let leftovers = leftover_copies(&mut snapshot, destination).await?;
             snapshot.rollback().await?;
-            (offer, name, target)
+            (offer, name, target, leftovers)
         };
         if read.relative_path != offer.path {
             return Err(LibraryError::InvalidInput(format!(
@@ -209,7 +213,9 @@ impl Catalog {
         let project_id = offer.project_id;
         blocking(move || {
             verify_online(&target_root, &probe)?;
-            contained_write::require_vacant(&target_root, &relative)?;
+            contained_write::require_vacant(&target_root, &relative).map_err(|occupied| {
+                own_copy_refusal(&target_root, &relative, &probe, &leftovers).unwrap_or(occupied)
+            })?;
             let root = SourceRoot::new(processing_location(&folder, project_id, identity))?;
             root.verify(&probe)?;
             let now = current_digest(&root, &source_relative, &fingerprint, &probe)
@@ -291,11 +297,13 @@ impl Catalog {
         probe: P,
     ) -> Result<AdoptionOperation> {
         contained_write::require_supported()?;
-        let (review, operations, source_root, target) = {
+        let (review, operations, spent, source_root, target, leftovers) = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
             let review = load_review(&mut snapshot, review_id).await?;
             let operations = review_operations(&mut snapshot, review_id).await?;
+            let spent = review_spent(&mut snapshot, review_id).await?;
+            let leftovers = leftover_copies(&mut snapshot, &review.destination).await?;
             let source_root = match review.source.place()? {
                 SourcePlace::Location(id) => {
                     SourceRoot::new(load_location(&mut snapshot, id).await?)?
@@ -314,19 +322,31 @@ impl Catalog {
             };
             let target = load_location(&mut snapshot, review.destination.location_id).await?;
             snapshot.rollback().await?;
-            (review, operations, source_root, target)
+            (review, operations, spent, source_root, target, leftovers)
         };
         require_open(&review, expected)?;
         if operations.iter().any(|operation| operation.state == AdoptionState::Running) {
             return Err(conflict(review.id, review.revision));
         }
         require_destination(&target)?;
+        let relative = review.destination.validate()?;
+        // A review an operation of which failed because the source changed is
+        // spent (CAL-AC-09): restoring the bytes must not revive it, or the
+        // leftover copy it names would register. A new review is required;
+        // the copy stays, unregistered, and that review's destination check
+        // names it (CAL-AC-08). This read refuses early; `start_operation`
+        // decides, in the writer.
+        let scope = NativePath::from_path(&target.path.to_path_buf()?.join(&relative));
+        if spent {
+            return Err(spent_refusal(&review, &scope));
+        }
         let attempt = Arc::new(Attempt {
-            relative: review.destination.validate()?,
+            relative,
             source_relative: review.source.relative_path.relative_path()?,
             source: source_root,
             target: SourceRoot::new(target)?,
             review,
+            leftovers,
             probe,
         });
         let installed = operations.iter().rev().find_map(|operation| operation.installed.clone());
@@ -336,8 +356,17 @@ impl Catalog {
             blocking(move || attempt.start(installed, stale)).await?
         };
         let id = Uuid::new_v4();
-        write_txn!(self, |conn| start_operation(conn, &attempt.review, expected, id, &start)
-            .await?);
+        #[cfg(test)]
+        pause(Point::BeforeStart).await;
+        write_txn!(self, |conn| start_operation(
+            conn,
+            &attempt.review,
+            expected,
+            id,
+            &start,
+            &scope
+        )
+        .await?);
         self.run(&attempt, id, expected, start).await
     }
 
@@ -395,10 +424,17 @@ impl Catalog {
         let verified = {
             let (attempt, installed, observed) =
                 (Arc::clone(attempt), installed.clone(), observed.clone());
-            blocking(move || attempt.verify(&installed, &observed)).await
+            blocking(move || attempt.verify_installed(&installed, &observed)).await
         };
         if let Err(error) = verified {
-            return self.fail(id, &error, Some(&target)).await;
+            return self.fail(id, &error, Some(&target), false).await;
+        }
+        let source = {
+            let attempt = Arc::clone(attempt);
+            blocking(move || attempt.verify_source()).await
+        };
+        if let Err(error) = source {
+            return self.fail(id, &error, Some(&target), true).await;
         }
         self.record_phase(id, AdoptionPhase::Verified, None, None).await?;
         let review = &attempt.review;
@@ -435,6 +471,8 @@ impl Catalog {
             }
             _ => {}
         }
+        #[cfg(test)]
+        pause(Point::BeforeRegister).await;
         // D05: immediately before registration the source must still be the
         // reviewed file. A drift settles the operation failed and registers nothing.
         let registered = async {
@@ -448,9 +486,9 @@ impl Catalog {
         .await;
         match registered {
             Ok(Ok(operation)) => Ok(operation),
-            Ok(Err(drift)) => self.fail(id, &drift, Some(&target)).await,
+            Ok(Err(drift)) => self.fail(id, &drift, Some(&target), true).await,
             Err(error) => {
-                self.fail(id, &error, Some(&target)).await.ok();
+                self.fail(id, &error, Some(&target), false).await.ok();
                 Err(error)
             }
         }
@@ -490,7 +528,7 @@ impl Catalog {
         };
         let (folder, temporary) = match created {
             Ok(created) => created,
-            Err(error) => return self.fail(id, &error, None).await.map(failed),
+            Err(error) => return self.fail(id, &error, None, false).await.map(failed),
         };
         let recorded = temporary.created.clone();
         if let Err(error) =
@@ -522,7 +560,8 @@ impl Catalog {
             Ok(temporary) => temporary,
             Err((temporary, error)) => {
                 discard(temporary).await;
-                return self.fail(id, &error, None).await.map(failed);
+                let drift = error.code() == LibraryErrorCode::IdentityConflict;
+                return self.fail(id, &error, None, drift).await.map(failed);
             }
         };
         if let Err(error) = self.record_phase(id, AdoptionPhase::Copied, None, None).await {
@@ -550,10 +589,10 @@ impl Catalog {
             }
             Err(InstallFailure::NotInstalled(temporary, error)) => {
                 discard(*temporary).await;
-                self.fail(id, &error, None).await.map(failed)
+                self.fail(id, &error, None, false).await.map(failed)
             }
             Err(InstallFailure::Installed(error)) => {
-                self.fail(id, &error, Some(&target)).await.map(failed)
+                self.fail(id, &error, Some(&target), false).await.map(failed)
             }
         }
     }
@@ -585,14 +624,20 @@ impl Catalog {
 
     /// Settle the operation `failed` at its last recorded phase. An installed
     /// copy is the recorded error's scope and is left in place, unregistered;
-    /// a drifted source stays named by the review the operation names.
+    /// a drifted source stays named by the review the operation names. A
+    /// `spent` failure (the source changed) records `retry: none` and spends
+    /// the review in the same transaction: it never starts an operation again.
     async fn fail(
         &self,
         id: Uuid,
         error: &LibraryError,
         installed_at: Option<&Path>,
+        spent: bool,
     ) -> Result<AdoptionOperation> {
         let mut response = error.response(None, None);
+        if spent {
+            response.retry = RetryAction::None;
+        }
         if let Some(target) = installed_at {
             response.scope = Some(NativePath::from_path(target));
         }
@@ -608,6 +653,16 @@ impl Catalog {
             .await?
             .rows_affected();
             require_running(id, updated)?;
+            if spent {
+                sqlx::query(
+                    "UPDATE adoption_reviews SET spent_at = ?1 WHERE spent_at IS NULL \
+                     AND id = (SELECT review_id FROM adoption_operations WHERE id = ?2)",
+                )
+                .bind(now()?)
+                .bind(id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            }
             load_operation(conn, id).await?
         }))
     }
@@ -616,6 +671,9 @@ impl Catalog {
 /// Everything one confirmation reads, shared with its blocking file steps.
 struct Attempt<P> {
     review: AdoptionReview,
+    /// Unregistered verified copies earlier operations left at this review's
+    /// destination: what an occupant is recognised against.
+    leftovers: Vec<LeftoverCopy>,
     source: SourceRoot,
     source_relative: PathBuf,
     target: SourceRoot,
@@ -650,7 +708,13 @@ impl<P: SourceProbe> Attempt<P> {
             return Ok(Start::Fresh { stale });
         }
         let Some(installed) = installed else {
-            return Err(contained_write::occupied(&target));
+            return Err(own_copy_refusal(
+                &self.target,
+                &self.relative,
+                &self.probe,
+                &self.leftovers,
+            )
+            .unwrap_or_else(|| contained_write::occupied(&target)));
         };
         let observed = self.probe.fingerprint(&target)?;
         if !observed.identity.is_recorded(&installed.identity) {
@@ -685,8 +749,12 @@ impl<P: SourceProbe> Attempt<P> {
         Ok(Start::Resume { installed, observed })
     }
 
-    /// The destination re-read and the source re-hash both equal the review digest.
-    fn verify(&self, installed: &CreatedFile, observed: &ObservationFingerprint) -> Result<()> {
+    /// The destination re-read equals the review digest.
+    fn verify_installed(
+        &self,
+        installed: &CreatedFile,
+        observed: &ObservationFingerprint,
+    ) -> Result<()> {
         let reviewed = &self.review.source;
         let sha256 = contained_write::rehash_installed(
             &self.target,
@@ -704,6 +772,12 @@ impl<P: SourceProbe> Attempt<P> {
                 None,
             ));
         }
+        Ok(())
+    }
+
+    /// The source re-hash equals the review digest.
+    fn verify_source(&self) -> Result<()> {
+        let reviewed = &self.review.source;
         self.source.verify(&self.probe)?;
         let source = current_digest(
             &self.source,
@@ -777,6 +851,330 @@ fn verify_online<P: SourceProbe>(root: &SourceRoot, probe: &P) -> Result<()> {
             Some(root.location.id),
         )
     })
+}
+
+/// A verified copy an earlier adoption installed at a destination and left
+/// unregistered, known by its operation's recorded identity and the digest its
+/// review recorded (CAL-FR-07).
+#[derive(Clone, Debug)]
+pub struct LeftoverCopy {
+    operation_id: Uuid,
+    installed: CreatedFile,
+    sha256: String,
+}
+
+/// The copies failed or interrupted adoptions of still-open reviews left at
+/// `destination`, oldest first.
+async fn leftover_copies(
+    conn: &mut SqliteConnection,
+    destination: &AdoptionDestination,
+) -> Result<Vec<LeftoverCopy>> {
+    let rows = sqlx::query(
+        "SELECT o.id, o.installed, r.source FROM adoption_operations o \
+         JOIN adoption_reviews r ON r.id = o.review_id \
+         WHERE r.destination_location_id = ?1 AND r.destination_path_key = ?2 \
+         AND r.state = 'open' AND o.state IN ('failed', 'interrupted') \
+         AND o.installed IS NOT NULL ORDER BY o.rowid",
+    )
+    .bind(destination.location_id.to_string())
+    .bind(path_key(&destination.relative_path))
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let source: ReviewedSource = from_json(&row.try_get::<String, _>("source")?)?;
+            Ok(LeftoverCopy {
+                operation_id: parse_uuid(&row.try_get::<String, _>("id")?)?,
+                installed: from_json(&row.try_get::<String, _>("installed")?)?,
+                sha256: source.sha256,
+            })
+        })
+        .collect()
+}
+
+/// The refusal naming the entry at the destination as `PlateVault`'s own copy,
+/// when it is one: it holds a leftover's recorded identity and re-hashes to
+/// that review's digest. `None` for any other occupant, which stays an
+/// ordinary occupied-path refusal.
+fn own_copy_refusal<P: SourceProbe>(
+    target: &SourceRoot,
+    relative: &Path,
+    probe: &P,
+    leftovers: &[LeftoverCopy],
+) -> Option<LibraryError> {
+    let path = target.path.join(relative);
+    let observed = probe.fingerprint(&path).ok()?;
+    leftovers.iter().rev().find_map(|own| {
+        if !observed.identity.is_recorded(&own.installed.identity) {
+            return None;
+        }
+        let sha256 =
+            contained_write::rehash_installed(target, relative, &own.installed, &observed, probe)
+                .ok()?;
+        (sha256 == own.sha256).then(|| {
+            scoped(
+                LibraryError::OwnCopy {
+                    operation_id: own.operation_id,
+                    detail: "a verified copy an earlier adoption left here, never registered; \
+                             move it to the Trash, then adopt again"
+                        .into(),
+                },
+                NativePath::from_path(&path),
+                None,
+            )
+        })
+    })
+}
+
+/// What a reviewed Move to Trash of `PlateVault`'s own leftover copy relies on.
+#[derive(Clone, Debug)]
+pub struct OwnCopyBasis {
+    pub operation_id: Uuid,
+    /// The Calibration location's root folder.
+    pub root: NativePath,
+    /// The copy's path below `root`: the adoption's destination.
+    pub relative: NativePath,
+    /// The identity the adoption recorded when it installed the copy.
+    pub installed: CreatedFile,
+    /// The digest the adoption's review recorded.
+    pub sha256: String,
+}
+
+impl Catalog {
+    /// The leftover copy a failed or interrupted adoption `operation_id`
+    /// installed, for reviewing a Move to Trash. Nothing is read from disk
+    /// and nothing is held: [`Self::begin_own_copy_trash`] decides again.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown operation; `InvalidInput` for one that
+    /// completed, installed nothing or whose location is not an online
+    /// Calibration location; `IdentityConflict` when a master is registered at
+    /// that destination.
+    pub async fn own_copy_basis(&self, operation_id: Uuid) -> Result<OwnCopyBasis> {
+        let mut conn = self.reader().await?;
+        let mut snapshot = conn.begin().await?;
+        let basis = trash_basis(&mut snapshot, operation_id).await?;
+        snapshot.rollback().await?;
+        basis.map(|(basis, _)| basis).map_err(|(error, _)| error)
+    }
+
+    /// Admit one Move to Trash of the copy adoption `operation_id` left, in
+    /// the writer: the copy is still unregistered, no adoption runs into its
+    /// destination and no other Move to Trash is moving it. Admitted, the
+    /// attempt commits `moving`, which holds the destination: no adoption
+    /// starts there until [`Self::settle_own_copy_trash`] records how the
+    /// move ended (or the next open records it failed). Refused, the attempt
+    /// commits `refused` with its reason and the refusal is returned.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown operation (nothing is recorded); the
+    /// refusals of [`Self::own_copy_basis`]; `Conflict` scoped to the copy
+    /// while an adoption runs into its destination or another Move to Trash
+    /// is moving it.
+    pub async fn begin_own_copy_trash(&self, operation_id: Uuid) -> Result<(Uuid, OwnCopyBasis)> {
+        let attempt = Uuid::new_v4();
+        let admitted = write_txn!(self, |conn| {
+            let admitted = match trash_basis(conn, operation_id).await? {
+                Err(refused) => Err(refused),
+                Ok((basis, destination)) => {
+                    let busy = adoption_running(conn, &destination).await?
+                        || trash_moving(conn, &destination).await?;
+                    if busy {
+                        let scope = basis.root.to_path_buf()?.join(basis.relative.relative_path()?);
+                        Err((
+                            LibraryError::Context {
+                                error: Box::new(conflict(operation_id, 0)),
+                                scope: Some(NativePath::from_path(&scope)),
+                                identity: Some(operation_id),
+                            },
+                            ItemReason::new(
+                                ReasonCode::Protected,
+                                "an adoption or another Move to Trash is using this copy; \
+                                 nothing moved",
+                            ),
+                        ))
+                    } else {
+                        Ok((basis, destination))
+                    }
+                }
+            };
+            match admitted {
+                Ok((basis, destination)) => {
+                    insert_trash_attempt(conn, attempt, operation_id, &destination, None).await?;
+                    Ok(basis)
+                }
+                Err((error, reason)) => {
+                    let (location, path) = trash_destination(conn, operation_id).await?;
+                    let destination =
+                        AdoptionDestination { location_id: location, relative_path: path };
+                    let refused = OwnCopyTrashOutcome::Refused { reason };
+                    insert_trash_attempt(conn, attempt, operation_id, &destination, Some(&refused))
+                        .await?;
+                    Err(error)
+                }
+            }
+        });
+        admitted.map(|basis| (attempt, basis))
+    }
+
+    /// Record how an admitted Move to Trash ended, releasing its destination.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the attempt is not moving.
+    pub async fn settle_own_copy_trash(
+        &self,
+        attempt: Uuid,
+        outcome: &OwnCopyTrashOutcome,
+    ) -> Result<()> {
+        write_txn!(self, |conn| {
+            let updated = sqlx::query(
+                "UPDATE own_copy_trash_attempts SET state = ?1, outcome = ?2, finished_at = ?3 \
+                 WHERE id = ?4 AND state = 'moving'",
+            )
+            .bind(trash_state(Some(outcome)))
+            .bind(to_json(outcome)?)
+            .bind(now()?)
+            .bind(attempt.to_string())
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+            if updated != 1 {
+                return Err(LibraryError::PersistenceFailure(format!(
+                    "Move to Trash {attempt} is not moving"
+                )));
+            }
+        });
+        Ok(())
+    }
+
+    /// Every Move to Trash of the copy adoption `operation_id` left, in start
+    /// order; `outcome` is `None` while one is moving.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn own_copy_trash_attempts(
+        &self,
+        operation_id: Uuid,
+    ) -> Result<Vec<OwnCopyTrashAttempt>> {
+        let mut conn = self.reader().await?;
+        let rows = sqlx::query(
+            "SELECT id, outcome, started_at, finished_at FROM own_copy_trash_attempts \
+             WHERE operation_id = ?1 ORDER BY rowid",
+        )
+        .bind(operation_id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(OwnCopyTrashAttempt {
+                    id: parse_uuid(&row.try_get::<String, _>("id")?)?,
+                    operation_id,
+                    outcome: row
+                        .try_get::<Option<String>, _>("outcome")?
+                        .as_deref()
+                        .map(from_json)
+                        .transpose()?,
+                    started_at: row.try_get("started_at")?,
+                    finished_at: row.try_get("finished_at")?,
+                })
+            })
+            .collect()
+    }
+}
+
+/// One recorded Move to Trash of an adoption's own copy.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnCopyTrashAttempt {
+    pub id: Uuid,
+    pub operation_id: Uuid,
+    /// How it ended; `None` while it is moving.
+    pub outcome: Option<OwnCopyTrashOutcome>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+/// What a Move to Trash of `operation_id`'s copy relies on, read in `conn`:
+/// the outer error is the catalog's (an unknown operation included), the
+/// inner one a refusal with the reason an attempt records.
+async fn trash_basis(
+    conn: &mut SqliteConnection,
+    operation_id: Uuid,
+) -> Result<Result<(OwnCopyBasis, AdoptionDestination), (LibraryError, ItemReason)>> {
+    let operation = load_operation(conn, operation_id).await?;
+    let review = load_review(conn, operation.review_id).await?;
+    let location = load_location(conn, review.destination.location_id).await?;
+    if let Err(error) = require_unregistered(conn, &review.destination).await {
+        let reason = ItemReason::new(ReasonCode::Protected, error.to_string());
+        return Ok(Err((error, reason)));
+    }
+    let installed = operation.installed.filter(|_| {
+        matches!(operation.state, AdoptionState::Failed | AdoptionState::Interrupted)
+            && review.state == ReviewState::Open
+    });
+    let Some(installed) = installed else {
+        let error = LibraryError::InvalidInput(format!(
+            "adoption {operation_id} left no unregistered copy"
+        ));
+        let reason = ItemReason::new(ReasonCode::SourceUnavailable, error.to_string());
+        return Ok(Err((error, reason)));
+    };
+    if let Err(error) = require_destination(&location) {
+        let reason = ItemReason::new(ReasonCode::SourceUnavailable, error.to_string());
+        return Ok(Err((error, reason)));
+    }
+    let basis = OwnCopyBasis {
+        operation_id,
+        root: location.path,
+        relative: review.destination.relative_path.clone(),
+        installed,
+        sha256: review.source.sha256,
+    };
+    Ok(Ok((basis, review.destination)))
+}
+
+/// The destination of `operation_id`'s review.
+async fn trash_destination(
+    conn: &mut SqliteConnection,
+    operation_id: Uuid,
+) -> Result<(Uuid, NativePath)> {
+    let operation = load_operation(conn, operation_id).await?;
+    let review = load_review(conn, operation.review_id).await?;
+    Ok((review.destination.location_id, review.destination.relative_path))
+}
+
+fn trash_state(outcome: Option<&OwnCopyTrashOutcome>) -> &'static str {
+    match outcome {
+        None => "moving",
+        Some(OwnCopyTrashOutcome::Moved) => "moved",
+        Some(OwnCopyTrashOutcome::Refused { .. }) => "refused",
+        Some(OwnCopyTrashOutcome::Failed { .. }) => "failed",
+    }
+}
+
+async fn insert_trash_attempt(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    operation_id: Uuid,
+    destination: &AdoptionDestination,
+    outcome: Option<&OwnCopyTrashOutcome>,
+) -> Result<()> {
+    let started = now()?;
+    sqlx::query(
+        "INSERT INTO own_copy_trash_attempts \
+         (id, operation_id, location_id, path_key, state, outcome, started_at, finished_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )
+    .bind(id.to_string())
+    .bind(operation_id.to_string())
+    .bind(destination.location_id.to_string())
+    .bind(path_key(&destination.relative_path))
+    .bind(trash_state(outcome))
+    .bind(outcome.map(to_json).transpose()?)
+    .bind(&started)
+    .bind(outcome.map(|_| started.clone()))
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 fn require_open(review: &AdoptionReview, expected: Revision) -> Result<()> {
@@ -928,14 +1326,31 @@ async fn insert_review(conn: &mut SqliteConnection, review: &AdoptionReview) -> 
     Ok(())
 }
 
+/// Start the operation in the writer: the review is still open at
+/// `expected`, not spent, has no operation running and no Move to Trash is
+/// moving a copy at its destination. Each is decided here, so a confirmation
+/// admitted on an earlier read cannot start after another one spent the
+/// review, or while its destination's copy is being trashed.
 async fn start_operation(
     conn: &mut SqliteConnection,
     review: &AdoptionReview,
     expected: Revision,
     id: Uuid,
     start: &Start,
+    scope: &NativePath,
 ) -> Result<()> {
-    require_open(&load_review(conn, review.id).await?, expected)?;
+    let current = load_review(conn, review.id).await?;
+    require_open(&current, expected)?;
+    if review_spent(conn, review.id).await? {
+        return Err(spent_refusal(&current, scope));
+    }
+    if trash_moving(conn, &review.destination).await? {
+        return Err(LibraryError::Context {
+            error: Box::new(conflict(review.id, current.revision)),
+            scope: Some(scope.clone()),
+            identity: None,
+        });
+    }
     let running: Option<String> = sqlx::query_scalar(
         "SELECT id FROM adoption_operations WHERE review_id = ?1 AND state = 'running'",
     )
@@ -1096,7 +1511,9 @@ pub async fn register_stored(
     Ok(())
 }
 
-/// Opening the catalog turns every Running adoption Interrupted.
+/// Opening the catalog turns every Running adoption Interrupted, and settles
+/// every Move to Trash still moving failed: the process ended between asking
+/// the OS Trash and recording what it did, so where the copy is is unproven.
 pub async fn recover_adoptions(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::query(
         "UPDATE adoption_operations SET state = 'interrupted', finished_at = ?1 \
@@ -1105,7 +1522,102 @@ pub async fn recover_adoptions(conn: &mut SqliteConnection) -> Result<()> {
     .bind(now()?)
     .execute(&mut *conn)
     .await?;
+    let interrupted = OwnCopyTrashOutcome::Failed {
+        reason: ItemReason::new(
+            ReasonCode::Interrupted,
+            "the library closed while the copy was being moved to the Trash; review it again",
+        ),
+    };
+    sqlx::query(
+        "UPDATE own_copy_trash_attempts SET state = 'failed', outcome = ?1, finished_at = ?2 \
+         WHERE state = 'moving'",
+    )
+    .bind(to_json(&interrupted)?)
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
     Ok(())
+}
+
+/// Upgrade a version 37 catalog: reviews get `spent_at`, unset, so every
+/// review in flight (open, with no operation, or a running, interrupted or
+/// otherwise failed one) can still be confirmed or resumed. The one
+/// exception is conservative: version 37 recorded a source drift as an
+/// ordinary `identity_conflict` failure with `retry: review`, so an open
+/// review with any failed `identity_conflict` operation is spent, at that
+/// failure's time. An interruption or a registration write failure
+/// (`persistence_failure`) stays retryable. `own_copy_trash_attempts` is
+/// created by the schema that runs after the upgrade.
+///
+/// # Errors
+/// A persistence failure.
+pub async fn upgrade_from_37(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query("ALTER TABLE adoption_reviews ADD COLUMN spent_at TEXT")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "UPDATE adoption_reviews SET spent_at = (\
+             SELECT max(o.finished_at) FROM adoption_operations o \
+             WHERE o.review_id = adoption_reviews.id AND o.state = 'failed' \
+             AND json_extract(o.error, '$.code') = 'identity_conflict') \
+         WHERE state = 'open'",
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Whether the review is spent (CAL-AC-09).
+async fn review_spent(conn: &mut SqliteConnection, id: Uuid) -> Result<bool> {
+    let spent: Option<Option<String>> =
+        sqlx::query_scalar("SELECT spent_at FROM adoption_reviews WHERE id = ?1")
+            .bind(id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
+    Ok(spent.flatten().is_some())
+}
+
+/// A spent review's refusal: `conflict`, scoped to the destination entry.
+fn spent_refusal(review: &AdoptionReview, scope: &NativePath) -> LibraryError {
+    LibraryError::Context {
+        error: Box::new(conflict(review.id, review.revision)),
+        scope: Some(scope.clone()),
+        identity: Some(review.id),
+    }
+}
+
+/// Whether a Move to Trash is moving a copy at `destination` right now.
+async fn trash_moving(
+    conn: &mut SqliteConnection,
+    destination: &AdoptionDestination,
+) -> Result<bool> {
+    let moving: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM own_copy_trash_attempts \
+         WHERE location_id = ?1 AND path_key = ?2 AND state = 'moving'",
+    )
+    .bind(destination.location_id.to_string())
+    .bind(path_key(&destination.relative_path))
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(moving.is_some())
+}
+
+/// Whether any adoption is running into `destination` right now.
+async fn adoption_running(
+    conn: &mut SqliteConnection,
+    destination: &AdoptionDestination,
+) -> Result<bool> {
+    let running: Option<String> = sqlx::query_scalar(
+        "SELECT o.id FROM adoption_operations o \
+         JOIN adoption_reviews r ON r.id = o.review_id \
+         WHERE r.destination_location_id = ?1 AND r.destination_path_key = ?2 \
+         AND o.state = 'running'",
+    )
+    .bind(destination.location_id.to_string())
+    .bind(path_key(&destination.relative_path))
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(running.is_some())
 }
 
 async fn load_review(conn: &mut SqliteConnection, id: Uuid) -> Result<AdoptionReview> {
@@ -1205,6 +1717,54 @@ pub enum Hook {
 #[cfg(test)]
 thread_local! {
     static HOOK: std::cell::Cell<Option<Hook>> = const { std::cell::Cell::new(None) };
+    static GATE: std::cell::RefCell<Option<Arc<Gate>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Where a confirmation can be held by a [`Gate`]: outside any transaction.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Point {
+    /// After the reads and the destination check, before the writer starts
+    /// the operation.
+    BeforeStart,
+    /// After the copy verified, before the writer registers the master.
+    BeforeRegister,
+}
+
+/// Holds the first confirmation on its thread that reaches `point` until the
+/// test releases it: a deterministic interleaving of two calls.
+#[cfg(test)]
+pub struct Gate {
+    point: Point,
+    pub reached: tokio::sync::Notify,
+    pub release: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+pub fn set_gate(point: Point) -> Arc<Gate> {
+    let gate = Arc::new(Gate {
+        point,
+        reached: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    GATE.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&gate)));
+    gate
+}
+
+#[cfg(test)]
+async fn pause(point: Point) {
+    let gate = GATE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.as_ref().is_some_and(|gate| gate.point == point) {
+            slot.take()
+        } else {
+            None
+        }
+    });
+    if let Some(gate) = gate {
+        gate.reached.notify_one();
+        gate.release.notified().await;
+    }
 }
 
 #[cfg(test)]
@@ -1252,13 +1812,14 @@ mod tests {
         CaptureKey, CaptureMetadata, Classification, Evaluation, ExpectedAsset, FileIdentity,
         GroupingResult, ImageFormat, InputEvidence, InputForm, InputKind, LibraryError,
         LibraryErrorCode, LightEvidence, Location, LocationRole, MasterBasis, MasterEvidence,
-        NativePath, ObservationFingerprint, PathSensitivity, ScanBatch, ScanFile, ScanObservation,
-        ScanProgress, ScanState, SessionCandidate, VolumeIdentity,
+        NativePath, ObservationFingerprint, OwnCopyTrashOutcome, PathSensitivity, ReasonCode,
+        ScanBatch, ScanFile, ScanObservation, ScanProgress, ScanState, SessionCandidate,
+        VolumeIdentity,
     };
     use sha2::{Digest, Sha256};
     use uuid::Uuid;
 
-    use super::{set_hook, Hook};
+    use super::{set_gate, set_hook, Hook, Point};
     use crate::{Catalog, InputQuery, LocationRegistration, SourceProbe};
 
     fn volume() -> VolumeIdentity {
@@ -1643,8 +2204,294 @@ mod tests {
             "no copy is offered for reuse"
         );
 
-        let retried = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
-        assert_eq!(retried.state, AdoptionState::Failed, "a new review is required: {retried:?}");
+        let retried =
+            lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        assert_eq!(
+            retried.code(),
+            LibraryErrorCode::Conflict,
+            "a new review is required: {retried}"
+        );
         assert_eq!(masters(&lib.catalog).await, 0);
+    }
+
+    /// CAL-AC-09: restoring the source bytes after a drift failure does not
+    /// revive the review. The retry is refused as spent, naming the leftover
+    /// copy, and registers nothing. A new review of the destination is refused
+    /// naming the copy as `PlateVault`'s own (CAL-AC-08); once the copy is gone,
+    /// that review copies, verifies and registers.
+    #[tokio::test]
+    async fn restoring_the_source_after_drift_does_not_revive_the_review() {
+        let lib = library(16).await;
+        let source_path = lib.dir.path().join("Processing/NGC7000/output/master_flat_Ha.fit");
+        let original = std::fs::read(&source_path).unwrap();
+        let modified = std::fs::metadata(&source_path).unwrap().modified().unwrap();
+        let destination = into(&lib, "master_flat_Ha.fit");
+        let review = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap();
+        set_hook(Hook::ChangeSourceBeforeRegister);
+        let failed = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        assert_eq!(failed.state, AdoptionState::Failed, "{failed:?}");
+        std::fs::write(&source_path, &original).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&source_path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+
+        let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
+        let retry = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        assert_eq!(retry.code(), LibraryErrorCode::Conflict, "{retry}");
+        assert_eq!(retry.response(None, None).scope, Some(NativePath::from_path(&copy)));
+        assert_eq!(masters(&lib.catalog).await, 0, "nothing is registered");
+        let query = InputQuery { form: Some(InputForm::Master), ..InputQuery::default() };
+        assert!(lib.catalog.calibration_inputs(&query, &Rules).await.unwrap().is_empty());
+        assert_eq!(sha_of(&copy), sha_of(&source_path), "the copy stays, unregistered");
+        assert_eq!(lib.catalog.list_adoptions(None, 0, 0).await.unwrap().len(), 1);
+
+        let own = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap_err();
+        assert_eq!(own.code(), LibraryErrorCode::OwnCopy, "{own}");
+        let response = own.response(None, None);
+        assert_eq!(response.identity, Some(failed.id), "the operation that left it");
+        assert_eq!(response.scope, Some(NativePath::from_path(&copy)));
+        let basis = lib.catalog.own_copy_basis(failed.id).await.unwrap();
+        assert_eq!(basis.installed, failed.installed.clone().unwrap());
+        assert_eq!(basis.sha256, review.source.sha256);
+
+        std::fs::remove_file(&copy).unwrap();
+        let fresh = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap();
+        let adopted = lib.catalog.adopt_master(fresh.id, fresh.revision, Probe).await.unwrap();
+        assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:?}");
+        assert_eq!(masters(&lib.catalog).await, 1);
+        assert_eq!(sha_of(&copy), sha_of(&source_path));
+        let gone = lib.catalog.own_copy_basis(failed.id).await.unwrap_err();
+        assert_eq!(gone.code(), LibraryErrorCode::IdentityConflict, "{gone}");
+    }
+
+    /// CAL-AC-08: a review taken while the destination was free is refused at
+    /// confirmation when `PlateVault`'s own copy has since taken the path, and
+    /// an unrelated file there stays an ordinary occupant.
+    #[tokio::test]
+    async fn confirming_over_an_own_copy_is_refused_as_such_and_replaces_nothing() {
+        let lib = library(16).await;
+        let destination = into(&lib, "master_flat_Ha.fit");
+        let first = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap();
+        let second = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap();
+        set_hook(Hook::ChangeSourceBeforeRegister);
+        let failed = lib.catalog.adopt_master(first.id, first.revision, Probe).await.unwrap();
+        let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
+        let bytes = std::fs::read(&copy).unwrap();
+
+        let refused =
+            lib.catalog.adopt_master(second.id, second.revision, Probe).await.unwrap_err();
+        assert_eq!(refused.code(), LibraryErrorCode::OwnCopy, "{refused}");
+        assert_eq!(refused.response(None, None).identity, Some(failed.id));
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes, "the copy is never overwritten");
+        assert_eq!(masters(&lib.catalog).await, 0);
+
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::write(&copy, b"someone else's master").unwrap();
+        let other = lib.catalog.adopt_master(second.id, second.revision, Probe).await.unwrap_err();
+        assert_eq!(other.code(), LibraryErrorCode::IdentityConflict, "{other}");
+        assert_eq!(std::fs::read(&copy).unwrap(), b"someone else's master");
+    }
+
+    /// Hold `call` at its gate: it is polled until it reaches the gate's point
+    /// and then waits there, outside any transaction, for `gate.release`.
+    async fn hold<F: std::future::Future + Unpin>(gate: &super::Gate, call: &mut F)
+    where
+        F::Output: std::fmt::Debug,
+    {
+        tokio::select! {
+            biased;
+            () = gate.reached.notified() => {}
+            done = call => panic!("the call finished before its gate: {done:?}"),
+        }
+    }
+
+    /// An interrupted adoption with its installed copy at the destination,
+    /// after a reopen: what both a resume and a Move to Trash may act on.
+    async fn interrupted(lib: Lib) -> (Lib, platevault_model::AdoptionReview, Uuid) {
+        let destination = into(&lib, "master_flat_Ha.fit");
+        let review = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap();
+        set_hook(Hook::InterruptAfterInstalled);
+        lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let lib = reopen(lib).await;
+        let operation =
+            lib.catalog.list_adoptions(Some(AdoptionState::Interrupted), 0, 0).await.unwrap();
+        assert_eq!(operation.len(), 1);
+        let id = operation[0].id;
+        (lib, review, id)
+    }
+
+    fn reason_code(outcome: Option<&OwnCopyTrashOutcome>) -> Option<ReasonCode> {
+        match outcome? {
+            OwnCopyTrashOutcome::Moved => None,
+            OwnCopyTrashOutcome::Refused { reason } | OwnCopyTrashOutcome::Failed { reason } => {
+                Some(reason.code)
+            }
+        }
+    }
+
+    /// CAL-AC-09: two confirmations of one review overlap. The later one read
+    /// the review before the earlier one recorded a source drift; it is held
+    /// after its reads until that drift is committed, and the writer then
+    /// refuses it as spent: it starts no operation.
+    #[tokio::test]
+    async fn a_confirmation_admitted_before_a_drift_cannot_start_after_it() {
+        let lib = library(16).await;
+        let destination = into(&lib, "master_flat_Ha.fit");
+        let review = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap();
+        let gate = set_gate(Point::BeforeStart);
+        let mut late = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe));
+        hold(&gate, &mut late).await;
+
+        set_hook(Hook::ChangeSourceBeforeRegister);
+        let drifted = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        assert_eq!(drifted.state, AdoptionState::Failed, "{drifted:?}");
+
+        gate.release.notify_one();
+        let refused = late.await.unwrap_err();
+        let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
+        assert_eq!(refused.code(), LibraryErrorCode::Conflict, "{refused}");
+        assert_eq!(refused.response(None, None).scope, Some(NativePath::from_path(&copy)));
+        let operations = lib.catalog.list_adoptions(None, 0, 0).await.unwrap();
+        assert_eq!(operations.len(), 1, "the held confirmation started no operation");
+        assert_eq!(masters(&lib.catalog).await, 0);
+    }
+
+    /// CAL-AC-09 across restarts: a restart mid-adoption leaves the review
+    /// resumable, a drift on that resume spends it, and the review stays spent
+    /// after the next restart, with the source bytes restored.
+    #[tokio::test]
+    async fn a_review_spent_after_a_restart_stays_spent_after_the_next() {
+        let lib = library(16).await;
+        let source_path = lib.dir.path().join("Processing/NGC7000/output/master_flat_Ha.fit");
+        let original = std::fs::read(&source_path).unwrap();
+        let modified = std::fs::metadata(&source_path).unwrap().modified().unwrap();
+        let (lib, review, _) = Box::pin(interrupted(lib)).await;
+
+        set_hook(Hook::ChangeSourceBeforeRegister);
+        let resumed = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        assert_eq!(resumed.state, AdoptionState::Failed, "the resume ran, then drift: {resumed:?}");
+        assert!(resumed.temporary.is_none(), "it resumed the installed copy");
+
+        let lib = reopen(lib).await;
+        std::fs::write(&source_path, &original).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&source_path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let retry = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        assert_eq!(retry.code(), LibraryErrorCode::Conflict, "{retry}");
+        assert_eq!(lib.catalog.list_adoptions(None, 0, 0).await.unwrap().len(), 2);
+        assert_eq!(masters(&lib.catalog).await, 0);
+    }
+
+    /// CAL-FR-07: a Move to Trash admitted first holds the copy's destination.
+    /// The interrupted adoption's resume is refused and starts no operation,
+    /// as is a second Move to Trash, which records its refusal. Once the move
+    /// is recorded, the resume copies afresh and registers a file that exists.
+    #[tokio::test]
+    async fn a_move_to_trash_in_flight_refuses_the_resume_it_races() {
+        let (lib, review, operation) = Box::pin(interrupted(library(16).await)).await;
+        let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
+        let (attempt, basis) = lib.catalog.begin_own_copy_trash(operation).await.unwrap();
+        assert_eq!(basis.operation_id, operation);
+
+        let resume = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        assert_eq!(resume.code(), LibraryErrorCode::Conflict, "{resume}");
+        assert_eq!(lib.catalog.list_adoptions(None, 0, 0).await.unwrap().len(), 1);
+        let second = lib.catalog.begin_own_copy_trash(operation).await.unwrap_err();
+        assert_eq!(second.code(), LibraryErrorCode::Conflict, "{second}");
+
+        std::fs::remove_file(&copy).unwrap();
+        lib.catalog.settle_own_copy_trash(attempt, &OwnCopyTrashOutcome::Moved).await.unwrap();
+        let attempts = lib.catalog.own_copy_trash_attempts(operation).await.unwrap();
+        assert_eq!(attempts.len(), 2, "{attempts:?}");
+        assert_eq!(attempts[0].outcome, Some(OwnCopyTrashOutcome::Moved));
+        assert_eq!(reason_code(attempts[1].outcome.as_ref()), Some(ReasonCode::Protected));
+        assert!(attempts.iter().all(|attempt| attempt.finished_at.is_some()));
+
+        let adopted = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:?}");
+        assert!(adopted.temporary.is_some(), "copied afresh, not resumed");
+        assert_eq!(sha_of(&copy), review.source.sha256, "the registered file exists");
+    }
+
+    /// CAL-FR-07: an adoption admitted first holds the destination. A Move to
+    /// Trash asked while it registers the copy is refused and recorded; the
+    /// copy registers in place, and a later Move to Trash is refused as a
+    /// registered master's.
+    #[tokio::test]
+    async fn a_move_to_trash_is_refused_while_the_resume_registers_the_copy() {
+        let (lib, review, operation) = Box::pin(interrupted(library(16).await)).await;
+        let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
+        let gate = set_gate(Point::BeforeRegister);
+        let mut resume = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe));
+        hold(&gate, &mut resume).await;
+
+        let refused = lib.catalog.begin_own_copy_trash(operation).await.unwrap_err();
+        assert_eq!(refused.code(), LibraryErrorCode::Conflict, "{refused}");
+        assert_eq!(refused.response(None, None).scope, Some(NativePath::from_path(&copy)));
+
+        gate.release.notify_one();
+        let adopted = resume.await.unwrap();
+        assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:?}");
+        assert!(copy.exists(), "the registered master's file is in place");
+        let late = lib.catalog.begin_own_copy_trash(operation).await.unwrap_err();
+        assert_eq!(late.code(), LibraryErrorCode::IdentityConflict, "{late}");
+        let attempts = lib.catalog.own_copy_trash_attempts(operation).await.unwrap();
+        assert_eq!(attempts.len(), 2, "{attempts:?}");
+        assert!(attempts
+            .iter()
+            .all(|attempt| reason_code(attempt.outcome.as_ref()) == Some(ReasonCode::Protected)));
+    }
+
+    /// STO-FR-05: a restart between asking the OS Trash and recording its
+    /// outcome records the attempt failed, interrupted, and frees the copy's
+    /// destination for a new attempt.
+    #[tokio::test]
+    async fn a_move_to_trash_cut_by_a_restart_reads_failed_and_frees_the_copy() {
+        let (lib, _, operation) = Box::pin(interrupted(library(16).await)).await;
+        lib.catalog.begin_own_copy_trash(operation).await.unwrap();
+        let lib = reopen(lib).await;
+        let attempts = lib.catalog.own_copy_trash_attempts(operation).await.unwrap();
+        assert_eq!(attempts.len(), 1);
+        assert!(
+            matches!(&attempts[0].outcome, Some(OwnCopyTrashOutcome::Failed { reason })
+                if reason.code == ReasonCode::Interrupted),
+            "{attempts:?}"
+        );
+        lib.catalog.begin_own_copy_trash(operation).await.unwrap();
     }
 }
