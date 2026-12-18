@@ -8720,7 +8720,11 @@ export type OriginalChange =
 /**  The bytes no longer match the basis recorded when it was added. */
 "changed" | 
 /**  The file is missing or can't be read. */
-"unreadable";
+"unreadable" | 
+/**  Every copy of the capture is in the Trash. */
+"trashed" | 
+/**  Every copy of the capture is retired. */
+"retired";
 
 /**  One corner of a [`PanelOutline`], in ICRS degrees. */
 export type OutlineCorner = {

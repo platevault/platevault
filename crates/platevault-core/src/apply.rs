@@ -1243,9 +1243,9 @@ fn unresolved_gone(
         unresolved.push(gone.clone());
         blockers.push(ApplyBlocker::OriginalChanged {
             path: gone.path.clone(),
-            detail: match gone.reason {
-                crate::UnresolvedReason::Trashed => "is in the Trash".into(),
-                _ => "is retired".into(),
+            change: match gone.reason {
+                crate::UnresolvedReason::Trashed => OriginalChange::Trashed,
+                _ => OriginalChange::Retired,
             },
         });
     }

@@ -118,6 +118,10 @@ pub enum OriginalChange {
     Changed,
     /// The file is missing or can't be read.
     Unreadable,
+    /// Every copy of the capture is in the Trash.
+    Trashed,
+    /// Every copy of the capture is retired.
+    Retired,
 }
 
 /// Which folder name [`ApplyBlocker::FolderClash`] refuses.
@@ -232,6 +236,12 @@ impl ApplyBlocker {
             }
             Self::OriginalChanged { path, change: OriginalChange::Unreadable } => {
                 format!("{} can't be read", path.display())
+            }
+            Self::OriginalChanged { path, change: OriginalChange::Trashed } => {
+                format!("{} is in the Trash", path.display())
+            }
+            Self::OriginalChanged { path, change: OriginalChange::Retired } => {
+                format!("{} is retired", path.display())
             }
             Self::PinDrift { session_id, kind, path: Some(path), health } => format!(
                 "session {session_id}: pinned {kind:?} file {} is {health:?}; reassign it",
