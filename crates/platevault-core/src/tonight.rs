@@ -26,15 +26,16 @@ use uuid::Uuid;
 use persistence_library::ReadSnapshot;
 
 use crate::goal_grades::{
-    grade_night, next_good_night, open_project_goals, stored_criteria, unfinished_goals, GoalGrade,
+    grade_night, next_good_night, open_project_goals, unfinished_goals, GoalGrade,
     HomePlanningUnavailable, NextGoodNight, UnfinishedGoal,
 };
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext};
 use crate::targets_list::library_band_curves;
 use crate::{
-    Band, DarknessWindow, GoalProgress, LibraryError, MoonAvoidance, MoonAvoidanceCurve,
-    MyTargetMarks, NightMoon, ObservingSite, ObservingWindow, PlanCriteria, Project, ProjectBadge,
+    Band, DarknessWindow, EffectivePlanCriteria, GoalProgress, LibraryError, LibraryPlanCriteria,
+    MoonAvoidance, MoonAvoidanceCurve, MoonCriterion, MyTargetMarks, NightMoon, NightMoonLimit,
+    ObservingSite, ObservingWindow, PlanCriteriaValues, Project, ProjectBadge, Revision,
     RigSelection, SiteBasis, TargetRecord, WindowQuery,
 };
 
@@ -82,8 +83,11 @@ pub struct Tonight {
     #[cfg_attr(feature = "wire", specta(type = Option<String>), schemars(with = "Option<String>"))]
     #[serde(default, with = "iso_date::option")]
     pub night: Option<Date>,
-    /// Home's stored criteria, as computed under.
-    pub criteria: Option<PlanCriteria>,
+    /// The library criteria, as computed under, every source `library`. When
+    /// the recorded criteria are unreadable nothing is computed and these
+    /// are the seed's placeholder ([`unreadable_criteria`]).
+    #[cfg_attr(feature = "wire", specta(type = platevault_model::plan_criteria_ts::Effective))]
+    pub criteria: EffectivePlanCriteria,
     /// Every unfinished goal of an open Project graded for tonight, best
     /// first; the criteria's Moon limit gives way to each band's curve.
     pub goals: Vec<GoalGrade>,
@@ -96,6 +100,9 @@ pub struct Tonight {
     /// Tonight's darkness at the criteria's level; absent on a night that is
     /// never that dark.
     pub darkness: Option<DarknessWindow>,
+    /// The Moon limit of each of the seven bands for `night`, in band order;
+    /// empty without a night. A goal's grade is under its band's entry.
+    pub moon_limits: Vec<NightMoonLimit>,
     pub method: String,
     pub unavailable_reason: Option<HomePlanningUnavailable>,
 }
@@ -131,12 +138,12 @@ impl Library {
 /// Tonight's stored inputs, copied out of one snapshot.
 enum TonightInputs {
     Ready(Box<ReadyInputs>),
-    Unavailable(HomePlanningUnavailable, Option<ObservingSite>),
+    Unavailable(HomePlanningUnavailable, Option<ObservingSite>, Box<EffectivePlanCriteria>),
 }
 
 struct ReadyInputs {
     site: ObservingSite,
-    criteria: PlanCriteria,
+    criteria: EffectivePlanCriteria,
     marks: MyTargetMarks,
     records: Vec<TargetRecord>,
     goals: Vec<UnfinishedGoal>,
@@ -149,8 +156,8 @@ async fn tonight_inputs(snapshot: &mut ReadSnapshot) -> Result<TonightInputs, Li
     // unreadable Project or Target cannot mask NoSite.
     let (site, criteria) = match home_planning(snapshot).await? {
         HomePlanning::Ready(site, criteria) => (site, criteria),
-        HomePlanning::Unavailable(reason, site) => {
-            return Ok(TonightInputs::Unavailable(reason, site))
+        HomePlanning::Unavailable(reason, site, criteria) => {
+            return Ok(TonightInputs::Unavailable(reason, site, Box::new(criteria)))
         }
     };
     let marks = snapshot.my_target_marks().await?;
@@ -182,16 +189,17 @@ async fn tonight_from(
     query: &TonightQuery,
     inputs: TonightInputs,
 ) -> Result<Tonight, LibraryError> {
-    let unavailable = |reason, site: Option<&ObservingSite>| Tonight {
+    let unavailable = |reason, site: Option<&ObservingSite>, criteria| Tonight {
         site: site.map(ObservingSite::basis),
         time_zone: site.map(|site| site.time_zone.clone()),
         night: None,
-        criteria: None,
+        criteria,
         goals: Vec::new(),
         next_good_night: None,
         windows: Vec::new(),
         moon: None,
         darkness: None,
+        moon_limits: Vec::new(),
         method: planning::METHOD.into(),
         unavailable_reason: Some(reason),
     };
@@ -200,14 +208,17 @@ async fn tonight_from(
             let ReadyInputs { site, criteria, marks, records, goals, avoidance, curves } = *ready;
             (site, criteria, marks, records, goals, avoidance, curves)
         }
-        TonightInputs::Unavailable(reason, site) => return Ok(unavailable(reason, site.as_ref())),
+        TonightInputs::Unavailable(reason, site, criteria) => {
+            return Ok(unavailable(reason, site.as_ref(), *criteria))
+        }
     };
     let night = query.night;
-    let (night, sky, best, graded, next) = blocking(move || {
+    let (night, sky, best, graded, next, moon_limits) = blocking(move || {
         let night = night_at(night, &site)?;
-        let sky = planning::night_sky(&site, night, criteria.darkness)?;
-        let best = best_windows(records, &site, night, criteria, &curves)?;
-        let context = NightContext::new(&site, night, &criteria)?;
+        let flat = criteria.values.with_moon(MoonCriterion::None);
+        let sky = planning::night_sky(&site, night, flat.darkness)?;
+        let best = best_windows(records, &site, night, &criteria, &curves)?;
+        let context = NightContext::new(&site, night, &flat)?;
         let graded: Vec<GoalGrade> = grade_night(&goals, &site, &context, &avoidance)?
             .into_iter()
             .map(|graded| graded.grade)
@@ -215,9 +226,9 @@ async fn tonight_from(
         let next = if graded.iter().any(GoalGrade::suits) {
             NextGoodNight::Tonight
         } else {
-            next_good_night(&goals, &site, night, &criteria, &avoidance)?
+            next_good_night(&goals, &site, night, &flat, &avoidance)?
         };
-        Ok((night, sky, best, graded, next))
+        Ok((night, sky, best, graded, next, planning::night_moon_limits(&context, &curves)))
     })
     .await?;
     let mut windows: Vec<TonightWindow> = best
@@ -245,12 +256,13 @@ async fn tonight_from(
         site: Some(sky.site),
         time_zone: Some(sky.time_zone),
         night: Some(night),
-        criteria: Some(criteria),
+        criteria,
         goals: graded,
         next_good_night: Some(next),
         windows,
         moon: Some(sky.moon),
         darkness: sky.darkness,
+        moon_limits,
         method: sky.method,
         unavailable_reason: None,
     })
@@ -280,7 +292,7 @@ impl Library {
         };
         let night = query.night;
         let best = blocking(move || {
-            best_windows(records, &site, night_at(night, &site)?, criteria, &curves)
+            best_windows(records, &site, night_at(night, &site)?, &criteria, &curves)
         })
         .await?;
         Ok(best.into_iter().map(|(record, _)| record.candidate.id).collect())
@@ -304,8 +316,12 @@ async fn window_target_inputs(
     Ok(Some((site, criteria, records, curves)))
 }
 
-type WindowTargetInputs =
-    Option<(ObservingSite, PlanCriteria, Vec<TargetRecord>, Vec<(Band, MoonAvoidanceCurve)>)>;
+type WindowTargetInputs = Option<(
+    ObservingSite,
+    EffectivePlanCriteria,
+    Vec<TargetRecord>,
+    Vec<(Band, MoonAvoidanceCurve)>,
+)>;
 
 /// The default site and the library criteria Tonight is computed under, or
 /// that the site is missing; unreadable criteria are an error.
@@ -313,16 +329,32 @@ async fn home_planning(snapshot: &mut ReadSnapshot) -> Result<HomePlanning, Libr
     // The site before the criteria: with no site, unreadable criteria are
     // never decoded, so NoSite wins.
     let Some(site) = snapshot.default_site().await? else {
-        return Ok(HomePlanning::Unavailable(HomePlanningUnavailable::NoSite, None));
+        let criteria = match snapshot.effective_plan_criteria(None, None).await {
+            Ok(criteria) => criteria,
+            Err(_) => {
+                unreadable_criteria(snapshot.library_plan_criteria_revision().await.unwrap_or(0))
+            }
+        };
+        return Ok(HomePlanning::Unavailable(HomePlanningUnavailable::NoSite, None, criteria));
     };
-    Ok(HomePlanning::Ready(site, stored_criteria(snapshot.home_criteria().await?.criteria)?))
+    Ok(HomePlanning::Ready(site, snapshot.effective_plan_criteria(None, None).await?))
+}
+
+/// What a reply reports as its criteria when the library's recorded criteria
+/// are unreadable: the seed at the row's revision, a placeholder. Nothing is planned
+/// under it; the reply's `unavailableReason` names the cause.
+pub(crate) fn unreadable_criteria(revision: Revision) -> EffectivePlanCriteria {
+    EffectivePlanCriteria::library(&LibraryPlanCriteria {
+        criteria: PlanCriteriaValues::SEED,
+        revision,
+    })
 }
 
 /// What Tonight is computed under: the default site and the library
 /// criteria, or why it has none, with the default site when there is one.
 enum HomePlanning {
-    Ready(ObservingSite, PlanCriteria),
-    Unavailable(HomePlanningUnavailable, Option<ObservingSite>),
+    Ready(ObservingSite, EffectivePlanCriteria),
+    Unavailable(HomePlanningUnavailable, Option<ObservingSite>, EffectivePlanCriteria),
 }
 
 /// `night`, or the night that holds now at `site`.
@@ -341,7 +373,7 @@ fn best_windows(
     records: Vec<TargetRecord>,
     site: &ObservingSite,
     night: Date,
-    criteria: PlanCriteria,
+    criteria: &EffectivePlanCriteria,
     curves: &[(Band, MoonAvoidanceCurve)],
 ) -> Result<Vec<(TargetRecord, ObservingWindow)>, LibraryError> {
     let mut best = Vec::with_capacity(records.len());
@@ -351,10 +383,11 @@ fn best_windows(
             site_id: site.id,
             first_night: night,
             nights: 1,
-            criteria,
+            criteria: None,
+            project_id: None,
             moon_curves: Some(RigSelection::None),
         };
-        let (set, ..) = planning::compute_windows_under(&record, site, &query, curves)?;
+        let (set, ..) = planning::compute_windows_under(&record, site, &query, criteria, curves)?;
         if let Some(window) = set.nights.into_iter().flat_map(|night| night.windows).reduce(better)
         {
             best.push((record, window));

@@ -134,7 +134,8 @@ describe("Session › Calibration evidence (CAL-FR-03, CAL-FR-08)", () => {
     const evidence = await screen.findByRole("table", { name: m.calibration_choices_evidence_of({ name }) })
     // Both sides' dates, as calendar days, and how far apart they are.
     expect(screen.getByText(formatNight("2026-09-02", true))).toBeInTheDocument()
-    expect(screen.getByText(formatNight("2026-09-12", true))).toBeInTheDocument()
+    // The page's Details also names the observing night, so the lights' date is read beside its own label.
+    expect(screen.getByText(m.calibration_choices_lights_night(), { selector: "dt" }).parentElement).toHaveTextContent(formatNight("2026-09-12", true))
     expect(screen.getByText(m.calibration_days_apart({ count: 10 }))).toBeInTheDocument()
     // Every check, lights against calibration, with its own result.
     const cells = (name: string) => within(rowOf(evidence, name)).getAllByRole("cell").map((c) => c.textContent)
@@ -154,7 +155,7 @@ describe("Session › Calibration evidence (CAL-FR-03, CAL-FR-08)", () => {
     flat.focus()
     await user.keyboard("{Shift>}{F10}{/Shift}")
     expect(screen.queryByRole("menu")).toBeNull()
-    // Only the two reads, however often they run.
-    expect(new Set(calls)).toEqual(new Set(["library_session", "pix_session_intake"]))
+    // Only these reads, however often they run (the Projects that hold the session).
+    expect(new Set(calls)).toEqual(new Set(["library_session", "pix_session_intake", "project_holding_session"]))
   })
 })

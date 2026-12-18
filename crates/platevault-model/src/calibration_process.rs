@@ -147,6 +147,11 @@ pub struct DetectedMaster {
     /// application's output against it and records it as the source.
     #[serde(default)]
     pub fingerprint: Option<ObservationFingerprint>,
+    /// The kind the master's IMAGETYP names, read when Detect read it; never
+    /// the file name. `None` when IMAGETYP is absent or names no
+    /// calibration kind (astro_plan-pq6ad, finding 2).
+    #[serde(default)]
+    pub header_kind: Option<InputKind>,
 }
 
 // IPC sends this as `DetectedMaster` ([`DetectedMaster`] without its digest
@@ -188,6 +193,68 @@ pub enum RawsOutcome {
     /// Left in place, pending the user's review: the detection evidence
     /// (stack count, kind, criteria) is shown, and nothing moves them.
     PendingReview,
+}
+
+/// Why a process's raw frames cannot go to the OS Trash as they stand
+/// (CAL-FR-27; astro_plan-pq6ad). A code, worded by the client.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum RetirementBlock {
+    /// Raws has not run: no master is registered for the set.
+    NotRegistered,
+    /// Stack froze no raw frames, so none is known to be in the master.
+    NoHandedRaws,
+    /// The master's IMAGETYP does not name the set's kind; a file name is
+    /// never evidence.
+    KindNotInHeader,
+    /// The master records no stack count (NCOMBINE or STACKCNT).
+    CountUnknown,
+    /// The master's stack count differs from the raw frames handed over.
+    CountDiffers,
+    /// A matching value the set and its master both leave unrecorded:
+    /// unknown, never a match.
+    ValueUnknown,
+}
+
+/// One reason the raws cannot go to the OS Trash as they stand.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct RetirementBlocker {
+    pub block: RetirementBlock,
+    /// The value, for `ValueUnknown`.
+    pub field: Option<crate::EvidenceField>,
+    /// Whether the user's explicit confirmation clears it. `false` means
+    /// confirmation cannot clear it, not that nothing can. The two
+    /// pre-registration blockers clear on different conditions:
+    /// `NoHandedRaws` clears once Stack has frozen at least one raw frame;
+    /// `NotRegistered` clears only when the process has a registered master
+    /// (Register Done) and its Raws step is Done. Raws runs only after
+    /// Register is done (CAL-FR-27, `specs/068-calibration-inputs/spec.md:106`;
+    /// the steps are CAL-FR-26, `spec.md:105`), so a read between Register
+    /// finishing and Raws finishing still reports `NotRegistered`.
+    /// Only on an already registered process is there no re-Stack, since a
+    /// registered process refuses a new Stack and its raw frames stay where
+    /// they are. One registered before Detect recorded `headerKind` reads
+    /// `KindNotInHeader` the same way; the kind is never taken from the
+    /// file name.
+    pub confirmable: bool,
+}
+
+/// Whether a process's raw frames may go to the OS Trash: the frames Stack
+/// handed over, the master's stack count, and what stands in the way.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct RawsRetirement {
+    pub process_id: Uuid,
+    pub revision: Revision,
+    /// The raw frames Stack handed over.
+    pub handed: u32,
+    pub stack_count: Option<u32>,
+    /// Empty when nothing stands in the way.
+    pub blockers: Vec<RetirementBlocker>,
 }
 
 /// The journal of an Import installed by a copy (astro_plan-ih7r5).

@@ -506,7 +506,8 @@ async fn with_no_narrowing_the_counts_add_up_to_the_total() {
             needs_review: 0,
             not_in_any_project: 0,
             needs_calibration: 12,
-            trashed: 0
+            trashed: 0,
+            duplicates: 0
         }
     );
 }

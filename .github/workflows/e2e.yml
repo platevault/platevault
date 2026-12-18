@@ -143,7 +143,8 @@ on:
   pull_request:
     # ready_for_review starts the first run of a PR opened as a draft; a draft
     # itself runs nothing (`changes` skips, so every job behind it skips).
-    types: [opened, synchronize, reopened, ready_for_review]
+    # `labeled` lets the `run-e2e` label start the detector on a PR.
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   # A push to main runs only the builders (build-frontend, build-app-ubuntu),
   # with no journey. PRs can restore caches saved under main but not under a
   # release candidate's tag, so this run keeps the smoke tier's build caches
@@ -249,7 +250,10 @@ jobs:
   # (see the PR that introduced this comment: job 88177101061).
   changes:
     name: Detect changes (E2E)
-    if: ${{ !github.event.pull_request.draft }}
+    if: >-
+      ${{ !github.event.pull_request.draft
+      && (github.event_name != 'pull_request'
+      || contains(github.event.pull_request.labels.*.name, 'run-e2e')) }}
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.decide.outputs.run }}
@@ -1007,12 +1011,19 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           EVENT: ${{ github.event_name }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
+          LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'run-e2e') }}
         run: |
           echo "smoke-ubuntu result: $RESULT"
           echo "e2e changes: $CHANGES, run: $RUN"
           if [ "$DRAFT" = true ]; then
             echo "::error::draft: CI did not run. Mark the PR ready."
             exit 1
+          fi
+          # A PR without the `run-e2e` label skips the detector on purpose to
+          # spare the runner pool; the merge queue runs the smoke tier.
+          if [ "$EVENT" = pull_request ] && [ "$LABELED" != true ]; then
+            echo "PR without run-e2e label: detector skipped; the merge queue gates."
+            exit 0
           fi
           # Only an explicit run=false from a successful detector is idle; a
           # failed, cancelled or skipped detector fails the gate.

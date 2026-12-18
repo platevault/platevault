@@ -11,13 +11,10 @@ mod support;
 
 use std::path::Path;
 
-use persistence_library::{
-    Catalog, HOME_CRITERIA_ID, LIBRARY_CRITERIA_ID, SCHEMA_VERSION, UPGRADE_FROM,
-};
+use persistence_library::{Catalog, LIBRARY_CRITERIA_ID, SCHEMA_VERSION, UPGRADE_FROM};
 use platevault_model::{
-    Band, CriteriaSource, Darkness, HomeCriteria, LibraryError, MoonAvoidance, MoonAvoidanceCurve,
-    MoonCriterion, PlanCriteria, PlanCriteriaOverride, PlanCriteriaValues, ProjectLifecycle,
-    SiteInput,
+    Band, CriteriaSource, Darkness, LibraryError, MoonAvoidance, MoonAvoidanceCurve,
+    PlanCriteriaOverride, PlanCriteriaValues, ProjectLifecycle, SiteInput,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
@@ -73,7 +70,7 @@ async fn a_fresh_catalog_reads_the_seed_at_revision_1() {
 /// that version created it: the schema modules of the commit that shipped it,
 /// joined in `SCHEMA` order (`fixtures/catalog_v<N>.sql`). A new version adds
 /// its predecessor here.
-const KNOWN_VERSIONS: [(i64, &str); 8] = [
+const KNOWN_VERSIONS: [(i64, &str); 9] = [
     (30, include_str!("fixtures/catalog_v30.sql")),
     (31, include_str!("fixtures/catalog_v31.sql")),
     (32, include_str!("fixtures/catalog_v32.sql")),
@@ -82,6 +79,7 @@ const KNOWN_VERSIONS: [(i64, &str); 8] = [
     (35, include_str!("fixtures/catalog_v35.sql")),
     (36, include_str!("fixtures/catalog_v36.sql")),
     (37, include_str!("fixtures/catalog_v37.sql")),
+    (38, include_str!("fixtures/catalog_v38.sql")),
 ];
 
 /// The site [`old_catalog`] saves.
@@ -240,41 +238,34 @@ async fn a_catalog_at_every_known_version_upgrades_to_the_current_one() {
 }
 
 /// The reviewer's case: Home saved 25°, nautical, 45 minutes at revision 1 on
-/// a version 30 catalog. After the upgrade Home reads those values at that
-/// revision, a Home save lands in the library criteria, and both survive a
-/// reopen.
+/// a version 30 catalog. After the upgrade the library reads those values at
+/// that revision, a library save replaces them, and both survive a reopen.
 #[tokio::test]
-async fn home_reads_and_saves_its_criteria_across_the_upgrade() {
+async fn the_library_reads_and_saves_the_carried_criteria_across_the_upgrade() {
     let fx = Fixture::new();
     let home = r#"{"minAltitudeDeg":25.0,"darkness":"nautical","moon":{"kind":"below_horizon"},"minDurationMinutes":45}"#;
     version_30_catalog(&fx.db, Some(home), None).await;
     let catalog = Catalog::open(&fx.db).await.unwrap();
-    let read = catalog.home_criteria().await.unwrap();
-    let carried = PlanCriteria {
-        min_altitude_deg: 25.0,
-        darkness: Darkness::Nautical,
-        moon: MoonCriterion::None,
-        min_duration_minutes: 45,
-    };
-    assert_eq!(read, HomeCriteria { criteria: Some(carried), revision: 1 });
-    assert_eq!(catalog.editable_home_criteria().await.unwrap(), read);
-    assert!(!catalog.home_criteria_corrupt().await.unwrap());
+    let read = catalog.library_plan_criteria().await.unwrap();
+    assert_eq!(read.revision, 1);
+    assert!((read.criteria.min_altitude_deg - 25.0).abs() < f64::EPSILON);
+    assert_eq!(read.criteria.darkness, Darkness::Nautical);
+    assert_eq!(read.criteria.min_duration_minutes, 45);
+    assert!(!catalog.library_criteria_corrupt().await.unwrap());
 
-    let changed = PlanCriteria { min_altitude_deg: 35.0, darkness: Darkness::Civil, ..carried };
-    let stale = catalog.save_home_criteria(0, &changed).await.unwrap_err();
-    assert_eq!(conflict(&stale), (HOME_CRITERIA_ID, 1));
-    let saved = catalog.save_home_criteria(1, &changed).await.unwrap();
-    assert_eq!(saved, HomeCriteria { criteria: Some(changed), revision: 2 });
-    let library = catalog.library_plan_criteria().await.unwrap();
-    assert_eq!(library.revision, 2);
-    assert!((library.criteria.min_altitude_deg - 35.0).abs() < f64::EPSILON);
-    assert_eq!(library.criteria.darkness, Darkness::Civil);
-    assert_eq!(library.criteria.moon, MoonAvoidance::default(), "Home's save keeps the curves");
+    let mut changed = read.criteria;
+    changed.min_altitude_deg = 35.0;
+    changed.darkness = Darkness::Civil;
+    let stale = catalog.save_library_plan_criteria(0, &changed).await.unwrap_err();
+    assert_eq!(conflict(&stale), (LIBRARY_CRITERIA_ID, 1));
+    let saved = catalog.save_library_plan_criteria(1, &changed).await.unwrap();
+    assert_eq!(saved.revision, 2);
+    assert_eq!(saved.criteria, changed);
+    assert_eq!(saved.criteria.moon, MoonAvoidance::default(), "the curves stay the seed's");
     catalog.close().await.unwrap();
 
     let catalog = Catalog::open(&fx.db).await.unwrap();
-    assert_eq!(catalog.home_criteria().await.unwrap(), saved);
-    assert_eq!(catalog.library_plan_criteria().await.unwrap(), library);
+    assert_eq!(catalog.library_plan_criteria().await.unwrap(), saved);
     catalog.close().await.unwrap();
     let mut conn = raw(&fx.db).await;
     let retired: String =
@@ -282,7 +273,7 @@ async fn home_reads_and_saves_its_criteria_across_the_upgrade() {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(retired, home, "Home's save never writes the retired row");
+    assert_eq!(retired, home, "a library save never writes the retired row");
     let leftover: Option<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'home_criteria'",
     )
@@ -292,55 +283,14 @@ async fn home_reads_and_saves_its_criteria_across_the_upgrade() {
     assert_eq!(leftover, None, "no empty Home table is left behind");
 }
 
-/// A library save is what Home reads next.
+/// A save over a recorded row whose Moon document is not valid replaces the
+/// row at its own revision and reads valid again.
 #[tokio::test]
-async fn home_reads_the_library_criteria() {
-    let fx = Fixture::new();
-    let catalog = Catalog::open(&fx.db).await.unwrap();
-    let mut values = PlanCriteriaValues::SEED;
-    values.min_altitude_deg = 15.0;
-    values.min_duration_minutes = 20;
-    catalog.save_library_plan_criteria(1, &values).await.unwrap();
-    let home = catalog.home_criteria().await.unwrap();
-    assert_eq!(home.revision, 2);
-    let criteria = home.criteria.unwrap();
-    assert!((criteria.min_altitude_deg - 15.0).abs() < f64::EPSILON);
-    assert_eq!(criteria.min_duration_minutes, 20);
-}
-
-/// The library stores no flat Moon rule, so a Home save carrying one is
-/// refused naming `moon`, and the revision and the stored criteria stay.
-#[tokio::test]
-async fn home_refuses_a_flat_moon_rule_it_cannot_store() {
-    let fx = Fixture::new();
-    let catalog = Catalog::open(&fx.db).await.unwrap();
-    let before = catalog.library_plan_criteria().await.unwrap();
-    let base = catalog.home_criteria().await.unwrap().criteria.unwrap();
-    for moon in
-        [MoonCriterion::BelowHorizon, MoonCriterion::MinSeparation { min_separation_deg: 30.0 }]
-    {
-        let error = catalog
-            .save_home_criteria(before.revision, &PlanCriteria { moon, ..base })
-            .await
-            .unwrap_err();
-        assert_eq!(kind(&error), "invalid_input", "{moon:?}");
-        assert_eq!(field(&error), "moon", "{moon:?}");
-    }
-    assert_eq!(catalog.library_plan_criteria().await.unwrap(), before);
-    assert_eq!(catalog.home_criteria().await.unwrap().revision, before.revision);
-}
-
-/// Home's save repairs a recorded Moon document band by band: a custom OIII
-/// curve that is valid stays, and only Ha, whose width is zero, takes the
-/// seed's curve.
-#[tokio::test]
-async fn home_repair_keeps_valid_bands_and_replaces_only_invalid_ones() {
+async fn a_library_save_repairs_a_corrupt_row() {
     let fx = Fixture::new();
     Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
-    let moon = seed_moon_with(&[
-        ("OIII", serde_json::json!({"distanceDeg": 80.0, "widthDays": 5.0})),
-        ("Ha", serde_json::json!({"distanceDeg": 60.0, "widthDays": 0.0})),
-    ]);
+    let moon =
+        seed_moon_with(&[("Ha", serde_json::json!({"distanceDeg": 60.0, "widthDays": 0.0}))]);
     let mut conn = raw(&fx.db).await;
     sqlx::query("UPDATE library_plan_criteria SET moon = ?1 WHERE id = 1")
         .bind(moon.to_string())
@@ -350,22 +300,12 @@ async fn home_repair_keeps_valid_bands_and_replaces_only_invalid_ones() {
     conn.close().await.unwrap();
 
     let catalog = Catalog::open(&fx.db).await.unwrap();
-    assert!(catalog.home_criteria_corrupt().await.unwrap());
-    let editable = catalog.editable_home_criteria().await.unwrap();
-    assert_eq!(editable.criteria, None);
-    let repair = PlanCriteria {
-        min_altitude_deg: 20.0,
-        darkness: Darkness::Nautical,
-        moon: MoonCriterion::None,
-        min_duration_minutes: 30,
-    };
-    let saved = catalog.save_home_criteria(editable.revision, &repair).await.unwrap();
-    assert_eq!(saved.revision, editable.revision + 1);
-    let library = catalog.library_plan_criteria().await.unwrap();
-    let mut expected = MoonAvoidance::default();
-    expected.set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 80.0, width_days: 5.0 });
-    assert_eq!(library.criteria.moon, expected, "OIII keeps 80/5, Ha takes the seed's");
-    assert!(!catalog.home_criteria_corrupt().await.unwrap());
+    assert!(catalog.library_criteria_corrupt().await.unwrap());
+    assert_eq!(kind(&catalog.library_plan_criteria().await.unwrap_err()), "persistence_failure");
+    let saved = catalog.save_library_plan_criteria(1, &PlanCriteriaValues::SEED).await.unwrap();
+    assert_eq!(saved.revision, 2);
+    assert!(!catalog.library_criteria_corrupt().await.unwrap());
+    assert_eq!(catalog.library_plan_criteria().await.unwrap(), saved);
 }
 
 /// An upgrade seeds from Home's valid fields and the catalog's own Moon
@@ -880,10 +820,10 @@ async fn a_settings_save_drops_the_retired_moon_key_and_keeps_the_library_curves
     assert_eq!(catalog.library_plan_criteria().await.unwrap(), library, "no library write");
 }
 
-/// A library table without a required column is a broken schema: both Home
-/// reads report it as a persistence failure, never as values to repair.
+/// A library table without a required column is a broken schema: the reads
+/// report it as a persistence failure, never as values to repair.
 #[tokio::test]
-async fn home_reports_a_missing_library_column_as_an_error() {
+async fn a_missing_library_column_is_an_error() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let mut conn = raw(&fx.db).await;
@@ -896,17 +836,17 @@ async fn home_reports_a_missing_library_column_as_an_error() {
     conn.close().await.unwrap();
 
     for error in [
-        catalog.editable_home_criteria().await.unwrap_err(),
-        catalog.home_criteria_corrupt().await.unwrap_err(),
+        catalog.library_plan_criteria().await.unwrap_err(),
+        catalog.library_criteria_corrupt().await.unwrap_err(),
     ] {
         assert_eq!(kind(&error), "persistence_failure", "{error:?}");
     }
 }
 
-/// A query that fails while Home reads the library row is an error, never a
-/// row to repair.
+/// A query that fails while the library row is read is an error, never a row
+/// to repair.
 #[tokio::test]
-async fn home_reports_a_failed_library_query_as_an_error() {
+async fn a_failed_library_query_is_an_error() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let mut conn = raw(&fx.db).await;
@@ -924,40 +864,36 @@ async fn home_reports_a_failed_library_query_as_an_error() {
     conn.close().await.unwrap();
 
     for error in [
-        catalog.editable_home_criteria().await.unwrap_err(),
-        catalog.home_criteria_corrupt().await.unwrap_err(),
-        catalog.home_criteria().await.unwrap_err(),
+        catalog.library_plan_criteria().await.unwrap_err(),
+        catalog.library_criteria_corrupt().await.unwrap_err(),
     ] {
         assert_eq!(kind(&error), "persistence_failure", "{error:?}");
     }
 }
 
-/// Home's editor reads its criteria and their revision from one row, so a
-/// save landing between reads never pairs one revision with another's values.
+/// A read pairs one revision with that same save's values, never another's,
+/// while saves land.
 #[tokio::test]
-async fn home_never_pairs_a_revision_with_another_saves_values() {
+async fn a_read_never_pairs_a_revision_with_another_saves_values() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let altitude = |revision: u64| 10.0 + f64::from(u32::try_from(revision).unwrap());
     let writes = async {
         for _ in 0..40 {
-            let current = catalog.editable_home_criteria().await.unwrap().revision;
-            let criteria = PlanCriteria {
-                min_altitude_deg: altitude(current + 1),
-                darkness: Darkness::Nautical,
-                moon: MoonCriterion::None,
-                min_duration_minutes: 30,
-            };
-            catalog.save_home_criteria(current, &criteria).await.unwrap();
+            let current = catalog.library_plan_criteria().await.unwrap().revision;
+            let mut criteria = PlanCriteriaValues::SEED;
+            criteria.min_altitude_deg = altitude(current + 1);
+            criteria.darkness = Darkness::Nautical;
+            criteria.min_duration_minutes = 30;
+            catalog.save_library_plan_criteria(current, &criteria).await.unwrap();
             tokio::task::yield_now().await;
         }
     };
     let reads = async {
         for _ in 0..400 {
-            let read = catalog.editable_home_criteria().await.unwrap();
+            let read = catalog.library_plan_criteria().await.unwrap();
             if read.revision > 1 {
-                let criteria = read.criteria.expect("a valid row");
-                assert_eq!(criteria.min_altitude_deg, altitude(read.revision));
+                assert_eq!(read.criteria.min_altitude_deg, altitude(read.revision));
             }
             tokio::task::yield_now().await;
         }

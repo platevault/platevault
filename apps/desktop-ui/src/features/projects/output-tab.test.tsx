@@ -121,6 +121,14 @@ async function row(name: string): Promise<HTMLElement> {
   return (await screen.findByRole("rowheader", { name })).closest("tr")!
 }
 
+/** The cell of `tr` under the column headed `header`, found by its position among the table's column headers. */
+function cellUnder(tr: HTMLElement, header: string): HTMLElement {
+  const heads = within(tr.closest("table")!).getAllByRole("columnheader")
+  const at = heads.findIndex((h) => h.textContent?.trim() === header)
+  expect(at, `a column headed ${header}`).toBeGreaterThanOrEqual(0)
+  return tr.children[at] as HTMLElement
+}
+
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
 
 beforeAll(() => {
@@ -288,6 +296,100 @@ describe("Output Kind and channel", { timeout: TEST_MS }, () => {
     await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(2))
     expect(sent("project_output_set_details")[1]!.args.path).toEqual(second)
     expect(rows.map((f) => f.kind?.kind)).toEqual(["final_image", "linear_integration"])
+  })
+})
+
+describe("Output listing (RES-AC-01, 02, 11, 23, 27)", { timeout: TEST_MS }, () => {
+  it("reads Still being written in the State cell of a settling row, and nowhere else in it", async () => {
+    host({}, [file("final.tif"), file("growing.tif", { state: "settling" })])
+    renderOutput()
+    const growing = await row("growing.tif")
+    expect(cellUnder(growing, m.dialog_col_status()).textContent).toBe("Still being written")
+    expect(cellUnder(growing, m.common_mosaic_panel()).textContent).toBe("–")
+    const final = await row("final.tif")
+    expect(cellUnder(final, m.dialog_col_status()).textContent).toBe(m.output_settled())
+    expect(cellUnder(final, m.common_mosaic_panel()).textContent).toBe("–")
+    expect(within(final).queryByText("Still being written")).toBeNull()
+    expect(within(final).queryByRole("button", { name: /accept/i })).toBeNull()
+    expect(within(growing).queryByRole("button", { name: /accept/i })).toBeNull()
+  })
+
+  it("names the panel group in the Panel cell of the row, and the state in its State cell", async () => {
+    host({}, [file("Panels/Panel-1/stack.xisf", { panelGroupId: G1, state: "settling" }), file("mosaic.tif")])
+    renderOutput()
+    const panel = await row("Panels/Panel-1/stack.xisf")
+    expect(cellUnder(panel, m.common_mosaic_panel()).textContent).toBe("Rig · Framing 1")
+    expect(cellUnder(panel, m.dialog_col_status()).textContent).toBe("Still being written")
+    const mosaic = await row("mosaic.tif")
+    expect(cellUnder(mosaic, m.common_mosaic_panel()).textContent).toBe("–")
+    expect(cellUnder(mosaic, m.dialog_col_status()).textContent).toBe(m.output_settled())
+  })
+
+  it("lists a file in a subfolder by its path relative to Output/", async () => {
+    host({}, [file("final/x.tif"), file("drafts/y.tif")])
+    renderOutput()
+    expect(await screen.findByRole("rowheader", { name: "final/x.tif" })).toBeInTheDocument()
+    expect(screen.getByRole("rowheader", { name: "drafts/y.tif" })).toBeInTheDocument()
+  })
+
+  it("replaces the listing with the Rescan reply: the new file appears and the old one is gone", async () => {
+    const user = userEvent.setup()
+    let rescanned = false
+    // After the rescan the list never answers, so background polling cannot supply the expected rows.
+    const { sent } = host({
+      project_output_list: () => (rescanned ? new Promise(() => undefined) : [file("old.tif")]),
+      project_output_rescan: () => {
+        rescanned = true
+        return [file("new.tif")]
+      },
+    })
+    renderOutput()
+    await row("old.tif")
+    await user.click((await screen.findAllByRole("button", { name: m.common_more() })).at(-1)!)
+    await user.click(await screen.findByRole("menuitem", { name: m.output_rescan() }))
+    await waitFor(() => expect(sent("project_output_rescan")).toHaveLength(1))
+    expect(sent("project_output_rescan")[0]!.args).toEqual({ projectId: P })
+    expect(await screen.findByRole("rowheader", { name: "new.tif" })).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole("rowheader", { name: "old.tif" })).toBeNull())
+  })
+
+  it("sends the picked source and the relative name, refuses a colliding name in the dialog, and lists the retried copy", async () => {
+    const user = userEvent.setup()
+    const source = path("/p/Processing/WBPP/master/masterLight.xisf")
+    const rows = [file("masterLight.xisf")]
+    const { sent } = host(
+      {
+        library_pick_file_in: () => source,
+        project_copy_to_output: (args) => {
+          const name = args.name as NativePathWire
+          if (rows.some((f) => f.path.display === name.display)) return Promise.reject(refusal("invalid_input"))
+          const copied = file(name.display, { path: name, origin: "copied" })
+          rows.push(copied)
+          return copied
+        },
+      },
+      rows,
+    )
+    renderOutput()
+    await user.click(await screen.findByRole("button", { name: `${m.project_copy_to_output()}…` }))
+    const dialog = await screen.findByRole("dialog")
+    await user.click(within(dialog).getByRole("button", { name: `${m.verb_choose()}…` }))
+    const nameField = within(dialog).getByLabelText(m.output_name_in_output()) as HTMLInputElement
+    await waitFor(() => expect(nameField.value).toBe("masterLight.xisf"))
+    expect((within(dialog).getByLabelText(m.output_source()) as HTMLInputElement).value).toBe("/p/Processing/WBPP/master/masterLight.xisf")
+    await user.click(within(dialog).getByRole("button", { name: m.project_copy_to_output() }))
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(m.action_failure_invalid_input())
+    expect(sent("project_copy_to_output")[0]!.args).toEqual({ projectId: P, source, name: path("masterLight.xisf") })
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+    expect(screen.getAllByRole("rowheader", { name: "masterLight.xisf", hidden: true })).toHaveLength(1)
+    await user.clear(nameField)
+    await user.type(nameField, "masterLight-v2.xisf")
+    await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+    expect(await screen.findByRole("rowheader", { name: "masterLight-v2.xisf" })).toBeInTheDocument()
+    expect(sent("project_copy_to_output")).toHaveLength(2)
+    expect(sent("project_copy_to_output")[1]!.args).toEqual({ projectId: P, source, name: path("masterLight-v2.xisf") })
+    expect(screen.getAllByRole("rowheader", { name: "masterLight.xisf" })).toHaveLength(1)
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   })
 })
 
