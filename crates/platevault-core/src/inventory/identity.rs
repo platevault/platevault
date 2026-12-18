@@ -626,14 +626,17 @@ fn probe_volume(root: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
             let mut statshares = Command::new("/usr/bin/smbutil");
             statshares.args(["statshares", "-m"]).arg(mount_point);
             run_bounded(statshares, TIMEOUT)
-                .is_ok_and(|listing| smb_file_ids(&String::from_utf8_lossy(&listing)))
+                .map_err(|why| format!("smbutil {why}"))
+                .and_then(|listing| smb_file_ids(&String::from_utf8_lossy(&listing)))
         };
-        let volume = mac_share(&fstype, &source, smb_server_file_ids).ok_or_else(|| {
-            unqualified(
-                root,
-                &format!("the {fstype} network volume has no remount-stable identity"),
-            )
-        })?;
+        let volume = mac_share(&fstype, &source, smb_server_file_ids)
+            .map_err(|why| unqualified(root, &why))?
+            .ok_or_else(|| {
+                unqualified(
+                    root,
+                    &format!("the {fstype} network volume has no remount-stable identity"),
+                )
+            })?;
         return Ok(Probed { volume, kind: VolumeKind::Network });
     }
     if !source.starts_with("/dev/") {
@@ -690,36 +693,50 @@ fn probe_volume(root: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
 /// A share macOS mounted, identified by the server and share it came from.
 /// NFS and AFP keep server file IDs; an SMB server qualifies its folders only
 /// when it reports file IDs, and `WebDAV` never does. Path case is unknown.
+/// `Err` when the SMB server's file-ID support could not be learned: the
+/// answer is unknown, never a definite "no" (LIB-FR-19).
 #[cfg(any(target_os = "macos", test))]
 fn mac_share(
     fstype: &str,
     source: &str,
-    smb_server_file_ids: impl FnOnce() -> bool,
-) -> Option<VolumeIdentity> {
+    smb_server_file_ids: impl FnOnce() -> Result<bool, String>,
+) -> Result<Option<VolumeIdentity>, String> {
     let (scheme, file_ids_stable) = match fstype {
-        "smbfs" => ("smb", smb_server_file_ids()),
+        "smbfs" => ("smb", smb_server_file_ids()?),
         "afpfs" => ("afp", true),
         "nfs" => ("nfs", true),
         "webdav" => ("webdav", false),
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some(VolumeIdentity {
-        stable_id: Some(share_address(scheme, source)?),
+    Ok(share_address(scheme, source).map(|stable_id| VolumeIdentity {
+        stable_id: Some(stable_id),
         filesystem: fstype.to_owned(),
         file_ids_stable,
         case: PathSensitivity::Unknown,
         normalization: PathSensitivity::Unknown,
-    })
+    }))
 }
 
 /// Whether `smbutil statshares` reports that the server keeps file IDs.
+/// A listing without the row is a definite "no"; an empty listing, or a row
+/// whose value is missing or not `TRUE`/`FALSE`, is an error.
 #[cfg(any(target_os = "macos", test))]
-fn smb_file_ids(listing: &str) -> bool {
-    listing.lines().any(|line| {
+fn smb_file_ids(listing: &str) -> Result<bool, String> {
+    if listing.trim().is_empty() {
+        return Err("smbutil statshares printed nothing".into());
+    }
+    for line in listing.lines() {
         let mut words = line.split_whitespace().skip_while(|word| *word != "FILE_IDS_SUPPORTED");
-        words.next().is_some()
-            && words.next().is_some_and(|value| value.eq_ignore_ascii_case("true"))
-    })
+        if words.next().is_none() {
+            continue;
+        }
+        return match words.next() {
+            Some(value) if value.eq_ignore_ascii_case("true") => Ok(true),
+            Some(value) if value.eq_ignore_ascii_case("false") => Ok(false),
+            _ => Err("smbutil statshares FILE_IDS_SUPPORTED has no true or false value".into()),
+        };
+    }
+    Ok(false)
 }
 
 /// An external, ejectable or removable-media disk reads removable. A mounted
@@ -1328,33 +1345,51 @@ mod tests {
 
     #[test]
     fn mounted_shares_are_identified_by_server_and_share_without_the_user() {
-        let smb = mac_share("smbfs", "//Astro@NAS.local/Captures", || true).unwrap();
+        let smb = mac_share("smbfs", "//Astro@NAS.local/Captures", || Ok(true)).unwrap().unwrap();
         assert_eq!(smb.stable_id.as_deref(), Some("smb://nas.local/captures"));
         assert!(smb.file_ids_stable);
         assert_eq!(smb.case, PathSensitivity::Unknown);
-        let other_user = mac_share("smbfs", "//guest;WORK@nas.local/CAPTURES/", || true).unwrap();
+        let other_user =
+            mac_share("smbfs", "//guest;WORK@nas.local/CAPTURES/", || Ok(true)).unwrap().unwrap();
         assert_eq!(
             other_user.stable_id, smb.stable_id,
             "a remount as another user is the same share"
         );
-        assert!(!mac_share("smbfs", "//nas/Captures", || false).unwrap().file_ids_stable);
-        let nfs = mac_share("nfs", "NAS:/export/Astro", || unreachable!()).unwrap();
+        assert!(
+            !mac_share("smbfs", "//nas/Captures", || Ok(false)).unwrap().unwrap().file_ids_stable
+        );
+        let nfs = mac_share("nfs", "NAS:/export/Astro", || unreachable!()).unwrap().unwrap();
         assert_eq!(nfs.stable_id.as_deref(), Some("nfs://nas/export/Astro"));
         assert!(nfs.file_ids_stable);
-        let dav = mac_share("webdav", "https://user@nas.local/dav/", || unreachable!()).unwrap();
+        let dav =
+            mac_share("webdav", "https://user@nas.local/dav/", || unreachable!()).unwrap().unwrap();
         assert_eq!(dav.stable_id.as_deref(), Some("webdav://nas.local/dav"));
         assert!(!dav.file_ids_stable, "WebDAV folder IDs are made per mount");
-        assert!(mac_share("autofs", "map auto_home", || true).is_none());
+        assert!(mac_share("autofs", "map auto_home", || Ok(true)).unwrap().is_none());
         assert_eq!(share_address("smb", "//@/x"), None);
+    }
+
+    #[test]
+    fn a_failed_smbutil_probe_is_an_error_not_a_no() {
+        let failed = mac_share("smbfs", "//nas/Captures", || Err("smbutil exited 1".into()));
+        assert_eq!(failed.unwrap_err(), "smbutil exited 1");
     }
 
     #[test]
     fn smb_servers_qualify_folders_only_when_they_report_file_ids() {
         let listing = "==========\nSHARE   ATTRIBUTE TYPE   VALUE\n==========\nCaptures\n  \
                        SERVER_NAME   nas.local\n  FILE_IDS_SUPPORTED   TRUE\n";
-        assert!(smb_file_ids(listing));
-        assert!(!smb_file_ids(&listing.replace("TRUE", "FALSE")));
-        assert!(!smb_file_ids("Captures\n  SERVER_NAME nas.local\n"));
+        assert_eq!(smb_file_ids(listing), Ok(true));
+        assert_eq!(smb_file_ids(&listing.replace("TRUE", "FALSE")), Ok(false));
+        assert_eq!(smb_file_ids("Captures\n  SERVER_NAME nas.local\n"), Ok(false));
+    }
+
+    #[test]
+    fn an_smb_row_without_a_value_is_an_error_not_a_no() {
+        let valueless = "Captures\n  SERVER_NAME   nas.local\n  FILE_IDS_SUPPORTED\n";
+        assert!(smb_file_ids(valueless).is_err());
+        assert!(smb_file_ids("Captures\n  FILE_IDS_SUPPORTED   MAYBE\n").is_err());
+        assert!(smb_file_ids("").is_err());
     }
 
     #[test]
