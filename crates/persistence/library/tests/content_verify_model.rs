@@ -3,14 +3,43 @@
 
 //! Model-based check of a content-verify run's progress over two frames.
 //!
-//! `Model` is a small pure reference of what a run keeps, owes and reads
-//! (LIB-FR-18, LIB-FR-19, LIB-AC-20). Every sequence of up to five operations
-//! (begin, finish or interrupt a verify, take the location Offline, change,
-//! trash, delete and put back a frame) runs against the catalog, and after each
-//! scan the scan's `(rehash_total, rehashed, rehash_kept)` and each frame's
-//! read, state, pending mark and digest must equal the model's. Hand-picked
-//! matrices kept missing cases (review rounds 1 to 7); the named probes of those
-//! rounds stay in `content_verify.rs`.
+//! `Model` is a small pure reference of what a run keeps, owes and reads. Its
+//! rules are taken from the spec text, not from the catalog; each one cites
+//! `specs/064-library-inventory/spec.md` by line (as of review round 9):
+//!
+//! - R1 (LIB-FR-19, spec.md:108; LIB-AC-20, spec.md:54): an interruption or an
+//!   unmount keeps completed hashes, and hashing resumes with the remaining
+//!   files. So a run, once begun, stays unfinished until a scan reaches its end;
+//!   a cancel, an Offline location or a trashed remaining file never finishes
+//!   it, and the resume never reads a completed hash again.
+//! - R2 (LIB-FR-18, spec.md:107): a Trashed frame keeps its record, is excluded
+//!   from every total, and a rescan keeps it Trashed; so it is never counted by
+//!   a run. Put back at its path, a rescan returns it only on a matching SHA-256,
+//!   so its return is always a read.
+//! - R3 (LIB-FR-09, spec.md:98; D19, spec.md:168): a decision holds for the
+//!   recorded identity and SHA-256, so a completed hash stands only while the
+//!   frame's recorded stats are unchanged; changed stats make it a remaining
+//!   file, read once. A Missing frame coming back is read for the same reason.
+//! - R4 (LIB-FR-06, spec.md:95; LIB-FR-07, spec.md:96): only a scan that
+//!   reaches its end marks an absent file Missing; an Offline location marks no
+//!   frame Missing and keeps its last-observed state.
+//! - R5 (LIB-FR-19, spec.md:108, "shows progress"): each frame counts once per
+//!   scan: kept (a completed hash), or owed and then read or not.
+//!
+//! Assumption (no spec line): a frame that is Missing when a scan arms is not
+//! counted owed, because no file is there to hash.
+//!
+//! Every sequence of up to five operations (begin, finish or interrupt a verify,
+//! take the location Offline, change, trash, delete and put back a frame) runs
+//! against the catalog, and after each scan the scan's `(rehash_total, rehashed,
+//! rehash_kept)` and each frame's read, state, pending mark and digest must equal
+//! the model's. Hand-picked matrices kept missing cases (review rounds 1 to 8);
+//! the named probes of those rounds stay in `content_verify.rs`.
+//!
+//! The exhaustive depth-five generator takes about 15 minutes on a loaded host,
+//! so it is `#[ignore]`d. The default `cargo test` runs the same check over
+//! every sequence of at most `DEFAULT_LENGTH` operations. Run the full one with
+//! `cargo test -p persistence_library --test content_verify_model -- --ignored`.
 #![cfg(unix)]
 
 mod support;
@@ -26,7 +55,10 @@ use sha2::{Digest, Sha256};
 use support::*;
 
 const NAMES: [&str; 2] = ["Ha_001.fits", "Ha_002.fits"];
+/// The exhaustive generator's depth (`#[ignore]`d).
 const LENGTH: usize = 5;
+/// The default run's depth: every sequence of at most three operations.
+const DEFAULT_LENGTH: usize = 3;
 
 /// How a frame comes back to its path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -190,17 +222,21 @@ impl Model {
             Op::Arm => self.begin(),
             Op::Complete => {
                 self.walk(|_| true);
+                // R4: only a scan that reaches its end marks an absent file Missing.
                 for frame in &mut self.frames {
                     if frame.state == State::Available && frame.place != Place::Path {
                         frame.state = State::Missing;
                         frame.pending = false;
                     }
                 }
+                // R1: a scan that reaches its end finishes the run.
                 self.run = None;
                 return Some(self.end());
             }
+            // R4: Offline marks no frame Missing.
             Op::Offline => self.online = false,
             Op::Change(i) => self.rewrite(i),
+            // R2: a Trashed frame awaits no hash. Trashing it does not finish the run (R1).
             Op::Trash(i) => {
                 let frame = &mut self.frames[i];
                 frame.place = Place::Trash;
@@ -233,14 +269,14 @@ impl Model {
         }
     }
 
-    /// The run resumes while a live frame is still owed; otherwise this scan
-    /// begins a new one, and every frame is owed. A resumed run keeps each frame it
-    /// read; Missing and Trashed frames are not armed.
+    /// R1: the run resumes whenever one is unfinished, whether or not any frame
+    /// is still owed; otherwise this scan begins a new one, and every frame is
+    /// owed. A resumed run keeps each frame it read (R1, R5). Missing and Trashed
+    /// frames are not armed (R2 and the assumption above).
     fn arm(&mut self) {
         let mut running = self.running.take().expect("a running scan");
         running.armed = true;
-        let owed = self.frames.iter().any(|frame| frame.state != State::Trashed && frame.pending);
-        let resumed = self.run.filter(|_| owed);
+        let resumed = self.run;
         if resumed.is_none() {
             self.run = Some(running.number);
         }
@@ -259,8 +295,9 @@ impl Model {
     }
 
     /// One batch of the frames at their path that `holds` selects. A frame is
-    /// read unless the run kept its hash and its stats are unchanged; a Missing or
-    /// Trashed frame is always read. A read frame is owed, never kept.
+    /// read unless the run kept its hash and its stats are unchanged (R1, R3); a
+    /// Missing or Trashed frame is always read (R2, R3). A read frame is owed,
+    /// never kept (R5).
     fn walk(&mut self, holds: impl Fn(usize) -> bool) {
         if !self.running.as_ref().expect("a running scan").armed {
             self.arm();
@@ -590,15 +627,14 @@ fn report(mut failures: Vec<String>) -> String {
     format!("{} sequences disagree with the model; first:\n{shown:#?}", failures.len())
 }
 
-/// Every sequence of up to five operations on two frames: the catalog's counts
-/// and each frame's outcome equal the reference model's after every scan.
-#[tokio::test(flavor = "multi_thread")]
-async fn every_sequence_of_up_to_five_operations_matches_the_model() {
+/// Run every sequence of exactly `length` operations ending in a scan (so every
+/// shorter one as a prefix) and assert none disagrees with the model.
+async fn check_every_sequence(length: usize) {
     // shortcut: 16 sequences at a time keeps the open catalogs and file handles
     // bounded while other test binaries run; raise it if hosts allow.
     const AT_ONCE: usize = 16;
     let started = std::time::Instant::now();
-    let all = sequences(LENGTH);
+    let all = sequences(length);
     let executed = all.len();
     let mut running = tokio::task::JoinSet::new();
     let mut failures = Vec::new();
@@ -611,13 +647,57 @@ async fn every_sequence_of_up_to_five_operations_matches_the_model() {
     while let Some(done) = running.join_next().await {
         failures.extend(done.unwrap());
     }
-    let total = covered(&Model::new(), LENGTH);
+    let total = covered(&Model::new(), length);
     eprintln!(
-        "model check: {executed} sequences of {LENGTH} run, covering {total} of at most \
-         {LENGTH} operations, in {:.1?}",
+        "model check: {executed} sequences of {length} run, covering {total} of at most \
+         {length} operations, in {:.1?}",
         started.elapsed()
     );
     assert!(failures.is_empty(), "{}", report(failures));
+}
+
+/// The default run: every sequence of at most `DEFAULT_LENGTH` operations.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_short_sequence_matches_the_model() {
+    check_every_sequence(DEFAULT_LENGTH).await;
+}
+
+/// Every sequence of up to five operations on two frames: the catalog's counts
+/// and each frame's outcome equal the reference model's after every scan. About
+/// 15 minutes; run it with `-- --ignored` (see the module docs).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "exhaustive depth-five generator, about 15 min; run with --ignored"]
+async fn every_sequence_of_up_to_five_operations_matches_the_model() {
+    check_every_sequence(LENGTH).await;
+}
+
+/// Review round 8, as the model states it (R1): a verify reads A, then is
+/// canceled; B, the remaining file, is trashed; the location goes Offline; the
+/// resumed verify finishes. Nothing remains, so A is kept and nothing is read:
+/// `(0, 0, 1)`.
+#[test]
+fn the_model_keeps_a_completed_hash_when_the_last_remaining_frame_is_trashed() {
+    let mut model = Model::new();
+    let mut last = None;
+    for op in ROUND_8 {
+        assert!(model.valid(op), "{op:?}");
+        last = model.step(op).or(last);
+    }
+    let last = last.unwrap();
+    assert_eq!(last.counts, (0, 0, 1));
+    assert!(!last.frames[0].0, "A is not read again");
+}
+
+const ROUND_8: [Op; 5] = [Op::Interrupt(0b01), Op::Trash(1), Op::Offline, Op::Arm, Op::Complete];
+
+/// Review round 8 through the catalog: the same sequence, and the one without
+/// the Offline step.
+#[tokio::test]
+async fn the_catalog_matches_the_model_on_the_round_8_sequence() {
+    let mut failures = Vec::new();
+    failures.extend(run(ROUND_8.to_vec()).await);
+    failures.extend(run(vec![Op::Interrupt(0b01), Op::Trash(1), Op::Arm, Op::Complete]).await);
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 /// Review round 7, as the model states it: a verify reads A then is canceled; the

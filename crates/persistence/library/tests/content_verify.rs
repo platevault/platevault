@@ -1423,3 +1423,65 @@ async fn a_kept_frame_trashed_after_the_arm_and_put_back_unchanged_is_not_also_k
 async fn an_owed_frame_trashed_after_the_arm_counts_once() {
     assert_eq!(trashed_after_the_arm(&[B], Some(GREW)).await, (2, 2, 1));
 }
+
+// ---------------------------------------------------------------------------
+// Review round 8: an interrupted verify left only C to hash, C was trashed, the
+// location went away, and a verify resumed and finished. Trashing the remaining
+// file does not finish the run: no scan reached its end, so the resume keeps
+// every completed hash and has nothing left to read (LIB-FR-19, LIB-AC-20).
+// ---------------------------------------------------------------------------
+
+/// The frame left to hash, then trashed.
+const C: &str = "Ha_003.fits";
+
+/// Every way the location went away: A and B keep their completed hashes, are
+/// not read again, and the resume counts `(0, 0, 2)`.
+#[tokio::test]
+async fn trashing_the_last_remaining_frame_does_not_restart_the_run() {
+    let mut wrong = Vec::new();
+    for mount in [Mount::Mounted, Mount::MarkedOffline, Mount::LostRoot] {
+        let fx = Fixture::new();
+        let (catalog, location) = three_bound_frames(&fx).await;
+        interrupted_verify(&catalog, &fx, &location, &[TARGET, B]).await;
+        let before = frames_named(&catalog, &location, &[TARGET, B]).await;
+        let c = asset_named(&catalog, &location, C).await;
+        assert!(c.verification_pending, "C is the remaining file");
+        let sha256 = sha_of(&fx.root.join(C));
+        std::fs::rename(fx.root.join(C), trash_bin(&fx).join(C)).unwrap();
+        let frame = TrashedFrame { asset_id: c.id, sha256 };
+        catalog.record_trashed(uuid::Uuid::new_v4(), &[frame]).await.unwrap();
+        unmount(&catalog, &location, mount).await;
+        let finished = scan_whole(&catalog, &fx, &location, &[TARGET, B], true).await;
+        let progress = finished.progress;
+        let counts = (progress.rehash_total, progress.rehashed, progress.rehash_kept);
+        if counts != (0, 0, 2) {
+            wrong.push(format!("{mount:?}: {counts:?} != (0, 0, 2)"));
+        }
+        let after = frames_named(&catalog, &location, &[TARGET, B]).await;
+        for (before, after) in before.iter().zip(&after) {
+            if after.last_verified_at != before.last_verified_at {
+                wrong.push(format!("{mount:?}: {} was read again", before.id));
+            }
+        }
+        let c = catalog.asset(c.id).await.unwrap();
+        assert_eq!(c.availability, Availability::Trashed, "{mount:?}");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An interrupted verify that read every frame before it was canceled leaves no
+/// remaining file: the resume reads nothing and keeps all three, `(0, 0, 3)`.
+#[tokio::test]
+async fn a_resume_after_every_frame_was_read_keeps_every_hash() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    interrupted_verify(&catalog, &fx, &location, &NAMES).await;
+    let before = frames_named(&catalog, &location, &NAMES).await;
+    let finished = scan_whole(&catalog, &fx, &location, &NAMES, true).await;
+    let progress = finished.progress;
+    assert_eq!((progress.rehash_total, progress.rehashed, progress.rehash_kept), (0, 0, 3));
+    let after = frames_named(&catalog, &location, &NAMES).await;
+    for (before, after) in before.iter().zip(&after) {
+        assert_eq!(after.last_verified_at, before.last_verified_at, "{}", before.id);
+    }
+}

@@ -3871,13 +3871,14 @@ async fn location_provisional(conn: &mut SqliteConnection, id: Uuid) -> Result<b
 /// decided live asset in its scope, and every live copy whose recorded digest
 /// carries a live decided copy's decision in another location.
 ///
-/// With none of the location's assets still verification pending, or once a
-/// scan of the whole location reached its end, a new run begins at the
+/// With no unfinished run (`unfinished_rehash`), a new run begins at the
 /// operation's start and marks each of them pending. Otherwise an interruption
 /// or unmount left the run unfinished and this operation resumes it
 /// (LIB-FR-19): an asset the run already rehashed is kept, and only the
 /// remaining ones are pending, so their count is what this scan sets out to
-/// hash. Each successful rehash clears the mark; a canceled scan or a failed
+/// hash. A resume with no remaining file reads nothing: trashing the last one
+/// does not finish the run, only a scan that reaches its end does. Each
+/// successful rehash clears the mark; a canceled scan or a failed
 /// rehash leaves it. Offline scans never get here, so offline inputs keep their
 /// last-observed quality. A Trashed frame is in the OS Trash, so it awaits no
 /// rehash (LIB-FR-18).
@@ -3961,22 +3962,16 @@ async fn arm_verification(
     Ok(Some(counts))
 }
 
-/// When the location's unfinished rehash run began: some of its assets are still
-/// verification pending since then, and no scan of the whole location reached
-/// its end since (LIB-FR-19).
+/// When the location's unfinished rehash run began: a scan began or resumed it
+/// and no scan has finished it since (`end_rehash_run`). Whether any asset is
+/// still pending does not decide it: a remaining file trashed or read before a
+/// cancel leaves the run unfinished, so its completed hashes stay kept
+/// (LIB-FR-19, LIB-AC-20).
 async fn unfinished_rehash(
     conn: &mut SqliteConnection,
     location_id: Uuid,
 ) -> Result<Option<time::OffsetDateTime>> {
-    let pending: bool = sqlx::query_scalar(PENDING_IN_LOCATION)
-        .bind(location_id.to_string())
-        .fetch_one(&mut *conn)
-        .await?;
-    if pending {
-        rehash_started_at(conn, location_id).await
-    } else {
-        Ok(None)
-    }
+    rehash_started_at(conn, location_id).await
 }
 
 /// When the location's latest rehash run began.
@@ -3992,19 +3987,29 @@ async fn rehash_started_at(
     Ok(started.as_deref().and_then(instant))
 }
 
-/// End the location's rehash run once a scan of its whole scope reached its end
-/// (Completed or Partial). A decided frame it could not hash stays pending, but
-/// the next scan begins a new run that rechecks every decided frame instead of
-/// keeping this run's rehashes (D19). Only a canceled, failed or root-lost scan,
-/// or a scan of a subtree, leaves the run for the next scan to resume
-/// (LIB-FR-19).
+/// End the location's rehash run once a scan reached its end (Completed or
+/// Partial) over the whole location, or over a subtree with none of the
+/// location's assets left pending. A decided frame it could not hash stays
+/// pending, but the next scan begins a new run that rechecks every decided frame
+/// instead of keeping this run's rehashes (D19). A canceled, failed or root-lost
+/// scan, or a subtree scan that leaves files pending elsewhere, leaves the run
+/// for the next scan to resume (LIB-FR-19).
 async fn end_rehash_run(
     conn: &mut SqliteConnection,
     op: &OperationRow,
     terminal: bool,
 ) -> Result<()> {
-    if !terminal || !components(&op.scope).is_empty() {
+    if !terminal {
         return Ok(());
+    }
+    if !components(&op.scope).is_empty() {
+        let pending: bool = sqlx::query_scalar(PENDING_IN_LOCATION)
+            .bind(op.location_id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+        if pending {
+            return Ok(());
+        }
     }
     sqlx::query("UPDATE locations SET rehash_started_at = NULL WHERE id = ?1")
         .bind(op.location_id.to_string())
