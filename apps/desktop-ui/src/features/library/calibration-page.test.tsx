@@ -5,10 +5,11 @@
 import { QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, render, screen, waitFor, within, act } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { createQueryClient } from "@/api/query"
+import { m } from "@/lib/i18n"
 import { routeSearch } from "@/lib/route-contract"
 import { CalibrationPage } from "./calibration-page"
 
@@ -54,6 +55,8 @@ interface World {
   sessions?: unknown[]
   masters?: unknown[]
   admission?: (sessionId: string) => unknown
+  /** What matching offers the open master to the session, read at each Assign and Confirm. */
+  offers?: { current: unknown[] }
 }
 
 const intake = (dark: unknown) => ({ calibration: { sessionId: SESSION, generation: 7, matchingPending: false, dark, flat: { state: "unresolved" }, bias: { state: "unresolved" } } })
@@ -68,6 +71,7 @@ function open(calls: Record<string, unknown>[], world: World = {}, at = "/calibr
     if (command === "calibration_list_inputs") return page(masters)
     if (command === "library_list_sessions") return page(sessions)
     if (command === "pix_session_intake") return world.admission ? world.admission(fields.sessionId as string) : intake(pinned("m-old"))
+    if (command === "calibration_candidates") return world.offers?.current ?? []
     if (command === "calibration_reassign" || command === "calibration_unassign") {
       calls.push({ command, ...fields })
       return {}
@@ -77,26 +81,88 @@ function open(calls: Record<string, unknown>[], world: World = {}, at = "/calibr
   const root = createRootRoute()
   const route = createRoute({ getParentRoute: () => root, path: "/calibration", component: CalibrationPage, validateSearch: routeSearch("/calibration") })
   const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: [at] }) })
+  const client = createQueryClient()
   render(
-    <QueryClientProvider client={createQueryClient()}>
+    <QueryClientProvider client={client}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
   )
+  return client
 }
+
+// The offer matching makes of m-new to the session: every check passes, plus the cautions it carries.
+const offer = (cautions: unknown[]) => ({ target: { input: { form: "master", masterId: "m-new", revision: 2 }, captured: "2026-09-10", files: [], evaluation: { verdict: "compatible", evidence: [], criteria: [] } }, cautions })
+const rotation = { caution: "rotation_warning", degrees: "4" }
+const outside = { caution: "outside_window", days: 31, window: 30 }
 
 const sessionAt = (i: number) => ({ ...summary, session: { ...summary.session, id: `s-${i}`, key: `night=2026-10-01|filter=F${i}|exposure_s=300` } })
 
 describe("Calibration masters", () => {
   it("opens the right master's detail and assigns it over the session's current master", async () => {
     const calls: Record<string, unknown>[] = []
-    open(calls)
+    open(calls, { offers: { current: [offer([])] } })
     const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
     // The session carries the old master for the dark kind.
     const row = await within(panel).findByRole("row", { name: /OIII/ })
     await waitFor(() => expect(within(row).getByText("old-dark.fits")).toBeInTheDocument())
     await userEvent.click(within(row).getByRole("button", { name: "Assign" }))
     await waitFor(() => expect(calls).toHaveLength(1))
-    expect(calls[0]).toMatchObject({ sessionId: SESSION, kind: "dark", input: { form: "master", masterId: "m-new", revision: 2 }, expectedGeneration: 7 })
+    // A clean offer needs no review: it is written at once with no cautions.
+    expect(calls[0]).toMatchObject({ sessionId: SESSION, kind: "dark", input: { form: "master", masterId: "m-new", revision: 2 }, expectedGeneration: 7, cautions: [] })
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+  })
+
+  it("reviews a cautioned offer first and writes exactly the cautions it showed on Confirm", async () => {
+    const calls: Record<string, unknown>[] = []
+    open(calls, { offers: { current: [offer([rotation])] } })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    const row = await within(panel).findByRole("row", { name: /OIII/ })
+    await waitFor(() => expect(within(row).getByText("old-dark.fits")).toBeInTheDocument())
+    await userEvent.click(within(row).getByRole("button", { name: "Assign" }))
+    const review = await screen.findByRole("alertdialog")
+    expect(within(review).getAllByText(m.calibration_caution_rotation({ degrees: "4" }), { exact: false }).length).toBeGreaterThan(0)
+    // Nothing is written before Confirm.
+    expect(calls).toEqual([])
+    await userEvent.click(within(review).getByRole("button", { name: m.verb_confirm() }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]).toMatchObject({ command: "calibration_reassign", sessionId: SESSION, kind: "dark", input: { form: "master", masterId: "m-new", revision: 2 }, expectedGeneration: 7, cautions: [rotation] })
+  })
+
+  it("does not write cautions that changed while the review was open: it shows them and waits for another Confirm", async () => {
+    const calls: Record<string, unknown>[] = []
+    const offers = { current: [offer([rotation])] as unknown[] }
+    const client = open(calls, { offers })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    const row = await within(panel).findByRole("row", { name: /OIII/ })
+    await waitFor(() => expect(within(row).getByText("old-dark.fits")).toBeInTheDocument())
+    await userEvent.click(within(row).getByRole("button", { name: "Assign" }))
+    const review = await screen.findByRole("alertdialog")
+    // Another caution joins the offer while the review is open.
+    offers.current = [offer([rotation, outside])]
+    await act(() => client.invalidateQueries({ queryKey: ["library", "calibrationCandidates"] }))
+    await userEvent.click(within(review).getByRole("button", { name: m.verb_confirm() }))
+    await waitFor(() => expect(within(screen.getByRole("alertdialog")).getByText(m.calibration_choices_review_changed())).toBeInTheDocument())
+    expect(calls).toEqual([])
+    // A fresh Confirm on the cautions now shown writes those.
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: m.verb_confirm() }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]).toMatchObject({ command: "calibration_reassign", expectedGeneration: 7, cautions: [rotation, outside] })
+  })
+
+  it("refuses an offer whose cautions changed before Confirm reached the library, writing nothing", async () => {
+    const calls: Record<string, unknown>[] = []
+    const offers = { current: [offer([rotation])] as unknown[] }
+    open(calls, { offers })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    const row = await within(panel).findByRole("row", { name: /OIII/ })
+    await waitFor(() => expect(within(row).getByText("old-dark.fits")).toBeInTheDocument())
+    await userEvent.click(within(row).getByRole("button", { name: "Assign" }))
+    const review = await screen.findByRole("alertdialog")
+    // The change lands without any refetch the dialog could see: the write path reads the offer again itself.
+    offers.current = [offer([outside])]
+    await userEvent.click(within(review).getByRole("button", { name: m.verb_confirm() }))
+    await waitFor(() => expect(within(screen.getByRole("alertdialog")).getByRole("alert")).toBeInTheDocument())
+    expect(calls).toEqual([])
   })
 
   it("names a suggestion as a suggestion, not as the session's master", async () => {
