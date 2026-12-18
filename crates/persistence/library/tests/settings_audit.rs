@@ -554,6 +554,7 @@ const NOT_SETTINGS: &[&str] = &[
     "targets",
     "targets_presets",
     "trash_episodes",
+    "view_drift",
     "view_entry_removals",
     "view_entry_repoints",
     "view_manifest_entries",
