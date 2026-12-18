@@ -155,8 +155,11 @@ const SCHEMA: &str = schema_modules![
 /// (`adoption_reviews.spent_at`, CAL-AC-09) and each Move to Trash of an
 /// adoption's own leftover copy (`own_copy_trash_attempts`); a version 37
 /// catalog is upgraded to it (`calibration::upgrade_from_37`), spending each
-/// open review an earlier source-drift failure left. Version 39 is held for
-/// #2413. Version 40 records the framing margins an import started with
+/// open review an earlier source-drift failure left. Version 39 records who
+/// decided each correction (`corrections.source`, `corrections.confidence`,
+/// spec 053 FR-010): a version 38 catalog is upgraded to it
+/// (`upgrade_from_38`), every existing correction a `manual_override` with no
+/// confidence. Version 40 records the framing margins an import started with
 /// (`import_operations.started_margins`, LIB-FR-24); a version 39 catalog is
 /// upgraded to it (`import::upgrade_from_39`), its started imports keeping
 /// none. Every schema
@@ -206,14 +209,43 @@ macro_rules! write_txn {
     }};
 }
 
-/// [`write_txn!`] for a submitted write: a `submission` already recorded
-/// returns its recorded result and writes nothing; a new one is recorded
-/// with the body's result in the same transaction (`submissions`). `None`
-/// writes as [`write_txn!`] does.
-macro_rules! submitted_txn {
-    ($catalog:expr, $submission:expr, |$conn:ident| $body:expr) => {{
+/// [`write_txn!`] that records the save as one settings edit in the same
+/// transaction (FR-130..132): `$snapshot` reads the settings the save can
+/// change, before and after the body; they differing, one `settings_edit`
+/// row is written before the commit, and an early `?` writes nothing. The
+/// value is `(body, row)`; the row is announced by [`audited_write!`].
+macro_rules! audited_txn {
+    ($catalog:expr, $audit:expr, $snapshot:path, |$conn:ident| $body:expr) => {{
+        let audit: &$crate::settings_activity::Audit = $audit;
+        let mut writer = $catalog.writer().await?;
+        let mut txn = writer.begin_with("BEGIN IMMEDIATE").await?;
+        let $conn: &mut SqliteConnection = &mut txn;
+        let before = $snapshot(&mut *$conn).await?;
+        let value = $body;
+        let after = $snapshot(&mut *$conn).await?;
+        let row = $crate::settings_audit::record_audited(&mut *$conn, audit, before, after).await?;
+        txn.commit().await?;
+        drop(writer);
+        (value, row)
+    }};
+}
+
+/// [`audited_txn!`] whose committed row is announced to the catalog's edit
+/// sink; the value is the body's.
+macro_rules! audited_write {
+    ($catalog:expr, $audit:expr, $snapshot:path, |$conn:ident| $body:expr) => {{
+        let (value, row) = audited_txn!($catalog, $audit, $snapshot, |$conn| $body);
+        $catalog.announce_edit(row.as_ref());
+        value
+    }};
+}
+
+/// A submitted write under [`audited_write!`]: a replayed submission writes
+/// nothing, so it records no edit.
+macro_rules! audited_submitted_write {
+    ($catalog:expr, $submission:expr, $audit:expr, $snapshot:path, |$conn:ident| $body:expr) => {{
         let submission: Option<&$crate::submissions::Submission> = $submission;
-        write_txn!($catalog, |$conn| {
+        audited_write!($catalog, $audit, $snapshot, |$conn| {
             match $crate::submissions::replayed(&mut *$conn, submission).await? {
                 Some(recorded) => recorded,
                 None => {
@@ -367,7 +399,10 @@ mod lookup_provider;
 pub use lookup_provider::LOOKUP_PROVIDER_ID;
 // Settings edits, refused and failed saves, recorded for Activity.
 mod settings_activity;
+mod settings_audit;
+pub use settings_activity::EditSink;
 pub use settings_activity::{NamingChange, SettingsAttempt, SettingsOutcome, SETTINGS_SUBJECT};
+pub use settings_audit::SETTINGS_TABLES;
 mod plan_criteria;
 pub use plan_criteria::{LIBRARY_CRITERIA_ID, UPGRADE_FROM};
 mod workflow_settings;
@@ -705,6 +740,9 @@ pub struct Catalog {
     /// first rehash since the catalog opened. Its revision orders matching
     /// against later rehashes ([`calibration::MasterChecksState`]).
     master_checks: std::sync::Mutex<calibration::MasterChecksState>,
+    /// Told of each settings edit an audited save commits, once it has
+    /// committed ([`Catalog::on_settings_edit`]).
+    edit_sink: std::sync::OnceLock<settings_activity::EditSink>,
     /// Test-only call made on the search thread before each stale-root search.
     #[cfg(test)]
     stale_search_hook: Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>,
@@ -809,6 +847,7 @@ impl Catalog {
             readers,
             content_verify: std::sync::Mutex::default(),
             master_checks: std::sync::Mutex::default(),
+            edit_sink: std::sync::OnceLock::new(),
             #[cfg(test)]
             stale_search_hook: Arc::default(),
         })
@@ -918,16 +957,21 @@ impl Catalog {
         let mut attempt = 1;
         loop {
             let searched = self.search_stale_roots(None, &input.path, &input.identity).await?;
-            let registered = write_txn!(self, |conn| {
-                if let Some(stale) =
-                    recheck_overlap(conn, None, &input.path, &input.identity, &searched).await?
-                {
-                    Err(stale)
-                } else {
-                    insert_location(conn, id, name, input).await?;
-                    Ok(load_location(conn, id).await?)
+            let registered = audited_write!(
+                self,
+                &settings_audit::LOCATIONS,
+                settings_audit::locations_snapshot,
+                |conn| {
+                    if let Some(stale) =
+                        recheck_overlap(conn, None, &input.path, &input.identity, &searched).await?
+                    {
+                        Err(stale)
+                    } else {
+                        insert_location(conn, id, name, input).await?;
+                        Ok(load_location(conn, id).await?)
+                    }
                 }
-            });
+            );
             match registered {
                 Ok(location) => return Ok(location),
                 Err(stale) => search_again(&mut attempt, &stale)?,
@@ -946,19 +990,24 @@ impl Catalog {
         name: &str,
     ) -> Result<Location> {
         let name = valid_name(name)?;
-        let location = write_txn!(self, |conn| {
-            let current = load_location(conn, id).await?;
-            require_revision(id, current.decision_revision, expected_revision)?;
-            sqlx::query(
-                "UPDATE locations SET name = ?1, decision_revision = decision_revision + 1 \
+        let location = audited_write!(
+            self,
+            &settings_audit::LOCATIONS,
+            settings_audit::locations_snapshot,
+            |conn| {
+                let current = load_location(conn, id).await?;
+                require_revision(id, current.decision_revision, expected_revision)?;
+                sqlx::query(
+                    "UPDATE locations SET name = ?1, decision_revision = decision_revision + 1 \
                  WHERE id = ?2",
-            )
-            .bind(name)
-            .bind(id.to_string())
-            .execute(&mut *conn)
-            .await?;
-            load_location(conn, id).await?
-        });
+                )
+                .bind(name)
+                .bind(id.to_string())
+                .execute(&mut *conn)
+                .await?;
+                load_location(conn, id).await?
+            }
+        );
         Ok(location)
     }
 
@@ -977,33 +1026,38 @@ impl Catalog {
     ) -> Result<Location> {
         require_absolute(path)?;
         require_root_identity(identity)?;
-        let location = write_txn!(self, |conn| {
-            let current = load_location(conn, id).await?;
-            require_active(&current, "reselected")?;
-            require_revision(id, current.decision_revision, expected_revision)?;
-            if !same_root(&current.identity, identity) {
-                return Err(scoped(
-                    LibraryError::IdentityConflict(
-                        "chosen folder is not the registered volume and root; review a remap"
-                            .into(),
-                    ),
-                    path.clone(),
-                    Some(id),
-                ));
-            }
-            plan_overlap(conn, Some(id), path, identity, StaleRoots::Compare).await?;
-            issues::end_availability_issue(conn, id, Availability::Available).await?;
-            sqlx::query(
-                "UPDATE locations SET path_key = ?1, availability = 'available', \
+        let location = audited_write!(
+            self,
+            &settings_audit::LOCATIONS,
+            settings_audit::locations_snapshot,
+            |conn| {
+                let current = load_location(conn, id).await?;
+                require_active(&current, "reselected")?;
+                require_revision(id, current.decision_revision, expected_revision)?;
+                if !same_root(&current.identity, identity) {
+                    return Err(scoped(
+                        LibraryError::IdentityConflict(
+                            "chosen folder is not the registered volume and root; review a remap"
+                                .into(),
+                        ),
+                        path.clone(),
+                        Some(id),
+                    ));
+                }
+                plan_overlap(conn, Some(id), path, identity, StaleRoots::Compare).await?;
+                issues::end_availability_issue(conn, id, Availability::Available).await?;
+                sqlx::query(
+                    "UPDATE locations SET path_key = ?1, availability = 'available', \
                  unavailable_reason = NULL, unavailable_at = NULL, \
                  decision_revision = decision_revision + 1 WHERE id = ?2",
-            )
-            .bind(path_key(path))
-            .bind(id.to_string())
-            .execute(&mut *conn)
-            .await?;
-            load_location(conn, id).await?
-        });
+                )
+                .bind(path_key(path))
+                .bind(id.to_string())
+                .execute(&mut *conn)
+                .await?;
+                load_location(conn, id).await?
+            }
+        );
         Ok(location)
     }
 
@@ -1840,9 +1894,15 @@ impl Catalog {
         let proposal = {
             let mut writer = self.writer().await?;
             let mut txn = writer.begin_with("BEGIN IMMEDIATE").await?;
-            let proposal =
-                correct_in_txn(&mut txn, expected, corrections, &mut grouping, Uuid::new_v4())
-                    .await?;
+            let proposal = correct_in_txn(
+                &mut txn,
+                expected,
+                corrections,
+                &BTreeMap::new(),
+                &mut grouping,
+                Uuid::new_v4(),
+            )
+            .await?;
             txn.rollback().await?;
             drop(writer);
             proposal
@@ -1907,9 +1967,15 @@ impl Catalog {
                 ));
             }
             let revisions = project_revisions(conn).await?;
-            let outcome =
-                correct_in_txn(conn, expected, &preview.corrections, &mut grouping, correction_id)
-                    .await?;
+            let outcome = correct_in_txn(
+                conn,
+                expected,
+                &preview.corrections,
+                &BTreeMap::new(),
+                &mut grouping,
+                correction_id,
+            )
+            .await?;
             if let Some(project) = changed_project(
                 &preview.proposal.project_consequences,
                 &outcome.project_consequences,
@@ -1956,7 +2022,97 @@ impl Catalog {
         validate_correction_request(expected, corrections)?;
         let correction_id = Uuid::new_v4();
         let outcome = write_txn!(self, |conn| {
-            correct_in_txn(conn, expected, corrections, &mut grouping, correction_id).await?
+            correct_in_txn(
+                conn,
+                expected,
+                corrections,
+                &BTreeMap::new(),
+                &mut grouping,
+                correction_id,
+            )
+            .await?
+        });
+        Ok(outcome)
+    }
+
+    /// Record the user's explicit accept of measured frame types (spec 053
+    /// FR-007, FR-010): `corrections` are applied and regrouped in one
+    /// transaction like [`Self::apply_correction_and_regroup`], each recorded
+    /// with source `heuristic_suggestion` and the confidence `confidence` holds
+    /// for its frame.
+    ///
+    /// A regroup that would replace a session an open Project holds is refused
+    /// with `InvalidInput` and nothing changes: that consequence is reviewed in
+    /// the correction preview, not accepted in passing. A closing, closed or
+    /// archived Project keeps its session and does not block.
+    ///
+    /// `session_id` is the session the user reviewed: it must still be current
+    /// and still hold every corrected frame when the write runs.
+    ///
+    /// # Errors
+    /// `Conflict` for stale input, a superseded `session_id` (with its
+    /// successors) or a frame no longer in it; `InvalidInput` for an invalid
+    /// correction, a frame without a confidence, or the Project consequence
+    /// above.
+    pub async fn apply_suggested_corrections<G>(
+        &self,
+        session_id: Uuid,
+        expected: &[ExpectedAsset],
+        corrections: &[CorrectionInput],
+        confidence: &BTreeMap<Uuid, f64>,
+        mut grouping: G,
+    ) -> Result<CorrectionOutcome>
+    where
+        G: Grouping,
+    {
+        validate_correction_request(expected, corrections)?;
+        if let Some(missing) =
+            corrections.iter().find(|item| !confidence.contains_key(&item.asset_id))
+        {
+            return Err(LibraryError::invalid_field(
+                "confidence",
+                format!("no confidence for asset {}", missing.asset_id),
+            ));
+        }
+        let correction_id = Uuid::new_v4();
+        let outcome = write_txn!(self, |conn| {
+            let row = load_session_row(conn, session_id).await?;
+            if let Some(lineage) = row.superseded_by {
+                return Err(LibraryError::Conflict {
+                    id: session_id,
+                    current: row.session.grouping_revision,
+                    successors: lineage_successors(conn, lineage).await?,
+                });
+            }
+            let members: BTreeSet<Uuid> = current_member_assets(conn, session_id)
+                .await?
+                .into_iter()
+                .map(|asset| asset.id)
+                .collect();
+            if corrections.iter().any(|item| !members.contains(&item.asset_id)) {
+                return Err(conflict(session_id, row.session.decision_revision));
+            }
+            let outcome = correct_in_txn(
+                conn,
+                expected,
+                corrections,
+                confidence,
+                &mut grouping,
+                correction_id,
+            )
+            .await?;
+            if outcome
+                .project_consequences
+                .iter()
+                .any(|consequence| consequence.outcome != ProjectOutcome::Kept)
+            {
+                return Err(LibraryError::InvalidInput(
+                    "accepting these frame types would replace a session an open Project holds; \
+                     review it with Correct metadata"
+                        .into(),
+                ));
+            }
+            outcome
         });
         Ok(outcome)
     }
@@ -2276,19 +2432,26 @@ impl Catalog {
         submission: Option<&crate::Submission>,
     ) -> Result<Equipment> {
         validate_equipment(equipment)?;
-        let saved = submitted_txn!(self, submission, |conn| {
-            let current: Option<i64> =
-                sqlx::query_scalar("SELECT decision_revision FROM equipment WHERE id = ?1")
-                    .bind(equipment.id.to_string())
-                    .fetch_optional(&mut *conn)
-                    .await?;
-            if current.is_none() {
-                rigs::refuse_deleted(conn, equipment.id).await?;
+        let saved = audited_submitted_write!(
+            self,
+            submission,
+            &settings_audit::EQUIPMENT,
+            settings_audit::equipment_snapshot,
+            |conn| {
+                let current: Option<i64> =
+                    sqlx::query_scalar("SELECT decision_revision FROM equipment WHERE id = ?1")
+                        .bind(equipment.id.to_string())
+                        .fetch_optional(&mut *conn)
+                        .await?;
+                if current.is_none() {
+                    rigs::refuse_deleted(conn, equipment.id).await?;
+                }
+                let revision =
+                    next_revision(equipment.id, current, expected_revision, "equipment")?;
+                upsert_equipment(conn, equipment, revision).await?;
+                load_equipment(conn, equipment.id).await?
             }
-            let revision = next_revision(equipment.id, current, expected_revision, "equipment")?;
-            upsert_equipment(conn, equipment, revision).await?;
-            load_equipment(conn, equipment.id).await?
-        });
+        );
         Ok(saved)
     }
 
@@ -2734,28 +2897,33 @@ impl Catalog {
                     &review.proposed_identity,
                 )
                 .await?;
-            let applied = write_txn!(self, |conn| {
-                let current = load_location(conn, location.id).await?;
-                require_active(&current, "remapped")?;
-                require_revision(current.id, current.decision_revision, expected_revision)?;
-                require_reviewed(&load_review(conn, review_id).await?.1)?;
-                let assets = location_assets(conn, location.id).await?;
-                require_same_assets(&review, &assets)?;
-                if let Some(stale) = recheck_overlap(
-                    conn,
-                    Some(location.id),
-                    &review.proposed_root,
-                    &review.proposed_identity,
-                    &searched,
-                )
-                .await?
-                {
-                    Err(stale)
-                } else {
-                    apply_remap_rows(conn, &review, &assets, &new_root).await?;
-                    Ok(load_location(conn, location.id).await?)
+            let applied = audited_write!(
+                self,
+                &settings_audit::LOCATIONS,
+                settings_audit::locations_snapshot,
+                |conn| {
+                    let current = load_location(conn, location.id).await?;
+                    require_active(&current, "remapped")?;
+                    require_revision(current.id, current.decision_revision, expected_revision)?;
+                    require_reviewed(&load_review(conn, review_id).await?.1)?;
+                    let assets = location_assets(conn, location.id).await?;
+                    require_same_assets(&review, &assets)?;
+                    if let Some(stale) = recheck_overlap(
+                        conn,
+                        Some(location.id),
+                        &review.proposed_root,
+                        &review.proposed_identity,
+                        &searched,
+                    )
+                    .await?
+                    {
+                        Err(stale)
+                    } else {
+                        apply_remap_rows(conn, &review, &assets, &new_root).await?;
+                        Ok(load_location(conn, location.id).await?)
+                    }
                 }
-            });
+            );
             match applied {
                 Ok(location) => return Ok(location),
                 Err(stale) => search_again(&mut attempt, &stale)?,
@@ -2869,67 +3037,72 @@ impl Catalog {
         references: &LocationReferences,
     ) -> Result<Location> {
         let read = canonical_references(references);
-        let location = write_txn!(self, |conn| {
-            let (review, state) = load_retire_review(conn, review_id).await?;
-            if review.location_id != location_id {
-                return Err(LibraryError::InvalidInput(format!(
-                    "retire review {review_id} is for location {}",
-                    review.location_id
-                )));
-            }
-            if state != "reviewed" {
-                return Err(LibraryError::InvalidInput(format!(
-                    "retire review {review_id} was already confirmed"
-                )));
-            }
-            let location = load_location(conn, location_id).await?;
-            require_active(&location, "retired again")?;
-            require_revision(location_id, review.expected_revision, expected_revision)?;
-            require_revision(location_id, location.decision_revision, expected_revision)?;
-            if let Some(operation) = running_operation(conn, location_id).await? {
-                let op = load_operation_row(conn, operation).await?;
-                return Err(conflict(op.id, op.revision));
-            }
-            let assets = location_assets(conn, location_id).await?;
-            let current_pin_kinds = pinned_calibration_kinds(conn, &read.assets).await?;
-            let current_blocked = retire_blocks(conn, current_pin_kinds).await?;
-            let mut current_projects = retire_projects(conn, &read.references).await?;
-            current_projects.extend(current_blocked.iter().flat_map(|block| match block {
-                RetireBlock::PinnedCalibration { projects, .. } => projects.clone(),
-            }));
-            current_projects.sort_by_key(|project| project.project_id);
-            current_projects.dedup_by_key(|project| project.project_id);
-            let unchanged = retire_assets(&assets) == review.assets
-                && assets.iter().map(|asset| asset.id).collect::<BTreeSet<_>>() == read.assets
-                && retire_sessions(conn, location_id).await? == review.sessions
-                && current_blocked == review.blocked
-                && current_projects == review.projects
-                && read.references == review.references
-                && read.consulted == review.consulted
-                && location.availability == review.availability;
-            if !unchanged {
-                return Err(conflict(location_id, location.decision_revision));
-            }
-            if !current_blocked.is_empty() {
-                return Err(LibraryError::InvalidInput(retire_block_message(&current_blocked)));
-            }
-            sqlx::query(
-                "UPDATE locations SET lifecycle = 'retired', \
+        let location = audited_write!(
+            self,
+            &settings_audit::LOCATIONS,
+            settings_audit::locations_snapshot,
+            |conn| {
+                let (review, state) = load_retire_review(conn, review_id).await?;
+                if review.location_id != location_id {
+                    return Err(LibraryError::InvalidInput(format!(
+                        "retire review {review_id} is for location {}",
+                        review.location_id
+                    )));
+                }
+                if state != "reviewed" {
+                    return Err(LibraryError::InvalidInput(format!(
+                        "retire review {review_id} was already confirmed"
+                    )));
+                }
+                let location = load_location(conn, location_id).await?;
+                require_active(&location, "retired again")?;
+                require_revision(location_id, review.expected_revision, expected_revision)?;
+                require_revision(location_id, location.decision_revision, expected_revision)?;
+                if let Some(operation) = running_operation(conn, location_id).await? {
+                    let op = load_operation_row(conn, operation).await?;
+                    return Err(conflict(op.id, op.revision));
+                }
+                let assets = location_assets(conn, location_id).await?;
+                let current_pin_kinds = pinned_calibration_kinds(conn, &read.assets).await?;
+                let current_blocked = retire_blocks(conn, current_pin_kinds).await?;
+                let mut current_projects = retire_projects(conn, &read.references).await?;
+                current_projects.extend(current_blocked.iter().flat_map(|block| match block {
+                    RetireBlock::PinnedCalibration { projects, .. } => projects.clone(),
+                }));
+                current_projects.sort_by_key(|project| project.project_id);
+                current_projects.dedup_by_key(|project| project.project_id);
+                let unchanged = retire_assets(&assets) == review.assets
+                    && assets.iter().map(|asset| asset.id).collect::<BTreeSet<_>>() == read.assets
+                    && retire_sessions(conn, location_id).await? == review.sessions
+                    && current_blocked == review.blocked
+                    && current_projects == review.projects
+                    && read.references == review.references
+                    && read.consulted == review.consulted
+                    && location.availability == review.availability;
+                if !unchanged {
+                    return Err(conflict(location_id, location.decision_revision));
+                }
+                if !current_blocked.is_empty() {
+                    return Err(LibraryError::InvalidInput(retire_block_message(&current_blocked)));
+                }
+                sqlx::query(
+                    "UPDATE locations SET lifecycle = 'retired', \
                  decision_revision = decision_revision + 1 WHERE id = ?1",
-            )
-            .bind(location_id.to_string())
-            .execute(&mut *conn)
-            .await?;
-            workflow_settings::clear_default_archive(conn, location_id).await?;
-            sqlx::query(
-                "UPDATE retire_reviews SET state = 'applied', applied_at = ?1 WHERE id = ?2",
-            )
-            .bind(now()?)
-            .bind(review_id.to_string())
-            .execute(&mut *conn)
-            .await?;
-            load_location(conn, location_id).await?
-        });
+                )
+                .bind(location_id.to_string())
+                .execute(&mut *conn)
+                .await?;
+                workflow_settings::clear_default_archive(conn, location_id).await?;
+                sqlx::query(
+                    "UPDATE retire_reviews SET state = 'applied', applied_at = ?1 WHERE id = ?2",
+                )
+                .bind(now()?)
+                .bind(review_id.to_string())
+                .execute(&mut *conn)
+                .await?;
+                load_location(conn, location_id).await?
+            }
+        );
         Ok(location)
     }
 }
@@ -3121,6 +3294,20 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
 /// Upgrade a catalog at schema version `from` to `from + 1`, in the schema
 /// transaction, and record the new version. Each version has exactly one
 /// step; a version with none is refused, never skipped.
+/// Version 38 to 39: every correction so far was the user's own edit.
+async fn upgrade_from_38(conn: &mut SqliteConnection) -> Result<()> {
+    for statement in [
+        "ALTER TABLE corrections ADD COLUMN source TEXT NOT NULL DEFAULT 'manual_override' \
+         CHECK (source IN ('manual_override', 'heuristic_suggestion'))",
+        "ALTER TABLE corrections ADD COLUMN confidence REAL CHECK (\
+         (confidence IS NULL) = (source <> 'heuristic_suggestion') \
+         AND (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)))",
+    ] {
+        sqlx::query(statement).execute(&mut *conn).await?;
+    }
+    Ok(())
+}
+
 async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
     match from {
         30 => plan_criteria::upgrade_from_30(conn).await?,
@@ -3135,9 +3322,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         35 => rigs::cameras::upgrade_from_35(conn).await?,
         36 => projects::upgrade_from_36(conn).await?,
         37 => calibration::upgrade_from_37(conn).await?,
-        // shortcut: version 39 belongs to #2413, which is not on main yet;
-        // this step only takes the number until #2413's step replaces it.
-        38 => {}
+        38 => upgrade_from_38(conn).await?,
         39 => import::upgrade_from_39(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
@@ -6614,6 +6799,7 @@ async fn correct_in_txn<G>(
     conn: &mut SqliteConnection,
     expected: &[ExpectedAsset],
     corrections: &[CorrectionInput],
+    suggested: &BTreeMap<Uuid, f64>,
     grouping: &mut G,
     correction_id: Uuid,
 ) -> Result<CorrectionOutcome>
@@ -6632,10 +6818,14 @@ where
         let asset = load_asset(conn, *asset_id).await?;
         let decision_revision = asset.decision_revision + 1;
         for (_, item) in items {
+            // `suggested` names the frames whose value is an accepted
+            // suggestion, with the confidence it carried; any other
+            // correction is the user's own edit.
+            let confidence = suggested.get(asset_id).copied();
             sqlx::query(
                 "INSERT INTO corrections (correction_id, asset_id, field, value, \
-                 decision_revision, observation_basis, created_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 decision_revision, observation_basis, created_at, source, confidence) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )
             .bind(correction_id.to_string())
             .bind(asset_id.to_string())
@@ -6644,6 +6834,8 @@ where
             .bind(db_revision(decision_revision)?)
             .bind(to_json(&asset.fingerprint)?)
             .bind(created_at.as_str())
+            .bind(if confidence.is_some() { "heuristic_suggestion" } else { "manual_override" })
+            .bind(confidence)
             .execute(&mut *conn)
             .await?;
         }

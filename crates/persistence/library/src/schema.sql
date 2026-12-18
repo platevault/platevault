@@ -205,6 +205,11 @@ CREATE TABLE IF NOT EXISTS observations (
 ) STRICT;
 
 -- Manual catalog corrections; the latest row per (asset, field) is effective.
+-- `source` says who decided the value (spec 053 FR-010): the user's own edit,
+-- or the user's explicit accept of a measured frame-type suggestion.
+-- `confidence` is the suggestion's persisted confidence in [0, 1], set exactly
+-- for a heuristic_suggestion. Both come last, as version 38 added them, so an
+-- upgraded table has the same columns.
 CREATE TABLE IF NOT EXISTS corrections (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     correction_id TEXT NOT NULL,
@@ -213,7 +218,13 @@ CREATE TABLE IF NOT EXISTS corrections (
     value TEXT NOT NULL,
     decision_revision INTEGER NOT NULL,
     observation_basis TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'manual_override'
+        CHECK (source IN ('manual_override', 'heuristic_suggestion')),
+    confidence REAL CHECK (
+        (confidence IS NULL) = (source <> 'heuristic_suggestion')
+        AND (confidence IS NULL OR (confidence >= 0 AND confidence <= 1))
+    )
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS corrections_asset ON corrections (asset_id, field, id);

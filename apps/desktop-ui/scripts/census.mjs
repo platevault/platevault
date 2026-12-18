@@ -23,6 +23,7 @@ export const PRODUCTION_ROUTES = [
   "/",
   "/sessions",
   "/sessions/8f0c5e2a-3d1b-4c7e-9a6f-1b2c3d4e5f60",
+  "/sessions/8f0c5e2a-3d1b-4c7e-9a6f-1b2c3d4e5f60/duplicates",
   "/projects",
   "/projects/prj_cygnus",
   "/targets",

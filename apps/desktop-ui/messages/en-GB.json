@@ -949,6 +949,7 @@
   "frame_suggest_title": "Frame types",
   "frame_suggest_action": "Suggest frame types",
   "frame_suggest_imagetyp": "IMAGETYP",
+  "frame_suggest_recorded": "Recorded",
   "frame_suggest_confidence": "Confidence",
   "frame_suggest_confidence_low": "Low",
   "frame_suggest_confidence_medium": "Medium",
@@ -956,6 +957,10 @@
   "frame_suggest_reason": "Measured",
   "frame_suggest_disagrees": "Disagrees",
   "frame_suggest_master": "Master or processed",
+  "frame_suggest_accept": "Accept",
+  "frame_suggest_accept_type": "Accept {type}",
+  "frame_suggest_accept_preselected": "Accept preselected",
+  "frame_suggest_decline": "Decline",
   "session_typed_at_import": "Typed at import",
   "session_filter": "Filter",
   "session_camera": "Camera",
@@ -1923,6 +1928,26 @@
   "activity_reminder_sending": "Sending",
   "activity_reminder_submitted": "Sent to the system",
   "activity_transfer": "Transfer",
+  "activity_regroup": "Regroup",
+  "activity_regroup_move": "{from} → {to} · {count} ({frames})",
+  "activity_regroup_detail": [
+    {
+      "declarations": [
+        "input count",
+        "input moved",
+        "input from",
+        "input to",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{moved} frame moved · {from} → {to} sessions",
+        "countPlural=*": "{moved} frames moved · {from} → {to} sessions"
+      }
+    }
+  ],
   "storage_sha256": "SHA-256",
   "storage_scan_again": "Scan again",
   "storage_scan": "Scan for duplicates",
@@ -6204,22 +6229,28 @@
     }
   ],
   "session_open_pending": "Open pending changes",
-  "duplicates_badge": [
+  "sessions_empty_duplicates": "No session has duplicate copies",
+  "sessions_column_duplicates": "Duplicates",
+  "sessions_duplicates_cell": [
     {
       "declarations": [
         "input count",
+        "input size",
         "local countPlural = count: plural"
       ],
       "selectors": [
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{count} duplicate copy",
-        "countPlural=*": "{count} duplicate copies"
+        "countPlural=one": "{count} copy · {size}",
+        "countPlural=*": "{count} copies · {size}"
       }
     }
   ],
-  "sessions_empty_duplicates": "No session has duplicate copies",
+  "duplicates_review_page": "Duplicates review",
+  "duplicates_column_location": "Location",
+  "duplicates_column_path": "Path",
+  "duplicates_column_size": "Size",
   "sessions_confirm_suggestions": "Confirm suggestions",
   "sessions_confirm_calibration_title": [
     {
@@ -6776,8 +6807,47 @@
   "calibration_choices_lights_night": "Lights' night",
   "calibration_choices_apart": "Apart",
   "calibration_choices_rotation_delta": "Rotation difference",
+  "calibration_choices_cautions": "Why only suggested",
+  "calibration_caution_unknown": "Not settled by either side: {checks}",
+  "calibration_caution_outside_days": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Outside the {count}-day window",
+        "countPlural=*": "Outside the {count}-day window"
+      }
+    }
+  ],
+  "calibration_caution_outside_nights": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Outside the {count}-night window",
+        "countPlural=*": "Outside the {count}-night window"
+      }
+    }
+  ],
+  "calibration_caution_age_unknown": "Capture date unknown",
+  "calibration_caution_rotation": "Rotation differs by {degrees}°",
+  "calibration_caution_unavailable": "A file can't be read now",
+  "calibration_caution_tie": "Another source ranks the same",
+  "calibration_better_match": "Better match available",
   "calibration_choices_no_match": "No match found yet",
   "calibration_choices_offer_suggested": "{source} (needs confirming)",
+  "calibration_choices_review_title": "Pin {source} for {kind}?",
+  "calibration_choices_review_changed": "The warnings changed while this was open. Check them, then Confirm again.",
   "calibration_choices_evidence_of": "Evidence for {name}",
   "calibration_choices_none_suggested": "No suggestions",
   "calibration_choices_set_no_action": "No calibration",

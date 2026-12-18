@@ -2,7 +2,7 @@
  * S11 Sessions (LIB-FR-16 to LIB-FR-18): the Library's light sessions,
  * newest night first, as `library_list_sessions` lists them. The Status
  * facet picks one of the library's own filters (Needs a Target, Not in any
- * Project, Needs calibration, Trashed), each counted by
+ * Project, Needs calibration, Duplicates, Trashed), each counted by
  * `library_session_filter_counts` where the library counts it; the search
  * narrows the rows read. `?filter=` and `?issues=with-issues` (the
  * status-bar counters' link) set them from a link.
@@ -43,9 +43,10 @@ import { pendingSessionIds } from "./pending-work"
 import { allSessionsQuery, dashboardQuery, filterCountsQuery, lastScanQuery, locationsQuery, SESSION_PAGE, type SessionFilter, sessionQuery, sessionsQuery, trashedAssetsQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 import { useSessionDetail } from "./session-dock"
+import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
 
 /** The Status facet's values, as `?filter=` carries them. */
-const FILTERS = { "needs-target": "needs_target", "not-in-project": "not_in_any_project", "needs-calibration": "needs_calibration", trashed: "trashed" } as const satisfies Record<string, SessionFilter>
+const FILTERS = { "needs-target": "needs_target", "not-in-project": "not_in_any_project", "needs-calibration": "needs_calibration", duplicates: "duplicates", trashed: "trashed" } as const satisfies Record<string, SessionFilter>
 /** Needs review is the queue the library's per-session admission builds (review-queue.ts); the other filters are the library's own. */
 type FilterParam = keyof typeof FILTERS | "needs-review" | "all"
 
@@ -65,6 +66,8 @@ function filterLabel(m: Messages, filter: FilterParam): string {
       return m.sessions_filter_not_in_project()
     case "needs-calibration":
       return m.sessions_filter_needs_calibration()
+    case "duplicates":
+      return m.sessions_filter_duplicates()
     case "trashed":
       return m.status_trashed()
   }
@@ -82,6 +85,8 @@ function emptyTitle(m: Messages, filter: FilterParam): string {
       return m.sessions_empty_not_in_project()
     case "needs-calibration":
       return m.sessions_empty_needs_calibration()
+    case "duplicates":
+      return m.sessions_empty_duplicates()
     case "trashed":
       return m.sessions_empty_trashed()
   }
@@ -118,8 +123,9 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const sessionFilter = filter === "all" || filter === "needs-review" ? null : FILTERS[filter]
   const pending = String(search.pending) === "1"
   // Trashed lists frames (LIB-FR-18), not sessions: the sessions read is left off there.
-  // Pending work counts every session, so its list reads every page, not the first 500.
-  const sessions = useQuery({ ...(pending ? allSessionsQuery(sessionFilter) : sessionsQuery(sessionFilter)), enabled: filter !== "trashed" })
+  // Pending work counts every session, and the Duplicates facet counts the whole library (LIB-FR-22), so those lists read every page, not the first 500.
+  const everySession = pending || filter === "duplicates"
+  const sessions = useQuery({ ...(everySession ? allSessionsQuery(sessionFilter) : sessionsQuery(sessionFilter)), enabled: filter !== "trashed" })
   const trashed = useQuery({ ...trashedAssetsQuery(), enabled: filter === "trashed" })
   const queue = useReviewQueue(useQueryClient(), filter === "needs-review")
   const counts = useQuery(filterCountsQuery())
@@ -169,7 +175,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
     const c = counts.data
     if (f === "needs-review") return filter === "needs-review" && !queue.pending && !queue.error ? queue.ids.length : undefined
     if (!c) return undefined
-    return f === "needs-target" ? c.needsTarget : f === "not-in-project" ? c.notInAnyProject : f === "needs-calibration" ? c.needsCalibration : undefined
+    return f === "needs-target" ? c.needsTarget : f === "not-in-project" ? c.notInAnyProject : f === "needs-calibration" ? c.needsCalibration : f === "duplicates" ? c.duplicates : undefined
   }
   const facets: Facet[] = [
     {
@@ -177,7 +183,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
       label: m.sessions_facet_status(),
       kind: "single",
       value: filter === "all" ? "" : filter,
-      options: (["needs-review", "needs-target", "not-in-project", "needs-calibration", "trashed"] as const).map((f) => ({ value: f, label: filterLabel(m, f), count: count(f) })),
+      options: (["needs-review", "needs-target", "not-in-project", "needs-calibration", "duplicates", "trashed"] as const).map((f) => ({ value: f, label: filterLabel(m, f), count: count(f) })),
     },
     issuesFacet(m, (sessions.data ?? []).map(issuesOf), issueFilter),
   ]
@@ -190,6 +196,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
     { id: "filter", header: m.run_field_filter(), sortValue: (s) => keyParts(s.session.key).filter, cell: (s) => keyParts(s.session.key).filter ?? "–" },
     { id: "exposure", header: m.run_field_exposure(), align: "right", sortValue: (s) => keyParts(s.session.key).exposure, cell: (s) => (keyParts(s.session.key).exposure !== null ? formatExposure(keyParts(s.session.key).exposure!) : "–") },
     { id: "frames", header: m.sessions_column_frames(), align: "right", sortValue: (s) => s.captureCount, cell: (s) => formatCount(s.captureCount) },
+    { id: "duplicates", header: m.sessions_column_duplicates(), align: "right", sortValue: (s) => s.duplicates?.copies ?? 0, cell: (s) => <DuplicatesBadge summary={s} /> },
     { id: "location", header: m.home_column_location(), truncate: true, sortValue: (s) => namesOf(s).join(", "), cell: (s) => namesOf(s).join(", ") || "–" },
     {
       id: "availability",
@@ -275,7 +282,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
       title={m.nav_sessions()}
       notice={latest === "cleanup" ? (cleanupNotice ?? reportNotice) : (reportNotice ?? cleanupNotice)}
       actions={[{ id: "library-cleanup", label: m.library_cleanup_title(), opensDialog: true, run: () => setCleaning(true) }]}
-      summary={(filter === "needs-review" ? !queue.pending : sessions.data) ? [!pending && listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed }), ...scope].join(" · ") : undefined}
+      summary={(filter === "needs-review" ? !queue.pending : sessions.data) ? [!everySession && listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed }), ...scope].join(" · ") : undefined}
       table={{
         label: m.sessions_table_label({ filter: filterLabel(m, filter) }),
         rows,
