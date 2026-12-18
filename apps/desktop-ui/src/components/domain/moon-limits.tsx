@@ -19,6 +19,7 @@ import { useCallback, useRef, useState } from "react"
 import type { ActionResult, Band, LibraryFailure, LibraryPlanCriteria, PlanMoonAvoidance } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { NumberField } from "@/components/app/fields"
+import { TipText } from "@/components/app/tips"
 import { type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -92,8 +93,8 @@ export function MoonLimitsDialog({ record, open, onOpenChange, save }: MoonLimit
         <thead>
           <tr className="text-left">
             <th scope="col" className="font-medium">{m.tonight_filter()}</th>
-            <th scope="col" className="font-medium">{m.fields_label_unit({ label: m.tonight_curve_separation(), unit: m.criteria_unit_degrees() })}</th>
-            <th scope="col" className="font-medium">{m.fields_label_unit({ label: m.tonight_curve_width(), unit: m.tonight_curve_days_unit() })}</th>
+            <th scope="col" className="font-medium"><TipText text={m.fields_label_unit({ label: m.tonight_curve_separation(), unit: m.criteria_unit_degrees() })} tip={m.moon_limits_separation_tip()} /></th>
+            <th scope="col" className="font-medium"><TipText text={m.fields_label_unit({ label: m.tonight_curve_width(), unit: m.tonight_curve_days_unit() })} tip={m.moon_limits_width_tip()} /></th>
           </tr>
         </thead>
         <tbody>

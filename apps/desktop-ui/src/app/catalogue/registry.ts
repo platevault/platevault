@@ -92,6 +92,7 @@ export const CATALOGUE: CatalogueEntry[] = [
       "TextAreaField",
       "FieldGroup",
       "NumberField",
+      "DateField",
       "SliderField",
       "Slider",
       "SelectField",
@@ -140,7 +141,7 @@ export const CATALOGUE: CatalogueEntry[] = [
   { id: "palette", components: ["CommandPalette", "PaletteTrigger"], Entry: PaletteCatalogue },
   { id: "walk", components: ["CoachWalk"], Entry: WalkCatalogue },
   { id: "workspace", components: ["Workspace"], Entry: WorkspaceCatalogue },
-  { id: "glyph-tips", components: ["Lock", "InfoTip"], Entry: GlyphTipsCatalogue },
+  { id: "glyph-tips", components: ["Lock", "InfoTip", "TipText"], Entry: GlyphTipsCatalogue },
   {
     id: "primitives",
     components: [
