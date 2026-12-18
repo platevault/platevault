@@ -1,0 +1,651 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! STO-IMP-FR-06: a digest shown in an Import preview stands only while the
+//! source's availability epoch is the one it was read under. A pure reference
+//! model says what the user must see after each operation; generated
+//! sequences of up to six operations on two sources check the library
+//! against it.
+#![cfg(unix)]
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use parking_lot::{Condvar, Mutex};
+use platevault_core::import::ImportCheck;
+use platevault_core::library::Library;
+use platevault_core::*;
+use uuid::Uuid;
+
+const CHECK: ImportCheck = ImportCheck {
+    settle_interval: Duration::from_millis(20),
+    between_checks: None,
+    after_hash: Some(pause_seam),
+};
+
+const SOURCES: usize = 2;
+const FILE: &str = "light_001.fits";
+
+// ── Reference model ──────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Preview {
+    A,
+    B,
+}
+
+/// One operation on one source. A pass is a Check again of preview A (or its
+/// first preview when A has none yet) held right after it hashes the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Op {
+    /// The share drops and the file is rewritten, size and mtime kept, while
+    /// it is gone: only a read of the bytes can tell.
+    Disconnect,
+    Reconnect,
+    /// Check again on a preview.
+    Reread(Preview),
+    /// Read a preview, making it first when there is none.
+    View(Preview),
+    PassStart,
+    PassEnd,
+}
+
+type Step = (usize, Op);
+
+/// What the user is shown for the file after an operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seen {
+    /// The digest of this version of the file's bytes.
+    Digest(u32),
+    /// Held: the preview reads the file again before it can be started.
+    Held,
+    Unavailable,
+    Conflict,
+    /// A pass is paused after its hash.
+    Paused,
+    Nothing,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ModelPreview {
+    /// The version hashed and the epoch it was read under.
+    digest: (u32, u64),
+    revision: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ModelPass {
+    Paused { creating: bool, hashed: u32, start: u64, revision: u64 },
+    Done(Seen),
+}
+
+#[derive(Clone, Debug, Default)]
+struct ModelSource {
+    unmounted: bool,
+    version: u32,
+    /// The last observation: `None` before the first one, else whether the
+    /// folder was there.
+    seen: Option<bool>,
+    epoch: u64,
+    previews: [Option<ModelPreview>; 2],
+    pass: Option<ModelPass>,
+}
+
+impl ModelSource {
+    /// A look at the folder: the epoch moves when it is gone or back since
+    /// the last look. A loss nothing looks at moves nothing, so a rewrite
+    /// during it keeps the digest: matching stats are all there is to see.
+    fn observe(&mut self) {
+        let there = !self.unmounted;
+        match self.seen {
+            Some(last) if last != there => self.epoch += 1,
+            _ => {}
+        }
+        self.seen = Some(there);
+    }
+
+    fn admits(&self, read_epoch: u64) -> bool {
+        self.seen == Some(true) && read_epoch == self.epoch
+    }
+
+    fn shown(&self, preview: ModelPreview) -> Seen {
+        if self.admits(preview.digest.1) {
+            Seen::Digest(preview.digest.0)
+        } else {
+            Seen::Held
+        }
+    }
+
+    fn creating_a(&self) -> bool {
+        matches!(self.pass, Some(ModelPass::Paused { creating: true, .. }))
+    }
+
+    fn enabled(&self) -> Vec<Op> {
+        let mut ops = vec![if self.unmounted { Op::Reconnect } else { Op::Disconnect }];
+        if !self.creating_a() {
+            ops.push(Op::View(Preview::A));
+        }
+        ops.push(Op::View(Preview::B));
+        for preview in [Preview::A, Preview::B] {
+            if self.previews[preview as usize].is_some() {
+                ops.push(Op::Reread(preview));
+            }
+        }
+        ops.push(if self.pass.is_some() { Op::PassEnd } else { Op::PassStart });
+        ops
+    }
+
+    fn apply(&mut self, op: Op) -> Seen {
+        match op {
+            Op::Disconnect => {
+                self.unmounted = true;
+                self.version += 1;
+                Seen::Nothing
+            }
+            Op::Reconnect => {
+                self.unmounted = false;
+                Seen::Nothing
+            }
+            Op::View(preview) => {
+                self.observe();
+                match self.previews[preview as usize] {
+                    Some(existing) => self.shown(existing),
+                    None if self.unmounted => Seen::Unavailable,
+                    None => {
+                        let made = ModelPreview { digest: (self.version, self.epoch), revision: 1 };
+                        self.previews[preview as usize] = Some(made);
+                        Seen::Digest(self.version)
+                    }
+                }
+            }
+            Op::Reread(preview) => {
+                self.observe();
+                if self.unmounted {
+                    return Seen::Unavailable;
+                }
+                let index = preview as usize;
+                let mut existing = self.previews[index].expect("generated on a preview");
+                if !self.admits(existing.digest.1) {
+                    existing.digest = (self.version, self.epoch);
+                }
+                existing.revision += 1;
+                self.previews[index] = Some(existing);
+                self.shown(existing)
+            }
+            Op::PassStart => {
+                self.observe();
+                let existing = self.previews[0];
+                let done = if self.unmounted {
+                    Some(Seen::Unavailable)
+                } else {
+                    match existing {
+                        Some(mut kept) if self.admits(kept.digest.1) => {
+                            kept.revision += 1;
+                            self.previews[0] = Some(kept);
+                            Some(Seen::Digest(kept.digest.0))
+                        }
+                        _ => None,
+                    }
+                };
+                self.pass = Some(match done {
+                    Some(seen) => ModelPass::Done(seen),
+                    None => ModelPass::Paused {
+                        creating: existing.is_none(),
+                        hashed: self.version,
+                        start: self.epoch,
+                        revision: existing.map_or(0, |kept| kept.revision),
+                    },
+                });
+                if done.is_some() {
+                    Seen::Nothing
+                } else {
+                    Seen::Paused
+                }
+            }
+            Op::PassEnd => match self.pass.take().expect("generated on a pass") {
+                ModelPass::Done(seen) => seen,
+                ModelPass::Paused { creating, mut hashed, mut start, revision } => {
+                    self.observe();
+                    if self.epoch != start && !self.unmounted {
+                        // The epoch moved under the pass: it reads again.
+                        hashed = self.version;
+                        start = self.epoch;
+                    }
+                    let written = ModelPreview { digest: (hashed, start), revision: revision + 1 };
+                    if !creating && self.previews[0].is_some_and(|now| now.revision != revision) {
+                        return Seen::Conflict;
+                    }
+                    self.previews[0] = Some(written);
+                    self.shown(written)
+                }
+            },
+        }
+    }
+}
+
+/// What the user must see after each step.
+fn model(steps: &[Step]) -> Option<Vec<Seen>> {
+    let mut sources: [ModelSource; SOURCES] = Default::default();
+    let mut seen = Vec::with_capacity(steps.len());
+    for &(source, op) in steps {
+        if !sources[source].enabled().contains(&op) {
+            return None;
+        }
+        seen.push(sources[source].apply(op));
+    }
+    Some(seen)
+}
+
+/// Seeded splitmix64, so every run generates the same sequences.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.next() % n as u64).unwrap()
+    }
+}
+
+/// A random walk over the operations the model allows at each step. The
+/// source mostly stays from one step to the next and long walks are favoured,
+/// so a loss, its observation and a read of the same source line up.
+fn generate(rng: &mut Rng) -> Vec<Step> {
+    let mut sources: [ModelSource; SOURCES] = Default::default();
+    let length = 1 + rng.below(6).max(rng.below(6));
+    let mut source = rng.below(SOURCES);
+    (0..length)
+        .map(|_| {
+            if rng.below(5) == 0 {
+                source = rng.below(SOURCES);
+            }
+            let ops = sources[source].enabled();
+            let op = ops[rng.below(ops.len())];
+            sources[source].apply(op);
+            (source, op)
+        })
+        .collect()
+}
+
+// ── The library under the same steps ─────────────────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    Armed,
+    Paused,
+    Released,
+}
+
+/// Per source root, whether its next hash pauses the pass that made it.
+static GATES: Mutex<BTreeMap<PathBuf, Gate>> = Mutex::new(BTreeMap::new());
+static TURN: Condvar = Condvar::new();
+
+fn pause_seam(root: &Path) {
+    // The seam runs on a runtime worker: hand the worker's queue to another
+    // thread while the pass waits for its turn.
+    tokio::task::block_in_place(|| wait_for_turn(root));
+}
+
+fn wait_for_turn(root: &Path) {
+    let mut gates = GATES.lock();
+    if gates.get(root) != Some(&Gate::Armed) {
+        return;
+    }
+    gates.insert(root.to_path_buf(), Gate::Paused);
+    TURN.notify_all();
+    let started = Instant::now();
+    while gates.get(root) == Some(&Gate::Paused) && started.elapsed() < Duration::from_secs(60) {
+        TURN.wait_for(&mut gates, Duration::from_secs(1));
+    }
+    gates.remove(root);
+}
+
+fn gate(root: &Path) -> Option<Gate> {
+    GATES.lock().get(root).copied()
+}
+
+type Pass = tokio::task::JoinHandle<Result<ImportOperation, LibraryError>>;
+
+struct Source {
+    card: PathBuf,
+    unmounted: PathBuf,
+    /// Digest of each version of the file's bytes.
+    digests: Vec<String>,
+    previews: [Option<Uuid>; 2],
+    pass: Option<(bool, Pass)>,
+}
+
+struct World {
+    _temp: tempfile::TempDir,
+    library: Arc<Library>,
+    sources: Vec<Source>,
+}
+
+/// Change the last byte and restore the modification time; each rewrite
+/// gives bytes no earlier version had.
+fn rewrite_keeping_size_and_mtime(path: &Path) {
+    let modified = fs::metadata(path).unwrap().modified().unwrap();
+    let mut bytes = fs::read(path).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] = bytes[last].wrapping_add(1);
+    fs::write(path, &bytes).unwrap();
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
+}
+
+fn root_error(error: &LibraryError) -> &LibraryError {
+    match error {
+        LibraryError::Context { error, .. } => root_error(error),
+        other => other,
+    }
+}
+
+impl World {
+    async fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let library = Library::open(&temp.path().join("catalog.sqlite"), None).await.unwrap();
+        for (name, role) in
+            [("Captures", LocationRole::Captures), ("Calibration", LocationRole::Calibration)]
+        {
+            let folder = temp.path().join("Astro-T7").join(name);
+            fs::create_dir_all(&folder).unwrap();
+            library
+                .register_location(NativePath::from_path(&folder), format!("Astro-T7/{name}"), role)
+                .await
+                .unwrap();
+        }
+        let sources = (0..SOURCES)
+            .map(|index| {
+                let card = temp.path().join(format!("share-{index}")).join("card");
+                fs::create_dir_all(&card).unwrap();
+                let start = format!("'2026-04-1{index}T22:00:00'");
+                support::fits(
+                    &card.join(FILE),
+                    &[
+                        ("IMAGETYP", "'LIGHT'"),
+                        ("OBJECT", "'NGC7000'"),
+                        ("FILTER", "'Ha'"),
+                        ("EXPTIME", "300"),
+                        ("DATE-OBS", start.as_str()),
+                        ("INSTRUME", "'ZWO ASI2600MM Pro'"),
+                    ],
+                )
+                .unwrap();
+                let digests = vec![support::digest(&card.join(FILE))];
+                let unmounted = card.with_file_name("card (unmounted)");
+                Source { card, unmounted, digests, previews: [None, None], pass: None }
+            })
+            .collect();
+        Self { _temp: temp, library, sources }
+    }
+
+    fn seen(&self, source: usize, result: Result<ImportOperation, LibraryError>) -> Seen {
+        match result {
+            Ok(operation) => {
+                let file = operation
+                    .items
+                    .iter()
+                    .find(|item| item.relative_path == NativePath::from_path(Path::new(FILE)))
+                    .expect("the file is in the preview");
+                if file.block == Some(ImportBlock::SourceMissing) {
+                    return Seen::Held;
+                }
+                let digest = file.sha256.as_deref().expect("a shown file has a digest");
+                let version = self.sources[source]
+                    .digests
+                    .iter()
+                    .position(|known| known == digest)
+                    .expect("a digest of some version");
+                Seen::Digest(u32::try_from(version).unwrap())
+            }
+            Err(error) => match root_error(&error) {
+                LibraryError::SourceUnavailable(_) => Seen::Unavailable,
+                LibraryError::Conflict { .. } => Seen::Conflict,
+                other => panic!("unexpected error {other:?}"),
+            },
+        }
+    }
+
+    async fn revision(&self, id: Uuid) -> u64 {
+        self.library.catalog().import_record(id).await.unwrap().revision
+    }
+
+    async fn create(library: &Library, card: &Path) -> Result<ImportOperation, LibraryError> {
+        library
+            .preview_import(ImportSourceSpec::Folder { path: NativePath::from_path(card) }, CHECK)
+            .await
+    }
+
+    async fn apply(&mut self, source: usize, op: Op) -> Seen {
+        let library = Arc::clone(&self.library);
+        match op {
+            Op::Disconnect => {
+                let at = &mut self.sources[source];
+                fs::rename(&at.card, &at.unmounted).unwrap();
+                rewrite_keeping_size_and_mtime(&at.unmounted.join(FILE));
+                at.digests.push(support::digest(&at.unmounted.join(FILE)));
+                Seen::Nothing
+            }
+            Op::Reconnect => {
+                let at = &self.sources[source];
+                fs::rename(&at.unmounted, &at.card).unwrap();
+                Seen::Nothing
+            }
+            Op::View(preview) => {
+                let result = match self.sources[source].previews[preview as usize] {
+                    Some(id) => library.import_operation(id).await,
+                    None => Self::create(&library, &self.sources[source].card).await,
+                };
+                if let Ok(made) = &result {
+                    self.sources[source].previews[preview as usize] = Some(made.id);
+                }
+                self.seen(source, result)
+            }
+            Op::Reread(preview) => {
+                let id = self.sources[source].previews[preview as usize].unwrap();
+                let revision = self.revision(id).await;
+                let result = library.recheck_import(id, revision, CHECK).await;
+                self.seen(source, result)
+            }
+            Op::PassStart => self.pass_start(source).await,
+            Op::PassEnd => {
+                let card = self.sources[source].card.clone();
+                let (creating, pass) = self.sources[source].pass.take().unwrap();
+                if gate(&card) == Some(Gate::Paused) {
+                    GATES.lock().insert(card.clone(), Gate::Released);
+                    TURN.notify_all();
+                }
+                let result = pass.await.unwrap();
+                GATES.lock().remove(&card);
+                if creating {
+                    if let Ok(made) = &result {
+                        self.sources[source].previews[0] = Some(made.id);
+                    }
+                }
+                self.seen(source, result)
+            }
+        }
+    }
+
+    async fn pass_start(&mut self, source: usize) -> Seen {
+        let library = Arc::clone(&self.library);
+        let card = self.sources[source].card.clone();
+        let existing = self.sources[source].previews[0];
+        let revision = match existing {
+            Some(id) => Some(self.revision(id).await),
+            None => None,
+        };
+        GATES.lock().insert(card.clone(), Gate::Armed);
+        let root = card.clone();
+        let pass: Pass = tokio::spawn(async move {
+            match (existing, revision) {
+                (Some(id), Some(revision)) => library.recheck_import(id, revision, CHECK).await,
+                _ => Self::create(&library, &root).await,
+            }
+        });
+        let started = Instant::now();
+        while gate(&card) != Some(Gate::Paused) && !pass.is_finished() {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "the pass neither paused nor ended"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let paused = gate(&card) == Some(Gate::Paused);
+        if !paused {
+            GATES.lock().remove(&card);
+        }
+        self.sources[source].pass = Some((existing.is_none(), pass));
+        if paused {
+            Seen::Paused
+        } else {
+            Seen::Nothing
+        }
+    }
+
+    /// Release a pass still paused, so no task outlives the world.
+    async fn finish(mut self) {
+        for source in 0..SOURCES {
+            if self.sources[source].pass.is_some() {
+                let _ = self.apply(source, Op::PassEnd).await;
+            }
+        }
+    }
+}
+
+/// The library's outcome of each step.
+async fn run(steps: &[Step]) -> Vec<Seen> {
+    let mut world = World::new().await;
+    let mut seen = Vec::with_capacity(steps.len());
+    for &(source, op) in steps {
+        seen.push(world.apply(source, op).await);
+    }
+    world.finish().await;
+    seen
+}
+
+/// Whether the library and the model disagree on `steps`.
+async fn differs(steps: &[Step]) -> Option<(Vec<Seen>, Vec<Seen>)> {
+    let expected = model(steps)?;
+    let actual = run(steps).await;
+    (actual != expected).then_some((expected, actual))
+}
+
+/// Drop steps one at a time while the disagreement stays.
+async fn shrink(mut steps: Vec<Step>) -> Vec<Step> {
+    let mut index = 0;
+    while index < steps.len() {
+        let mut shorter = steps.clone();
+        shorter.remove(index);
+        if differs(&shorter).await.is_some() {
+            steps = shorter;
+        } else {
+            index += 1;
+        }
+    }
+    steps
+}
+
+fn cases() -> usize {
+    std::env::var("PV_EPOCH_CASES").ok().and_then(|cases| cases.parse().ok()).unwrap_or(400)
+}
+
+/// STO-IMP-FR-06: generated sequences of up to six operations on two sources
+/// show what the model says, step for step. Four sequences run at a time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn generated_sequences_match_the_epoch_model() {
+    let mut rng = Rng(0x2407_0004);
+    let generated: Vec<Vec<Step>> = (0..cases()).map(|_| generate(&mut rng)).collect();
+    let started = Instant::now();
+    let mut failures = Vec::new();
+    for (index, chunk) in generated.chunks(4).enumerate() {
+        if index % 10 == 0 {
+            eprintln!("epoch model: {} sequences after {:?}", index * 4, started.elapsed());
+        }
+        let mut runs = Vec::with_capacity(chunk.len());
+        for steps in chunk {
+            let run = steps.clone();
+            runs.push((steps, tokio::spawn(async move { differs(&run).await })));
+        }
+        for (steps, handle) in runs {
+            match handle.await {
+                Ok(Some(_)) => failures.push(steps.clone()),
+                Ok(None) => {}
+                Err(error) => panic!("the library panicked on {steps:?}: {error}"),
+            }
+        }
+    }
+    let ran = generated.len();
+    eprintln!("epoch model: {ran} sequences in {:?}, {} differ", started.elapsed(), failures.len());
+    for steps in &failures {
+        eprintln!("epoch model: differs on {steps:?}");
+    }
+    if let Some(first) = failures.into_iter().min_by_key(Vec::len) {
+        let shrunk = shrink(first).await;
+        let (expected, actual) = differs(&shrunk).await.expect("still differs");
+        panic!(
+            "the library differs from the model on {shrunk:?}\n model:   {expected:?}\n library: {actual:?}"
+        );
+    }
+}
+
+/// Review r3 of #2407, finding 1: a second loss seen while a reread is in
+/// flight; the pass ends after the remount and reads again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r3_probe_second_loss_during_a_reread_rereads() {
+    use Op::*;
+    let steps = [
+        (0, View(Preview::A)),
+        (0, Disconnect),
+        (0, View(Preview::A)),
+        (0, Reconnect),
+        (0, PassStart),
+        (0, Disconnect),
+        (0, Reread(Preview::A)),
+        (0, Reconnect),
+        (0, PassEnd),
+    ];
+    let expected = model(&steps).unwrap();
+    assert_eq!(expected[8], Seen::Digest(2), "the model reads the bytes now");
+    assert_eq!(run(&steps).await, expected);
+}
+
+/// Review r3 of #2407, finding 2: a loss seen through one preview holds its
+/// sibling of the same source too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r3_probe_sibling_preview_rereads_after_a_loss_seen_by_another() {
+    use Op::*;
+    let steps = [
+        (0, View(Preview::A)),
+        (0, View(Preview::B)),
+        (0, Disconnect),
+        (0, Reread(Preview::A)),
+        (0, Reconnect),
+        (0, Reread(Preview::B)),
+    ];
+    let expected = model(&steps).unwrap();
+    assert_eq!(expected[5], Seen::Digest(1), "the model reads the bytes now");
+    assert_eq!(run(&steps).await, expected);
+}
+
+/// The model's control: a loss nothing looked at moves no epoch, so matching
+/// stats keep the digest, on the library as in the model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unseen_loss_keeps_the_digest_as_the_model_says() {
+    use Op::*;
+    let steps = [(0, View(Preview::A)), (0, Disconnect), (0, Reconnect), (0, View(Preview::A))];
+    let expected = model(&steps).unwrap();
+    assert_eq!(expected[3], Seen::Digest(0));
+    assert_eq!(run(&steps).await, expected);
+}

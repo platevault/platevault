@@ -2398,8 +2398,11 @@ async fn the_catalog_start_refuses_a_saved_answer_whose_camera_was_deleted() {
     library.catalog().delete_camera(a.id, a.revision).await.unwrap();
     let rechecked = library.recheck_import(chosen.id, chosen.revision, CHECK).await.unwrap();
 
-    let start =
-        library.catalog().start_import(rechecked.id, rechecked.revision, ImportMode::Move).await;
+    let epoch = library.catalog().import_record(rechecked.id).await.unwrap().items[0].read_epoch;
+    let start = library
+        .catalog()
+        .start_import(rechecked.id, rechecked.revision, epoch.unwrap(), ImportMode::Move)
+        .await;
     match start {
         Err(LibraryError::InvalidField { field, message }) => {
             assert_eq!(field.as_str(), "cameraChoice", "{message}");

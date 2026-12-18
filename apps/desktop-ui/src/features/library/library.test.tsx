@@ -432,7 +432,7 @@ describe("Import", () => {
     await waitFor(() => expect(screen.queryByText(line(1, 5760))).toBeNull())
   })
 
-  it("reads the import again when Check again finds the source offline, so the next Check again names the moved revision (STO-IMP-FR-06)", async () => {
+  it("reads the import again when Check again finds the source offline, and the next Check again names the revision it read (STO-IMP-FR-06)", async () => {
     let reads = 0
     const rechecks: unknown[] = []
     mockIPC((command, args) => {

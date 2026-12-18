@@ -579,11 +579,31 @@ pub struct ImportItemRecord {
     /// bytes is another asset.
     #[serde(default)]
     pub indexed_asset: Option<Uuid>,
-    /// The source was seen gone after this evidence was kept (STO-IMP-FR-06): it
-    /// stands only once a read after the remount gives the file's digest.
-    /// Matching stats never stand in for that read.
+    /// The availability epoch of the source this evidence was read under
+    /// (STO-IMP-FR-06, [`SourceEpoch`]). The evidence stands only while that
+    /// epoch is current and the source is there; matching stats never stand
+    /// in for a read after the epoch moved.
     #[serde(default)]
-    pub held_for_read: bool,
+    pub read_epoch: Option<u64>,
+}
+
+/// How often the folder at an import source path was seen to change
+/// (STO-IMP-FR-06): the epoch moves each time an observation finds it gone,
+/// back, or another folder. Every preview of the path shares it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceEpoch {
+    pub epoch: u64,
+    /// Whether the latest observation found a folder there.
+    pub available: bool,
+}
+
+impl SourceEpoch {
+    /// Whether evidence read under `read_epoch` still stands.
+    #[must_use]
+    pub fn admits(self, read_epoch: Option<u64>) -> bool {
+        self.available && read_epoch == Some(self.epoch)
+    }
 }
 
 /// The location chosen for a role that has several.

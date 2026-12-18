@@ -127,7 +127,7 @@ export async function homeWrite<T>(client: QueryClient, write: () => Promise<Act
 export async function importWrite<T>(client: QueryClient, importId: string, write: () => Promise<ActionResult<T>>): Promise<ActionResult<T>> {
   const result = await write()
   // A Start refused on a camera answer means the cameras changed since the review loaded: read it again.
-  // A source found offline holds the kept files for a read, so the preview moved: read it again.
+  // A source found offline moved its availability epoch, so the preview now holds its kept files: read it again.
   const stale = (e: { code: string; field?: unknown }) => e.code === "conflict" || e.code === "source_unavailable" || (e.code === "invalid_input" && e.field === "cameraChoice")
   if (result.ok || (result.failure.source === "library" && stale(result.failure.error)))
     await Promise.all([client.invalidateQueries({ queryKey: importQuery(importId).queryKey }), client.invalidateQueries({ queryKey: libraryKey("importList") })])

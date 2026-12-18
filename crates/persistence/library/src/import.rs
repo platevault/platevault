@@ -17,8 +17,8 @@ use platevault_model::{
     ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportKindChoice, ImportMode,
     ImportRecord, ImportRepinOptIn, ImportRig, ImportState, ImportTargetChoice, IssueKind,
     ItemReason, LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
-    ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SplitLimits,
-    StorageRef, UnknownFilter,
+    ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SourceEpoch,
+    SplitLimits, StorageRef, UnknownFilter,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -33,7 +33,6 @@ use super::{
 /// The item fields kept in the `detail` column.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(clippy::struct_excessive_bools)] // a stored mirror of independent item flags
 struct StoredDetail {
     relative_path: NativePath,
     size_bytes: u64,
@@ -70,7 +69,7 @@ struct StoredDetail {
     #[serde(default)]
     indexed_asset: Option<Uuid>,
     #[serde(default)]
-    held_for_read: bool,
+    read_epoch: Option<u64>,
 }
 
 impl Catalog {
@@ -110,6 +109,59 @@ impl Catalog {
             load_source(conn, id).await?
         });
         Ok(source)
+    }
+
+    /// Record what the folder at import source `path` is now: `seen` is its
+    /// identity, `None` while nothing can be read there. The path's epoch
+    /// moves when that differs from the folder seen last (STO-IMP-FR-06); the
+    /// first observation of a path starts it at 0.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn observe_import_source(
+        &self,
+        path: &NativePath,
+        seen: Option<&FileIdentity>,
+    ) -> Result<SourceEpoch> {
+        let seen_json = seen.map(to_json).transpose()?;
+        let epoch = write_txn!(self, |conn| {
+            let row =
+                sqlx::query("SELECT epoch, identity FROM import_source_epochs WHERE path = ?1")
+                    .bind(path_key(path))
+                    .fetch_optional(&mut *conn)
+                    .await?;
+            let epoch = match row {
+                None => 0,
+                Some(row) => {
+                    let epoch = u64::try_from(row.try_get::<i64, _>("epoch")?).unwrap_or(0);
+                    let last: Option<FileIdentity> = row
+                        .try_get::<Option<String>, _>("identity")?
+                        .map(|text| from_json(&text))
+                        .transpose()?;
+                    let same = match (seen, &last) {
+                        (Some(seen), Some(last)) => seen.is_recorded(last),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if same {
+                        return Ok(SourceEpoch { epoch, available: seen.is_some() });
+                    }
+                    epoch + 1
+                }
+            };
+            sqlx::query(
+                "INSERT INTO import_source_epochs (path, epoch, identity) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT (path) DO UPDATE SET epoch = excluded.epoch, \
+                 identity = excluded.identity",
+            )
+            .bind(path_key(path))
+            .bind(i64::try_from(epoch).unwrap_or(i64::MAX))
+            .bind(&seen_json)
+            .execute(&mut *conn)
+            .await?;
+            SourceEpoch { epoch, available: seen.is_some() }
+        });
+        Ok(epoch)
     }
 
     /// Every saved source, by name.
@@ -222,15 +274,20 @@ impl Catalog {
     }
 
     /// Replace a preview's source identity, choices and items (a recheck
-    /// observes the source again and may add files).
+    /// observes the source again and may add files). With `read_epoch`, the
+    /// write also needs that availability epoch of the source to be current
+    /// (STO-IMP-FR-06).
     ///
     /// # Errors
-    /// `Conflict` for a stale `expected` revision; `InvalidInput` once the
-    /// import has started or for items not numbered `0..n`.
+    /// `Conflict` for a stale `expected` revision or a moved epoch;
+    /// `InvalidInput` once the import has started or for items not numbered
+    /// `0..n`.
+    #[allow(clippy::too_many_arguments)] // one write of a preview's whole state
     pub async fn revise_import(
         &self,
         id: Uuid,
         expected: Revision,
+        read_epoch: Option<u64>,
         source_identity: &FileIdentity,
         choices: &[ImportChoice],
         split_override: Option<&SplitLimits>,
@@ -244,6 +301,9 @@ impl Catalog {
             let (state, current) = operation_head(conn, id).await?;
             if current != expected {
                 return Err(conflict(id, current));
+            }
+            if let Some(read_epoch) = read_epoch {
+                require_epoch(conn, id, current, read_epoch, false).await?;
             }
             if state != ImportState::Previewed {
                 return Err(LibraryError::InvalidInput(
@@ -274,16 +334,20 @@ impl Catalog {
     }
 
     /// Start a previewed import: record its mode and approve exactly its
-    /// Ready items, which become Pending. Nothing on disk changes.
+    /// Ready items, which become Pending. Nothing on disk changes. Every Ready
+    /// item's evidence must have been read under `read_epoch`, the source's
+    /// current availability epoch, with the source there (STO-IMP-FR-06).
     ///
     /// # Errors
-    /// `Conflict` for a stale `expected` revision; `InvalidInput` once started
+    /// `Conflict` for a stale `expected` revision, a moved epoch or a Ready
+    /// item read under another; `InvalidInput` once started
     /// or when no item is Ready; `InvalidField` on `cameraChoice`, naming the
     /// files, when a Ready item still needs a camera answer.
     pub async fn start_import(
         &self,
         id: Uuid,
         expected: Revision,
+        read_epoch: u64,
         mode: ImportMode,
     ) -> Result<ImportRecord> {
         let record = write_txn!(self, |conn| {
@@ -293,6 +357,18 @@ impl Catalog {
             }
             if state != ImportState::Previewed {
                 return Err(LibraryError::InvalidInput("this import has already started".into()));
+            }
+            require_epoch(conn, id, current, read_epoch, true).await?;
+            let unread: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM import_items WHERE op_id = ?1 AND phase = 'ready' \
+                 AND coalesce(json_extract(detail, '$.readEpoch') <> ?2, 1)",
+            )
+            .bind(id.to_string())
+            .bind(i64::try_from(read_epoch).unwrap_or(i64::MAX))
+            .fetch_one(&mut *conn)
+            .await?;
+            if unread > 0 {
+                return Err(conflict(id, current));
             }
             settle_cameras(conn, id).await?;
             let approved = sqlx::query(
@@ -605,6 +681,36 @@ async fn operation_head(conn: &mut SqliteConnection, id: Uuid) -> Result<(Import
     Ok((from_text(&row.try_get::<String, _>("state")?)?, revision(row.try_get("revision")?)?))
 }
 
+/// Refuse a write of import `id` unless `read_epoch` is its source path's
+/// current availability epoch (STO-IMP-FR-06): a loss or return observed
+/// since moved the epoch. With `available`, the source must also have been
+/// there when last seen.
+async fn require_epoch(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    current: Revision,
+    read_epoch: u64,
+    available: bool,
+) -> Result<()> {
+    let row = sqlx::query(
+        "SELECT e.epoch, e.identity IS NOT NULL AS available FROM import_operations o \
+         JOIN import_source_epochs e ON e.path = o.source_path WHERE o.id = ?1",
+    )
+    .bind(id.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let admitted = row.is_some_and(|row| {
+        let epoch = row.try_get::<i64, _>("epoch").ok().and_then(|epoch| u64::try_from(epoch).ok());
+        epoch == Some(read_epoch)
+            && (!available || row.try_get::<bool, _>("available").unwrap_or(false))
+    });
+    if admitted {
+        Ok(())
+    } else {
+        Err(conflict(id, current))
+    }
+}
+
 /// Refuse Start, in its own transaction, while a Ready file still needs a
 /// camera answer against the cameras now (LIB-FR-26): several cameras of its
 /// model and none chosen, or a chosen camera since deleted or no longer of
@@ -680,7 +786,7 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         metadata: record.metadata.clone(),
         written: record.written.clone(),
         indexed_asset: record.indexed_asset,
-        held_for_read: record.held_for_read,
+        read_epoch: record.read_epoch,
     }
 }
 
@@ -894,7 +1000,7 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
         storage,
         written: detail.written,
         indexed_asset: detail.indexed_asset,
-        held_for_read: detail.held_for_read,
+        read_epoch: detail.read_epoch,
     })
 }
 
