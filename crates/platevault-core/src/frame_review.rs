@@ -811,6 +811,14 @@ impl Shared {
         None
     }
 
+    /// The read hashed the bytes: bind that proof so the committed record
+    /// reads valid. A failure only leaves the frame to be measured again.
+    async fn bind_digest(&self, record: &MeasurementRecord) {
+        if let Err(error) = self.catalog.bind_measured_digest(record).await {
+            tracing::warn!(%error, asset = %record.asset_id, "measured digest not bound");
+        }
+    }
+
     /// Measure one frame and settle it with its record, or with an issue for
     /// a source that could not be read. Abandons the frame without a write
     /// once the run is stopping.
@@ -837,7 +845,9 @@ impl Shared {
                     outcome,
                     measured_at: now()?,
                 };
-                self.catalog.record_measurement(run, &record).await?
+                let settled = self.catalog.record_measurement(run, &record).await?;
+                self.bind_digest(&record).await;
+                settled
             }
             Err(error) => {
                 let code = error.code();

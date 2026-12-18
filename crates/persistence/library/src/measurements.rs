@@ -26,7 +26,8 @@ use uuid::Uuid;
 
 use super::{
     conflict, fingerprint_matches, from_json, from_text, json_ids, load_asset, load_assets,
-    load_location, now, parse_uuid, revision, to_json, to_text, Catalog, Result, MAX_PAGE,
+    load_location, now, parse_uuid, require_unchanged_contained, revision, to_json, to_text,
+    Catalog, Result, SourceRoot, MAX_PAGE,
 };
 
 /// The stable codes of issues the catalog records itself.
@@ -301,6 +302,58 @@ impl Catalog {
             load_run(conn, run).await?
         });
         Ok(run)
+    }
+
+    /// Bind the digest of a committed measurement to its asset when the asset
+    /// holds none, so the record reads Valid (PIX-FR-01). The measurement read
+    /// hashed every byte it decoded through the contained, handle-checked open;
+    /// that is a completed hash of the asset's current bytes. Nothing is bound
+    /// when the record is not the committed record of its asset, the asset holds
+    /// a digest or a pending rehash, its fingerprint changed since, or its
+    /// source no longer matches the fingerprint. Returns whether a digest was
+    /// bound. The only write outside the measurement tables.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown asset or location; `PersistenceFailure`.
+    pub async fn bind_measured_digest(&self, record: &MeasurementRecord) -> Result<bool> {
+        let Some(sha256) = record.basis.sha256() else {
+            return Ok(false);
+        };
+        Ok(write_txn!(self, |conn| {
+            let committed: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM measurement_records WHERE id = ?1 AND asset_id = ?2 \
+                 AND content_sha256 = ?3",
+            )
+            .bind(record.id.to_string())
+            .bind(record.asset_id.to_string())
+            .bind(sha256)
+            .fetch_optional(&mut *conn)
+            .await?;
+            let asset = load_asset(conn, record.asset_id).await?;
+            if committed.is_none()
+                || asset.fingerprint.content_sha256.is_some()
+                || asset.verification_pending
+                || asset.availability == Availability::Retired
+                || !fingerprint_matches(&asset.fingerprint, &record.basis.fingerprint)
+            {
+                return Ok(false);
+            }
+            let root = SourceRoot::new(load_location(conn, asset.location_id).await?)?;
+            require_unchanged_contained(
+                &root,
+                &asset.relative_path.relative_path()?,
+                &asset.fingerprint,
+            )?;
+            let mut fingerprint = asset.fingerprint.clone();
+            fingerprint.content_sha256 = Some(sha256.to_owned());
+            sqlx::query("UPDATE assets SET fingerprint = ?1, last_verified_at = ?2 WHERE id = ?3")
+                .bind(to_json(&fingerprint)?)
+                .bind(now()?)
+                .bind(asset.id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            true
+        }))
     }
 
     /// Settle one queued frame with an issue: a source that was offline,

@@ -916,6 +916,45 @@ async fn earlier_records_stay_history_per_content_digest_and_read_valid_when_byt
     assert_eq!(records[0].validity, RecordValidity::Stale, "equal stats never read valid");
 }
 
+/// A measurement's own hash binds to an asset that holds no digest, so the
+/// record reads valid with no rehash. Nothing binds for a record that was
+/// never committed, for another digest, or while a rehash is pending.
+#[tokio::test]
+async fn a_committed_measurement_binds_its_digest_to_an_unhashed_asset_once() {
+    let mut ix = indexed().await;
+    let id = [ix.assets[0].id];
+    assert_eq!(ix.assets[0].fingerprint.content_sha256, None);
+    let run = ix.catalog.begin_measurement_run(&method(), &id, 0).await.unwrap();
+    let sha = sha_of(&ix.path(0));
+    let measured = record(&ix.assets[0], run.operation_id, 1, &sha, false);
+    assert!(
+        !ix.catalog.bind_measured_digest(&measured).await.unwrap(),
+        "a record that is not committed binds nothing"
+    );
+    ix.catalog.record_measurement(run.operation_id, &measured).await.unwrap();
+    ix.catalog.finish_measurement_run(run.operation_id, RunState::Completed).await.unwrap();
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].validity, RecordValidity::Stale, "recording alone proves nothing");
+
+    assert!(ix.catalog.bind_measured_digest(&measured).await.unwrap());
+    ix.refresh().await;
+    assert_eq!(ix.assets[0].fingerprint.content_sha256.as_deref(), Some(sha.as_str()));
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].validity, RecordValidity::Valid);
+    assert!(
+        !ix.catalog.bind_measured_digest(&measured).await.unwrap(),
+        "an asset that holds a digest keeps it"
+    );
+
+    // A pending rehash binds nothing: the stored digest may be of earlier bytes.
+    let pending = [ix.assets[1].id];
+    let run = ix.catalog.begin_measurement_run(&method(), &pending, 0).await.unwrap();
+    let other = record(&ix.assets[1], run.operation_id, 1, &sha_of(&ix.path(1)), false);
+    ix.catalog.record_measurement(run.operation_id, &other).await.unwrap();
+    set_pending(&ix, pending[0], true).await;
+    assert!(!ix.catalog.bind_measured_digest(&other).await.unwrap());
+}
+
 /// Mark `asset` rehash pending, as a rehash run does, keeping its digest.
 async fn set_pending(ix: &Indexed, asset: Uuid, pending: bool) {
     let url = format!("sqlite://{}", ix.fx.db.display());

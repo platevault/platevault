@@ -178,6 +178,21 @@ async fn settled_frame(progress: &mut broadcast::Receiver<MeasurementProgress>, 
     .expect("a frame must settle");
 }
 
+/// Drop the digest and verification time from every record in `value`: a
+/// measurement binds the digest it hashed to an asset that held none
+/// (PIX-FR-01), and no other field of the library may change.
+fn strip_bound_digest(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            fields.remove("contentSha256");
+            fields.remove("lastVerifiedAt");
+            fields.values_mut().for_each(strip_bound_digest);
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(strip_bound_digest),
+        _ => {}
+    }
+}
+
 /// A library over one generated root, with the SHA-256 of every file.
 struct Indexed {
     temp: tempfile::TempDir,
@@ -263,10 +278,11 @@ impl Indexed {
     }
 
     /// Every asset and session record with quality, decisions, memberships
-    /// and associations.
+    /// and associations, less the digest a measurement binds.
     async fn library_state(&self) -> serde_json::Value {
         let catalog = self.library().catalog();
-        let assets = catalog.location_assets(self.location).await.unwrap();
+        let assets =
+            serde_json::to_value(catalog.location_assets(self.location).await.unwrap()).unwrap();
         let query = SessionQuery { include_superseded: true, ..SessionQuery::default() };
         let mut sessions = Vec::new();
         for summary in catalog.list_sessions(&query).await.unwrap() {
@@ -276,7 +292,9 @@ impl Indexed {
             detail["summary"].as_object_mut().unwrap().remove("measurements");
             sessions.push(detail);
         }
-        serde_json::json!({ "assets": assets, "sessions": sessions })
+        let mut state = serde_json::json!({ "assets": assets, "sessions": sessions });
+        strip_bound_digest(&mut state);
+        state
     }
 
     async fn measure_all(&self) -> MeasurementRun {
