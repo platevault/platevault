@@ -66,7 +66,7 @@ async fn a_version_32_catalog_upgrades_to_the_footprint_only_admission_trigger()
 
     // A second open changes nothing.
     Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
-    assert_eq!(version_and_trigger(&fx.db).await, (38, upgraded));
+    assert_eq!(version_and_trigger(&fx.db).await, (39, upgraded));
 }
 
 /// Version 33 also stores a Target's angular size: a saved extent reads back

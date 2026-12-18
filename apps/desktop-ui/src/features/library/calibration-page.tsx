@@ -160,7 +160,7 @@ function MasterDetail({ master, names }: { master: Master; names: ReadonlyMap<st
       id: `assign-${row.id}`,
       label: m.calibration_assign(),
       unavailable: undefined,
-      run: () => homeWrite(client, () => library.calibrationReassign(row.id, master.kind, { form: "master", masterId: input.masterId, revision: input.revision }, admission.calibration.generation)),
+      run: () => homeWrite(client, () => library.calibrationReassign(row.id, master.kind, { form: "master", masterId: input.masterId, revision: input.revision }, admission.calibration.generation, [])),
     }
   }
   return (

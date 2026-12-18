@@ -334,20 +334,6 @@ impl World {
         (queue, counts.needs_calibration)
     }
 
-    /// The flat pin state of `session`.
-    async fn flat_of(&self, session: Uuid) -> PinState {
-        let status = self.catalog().session_calibration(session, InventoryProbe::default());
-        status.await.unwrap().calibration.flat
-    }
-
-    /// The light sessions waiting in Needs calibration, and their filter count.
-    async fn waiting(&self) -> (Vec<SessionNeeds>, u64) {
-        let catalog = self.catalog();
-        let queue = catalog.needs_calibration(InventoryProbe::default()).await.unwrap();
-        let counts = catalog.session_filter_counts(InventoryProbe::default()).await.unwrap();
-        (queue, counts.needs_calibration)
-    }
-
     async fn confirm_rig(&self) {
         let session = self.light().await;
         self.catalog().confirm_equipment(&[expected_session(&session)], self.rig.id).await.unwrap();
@@ -862,12 +848,12 @@ async fn removing_a_pin_leaves_the_kind_unassigned_and_the_history_keeps_each_pi
     let right = world.raw_set(CLOSER_DARKS[0]).await;
     let first = world
         .library
-        .reassign_calibration(light, InputKind::Dark, wrong, seen.generation)
+        .reassign_calibration(light, InputKind::Dark, wrong, seen.generation, None)
         .await
         .unwrap();
     let replaced = world
         .library
-        .reassign_calibration(light, InputKind::Dark, right, first.generation)
+        .reassign_calibration(light, InputKind::Dark, right, first.generation, None)
         .await
         .unwrap();
     assert_eq!(pinned(&replaced.dark), Some((right, PinOrigin::Reassigned)));
@@ -926,7 +912,7 @@ async fn a_version_38_history_gains_the_actor_and_keeps_each_saved_row() {
     let wrong = world.raw_set(DARKS[0]).await;
     let pinned_once = world
         .library
-        .reassign_calibration(light, InputKind::Dark, wrong, seen.generation)
+        .reassign_calibration(light, InputKind::Dark, wrong, seen.generation, None)
         .await
         .unwrap();
 
