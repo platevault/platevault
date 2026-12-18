@@ -397,8 +397,9 @@ pub struct ErrorResponse {
     pub retry: RetryAction,
     /// A `conflict`'s current revision.
     pub current_revision: Option<Revision>,
-    /// The records that superseded a `conflict`'s record; a boxed slice, so
-    /// the response stays below the workspace's `large-error-threshold`.
+    /// The records that superseded a `conflict`'s record.
+    // A boxed slice, so the response stays below the workspace's
+    // `large-error-threshold`.
     pub successors: Box<[Uuid]>,
     /// The selected window a `conflict` found missing from the windows
     /// recomputed at its site; the key names the Target and the site. Boxed,
