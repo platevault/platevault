@@ -38,6 +38,12 @@
 #                   are idle by design; on merge_group and push they run, and the
 #                   gate fails unless each one the change needs succeeded. Any
 #                   other value, or none, fails.
+#   QUEUE_COVERED   needs.changes.outputs.queue_covered. 'true' only on a push whose
+#                   exact SHA already passed in the merge queue: the jobs that seed
+#                   no cache (ui-e2e, ui-e2e-desktop-ui, frontend-workspace-tests)
+#                   may then be skipped, never failed or cancelled. Empty or
+#                   'false' means they are needed as usual. Any other value, or
+#                   'true' on another event, fails.
 # Exit: 0 pass, 1 fail, 2 bad input.
 set -euo pipefail
 
@@ -50,11 +56,24 @@ SCRIPTS="${SCRIPTS:-}"
 SPEC_CONTRACTS="${SPEC_CONTRACTS:-}"
 ALL_FILES="${ALL_FILES:-}"
 EVENT="${EVENT:-}"
+QUEUE_COVERED="${QUEUE_COVERED:-false}"
 case "$EVENT" in
   pull_request) HEAVY=false ;;
   merge_group | push) HEAVY=true ;;
   *)
     echo "::error::EVENT is '$EVENT', expected pull_request, merge_group or push. Refusing to guess which jobs are heavy."
+    exit 1 ;;
+esac
+
+case "$QUEUE_COVERED" in
+  false) ;;
+  true)
+    if [ "$EVENT" != push ]; then
+      echo "::error::QUEUE_COVERED is true on a '$EVENT' run; only a push can be covered by a queue run."
+      exit 1
+    fi ;;
+  *)
+    echo "::error::QUEUE_COVERED is '$QUEUE_COVERED', expected true or false. Running everything is the safe reading, so the gate refuses to guess."
     exit 1 ;;
 esac
 
@@ -70,8 +89,12 @@ expected() {
       [ "$RUST" != true ] && { [ "$FRONTEND" = true ] || [ "$SPEC_CONTRACTS" = true ]; } ;;
     frontend-lint | frontend-typecheck)
       [ "$FRONTEND" = true ] ;;
-    frontend-tests | frontend-workspace-tests | ui-e2e | ui-e2e-desktop-ui)
+    frontend-tests)
       [ "$FRONTEND" = true ] && [ "$HEAVY" = true ] ;;
+    frontend-workspace-tests | ui-e2e | ui-e2e-desktop-ui)
+      # A push covered by a queue run on the same SHA skips these three: they seed
+      # no cache. `${QUEUE_COVERED:-}` because the drift test sources this function alone.
+      [ "$FRONTEND" = true ] && [ "$HEAVY" = true ] && [ "${QUEUE_COVERED:-}" != true ] ;;
     release-scripts)
       # Actions `contains()` ignores case, and this must decide exactly as the job's
       # own `if:` does, so both sides are lowercased before matching.
