@@ -6,20 +6,27 @@
  * library last recorded it, an interrupted one included. Nothing here is
  * made up: a row is one of those records.
  *
- * The library keeps no history of refusals and failed saves yet, so the
- * page names that gap instead of listing any.
+ * The Activity store's refusals, failed saves and committed settings edits
+ * (`activity_list_operations`, kinds `refusal`, `failed_save`,
+ * `settings_edit`) list beside them with their outcome, subject id and
+ * actor. Each read asks for its newest ACTIVITY_PAGE rows; the list searches,
+ * narrows to a date range, pages and exports those rows, and names the cut
+ * when a read came back full. Export waits until every read its rows come
+ * from has settled with success, a refresh included (J13 S5, S6, S10, S11).
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useSearch } from "@tanstack/react-router"
-import { useEffect, useRef } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useRefreshOnEvent } from "@/api/events"
-import { type ActivityOperation, type AdoptionOperation_Serialize, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type ReminderDelivery_Serialize, library, SCAN_PROGRESS_EVENT, type NativePathWire, type ScanOperation } from "@/api/ipc"
+import { type ActivityOperation, type AdoptionOperation_Serialize, library, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type NativePathWire, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
 import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column, StepLink } from "@/components/app/contracts"
 import { DateText } from "@/components/app/data"
+import { DateField } from "@/components/app/fields"
 import { useFollowLink } from "@/components/app/links"
-import { StatusBadge, type StatusValue } from "@/components/app/status"
+import { libraryCodeMessage } from "@/components/app/run-result"
+import { StatusBadge, type StatusValue, statusMeta } from "@/components/app/status"
 import { ListPage } from "@/components/templates/list-page"
 import { formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -37,6 +44,10 @@ interface Entry {
   outcomeText?: string
   /** Per-item counts of an archive or transfer, empty for the rest. */
   detail?: string
+  /** What an Activity store row affected: its kind and id (FR-133). */
+  entity?: string
+  /** Who performed an Activity store row. */
+  actor?: string
   startedAt: string | null
   finishedAt: string | null
   /** A scan a restart stopped: Retry rescans its stopped scope, which holds every incomplete one (FR-039). */
@@ -81,6 +92,41 @@ function reminderEntries(m: Messages, deliveries: ReminderDelivery_Serialize[]):
   }))
 }
 
+/** The actions the Activity store records, in the reader's language; an action this build does not know shows as recorded. */
+const RECORD_ACTION: Record<string, (m: Messages) => string> = {
+  naming_save: (m) => m.activity_action_naming_save(),
+  naming_restore_defaults: (m) => m.activity_action_naming_restore_defaults(),
+  lookup_provider_save: (m) => m.activity_action_lookup_provider_save(),
+  project_close: (m) => m.stepflow_close_project(),
+}
+const SUBJECT_KIND: Record<string, (m: Messages) => string> = {
+  settings: (m) => m.nav_settings(),
+  project: (m) => m.activity_destination_project(),
+}
+const ACTOR: Record<NonNullable<ActivityOperation["actor"]>, (m: Messages) => string> = {
+  user: (m) => m.activity_actor_user(),
+  system: (m) => m.activity_actor_system(),
+}
+const named = (labels: Record<string, (m: Messages) => string>, m: Messages, key: string) => (Object.hasOwn(labels, key) ? labels[key]!(m) : key)
+
+/** The refusals, failed saves and settings edits of the common feed, each with what it did to its subject, which subject and who did it. */
+function recordEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
+  return feed
+    .filter((op) => op.kind === "refusal" || op.kind === "failed_save" || op.kind === "settings_edit")
+    .map((op) => ({
+      id: `record:${op.id}`,
+      what: m.settings_joined({ first: op.action ? named(RECORD_ACTION, m, op.action) : "–", second: op.subject?.label || "–" }),
+      outcome: null,
+      outcomeText: op.kind === "settings_edit" ? m.activity_applied() : op.kind === "refusal" ? m.activity_refused() : m.status_failed(),
+      // A refusal stores its error's code; it reads as the message the failed action showed.
+      detail: op.change ? m.activity_change({ before: op.change.before, after: op.change.after }) : op.reasons.map((reason) => libraryCodeMessage(m, reason) ?? reason).join("; ") || undefined,
+      entity: op.subject ? m.settings_joined({ first: named(SUBJECT_KIND, m, op.subject.kind), second: op.subject.id ?? "–" }) : undefined,
+      actor: op.actor ? ACTOR[op.actor](m) : undefined,
+      startedAt: op.startedAt,
+      finishedAt: op.settledAt,
+    }))
+}
+
 /** Every listed operation as one entry, newest first. */
 export function activityEntries(
   m: Messages,
@@ -93,6 +139,7 @@ export function activityEntries(
 ): Entry[] {
   const entries: Entry[] = [
     ...archiveEntries(m, feed),
+    ...recordEntries(m, feed),
     ...reminderEntries(m, deliveries),
     ...scans.map((s): Entry => {
       const what = m.op_index_title_one({ name: names.get(s.locationId) ?? "–" })
@@ -108,11 +155,44 @@ export function activityEntries(
   return entries.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""))
 }
 
+const PAGE_ROWS = 50
+
+const outcomeLabel = (e: Entry) => e.outcomeText ?? (e.outcome ? statusMeta("operation", e.outcome).label : "")
+
+/** Local midnight that starts `date` (`YYYY-MM-DD`), in ms; `days` later moves it whole calendar days, so a clock change never shifts it by an hour. */
+const dayStart = (date: string, days = 0) => {
+  const [year, month, day] = date.split("-").map(Number)
+  return new Date(year!, month! - 1, day! + days).getTime()
+}
+
+/** The entries whose text holds `query` (any case) and that started on or after the day `from` and before the local midnight after the day `to` (local dates, `YYYY-MM-DD`; empty for no bound). */
+export function filterEntries(rows: Entry[], query: string, from: string, to: string): Entry[] {
+  const needle = query.trim().toLowerCase()
+  const since = from ? dayStart(from) : null
+  const until = to ? dayStart(to, 1) : null
+  return rows.filter((e) => {
+    const at = e.startedAt ? Date.parse(e.startedAt) : Number.NaN
+    if ((since !== null || until !== null) && Number.isNaN(at)) return false
+    if ((since !== null && at < since) || (until !== null && at >= until)) return false
+    return needle === "" || [e.what, outcomeLabel(e), e.detail ?? "", e.entity ?? "", e.actor ?? ""].some((text) => text.toLowerCase().includes(needle))
+  })
+}
+
+const csvCell = (text: string) => `"${text.replaceAll('"', '""')}"`
+
+/** The rows as CSV, one line per entry, headers first. */
+export function entriesCsv(m: Messages, rows: Entry[]): string {
+  const lines = [[m.activity_what(), m.activity_outcome(), m.activity_detail(), m.activity_entity(), m.activity_actor(), m.activity_when()], ...rows.map((e) => [e.what, outcomeLabel(e), e.detail ?? "", e.entity ?? "", e.actor ?? "", e.startedAt ?? ""])]
+  return `${lines.map((line) => line.map(csvCell).join(",")).join("\r\n")}\r\n`
+}
+
 function columns(m: Messages): Column<Entry>[] {
   return [
     { id: "what", header: m.activity_what(), rowHeader: true, truncate: true, sortValue: (e) => e.what, cell: (e) => e.what },
     { id: "outcome", header: m.activity_outcome(), sortValue: (e) => e.outcome ?? e.outcomeText ?? null, cell: (e) => (e.outcome ? <StatusBadge kind="operation" value={e.outcome} /> : e.outcomeText) },
     { id: "detail", header: m.activity_detail(), truncate: true, sortValue: (e) => e.detail ?? null, cell: (e) => e.detail ?? "–" },
+    { id: "entity", header: m.activity_entity(), truncate: true, hideable: true, sortValue: (e) => e.entity ?? null, cell: (e) => e.entity ?? "–" },
+    { id: "actor", header: m.activity_actor(), sortValue: (e) => e.actor ?? null, cell: (e) => e.actor ?? "–" },
     { id: "when", header: m.activity_when(), truncateMin: "date", sortValue: (e) => e.startedAt, cell: (e) => (e.startedAt ? <DateText at={e.startedAt} /> : "–") },
     { id: "finished", header: m.status_finished(), truncateMin: "date", sortValue: (e) => e.finishedAt, cell: (e) => (e.finishedAt ? <DateText at={e.finishedAt} /> : "–") },
   ]
@@ -157,25 +237,52 @@ export function ActivityPage() {
   const dashboard = useQuery({ ...dashboardQuery(), enabled: runningOnly })
   const reads = runningOnly ? [dashboard] : [scans, runs, adoptions, locations, feed, running, reminders]
   const failed = reads.find((read) => read.isError)
+  // Export writes every row the filters match, so it waits until every read its rows come from has settled with success:
+  // a refresh still in flight could still fail, and the CSV would mix fresh rows with stale ones. The running poll adds no rows.
+  const complete = (runningOnly ? [dashboard] : [scans, runs, adoptions, locations, feed, reminders]).every((read) => read.isSuccess && !read.isFetching)
   const names = new Map((locations.data ?? []).map((l) => [l.location.id, l.location.name]))
   const rows: Entry[] = runningOnly
     ? (dashboard.data?.runningWork ?? []).filter((w) => w.kind !== "import").map((w) => ({ id: jobId(w), what: workTitle(m, w), outcome: "running" as const, startedAt: ("startedAt" in w ? w.startedAt : null) ?? null, finishedAt: null }))
     : scans.data && runs.data && adoptions.data ? activityEntries(m, scans.data, runs.data, adoptions.data, names, feed.data, reminders.data?.deliveries) : []
-  const full = [scans.data, runs.data, adoptions.data].some((list) => (list?.length ?? 0) >= ACTIVITY_PAGE)
+  // A read that came back full holds only its newest rows: the list says so rather than passing them off as the whole history.
+  const full = !runningOnly && [scans.data, runs.data, adoptions.data, feed.data, reminders.data?.deliveries].some((list) => (list?.length ?? 0) >= ACTIVITY_PAGE)
+  const [query, setQuery] = useState("")
+  const [from, setFrom] = useState("")
+  const [to, setTo] = useState("")
+  const [page, setPage] = useState(0)
+  const shown = useMemo(() => filterEntries(rows, query, from, to), [rows, query, from, to])
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE_ROWS))
+  const at = Math.min(page, pages - 1)
+  const first = at * PAGE_ROWS
+  const pageRange = m.activity_page_range({ from: formatCount(Math.min(first + 1, shown.length)), to: formatCount(Math.min(first + PAGE_ROWS, shown.length)), total: formatCount(shown.length) })
+  const exportBlocked = failed ? readError(m, failed.error) : !complete ? m.common_loading() : shown.length === 0 ? m.activity_empty_operations() : null
   return (
     <ListPage
       title={m.nav_activity()}
-      summary={m.activity_entry_count({ count: rows.length, n: formatCount(rows.length) })}
+      summary={m.activity_entry_count({ count: shown.length, n: formatCount(shown.length) })}
       notice={full ? { tone: "info", title: m.settings_gap_refusals_paged({ n: formatCount(ACTIVITY_PAGE) }) } : undefined}
+      context={
+        <>
+          <DateField label={m.activity_range_from()} value={from} onChange={(value) => { setFrom(value); setPage(0) }} />
+          <DateField label={m.activity_range_to()} value={to} onChange={(value) => { setTo(value); setPage(0) }} />
+        </>
+      }
+      actions={[
+        { id: "activity-export", label: m.activity_export(), run: () => library.activityExport("activity.csv", entriesCsv(m, shown)), unavailable: exportBlocked ? { action: m.activity_export(), reason: exportBlocked, blockers: [] } : undefined },
+        { id: "activity-previous", label: m.activity_previous(), run: () => setPage(at - 1), unavailable: at === 0 ? { action: m.activity_previous(), reason: pageRange, blockers: [] } : undefined },
+        { id: "activity-next", label: m.activity_next(), run: () => setPage(at + 1), unavailable: at >= pages - 1 ? { action: m.activity_next(), reason: pageRange, blockers: [] } : undefined },
+      ]}
       table={{
         label: m.activity_caption(),
-        rows,
+        rows: shown.slice(first, first + PAGE_ROWS),
         columns: columns(m),
         getRowId: (e) => e.id,
         rowLabel: (e) => e.what,
         primaryRowAction: retry,
         rowActions: (e) => (e.open ? [{ id: "open", label: m.verb_open(), run: () => follow(e.open as StepLink) }] : []),
-        toolbar: {},
+        toolbar: {
+          search: { label: m.activity_search(), value: query, onChange: (value) => { setQuery(value); setPage(0) } },
+        },
         loading: !failed && rows.length === 0 && reads.some((read) => read.isPending),
         error: failed ? { message: readError(m, failed.error), onRetry: () => reads.forEach((read) => void read.refetch()) } : undefined,
         empty: m.activity_empty_operations(),

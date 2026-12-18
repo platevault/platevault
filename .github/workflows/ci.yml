@@ -1068,8 +1068,8 @@ jobs:
       - name: J42 keyboard driver (desktop-ui)
         working-directory: apps/desktop-ui
         run: |
-          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts --list
-          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts
+          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts e2e/targets-guidance-link.spec.ts --list
+          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts e2e/targets-guidance-link.spec.ts
       # Rendered census budgets at 1440, 1280 and 1280 with browser zoom over every
       # production route (scripts/census.mjs PRODUCTION_ROUTES; baseline in
       # apps/desktop-ui/scripts/census-budget-baseline.json), each over the mock

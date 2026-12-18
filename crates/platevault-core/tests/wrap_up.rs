@@ -943,6 +943,91 @@ async fn clean_up_review_blocks_a_copy_it_can_never_prove() {
     assert_eq!((view.movable, view.blocked), (review.entries.len() - 1, 1), "{view:#?}");
 }
 
+/// STO-AC-04: a copy whose original no longer verifies holds the last good
+/// bytes, so review holds it back with why and never ticks it. Exactly one
+/// row is blocked, with `KeptCopyUnproven`.
+async fn assert_one_copy_held_back(world: &World) -> String {
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
+    let held: Vec<_> = review
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry.action, CleanUpAction::Blocked { .. }))
+        .collect();
+    assert_eq!(held.len(), 1, "{review:#?}");
+    let CleanUpAction::Blocked { reason } = &held[0].action else { unreachable!() };
+    assert_eq!(reason.code, ReasonCode::KeptCopyUnproven, "{reason:#?}");
+    assert!(!held[0].preselected, "a copy holding the last good bytes is never ticked");
+    let view = &review.locations[0];
+    assert_eq!((view.movable, view.blocked), (review.entries.len() - 1, 1), "{view:#?}");
+    reason.detail.clone()
+}
+
+/// STO-AC-04: with every original intact, every copy is offered.
+#[tokio::test]
+async fn clean_up_review_offers_every_copy_while_originals_are_unchanged() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
+    assert!(review.entries.iter().all(|entry| entry.action == CleanUpAction::Trash), "{review:#?}");
+}
+
+/// STO-AC-04: a copy whose original was deleted on disk before review holds
+/// the last bytes, so review holds it back with why and never ticks it.
+#[tokio::test]
+async fn clean_up_review_blocks_a_copy_whose_original_is_gone_from_disk() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    fs::remove_file(world.light(OIII[0])).unwrap();
+    assert_one_copy_held_back(&world).await;
+}
+
+/// STO-AC-04: an original whose bytes changed but whose size and
+/// modification time did not is not the original the copy was placed from,
+/// so a size match is not enough: review holds the copy back.
+#[tokio::test]
+async fn clean_up_review_blocks_a_copy_whose_original_changed_at_the_same_size() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let path = world.light(OIII[0]);
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    let size = bytes.len();
+    bytes[size / 2] ^= 0xFF;
+    fs::write(&path, &bytes).unwrap();
+    fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().len(), bytes.len() as u64);
+    assert_one_copy_held_back(&world).await;
+}
+
+/// STO-AC-04: an original review cannot read is unproven, not assumed fine.
+#[cfg(unix)]
+#[tokio::test]
+async fn clean_up_review_blocks_a_copy_whose_original_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let path = world.light(OIII[0]);
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(&path).is_ok() {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        eprintln!("skipped: this user reads a mode 000 file");
+        return;
+    }
+    let detail = assert_one_copy_held_back(&world).await;
+    fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    assert!(detail.contains("could not be verified"), "{detail}");
+}
+
 /// PRJ-FR-15, D-W43: the Trash step moves a row only when it is ticked.
 /// Rejected frames stay while only the `Processing/` row is ticked, and
 /// `Output/` is never offered.

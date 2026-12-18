@@ -150,7 +150,7 @@ fn simbad_tap(request: &str) -> &'static str {
     if request.contains("FROM+ident") {
         "id\n\"PVQ  Simbad  Nebula\"\n"
     } else {
-        "oid\tmain_id\tra\tdec\totype_txt\tV\n9002\t\"PVQ  Simbad  Nebula\"\t300.0\t40.0\t\"HII\"\t12.0\n"
+        "oid\tmain_id\tra\tdec\totype_txt\tV\tgaldim_majaxis\tgaldim_minaxis\tgaldim_angle\n9002\t\"PVQ  Simbad  Nebula\"\t300.0\t40.0\t\"HII\"\t12.0\t\t\t\n"
     }
 }
 

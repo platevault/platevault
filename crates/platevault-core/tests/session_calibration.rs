@@ -1815,7 +1815,7 @@ async fn adding_a_dated_version_moves_no_pin_and_hide_takes_the_whole_master() {
     assert_eq!(darks, [d1, d2], "a dark master takes a dated version too");
     let refused = world.library.add_master_version(d1, warm).await.unwrap_err();
     assert!(
-        matches!(&refused, LibraryError::InvalidInput(message) if message.contains("temperature")),
+        matches!(&refused, LibraryError::MasterRefused { message, .. } if message.contains("temperature")),
         "a dark of another set temperature is a new master: {refused:?}"
     );
 
@@ -1859,7 +1859,7 @@ async fn adding_a_dated_version_moves_no_pin_and_hide_takes_the_whole_master() {
     ] {
         let refused = world.library.add_master_version(master, version).await.unwrap_err();
         assert!(
-            matches!(&refused, LibraryError::InvalidInput(message) if message.contains(reason)),
+            matches!(&refused, LibraryError::MasterRefused { message, .. } if message.contains(reason)),
             "{master} + {version}: {refused:?}"
         );
     }
@@ -1928,7 +1928,7 @@ async fn hide_names_a_project_on_another_version(world: &World, record: &InputRe
     assert_eq!(names, ["Late Ha"], "the confirmation names the Project on another version");
     let refused = world.library.hide_master(record.id()).await.unwrap_err();
     assert!(
-        matches!(&refused, LibraryError::InvalidInput(message) if message.contains("Late Ha")),
+        matches!(&refused, LibraryError::MasterRefused { message, .. } if message.contains("Late Ha")),
         "{refused:?}"
     );
 }
@@ -1976,7 +1976,7 @@ async fn a_version_needs_known_settings_and_one_camera() {
     for (master, version, reason) in [(ids[0], ids[1], "gain"), (ids[2], ids[3], "optical train")] {
         let refused = world.library.add_master_version(master, version).await.unwrap_err();
         assert!(
-            matches!(&refused, LibraryError::InvalidInput(message) if message.contains(reason)),
+            matches!(&refused, LibraryError::MasterRefused { message, .. } if message.contains(reason)),
             "a missing {reason} is unknown, not a match: {refused:?}"
         );
     }
@@ -1999,7 +1999,7 @@ async fn a_version_needs_known_settings_and_one_camera() {
     world.catalog().save_cameras(&[first, twin]).await.unwrap();
     let refused = world.library.add_master_version(ids[4], ids[5]).await.unwrap_err();
     assert!(
-        matches!(&refused, LibraryError::InvalidInput(message) if message.contains("several cameras")),
+        matches!(&refused, LibraryError::MasterRefused { message, .. } if message.contains("several cameras")),
         "two cameras of one model are not one master: {refused:?}"
     );
 }

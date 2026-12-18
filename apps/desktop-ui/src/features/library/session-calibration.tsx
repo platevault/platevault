@@ -119,7 +119,7 @@ async function eachPick(picks: SessionKind[], generation: number, write: Write):
   return last
 }
 
-export function SessionCalibration({ session, admission, label }: { session: LibrarySession_Serialize; admission: SessionAdmission_Serialize; label: string }) {
+export function SessionCalibration({ session, admission, label, tableLabel }: { session: LibrarySession_Serialize; admission: SessionAdmission_Serialize; label: string; tableLabel?: string }) {
   const m = useMessages()
   const client = useQueryClient()
   const sessionId = session.detail.summary.session.id
@@ -156,7 +156,7 @@ export function SessionCalibration({ session, admission, label }: { session: Lib
   return (
     <>
       <CalibrationChoices
-        label={m.nav_calibration()}
+        label={tableLabel ?? m.nav_calibration()}
         rows={rows}
         groupBySession={false}
         changeable={changeable}

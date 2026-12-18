@@ -343,6 +343,16 @@ export const commands = {
 	 */
 	libraryOpenDeveloperSettings: () => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_open_developer_settings")),
 	/**
+	 *  Ask for a `.csv` file in the native save dialog and write `csv` there
+	 *  (Activity export, J13 S5, S11). A canceled dialog writes nothing and
+	 *  answers `false`.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a blank or path-like `file_name`; `SourceUnavailable`
+	 *  when the dialog or the write failed.
+	 */
+	activityExport: (fileName: string, csv: string) => typedError<boolean, ErrorResponse>(__TAURI_INVOKE("activity_export", { fileName, csv })),
+	/**
 	 *  Whether Windows Developer Mode is on, read from the registry without
 	 *  touching any folder (J18 S7a: the check creates, links or moves no file).
 	 *  `None` when the host is not Windows or the setting can't be read. The
@@ -1388,11 +1398,9 @@ export const commands = {
 	 *  `NotFound` for an unknown session; `Conflict` (with successors for a
 	 *  superseded session) for another generation than `expected_generation`;
 	 *  `InvalidInput` for an input of another kind or one a hard check refuses;
-	 *  `SourceUnavailable` when a frame to hash can't be read; `Conflict` when
-	 *  the input's cautions are no longer `cautions`, the ones the user reviewed,
-	 *  so the old pin stays.
+	 *  `SourceUnavailable` when a frame to hash can't be read.
 	 */
-	calibrationReassign: (sessionId: string, kind: InputKind, input: InputRef, expectedGeneration: number, cautions: MatchCaution[]) => typedError<SessionCalibration_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_reassign", { sessionId, kind, input, expectedGeneration, cautions })),
+	calibrationReassign: (sessionId: string, kind: InputKind, input: InputRef, expectedGeneration: number) => typedError<SessionCalibration_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_reassign", { sessionId, kind, input, expectedGeneration })),
 	/**
 	 *  Confirm the session's `kind` suggestion at the calibration generation the
 	 *  user saw: it is pinned as the user confirmed it.
@@ -1436,16 +1444,6 @@ export const commands = {
 	 *  `PersistenceFailure` for an unreadable or corrupt catalog.
 	 */
 	calibrationBetterMatches: () => typedError<BetterMatch_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_better_matches")),
-	/**
-	 *  Every input matching offers one kind of a light session, best first, with
-	 *  its evaluation and cautions (CAL-FR-05): what Reassign offers, the top one
-	 *  included. Read-only; no pin changes.
-	 * 
-	 *  # Errors
-	 *  `NotFound` for an unknown session; `InvalidInput` for one that is not a
-	 *  light session; `PersistenceFailure` for an unreadable catalog.
-	 */
-	calibrationCandidates: (sessionId: string, kind: InputKind) => typedError<MatchOffer_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_candidates", { sessionId, kind })),
 	/**
 	 *  Restore a hidden master: sessions still waiting are matched again; no pin
 	 *  or No choice changes.
@@ -2627,6 +2625,9 @@ export const STARTUP_STATUS_EVENT = "library_startup_status" as const;
 export const STARTUP_STATUS_REQUEST_EVENT = "library_startup_status_request" as const;
 
 /* Types */
+/**  Who performed a recorded action: the user, or the app on its own. */
+export type ActivityActor = "user" | "system";
+
 /**  A committed settings edit's value before and after, each as JSON text. */
 export type ActivityChange = {
 	before: string,
@@ -2671,6 +2672,7 @@ export type ActivityOperation = {
 	subject: ActivitySubject | null,
 	retry: ActivityRetry | null,
 	change: ActivityChange | null,
+	actor: ActivityActor | null,
 };
 
 /**  A refusal or failed save to record. `operation` names what was attempted. */
@@ -5381,6 +5383,11 @@ export type ErrorResponse = {
 	 *  `large-error-threshold`.
 	 */
 	drift: ViewDrift | null,
+	/**
+	 *  Why an `invalid_input` refusal of a master version or Hide refused,
+	 *  and the master it names; boxed like `drift`.
+	 */
+	masterRefusal: MasterRefusal | null,
 	refused: TrashRefusal[],
 };
 
@@ -7872,6 +7879,40 @@ export type MasterProvenance_Serialize = {
 	toolOutput?: ToolOutput_Serialize | null,
 };
 
+/**
+ *  Why a master cannot be added as a version or hidden (CAL-FR-14,
+ *  CAL-FR-16): the stable reason, the id of the master it names and, for
+ *  `used_by_project`, the names of the Projects using it.
+ */
+export type MasterRefusal = {
+	reason: MasterRefusalReason,
+	master: string,
+	projects: string[],
+};
+
+/**  The reason a master version or Hide is refused. */
+export type MasterRefusalReason = 
+/**  A master offered as a version of itself. */
+"self_version" | 
+/**  The record is itself a version of another master. */
+"already_a_version" | 
+/**  The offered master already has versions or belongs to a record. */
+"has_versions" | 
+/**  A hidden master gets no versions and is no version. */
+"hidden" | 
+/**  The offered master holds the bytes of a version already there. */
+"duplicate" | "kind_differs" | "camera_differs" | 
+/**  A flat's filter differs. */
+"channel_differs" | "optical_train_differs" | 
+/**  Binning, sensor size, gain, offset, readout mode or temperature. */
+"settings_differ" | "no_capture_date" | 
+/**  Several cameras of this model; name the camera first. */
+"camera_ambiguous" | 
+/**  Hide of a master that is already hidden. */
+"already_hidden" | 
+/**  Hide of a master a Project uses; `projects` names them. */
+"used_by_project";
+
 /**  Why an offered input is not pinned automatically. */
 export type MatchCaution = 
 /**  Criteria neither side's evidence settles. */
@@ -7908,6 +7949,18 @@ export type MatchOffer_Serialize = {
 	target: PinTarget_Serialize,
 	/**  Empty when every check passed inside the window. */
 	cautions: MatchCaution[],
+};
+
+/**
+ *  One measurement column of a session row: the median over its measured
+ *  frames. `median` `None` is Not measured.
+ */
+export type MeasurementColumn = {
+	median: number | null,
+	/**  Units the frames declared; the most common when they differ. */
+	units: Units | null,
+	/**  Frames that contributed a value. */
+	frames: number,
 };
 
 /**  A stable category for a failed frame measurement. */
@@ -8780,36 +8833,26 @@ export type PinState = PinState_Serialize | PinState_Deserialize;
 /**  One kind's calibration state on a session. */
 export type PinState_Deserialize = 
 /**  Not found, or waiting for calibration to arrive. */
-({ state: "unresolved" }) & { cautions?: never; origin?: never; target?: never } | 
+({ state: "unresolved" }) & { origin?: never; target?: never } | 
 /**
  *  Outside the window, warned or unknown: shown with its evidence until
  *  the user confirms it. Never settled.
  */
-({ state: "suggested"; target: PinTarget_Deserialize; 
-/**
- *  Why matching did not pin it, as offered (CAL-AC-26). Empty on a
- *  suggestion recorded before cautions were kept.
- */
-cautions?: MatchCaution[] }) & { origin?: never } | ({ state: "pinned"; target: PinTarget_Deserialize; origin: PinOrigin }) & { cautions?: never } | 
+({ state: "suggested"; target: PinTarget_Deserialize }) & { origin?: never } | { state: "pinned"; target: PinTarget_Deserialize; origin: PinOrigin } | 
 /**  No darks, No flats or No bias. */
-({ state: "declined"; origin: DeclineOrigin }) & { cautions?: never; target?: never };
+({ state: "declined"; origin: DeclineOrigin }) & { target?: never };
 
 /**  One kind's calibration state on a session. */
 export type PinState_Serialize = 
 /**  Not found, or waiting for calibration to arrive. */
-({ state: "unresolved" }) & { cautions?: never; origin?: never; target?: never } | 
+({ state: "unresolved" }) & { origin?: never; target?: never } | 
 /**
  *  Outside the window, warned or unknown: shown with its evidence until
  *  the user confirms it. Never settled.
  */
-({ state: "suggested"; target: PinTarget_Serialize; 
-/**
- *  Why matching did not pin it, as offered (CAL-AC-26). Empty on a
- *  suggestion recorded before cautions were kept.
- */
-cautions: MatchCaution[] }) & { origin?: never } | ({ state: "pinned"; target: PinTarget_Serialize; origin: PinOrigin }) & { cautions?: never } | 
+({ state: "suggested"; target: PinTarget_Serialize }) & { origin?: never } | { state: "pinned"; target: PinTarget_Serialize; origin: PinOrigin } | 
 /**  No darks, No flats or No bias. */
-({ state: "declined"; origin: DeclineOrigin }) & { cautions?: never; target?: never };
+({ state: "declined"; origin: DeclineOrigin }) & { target?: never };
 
 /**
  *  What a pin or a suggestion names: a raw set or a master version, the
@@ -10144,6 +10187,16 @@ export type Provenance = { source: "seed"; dataset: string } | { source: "user" 
 export type Quality = "unreviewed" | "usable" | "unusable";
 
 /**
+ *  Logical captures of a session in each recorded quality state. A capture
+ *  counts once however many copies it has.
+ */
+export type QualityCounts = {
+	unreviewed: number,
+	usable: number,
+	unusable: number,
+};
+
+/**
  *  The one criterion a quality bar names. A member without the measurement the
  *  criterion needs reads unknown and counts toward no goal (PV-PRJ progress).
  */
@@ -10156,6 +10209,13 @@ export type QualityCriterion =
  *  pixel scale is unknown cannot be judged (PRJ-FR-03).
  */
 { criterion: "max_fwhm_median"; maxArcsec: number | null };
+
+/**  The quality-state facet's counts: sessions holding a capture in each state. */
+export type QualityFacet = {
+	unreviewed: number,
+	usable: number,
+	unusable: number,
+};
 
 /**
  *  The review label of a frame's library quality (PIX-FR-14), in sort
@@ -11272,6 +11332,8 @@ export type SessionBrowseQuery = {
 	status?: SessionFilter | null,
 	rig?: RigFacet | null,
 	withIssues?: boolean,
+	/**  Sessions holding a capture in this quality state (VSEL-FR-05). */
+	quality?: Quality | null,
 	search?: string | null,
 	sort?: SessionSort,
 	group?: SessionGroup,
@@ -11344,6 +11406,7 @@ export type SessionFacets = {
 	status: StatusCounts,
 	rig: RigCount[],
 	withIssues: number,
+	quality: QualityFacet,
 };
 
 /**  A Sessions filter (LIB-FR-17, LIB-FR-18). */
@@ -11476,6 +11539,14 @@ export type SessionLineage = {
 	groupingRevision: number,
 };
 
+/**  A session row's measurement columns. */
+export type SessionMeasurements = {
+	stars: MeasurementColumn,
+	fwhm: MeasurementColumn,
+	eccentricity: MeasurementColumn,
+	hfr: MeasurementColumn,
+};
+
 /**
  *  One logical capture of a session (D16): every recorded physical copy joined by
  *  equal SHA-256 across registered locations or by a recorded copy link, Missing
@@ -11561,6 +11632,13 @@ export type SessionSummary = {
 	successors: string[],
 	/**  The confirmed rig as named now; `None` is No rig (EQB-FR-05). */
 	rig?: SessionRig | null,
+	/**  Captures in each recorded quality state (VSEL-FR-05). */
+	qualityCounts?: QualityCounts,
+	/**
+	 *  Median measurements of the session's frames; a column with no value
+	 *  is Not measured (VSEL-FR-05).
+	 */
+	measurements?: SessionMeasurements,
 };
 
 /**

@@ -157,7 +157,8 @@ describe("Session › Calibration evidence and choices (CAL-FR-03, CAL-FR-05, CA
     const evidence = await screen.findByRole("table", { name: m.calibration_choices_evidence_of({ name }) })
     // Both sides' dates, as calendar days, and how far apart they are.
     expect(screen.getByText(formatNight("2026-09-02", true))).toBeInTheDocument()
-    expect(screen.getByText(formatNight("2026-09-12", true))).toBeInTheDocument()
+    // The page's Details also names the observing night, so the lights' date is read beside its own label.
+    expect(screen.getByText(m.calibration_choices_lights_night(), { selector: "dt" }).parentElement).toHaveTextContent(formatNight("2026-09-12", true))
     expect(screen.getByText(m.calibration_days_apart({ count: 10 }))).toBeInTheDocument()
     // Every check, lights against calibration, with its own result.
     const cells = (name: string) => within(rowOf(evidence, name)).getAllByRole("cell").map((c) => c.textContent)
