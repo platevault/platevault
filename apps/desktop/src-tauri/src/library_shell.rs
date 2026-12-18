@@ -316,6 +316,8 @@ macro_rules! library_commands {
             crate::commands::profiles::prepare_profile_check,
             crate::commands::profiles::prepare_profile_detect,
             crate::commands::profiles::project_view_open,
+            crate::commands::profiles::project_view_status,
+            crate::commands::profiles::project_apply_latest,
             crate::commands::profiles::project_view_reveal,
             // import
             crate::commands::naming::naming_get,

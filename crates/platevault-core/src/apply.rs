@@ -397,6 +397,22 @@ impl Library {
         })
     }
 
+    /// The state of the Project's latest Apply, settled or not, read without
+    /// an operation id so Apply details survives Close and a reload
+    /// (PREP-FR-10). `None` when the Project was never applied.
+    ///
+    /// # Errors
+    /// Catalog errors.
+    pub async fn latest_apply_status(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Option<ApplyStatus>, LibraryError> {
+        match self.catalog().latest_apply_journal(project_id).await? {
+            Some(journal) => self.apply_status(journal.operation_id).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// Ask the Apply `operation_id` this process runs to stop where it is
     /// safe (PREP-FR-09/18): it keeps the old View, or finishes once the new
     /// View is being installed. Returns its status, never an outcome of its

@@ -46,7 +46,7 @@ const SHA: &str = "a3f1c2d4e5b6a7980123456789abcdef0123456789abcdef0123456789abc
 const OPTICS: &str =
     r#"{"cameraId":null,"telescopeId":null,"focalLengthMm":"250","reducerId":null}"#;
 
-const F4_TABLES: [&str; 23] = [
+const F4_TABLES: [&str; 24] = [
     "apply_foreign_items",
     "apply_kept_moves",
     "apply_operations",
@@ -67,6 +67,7 @@ const F4_TABLES: [&str; 23] = [
     "session_cameras",
     "session_reviews",
     "session_rig_versions",
+    "view_drift",
     "view_manifest_entries",
     "view_manifests",
     "view_previous_items",

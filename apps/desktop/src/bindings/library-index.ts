@@ -1595,6 +1595,34 @@ export const commands = {
 	 */
 	projectViewOpen: (projectId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("project_view_open", { projectId })),
 	/**
+	 *  Whether the Project's applied View is verified, or unverified after a
+	 *  refused Open until its bytes return or a new Apply replaces it
+	 *  (PREP-FR-10).
+	 * 
+	 *  # Errors
+	 *  `NotFound` without an applied View.
+	 */
+	projectViewStatus: (projectId: string) => typedError<ViewStatus, ErrorResponse>(__TAURI_INVOKE("project_view_status", { projectId })),
+	/**
+	 *  The Project's latest Apply, read without its operation id so Apply details
+	 *  survives Close and a reload; `None` when it was never applied (PREP-FR-10).
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	projectApplyLatest: (projectId: string) => typedError<
+/**  This process runs it; `cancel_requested` once Cancel asked it to stop. */
+({ state: "running"; progress: ApplyProgress; cancelRequested: boolean }) & { error?: never; report?: never } | 
+/**
+ *  Unsettled with nothing running it, so the Project stays reserved
+ *  until the next start restores the old View or finishes it. `error`
+ *  is why its run broke off in this process; `None` when no run in this
+ *  process reported one, as when `PlateVault` closed during it.
+ */
+({ state: "stopped"; progress: ApplyProgress; error: ErrorResponse | null }) & { cancelRequested?: never; report?: never } | 
+/**  It ended, with the report it settled with. */
+({ state: "settled"; report: ApplyReport_Serialize }) & { cancelRequested?: never; error?: never; progress?: never } | null, ErrorResponse>(__TAURI_INVOKE("project_apply_latest", { projectId })),
+	/**
 	 *  Show the Project's `View/` in the file manager (PREP-FR-10).
 	 * 
 	 *  # Errors
@@ -13306,6 +13334,21 @@ export type ViewPlanEntry = {
 	placement: EntryPlacement,
 	sizeBytes: number,
 };
+
+/**
+ *  Whether the installed View still holds what Apply placed (PREP-FR-10):
+ *  `Unverified` from a refused Open until a later Open finds the bytes back,
+ *  or a new Apply replaces the View. `drift` names the first changed entries
+ *  the refusal named.
+ */
+export type ViewStatus = 
+/**
+ *  No refused Open has recorded a change since Apply, or a later Open
+ *  found the bytes back.
+ */
+{ state: "verified" } | 
+/**  The last Open was refused for the changed entries `drift` names. */
+{ state: "unverified"; drift: ViewDrift };
 
 export type VolumeIdentity = {
 	filesystem: string,
