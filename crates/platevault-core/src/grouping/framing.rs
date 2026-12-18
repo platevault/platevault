@@ -26,9 +26,14 @@
 //!
 //! A frame is the anchor's framing when its centre lies within the centre
 //! limit, an angle on the sky (5′ by default, whatever the field; CF2, owner
-//! 2026-10-20), and its rotation within the rotation limit (5° by default):
+//! 2026-10-20), its rotation within the rotation limit (5° by default):
 //! ROTATANG when both record it (a meridian flip leaves it unchanged), else
-//! the sky angle modulo 180°. A rotation whose evidence is missing never
+//! the sky angle modulo 180°, and the two fields cover each other by at least
+//! the Settings coverage (90 % by default; PRJ-FR-31). Coverage is the
+//! share of the smaller field footprint the other one covers, from the
+//! frames' own field of view and sky angle; evidence that is missing on
+//! either side (no field, no sky angle) leaves the centre and rotation limits
+//! to decide. A rotation whose evidence is missing never
 //! splits. Lights without pointing stay in one session with no framing
 //! (record §9), and lights the user labelled form one framing per label
 //! whatever their pointing.
@@ -37,10 +42,12 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use target_match::skymath as sky;
-use target_match::{Field, Optics};
+use target_match::{compare_footprints, Field, Optics};
+use targeting::matching::PANEL_OVERLAP_TOLERANCE_PERCENT;
 use uuid::Uuid;
 
 use super::{capture_instant, Frame};
+use crate::project_groups::framing_footprint;
 use crate::{FieldOfView, FramingEvidence, FramingMargins, SessionFraming, SplitLimits};
 
 const NO_POINTING: &str =
@@ -86,8 +93,13 @@ impl<'a> Evidence<'a> {
     }
 
     /// How far `frame` lies from this anchor when it lies within the split
-    /// limits.
-    fn offset(&self, frame: &Self, limits: &SplitLimits) -> Option<Offset> {
+    /// limits and covers at least `min_coverage_percent` of it.
+    fn offset(
+        &self,
+        frame: &Self,
+        limits: &SplitLimits,
+        min_coverage_percent: f64,
+    ) -> Option<Offset> {
         let separation = sky::separation(self.centre?, frame.centre?).degrees();
         if separation * 60.0 > limits.max_centre_offset_arcmin {
             return None;
@@ -102,7 +114,43 @@ impl<'a> Evidence<'a> {
         if rotation.is_some_and(|difference| difference > limits.max_rotation_deg) {
             return None;
         }
+        if self.coverage_percent(frame).is_some_and(|coverage| {
+            coverage + PANEL_OVERLAP_TOLERANCE_PERCENT < min_coverage_percent
+        }) {
+            return None;
+        }
         Some(Offset { separation, rotation })
+    }
+
+    /// The percent of the smaller footprint the two cover together. `None`
+    /// without a centre, a field and a sky angle on both sides: ROTATANG is
+    /// no orientation on the sky.
+    /// shortcut: evidence short of that is not scored, so the centre and
+    /// rotation limits decide alone; score it once a mechanical angle can be
+    /// tied to the sky.
+    fn coverage_percent(&self, other: &Self) -> Option<f64> {
+        let left = self.footprint(Uuid::nil())?;
+        let right = other.footprint(Uuid::from_u128(1))?;
+        let comparison = compare_footprints(&left, &right).ok()?;
+        Some(comparison.normalized_coverage * 100.0)
+    }
+
+    fn footprint(&self, id: Uuid) -> Option<target_match::SkyFootprint> {
+        let centre = self.centre?;
+        let field = self.field?;
+        framing_footprint(
+            id,
+            &FramingEvidence {
+                ra_deg: centre.ra().degrees(),
+                dec_deg: centre.dec().degrees(),
+                rotator_deg: None,
+                sky_angle_deg: Some(self.sky_angle_deg?),
+                field: Some(FieldOfView {
+                    width_deg: field.width().degrees(),
+                    height_deg: field.height().degrees(),
+                }),
+            },
+        )
     }
 }
 
@@ -146,16 +194,16 @@ impl Evidence<'_> {
 }
 
 /// The angular distance of `other` from the `anchor` framing when it lies
-/// within the split limits, by the same rule intake splits sessions with: a
-/// Project groups its sessions by framing with the limits the night was
-/// split with (PRJ-FR-31, LIB-FR-04).
+/// within the split limits and covers at least the Settings coverage, by the
+/// same rule intake splits sessions with: a Project groups its sessions by
+/// framing with the limits the night was split with (PRJ-FR-31, LIB-FR-04).
 pub fn framing_offset(
     anchor: &FramingEvidence,
     other: &FramingEvidence,
     margins: &FramingMargins,
 ) -> Option<f64> {
     Evidence::of_record(anchor)
-        .offset(&Evidence::of_record(other), &margins.split)
+        .offset(&Evidence::of_record(other), &margins.split, margins.min_overlap_percent)
         .map(|offset| offset.separation)
 }
 
@@ -225,6 +273,11 @@ struct Framing<'a> {
     /// The limits a frame joins it within: a standing session's own, else
     /// those of this intake.
     limits: SplitLimits,
+    /// The least coverage, in percent, a frame joins it with.
+    /// shortcut: a session records its split limits but not its coverage, so
+    /// a standing session's later frames use the Settings coverage of the
+    /// intake bringing them in; record it with the limits to settle this.
+    min_coverage_percent: f64,
 }
 
 /// Split the lights of one night and capture key into sessions by framing.
@@ -269,6 +322,7 @@ pub(super) fn split<'a>(
                     anchor: pointed.then_some(index),
                     members: vec![index],
                     limits: margins.split,
+                    min_coverage_percent: margins.min_overlap_percent,
                 }),
             }
         } else if !pointed {
@@ -281,6 +335,7 @@ pub(super) fn split<'a>(
                 anchor: Some(index),
                 members: vec![index],
                 limits: margins.split,
+                min_coverage_percent: margins.min_overlap_percent,
             });
         }
     }
@@ -332,6 +387,7 @@ fn seeded<'a>(
         anchor,
         members: session.members.clone(),
         limits: recorded.map_or(margins.split, |framing| framing.split_limits),
+        min_coverage_percent: margins.min_overlap_percent,
     })
 }
 
@@ -347,7 +403,9 @@ fn nearest<'f, 'a>(
     let mut best: Option<(Offset, usize, &'f mut Framing<'a>)> = None;
     for framing in framings {
         let Some((offset, anchor)) = framing.anchor.and_then(|anchor| {
-            evidence[anchor].offset(frame, &framing.limits).map(|offset| (offset, rank[anchor]))
+            evidence[anchor]
+                .offset(frame, &framing.limits, framing.min_coverage_percent)
+                .map(|offset| (offset, rank[anchor]))
         }) else {
             continue;
         };

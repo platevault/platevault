@@ -529,6 +529,77 @@ fn sessions_group_by_rig_optics_and_framing_without_chaining() {
     assert_eq!(names, ["RedCat", "Esprit 100", "Esprit 100 · Framing 2"]);
 }
 
+/// PRJ-FR-31, PV-PRJ-SC-07: within the 5′ and 5° limits, two sessions share a
+/// group only when their fields cover each other by the Settings coverage;
+/// no group mixes rigs, and a swapped telescope of the same focal length is
+/// the same optics.
+#[test]
+fn sessions_group_by_the_coverage_setting() {
+    let redcat = (Uuid::from_u128(1), "RedCat");
+    let esprit = (Uuid::from_u128(2), "Esprit 100");
+    // A 25′ square field: a 4.9′ northward shift covers 80 %, 1.25′ covers 95 %.
+    let small = |shift_arcmin: f64| FramingEvidence {
+        ra_deg: 100.0,
+        dec_deg: 44.3 + shift_arcmin / 60.0,
+        rotator_deg: None,
+        sky_angle_deg: Some(0.0),
+        field: Some(FieldOfView { width_deg: 25.0 / 60.0, height_deg: 25.0 / 60.0 }),
+    };
+    let pair = |shift: f64| {
+        [
+            to_place(10, redcat, optics(250.0), Some(small(0.0))),
+            to_place(11, redcat, optics(250.0), Some(small(shift))),
+        ]
+    };
+    let groups = |sessions: &[SessionToPlace], margins: &FramingMargins| {
+        place_sessions(&[], sessions, margins).unwrap().groups.len()
+    };
+    let coverage = |min_overlap_percent: f64| FramingMargins {
+        min_overlap_percent,
+        ..FramingMargins::default()
+    };
+
+    assert_eq!(groups(&pair(4.9), &coverage(90.0)), 2, "80 % is under 90 %");
+    assert_eq!(groups(&pair(1.25), &coverage(90.0)), 1, "95 % is over 90 %");
+    assert_eq!(groups(&pair(4.9), &coverage(70.0)), 1, "a 70 % setting merges the 80 % pair");
+    assert_eq!(groups(&pair(1.25), &coverage(97.0)), 2, "a 97 % setting splits the 95 % pair");
+
+    // Without a sky angle the field has no orientation: the limits decide.
+    let unoriented = |shift: f64| FramingEvidence { sky_angle_deg: None, ..small(shift) };
+    let sessions = [
+        to_place(12, redcat, optics(250.0), Some(unoriented(0.0))),
+        to_place(13, redcat, optics(250.0), Some(unoriented(4.9))),
+    ];
+    assert_eq!(groups(&sessions, &coverage(90.0)), 1);
+
+    // A session without pointing stays "Framing unknown" in its rig's group.
+    let sessions = [
+        to_place(14, redcat, optics(250.0), Some(small(0.0))),
+        to_place(15, redcat, optics(250.0), None),
+    ];
+    let plan = place_sessions(&[], &sessions, &coverage(90.0)).unwrap();
+    assert_eq!(plan.groups.len(), 1);
+    assert_eq!(plan.adds[1].placement, SessionPlacement::FramingUnknown);
+
+    // Rigs never mix, whatever the coverage.
+    let sessions = [
+        to_place(16, redcat, optics(250.0), Some(small(0.0))),
+        to_place(17, esprit, optics(250.0), Some(small(0.0))),
+    ];
+    let plan = place_sessions(&[], &sessions, &coverage(1.0)).unwrap();
+    assert_ne!(plan.adds[0].group_id, plan.adds[1].group_id);
+
+    // Camera, reducer or focal length starts a group; the telescope does not.
+    let telescope = |id: u128| {
+        OpticsSignature::new(None, Some(Uuid::from_u128(id)), Some(250.0), None).unwrap()
+    };
+    let sessions = [
+        to_place(18, redcat, telescope(1), Some(small(0.0))),
+        to_place(19, redcat, telescope(2), Some(small(0.0))),
+    ];
+    assert_eq!(groups(&sessions, &coverage(90.0)), 1);
+}
+
 /// VSEL-AC-17, PRJ-FR-31: a Project of two subjects on one rig and optics
 /// keeps each subject's sessions in their own framing groups, with and
 /// without pointing, whether the groups are planned in one add or already

@@ -1213,6 +1213,7 @@ struct Pointed {
     sky_angle: f64,
     exposure: u32,
     object: &'static str,
+    pixel_um: f64,
 }
 
 impl Pointed {
@@ -1225,7 +1226,14 @@ impl Pointed {
             sky_angle: 12.4,
             exposure: 300,
             object: "NGC7000",
+            pixel_um: 3.76,
         }
+    }
+
+    /// A 3.4° field (3.76 mm pixels), as a wide-field frame's: coverage
+    /// (PRJ-FR-31) leaves the arcminute offsets of a night's frames one framing.
+    const fn wide(self) -> Self {
+        Self { pixel_um: 3760.0, ..self }
     }
 
     const fn day(self, day: u32) -> Self {
@@ -1267,7 +1275,7 @@ impl Pointed {
             ("TELESCOP", TELESCOPE.into()),
             ("OBJECT", format!("'{}'", self.object)),
             ("FOCALLEN", "250".into()),
-            ("XPIXSZ", "3.76".into()),
+            ("XPIXSZ", self.pixel_um.to_string()),
             ("RA", format!("{POINTING_RA:.7}")),
             ("DEC", format!("{:.9}", POINTING_DEC + self.offset / 60.0)),
             ("ROTATANG", format!("{:.1}", self.rotatang)),
@@ -1294,7 +1302,7 @@ fn flip_night(card: &Path) {
             5..8 => Pointed::at(index + 5).offset(-0.2).sky_angle(192.4),
             _ => Pointed::at(index + 10).offset(8.0),
         };
-        shot.write(&card.join(format!("lights/NGC7000_Ha_{index:03}.fits")));
+        shot.wide().write(&card.join(format!("lights/NGC7000_Ha_{index:03}.fits")));
     }
 }
 
@@ -2913,7 +2921,7 @@ fn spread_night(card: &Path, day: u32) {
         Pointed::at(3).rotatang(16.4),
     ];
     for (index, shot) in shots.iter().enumerate() {
-        shot.day(day).write(&card.join(format!("spread_{day}_{index}.fits")));
+        shot.day(day).wide().write(&card.join(format!("spread_{day}_{index}.fits")));
     }
 }
 
@@ -3024,18 +3032,22 @@ async fn preview_of(fixture: &Fixture, card: &Path) -> ImportOperation {
 #[tokio::test]
 async fn a_later_import_with_its_own_limits_rejoins_a_standing_session() {
     let fixture = Fixture::new().await;
-    let first = card_with(&fixture, "dusk", &[Pointed::at(0), Pointed::at(1), Pointed::at(2)]);
+    let first = card_with(
+        &fixture,
+        "dusk",
+        &[Pointed::at(0).wide(), Pointed::at(1).wide(), Pointed::at(2).wide()],
+    );
     let preview = preview_of(&fixture, &first).await;
     fixture.run(&preview, ImportMode::Copy, &fixture.trash()).await;
     let standing = light_sessions(&fixture).await;
     assert_eq!(standing.len(), 1);
 
     let shots = [
-        Pointed::at(10).offset(3.0),
-        Pointed::at(11).offset(3.0),
-        Pointed::at(20).offset(8.0),
-        Pointed::at(21).offset(9.5),
-        Pointed::at(22).offset(11.0),
+        Pointed::at(10).offset(3.0).wide(),
+        Pointed::at(11).offset(3.0).wide(),
+        Pointed::at(20).offset(8.0).wide(),
+        Pointed::at(21).offset(9.5).wide(),
+        Pointed::at(22).offset(11.0).wide(),
     ];
     let second = card_with(&fixture, "late", &shots);
     let preview = preview_of(&fixture, &second).await;

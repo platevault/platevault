@@ -14,7 +14,7 @@
 //! exactly one Target and that is the session's; a group of none or of
 //! several (a user's move can make one) is never chosen. A new session joins the framing group of its rig,
 //! optics and subject whose anchor framing lies nearest
-//! within the margins, compared with the rule intake splits sessions by;
+//! within the margins (centre, rotation and the Settings coverage), compared with the rule intake splits sessions by;
 //! anchors are compared non-transitively, so drift never chains groups
 //! together. Otherwise it anchors a new group. A session without pointing
 //! joins its rig's first group of that optics and subject flagged "Framing unknown"
@@ -119,7 +119,7 @@ pub fn place_sessions(
         let fits = |candidate: &&Candidate| {
             candidate.origin == GroupOrigin::Framing
                 && candidate.rig_id == session.rig_id
-                && candidate.optics == session.optics
+                && same_optics(&candidate.optics, &session.optics)
                 && candidate.holds_only(session.target_id)
         };
         let joined = match &session.framing {
@@ -170,6 +170,16 @@ pub fn place_sessions(
         });
     }
     Ok(plan)
+}
+
+/// Two sessions share optics when focal length, reducer and camera agree: a
+/// new rig version starts a new group only when those change (PRJ-FR-31,
+/// PLAN-EQ-FR-07), so a swapped telescope of the same effective focal length
+/// does not.
+fn same_optics(left: &OpticsSignature, right: &OpticsSignature) -> bool {
+    left.camera_id == right.camera_id
+        && left.reducer_id == right.reducer_id
+        && left.focal_length_mm == right.focal_length_mm
 }
 
 /// The framing group whose anchor lies nearest within the margins; the
