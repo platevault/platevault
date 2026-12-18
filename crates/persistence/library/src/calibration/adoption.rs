@@ -17,7 +17,7 @@ use platevault_model::{
     Classification, CreatedFile, FileIdentity, LibraryError, LibraryErrorCode, Location,
     LocationLifecycle, LocationRole, MasterOfferState, MasterOrigin, MasterProvenance, NativePath,
     ObservationFingerprint, OfferedSource, ProcessingMasterOffer, ReviewState, ReviewedSource,
-    Revision, SourcePlace, VolumeKind,
+    Revision, SourcePlace, TransferDestination, VolumeKind,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -148,7 +148,7 @@ impl Catalog {
             require_unadopted(conn, asset.id, &asset.relative_path).await?;
             require_destination(&load_location(conn, destination.location_id).await?)?;
             require_unregistered(conn, destination).await?;
-            require_no_import_in_flight(conn, &review.source).await?;
+            require_not_relocating(conn, &review.source).await?;
             insert_review(conn, &review).await?;
         });
         Ok(review)
@@ -937,7 +937,7 @@ async fn start_operation(
     start: &Start,
 ) -> Result<()> {
     require_open(&load_review(conn, review.id).await?, expected)?;
-    require_no_import_in_flight(conn, &review.source).await?;
+    require_not_relocating(conn, &review.source).await?;
     let running: Option<String> = sqlx::query_scalar(
         "SELECT id FROM adoption_operations WHERE review_id = ?1 AND state = 'running'",
     )
@@ -980,9 +980,9 @@ async fn register(
     if let Some(offered) = &review.source.offer {
         require_offer_open(conn, offered.offer_id, &review.source.sha256).await?;
     }
-    // The camera is read in this writer, so no import can land a copy of the
-    // file between the check and the read (astro_plan-00yon).
-    require_no_import_in_flight(conn, &review.source).await?;
+    // The camera is read in this writer, so no operation can start relocating
+    // the file between the check and the read (astro_plan-00yon).
+    require_not_relocating(conn, &review.source).await?;
     let camera_id = import_camera_choice(conn, &review.source).await?;
     sqlx::query(
         "INSERT INTO adopted_masters (id, revision, kind, location_id, path_key, fingerprint, \
@@ -1069,6 +1069,141 @@ async fn require_no_import_in_flight(
     }
 }
 
+/// Refuse while any non-terminal operation relocates the reviewed file, as
+/// its source or destination: an Import still moving it in, a storage
+/// operation (Move, Copy, Trash; Copy to Output and archives run on one), or an
+/// archive move that has not settled. The camera answer of such a file is not
+/// bound yet or is about to change place, so adopting now would register it
+/// without the camera its bytes were imported with (astro_plan-00yon). Called
+/// inside the writer that reviews, starts or registers, so no operation can
+/// start between the check and the write. Offers carry no asset and never wait.
+async fn require_not_relocating(
+    conn: &mut SqliteConnection,
+    source: &ReviewedSource,
+) -> Result<()> {
+    require_no_import_in_flight(conn, source).await?;
+    let Some(file) = reviewed_file(conn, source).await? else { return Ok(()) };
+    let in_flight = |what: String| {
+        scoped(
+            LibraryError::SourceUnavailable(format!(
+                "{what} is still relocating this master; adopt it once the operation settles"
+            )),
+            source.relative_path.clone(),
+            source.asset_id,
+        )
+    };
+    for item in storage_relocations(conn, &source.sha256).await? {
+        let touches = same_file(&item.source, &file)
+            || item.destination.as_ref().is_some_and(|d| same_file(d, &file));
+        if item.open && touches {
+            return Err(in_flight(format!("storage operation {}", item.op_id)));
+        }
+    }
+    if let Some(asset_id) = source.asset_id {
+        let archive: Option<String> = sqlx::query_scalar(
+            "SELECT storage_operation_id FROM archive_moves \
+             WHERE asset_id = ?1 AND outcome IS NULL LIMIT 1",
+        )
+        .bind(asset_id.to_string())
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some(operation) = archive {
+            return Err(in_flight(format!("archive {operation}")));
+        }
+    }
+    let import: Option<String> = sqlx::query_scalar(
+        "SELECT i.op_id FROM import_items i \
+         WHERE i.source_path = ?1 AND i.phase IN ('pending', 'landed') LIMIT 1",
+    )
+    .bind(path_key(&NativePath::from_path(&file)))
+    .fetch_optional(&mut *conn)
+    .await?;
+    match import {
+        None => Ok(()),
+        Some(import) => Err(in_flight(format!("import {import}"))),
+    }
+}
+
+/// The reviewed file's absolute path; `None` for an offer, which names no asset.
+async fn reviewed_file(
+    conn: &mut SqliteConnection,
+    source: &ReviewedSource,
+) -> Result<Option<PathBuf>> {
+    let (Some(_), Some(location_id)) = (source.asset_id, source.location_id) else {
+        return Ok(None);
+    };
+    let location = load_location(conn, location_id).await?;
+    Ok(Some(location.path.to_path_buf()?.join(source.relative_path.to_path_buf()?)))
+}
+
+/// Two recorded paths name one file. Case is folded: refusing a wait that was
+/// not needed costs a retry, missing one costs a camera.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+/// One item of a storage operation, as the files it names.
+struct StorageRelocation {
+    op_id: String,
+    /// Its operation has not settled.
+    open: bool,
+    outcome: Option<String>,
+    /// Its destination re-read as the source's bytes (`storage_verified_copies`),
+    /// even when the item then settled blocked or uncertain.
+    verified: bool,
+    source: PathBuf,
+    destination: Option<PathBuf>,
+}
+
+impl StorageRelocation {
+    /// The item wrote, or is writing, a copy of its source at its destination.
+    fn wrote(&self) -> bool {
+        self.open
+            || self.verified
+            || matches!(self.outcome.as_deref(), Some("copied" | "moved" | "source_kept"))
+    }
+}
+
+/// The items of every unsettled storage operation, and of any operation whose
+/// item carried `sha256`.
+async fn storage_relocations(
+    conn: &mut SqliteConnection,
+    sha256: &str,
+) -> Result<Vec<StorageRelocation>> {
+    let rows = sqlx::query(
+        "SELECT i.op_id, o.state, i.outcome, i.path, i.destination, \
+         EXISTS (SELECT 1 FROM storage_verified_copies v \
+                 WHERE v.op_id = i.op_id AND v.seq = i.seq) AS verified \
+         FROM storage_items i \
+         JOIN storage_operations o ON o.id = i.op_id \
+         WHERE o.state <> 'settled' OR i.sha256 = ?1",
+    )
+    .bind(sha256)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let destination: Option<String> = row.try_get("destination")?;
+            let destination = destination
+                .map(|text| {
+                    let destination: TransferDestination = from_json(&text)?;
+                    Ok::<_, LibraryError>(
+                        destination.root.to_path_buf()?.join(destination.relative.to_path_buf()?),
+                    )
+                })
+                .transpose()?;
+            Ok(StorageRelocation {
+                op_id: row.try_get("op_id")?,
+                open: row.try_get::<String, _>("state")? != "settled",
+                outcome: row.try_get("outcome")?,
+                verified: row.try_get("verified")?,
+                source: path_from_key(&row.try_get::<Vec<u8>, _>("path")?)?.to_path_buf()?,
+                destination,
+            })
+        })
+        .collect()
+}
+
 /// The camera import review chose for the master file under review, the
 /// same answer its raw frames' sessions are confirmed on (LIB-FR-26,
 /// LIB-AC-28): the indexed import items whose landed copy indexing found as
@@ -1096,7 +1231,78 @@ async fn import_camera_choice(
     .await?;
     match chosen.as_slice() {
         [one] => Ok(Some(parse_uuid(one)?)),
-        _ => Ok(None),
+        [] => lineage_camera(conn, source).await,
+        _ => Err(scoped(
+            LibraryError::SourceUnavailable(
+                "the imports of this master chose different cameras".into(),
+            ),
+            source.relative_path.clone(),
+            Some(asset_id),
+        )),
+    }
+}
+
+/// The camera of the import a file's bytes were relocated from: a copy that a
+/// storage Copy or Move wrote (still running or settled) from a file that an
+/// indexed import landed with a camera answer. The copy is its own asset and
+/// holds no answer of its own, so adopting it would otherwise register it with
+/// no camera, and a later model correction could move it to another one
+/// (astro_plan-00yon). A file no storage operation wrote borrows none. Origins
+/// that chose different cameras refuse.
+async fn lineage_camera(
+    conn: &mut SqliteConnection,
+    source: &ReviewedSource,
+) -> Result<Option<Uuid>> {
+    let Some(file) = reviewed_file(conn, source).await? else { return Ok(None) };
+    let relocations = storage_relocations(conn, &source.sha256).await?;
+    // Walk back from the file through every storage item that wrote it, so a
+    // copy of a copy reaches the file the import landed.
+    let mut origins: Vec<PathBuf> = Vec::new();
+    let mut frontier = vec![file];
+    while let Some(target) = frontier.pop() {
+        for item in relocations.iter().filter(|item| item.wrote()) {
+            if item.destination.as_ref().is_some_and(|d| same_file(d, &target))
+                && !origins.iter().any(|seen| same_file(seen, &item.source))
+            {
+                origins.push(item.source.clone());
+                frontier.push(item.source.clone());
+            }
+        }
+    }
+    if origins.is_empty() {
+        return Ok(None);
+    }
+    let rows: Vec<(String, Vec<u8>, Vec<u8>)> = sqlx::query_as(
+        "SELECT json_extract(i.detail, '$.camera.chosen'), l.path_key, i.destination_path \
+         FROM import_items i JOIN locations l ON l.id = i.destination_location_id \
+         WHERE i.sha256 = ?1 AND json_extract(i.detail, '$.indexed') = 1 \
+         AND json_extract(i.detail, '$.camera.chosen') IS NOT NULL \
+         AND EXISTS (SELECT 1 FROM cameras c \
+                     WHERE c.id = json_extract(i.detail, '$.camera.chosen'))",
+    )
+    .bind(&source.sha256)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut chosen: Vec<String> = Vec::new();
+    for (camera, root, relative) in rows {
+        let landed =
+            path_from_key(&root)?.to_path_buf()?.join(path_from_key(&relative)?.to_path_buf()?);
+        if origins.iter().any(|origin| same_file(origin, &landed)) {
+            chosen.push(camera);
+        }
+    }
+    chosen.sort();
+    chosen.dedup();
+    match chosen.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some(parse_uuid(one)?)),
+        _ => Err(scoped(
+            LibraryError::SourceUnavailable(
+                "the imports this master was copied from chose different cameras".into(),
+            ),
+            source.relative_path.clone(),
+            source.asset_id,
+        )),
     }
 }
 
