@@ -208,7 +208,7 @@ impl Catalog {
     /// a deselection with no expected revision is a `Conflict`, checked
     /// before anything is written. `None` is for a caller that read no filter
     /// records, so it has no revision to send.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::cognitive_complexity)] // the audit adds branches
     async fn save_rig_filters_txn<R, F>(
         &self,
         equipment_id: Uuid,
@@ -225,33 +225,40 @@ impl Catalog {
         F: Fn(Equipment, RigFilters) -> R,
     {
         check_list_input(filters, edits, removed.unwrap_or(&[]))?;
-        let saved = submitted_txn!(self, submission, |conn| {
-            let equipment = load_equipment(conn, equipment_id).await?;
-            let current: Option<i64> =
-                sqlx::query_scalar("SELECT revision FROM rig_filter_lists WHERE equipment_id = ?1")
-                    .bind(equipment_id.to_string())
-                    .fetch_optional(&mut *conn)
-                    .await?;
-            let current = current.map(revision).transpose()?.unwrap_or(0);
-            if current != expected_revision {
-                return Err(conflict(equipment_id, current));
+        let saved = audited_submitted_write!(
+            self,
+            submission,
+            &crate::settings_audit::EQUIPMENT,
+            crate::settings_audit::equipment_snapshot,
+            |conn| {
+                let equipment = load_equipment(conn, equipment_id).await?;
+                let current: Option<i64> = sqlx::query_scalar(
+                    "SELECT revision FROM rig_filter_lists WHERE equipment_id = ?1",
+                )
+                .bind(equipment_id.to_string())
+                .fetch_optional(&mut *conn)
+                .await?;
+                let current = current.map(revision).transpose()?.unwrap_or(0);
+                if current != expected_revision {
+                    return Err(conflict(equipment_id, current));
+                }
+                check_removals(conn, equipment_id, current, filters, removed).await?;
+                for edit in edits {
+                    records::apply_filter_edit(conn, edit).await?;
+                }
+                let (selected, new_records) = select_filters(conn, filters, created).await?;
+                let selected = normalize_rig_filters(&selected)?;
+                for index in new_records {
+                    let record = FilterRecord::from_rig_filter(selected[index].clone(), 1);
+                    records::write_filter(conn, &record).await?;
+                }
+                replace_rig_filters(conn, equipment_id, &selected, current + 1).await?;
+                for edit in edits {
+                    records::check_rigs_selecting(conn, edit.id).await?;
+                }
+                reply(equipment, load_rig_filters(conn, equipment_id).await?)
             }
-            check_removals(conn, equipment_id, current, filters, removed).await?;
-            for edit in edits {
-                records::apply_filter_edit(conn, edit).await?;
-            }
-            let (selected, new_records) = select_filters(conn, filters, created).await?;
-            let selected = normalize_rig_filters(&selected)?;
-            for index in new_records {
-                let record = FilterRecord::from_rig_filter(selected[index].clone(), 1);
-                records::write_filter(conn, &record).await?;
-            }
-            replace_rig_filters(conn, equipment_id, &selected, current + 1).await?;
-            for edit in edits {
-                records::check_rigs_selecting(conn, edit.id).await?;
-            }
-            reply(equipment, load_rig_filters(conn, equipment_id).await?)
-        });
+        );
         Ok(saved)
     }
 

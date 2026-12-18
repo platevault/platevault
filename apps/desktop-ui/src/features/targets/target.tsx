@@ -66,6 +66,7 @@ import type { PathItem } from "@/components/app/page"
 import { type DetailSection, DetailPage } from "@/components/templates/detail-page"
 import { libraryQuery } from "@/api/query"
 import { keyParts, useSessionSummaries } from "@/components/domain/session-label"
+import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
 import { formatCount, formatDateTime, formatDec, formatDegrees, formatHours, formatList, formatListParts, formatNight, formatRa, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { WhyGuidance } from "@/components/domain/why-guidance"
@@ -490,6 +491,7 @@ function SessionRowsTable({ m, rows, summaries }: { m: Messages; rows: SessionRo
     },
     { id: "rig", header: m.sessions_column_rig(), sortValue: (r) => rigName(r) ?? "", cell: (r) => rigName(r) ?? "–" },
     { id: "frames", header: m.sessions_column_frames(), align: "right", sortValue: (r) => summaries.get(r.sessionId)?.captureCount ?? null, cell: (r) => (summaries.has(r.sessionId) ? formatCount(summaries.get(r.sessionId)!.captureCount) : "–") },
+    { id: "duplicates", header: m.sessions_column_duplicates(), align: "right", sortValue: (r) => summaries.get(r.sessionId)?.duplicates?.copies ?? null, cell: (r) => { const s = summaries.get(r.sessionId); return s ? <DuplicatesBadge summary={s} /> : "–" } },
   ]
   return <BoxTable label={m.nav_sessions()} rows={rows} columns={columns} getRowId={(r) => r.rowId} empty={m.target_no_sessions()} />
 }
