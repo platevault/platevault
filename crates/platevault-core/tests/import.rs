@@ -37,6 +37,7 @@ const CHECK: ImportCheck = ImportCheck {
     before_listing: None,
     change_time: None,
     after_offline: None,
+    after_step: None,
 };
 
 type Hook = Box<dyn Fn(&Path) + Send + Sync>;
@@ -504,6 +505,7 @@ async fn growing_file_waits_to_settle() {
         before_listing: None,
         change_time: None,
         after_offline: None,
+        after_step: None,
     };
     let check = growing_check;
 
@@ -954,6 +956,107 @@ async fn a_loss_the_runs_journal_step_saw_is_recorded() {
     }
     let resumed = fixture.library.run_import(started.id, as_dyn(&trash)).await.unwrap();
     assert_eq!(resumed.state, ImportState::Settled, "{:?}", resumed.summary);
+}
+
+#[cfg(unix)]
+static STEPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(unix)]
+static CRASH_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Count a run's durable steps; stop the run (as a process that dies would)
+/// right after step `CRASH_AT`.
+#[cfg(unix)]
+fn crash_after_step() {
+    let step = STEPS.fetch_add(1, Ordering::AcqRel) + 1;
+    assert_ne!(step, CRASH_AT.load(Ordering::Acquire), "crash after step {step}");
+}
+
+/// #2407 r8 review: a run stopped at any step boundary of `advance_import`
+/// (k = 1..N), then the catalog opened again by a new `Library`, reads as a
+/// run that returned normally does (k = 0): Interrupted, so Retry is
+/// offered; every item of the sibling preview held; and Retry then moves
+/// each file once. The run is the journal-loss Move: the share drops after
+/// the first Trash move and is back before the run records it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_stopped_at_any_step_reopens_as_a_normal_return_does() {
+    const FILES: [&str; 3] = ["light_001.fits", "light_002.fits", "light_003.fits"];
+    let mut steps = None;
+    let mut k = 0;
+    while steps.is_none_or(|steps| k <= steps) {
+        let fixture = Fixture::new().await;
+        let card = fixture.card.clone();
+        for (name, at) in FILES.iter().zip(["22:00", "22:05", "22:10"]) {
+            light(&card.join(name), Some("NGC7000"), "Ha", &format!("2026-04-12T{at}:00"));
+        }
+        let unmounted = card.with_file_name("card (unmounted)");
+        let mut trash = FakeTrash::new(&fixture.temp.path().join("bin"));
+        {
+            let (card, unmounted) = (card.clone(), unmounted.clone());
+            let dropped = AtomicBool::new(false);
+            trash.after_move = Some(Box::new(move |_| {
+                if !dropped.swap(true, Ordering::AcqRel) {
+                    fs::rename(&card, &unmounted).unwrap();
+                }
+            }));
+        }
+        let trash = Arc::new(trash);
+        let preview = fixture.preview().await;
+        let other = fixture.preview().await;
+        let started = fixture
+            .library
+            .start_import(preview.id, preview.revision, ImportMode::Move)
+            .await
+            .unwrap();
+        let check = ImportCheck {
+            after_offline: Some(return_card),
+            after_step: Some(crash_after_step),
+            ..CHECK
+        };
+        STEPS.store(0, Ordering::Release);
+        CRASH_AT.store(k, Ordering::Release);
+        let library = Arc::clone(&fixture.library);
+        let dyn_trash = as_dyn(&trash);
+        let ran =
+            tokio::spawn(
+                async move { library.run_import_checked(started.id, dyn_trash, check).await },
+            )
+            .await;
+        match (k, ran) {
+            (0, Ok(Ok(ran))) => {
+                assert_eq!(ran.state, ImportState::Interrupted);
+                steps = Some(STEPS.load(Ordering::Acquire));
+            }
+            (0, other) => panic!("the normal run: {other:?}"),
+            (_, Err(stopped)) => assert!(stopped.is_panic(), "k {k}: {stopped:?}"),
+            (_, Ok(ran)) => panic!("k {k}: the run did not stop: {:?}", ran.map(|ran| ran.state)),
+        }
+        // The share is mounted when the app starts again.
+        return_card(&card);
+        let reopened =
+            Library::open(&fixture.temp.path().join("catalog.sqlite"), None).await.unwrap();
+        let shown = reopened.import_operation(started.id).await.unwrap();
+        assert_eq!(shown.state, ImportState::Interrupted, "k {k}: Retry is offered");
+        let sibling = reopened.import_operation(other.id).await.unwrap();
+        for relative in FILES {
+            assert_eq!(
+                item(&sibling, relative).block,
+                Some(ImportBlock::SourceMissing),
+                "k {k}: {relative} held"
+            );
+        }
+        let retry = Arc::new(FakeTrash::new(&fixture.temp.path().join("bin-retry")));
+        let resumed = reopened.run_import(started.id, as_dyn(&retry)).await.unwrap();
+        assert_eq!(resumed.state, ImportState::Settled, "k {k}: {:?}", resumed.summary);
+        for relative in FILES {
+            assert_eq!(item(&resumed, relative).phase, ImportItemPhase::Moved, "k {k}: {relative}");
+        }
+        assert_eq!(trash.moved().len() + retry.moved().len(), 3, "k {k}: each source trashed once");
+        let landed = files_below(&fixture.captures);
+        assert_eq!(landed.len(), 3, "k {k}: one copy each: {landed:?}");
+        k += 1;
+    }
+    assert!(steps.is_some_and(|steps| steps >= 4), "the run has its steps: {steps:?}");
 }
 
 #[cfg(unix)]

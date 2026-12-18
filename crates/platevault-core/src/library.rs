@@ -262,6 +262,9 @@ impl Library {
         // APPLY (069, F4): restore the old View or finish installing the new
         // one for every Apply an earlier run left unsettled.
         crate::apply::reconcile(&library).await;
+        // IMP (071, STO-IMP-FR-06): an import an earlier run left Running
+        // reads Interrupted with Retry, as a run that stops leaves it.
+        Box::pin(library.recover_imports()).await;
         // CAL (068, F4): match the sessions whose calibration matching an
         // earlier run left pending (LIB-FR-23, LIB-FR-25).
         library.match_calibration_after_commit().await;

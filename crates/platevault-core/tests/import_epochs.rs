@@ -29,6 +29,7 @@ const CHECK: ImportCheck = ImportCheck {
     before_listing: None,
     change_time: None,
     after_offline: None,
+    after_step: None,
 };
 
 const SOURCES: usize = 2;

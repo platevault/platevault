@@ -98,10 +98,13 @@ pub struct ImportCheck {
     /// Test seam: reads a file's change time in place of the OS, so a test
     /// can stand for a volume that keeps none (`|_| None`).
     pub change_time: Option<fn(&Path) -> Option<i64>>,
-    /// Test seam: called with the source folder after a run's look found the
-    /// source or a destination offline and before the run records it, so a
-    /// test can bring the source back in between.
+    /// Test seam: called after a run's look found the source or a
+    /// destination offline and before the run records it, so a test can
+    /// bring the source back in between.
     pub after_offline: Option<fn(&Path)>,
+    /// Test seam: called after each durable step of a run, so a test can
+    /// stop the process there.
+    pub after_step: Option<fn()>,
 }
 
 impl Default for ImportCheck {
@@ -113,11 +116,18 @@ impl Default for ImportCheck {
             before_listing: None,
             change_time: None,
             after_offline: None,
+            after_step: None,
         }
     }
 }
 
 impl ImportCheck {
+    fn stepped(&self) {
+        if let Some(hook) = self.after_step {
+            hook();
+        }
+    }
+
     /// The change time of the file at `path`, through the seam when set.
     fn change_time(&self, path: &Path) -> Option<i64> {
         self.change_time.map_or_else(|| change_time(path), |seam| seam(path))
@@ -919,12 +929,14 @@ impl Library {
             // can go on without stopping, and a later look may find the
             // source back (R19).
             self.sighted(&record.source_path, &sighting, check).await?;
+            check.stepped();
         }
         if let Some(storage_id) = record.items.iter().find_map(|item| item.storage) {
             let operation = self.catalog().storage_operation(storage_id.operation_id).await?;
             let changes = journal_changes(&record, &operation, online)?;
             if !changes.is_empty() {
                 self.catalog().record_import_progress(id, &changes).await?;
+                check.stepped();
             }
             if operation.state == StorageOperationState::Settled {
                 return Ok(Advance::Continue);
@@ -933,6 +945,7 @@ impl Library {
                 return Ok(Advance::Offline);
             }
             self.step_storage_operation(storage_id.operation_id, Arc::clone(trash)).await?;
+            check.stepped();
             return Ok(Advance::Continue);
         }
         let phase = |phase| move |item: &&ImportItemRecord| item.item.phase == phase;
@@ -950,6 +963,7 @@ impl Library {
             self.queue_retirements(id, &retirements, roots).await?;
         } else {
             let transfers = self.refuse_held_cameras(id, transfers).await?;
+            check.stepped();
             if transfers.is_empty() {
                 return Ok(Advance::Continue);
             }
@@ -963,6 +977,7 @@ impl Library {
                 .collect::<Result<Vec<_>, _>>()?;
             self.queue(id, kind, &transfers, &drafts).await?;
         }
+        check.stepped();
         Ok(Advance::Continue)
     }
 
@@ -1841,11 +1856,40 @@ impl Library {
     }
 
     async fn interrupt(self: &Arc<Self>, id: Uuid) -> Result<ImportOperation, LibraryError> {
+        let record = self.pause(id).await?;
+        self.import_view(record).await
+    }
+
+    /// Stop a started import so it waits for Retry: index what landed, then
+    /// read Interrupted. The one transition both a run that stops and the
+    /// recovery of a run an earlier process left take.
+    async fn pause(self: &Arc<Self>, id: Uuid) -> Result<ImportRecord, LibraryError> {
         let record = self.catalog().import_record(id).await?;
         let roots = self.roots(&record).await?;
         self.index_landed(id, &roots).await?;
-        let record = self.catalog().set_import_state(id, ImportState::Interrupted).await?;
-        self.import_view(record).await
+        self.catalog().set_import_state(id, ImportState::Interrupted).await
+    }
+
+    /// Recover every import an earlier process left Running: its run stopped
+    /// with the process, at any step. What its source did after the last
+    /// record is unknown, so the source is recorded as seen gone and every
+    /// digest read through it stops standing (STO-IMP-FR-06); then it is
+    /// paused as a run that stops is, and reads Interrupted with Retry.
+    /// An import a run of this process holds is left alone.
+    ///
+    /// shortcut: one process owns a catalog; a second process opening it
+    /// while the first runs an import would pause that import too.
+    pub(crate) async fn recover_imports(self: &Arc<Self>) {
+        let Ok(records) = self.catalog().import_records(&[ImportState::Running], false).await
+        else {
+            return;
+        };
+        for record in records {
+            let Ok(_runner) = Runner::claim(record.id) else { continue };
+            if self.catalog().observe_import_source(&record.source_path, None).await.is_ok() {
+                let _ = self.pause(record.id).await;
+            }
+        }
     }
 
     async fn queue(
