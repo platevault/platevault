@@ -185,6 +185,9 @@ test.describe("J42 keyboard-first", () => {
     await page.keyboard.type("Appearance")
     await page.keyboard.press("Enter")
     await expect(page).toHaveURL(/\/settings/)
+    // Tab only after the palette is gone and the route has taken focus (shell.tsx useRouteFocus: rAF, then CLOSE_TRANSITION_MS). Earlier, the Tab budget burns inside the closing palette and the start point moves under the loop.
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeFocused()
     await flip(page.locator("main"), "true")
     await page.keyboard.press("g")
     await page.keyboard.press("p")
