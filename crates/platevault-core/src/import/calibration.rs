@@ -189,13 +189,26 @@ fn draft_light(items: &[ImportItemRecord], formed: &Formed) -> Option<DraftLight
         rig_id: lead(items, &formed.session)
             .and_then(|record| record.item.rig.as_ref())
             .map(|rig| rig.equipment_id),
+        rig_version_id: lead(items, &formed.session)
+            .and_then(|record| record.item.rig.as_ref())
+            .and_then(|rig| rig.version_id),
     })
 }
 
 /// The kinds the user answered on a session: each kind's answer on its lead
-/// light.
+/// light, while it was made for exactly this session's lights.
 fn session_choices(items: &[ImportItemRecord], session: &ImportSession) -> Vec<ImportKindChoice> {
-    lead(items, session).map(|record| record.item.calibration_choice.clone()).unwrap_or_default()
+    lead(items, session)
+        .map(|record| {
+            record
+                .item
+                .calibration_choice
+                .iter()
+                .filter(|answered| review::binds(&answered.bound, &session.items))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A session's lead light.

@@ -664,7 +664,8 @@ impl Library {
         mode: ImportMode,
     ) -> Result<ImportOperation, LibraryError> {
         let shown = self.catalog().import_record(id).await?;
-        if shown.revision == expected_revision {
+        if shown.revision == expected_revision && shown.state == ImportState::Previewed {
+            self.require_reviewed_plan(&shown).await?;
             self.require_one_camera(&shown).await?;
         }
         // The margins the preview split with: execution, Retry and every
@@ -672,6 +673,56 @@ impl Library {
         let margins = self.import_margins(&shown).await?;
         let record = self.catalog().start_import(id, expected_revision, mode, &margins).await?;
         self.import_view(record).await
+    }
+
+    /// Refuse Start when the plan the review showed is not the plan Start
+    /// would freeze: routed again now, with the Settings margins, saved
+    /// Targets and rig versions of now, some light would split into another
+    /// session than its answers were made for, file under another Target, or
+    /// read another rig version. The preview is saved as routed now, its
+    /// unbound answers taken back, and Start answers `Conflict` with the new
+    /// revision, so the review shows it before anything is applied.
+    async fn require_reviewed_plan(&self, shown: &ImportRecord) -> Result<(), LibraryError> {
+        let margins = self.import_margins(shown).await?;
+        let mut items = shown.items.clone();
+        review::drop_unbound(&mut items, &margins);
+        self.route(shown.source_id, shown.id, &shown.choices, &margins, &mut items).await?;
+        // The plan inputs Start freezes: each light's session answers, the
+        // Target it files under and its rig version. Cameras keep their own
+        // check at Start (`require_one_camera`, the catalog's Start).
+        let planned = |item: &ImportItem| {
+            (
+                item.target_choice,
+                item.target_bound.clone(),
+                item.calibration_choice.clone(),
+                item.target_id,
+                item.rig.clone(),
+            )
+        };
+        let same = items.len() == shown.items.len()
+            && items
+                .iter()
+                .zip(&shown.items)
+                .all(|(now, then)| planned(&now.item) == planned(&then.item));
+        if same {
+            return Ok(());
+        }
+        let revised = self
+            .catalog()
+            .revise_import(
+                shown.id,
+                shown.revision,
+                &shown.source_identity,
+                &shown.choices,
+                shown.split_override.as_ref(),
+                &items,
+            )
+            .await?;
+        Err(LibraryError::Conflict {
+            id: shown.id,
+            current: revised.revision,
+            successors: Vec::new(),
+        })
     }
 
     /// Refuse Start unless each calibration session the Ready darks and bias
@@ -1055,6 +1106,7 @@ impl Library {
         let before = import_margins(&defaults, &record);
         change(&mut record, &before)?;
         let margins = import_margins(&defaults, &record);
+        review::drop_unbound(&mut record.items, &margins);
         self.route(record.source_id, id, &record.choices, &margins, &mut record.items).await?;
         let record = self
             .catalog()
@@ -1122,15 +1174,22 @@ impl Library {
     /// user's choice, else the one Target its pointing matches, else
     /// Unclassified. When its pointing matches several, Unclassified stays
     /// preselected and the nearest is recommended (owner, 2026-10-20);
-    /// nothing files under a recommendation until the user chooses it.
+    /// nothing files under a recommendation until the user chooses it. Once
+    /// `started`, a session shows the Target routing filed it under at Start,
+    /// whatever Targets were saved since; only its name is read live.
     async fn session_targets(
         &self,
         formed: &[review::Formed],
+        started: bool,
     ) -> Result<Vec<(Option<TargetCandidate>, Option<TargetCandidate>)>, LibraryError> {
         let saved = self.saved_targets().await?;
         Ok(formed
             .iter()
             .map(|formed| {
+                if started {
+                    let filed = formed.filed.and_then(|id| self.known_target(&saved, id));
+                    return (filed, None);
+                }
                 let mut matches = self.pointing_matches(&formed.frames, &saved);
                 let (prefill, recommended) = if matches.len() > 1 {
                     (None, Some(matches.swap_remove(0)))
@@ -1161,7 +1220,7 @@ impl Library {
     ) -> Result<(Vec<ImportSession>, Vec<ImportReceiving>), LibraryError> {
         let formed = review::sessions(items, margins, review::imported_light);
         let shown = self.import_calibration(items, &formed, margins, started).await?;
-        let mut sessions = self.targeted(formed).await?;
+        let mut sessions = self.targeted(formed, started).await?;
         for (session, calibration) in sessions.iter_mut().zip(shown.calibration) {
             session.calibration = calibration;
         }
@@ -1173,8 +1232,9 @@ impl Library {
     async fn targeted(
         &self,
         formed: Vec<review::Formed>,
+        started: bool,
     ) -> Result<Vec<ImportSession>, LibraryError> {
-        let targets = self.session_targets(&formed).await?;
+        let targets = self.session_targets(&formed, started).await?;
         let shown = |candidate: TargetCandidate| ImportSessionTarget {
             id: candidate.id,
             designation: candidate.designation,
@@ -1377,6 +1437,7 @@ impl Library {
             first_copy: HashMap::new(),
             claimed: HashMap::new(),
             rigs: HashMap::new(),
+            versions: HashMap::new(),
             cameras: self.catalog().cameras().await?,
         };
         let mut placing = Vec::new();
@@ -1388,7 +1449,7 @@ impl Library {
         let to_place: HashSet<u32> =
             placing.iter().map(|&(index, _)| items[index].item.seq).collect();
         let formed = review::sessions(items, margins, |record| to_place.contains(&record.item.seq));
-        let targets = self.session_targets(&formed).await?;
+        let targets = self.session_targets(&formed, false).await?;
         let mut target_of: HashMap<u32, &TargetCandidate> = HashMap::new();
         for (formed, (target, _recommended)) in formed.iter().zip(&targets) {
             if let Some(target) = target {
@@ -1438,7 +1499,18 @@ impl Library {
             return Ok(None);
         };
         if frame_type == NamingFrameType::Light {
-            let (rig, unknown) = self.light_rig(metadata, &mut context.rigs).await?;
+            let (mut rig, unknown) = self.light_rig(metadata, &mut context.rigs).await?;
+            if let Some(rig) = &mut rig {
+                let versions = match context.versions.entry(rig.equipment_id) {
+                    std::collections::hash_map::Entry::Occupied(known) => known.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(self.catalog().rig_versions(rig.equipment_id).await?)
+                    }
+                };
+                rig.version_id =
+                    platevault_model::RigVersion::for_night(versions, observing_night(metadata))
+                        .map(|version| version.id);
+            }
             record.item.rig = rig;
             record.item.unknown_filter = unknown;
         }
@@ -1603,7 +1675,14 @@ impl Library {
             let rig = match confirmed.as_slice() {
                 [(equipment_id, name)] => {
                     let filters = self.catalog().rig_filters(*equipment_id).await?;
-                    Some((ImportRig { equipment_id: *equipment_id, name: name.clone() }, filters))
+                    Some((
+                        ImportRig {
+                            equipment_id: *equipment_id,
+                            name: name.clone(),
+                            version_id: None,
+                        },
+                        filters,
+                    ))
                 }
                 _ => None,
             };
@@ -2407,6 +2486,7 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
             user_type: None,
             framing_label: None,
             target_choice: None,
+            target_bound: Vec::new(),
             calibration_choice: Vec::new(),
             repin_opt_ins: Vec::new(),
             camera_choice: None,
@@ -2544,6 +2624,8 @@ struct RouteContext<'a> {
     /// Destinations claimed by earlier items of this import.
     claimed: HashMap<PathBuf, u32>,
     rigs: HashMap<(String, Option<String>), Option<(ImportRig, RigFilters)>>,
+    /// Each confirmed rig's versions, read once per routing.
+    versions: HashMap<Uuid, Vec<platevault_model::RigVersion>>,
     /// The rigs' cameras, read once per routing.
     cameras: Vec<Camera>,
 }

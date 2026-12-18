@@ -6564,6 +6564,12 @@ export type ImportItem_Deserialize = {
 	 */
 	targetChoice?: ImportTargetChoice | null,
 	/**
+	 *  The lights of the session `target_choice` was made for. The choice
+	 *  applies only while the light's session holds exactly these; empty on
+	 *  records written before it.
+	 */
+	targetBound?: number[],
+	/**
 	 *  What the user chose in import review for each calibration kind of
 	 *  the light's session (LIB-FR-24); a kind not listed is left to
 	 *  matching.
@@ -6648,6 +6654,12 @@ export type ImportItem_Serialize = {
 	 */
 	targetChoice: ImportTargetChoice | null,
 	/**
+	 *  The lights of the session `target_choice` was made for. The choice
+	 *  applies only while the light's session holds exactly these; empty on
+	 *  records written before it.
+	 */
+	targetBound: number[],
+	/**
 	 *  What the user chose in import review for each calibration kind of
 	 *  the light's session (LIB-FR-24); a kind not listed is left to
 	 *  matching.
@@ -6716,6 +6728,12 @@ export type ImportKindChoice_Deserialize = {
 	 *  only a suggestion of this input, never one that replaced it.
 	 */
 	reviewed?: ImportCalibrationInput_Deserialize | null,
+	/**
+	 *  The lights of the session the answer was made for. It applies only
+	 *  while the light's session holds exactly these; empty on records
+	 *  written before it.
+	 */
+	bound?: number[],
 };
 
 /**  One kind's choice, as a light records it. */
@@ -6727,6 +6745,12 @@ export type ImportKindChoice_Serialize = {
 	 *  only a suggestion of this input, never one that replaced it.
 	 */
 	reviewed: ImportCalibrationInput_Serialize | null,
+	/**
+	 *  The lights of the session the answer was made for. It applies only
+	 *  while the light's session holds exactly these; empty on records
+	 *  written before it.
+	 */
+	bound: number[],
 };
 
 /**  One calibration kind of a new light session in import review. */
@@ -7021,6 +7045,12 @@ export type ImportReview_Serialize = {
 export type ImportRig = {
 	equipmentId: string,
 	name: string,
+	/**
+	 *  The rig version the light's night reads, as routing resolved it.
+	 *  Start freezes it: matching after Start reads this version, whatever
+	 *  versions are added since. `None` on records written before it.
+	 */
+	versionId?: string | null,
 };
 
 /**  One CSV data row. */

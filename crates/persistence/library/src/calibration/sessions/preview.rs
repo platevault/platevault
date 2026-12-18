@@ -26,12 +26,15 @@ use platevault_model::{CalibrationRules, EvidenceField, LightRig, Revision};
 
 /// A light session the import review shows, not yet in the catalog. Its
 /// `camera` is resolved from `camera_model` against the rigs' cameras, and
-/// its rig's versions from `rig_id`.
+/// its rig's versions from `rig_id`. `rig_version_id` is the version import
+/// routing resolved for its night: matching reads it while the rig still has
+/// it, whatever versions were added since.
 #[derive(Clone, Debug)]
 pub struct DraftLight {
     pub light: SessionLight,
     pub camera_model: Option<String>,
     pub rig_id: Option<Uuid>,
+    pub rig_version_id: Option<Uuid>,
 }
 
 /// A raw set the import brings in, not yet in the catalog. Its `camera` is
@@ -128,7 +131,11 @@ impl Catalog {
             light.camera = match_camera(&facts.cameras, None, draft.camera_model.as_deref());
             if let Some(rig_id) = draft.rig_id {
                 let versions = load_rig_versions(&mut snapshot, rig_id).await?;
-                let version = RigVersion::for_night(&versions, light.night).cloned();
+                let version = draft
+                    .rig_version_id
+                    .and_then(|id| versions.iter().find(|version| version.id == id))
+                    .or_else(|| RigVersion::for_night(&versions, light.night))
+                    .cloned();
                 light.rig = Some(LightRig { rig_id, version, versions });
                 // As `session_light` reads a session once indexed: the camera
                 // its rig version recorded is the light's, not a model match.

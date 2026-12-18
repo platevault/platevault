@@ -1017,7 +1017,10 @@ async fn unknown_filter_prompt_holds_nothing_back() {
     let preview = fixture.preview().await;
 
     let unknown = item(&preview, "Ha_001.fits");
-    assert_eq!(unknown.rig, Some(ImportRig { equipment_id: redcat.id, name: "RedCat".into() }));
+    assert_eq!(
+        unknown.rig,
+        Some(ImportRig { equipment_id: redcat.id, name: "RedCat".into(), version_id: None })
+    );
     assert_eq!(
         unknown.unknown_filter,
         Some(UnknownFilter {
@@ -3119,6 +3122,208 @@ async fn frozen_plan_every_library_margin() {
     assert_eq!(recorded, limits(10.0, 5.0));
 }
 
+// ── Answers bind to the lights they were made for (astro_plan-c3vln r5) ──────
+
+/// The flat answers of every import light, by item.
+fn flat_answers(view: &ImportOperation) -> Vec<(u32, Option<ImportCalibrationChoice>)> {
+    view.sessions
+        .iter()
+        .flat_map(|session| {
+            let choice = kind_review(session, InputKind::Flat).choice;
+            session.items.iter().map(move |seq| (*seq, choice))
+        })
+        .collect()
+}
+
+/// Move the Settings default to 10′ before Start: Start refuses the review
+/// of four one-light sessions and the review shows the new split, with no
+/// light carrying the answer made for one of them.
+async fn widened_before_start(library: &Library, chosen: &ImportOperation) -> ImportOperation {
+    save_margins(library, FramingMargins { split: limits(10.0, 5.0), ..FramingMargins::default() })
+        .await;
+    let refused =
+        library.start_import(chosen.id, chosen.revision, ImportMode::Copy).await.unwrap_err();
+    let LibraryError::Conflict { current, .. } = refused else {
+        panic!("Start refuses the stale review: {refused:?}")
+    };
+    let shown = library.import_operation(chosen.id).await.unwrap();
+    assert_eq!(shown.revision, current);
+    assert_eq!(sizes(&shown.sessions), [4], "the review shows the new split");
+    assert!(
+        flat_answers(&shown).iter().all(|(_, choice)| choice.is_none()),
+        "one light's No is not the four's"
+    );
+    assert!(shown.items.iter().all(|item| item.calibration_choice.is_empty()));
+    shown
+}
+
+/// One row of the 4-light matrix: the Settings default splits the four
+/// lights into four sessions; "No flats" on light `answered` only. With
+/// `widen`, the default moves to 10′ before Start, so the reviewed sessions
+/// no longer exist.
+async fn bound_row(answered: usize, widen: bool) {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    save_margins(library, FramingMargins { split: limits(2.0, 3.0), ..FramingMargins::default() })
+        .await;
+    spread_night(&fixture.card, 14);
+    let preview = fixture.preview().await;
+    assert_eq!(sizes(&preview.sessions), [1, 1, 1, 1]);
+    let light = preview.sessions[answered].items[0];
+    let chosen = library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            light,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::No),
+            None,
+        )
+        .await
+        .unwrap();
+    let declined: Vec<u32> = flat_answers(&chosen)
+        .into_iter()
+        .filter(|(_, choice)| *choice == Some(ImportCalibrationChoice::No))
+        .map(|(seq, _)| seq)
+        .collect();
+    assert_eq!(declined, [light], "row {answered}: the answer is the one light's");
+
+    let (expected_catalog, reviewed) = if widen {
+        (vec![(4, false)], widened_before_start(library, &chosen).await)
+    } else {
+        (vec![(1, false), (1, false), (1, false), (1, true)], chosen)
+    };
+    let started =
+        library.start_import(reviewed.id, reviewed.revision, ImportMode::Copy).await.unwrap();
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    assert_eq!(catalog_flats(&fixture).await, expected_catalog, "row {answered}, widen {widen}");
+    if !widen {
+        for (seq, choice) in flat_answers(&done) {
+            let expected = (seq == light).then_some(ImportCalibrationChoice::No);
+            assert_eq!(choice, expected, "row {answered}: light {seq} keeps its own answer");
+        }
+    }
+}
+
+#[tokio::test]
+async fn bound_answer_light_0() {
+    bound_row(0, false).await;
+}
+
+#[tokio::test]
+async fn bound_answer_light_1() {
+    bound_row(1, false).await;
+}
+
+#[tokio::test]
+async fn bound_answer_light_2() {
+    bound_row(2, false).await;
+}
+
+#[tokio::test]
+async fn bound_answer_light_3() {
+    bound_row(3, false).await;
+}
+
+#[tokio::test]
+async fn bound_answer_light_0_widened_before_start() {
+    bound_row(0, true).await;
+}
+
+#[tokio::test]
+async fn bound_answer_light_3_widened_before_start() {
+    bound_row(3, true).await;
+}
+
+/// The r5 review, finding 1: reviewed at 5′ as [3,1] with No flats on the
+/// one light, the default moved to 10′ before Start. Start refuses the stale
+/// review; the review shows [4] with no answer, and no light declines flats.
+#[tokio::test]
+async fn a_default_changed_before_start_refuses_the_stale_review() {
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let preview = fixture.preview().await;
+    assert_eq!(sizes(&preview.sessions), [3, 1]);
+    let alone = preview.sessions[1].items[0];
+    let chosen = library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            alone,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::No),
+            None,
+        )
+        .await
+        .unwrap();
+    save_margins(library, FramingMargins { split: limits(10.0, 5.0), ..FramingMargins::default() })
+        .await;
+    let stale = library.import_operation(chosen.id).await.unwrap();
+    assert_eq!(sizes(&stale.sessions), [4]);
+    assert!(flat_answers(&stale).iter().all(|(_, choice)| choice.is_none()));
+    let refused =
+        library.start_import(chosen.id, chosen.revision, ImportMode::Copy).await.unwrap_err();
+    assert!(matches!(refused, LibraryError::Conflict { current, .. } if current > chosen.revision));
+    let shown = library.import_operation(chosen.id).await.unwrap();
+    let done = fixture.run(&shown, ImportMode::Copy, &fixture.trash()).await;
+    assert_eq!(done.state, ImportState::Settled);
+    assert_eq!(catalog_flats(&fixture).await, [(4, false)]);
+}
+
+/// The r5 review, finding 2: a Target saved after Start that the pointing
+/// also matches leaves the started session on the Target it was filed
+/// under, running and settled.
+#[tokio::test]
+async fn a_target_saved_after_start_keeps_the_filed_target() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let pelican = saved_target_at_the_pointing(library).await;
+    for minute in 0..2_u32 {
+        Pointed::at(minute).write(&fixture.card.join(format!("lights/both_{minute}.fits")));
+    }
+    let preview = fixture.preview().await;
+    let filed = |view: &ImportOperation| view.sessions[0].target.as_ref().map(|target| target.id);
+    assert_eq!(filed(&preview), Some(pelican.id));
+    let started =
+        library.start_import(preview.id, preview.revision, ImportMode::Copy).await.unwrap();
+    saved_target_north(library, "Zeta Near", 1.0).await;
+    let running = library.import_operation(started.id).await.unwrap();
+    assert_eq!(filed(&running), Some(pelican.id), "running: the filed Target");
+    assert_eq!(running.sessions[0].recommended, None);
+    assert!(running.items.iter().all(|item| item.target_id == Some(pelican.id)));
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    assert_eq!(filed(&done), Some(pelican.id), "settled: the filed Target");
+    assert!(done.items.iter().all(|item| item.target_id == Some(pelican.id)));
+}
+
+/// A Target saved before Start that changes what the session files under
+/// refuses Start; the review shows the new Target state first.
+#[tokio::test]
+async fn a_target_saved_before_start_refuses_the_stale_review() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let pelican = saved_target_at_the_pointing(library).await;
+    for minute in 0..2_u32 {
+        Pointed::at(minute).write(&fixture.card.join(format!("lights/both_{minute}.fits")));
+    }
+    let preview = fixture.preview().await;
+    assert_eq!(preview.sessions[0].target.as_ref().map(|target| target.id), Some(pelican.id));
+    saved_target_north(library, "Zeta Near", 1.0).await;
+    let refused =
+        library.start_import(preview.id, preview.revision, ImportMode::Copy).await.unwrap_err();
+    let LibraryError::Conflict { current, .. } = refused else { panic!("{refused:?}") };
+    let shown = library.import_operation(preview.id).await.unwrap();
+    assert_eq!(shown.revision, current);
+    assert_eq!(shown.sessions[0].target, None, "two matches: Unclassified");
+    assert!(shown.items.iter().all(|item| item.target_id.is_none()));
+    let done = fixture.run(&shown, ImportMode::Copy, &fixture.trash()).await;
+    assert_eq!(done.state, ImportState::Settled);
+    assert!(done.items.iter().all(|item| item.target_id.is_none()));
+}
+
 /// Every review answer is the import's own input: after Start each edit is
 /// refused, and the view and the catalog keep the sessions review showed.
 #[tokio::test]
@@ -4144,6 +4349,115 @@ async fn the_chosen_alias_decides_which_darks_and_bias_each_night_is_offered() {
         assert!(!offered(first, kind), "B's {kind:?} are no match for the night A shot");
         assert!(offered(second, kind), "B's {kind:?} suit the night B shot");
     }
+}
+
+/// The two-night alias fixture: `RedCat` on camera A from 2026-01-01 and B
+/// from 2026-04-13, a light on 04-12 and on 04-14, a dark and a bias of
+/// their shared model. Returns the rig, A and B.
+async fn alias_nights(fixture: &Fixture) -> (Uuid, Camera, Camera) {
+    let rig_id = confirmed_redcat(fixture).await;
+    let (a, b) = two_cameras(&fixture.library).await;
+    for (from, camera) in
+        [(time::macros::date!(2026 - 01 - 01), &a), (time::macros::date!(2026 - 04 - 13), &b)]
+    {
+        add_version(fixture, rig_id, from, camera).await;
+    }
+    let card = &fixture.card;
+    let full = |path: &str, kind: &str, exposure: &str, start: &str| {
+        let (kind, start) = (format!("'{kind}'"), format!("'{start}'"));
+        let mut keywords = vec![
+            ("IMAGETYP", kind.as_str()),
+            ("EXPTIME", exposure),
+            ("GAIN", "100"),
+            ("DATE-OBS", start.as_str()),
+            ("INSTRUME", CAMERA),
+            ("XBINNING", "1"),
+            ("YBINNING", "1"),
+        ];
+        if kind == "'LIGHT'" {
+            keywords.extend([
+                ("FILTER", "'Ha'"),
+                ("OBJECT", "'NGC7000'"),
+                ("TELESCOP", TELESCOPE),
+                ("FOCALLEN", "250"),
+                ("ROTATANG", "0.0"),
+            ]);
+        }
+        frame(&card.join(path), &keywords);
+    };
+    full("lights/first.fits", "LIGHT", "300", "2026-04-12T22:00:00");
+    full("lights/second.fits", "LIGHT", "300", "2026-04-14T22:00:00");
+    full("darks/dark_1.fits", "DARK", "300", "2026-04-13T12:00:00");
+    full("bias/bias_1.fits", "BIAS", "0", "2026-04-13T12:05:00");
+    (rig_id, a, b)
+}
+
+async fn add_version(fixture: &Fixture, rig_id: Uuid, from: time::Date, camera: &Camera) {
+    let version = RigVersion {
+        id: Uuid::new_v4(),
+        rig_id,
+        valid_from: from,
+        optics: OpticsSignature::new(Some(camera.id), None, Some(250.0), None).unwrap(),
+        rotator: RotatorPresence::Absent,
+    };
+    fixture.library.catalog().add_rig_version(&version).await.unwrap();
+}
+
+/// The r5 review, input inventory: a rig version added after Start for the
+/// night B shot, on camera A, leaves B's dark and bias offered to that
+/// night, running and settled: each light reads the version Start froze.
+#[tokio::test]
+async fn a_rig_version_added_after_start_keeps_the_frozen_version() {
+    let fixture = Fixture::new().await;
+    let (rig_id, a, b) = alias_nights(&fixture).await;
+    let library = &fixture.library;
+    let preview = fixture.preview().await;
+    let calibration = seqs(&preview, &["darks/dark_1.fits", "bias/bias_1.fits"]);
+    let chosen = library
+        .choose_import_camera(preview.id, preview.revision, &calibration, b.id)
+        .await
+        .unwrap();
+    let frozen = item(&chosen, "lights/second.fits").rig.clone().unwrap().version_id;
+    assert!(frozen.is_some(), "routing resolves the night's version");
+    let started = library.start_import(chosen.id, chosen.revision, ImportMode::Copy).await.unwrap();
+    add_version(&fixture, rig_id, time::macros::date!(2026 - 04 - 14), &a).await;
+
+    let running = library.import_operation(started.id).await.unwrap();
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    for (view, when) in [(&running, "running"), (&done, "settled")] {
+        let second = session_of(view, "lights/second.fits");
+        for kind in [InputKind::Dark, InputKind::Bias] {
+            assert!(offered(second, kind), "{when}: B's {kind:?} still suit night B");
+        }
+        assert_eq!(item(view, "lights/second.fits").rig.clone().unwrap().version_id, frozen);
+    }
+}
+
+/// A rig version added before Start that changes a light's version refuses
+/// Start; the review shows the light on the new version first.
+#[tokio::test]
+async fn a_rig_version_added_before_start_refuses_the_stale_review() {
+    let fixture = Fixture::new().await;
+    let (rig_id, a, b) = alias_nights(&fixture).await;
+    let library = &fixture.library;
+    let preview = fixture.preview().await;
+    let calibration = seqs(&preview, &["darks/dark_1.fits", "bias/bias_1.fits"]);
+    let chosen = library
+        .choose_import_camera(preview.id, preview.revision, &calibration, b.id)
+        .await
+        .unwrap();
+    let reviewed = item(&chosen, "lights/second.fits").rig.clone().unwrap().version_id;
+    add_version(&fixture, rig_id, time::macros::date!(2026 - 04 - 14), &a).await;
+    let refused =
+        library.start_import(chosen.id, chosen.revision, ImportMode::Copy).await.unwrap_err();
+    let LibraryError::Conflict { current, .. } = refused else { panic!("{refused:?}") };
+    let shown = library.import_operation(chosen.id).await.unwrap();
+    assert_eq!(shown.revision, current);
+    let now = item(&shown, "lights/second.fits").rig.clone().unwrap().version_id;
+    assert_ne!(now, reviewed, "the review shows the new version");
+    let second = session_of(&shown, "lights/second.fits");
+    assert!(!offered(second, InputKind::Dark), "night B now reads camera A");
 }
 
 /// The import items of the raw set a session's kind is offered, if any.

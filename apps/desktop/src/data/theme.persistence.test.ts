@@ -39,12 +39,11 @@ vi.mock('@/bindings/index', () => ({
   },
 }));
 
-/** Poll briefly for an async mock to have been called (mirrors theme.test.ts). */
+/** Wait for an async mock to have been called: the write-through loads its
+ * modules afresh after `vi.resetModules()`, which can outlast a fixed number
+ * of ticks under load. */
 async function waitForCall(fn: ReturnType<typeof vi.fn>): Promise<void> {
-  for (let i = 0; i < 50; i++) {
-    if (fn.mock.calls.length > 0) return;
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
+  await vi.waitFor(() => expect(fn).toHaveBeenCalled(), { timeout: 5000 });
 }
 
 describe('setThemeChoice — write-through to the settings DB', () => {

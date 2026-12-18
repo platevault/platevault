@@ -171,6 +171,11 @@ pub enum ImportBlock {
 pub struct ImportRig {
     pub equipment_id: Uuid,
     pub name: String,
+    /// The rig version the light's night reads, as routing resolved it.
+    /// Start freezes it: matching after Start reads this version, whatever
+    /// versions are added since. `None` on records written before it.
+    #[serde(default)]
+    pub version_id: Option<Uuid>,
 }
 
 /// A FILTER value no filter on the light's confirmed rig matches: the
@@ -212,6 +217,11 @@ pub struct ImportItem {
     /// `None` keeps the one its pointing matches (D-W129).
     #[serde(default)]
     pub target_choice: Option<ImportTargetChoice>,
+    /// The lights of the session `target_choice` was made for. The choice
+    /// applies only while the light's session holds exactly these; empty on
+    /// records written before it.
+    #[serde(default)]
+    pub target_bound: Vec<u32>,
     /// What the user chose in import review for each calibration kind of
     /// the light's session (LIB-FR-24); a kind not listed is left to
     /// matching.
@@ -302,6 +312,11 @@ pub struct ImportKindChoice {
     /// only a suggestion of this input, never one that replaced it.
     #[serde(default)]
     pub reviewed: Option<ImportCalibrationInput>,
+    /// The lights of the session the answer was made for. It applies only
+    /// while the light's session holds exactly these; empty on records
+    /// written before it.
+    #[serde(default)]
+    pub bound: Vec<u32>,
 }
 
 /// A library session ticked to repin, with the kind's state the user
