@@ -3209,32 +3209,32 @@ async fn bound_row(answered: usize, widen: bool) {
 
 #[tokio::test]
 async fn bound_answer_light_0() {
-    bound_row(0, false).await;
+    Box::pin(bound_row(0, false)).await;
 }
 
 #[tokio::test]
 async fn bound_answer_light_1() {
-    bound_row(1, false).await;
+    Box::pin(bound_row(1, false)).await;
 }
 
 #[tokio::test]
 async fn bound_answer_light_2() {
-    bound_row(2, false).await;
+    Box::pin(bound_row(2, false)).await;
 }
 
 #[tokio::test]
 async fn bound_answer_light_3() {
-    bound_row(3, false).await;
+    Box::pin(bound_row(3, false)).await;
 }
 
 #[tokio::test]
 async fn bound_answer_light_0_widened_before_start() {
-    bound_row(0, true).await;
+    Box::pin(bound_row(0, true)).await;
 }
 
 #[tokio::test]
 async fn bound_answer_light_3_widened_before_start() {
-    bound_row(3, true).await;
+    Box::pin(bound_row(3, true)).await;
 }
 
 /// The r5 review, finding 1: reviewed at 5′ as [3,1] with No flats on the
@@ -3338,8 +3338,9 @@ async fn frozen_plan_review_answers_after_start() {
     let (id, revision) = (started.id, started.revision);
     let seq = started.sessions[0].items[0];
     let seqs = started.sessions.iter().map(|session| session.items[0]).collect::<Vec<_>>();
+    // A started job is frozen: every edit is a typed Conflict (r11).
     let refused = |result: Result<ImportOperation, LibraryError>, what: &str| {
-        assert!(matches!(result, Err(LibraryError::InvalidInput(_))), "{what}: {result:?}");
+        assert!(matches!(result, Err(LibraryError::Conflict { .. })), "{what}: {result:?}");
     };
     refused(library.set_import_type(id, revision, seq, Some(NamingFrameType::Flat)).await, "type");
     refused(library.set_import_excluded(id, revision, seq, true).await, "exclude");
@@ -5153,7 +5154,7 @@ impl FrozenPlan {
         self.late_flat();
         let refused =
             library.add_import_folder(started.id, started.revision, native(folder), CHECK).await;
-        assert!(matches!(refused, Err(LibraryError::InvalidInput(_))), "{mutation:?}: {refused:?}");
+        assert!(matches!(refused, Err(LibraryError::Conflict { .. })), "{mutation:?}: {refused:?}");
     }
 }
 
@@ -6632,4 +6633,129 @@ async fn a_stale_repin_is_a_conflict() {
     let ticked = library.choose_import_repin(seen.id, seen.revision, lead, session_id, true).await;
     let ticked = ticked.map(|view| view.revision);
     assert!(matches!(ticked, Err(LibraryError::Conflict { .. })), "{ticked:?}");
+}
+
+// The r11 red team's findings, each failing on d6d45969c.
+
+/// Hide or Move to Trash of an input a held session is pinned to is the
+/// user's write: Conflict while the job runs, the pin kept.
+#[tokio::test]
+async fn releasing_an_input_of_a_session_a_started_job_holds_conflicts() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let card = &fixture.card;
+    dark(&fixture.captures.join("darks/D1_001.fits"), "2026-04-12T23:00:00");
+    index_captures(&fixture).await;
+    light(&card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let first = fixture.preview().await;
+    fixture.run(&first, ImportMode::Move, &fixture.trash()).await;
+    let (session_id, calibration) = session_flat(&fixture).await;
+    let input = match calibration.dark.clone() {
+        PinState::Suggested { target, .. } => {
+            library
+                .catalog()
+                .confirm_calibration(
+                    session_id,
+                    InputKind::Dark,
+                    calibration.generation,
+                    InventoryProbe::default(),
+                )
+                .await
+                .unwrap();
+            target.input
+        }
+        PinState::Pinned { target, .. } => target.input,
+        other => panic!("premise: the dark is suggested or pinned: {other:?}"),
+    };
+    let (_, calibration) = session_flat(&fixture).await;
+    assert!(matches!(calibration.dark, PinState::Pinned { .. }), "premise: dark pinned");
+    let declined = [(session_id, calibration.generation)];
+    library.catalog().decline_calibration(&declined, InputKind::Flat).await.unwrap();
+    flat(&card.join("flat_Ha_001.fits"), "Ha", "2026-04-12T21:00:00");
+    let second = fixture.preview().await;
+    let lead = second.receiving[0].items[0];
+    let ticked =
+        library.choose_import_repin(second.id, second.revision, lead, session_id, true).await;
+    let ticked = ticked.unwrap();
+    library.start_import(ticked.id, ticked.revision, ImportMode::Move).await.unwrap();
+
+    let released = library.catalog().release_calibration_input(&input).await;
+    assert!(matches!(released, Err(LibraryError::Conflict { .. })), "{released:?}");
+    let (_, after) = session_flat(&fixture).await;
+    assert!(matches!(after.dark, PinState::Pinned { .. }), "the pin stays: {:?}", after.dark);
+}
+
+/// An Accept whose suggestion moved after Start is not applied, and the
+/// job records it so.
+#[tokio::test]
+async fn an_accept_execution_could_not_apply_is_recorded_unapplied() {
+    let fixture = Fixture::new().await;
+    flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+    index_captures(&fixture).await;
+    let card = &fixture.card;
+    light(&card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let ImportKindState::Suggested { input, .. } =
+        &kind_review(&preview.sessions[0], InputKind::Flat).state
+    else {
+        panic!("F1 is suggested: {:?}", preview.sessions[0].calibration)
+    };
+    let accept = Some(ImportCalibrationChoice::Accept);
+    let accepted = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            seq,
+            InputKind::Flat,
+            accept,
+            Some(input),
+        )
+        .await
+        .unwrap();
+    let started = fixture
+        .library
+        .start_import(accepted.id, accepted.revision, ImportMode::Copy)
+        .await
+        .unwrap();
+    // Better flats reach the library after Start.
+    flat(&fixture.captures.join("flats/F2_001.fits"), "Ha", "2026-04-10T21:00:00");
+    index_captures(&fixture).await;
+    let done = fixture.library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    let (_, calibration) = session_flat(&fixture).await;
+    assert!(matches!(calibration.flat, PinState::Suggested { .. }), "{:?}", calibration.flat);
+    let kind = ImportDecisionKind::Calibration { input: InputKind::Flat };
+    assert_eq!(unapplied(&fixture, done.id, "ha_001.fits").await, [kind]);
+}
+
+/// An edit of a started job is Conflict before any of its arguments is
+/// checked.
+#[tokio::test]
+async fn an_edit_of_a_started_job_is_a_conflict_before_its_arguments() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let started =
+        library.start_import(preview.id, preview.revision, ImportMode::Copy).await.unwrap();
+    let accept = Some(ImportCalibrationChoice::Accept);
+    let edit = library
+        .choose_import_calibration(started.id, preview.revision, seq, InputKind::Flat, accept, None)
+        .await
+        .map(|view| view.revision);
+    assert!(matches!(edit, Err(LibraryError::Conflict { .. })), "calibration: {edit:?}");
+    let camera = library
+        .choose_import_camera(started.id, preview.revision, &[], Uuid::nil())
+        .await
+        .map(|view| view.revision);
+    assert!(matches!(camera, Err(LibraryError::Conflict { .. })), "camera: {camera:?}");
+    let limits = Some(limits(-1.0, 0.0));
+    let split = library
+        .set_import_split_limits(started.id, started.revision, limits)
+        .await
+        .map(|view| view.revision);
+    assert!(matches!(split, Err(LibraryError::Conflict { .. })), "split: {split:?}");
 }

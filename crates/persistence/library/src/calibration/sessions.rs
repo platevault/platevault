@@ -2720,6 +2720,9 @@ async fn release_input(conn: &mut SqliteConnection, input: &InputRef) -> Result<
     for row in rows {
         let session_id = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
         let kind: InputKind = from_text(&row.try_get::<String, _>("kind")?)?;
+        // Hide and Move to Trash are the user's: a session an import job
+        // holds keeps its decisions until the job ends.
+        crate::import::guard_session_write(conn, session_id, SessionWrite::User).await?;
         write_kind(conn, session_id, kind, &PinState::Unresolved, &at).await?;
         released.insert(session_id);
     }

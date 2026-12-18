@@ -521,18 +521,15 @@ impl Library {
                 [session] => {
                     self.apply_choice(session.session_id, &choice, reviewed_input, write).await
                 }
-                _ => Err(LibraryError::Conflict {
-                    id: Uuid::nil(),
-                    current: 0,
-                    successors: Vec::new(),
-                }),
+                _ => Ok(false),
             };
-            if let Err(error) = outcome {
+            let applied = outcome.unwrap_or_else(|error| {
                 tracing::warn!(%error, "import calibration choice not applied");
-                if matches!(error, LibraryError::Conflict { .. }) {
-                    let kind = ImportDecisionKind::Calibration { input: choice.kind };
-                    unapplied.extend(seqs.iter().map(|seq| (*seq, kind.clone())));
-                }
+                false
+            });
+            if !applied {
+                let kind = ImportDecisionKind::Calibration { input: choice.kind };
+                unapplied.extend(seqs.iter().map(|seq| (*seq, kind.clone())));
             }
         }
         for (record, asset_id) in indexed {
@@ -541,16 +538,19 @@ impl Library {
             }
             let held = BTreeSet::from([*asset_id]);
             let Some((input, kind)) = self.catalog().input_holding(&Rules, &held).await? else {
+                // The raw set the ticks were for did not form: none applied.
+                for opt in &record.item.repin_opt_ins {
+                    let decided = ImportDecisionKind::Repin { session_id: opt.session_id };
+                    unapplied.push((record.item.seq, decided));
+                }
                 continue;
             };
             for opt in &record.item.repin_opt_ins {
                 let outcome = self.apply_repin(record, opt, input, kind).await;
                 if let Err(error) = outcome {
                     tracing::warn!(%error, session_id = %opt.session_id, "import repin not applied");
-                    if matches!(error, LibraryError::Conflict { .. }) {
-                        let decided = ImportDecisionKind::Repin { session_id: opt.session_id };
-                        unapplied.push((record.item.seq, decided));
-                    }
+                    let decided = ImportDecisionKind::Repin { session_id: opt.session_id };
+                    unapplied.push((record.item.seq, decided));
                 }
             }
         }
@@ -559,13 +559,15 @@ impl Library {
 
     /// One calibration choice on the one session holding exactly the
     /// members the review showed (the guard checks them in the write).
+    /// Whether the session now holds the choice: a kind matching settled
+    /// otherwise since review (another suggestion, a pin) is not applied.
     async fn apply_choice(
         &self,
         session_id: Uuid,
         choice: &ImportKindChoice,
         reviewed: Option<Uuid>,
         write: SessionWrite<'_>,
-    ) -> Result<(), LibraryError> {
+    ) -> Result<bool, LibraryError> {
         let status =
             self.catalog().session_calibration(session_id, InventoryProbe::default()).await?;
         let current = status.calibration.kind(choice.kind);
@@ -582,16 +584,21 @@ impl Library {
                         generation,
                         InventoryProbe::default(),
                     )
-                    .await
-                    .map(drop)
+                    .await?;
+                Ok(true)
+            }
+            (ImportCalibrationChoice::Accept, PinState::Pinned { target, .. }) => {
+                Ok(reviewed == Some(target.input.id()))
             }
             (ImportCalibrationChoice::No, PinState::Unresolved | PinState::Suggested { .. }) => {
                 self.catalog()
                     .decline_calibration_as(write, &[(session_id, generation)], choice.kind)
-                    .await
-                    .map(drop)
+                    .await?;
+                Ok(true)
             }
-            _ => Ok(()),
+            (ImportCalibrationChoice::No, PinState::Declined { .. })
+            | (ImportCalibrationChoice::Later, _) => Ok(true),
+            _ => Ok(false),
         }
     }
 

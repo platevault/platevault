@@ -358,6 +358,7 @@ impl Library {
         role: LocationRole,
         location_id: Uuid,
     ) -> Result<ImportOperation, LibraryError> {
+        self.preview_record(id, expected_revision).await?;
         let location = self.catalog().location(location_id).await?;
         if role == LocationRole::Results
             || location.role != role
@@ -451,6 +452,7 @@ impl Library {
         choice: Option<ImportCalibrationChoice>,
         shown: Option<&ImportCalibrationInput>,
     ) -> Result<ImportOperation, LibraryError> {
+        self.preview_record(id, expected_revision).await?;
         let reviewed = if choice == Some(ImportCalibrationChoice::Accept) {
             let shown = shown.ok_or_else(|| {
                 LibraryError::InvalidInput(format!(
@@ -575,6 +577,7 @@ impl Library {
         seqs: &[u32],
         camera_id: Uuid,
     ) -> Result<ImportOperation, LibraryError> {
+        self.preview_record(id, expected_revision).await?;
         if seqs.is_empty() {
             return Err(LibraryError::InvalidInput("choose the frames the camera took".into()));
         }
@@ -620,6 +623,7 @@ impl Library {
         expected_revision: u64,
         limits: Option<SplitLimits>,
     ) -> Result<ImportOperation, LibraryError> {
+        self.preview_record(id, expected_revision).await?;
         if let Some(limits) = &limits {
             limits.validate()?;
         }
