@@ -151,14 +151,17 @@ const SCHEMA: &str = schema_modules![
 /// optional deadline and a goal template's deadline rule
 /// (`project_subjects.deadline`, `goal_templates.deadline`, PRJ-FR-23); a
 /// version 36 catalog is upgraded to it (`projects::upgrade_from_36`), with
-/// no deadline anywhere. Every schema
+/// no deadline anywhere. Version 38 records the framing margins an import
+/// started with (`import_operations.started_margins`, LIB-FR-24); a version
+/// 37 catalog is upgraded to it (`import::upgrade_from_37`), its started
+/// imports keeping none. Every schema
 /// change takes the next version, and an older catalog is upgraded one
 /// version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 37;
+pub const SCHEMA_VERSION: i64 = 38;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -2956,6 +2959,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         34 => session_edit::upgrade_from_34(conn).await?,
         35 => rigs::cameras::upgrade_from_35(conn).await?,
         36 => projects::upgrade_from_36(conn).await?,
+        37 => import::upgrade_from_37(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"

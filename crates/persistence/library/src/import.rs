@@ -13,12 +13,12 @@ use std::collections::HashMap;
 
 use platevault_model::{
     camera_choice_state, camera_question, CameraChoiceState, CaptureMetadata, EntryEvidence,
-    ExpectedSession, FileIdentity, ImportBlock, ImportCameraQuestion, ImportChoice, ImportDraft,
-    ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportKindChoice, ImportMode,
-    ImportRecord, ImportRepinOptIn, ImportRig, ImportRoot, ImportState, ImportTargetChoice,
-    IssueKind, ItemReason, LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
-    ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SplitLimits,
-    StorageRef, UnknownFilter,
+    ExpectedSession, FileIdentity, FramingMargins, ImportBlock, ImportCameraQuestion, ImportChoice,
+    ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportKindChoice,
+    ImportMode, ImportRecord, ImportRepinOptIn, ImportRig, ImportRoot, ImportState,
+    ImportTargetChoice, IssueKind, ItemReason, LibraryError, LocationRole, NamingFallback,
+    NamingFrameType, NativePath, ObservationFingerprint, ReasonCode, Revision, SavedSource,
+    SettleObservation, SplitLimits, StorageRef, UnknownFilter,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -272,8 +272,9 @@ impl Catalog {
         Ok(record)
     }
 
-    /// Start a previewed import: record its mode and approve exactly its
-    /// Ready items, which become Pending. Nothing on disk changes.
+    /// Start a previewed import: record its mode and the framing `margins` it
+    /// splits with from now on, and approve exactly its Ready items, which
+    /// become Pending. Nothing on disk changes.
     ///
     /// # Errors
     /// `Conflict` for a stale `expected` revision; `InvalidInput` once started
@@ -284,7 +285,9 @@ impl Catalog {
         id: Uuid,
         expected: Revision,
         mode: ImportMode,
+        margins: &FramingMargins,
     ) -> Result<ImportRecord> {
+        margins.validate()?;
         let record = write_txn!(self, |conn| {
             let (state, current) = operation_head(conn, id).await?;
             if current != expected {
@@ -305,12 +308,13 @@ impl Catalog {
                 return Err(LibraryError::InvalidInput("no item is ready to import".into()));
             }
             sqlx::query(
-                "UPDATE import_operations SET mode = ?2, state = 'running', \
+                "UPDATE import_operations SET mode = ?2, state = 'running', started_margins = ?4, \
                  revision = revision + 1, updated_at = ?3 WHERE id = ?1",
             )
             .bind(id.to_string())
             .bind(to_text(&mode)?)
             .bind(now()?)
+            .bind(to_json(margins)?)
             .execute(&mut *conn)
             .await?;
             load_import(conn, id).await?
@@ -761,6 +765,18 @@ where
     Ok(record)
 }
 
+/// Version 37 to 38: each import records the framing margins Start split
+/// it with. An import started earlier keeps none and splits as it did.
+///
+/// # Errors
+/// The catalog's write errors.
+pub async fn upgrade_from_37(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query("ALTER TABLE import_operations ADD COLUMN started_margins TEXT")
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 // Reads on the caller's transaction.
 async fn load_import(conn: &mut SqliteConnection, id: Uuid) -> Result<ImportRecord> {
     read_import(conn, id, || async {}).await
@@ -778,7 +794,8 @@ where
 {
     let row = sqlx::query(
         "SELECT source_id, source_path, source_identity, mode, state, choices, split_override, \
-         revision, created_at, updated_at, settled_at FROM import_operations WHERE id = ?1",
+         started_margins, revision, created_at, updated_at, settled_at FROM import_operations \
+         WHERE id = ?1",
     )
     .bind(id.to_string())
     .fetch_optional(&mut *conn)
@@ -807,6 +824,11 @@ where
         choices: from_json(&row.try_get::<String, _>("choices")?)?,
         split_override: row
             .try_get::<Option<String>, _>("split_override")?
+            .as_deref()
+            .map(from_json)
+            .transpose()?,
+        started_margins: row
+            .try_get::<Option<String>, _>("started_margins")?
             .as_deref()
             .map(from_json)
             .transpose()?,

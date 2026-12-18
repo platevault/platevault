@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS import_operations (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     settled_at TEXT,
+    -- The framing margins Start recorded (JSON of the model's FramingMargins):
+    -- the run, Retry and every later view split with them. NULL in a preview.
+    started_margins TEXT,
     CHECK ((state = 'previewed') = (mode IS NULL))
 ) STRICT;
 

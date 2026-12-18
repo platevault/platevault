@@ -177,6 +177,7 @@ async fn an_upgrade_from_version_36_keeps_every_row_and_value() {
     sqlx::raw_sql(
         "ALTER TABLE project_subjects DROP COLUMN deadline; \
          ALTER TABLE goal_templates DROP COLUMN deadline; \
+         ALTER TABLE import_operations DROP COLUMN started_margins; \
          UPDATE catalog_meta SET value = 36 WHERE key = 'schema_version'",
     )
     .execute(&mut conn)

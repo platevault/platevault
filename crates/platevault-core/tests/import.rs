@@ -1924,8 +1924,15 @@ async fn the_catalog_start_refuses_a_saved_answer_whose_camera_was_deleted() {
     library.catalog().delete_camera(a.id, a.revision).await.unwrap();
     let rechecked = library.recheck_import(chosen.id, chosen.revision, CHECK).await.unwrap();
 
-    let start =
-        library.catalog().start_import(rechecked.id, rechecked.revision, ImportMode::Move).await;
+    let start = library
+        .catalog()
+        .start_import(
+            rechecked.id,
+            rechecked.revision,
+            ImportMode::Move,
+            &FramingMargins::default(),
+        )
+        .await;
     match start {
         Err(LibraryError::InvalidField { field, message }) => {
             assert_eq!(field.as_str(), "cameraChoice", "{message}");
@@ -2996,6 +3003,168 @@ async fn the_import_override_changes_only_that_import() {
         [("2026-10-14".into(), 4), ("2026-10-15".into(), 1), ("2026-10-15".into(), 3)],
         "intake splits each import with its own limits"
     );
+}
+
+// ── Start records the margins (LIB-FR-24, astro_plan-c3vln r4) ────────────────────
+
+/// Save the Settings framing margins `margins`.
+async fn save_margins(library: &Library, margins: FramingMargins) {
+    let record = library.workflow_settings().await.unwrap();
+    let settings = WorkflowSettings { framing: margins, ..record.settings };
+    library.save_workflow_settings(record.revision, &settings).await.unwrap();
+}
+
+/// Light sessions in the catalog by size, and the flat state of each.
+async fn catalog_flats(fixture: &Fixture) -> Vec<(usize, bool)> {
+    let mut shape = Vec::new();
+    for session in light_sessions(fixture).await {
+        let status = fixture
+            .library
+            .catalog()
+            .session_calibration(session.id, InventoryProbe::default())
+            .await
+            .unwrap();
+        let declined = matches!(status.calibration.flat, PinState::Declined { .. });
+        shape.push((session.asset_ids.len(), declined));
+    }
+    shape.sort_unstable();
+    shape
+}
+
+/// The r4 review: a Settings default changed after Start neither merges the
+/// sessions the import reviewed nor carries one session's No to the other,
+/// and a change after settlement leaves the view as the catalog holds it.
+#[tokio::test]
+async fn frozen_plan_library_default_split_limits() {
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let preview = fixture.preview().await;
+    assert_eq!(sizes(&preview.sessions), [3, 1]);
+    let alone = preview.sessions[1].items[0];
+    let chosen = library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            alone,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::No),
+            None,
+        )
+        .await
+        .unwrap();
+    let started = library.start_import(chosen.id, chosen.revision, ImportMode::Copy).await.unwrap();
+
+    save_margins(library, FramingMargins { split: limits(10.0, 5.0), ..FramingMargins::default() })
+        .await;
+    let view = library.import_operation(started.id).await.unwrap();
+    assert_eq!(view.split_limits, limits(5.0, 5.0), "the limits Start recorded");
+    assert_eq!(sizes(&view.sessions), [3, 1], "10′ after Start merges nothing");
+
+    let trash = fixture.trash();
+    let done = library.run_import(started.id, as_dyn(&trash)).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    assert_eq!(sizes(&done.sessions), [3, 1]);
+    assert_eq!(
+        catalog_flats(&fixture).await,
+        [(1, true), (3, false)],
+        "No flats on the one light only, in the sessions review showed"
+    );
+
+    save_margins(library, FramingMargins { split: limits(2.0, 3.0), ..FramingMargins::default() })
+        .await;
+    let settled = library.import_operation(started.id).await.unwrap();
+    assert_eq!(settled.split_limits, limits(5.0, 5.0));
+    assert_eq!(sizes(&settled.sessions), [3, 1], "the view keeps the catalog's sessions");
+    let mut catalog: Vec<usize> =
+        light_sessions(&fixture).await.iter().map(|session| session.asset_ids.len()).collect();
+    catalog.sort_unstable();
+    assert_eq!(catalog, [1, 3]);
+}
+
+/// Every framing margin Start recorded holds: overlap and panel range too,
+/// and an import's own limits, whatever Settings say after Start.
+#[tokio::test]
+async fn frozen_plan_every_library_margin() {
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let preview = fixture.preview().await;
+    let wide = library
+        .set_import_split_limits(preview.id, preview.revision, Some(limits(10.0, 5.0)))
+        .await
+        .unwrap();
+    assert_eq!(sizes(&wide.sessions), [4]);
+    let started = library.start_import(wide.id, wide.revision, ImportMode::Copy).await.unwrap();
+    let shifted = FramingMargins {
+        min_overlap_percent: 99.0,
+        split: limits(1.0, 1.0),
+        panel_overlap_percent: (1.0, 2.0),
+    };
+    save_margins(library, shifted).await;
+    let view = library.import_operation(started.id).await.unwrap();
+    assert_eq!((view.split_limits, view.split_overridden), (limits(10.0, 5.0), true));
+    assert_eq!(sizes(&view.sessions), [4]);
+    let split = library.preview_import_split(started.id, &limits(10.0, 5.0)).await.unwrap();
+    assert_eq!(sizes(&split), [4], "the recorded overlap, not 99%");
+
+    let trash = fixture.trash();
+    let done = library.run_import(started.id, as_dyn(&trash)).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    assert_eq!(sizes(&done.sessions), [4]);
+    let sessions = light_sessions(&fixture).await;
+    let shape: Vec<usize> = sessions.iter().map(|session| session.asset_ids.len()).collect();
+    assert_eq!(shape, [4], "the catalog holds what the view shows");
+    let recorded = sessions[0].framing.as_ref().unwrap().split_limits;
+    assert_eq!(recorded, limits(10.0, 5.0));
+}
+
+/// Every review answer is the import's own input: after Start each edit is
+/// refused, and the view and the catalog keep the sessions review showed.
+#[tokio::test]
+async fn frozen_plan_review_answers_after_start() {
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let preview = fixture.preview().await;
+    let started =
+        library.start_import(preview.id, preview.revision, ImportMode::Copy).await.unwrap();
+    let (id, revision) = (started.id, started.revision);
+    let seq = started.sessions[0].items[0];
+    let seqs = started.sessions.iter().map(|session| session.items[0]).collect::<Vec<_>>();
+    let refused = |result: Result<ImportOperation, LibraryError>, what: &str| {
+        assert!(matches!(result, Err(LibraryError::InvalidInput(_))), "{what}: {result:?}");
+    };
+    refused(library.set_import_type(id, revision, seq, Some(NamingFrameType::Flat)).await, "type");
+    refused(library.set_import_excluded(id, revision, seq, true).await, "exclude");
+    refused(library.choose_import_target(id, revision, seq, None).await, "target");
+    let no = Some(ImportCalibrationChoice::No);
+    refused(
+        library.choose_import_calibration(id, revision, seq, InputKind::Flat, no, None).await,
+        "calibration",
+    );
+    refused(library.choose_import_repin(id, revision, seq, Uuid::new_v4(), true).await, "repin");
+    refused(library.choose_import_camera(id, revision, &[seq], Uuid::new_v4()).await, "camera");
+    refused(
+        library
+            .choose_import_location(id, revision, LocationRole::Captures, fixture.captures_id)
+            .await,
+        "location",
+    );
+    refused(library.set_import_split_limits(id, revision, Some(limits(10.0, 5.0))).await, "limits");
+    refused(library.merge_import_sessions(id, revision, &seqs).await, "merge");
+    refused(library.resplit_import_session(id, revision, seq).await, "resplit");
+    refused(library.recheck_import(id, revision, CHECK).await, "recheck");
+
+    let view = library.import_operation(id).await.unwrap();
+    assert_eq!((view.revision, sizes(&view.sessions)), (revision, vec![3, 1]));
+    let trash = fixture.trash();
+    let done = library.run_import(id, as_dyn(&trash)).await.unwrap();
+    assert_eq!(sizes(&done.sessions), [3, 1]);
+    let mut catalog: Vec<usize> =
+        light_sessions(&fixture).await.iter().map(|session| session.asset_ids.len()).collect();
+    catalog.sort_unstable();
+    assert_eq!(catalog, [1, 3]);
 }
 
 // ── Imports rejoining sessions already in the catalog (D-W107) ──────────────

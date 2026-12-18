@@ -605,7 +605,7 @@ impl Library {
     ) -> Result<Vec<ImportSession>, LibraryError> {
         limits.validate()?;
         let record = self.catalog().import_record(id).await?;
-        let margins = FramingMargins { split: *limits, ..self.framing_margins().await? };
+        let margins = FramingMargins { split: *limits, ..self.import_margins(&record).await? };
         let started = record.state != ImportState::Previewed;
         Ok(self.reviewed_sessions(&record.items, &margins, started).await?.0)
     }
@@ -667,7 +667,10 @@ impl Library {
         if shown.revision == expected_revision {
             self.require_one_camera(&shown).await?;
         }
-        let record = self.catalog().start_import(id, expected_revision, mode).await?;
+        // The margins the preview split with: execution, Retry and every
+        // later view split with these, whatever Settings say later.
+        let margins = self.import_margins(&shown).await?;
+        let record = self.catalog().start_import(id, expected_revision, mode, &margins).await?;
         self.import_view(record).await
     }
 
@@ -1067,9 +1070,13 @@ impl Library {
         self.import_view(record).await
     }
 
-    /// The margins an import's lights split with: the Settings default with
-    /// the import's own centre and rotation limits, if it has them (CF2).
+    /// The margins an import's lights split with: the ones Start recorded,
+    /// else the Settings default with the import's own centre and rotation
+    /// limits, if it has them (CF2, LIB-FR-24).
     async fn import_margins(&self, record: &ImportRecord) -> Result<FramingMargins, LibraryError> {
+        if let Some(started) = record.started_margins {
+            return Ok(started);
+        }
         Ok(import_margins(&self.framing_margins().await?, record))
     }
 

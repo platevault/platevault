@@ -16,8 +16,9 @@ use uuid::Uuid;
 
 use crate::{
     Availability, Camera, CameraResolution, CaptureKey, CaptureMetadata, DeclineOrigin,
-    EntryEvidence, FileIdentity, InputKind, ItemReason, LocationRole, MatchCaution, NamingFallback,
-    NamingFrameType, NativePath, ObservationFingerprint, PinState, Revision, SplitLimits,
+    EntryEvidence, FileIdentity, FramingMargins, InputKind, ItemReason, LocationRole, MatchCaution,
+    NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, PinState, Revision,
+    SplitLimits,
 };
 
 /// A source folder saved under a name, for Import new.
@@ -595,6 +596,12 @@ pub struct ImportRecord {
     /// The import's own centre and rotation limits; `None` splits with the
     /// Settings default (CF2).
     pub split_override: Option<SplitLimits>,
+    /// The margins Start recorded: the Settings default with the import's
+    /// own split limits, as they were when it started (LIB-FR-24). Execution,
+    /// Retry and every later view split with them. `None` while a preview,
+    /// and for an import started before they were recorded.
+    #[serde(default)]
+    pub started_margins: Option<FramingMargins>,
     pub revision: Revision,
     pub items: Vec<ImportItemRecord>,
     pub created_at: String,
