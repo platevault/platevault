@@ -148,6 +148,7 @@ impl Catalog {
             require_unadopted(conn, asset.id, &asset.relative_path).await?;
             require_destination(&load_location(conn, destination.location_id).await?)?;
             require_unregistered(conn, destination).await?;
+            require_no_import_in_flight(conn, &review.source).await?;
             insert_review(conn, &review).await?;
         });
         Ok(review)
@@ -936,6 +937,7 @@ async fn start_operation(
     start: &Start,
 ) -> Result<()> {
     require_open(&load_review(conn, review.id).await?, expected)?;
+    require_no_import_in_flight(conn, &review.source).await?;
     let running: Option<String> = sqlx::query_scalar(
         "SELECT id FROM adoption_operations WHERE review_id = ?1 AND state = 'running'",
     )
@@ -978,6 +980,9 @@ async fn register(
     if let Some(offered) = &review.source.offer {
         require_offer_open(conn, offered.offer_id, &review.source.sha256).await?;
     }
+    // The camera is read in this writer, so no import can land a copy of the
+    // file between the check and the read (astro_plan-00yon).
+    require_no_import_in_flight(conn, &review.source).await?;
     let camera_id = import_camera_choice(conn, &review.source).await?;
     sqlx::query(
         "INSERT INTO adopted_masters (id, revision, kind, location_id, path_key, fingerprint, \
@@ -1024,6 +1029,44 @@ async fn register(
     .rows_affected();
     require_running(id, updated)?;
     load_operation(conn, id).await
+}
+
+/// Refuse while an Import is still moving the reviewed file in: an approved
+/// item for the asset's path that Import has not indexed yet. The file can sit
+/// at the path before the item records it landed, so the item's phase decides,
+/// not its landed flag. Its camera answer is not readable until indexing
+/// records it, so adopting now would register the master on its header model
+/// instead of the camera its bytes were imported with (the same wait
+/// `load_import_camera` reads as `NeedsAnswer`). A failed or uncertain item is
+/// never indexed and does not wait. Retry once the Import settles. Offers
+/// carry no asset and never wait.
+async fn require_no_import_in_flight(
+    conn: &mut SqliteConnection,
+    source: &ReviewedSource,
+) -> Result<()> {
+    let (Some(asset_id), Some(location_id)) = (source.asset_id, source.location_id) else {
+        return Ok(());
+    };
+    let in_flight: Option<String> = sqlx::query_scalar(
+        "SELECT i.op_id FROM import_items i \
+         WHERE i.destination_location_id = ?1 AND i.destination_path = ?2 \
+         AND COALESCE(json_extract(i.detail, '$.indexed'), 0) = 0 \
+         AND i.phase IN ('pending', 'landed', 'copied', 'moved', 'source_kept') LIMIT 1",
+    )
+    .bind(location_id.to_string())
+    .bind(path_key(&source.relative_path))
+    .fetch_optional(&mut *conn)
+    .await?;
+    match in_flight {
+        None => Ok(()),
+        Some(import) => Err(scoped(
+            LibraryError::SourceUnavailable(format!(
+                "import {import} is still moving this master in; adopt it once the import settles"
+            )),
+            source.relative_path.clone(),
+            Some(asset_id),
+        )),
+    }
 }
 
 /// The camera import review chose for the master file under review, the

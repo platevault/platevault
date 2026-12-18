@@ -2888,6 +2888,105 @@ async fn a_remapped_master_is_adopted_on_its_camera() {
     library.catalog().delete_camera(b.id, b.revision).await.unwrap();
 }
 
+/// astro_plan-00yon: a master adopted while the Move that imports it is in
+/// flight (landed and indexed by a scan, its import item not yet indexed) is
+/// refused with a typed reason; it is never registered without the camera its
+/// bytes were imported with. Once the Move settles it is adopted on that camera.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test(flavor = "multi_thread")]
+async fn a_master_adopted_during_its_move_is_refused_or_keeps_its_camera() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b) = two_cameras(&library).await;
+    frame(
+        &fixture.card.join("masters/master_dark_300s.fits"),
+        &[
+            ("IMAGETYP", "'Master Dark'"),
+            ("NCOMBINE", "20"),
+            ("EXPTIME", "300"),
+            ("DATE-OBS", "'2026-10-14T12:00:00'"),
+            ("INSTRUME", CAMERA),
+        ],
+    );
+    let preview = fixture.preview().await;
+    let master = seqs(&preview, &["masters/master_dark_300s.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &master, a.id).await.unwrap();
+    let started = library.start_import(chosen.id, chosen.revision, ImportMode::Move).await.unwrap();
+    let calibration = fixture.calibration_id.unwrap();
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+
+    // While the Move runs, the landed copy is scanned and adoption is tried.
+    let attempt: Arc<Mutex<Option<Result<AdoptionOperation, LibraryError>>>> = Arc::default();
+    let mut trash = FakeTrash::new(&fixture.temp.path().join("bin"));
+    {
+        let (library, attempt) = (Arc::clone(&library), Arc::clone(&attempt));
+        let handle = tokio::runtime::Handle::current();
+        trash.on_support = Some(Box::new(move |_| {
+            tokio::task::block_in_place(|| {
+                handle.block_on(async {
+                    *attempt.lock() =
+                        Some(Box::pin(adopt_master_file(&library, calibration)).await);
+                });
+            });
+        }));
+    }
+    let done = library.run_import(started.id, as_dyn(&Arc::new(trash))).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+
+    let attempted = attempt.lock().take().expect("the hook tried to adopt");
+    if let Err(error) = attempted {
+        assert_eq!(error.code(), LibraryErrorCode::SourceUnavailable, "{error}");
+    } else {
+        // Registered under the Move: it must hold the imported camera.
+        let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
+        assert!(error.to_string().contains("calibration master(s)"), "{error}");
+        panic!("adoption under an in-flight Move must be refused");
+    }
+
+    // The Move settled: the same adoption now registers on the imported camera.
+    let adopted = Box::pin(adopt_master_file(&library, calibration)).await.unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+    let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
+    assert!(error.to_string().contains("calibration master(s)"), "{error}");
+    library.catalog().delete_camera(b.id, b.revision).await.unwrap();
+}
+
+/// Scan the Calibration location, then review and adopt the master imported
+/// as `master_dark_300s.fits` into `adopted/`.
+#[cfg(unix)]
+async fn adopt_master_file(
+    library: &Arc<Library>,
+    calibration: Uuid,
+) -> Result<AdoptionOperation, LibraryError> {
+    scan_support::scan_to_end(library, calibration).await;
+    let asset = library
+        .catalog()
+        .location_assets(calibration)
+        .await?
+        .into_iter()
+        .find(|asset| asset.relative_path.display().ends_with("master_dark_300s.fits"))
+        .expect("the master is indexed");
+    let review = library
+        .calibration_review_adoption(
+            &AdoptionSource::Asset {
+                asset_id: asset.id,
+                expected: ExpectedAsset {
+                    asset_id: asset.id,
+                    decision_revision: asset.decision_revision,
+                    fingerprint: asset.fingerprint.clone(),
+                },
+            },
+            &AdoptionDestination {
+                location_id: calibration,
+                relative_path: rel("adopted/master_dark_300s.fits"),
+            },
+        )
+        .await?;
+    library.calibration_adopt(review.id, review.revision).await
+}
+
 fn copy_tree(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
