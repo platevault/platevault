@@ -100,7 +100,7 @@ def evaluate_selector_aware(expr, outputs):
 
 def main():
     path = sys.argv[1]
-    outputs = {"rust": "", "frontend": "", "scripts": "", "spec_contracts": "", "all_files": "",
+    outputs = {"rust": "", "frontend": "", "scripts": "", "spec_contracts": "", "all_files": "", "heavy": "true",
                "draft": "false", "changes_result": "success", "select_result": "success"}
     for arg in sys.argv[2:]:
         key, _, value = arg.partition("=")
