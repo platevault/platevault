@@ -21,8 +21,8 @@ use crate::library::{blocking, InventoryProbe, Library};
 use crate::{
     AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource,
     AdoptionState, BetterMatch, CandidateRef, CustodyFact, EntryEvidence, EntryKind, InputKind,
-    InputRef, ItemReason, LibraryError, OwnCopyTrashOutcome, OwnCopyTrashReport,
-    OwnCopyTrashReview, ReasonCode, Revision, SessionCalibration,
+    InputRef, ItemReason, LibraryError, MatchCaution, MatchOffer, OwnCopyTrashOutcome,
+    OwnCopyTrashReport, OwnCopyTrashReview, ReasonCode, Revision, SessionCalibration,
 };
 
 impl Library {
@@ -121,6 +121,21 @@ impl Library {
         self.catalog().better_matches(&Rules, InventoryProbe::default()).await
     }
 
+    /// Every input matching offers one kind of a light session, best first,
+    /// with its evaluation and cautions: what Reassign offers. Read-only.
+    ///
+    /// # Errors
+    /// See [`persistence_library::Catalog::calibration_candidates`].
+    pub async fn calibration_candidates(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+    ) -> Result<Vec<MatchOffer>, LibraryError> {
+        self.catalog()
+            .calibration_candidates(session_id, kind, &Rules, InventoryProbe::default())
+            .await
+    }
+
     /// Hide an adopted master (CAL-FR-16) and match the sessions it released
     /// against what remains. Returns the released sessions. A matching
     /// failure leaves them pending, as after any commit, and is logged.
@@ -197,7 +212,8 @@ impl Library {
     }
 
     /// Reassign a session's calibration kind to a raw set or master the
-    /// user picked, checked against the session with the calibration rules.
+    /// user picked, checked against the session with the calibration rules;
+    /// with `reviewed`, refused when the input's cautions are no longer those.
     ///
     /// # Errors
     /// See [`persistence_library::Catalog::reassign_calibration`].
@@ -207,6 +223,7 @@ impl Library {
         kind: InputKind,
         input: InputRef,
         expected: Revision,
+        reviewed: Option<&[MatchCaution]>,
     ) -> Result<SessionCalibration, LibraryError> {
         self.catalog()
             .reassign_calibration(
@@ -214,6 +231,7 @@ impl Library {
                 kind,
                 input,
                 expected,
+                reviewed,
                 &Rules,
                 InventoryProbe::default(),
             )

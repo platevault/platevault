@@ -47,8 +47,7 @@ impl Library {
                 )));
             }
         }
-        let (mut settings, _) = self.catalog().workflow_settings().await?;
-        settings.storage.default_archive = location;
-        self.save_workflow_settings(expected, &settings).await
+        let (settings, revision) = self.catalog().set_default_archive(location, expected).await?;
+        Ok(WorkflowSettingsRecord { settings, revision })
     }
 }

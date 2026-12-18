@@ -4275,7 +4275,7 @@ async fn start_accepts_only_the_suggestion_review_showed() {
     assert_eq!(done.state, ImportState::Settled);
     let (_, calibration) = session_flat(&fixture).await;
     match &calibration.flat {
-        PinState::Suggested { target } => {
+        PinState::Suggested { target, .. } => {
             assert_ne!(target.input.id(), f1, "the premise: F2 replaced F1 as the suggestion");
         }
         other => panic!("F2 was never reviewed, so it stays a suggestion: {other:?}"),
@@ -4378,7 +4378,7 @@ async fn a_pin_changed_after_review_survives_start() {
     let first = fixture.preview().await;
     fixture.run(&first, ImportMode::Move, &trash).await;
     let (session_id, calibration) = session_flat(&fixture).await;
-    let PinState::Suggested { target } = &calibration.flat else {
+    let PinState::Suggested { target, .. } = &calibration.flat else {
         panic!("F3 is suggested: {:?}", calibration.flat)
     };
     let f3 = target.input;
@@ -4407,7 +4407,7 @@ async fn a_pin_changed_after_review_survives_start() {
     let (_, calibration) = session_flat(&fixture).await;
     fixture
         .library
-        .reassign_calibration(session_id, InputKind::Flat, f3, calibration.generation)
+        .reassign_calibration(session_id, InputKind::Flat, f3, calibration.generation, None)
         .await
         .unwrap();
     let done = fixture.run(&ticked, ImportMode::Copy, &trash).await;
@@ -4614,7 +4614,7 @@ async fn a_dark_matched_before_its_import_indexes_is_never_pinned_by_its_header(
             .session_calibration(light.id, InventoryProbe::default())
             .await
             .unwrap();
-        let (PinState::Pinned { target, .. } | PinState::Suggested { target }) =
+        let (PinState::Pinned { target, .. } | PinState::Suggested { target, .. }) =
             &status.calibration.dark
         else {
             continue;

@@ -14,11 +14,16 @@
 //! revision-checked write; nothing already split, grouped or pinned changes
 //! by itself.
 
-use platevault_model::{LibraryError, Location, Revision, WorkflowSettings};
+use platevault_model::{
+    ActivityChange, ActivityOperation, ActivitySubject, LibraryError, Location, Revision,
+    WorkflowSettings,
+};
+use serde_json::Value;
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
 use uuid::Uuid;
 
+use super::settings_activity::{insert_settings_edit, SettingsAttempt, SETTINGS_SUBJECT};
 use super::{
     conflict, db_revision, from_json, load_location, location_from_row, now, revision, to_json,
     Catalog, Result,
@@ -30,6 +35,12 @@ const SETTINGS_ROW: i64 = 1;
 /// The identity a Conflict on the workflow settings names.
 pub const WORKFLOW_SETTINGS_ID: uuid::Uuid =
     uuid::Uuid::from_u128(0x7a3c_51e0_0114_5000_8000_0000_0000_0001);
+
+fn to_value(settings: &WorkflowSettings) -> Result<Value> {
+    serde_json::to_value(settings).map_err(|error| {
+        LibraryError::PersistenceFailure(format!("encode workflow settings: {error}"))
+    })
+}
 
 impl Catalog {
     /// The workflow settings and their revision; the defaults at revision 0
@@ -67,36 +78,113 @@ impl Catalog {
         settings: &WorkflowSettings,
     ) -> Result<Revision> {
         settings.validate()?;
+        let saved = audited_write!(
+            self,
+            &crate::settings_audit::WORKFLOW,
+            crate::settings_audit::workflow_snapshot,
+            |conn| { write_workflow_settings(conn, expected, settings).await?.1 }
+        );
+        Ok(saved)
+    }
+
+    /// Make `location` the Default archive over settings revision `expected`,
+    /// or clear it with `None`, recording the edit (`archive_default_set`) in
+    /// the same transaction. The settings are read inside it, so a save that
+    /// raced this one is never overwritten.
+    ///
+    /// # Errors
+    /// As [`Self::save_workflow_settings`]; `InvalidInput` for a location
+    /// that is not an active archive location.
+    pub async fn set_default_archive(
+        &self,
+        location: Option<Uuid>,
+        expected: Revision,
+    ) -> Result<(WorkflowSettings, Revision)> {
+        let saved = audited_write!(
+            self,
+            &crate::settings_audit::ARCHIVE_DEFAULT,
+            crate::settings_audit::archive_default_snapshot,
+            |conn| {
+                let (mut settings, _) = read_workflow_settings(conn).await?;
+                settings.storage.default_archive = location;
+                settings.validate()?;
+                let (_, next) = write_workflow_settings(conn, expected, &settings).await?;
+                (settings, next)
+            }
+        );
+        Ok(saved)
+    }
+
+    /// [`Self::save_workflow_settings`] that also records the edit for
+    /// Activity in the same transaction, with the settings stored before it
+    /// read inside it. An edit that cannot be recorded is not saved; a save
+    /// that leaves the settings as they were records nothing. The caller
+    /// announces the returned row after this commit.
+    ///
+    /// # Errors
+    /// As [`Self::save_workflow_settings`]; `PersistenceFailure` also when
+    /// the edit cannot be recorded, and then nothing is stored.
+    pub async fn save_workflow_settings_recorded(
+        &self,
+        expected: Revision,
+        settings: &WorkflowSettings,
+        attempt: &SettingsAttempt,
+    ) -> Result<(Revision, Option<ActivityOperation>)> {
+        settings.validate()?;
+        let subject = ActivitySubject {
+            kind: SETTINGS_SUBJECT.into(),
+            id: attempt.subject_id,
+            label: attempt.label.clone(),
+        };
         let saved = write_txn!(self, |conn| {
-            let (before, current) = read_workflow_settings(conn).await?;
-            if current != expected {
-                return Err(conflict(WORKFLOW_SETTINGS_ID, current));
-            }
-            // STO-IMP-FR-09: keywords being saved meet the WBPP rules; the
-            // recorded ones a save keeps are not refused for an older rule.
-            if settings.keywords != before.keywords {
-                settings.keywords.validate().map_err(|error| error.within_field("keywords"))?;
-            }
-            if let Some(id) = settings.storage.default_archive {
-                require_archive_destination(conn, id).await?;
-            }
-            let next = current + 1;
-            sqlx::query(
-                "INSERT INTO workflow_settings (id, settings, revision, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO UPDATE SET \
-                 settings = excluded.settings, revision = excluded.revision, \
-                 updated_at = excluded.updated_at",
-            )
-            .bind(SETTINGS_ROW)
-            .bind(to_json(settings)?)
-            .bind(db_revision(next)?)
-            .bind(now()?)
-            .execute(&mut *conn)
-            .await?;
-            next
+            let (before, next) = write_workflow_settings(conn, expected, settings).await?;
+            let (before, after) = (to_value(&before)?, to_value(settings)?);
+            let row = if before == after {
+                None
+            } else {
+                let change =
+                    ActivityChange { before: before.to_string(), after: after.to_string() };
+                Some(insert_settings_edit(conn, &attempt.action, subject, change).await?)
+            };
+            (next, row)
         });
         Ok(saved)
     }
+}
+
+// Store `settings` over revision `expected`, returning the settings it
+// replaced and the new revision. `settings` are already validated.
+async fn write_workflow_settings(
+    conn: &mut SqliteConnection,
+    expected: Revision,
+    settings: &WorkflowSettings,
+) -> Result<(WorkflowSettings, Revision)> {
+    let (before, current) = read_workflow_settings(conn).await?;
+    if current != expected {
+        return Err(conflict(WORKFLOW_SETTINGS_ID, current));
+    }
+    // STO-IMP-FR-09: keywords being saved meet the WBPP rules; the
+    // recorded ones a save keeps are not refused for an older rule.
+    if settings.keywords != before.keywords {
+        settings.keywords.validate().map_err(|error| error.within_field("keywords"))?;
+    }
+    if let Some(id) = settings.storage.default_archive {
+        require_archive_destination(conn, id).await?;
+    }
+    let next = current + 1;
+    sqlx::query(
+        "INSERT INTO workflow_settings (id, settings, revision, updated_at) \
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO UPDATE SET \
+         settings = excluded.settings, revision = excluded.revision, \
+         updated_at = excluded.updated_at",
+    )
+    .bind(SETTINGS_ROW)
+    .bind(to_json(settings)?)
+    .bind(db_revision(next)?)
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
+    Ok((before, next))
 }
 
 /// [`Catalog::workflow_settings`] in the caller's transaction.

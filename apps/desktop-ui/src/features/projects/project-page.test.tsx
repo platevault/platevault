@@ -1402,3 +1402,44 @@ describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: 
     expect(await openSplit()).toHaveValue("RedCat · 3")
   })
 })
+
+describe("Project sessions and suggestions carry the duplicates badge (LIB-FR-22, LIB-AC-24)", { timeout: TEST_MS }, () => {
+  const S2 = "55555555-5555-5555-5555-555555555555"
+  const KEY = "capture-v1|type=light|night=2026-09-12@x|filter=Ha|exposure_s=300"
+  const suggestion = { sessionId: S2, subjectId: "s1", targetId: "t-ngc7000", rigId: "rig-redcat", basis: { groupingRevision: 3, calibrationGeneration: 2 }, blockers: [] }
+  const read = (args: Record<string, unknown>) => {
+    const id = String(args.sessionId ?? args.id)
+    return { detail: { summary: { session: { id, key: KEY }, duplicates: id === S1 ? { copies: 2, bytes: 104_000_000 } : null }, assets: [], members: [], associations: [] } }
+  }
+
+  it("shows the badge on a held session's row and none on a session without duplicates", async () => {
+    host({ library_session: read, project_inputs: () => ({ ...INPUTS, suggestions: [suggestion] }) })
+    renderAt(`/projects/${P}`)
+    const held = await screen.findByRole("button", { name: "2 copies · 104 MB" })
+    expect(held.closest("table")).not.toBeNull()
+    const suggestions = await screen.findByRole("table", { name: m.project_suggestions_of({ name: "Cygnus HOO" }) })
+    await waitFor(() => expect(within(suggestions).getAllByRole("cell").some((c) => c.textContent === "–")).toBe(true))
+    expect(within(suggestions).queryByRole("button", { name: /copies/ })).toBeNull()
+  })
+
+  it("shows the badge on a suggestion row that has duplicates", async () => {
+    const withCopies = (args: Record<string, unknown>) => {
+      const out = read(args)
+      if (String(args.sessionId ?? args.id) === S2) out.detail.summary.duplicates = { copies: 1, bytes: 52_000_000 }
+      return out
+    }
+    host({ library_session: withCopies, project_inputs: () => ({ ...INPUTS, suggestions: [suggestion] }) })
+    renderAt(`/projects/${P}`)
+    const suggestions = await screen.findByRole("table", { name: m.project_suggestions_of({ name: "Cygnus HOO" }) })
+    expect(await within(suggestions).findByRole("button", { name: "1 copy · 52.0 MB" })).toBeInTheDocument()
+  })
+
+  it("puts no badge on the Project's own row in the Projects list", async () => {
+    host({ library_session: read, project_rows: () => [{ ...summary(), work: null }] })
+    renderAt("/projects")
+    expect(await screen.findByText("Cygnus HOO")).toBeInTheDocument()
+    expect(screen.queryByRole("columnheader", { name: m.sessions_column_duplicates() })).toBeNull()
+    expect(screen.queryByRole("button", { name: /cop(y|ies)/ })).toBeNull()
+    expect(screen.queryByText(/cop(y|ies) ·/)).toBeNull()
+  })
+})
