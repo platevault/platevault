@@ -490,7 +490,7 @@ impl Catalog {
             };
             self.require_current_master(conn, &target.input, revision).await?;
             let state = PinState::Pinned { target: target.clone(), origin: PinOrigin::Confirmed };
-            write_kind(conn, session_id, kind, &state, &now()?).await?;
+            write_kind_as(conn, session_id, kind, &state, &now()?, "user").await?;
             read_calibration(conn, session_id).await?
         });
         Ok(confirmed)
@@ -610,10 +610,54 @@ impl Catalog {
             let at = now()?;
             record_digests(conn, &target, &at).await?;
             let state = PinState::Pinned { target, origin: PinOrigin::Reassigned };
-            write_kind(conn, session_id, kind, &state, &at).await?;
+            write_kind_as(conn, session_id, kind, &state, &at, "user").await?;
             read_calibration(conn, session_id).await?
         });
         Ok(reassigned)
+    }
+
+    /// Remove a kind's pin outright (J11 S6): the kind returns to no input
+    /// assigned and the session needs calibration again. No file is touched.
+    /// Refused for a session in a Project, which keeps only settled sessions
+    /// (PRJ-FR-09): reassign it there instead.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown session; `Conflict` (with successors for a
+    /// superseded session) for a generation other than `expected`;
+    /// `InvalidInput` when the kind is not pinned, or the session is in a
+    /// Project (the Projects are named).
+    pub async fn unassign_calibration(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+        expected: Revision,
+    ) -> Result<SessionCalibration> {
+        let unassigned = write_txn!(self, |conn| {
+            let calibration = require_generation(conn, session_id, expected).await?;
+            if !matches!(calibration.kind(kind), PinState::Pinned { .. }) {
+                return Err(LibraryError::InvalidInput(format!(
+                    "session {session_id} has no {} pin to remove",
+                    kind.as_str()
+                )));
+            }
+            let projects: Vec<String> = sqlx::query_scalar(
+                "SELECT p.name FROM projects p JOIN project_sessions ps ON ps.project_id = p.id \
+                 WHERE ps.session_id = ?1 ORDER BY p.name, p.id",
+            )
+            .bind(session_id.to_string())
+            .fetch_all(&mut *conn)
+            .await?;
+            if !projects.is_empty() {
+                return Err(LibraryError::InvalidInput(format!(
+                    "session {session_id} is in the Project(s) {}; reassign its {} instead",
+                    projects.join(", "),
+                    kind.as_str()
+                )));
+            }
+            write_kind_as(conn, session_id, kind, &PinState::Unresolved, &now()?, "user").await?;
+            read_calibration(conn, session_id).await?
+        });
+        Ok(unassigned)
     }
 
     /// The calibration changes the sessions of an open Project have since
@@ -2168,6 +2212,91 @@ async fn require_generation(
     Ok(calibration)
 }
 
+/// Version 39 to 40 (J11 S6): a catalog whose `session_calibration_history`
+/// predates the `actor` column gains it, each saved row marked "legacy" (its
+/// actor was never recorded) and kept as it is. The trigger that wrote rows
+/// without an actor is dropped; the schema creates the one that writes it. A
+/// catalog with no history table, or one that already has the column, is
+/// left to the schema, so the step is safe on any catalog.
+pub async fn upgrade_from_39(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query("DROP TRIGGER IF EXISTS session_calibration_kinds_history")
+        .execute(&mut *conn)
+        .await?;
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('session_calibration_history')")
+            .fetch_all(&mut *conn)
+            .await?;
+    if columns.is_empty() {
+        return Ok(());
+    }
+    if columns.iter().any(|name| name == "actor") {
+        return widen_actor_check(conn).await;
+    }
+    sqlx::query(
+        "ALTER TABLE session_calibration_history ADD COLUMN actor TEXT NOT NULL \
+         DEFAULT 'legacy' CHECK (actor IN ('user', 'system', 'legacy', 'unknown'))",
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// A history table whose `actor` check predates "unknown" and "legacy"
+/// (#2354 at fe58c0c97) is rebuilt with the wider check, every row kept with
+/// its sequence, pins and actor; the schema recreates the index and triggers
+/// the drop removed. A table with the wider check is left as it is.
+async fn widen_actor_check(conn: &mut SqliteConnection) -> Result<()> {
+    let ddl: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'session_calibration_history'",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if ddl.contains("'unknown'") {
+        return Ok(());
+    }
+    // AUTOINCREMENT's counter outlives the deleted highest row; the copy
+    // below only restores the highest surviving one.
+    let issued: Option<i64> = sqlx::query_scalar(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'session_calibration_history'",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    sqlx::raw_sql(
+        "CREATE TABLE session_calibration_history_widened (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('bias', 'dark', 'flat')),
+            before_pin TEXT NOT NULL,
+            after_pin TEXT NOT NULL,
+            actor TEXT NOT NULL CHECK (actor IN ('user', 'system', 'legacy', 'unknown')),
+            recorded_at TEXT NOT NULL
+        ) STRICT;
+        INSERT INTO session_calibration_history_widened
+            (sequence, session_id, kind, before_pin, after_pin, actor, recorded_at)
+            SELECT sequence, session_id, kind, before_pin, after_pin, actor, recorded_at
+            FROM session_calibration_history ORDER BY sequence;
+        DROP TABLE session_calibration_history;
+        ALTER TABLE session_calibration_history_widened RENAME TO session_calibration_history;",
+    )
+    .execute(&mut *conn)
+    .await?;
+    if let Some(issued) = issued {
+        let raised = sqlx::query(
+            "UPDATE sqlite_sequence SET seq = MAX(seq, ?1) WHERE name = 'session_calibration_history'",
+        )
+        .bind(issued)
+        .execute(&mut *conn)
+        .await?;
+        if raised.rows_affected() == 0 {
+            sqlx::query("INSERT INTO sqlite_sequence (name, seq) VALUES ('session_calibration_history', ?1)")
+                .bind(issued)
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 /// Write one kind's state; the schema advances the session's generation.
 async fn write_kind(
     conn: &mut SqliteConnection,
@@ -2175,6 +2304,20 @@ async fn write_kind(
     kind: InputKind,
     state: &PinState,
     at: &str,
+) -> Result<()> {
+    write_kind_as(conn, session_id, kind, state, at, "system").await
+}
+
+/// `write_kind` for a change `actor` ("user" or "system") made. The
+/// schema's trigger records a pin change in the session's calibration history
+/// with the actor named in `session_calibration_actor` (J11 S6).
+async fn write_kind_as(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    kind: InputKind,
+    state: &PinState,
+    at: &str,
+    actor: &str,
 ) -> Result<()> {
     if let Some(target) = state.target() {
         target.validate()?;
@@ -2188,6 +2331,10 @@ async fn write_kind(
         }
         None => (None, None, None),
     };
+    sqlx::query("INSERT OR REPLACE INTO session_calibration_actor (id, actor) VALUES (1, ?1)")
+        .bind(actor)
+        .execute(&mut *conn)
+        .await?;
     sqlx::query(
         "UPDATE session_calibration_kinds SET state = ?3, input_session_id = ?4, \
          input_master_id = ?5, input_revision = ?6, pin = ?7, decided_at = ?8 \
@@ -2203,6 +2350,7 @@ async fn write_kind(
     .bind(at)
     .execute(&mut *conn)
     .await?;
+    sqlx::query("DELETE FROM session_calibration_actor").execute(&mut *conn).await?;
     sqlx::query("UPDATE session_calibration SET updated_at = ?2 WHERE session_id = ?1")
         .bind(session_id.to_string())
         .bind(at)
