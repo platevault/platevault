@@ -722,8 +722,9 @@ fn mac_share(
 /// per share, so one mount lists exactly one; the share name is a string value
 /// and can never be read as an attribute. macOS 13 and later (`SMBClient` 382+)
 /// always write `FILE_IDS_SUPPORTED` as a JSON boolean, beside other booleans.
-/// macOS 12 (`SMBClient` 286/287) writes each capability as the string `"TRUE"`
-/// and omits it when unset, and writes no boolean at all: only in that shape
+/// macOS 12 (`SMBClient` 286/287) writes `USER_ID` as a decimal string, each
+/// capability as the string `"TRUE"`, omits it when unset, and writes no
+/// boolean at all: only in that complete shape (string `USER_ID`, no boolean)
 /// is a missing key a definite "no". Anything else is an error, never a "no":
 /// output that is not one JSON array, no share (the share could not be read),
 /// more than one share, an object without its `share_name` and `SMB_VERSION`,
@@ -749,12 +750,18 @@ fn smb_file_ids(listing: &str) -> Result<bool, String> {
     {
         return Err("smbutil statshares listed a share without its name and SMB version".into());
     }
-    let booleans = share.values().any(Value::is_boolean);
-    match (share.get(KEY), booleans) {
+    // macOS 12 (`SMBClient` 286/287) writes `USER_ID` as a decimal string and
+    // every capability as the string "TRUE", never a boolean. macOS 13+ writes
+    // `USER_ID` as a number. The string `USER_ID` with no boolean anywhere is the
+    // positive evidence of a complete macOS 12 listing; an object that is
+    // missing it, or has a number there, is modern, partial or unknown.
+    let monterey = share.get("USER_ID").is_some_and(Value::is_string)
+        && !share.values().any(Value::is_boolean);
+    match (share.get(KEY), monterey) {
         (Some(Value::Bool(supported)), _) => Ok(*supported),
-        (Some(Value::String(value)), false) if value == "TRUE" => Ok(true),
-        (None, false) => Ok(false),
-        (None, true) => Err(format!("smbutil statshares has no {KEY}")),
+        (Some(Value::String(value)), true) if value == "TRUE" => Ok(true),
+        (None, true) => Ok(false),
+        (None, false) => Err(format!("smbutil statshares has no {KEY}")),
         (Some(_), _) => Err(format!("smbutil statshares {KEY} is not true or false")),
     }
 }
@@ -1507,6 +1514,38 @@ mod tests {
         let mut padded = macos12_share("Captures", false);
         padded["FILE_IDS_SUPPORTED"] = " TRUE ".into();
         assert!(smb_file_ids(&listing(&[padded])).is_err(), "Apple never pads the value");
+    }
+
+    #[test]
+    fn a_missing_key_is_a_no_only_in_a_complete_macos12_listing() {
+        let incomplete_modern =
+            r#"[{"share_name":"Captures","SMB_VERSION":"SMB_3.1.1","USER_ID":501}]"#;
+        let without_user = r#"[{"share_name":"Captures","SMB_VERSION":"SMB_3.1.1"}]"#;
+        let mut mixed = macos12_share("Captures", false);
+        mixed["OS_X_SERVER"] = false.into();
+        let mut user_number = macos12_share("Captures", false);
+        user_number["USER_ID"] = 501.into();
+        let mut no_user = macos12_share("Captures", false);
+        no_user.as_object_mut().unwrap().remove("USER_ID");
+        let mut legacy_true_no_user = macos12_share("Captures", true);
+        legacy_true_no_user.as_object_mut().unwrap().remove("USER_ID");
+        for (name, text) in [
+            ("modern without the key", listing(&[modern_share("Captures", None)])),
+            ("partial modern", incomplete_modern.to_owned()),
+            ("no USER_ID", without_user.to_owned()),
+            ("mixed", listing(&[mixed])),
+            ("numeric USER_ID, no booleans", listing(&[user_number])),
+            ("legacy object without USER_ID", listing(&[no_user])),
+            ("legacy TRUE without USER_ID", listing(&[legacy_true_no_user])),
+        ] {
+            assert!(smb_file_ids(&text).is_err(), "{name}: {text}");
+        }
+        assert_eq!(smb_file_ids(&listing(&[macos12_share("Captures", false)])), Ok(false));
+        assert_eq!(smb_file_ids(&listing(&[macos12_share("Captures", true)])), Ok(true));
+        for supported in [true, false] {
+            let modern = listing(&[modern_share("Captures", Some(supported.into()))]);
+            assert_eq!(smb_file_ids(&modern), Ok(supported));
+        }
     }
 
     #[test]
