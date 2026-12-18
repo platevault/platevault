@@ -313,10 +313,10 @@ eval_case "!cancelled() under || is left out" "" "" cancelled-or
 
 # Every routed job must run when its selector failed or was skipped, exactly as when it
 # succeeded: its `if:` reads no selector result and has no implicit success().
-routed_jobs="rust-guards:light contracts-drift:light frontend-lint:light frontend-typecheck:light release-scripts:light rust-tests:heavy"
+routed_jobs="rust-guards:light contracts-drift:light frontend-lint:light frontend-typecheck:light release-scripts:light"
 routed_eval() { # rust-lane selector-result -> "job<TAB>value" for the routed jobs
   python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml "rust=$1" frontend=true scripts=true \
-    spec_contracts=true all_files=docs/a.md "result.select-runner-light=$2" "result.select-runner-heavy=$2" \
+    spec_contracts=true all_files=docs/a.md "result.select-runner-light=$2" \
     | grep -E "^($(echo "$routed_jobs" | sed -E 's/:[a-z]+//g; s/ /|/g'))	"
 }
 for rust in true false; do
@@ -339,9 +339,8 @@ for pair in $routed_jobs; do
   fi
 done
 
-# rust-selection sits behind rust-tests, which sits behind select-runner-heavy. It runs
-# when the shards passed (whatever the selector did, see the upstream check below) and
-# does not run when a shard failed or was skipped.
+# rust-selection sits behind rust-tests. It runs when the shards passed and does not
+# run when a shard failed or was skipped.
 selection_case() { # name want result.rust-tests value
   local name="$1" want="$2" shard="$3" got
   got=$(python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml rust=true "result.rust-tests=$shard" | awk -F'\t' '$1 == "rust-selection" {print $2}')
@@ -403,11 +402,12 @@ PY
     fail=1
   fi
 }
-# The guard is removed from the `if:` while the job's comment still says !cancelled().
-routing_mutant "guard removed from rust-selection if:, comment kept" rust-selection \
+# The guard is removed from the `if:` of a routed job (rust-selection no longer has a
+# selector upstream, since rust-tests is hosted).
+routing_mutant "guard removed from rust-guards if:" rust-guards \
   're.sub(r"(?ms)(^    if: >-\n.*?)!cancelled\(\)(?=.*?^    [a-z-]+:)", r"\1true", body, count=1)'
 # Same on a routed job, with a new comment naming the guard above the `if:`.
-routing_mutant "guard replaced by a comment on rust-tests" rust-tests \
+routing_mutant "guard replaced by a comment on rust-guards" rust-guards \
   're.sub(r"(?ms)^(    if: >-\n.*?)!cancelled\(\)", r"    # !cancelled() is not here\n\1true", body, count=1)'
 # A required aggregate with a block-list `needs:` loses `if: always()`: its selector
 # ancestor is several entries deep in the list.
@@ -417,11 +417,8 @@ routing_mutant "always() removed from the integration gate" integration \
 routing_mutant "commented block-list needs: with always() removed from integration" integration \
   're.sub(r"(?m)^    if: always\(\)\n", "", re.sub(r"(?m)^    needs:\n", "    needs: # required jobs\n", body, count=1), count=1)'
 # The ubuntu-latest fallback appears only in a trailing comment on runs-on.
-routing_mutant "fallback only in a runs-on comment" rust-tests \
+routing_mutant "fallback only in a runs-on comment" rust-guards \
   're.sub(r"(?m)^(    runs-on: .*)ubuntu-latest(.*)$", lambda m: m.group(1) + "self-hosted" + m.group(2) + " # ubuntu-latest", body, count=1)'
-# The heavy selector only runs on push, so the merge queue is not routed.
-routing_mutant "heavy selector skipped on merge_group" select-runner-heavy \
-  're.sub(r"(?m)^    if: .*$", "    if: ${{ github.event_name == \x27push\x27 }}", body, count=1)'
 # An `if:` that reads a selector which is not in the job's needs: sees an empty result.
 cat >"$scratch/stale.yml" <<'YAML'
 jobs:
@@ -443,14 +440,75 @@ fi
 routing_mutant "frontend-typecheck reverted to a literal runs-on" frontend-typecheck \
   're.sub(r"(?m)^    runs-on: \$\{\{.*$", "    runs-on: ubuntu-latest", body, count=1)'
 # A routed job loses its `if:` altogether.
-routing_mutant "if: removed from a routed job" rust-tests \
+routing_mutant "if: removed from a routed job" rust-guards \
   're.sub(r"(?ms)^    if: .*?(?=^    [a-z-]+:)", "", body, count=1)'
 # The fallback names the pool instead of a hosted runner.
-routing_mutant "fallback label is the pool" rust-tests \
+routing_mutant "fallback label is the pool" rust-guards \
   're.sub(r"\x27\"ubuntu-latest\"\x27", "\x27\"self-hosted\"\x27", body, count=1)'
 # A routed job loses the hosted default.
-routing_mutant "hosted default removed" rust-tests \
+routing_mutant "hosted default removed" rust-guards \
   're.sub(r"\s*\|\|\s*\x27\"[^\"]+\"\x27", "", body, count=1)'
+
+# The Rust test shards stay hosted: their volume-identity tests read /dev/disk/by-uuid,
+# which the pool's containers lack. Each mutant puts the class back on the pool, or
+# re-adds a heavy selector, and the routing check must name it.
+routing_mutant "rust-tests routed to the pool through a selector" rust-tests \
+  're.sub(r"(?m)^    runs-on: .*$", "    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || \x27\"ubuntu-latest\"\x27) }}", re.sub(r"(?m)^    needs: \[changes\]$", "    needs: [changes, select-runner-light]", body, count=1), count=1)'
+routing_mutant "rust-tests on a literal pool label" rust-tests \
+  're.sub(r"(?m)^    runs-on: .*$", "    runs-on: [self-hosted, linux, x64, pool-x86-large]", body, count=1)'
+heavy_dir=$(mktemp -d)
+{
+  cat .github/workflows/ci.yml
+  printf '\n  select-runner-heavy:\n    runs-on: ubuntu-latest\n'
+} >"$heavy_dir/ci.yml"
+if out=$(python3 scripts/ci/check-routing.py "$heavy_dir/ci.yml"); then
+  echo "FAIL: routing check accepted a re-added select-runner-heavy job"
+  fail=1
+elif grep -q "^select-runner-heavy: unexpected selector" <<<"$out"; then
+  echo "ok   routing check rejects: a select-runner-heavy job is added back"
+else
+  echo "FAIL: routing check rejected a select-runner-heavy job without naming it: $out"
+  fail=1
+fi
+rm -rf "$heavy_dir"
+# The real ci.yml: rust-tests runs on ubuntu-latest with no selector in its needs,
+# and all three shards are in the matrix the gate waits for.
+rust_tests_job=$(python3 -c '
+import re
+s = open(".github/workflows/ci.yml", encoding="utf-8").read()
+m = re.search(r"^  rust-tests:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", s, re.M | re.S)
+print(m.group(1) if m else "")
+')
+if grep -qE '^    runs-on: ubuntu-latest$' <<<"$rust_tests_job" \
+  && ! grep -qE '^    needs:.*select-runner' <<<"$rust_tests_job" \
+  && ! grep -qE '^    runs-on:.*(self-hosted|pool-x86)' <<<"$rust_tests_job"; then
+  echo "ok   rust-tests is hosted: literal ubuntu-latest, no selector, no pool label"
+else
+  echo "FAIL: rust-tests is not on a literal ubuntu-latest, or still names a selector or pool label"
+  fail=1
+fi
+if grep -qE '^        shard: \[1, 2, 3\]$' <<<"$rust_tests_job"; then
+  echo "ok   rust-tests still runs three shards"
+else
+  echo "FAIL: rust-tests no longer has the three-shard matrix"
+  fail=1
+fi
+# The integration gate still requires every shard: rust-tests is listed in its
+# `needs` and its result must be success when the Rust lane is active (the cases
+# above: skipped, failed and cancelled all fail the gate).
+if grep -qE 'must_need=.*\brust-tests\b' scripts/ci/check-gates.sh; then
+  echo "ok   the integration gate requires rust-tests in its needs"
+else
+  echo "FAIL: check-gates.sh no longer requires rust-tests in the integration needs"
+  fail=1
+fi
+if python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml rust=true heavy=true changes_result=success \
+  | grep -qx $'rust-tests\ttrue'; then
+  echo "ok   rust-tests runs on a Rust change in the queue without any selector result"
+else
+  echo "FAIL: rust-tests does not run on a Rust change in the queue"
+  fail=1
+fi
 
 # Every job named in a gate's needs: list must be one the drift check evaluated.
 for job in $INTEGRATION_JOBS $UI_JOBS; do

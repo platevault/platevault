@@ -502,7 +502,7 @@ jobs:
   # binary and would put every single-test binary in shard 1 (see e2e.yml).
   rust-tests:
     name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/3)
-    needs: [changes, select-runner-heavy]
+    needs: [changes]
     if: >-
       ${{ !cancelled()
       && needs.changes.result == 'success'
@@ -512,7 +512,12 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3]
-    runs-on: ${{ fromJSON(needs.select-runner-heavy.outputs.runs-on || '"ubuntu-latest"') }}
+    # Hosted on purpose, not routed to the pool: the volume-identity tests read
+    # /dev/disk/by-uuid (crates/platevault-core/src/inventory/identity.rs,
+    # LINUX_BY_UUID), which the pool's rootless containers do not have, so every
+    # shard panics with IdentityConflict "volume identity is unqualified". Route
+    # this class back once the pool image provides a stable volume identity.
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -580,11 +585,9 @@ jobs:
   rust-selection:
     name: Rust test selection
     needs: [changes, rust-tests]
-    # rust-tests sits behind select-runner-heavy, so a failed or skipped selector
-    # is an ancestor of this job and an implicit success() would skip it even when
-    # every shard passed (the integration gate then fails). !cancelled() replaces
-    # that check; the shard result is tested explicitly, so a failed shard still
-    # skips the count check and fails the gate through rust-tests itself.
+    # !cancelled() replaces the implicit success() check; the shard result is
+    # tested explicitly, so a failed shard still skips the count check and fails
+    # the gate through rust-tests itself.
     if: >-
       ${{ !cancelled()
       && needs.changes.result == 'success'
@@ -718,12 +721,14 @@ jobs:
       - uses: ./.github/actions/js-setup
       - run: just check-contracts-ts
 
-  # gh-runner-pool routing (best-effort). Two selector jobs, one per job class,
-  # each pick a runner for the jobs that name them in `needs`:
+  # gh-runner-pool routing (best-effort). One selector job picks a runner for
+  # the light class, the jobs that name it in `needs`:
   #   select-runner-light  frontend-lint, frontend-typecheck, rust-guards,
   #                        contracts-drift, release-scripts   (min-idle 5)
-  #   select-runner-heavy  rust-tests, the three test shards   (min-idle 3)
-  # A class goes to the org's self-hosted x64 pool (labels below) only when at
+  # The heavy class (rust-tests, the three test shards) has no selector and stays on
+  # ubuntu-latest: its volume-identity tests need /dev/disk/by-uuid, which the
+  # pool's containers lack (see the comment on rust-tests). A class goes
+  # to the org's self-hosted x64 pool (labels below) only when at
   # least min-idle runners (the number of jobs in the class) were idle at
   # selection time; otherwise its jobs run on ubuntu-latest, as before. A
   # selected idle runner is not reserved: another run can take it between
@@ -760,29 +765,6 @@ jobs:
           labels: self-hosted, linux, x64, pool-x86
           fallback: ubuntu-latest
           min-idle: 5
-
-  select-runner-heavy:
-    name: Select runner (heavy)
-    # Only rust-tests consumes this, and it runs on merge_group and push, never on
-    # a pull request, so a PR run would spend a hosted job on an unused answer.
-    if: ${{ github.event_name != 'pull_request' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    outputs:
-      runs-on: ${{ steps.select.outputs.runs-on }}
-    steps:
-      - id: select
-        continue-on-error: true
-        uses: meabed/select-runner@3ca913ac6067da12e02b01cf4b522178f258bf29 # v3.0.0
-        with:
-          # gh-runner-pool-select App (Self-hosted runners: read)
-          app-client-id: Iv23liL0O77mmlrJuQgw
-          app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
-          # gh api orgs/platevault/actions/runners lists pool-x86-large runners.
-          labels: self-hosted, linux, x64, pool-x86-large
-          fallback: ubuntu-latest
-          min-idle: 3
 
   # Frontend lint gates. Linux-only: Biome, ESLint, stylelint and the token/i18n
   # scripts read `.ts`/`.tsx`/`.css`, all pinned to `eol=lf` in .gitattributes,
