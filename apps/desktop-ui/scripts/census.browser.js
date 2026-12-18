@@ -118,11 +118,15 @@ window.__censusResult = (() => {
             const e = empty.getBoundingClientRect()
             const above = [header, ...box.querySelectorAll("thead")].filter((el) => el && el.getBoundingClientRect().bottom <= e.top + 1)
             const top = Math.max(r.top, ...above.map((el) => el.getBoundingClientRect().bottom))
+            // A block above the empty state in the body (Tonight's darkness and Moon list) takes room too: the state centres in what is left.
+            const before = []
+            for (let el = empty; el && el !== box; el = el.parentElement) for (let s = el.previousElementSibling; s; s = s.previousElementSibling) if (visible(s) && s.getBoundingClientRect().bottom <= e.top + 1) before.push(s)
+            const roomTop = Math.max(top, ...before.map((el) => el.getBoundingClientRect().bottom))
             // The room ends at the card's inner bottom, or where the body's next block (a notice under the table) starts.
             const holder = [...body.children].find((child) => child.contains(empty))
             const after = holder ? [...body.children].slice([...body.children].indexOf(holder) + 1).filter(visible) : []
             const bottom = Math.min(inner.bottom, ...after.map((el) => el.getBoundingClientRect().top))
-            return px(Math.abs((e.top + e.bottom) / 2 - (top + bottom) / 2))
+            return px(Math.abs((e.top + e.bottom) / 2 - (roomTop + bottom) / 2))
           })
           // Each empty state's text against the visible card: how far its centre sits from the room's centre, per axis.
           // A table's lone full-width state cell counts too, so an empty table that draws no empty state is measured, not skipped.
