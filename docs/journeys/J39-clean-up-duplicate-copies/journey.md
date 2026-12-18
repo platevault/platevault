@@ -62,7 +62,7 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
 - **Do:** In Sessions, follow a duplicate-copy badge and read the Duplicates review.
 - **Expect:** The Duplicates review opens for the affected sessions and shows their byte-identical copies in registered locations. It identifies 6 extra copies across M-1, M-2, N-1, C-1 and S-1. No `Card-3` path appears.
 - **Expect (negative):** Opening the review changes no file. It offers no action to remove a copy; showing a duplicate never authorizes disposal. (LIB-FR-22)
-- **Trace:** LIB-FR-22; STO-FR-11; FR-029
+- **Trace:** LIB-FR-22 (primary); STO-FR-11; FR-029
 
 ### S3 — Review the Project's duplicate-copy offer {#S3}
 
@@ -76,21 +76,21 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
 - **Do:** In the Move to Trash dialog, select only the `Spare/Captures/M33/2026-10-04/` copy of M-1. Review the kept `Astro-T7 captures` copy and choose **Move to Trash**.
 - **Expect:** The confirmation names the extra copy and the kept copy. After confirming, the `Spare` copy of M-1 is in the OS Trash, while M-1 still has its kept copy and the `4 Oct M 33` session count is unchanged.
 - **Expect (negative):** The kept copy stays in place, the frame record is not marked Trashed, and no other duplicate copy moves.
-- **Trace:** PRJ-FR-15; STO-FR-16; LIB-FR-18
+- **Trace:** PRJ-FR-15 (primary); STO-FR-16; LIB-FR-18
 
 ### S5 — Move the remaining eligible copies {#S5}
 
 - **Do:** In the Move to Trash dialog, select the remaining eligible duplicate copies. Review the refusal for `Scratch`, then choose **Move to Trash**.
 - **Expect:** The confirmation lists the `Spare` copy of M-2, the `Cold-1` and `Spare` copies of N-1, and the `Spare` copy of C-1. These four copies reach the OS Trash. The `Scratch` copy of S-1 is refused because that volume has no OS Trash. M-2, N-1 and C-1 each retain their named kept copy, including C-1 in `Cold-1 captures`.
 - **Expect (negative):** No kept copy moves. The refused `Scratch` copy stays unchanged, and nothing moves before confirmation.
-- **Trace:** PRJ-FR-15; STO-FR-16; STO-FR-04; STO-FR-05
+- **Trace:** PRJ-FR-15 (primary); STO-FR-16; STO-FR-04; STO-FR-05
 
 ### S5a — Review the refused duplicate again {#S5a}
 
 - **Do:** In Sessions, select Duplicates and open the S-1 row's Duplicates review.
 - **Expect:** The `30 Sep` row still carries its duplicates badge and its duplicates issue, with a row-level Dismiss (×), and its review still shows the refused `Scratch` copy. Nothing was dismissed, so Show dismissed lists no duplicates issue.
 - **Expect (negative):** Reopening the review moves, trashes or writes no file.
-- **Trace:** LIB-FR-22; STO-FR-16; FR-032 · D-W92
+- **Trace:** LIB-FR-22 (primary); STO-FR-16; FR-032 · D-W92
 
 ### S6 — Put one copy back {#S6}
 
@@ -104,7 +104,7 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
 - **Do:** Outside PlateVault, copy only the M-1 and M-2 files from `Astro-T7/Captures/M33/2026-10-04/` to a new folder `Astro-T7/Captures/M33/2026-10-04 copy/` and set the two copies' file creation and modification times to 2026-09-01 00:00 local, so they are older than the originals. In Settings › Locations, rescan `Astro-T7 captures`. Pick Wrap up… in `NGC 7000 HOO`'s Project menu and on Move to Trash read the duplicate-copy group for M-1 and M-2. Close the dialog with Cancel.
 - **Expect:** M-1 and M-2 each have two copies in `Astro-T7 captures`, the earliest-registered location, so they tie for the kept copy. For each, the original under `M33/2026-10-04/`, which PlateVault catalogued first, is preselected as the kept copy, and the `2026-10-04 copy/` file is offered as an extra copy, although its file is older. M-1's put-back `Spare` copy is offered as well.
 - **Expect (negative):** No file moves, because the user confirmed nothing. The older file times do not make a copy the kept copy.
-- **Trace:** PRJ-FR-15; STO-FR-16; STO-AC-28 · D-W74, D-W116
+- **Trace:** PRJ-FR-15 (primary); STO-FR-16; STO-AC-28 · D-W74, D-W116
 
 ### S7 — Verify custody {#S7}
 

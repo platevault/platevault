@@ -75,11 +75,17 @@ async function renderReview({
   readOnly = null,
   prepare,
   client,
-}: { count?: number; marked?: number; onFinished?: () => void; readOnly?: { reason: string } | null; prepare?: (host: ReviewHost) => void; client?: QueryClient } = {}) {
+  opening = false,
+}: { opening?: boolean; count?: number; marked?: number; onFinished?: () => void; readOnly?: { reason: string } | null; prepare?: (host: ReviewHost) => void; client?: QueryClient } = {}) {
   host = installReviewHost({ count, marked })
   prepare?.(host)
   const view = mountReview({ onFinished, readOnly, client })
-  await waitFor(() => expect(caption()).toContain(`${nameOf(1)} · ${m.review_frame_position({ index: 1, total: count })}`))
+  await waitFor(() => expect(caption()).not.toBe(""))
+  // Review opens on Unreviewed while a frame is; the tests below read the whole session unless they ask for the opening view.
+  if (!opening) {
+    press("1", { alt: true, code: "Digit1" })
+    await waitFor(() => expect(caption()).toContain(`${nameOf(1)} · ${m.review_frame_position({ index: 1, total: count })}`))
+  }
   return { onFinished, view }
 }
 
@@ -258,6 +264,16 @@ describe("Review name presets (PIX-FR-16, PIX-AC-17)", () => {
 })
 
 describe("Review filters (D-W14)", () => {
+  it("opens on Unreviewed while frames are unreviewed, so a ⌘A mark never re-marks decided frames (J37 S6)", async () => {
+    await renderReview({ marked: 2, opening: true })
+    await waitFor(() => expect(listed()).toEqual([nameOf(3), nameOf(4), nameOf(5), nameOf(6)]))
+  })
+
+  it("opens on All when no frame is unreviewed", async () => {
+    await renderReview({ marked: 6, opening: true })
+    await waitFor(() => expect(listed()).toHaveLength(6))
+  })
+
   it("filters to All, Picked, Rejected and Unreviewed with ⌥1 to ⌥4, and the filter reads its choice", async () => {
     await renderReview({ marked: 2 })
     // Frame 3 reads Rejected.
@@ -476,6 +492,9 @@ describe("Review opened again (J22 S13)", () => {
     await waitFor(() => expect(marksSent()).toEqual([{ assetId: "asset-1", quality: "unusable" }]))
     view.unmount()
     mountReview()
+    // It reopens on Unreviewed, which hides the rejected frame: show All to find it again.
+    await waitFor(() => expect(caption()).not.toBe(""))
+    press("1", { alt: true, code: "Digit1" })
     await waitFor(() => expect(caption()).toContain(nameOf(1)))
     await expectCurrent(1)
     press("p")
@@ -513,6 +532,9 @@ describe("Review marks survive a relaunch (J22 S16)", () => {
     // A relaunch: the query cache and every stored preference are gone; only the library keeps the mark.
     localStorage.clear()
     mountReview()
+    // It reopens on Unreviewed, which hides the rejected frame: show All to find it again.
+    await waitFor(() => expect(caption()).not.toBe(""))
+    press("1", { alt: true, code: "Digit1" })
     await waitFor(() => expect(caption()).toContain(nameOf(1)))
     await waitFor(() => expect(statusLine()).toContain(m.flow_frames_unreviewed({ count: 5 })))
     expect(host.frames[0]!.asset.quality).toBe("unusable")
@@ -591,6 +613,54 @@ describe("Finish review (409cm.6)", () => {
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
     expect(onFinished).not.toHaveBeenCalled()
   })
+
+  it("re-reads the list after a conflict, so the retry names the new grouping revision", async () => {
+    const { onFinished } = await renderReview({ marked: 6 })
+    host.groupingRevision = 5
+    press("Enter", { mod: true })
+    expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    await waitFor(() => expect(commandsSent(host, "pix_session_review_list").length).toBeGreaterThan(1))
+    press("Enter", { mod: true })
+    await waitFor(() => expect(onFinished).toHaveBeenCalledTimes(1))
+    expect(commandsSent(host, "pix_finish_review").map((c) => c.args.expectedGroupingRevision)).toEqual([4, 5])
+  })
+
+  it("names the new grouping revision on a retry when a mark saved while the conflict's list read was under way", async () => {
+    const { onFinished } = await renderReview({ marked: 6 })
+    host.groupingRevision = 5
+    const releases = [0, 1].map(() => {
+      let release!: () => void
+      host.listHolds.push(new Promise<void>((resolve) => (release = resolve)))
+      return release
+    })
+    press("Enter", { mod: true })
+    await waitFor(() => expect(commandsSent(host, "pix_finish_review")).toHaveLength(1))
+    press("x")
+    await waitFor(() => expect(marksSent()).toHaveLength(1))
+    // The mark dropped the conflict's read and started another; the conflict shows while that one is still unanswered.
+    const button = await screen.findByRole("button", { name: new RegExp(m.stepflow_finish_review()) })
+    await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled", "true"))
+    press("Enter", { mod: true })
+    releases.forEach((release) => release())
+    await waitFor(() => expect(onFinished).toHaveBeenCalledTimes(1))
+    expect(commandsSent(host, "pix_finish_review").map((c) => c.args.expectedGroupingRevision)).toEqual([4, 5])
+    expect(marksSent()).toEqual([{ assetId: "asset-1", quality: "unusable" }])
+  })
+
+  it("is disabled while Finish review is in flight, and two presses send one call", async () => {
+    let release!: () => void
+    const { onFinished } = await renderReview({ marked: 6 })
+    host.finishHold = new Promise((resolve) => {
+      release = resolve
+    })
+    press("Enter", { mod: true })
+    press("Enter", { mod: true })
+    const button = await screen.findByRole("button", { name: new RegExp(m.stepflow_finish_review()) })
+    await waitFor(() => expect(button).toHaveAttribute("aria-disabled", "true"))
+    expect(commandsSent(host, "pix_finish_review")).toHaveLength(1)
+    act(() => release())
+    await waitFor(() => expect(onFinished).toHaveBeenCalledTimes(1))
+  })
 })
 
 describe("Review read-only while intake's Review step is locked (astro-plan-ocyuc.11)", () => {
@@ -635,6 +705,18 @@ describe("Review read-only while intake's Review step is locked (astro-plan-ocyu
 })
 
 describe("Review marks in flight", () => {
+  it("shows Saving on the frame's quality cell until its mark answers", async () => {
+    await renderReview()
+    let release!: () => void
+    host.hold = new Promise((resolve) => {
+      release = resolve
+    })
+    press("p")
+    expect(await screen.findByText("Saving")).toBeInTheDocument()
+    act(() => release())
+    await waitFor(() => expect(screen.queryByText("Saving")).toBeNull())
+  })
+
   it("keeps one queue when the Name preset changes between a mark and the next on one frame", async () => {
     await renderReview()
     act(() => setReviewPrefs({ autoAdvance: false }))
@@ -684,6 +766,15 @@ describe("Review marks in flight", () => {
     await expectCurrent(3)
   })
 
+  it("names the frame a single mark could not save, and how many frames are marked", async () => {
+    await renderReview()
+    // Another window marked frame 1 since this list was read.
+    host.frames[0] = { ...host.frames[0]!, asset: { ...host.frames[0]!.asset, decisionRevision: 9 } }
+    press("p")
+    expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(toasts).toHaveBeenCalledWith({ message: "Could not mark M42_Ha_300s_0001.fits. 0 of 6 frames are marked." })
+  })
+
   it("says how many frames a selection mark had marked when the library refused the rest", async () => {
     await renderReview()
     press(" ")
@@ -693,7 +784,20 @@ describe("Review marks in flight", () => {
     host.frames[1] = { ...host.frames[1]!, asset: { ...host.frames[1]!.asset, decisionRevision: 9 } }
     press("x")
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
-    expect(toasts).toHaveBeenCalledWith({ message: m.review_marked_before_refusal({ marked: "1", total: "2" }) })
+    expect(toasts).toHaveBeenCalledWith({ message: "Could not mark M42_Ha_300s_0002.fits. 1 of 6 frames are marked." })
+  })
+
+  it("counts a frame that was already marked once when a later frame of the selection is refused", async () => {
+    // Frame 1 is already marked, five are unreviewed.
+    await renderReview({ marked: 1 })
+    press(" ")
+    press("j")
+    press(" ")
+    // Another window marked frame 2 since this list was read.
+    host.frames[1] = { ...host.frames[1]!, asset: { ...host.frames[1]!.asset, decisionRevision: 9 } }
+    press("x")
+    expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(toasts).toHaveBeenCalledWith({ message: "Could not mark M42_Ha_300s_0002.fits. 1 of 6 frames are marked." })
   })
 })
 
@@ -782,6 +886,31 @@ describe("Mark rest usable (PIX-FR-14, PIX-AC-20, J22)", () => {
     await waitFor(() => expect(commandsSent(host, "pix_finish_review")).toHaveLength(1))
   })
 
+  // The reviewer's probe: one drifted frame (label Unreviewed, previous decision Unusable) and one never-reviewed frame.
+  const drift = (h: ReviewHost) => {
+    h.frames[0] = { ...h.frames[0]!, label: "unreviewed", quality: { changed_content: { previous: "unusable" } } } as ReviewHost["frames"][number]
+  }
+
+  it("marks only the never-reviewed frame, never a Changed content one (PIX-FR-14)", async () => {
+    await renderReview({ count: 2, prepare: drift })
+    const user = userEvent.setup()
+    const said = { count: 1, n: 1, quality: m.status_usable() }
+    await user.click(restButton())
+    const confirm = await screen.findByRole("alertdialog", { name: m.review_mark_rest_title(said) })
+    await user.click(within(confirm).getByRole("button", { name: m.store_label_mark_frames(said) }))
+    await waitFor(() => expect(marksSent()).toEqual([{ assetId: "asset-2", quality: "usable" }]))
+  })
+
+  it("Finish names Unreviewed and Changed content as separate counts (LIB-FR-09)", async () => {
+    await renderReview({ count: 2, prepare: drift })
+    const finish = screen.getByRole("button", { name: m.stepflow_finish_review() })
+    const description = finish.getAttribute("aria-describedby")
+    const text = (description ? document.getElementById(description)?.textContent : "") || finish.getAttribute("title") || ""
+    expect(text).toContain(m.flow_frames_unreviewed({ count: 1 }))
+    expect(text).toContain(m.flow_frames_changed_content({ count: 1 }))
+    expect(text).not.toContain(m.flow_frames_unreviewed({ count: 2 }))
+  })
+
   it("is unavailable when no frame is Unreviewed, in the status line and the palette", async () => {
     await renderReview({ marked: 6 })
     const label = m.review_mark_rest_usable()
@@ -826,7 +955,7 @@ describe("Mark rest usable (PIX-FR-14, PIX-AC-20, J22)", () => {
     const confirm = await screen.findByRole("alertdialog", { name: m.review_mark_rest_title({ count: 4, n: 4, quality: m.status_usable() }) })
     await user.click(within(confirm).getByRole("button", { name: m.store_label_mark_frames({ count: 4, n: 4, quality: m.status_usable() }) }))
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
-    expect(toasts).toHaveBeenCalledWith({ message: m.review_marked_before_refusal({ marked: "1", total: "4" }) })
+    expect(toasts).toHaveBeenCalledWith({ message: "Could not mark M42_Ha_300s_0004.fits. 3 of 6 frames are marked." })
     expect(announcements).not.toHaveBeenCalledWith(m.review_announce_rest_usable({ count: 4 }))
   })
 })
@@ -853,6 +982,21 @@ describe("Review select by threshold (PIX-FR-15, J22 S7a)", () => {
     await user.click(within(confirm).getByRole("button", { name: m.verb_cancel() }))
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
     expect(marksSent()).toEqual([])
+  })
+
+  it("a plain click then a Shift-click on the last row picks the range by hand: a mark never asks", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    const table = await screen.findByRole("table")
+    await user.click(within(table).getByText(nameOf(1)))
+    await user.keyboard("{Shift>}")
+    await user.click(within(table).getByText(nameOf(6)))
+    await user.keyboard("{/Shift}")
+    expect(statusLine()).toContain(m.status_bar_selected({ count: 6 }))
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    press("x")
+    await waitFor(() => expect(marksSent().length).toBeGreaterThan(0))
+    expect(screen.queryByRole("alertdialog")).toBeNull()
   })
 
   it("marks only the one frame a threshold selects, not the current frame, and asks first", async () => {
@@ -987,6 +1131,29 @@ describe("Review thumbnails", () => {
     expect(document.querySelectorAll("[data-frame-item] img")).toHaveLength(2)
     expect(commandsSent(host, "pix_thumbnails")).toHaveLength(reads)
   })
+
+  it("reads the thumbnails under the chosen display stretch, Auto first", async () => {
+    await renderReview()
+    await chooseView("grid")
+    await waitFor(() => expect(commandsSent(host, "pix_thumbnails").length).toBeGreaterThan(0))
+    expect(commandsSent(host, "pix_thumbnails").at(-1)!.args).toMatchObject({ stretch: { kind: "auto" } })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: m.review_display() }))
+    await user.click(await screen.findByRole("menuitemradio", { name: "Linear" }))
+    await waitFor(() => expect(commandsSent(host, "pix_thumbnails").at(-1)!.args).toMatchObject({ stretch: { kind: "mtf", shadows: 0, midtones: 0.5, highlights: 1 } }))
+  })
+
+  it("reads each frame's thumbnail under Strong after Auto, from that frame's own Auto result", async () => {
+    await renderReview()
+    await chooseView("grid")
+    await waitFor(() => expect(commandsSent(host, "pix_thumbnails").length).toBeGreaterThan(0))
+    expect(commandsSent(host, "pix_thumbnails").at(-1)!.args).toMatchObject({ stretch: { kind: "auto" } })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: m.review_display() }))
+    await user.click(await screen.findByRole("menuitemradio", { name: "Strong" }))
+    await waitFor(() => expect(commandsSent(host, "pix_thumbnails").at(-1)!.args).toMatchObject({ stretch: { kind: "mtf", shadows: 0.02, midtones: 0.05, highlights: 1 } }))
+    expect(commandsSent(host, "pix_start_measurement")).toHaveLength(0)
+  })
 })
 
 describe("Review plot threshold and measurement priority (PIX-FR-15, PIX-FR-01)", () => {
@@ -1072,6 +1239,16 @@ describe("Review plot threshold and measurement priority (PIX-FR-15, PIX-FR-01)"
 describe("Review measurement (PIX-FR-01, J22 S1-S4)", () => {
   const measureButton = () => screen.getByRole("button", { name: m.measure_frames_action() })
   const cell = (n: number) => screen.getByRole("row", { name: new RegExp(nameOf(n)) }).textContent ?? ""
+
+  it("names no measurement state for a session with no frames, and the list names its empty state", async () => {
+    host = installReviewHost({ count: 0 })
+    mountReview()
+    expect(await screen.findByText(m.review_empty_none())).toBeInTheDocument()
+    // The disabled Measure frames still names why in its hover; the status line itself says nothing.
+    const line = screen.getByRole("group", { name: m.review_status_line() })
+    expect(within(line).queryByText(m.measure_all_have_value())).toBeNull()
+    expect(within(line).queryByText(m.measure_frames_not_measured({ count: 0 }))).toBeNull()
+  })
 
   it("opens idle: no run starts, the unmeasured frame reads Not measured and the status line counts it", async () => {
     await renderReview()
@@ -1414,5 +1591,16 @@ describe("Review Stars overlay (PIX-FR-05, J22 S6, S7)", () => {
     press("i")
     panel = await inspector()
     await waitFor(() => expect(panel.textContent).toContain(`${m.review_stars_overlay()} · ${m.action_failure_not_found()}`))
+  })
+})
+
+describe("a frame whose file is missing", () => {
+  it("says the file is missing and offers a working Retry", async () => {
+    await renderReview({ prepare: (h) => void (h.refuse.pix_open_frame = refusalOf("not_found")) })
+    const alert = await screen.findByText("No pixels · The file is missing from its location.")
+    expect(alert.textContent).not.toContain("couldn't reach")
+    host.refuse = {}
+    await userEvent.click(within(alert.closest('[role="alert"]') as HTMLElement).getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(screen.queryByText("No pixels · The file is missing from its location.")).toBeNull())
   })
 })

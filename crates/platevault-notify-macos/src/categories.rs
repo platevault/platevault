@@ -60,9 +60,10 @@ struct Category {
     on_present: Presenter,
 }
 
-/// The registered categories, by identifier.
+/// The registered categories, by identifier, and the response handlers of
+/// categories that are only answered ([`NotificationCenter::on_response`]).
 #[derive(Default)]
-pub struct Categories(HashMap<String, Category>);
+pub struct Categories(HashMap<String, Category>, HashMap<String, Handler>);
 
 impl Categories {
     fn insert(
@@ -93,9 +94,18 @@ impl Categories {
         }
     }
 
+    /// Answer responses to notifications in `category` with `on_action`,
+    /// changing nothing about how they show.
+    fn answer(&mut self, category: &str, on_action: Handler) {
+        self.1.insert(category.to_owned(), on_action);
+    }
+
     /// The handler for a response to a notification in `category`.
     pub fn handler(&self, category: &str) -> Option<Handler> {
-        self.0.get(category).map(|category| Arc::clone(&category.on_action))
+        self.0
+            .get(category)
+            .map(|category| Arc::clone(&category.on_action))
+            .or_else(|| self.1.get(category).map(Arc::clone))
     }
 
     /// Who learns that a notification in `category` is shown while the app
@@ -148,6 +158,20 @@ fn build(identifier: &str, actions: &[Action]) -> Retained<UNNotificationCategor
 }
 
 impl NotificationCenter {
+    /// Send each response to a notification in `category`, `""` for one
+    /// posted without a category, to `on_action` with the notification's
+    /// request identifier and the action identifier: the default action's
+    /// for a click on the body. How such a notification shows is unchanged,
+    /// and the framework is told of no category. It runs on a framework
+    /// queue, so it must return promptly.
+    pub fn on_response(
+        &self,
+        category: &str,
+        on_action: impl Fn(&str, &str) + Send + Sync + 'static,
+    ) {
+        registry().answer(category, Arc::new(on_action));
+    }
+
     /// Register `category` with `actions`, replacing an earlier registration
     /// of it and keeping every other category. A response to a notification
     /// in `category` reaches `on_action` with the notification's request
@@ -244,6 +268,28 @@ mod tests {
         let categories = with_offer(&seen);
         assert!(categories.handler("").is_none());
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_response_to_an_answered_reminder_reaches_its_handler_and_it_still_does_not_show() {
+        let seen = Seen::default();
+        let mut categories = with_offer(&Seen::default());
+        let responded = Arc::clone(&seen);
+        categories.answer(
+            "",
+            Arc::new(move |request, action| {
+                responded.lock().unwrap().push(format!("{request}:{action}"));
+            }),
+        );
+        categories.handler("").expect("answered")("reminder-1", "open");
+        assert_eq!(*seen.lock().unwrap(), ["reminder-1:open"]);
+        for banner_options in [true, false] {
+            assert_eq!(
+                categories.presentation("", banner_options),
+                UNNotificationPresentationOptions::empty()
+            );
+        }
+        assert!(categories.presenter("").is_none());
     }
 
     #[test]

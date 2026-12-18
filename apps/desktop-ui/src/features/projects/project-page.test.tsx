@@ -16,7 +16,7 @@ import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
 import { LOCALES, m } from "@/lib/i18n"
 import { formatDateTime } from "@/lib/format"
-import { createShellRouter } from "@/routes"
+import { createAppRouter, createShellRouter } from "@/routes"
 import { resetApplyRuns, startApply } from "./apply-run"
 import { resetCloseRuns } from "./close-run"
 import { ProjectPage } from "./project-page"
@@ -189,6 +189,77 @@ describe("Projects list", { timeout: TEST_MS }, () => {
   })
 })
 
+describe("Sessions groups", { timeout: TEST_MS }, () => {
+  it("marks a group as a panel at once, without a confirm, and Undo unmarks it at the new revision with its original name (063 FR-029)", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ project_set_group_panel: (args) => ({ ...INPUTS.desired, revision: (args.expectedRevision as number) + 1 }) })
+    renderAt(`/projects/${P}`)
+    await user.click(await screen.findByRole("button", { name: m.actions_for({ name: "Rig · Framing 1" }) }))
+    await user.click(await screen.findByRole("menuitem", { name: m.project_group_mark_panel() }))
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+    expect(await screen.findByText(m.project_group_marked_panel({ name: "Rig · Framing 1" }))).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.wrapup_undo() }))
+    // The library renames a group it marks; the unmark restores the original name in the same revision-checked write.
+    await waitFor(() =>
+      expect(sent("project_set_group_panel").map((c) => [c.args.expectedRevision, c.args.panel, c.args.name])).toEqual([
+        [4, true, null],
+        [5, false, "Rig · Framing 1"],
+      ]),
+    )
+  })
+
+  /**
+   * Marks the group, then clicks Undo, whose unmark `inverse` answers; returns how often the inputs were read before the Undo.
+   * The library is stateful: `project_inputs` reads what the writes stored, and `inverse` gets `applyUndo` to commit the unmark before it answers.
+   */
+  async function markThenUndo(inverse: (applyUndo: () => void) => unknown) {
+    const user = userEvent.setup()
+    let stored = INPUTS.desired
+    const setPanel = (panel: boolean) => {
+      const [group, ...rest] = stored.groups
+      stored = { ...stored, revision: stored.revision + 1, groups: [{ ...group!, panel, name: panel ? "Panel 1" : "Rig · Framing 1" }, ...rest] }
+    }
+    const lib = host({
+      project_inputs: () => ({ ...INPUTS, desired: stored }),
+      project_set_group_panel: (args) => {
+        if (args.panel === false) return inverse(() => setPanel(false))
+        setPanel(true)
+        return stored
+      },
+    })
+    renderAt(`/projects/${P}`)
+    await user.click(await screen.findByRole("button", { name: m.actions_for({ name: "Rig · Framing 1" }) }))
+    await user.click(await screen.findByRole("menuitem", { name: m.project_group_mark_panel() }))
+    await screen.findByText(m.project_group_marked_panel({ name: "Rig · Framing 1" }))
+    const before = lib.sent("project_inputs").length
+    await user.click(screen.getByRole("button", { name: m.wrapup_undo() }))
+    return { lib, before }
+  }
+
+  it("says why a refused Undo failed and re-reads the Project", async () => {
+    const { lib, before } = await markThenUndo(() => {
+      throw { code: "invalid_input", retry: "none", successors: [] }
+    })
+    expect(await screen.findByText(m.action_failure_invalid_input())).toBeInTheDocument()
+    expect(lib.sent("project_inputs").length).toBeGreaterThan(before)
+  })
+
+  it("re-reads the Project when the Undo's reply is lost, and offers no Retry", async () => {
+    // The unmark commits in the library; only its reply never comes back.
+    const { lib, before } = await markThenUndo((applyUndo) => {
+      applyUndo()
+      throw "connection lost"
+    })
+    expect(await screen.findByText(m.action_undo_unconfirmed())).toBeInTheDocument()
+    expect(lib.sent("project_inputs").length).toBeGreaterThan(before)
+    // The re-read shows the unmarked group again, not the panel the page held before the Undo.
+    expect((await screen.findAllByText("Rig · Framing 1")).length).toBeGreaterThan(0)
+    expect(screen.queryByText("Panel 1")).toBeNull()
+    expect(screen.queryByRole("button", { name: m.verb_retry() })).toBeNull()
+    expect(screen.queryByText(m.action_failure_unreachable())).toBeNull()
+  })
+})
+
 describe("Apply", { timeout: TEST_MS }, () => {
   it("sends exactly the reviewed revision, digest and ticked foreign files, then reports Applied", async () => {
     const user = userEvent.setup()
@@ -207,6 +278,38 @@ describe("Apply", { timeout: TEST_MS }, () => {
     expect(sent("project_apply")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, basisDigest: "digest-a", ticked: [keep] })
     expect(await screen.findByText(m.view_apply_applied(), undefined, POLLED)).toBeInTheDocument()
     expect(sent("project_apply_status")[0]!.args).toEqual({ operationId: OP })
+  })
+
+  it("names the running Apply's phase from its durable status", async () => {
+    const user = userEvent.setup()
+    host({ project_apply: () => running({ phase: "new_installed" }), project_apply_status: () => running({ phase: "new_installed" }) })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    await enabled(m.project_apply())
+    await user.click(screen.getByRole("button", { name: m.project_apply() }))
+    expect(await screen.findByText(m.view_apply_phase_new_installed())).toBeInTheDocument()
+  })
+
+  it("names the foreign-transfer phase neutrally, never as files moved", async () => {
+    const user = userEvent.setup()
+    host({ project_apply: () => running({ phase: "foreign_transferred" }), project_apply_status: () => running({ phase: "foreign_transferred" }) })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    await enabled(m.project_apply())
+    await user.click(screen.getByRole("button", { name: m.project_apply() }))
+    expect(await screen.findByText("File transfer check complete")).toBeInTheDocument()
+    expect(m.view_apply_phase_foreign_transferred()).not.toMatch(/moved/i)
+  })
+
+  it.each([
+    ["every entry cloned", { frames: 18, bytes: 3_400_000_000, cloned: 18 }, ` ${m.view_footprint_cloned()}`],
+    ["some entries cloned", { frames: 18, bytes: 3_400_000_000, cloned: 5 }, ` ${m.view_footprint_some_cloned({ count: 5, n: "5" })}`],
+  ])("reads the settled footprint with clone outcome when %s", async (_case, footprint, suffix) => {
+    const user = userEvent.setup()
+    host({ project_apply: () => running(), project_apply_status: () => settled({ footprint }) })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    await enabled(m.project_apply())
+    await user.click(screen.getByRole("button", { name: m.project_apply() }))
+    const value = await screen.findByText(new RegExp(`${m.view_footprint_copied({ count: 18, n: "18" })}.*${suffix.trim().replace(/[()]/g, "\\$&")}$`), undefined, POLLED)
+    expect(value).toBeInTheDocument()
   })
 
   it("lists a missing pin among the blockers and keeps Apply unavailable", async () => {
@@ -300,7 +403,7 @@ describe("Apply", { timeout: TEST_MS }, () => {
   })
 
   it("shows an Apply that broke off on an error with its error, never as closed during Apply", async () => {
-    const error = { code: "identity_conflict" as const, identity: P, scope: null, retry: "none" as const, currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null }
+    const error = { code: "identity_conflict" as const, identity: P, scope: null, retry: "none" as const, currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, refused: [] }
     host({ project_apply: () => running(), project_apply_status: (): ApplyStatus_Serialize => ({ state: "stopped", progress: progress({ phase: "old_moved" }), error }) })
     const { client } = renderAt(`/projects/${P}?stage=view`)
     await screen.findByText(m.project_view_settings())
@@ -324,13 +427,13 @@ describe("Apply", { timeout: TEST_MS }, () => {
     const { client } = renderAt(`/projects/${P}?stage=view`)
     await screen.findByText(m.project_view_settings())
     act(() => startApply(client, { projectId: P, desiredRevision: 4, basisDigest: "digest-a", ticked: [] }))
-    expect(await screen.findByText(`${m.view_apply_status_unread()} ${m.action_failure_persistence_failure()}`, undefined, POLLED)).toBeInTheDocument()
+    expect(await screen.findByText(`${m.view_apply_status_unread()} PlateVault couldn't read this from the library.`, undefined, POLLED)).toBeInTheDocument()
     expect(screen.getByText(m.view_apply_running())).toBeInTheDocument()
     expect(screen.getByRole("button", { name: m.verb_cancel() })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: new RegExp(m.view_apply_review_again()) })).toBeNull()
     // The next read goes ahead; a successful one clears the failure.
     await waitFor(() => expect(sent("project_apply_status")).toHaveLength(2), POLLED)
-    await waitFor(() => expect(screen.queryByText(`${m.view_apply_status_unread()} ${m.action_failure_persistence_failure()}`)).toBeNull())
+    await waitFor(() => expect(screen.queryByText(`${m.view_apply_status_unread()} PlateVault couldn't read this from the library.`)).toBeNull())
     expect(await screen.findByText(m.view_apply_applied(), undefined, POLLED)).toBeInTheDocument()
   })
 
@@ -373,6 +476,8 @@ describe("Apply", { timeout: TEST_MS }, () => {
     const before = sent("project_inputs").length
     act(() => startApply(client, { projectId: P, desiredRevision: 4, basisDigest: "stale", ticked: [] }))
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(screen.getByText("Apply didn't start")).toBeInTheDocument()
+    expect(screen.queryByText(/Apply blocked/)).toBeNull()
     expect(screen.getAllByRole("button", { name: new RegExp(m.view_apply_review_again()) })).toHaveLength(1)
     expect(screen.queryByText(m.view_apply_applied())).toBeNull()
     await waitFor(() => expect(sent("project_inputs").length).toBeGreaterThan(before))
@@ -553,6 +658,20 @@ describe("A locked Project", { timeout: TEST_MS }, () => {
   })
 })
 
+describe("A locked Project's Edit…", { timeout: TEST_MS }, () => {
+  it("is disabled and says Project closed with the Duplicate pointer (PRJ-FR-25)", async () => {
+    const user = userEvent.setup()
+    host({ project_list: () => [summary("closed")] })
+    renderAt(`/projects/${P}`)
+    const trigger = await screen.findByRole("button", { name: m.project_noun() })
+    act(() => trigger.focus())
+    await user.keyboard("{Enter}")
+    const edit = await screen.findByRole("menuitem", { name: new RegExp(m.project_edit()) })
+    expect(edit).toHaveAttribute("aria-disabled", "true")
+    expect(edit).toHaveAccessibleDescription(`${m.project_closed()} · ${m.project_duplicate()} ▸`)
+  })
+})
+
 describe("Edit…", { timeout: TEST_MS }, () => {
   const record: Project = { id: P, name: "Cygnus HOO", notes: null, lifecycle: "open", closedAt: null, revision: 7, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [] }
 
@@ -605,7 +724,7 @@ describe("Edit…", { timeout: TEST_MS }, () => {
 describe("Subjects and rigs…", { timeout: TEST_MS }, () => {
   const rig = (id: string, name: string) => ({ id, name, camera: null, telescope: null, focalLengthMm: null, pixelSizeUm: null, sensorWidthPx: null, sensorHeightPx: null, colorKind: null, decisionRevision: 1, state: "confirmed", provenance: { source: "user" } })
   const RIGS = [rig("rig-redcat", "RedCat"), rig("rig-esprit", "Esprit")]
-  const subject = (id: string, targetId: string, designation: string) => ({ id, targetId, designation, name: null })
+  const subject = (id: string, targetId: string, designation: string) => ({ id, targetId, designation, name: null, deadline: null })
   const record: Project = {
     id: P,
     name: "Cygnus HOO",
@@ -683,15 +802,20 @@ describe("Subjects and rigs…", { timeout: TEST_MS }, () => {
 })
 
 describe("Planner", { timeout: TEST_MS }, () => {
-  it("opens Targets scoped to the Project and its rigs", async () => {
+  it("opens the Planned view of Targets scoped to the Project and its rigs", async () => {
     const user = userEvent.setup()
     host()
-    const { history } = renderAt(`/projects/${P}`)
+    // The app's own routes, so the click lands on the real Targets page.
+    const history = createMemoryHistory({ initialEntries: [`/projects/${P}`] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
     await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
-    await user.click(screen.getByRole("button", { name: m.project_planner() }))
+    await user.click(screen.getByRole("button", { name: "Planner" }))
     await waitFor(() => expect(history.location.pathname).toBe("/targets"))
-    expect(new URLSearchParams(history.location.search).get("project")).toBe(P)
-    expect(new URLSearchParams(history.location.search).get("rig")).toBe("project")
+    const search = new URLSearchParams(history.location.search)
+    expect(search.get("project")).toBe(P)
+    expect(search.get("rig")).toBe("project")
+    expect(search.get("view")).toBe("planned")
+    expect(await screen.findByRole("tab", { name: "Planned", selected: true })).toBeInTheDocument()
   })
 
   it("is not offered on a closed Project", async () => {
@@ -722,7 +846,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     revision: 4,
     createdAt: "2026-10-01T00:00:00Z",
     updatedAt: "2026-10-01T00:00:00Z",
-    subjects: [{ id: "s1", targetId: "t-ngc7000", designation: "NGC 7000", name: null }],
+    subjects: [{ id: "s1", targetId: "t-ngc7000", designation: "NGC 7000", name: null, deadline: null }],
     rigIds: ["rig-redcat"],
     goals: [{ id: "g1", subjectId: "s1", kind: "integration", channel: "Ha", goalSeconds: 36_000 }],
   }
@@ -1056,7 +1180,7 @@ describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
     renderAt(`/projects/${P}`)
     await screen.findByText("1 / 2")
     fireEvent.contextMenu(screen.getByText("1 / 2"))
-    expect(await screen.findByRole("menuitem", { name: m.project_use_unusable() })).toBeInTheDocument()
+    expect(await screen.findByRole("menuitem", { name: `${m.project_use_unusable()}…` })).toBeInTheDocument()
   })
 
   it("does not count a pending recheck of an Unusable mark as Unusable", async () => {
@@ -1121,7 +1245,7 @@ describe("Held frames of a frozen Project (LIB-FR-18)", { timeout: TEST_MS }, ()
 })
 
 describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: TEST_MS }, () => {
-  const suggestion = { sessionId: S1, subjectId: "s1", rigId: "rig-redcat", basis: {}, blockers: [] }
+  const suggestion = { sessionId: S1, subjectId: "s1", targetId: "t-ngc7000", rigId: "rig-redcat", basis: { groupingRevision: 3, calibrationGeneration: 2 }, blockers: [] }
   const withInputs = () => ({ project_inputs: () => ({ ...INPUTS, suggestions: [suggestion] }) })
   const cases: [string, ProjectSummary, string][] = [
     ["no subject", { ...summary(), subjects: [] }, m.project_subject_required()],
@@ -1138,6 +1262,18 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     const addAll = await screen.findByRole("button", { name: m.project_add_suggested({ count: 1 }) })
     expect(addAll).toHaveAttribute("aria-disabled", "true")
     expect(addAll).toHaveAccessibleDescription(expect.stringContaining(reason))
+  })
+
+  it("sends one add call for a double click and disables Add while it is pending", async () => {
+    const { sent } = host({ ...withInputs(), project_add_sessions: () => new Promise(() => {}) })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    const add = await screen.findByRole("button", { name: "Add 1 session" })
+    fireEvent.click(add)
+    await waitFor(() => expect(add).toHaveAttribute("aria-disabled", "true"))
+    fireEvent.click(add)
+    expect(sent("project_add_sessions")).toHaveLength(1)
+    expect(add).toHaveAccessibleDescription(expect.stringContaining("Adding sessions"))
   })
 
   it("shows the row Add reason only on hover or focus, not before", async () => {
@@ -1160,5 +1296,103 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
     await waitFor(() => expect(screen.getByRole("button", { name: `${m.project_apply()}…` })).not.toHaveAttribute("aria-disabled", "true"))
     expect(await screen.findByRole("button", { name: m.project_add_suggested({ count: 1 }) })).not.toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("review-7 probe 1: Add suggested names each suggestion's Target and basis, so the library refuses one that moved", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ ...withInputs(), project_add_sessions: () => ({ ...INPUTS.desired }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    const addAll = await screen.findByRole("button", { name: m.project_add_suggested({ count: 1 }) })
+    await waitFor(() => expect(addAll).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(addAll)
+    await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
+    expect(sent("project_add_sessions")[0]!.args.sessions).toEqual([{ sessionId: S1, expected: suggestion.basis, targetId: "t-ngc7000" }])
+  })
+})
+
+describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: TEST_MS }, () => {
+  const rig = { project_inputs: () => INPUTS, rig_filters_get: () => ({ equipment: { name: "RedCat" }, filters: [] }) }
+
+  it("shows an exposure mismatch as a warning on the Project", async () => {
+    host({
+      ...rig,
+      project_progress: () => ({ projectId: P, revision: 4, goals: [], warnings: [{ kind: "exposure_mismatch", subjectId: "t", rigId: "rig", channel: "Ha", lightExposures: ["300"], darkExposures: ["180", "600"] }] }),
+    })
+    renderAt(`/projects/${P}`)
+    expect(await screen.findByText("Exposure mismatch for NGC 7000 on RedCat, channel Ha: lights 300, darks 180, 600")).toBeInTheDocument()
+  })
+
+  it("says the progress could not be read, and retries", async () => {
+    let fail = true
+    const { sent } = host({
+      project_progress: () => {
+        if (fail) throw { kind: "unreachable" }
+        return { projectId: P, revision: 4, goals: [], warnings: [] }
+      },
+    })
+    renderAt(`/projects/${P}`)
+    expect(await screen.findByText("The goal progress couldn't be read")).toBeInTheDocument()
+    expect(screen.queryByText(m.projects_no_goals())).toBeNull()
+    expect(screen.queryByRole("table", { name: /goals/i })).toBeNull()
+    fail = false
+    const before = sent("project_progress").length
+    fireEvent.click(screen.getAllByRole("button", { name: /retry/i })[0]!)
+    await waitFor(() => expect(sent("project_progress").length).toBeGreaterThan(before))
+    await waitFor(() => expect(screen.queryByText("The goal progress couldn't be read")).toBeNull())
+    expect((await screen.findAllByText(m.projects_no_goals())).length).toBeGreaterThan(0)
+  })
+
+  it("prefills a split with the rig's name and the next number", async () => {
+    host({ ...rig, project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, captures: [{ captureKey: "c0", sessionId: S1, copies: [], inclusion: { state: "included", basis: "usable" }, qualityWhenAdded: "usable" }] } }), project_progress: () => ({ projectId: P, revision: 4, goals: [], warnings: [] }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select all 1 shown" }))
+    fireEvent.click(await screen.findByRole("button", { name: /^Split group/ }))
+    expect(await screen.findByRole("textbox", { name: "Name" })).toHaveValue("RedCat · 2")
+  })
+
+  const G2 = "55555555-5555-5555-5555-555555555555"
+  const G3 = "66666666-6666-6666-6666-666666666666"
+  const group = (id: string, name: string) => ({ ...INPUTS.desired.groups[0]!, id, name, position: 1 })
+  const withGroups = (...names: string[]) => () => ({
+    ...INPUTS,
+    desired: { ...INPUTS.desired, groups: [INPUTS.desired.groups[0]!, ...names.map((name, i) => group([G2, G3][i]!, name))], captures: [] },
+  })
+  const openSplit = async () => {
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select all 1 shown" }))
+    fireEvent.click(await screen.findByRole("button", { name: /^Split group/ }))
+    return screen.findByRole("textbox", { name: "Name" })
+  }
+
+  it("offers no name while the rig's name is unread, and saves the split unnamed", async () => {
+    const { sent } = host({ ...rig, rig_filters_get: () => new Promise(() => {}), project_split_group: () => INPUTS.desired })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    expect(await openSplit()).toHaveValue("")
+    fireEvent.click(await screen.findByRole("button", { name: "Split" }))
+    await waitFor(() => expect(sent("project_split_group")).toHaveLength(1))
+    expect(sent("project_split_group")[0]!.args.name).toBeNull()
+  })
+
+  it("offers the first split name no group uses, not the count plus one", async () => {
+    host({ ...rig, project_inputs: withGroups("RedCat", "RedCat · 3") })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "RedCat · 3" })
+    expect(await openSplit()).toHaveValue("RedCat · 2")
+  })
+
+  it("never offers a split name whose folder another group already has", async () => {
+    host({ ...rig, project_inputs: withGroups("redcat-2", "Other") })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "redcat-2" })
+    expect(await openSplit()).toHaveValue("RedCat · 3")
+  })
+
+  it("offers the split name the Library's folder rule leaves free: Red+Cat-2 takes the RedCat-2 folder", async () => {
+    host({ ...rig, project_inputs: withGroups("Red+Cat-2") })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Red+Cat-2" })
+    expect(await openSplit()).toHaveValue("RedCat · 3")
   })
 })

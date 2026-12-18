@@ -225,7 +225,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
 
   it("doesn't blame a healthy destination for one session's naming error, and archives the other session", async () => {
     const user = userEvent.setup()
-    const naming = { code: "write_failed" as const, detail: "naming: frame has no IMAGETYP" }
+    const naming = { code: "write_failed" as const, detail: "naming: frame has no IMAGETYP", nowAt: null }
     const { sent } = host({
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
       project_wrap_up_archive_review: () =>
@@ -243,11 +243,88 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     expect(screen.queryByText(new RegExp(m.wrapup_destination_refused({ name: "Archive/NGC7000", reason: "" }).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))).toBeNull()
     await user.click(archiveButton())
     await waitFor(() => expect(sent("project_close")).toHaveLength(1))
-    expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: { destination: "loc-a", sessions: [OTHER], digest: "d" } })
+    expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: { destination: "loc-a", sessions: [OTHER], digest: "d", originals: "trash" } })
+  })
+
+  it("says why the review is empty when the Project has no sessions", async () => {
+    host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      project_wrap_up_archive_review: () => review("loc-a", { sessions: [], emptyReason: { kind: "no_sessions" } }),
+    })
+    renderAt(`/projects/${P}`)
+    await openArchive()
+    expect(await screen.findByText("The Project has no sessions")).toBeInTheDocument()
+    await waitFor(() => expect(archiveButton()).toHaveAttribute("aria-disabled", "true"))
+    expect(archiveButton()).toHaveAccessibleDescription(/The Project has no sessions/)
+  })
+
+  it("counts the sessions another Project keeps and those on hold when none can move", async () => {
+    const held = { code: "write_failed" as const, detail: "naming", nowAt: null }
+    host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      project_wrap_up_archive_review: () =>
+        review("loc-a", {
+          sessions: [
+            { sessionId: S1, files: [file("a1", "Archive/NGC7000")], keptBy: ["Other"], hold: null },
+            { sessionId: OTHER, files: [file("b1", "Archive/NGC7000")], keptBy: [], hold: held },
+          ],
+          emptyReason: { kind: "none_movable", kept: 1, held: 1 },
+        }),
+    })
+    renderAt(`/projects/${P}`)
+    await openArchive()
+    expect(await screen.findByText("1 used by other Projects · 1 held")).toBeInTheDocument()
+  })
+
+  it("keeps the first session hold as the disabled button's description when no reason is given", async () => {
+    const held = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online", nowAt: null }
+    host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      project_wrap_up_archive_review: () => review("loc-a", { sessions: [{ sessionId: S1, files: [file("a1", "Archive/NGC7000")], keptBy: [], hold: held }], emptyReason: null }),
+    })
+    renderAt(`/projects/${P}`)
+    await openArchive()
+    await waitFor(() => expect(archiveButton()).toHaveAttribute("aria-disabled", "true"))
+    expect(archiveButton()).toHaveAccessibleDescription(new RegExp(m.reason_source_unavailable()))
+  })
+
+  it("shows a refused destination once and keeps it as the button's description", async () => {
+    host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      project_wrap_up_archive_review: () =>
+        review("loc-a", {
+          sessions: [],
+          destinationCheck: { ...healthy, writability: { state: "not_writable", detail: "Permission denied" } },
+          destinationRefusal: { code: "write_failed", detail: "location 'Archive/NGC7000' is not writable: Permission denied", nowAt: null },
+          emptyReason: { kind: "destination_refused" },
+        }),
+    })
+    renderAt(`/projects/${P}`)
+    const dialog = await openArchive()
+    const refusal = m.wrapup_destination_refused({ name: "Archive/NGC7000", reason: m.wrapup_destination_not_writable({ detail: "Permission denied" }) })
+    expect(await within(dialog).findByText(refusal)).toBeInTheDocument()
+    await waitFor(() => expect(archiveButton()).toHaveAttribute("aria-disabled", "true"))
+    expect(within(dialog).getAllByText(refusal)).toHaveLength(1)
+    expect(archiveButton()).toHaveAccessibleDescription(new RegExp(refusal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+  })
+
+  it("reads the Project as Closing while Archive and close is still running", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      project_wrap_up_archive_review: () => review("loc-a"),
+      project_close: () => new Promise(() => {}),
+    })
+    renderAt(`/projects/${P}`)
+    await openArchive()
+    await waitFor(() => expect(archiveButton()).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(archiveButton())
+    await waitFor(() => expect(sent("project_close")).toHaveLength(1))
+    expect((await screen.findAllByText(m.status_closing())).length).toBeGreaterThan(0)
   })
 
   it("names an offline destination even when a session's source is offline too", async () => {
-    const source = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online" }
+    const source = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online", nowAt: null }
     const { sent } = host({
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true, "offline")],
       project_wrap_up_archive_review: () => review("loc-a", { sessions: [{ sessionId: S1, files: [file("a1", "Archive/NGC7000")], keptBy: [], hold: source }] }),
@@ -259,6 +336,27 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     await waitFor(() => expect(archiveButton()).toHaveAttribute("aria-disabled", "true"))
     expect(archiveButton()).toHaveAccessibleDescription(new RegExp(refusal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
     expect(sent("project_close")).toHaveLength(0)
+  })
+
+  it("shows the empty archive location state and links to add one", async () => {
+    host({ archive_destinations: () => [] })
+    renderAt(`/projects/${P}`)
+    const dialog = await openArchive()
+    expect(await within(dialog).findByRole("link", { name: "Add a location" })).toHaveAttribute("href", "/settings/locations")
+    expect(within(dialog).getByRole("combobox", { name: m.wrapup_destination() })).toBeDisabled()
+    expect(within(dialog).getByText(m.wrapup_no_archive_location())).toBeInTheDocument()
+  })
+
+  it("hides the volume rows while the destination is offline and unchecked", async () => {
+    host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true, "offline")],
+      project_wrap_up_archive_review: () => review("loc-a", { destinationCheck: { volume: VOLUME, identityMatches: null, freeBytes: null, writability: { state: "unknown", detail: "" } } }),
+    })
+    renderAt(`/projects/${P}`)
+    const dialog = await openArchive()
+    await within(dialog).findByText("Archive/NGC7000 can't take the archive: it isn't connected")
+    expect(within(dialog).queryByText("Volume identity")).not.toBeInTheDocument()
+    expect(within(dialog).queryByText("Not checked")).not.toBeInTheDocument()
   })
 
   it("shows the destination's volume, identity, free space against the checked sessions, and writability", async () => {
@@ -276,7 +374,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
   })
 
   it("names an unwritable online destination beside a session's source hold, and sends no close", async () => {
-    const source = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online" }
+    const source = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online", nowAt: null }
     const { sent } = host({
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
       project_wrap_up_archive_review: () =>
@@ -286,7 +384,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
             { sessionId: OTHER, files: [file("b1", "Archive/NGC7000")], keptBy: [], hold: null },
           ],
           destinationCheck: { ...healthy, writability: { state: "not_writable", detail: "Permission denied" } },
-          destinationRefusal: { code: "write_failed", detail: "location 'Archive/NGC7000' is not writable: Permission denied" },
+          destinationRefusal: { code: "write_failed", detail: "location 'Archive/NGC7000' is not writable: Permission denied", nowAt: null },
         }),
     })
     renderAt(`/projects/${P}?stage=wrap-up`)
@@ -306,7 +404,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
       project_wrap_up_archive_review: () =>
         review("loc-a", {
           destinationCheck: { ...healthy, identityMatches: false, freeBytes: null, writability: { state: "unknown", detail: "not checked" } },
-          destinationRefusal: { code: "destination_changed", detail: "location 'Archive/NGC7000' is no longer the folder it was registered as" },
+          destinationRefusal: { code: "destination_changed", detail: "location 'Archive/NGC7000' is no longer the folder it was registered as", nowAt: null },
         }),
     })
     renderAt(`/projects/${P}?stage=wrap-up`)

@@ -25,13 +25,15 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { FileSearch, Plus } from "lucide-react"
-import { useState } from "react"
+import type { UseQueryResult } from "@tanstack/react-query"
+import { type ReactNode, useId, useState } from "react"
 import { type DetectedApplication, library, type NativePathWire, type Profile, type ProfileInput, type ProfileKind, type ViewMode } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton, useAction } from "@/components/app/actions"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { PathText } from "@/components/app/data"
+import { Section } from "@/components/app/page"
 import { ArgumentsField, SegmentedField, SelectField, TextField } from "@/components/app/fields"
 import { blockedByErrors, type FieldErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { SettingsSection } from "@/components/app/settings"
@@ -134,6 +136,23 @@ function detectedColumns(m: Messages): Column<Detection>[] {
   ]
 }
 
+/**
+ * `Read` for a list that has its own heading: until the list reads, its
+ * heading stays and the skeleton or the failure with Retry sits under it, so
+ * an error names the list it belongs to.
+ */
+function ListRead<T>({ query, title, children }: { query: UseQueryResult<T>; title: string; children: (data: T) => ReactNode }) {
+  const id = useId()
+  if (query.data !== undefined) return <>{children(query.data)}</>
+  return (
+    <Section level={3} id={id} title={title}>
+      <Read query={query} label={title}>
+        {children}
+      </Read>
+    </Section>
+  )
+}
+
 type Editing = { kind: "new"; seed: DetectedApplication | null } | { kind: "edit"; id: string }
 
 export function ApplicationsPage() {
@@ -147,7 +166,7 @@ export function ApplicationsPage() {
   const detectedActions = (d: Detection): MenuItem[] => (d.profile ? [] : [{ id: "add-detected", label: m.apps_add(), opensDialog: true, run: () => setEditing({ kind: "new", seed: d.app }) }])
   return (
     <SettingsPage title={m.settings_applications()}>
-      <Read query={profiles} label={m.apps_list_title()}>
+      <ListRead query={profiles} title={m.apps_list_title()}>
         {(rows) => (
           <ListSection
             title={m.apps_list_title()}
@@ -155,8 +174,8 @@ export function ApplicationsPage() {
             table={{ label: m.apps_list_title(), rows, columns: columns(m), getRowId: (p) => p.id, rowLabel: (p) => p.name, rowActions, stickyFirstColumn: true, empty: m.apps_none() }}
           />
         )}
-      </Read>
-      <Read query={detected} label={m.apps_detected()}>
+      </ListRead>
+      <ListRead query={detected} title={m.apps_detected()}>
         {(apps) => {
           const rows = apps.map((app): Detection => ({ app, profile: profiles.data?.find((p) => sameExecutable(p.executable, app.executable)) }))
           return (
@@ -166,7 +185,7 @@ export function ApplicationsPage() {
             />
           )
         }}
-      </Read>
+      </ListRead>
       <ProjectDefaultsSection />
       <DeveloperModeSection />
       {editing?.kind === "new" || edited ? (
@@ -277,6 +296,7 @@ function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile:
       <SelectField<ProfileKind> label={m.apps_col_application()} value={values.kind} options={KINDS.map((value) => ({ value, label: kindText(m, value) }))} onChange={(kind) => set({ kind }, [])} />
       <TextField
         label={m.apps_col_path()}
+        tip={m.apps_path_tip()}
         value={values.executable?.display ?? ""}
         onChange={() => {}}
         placeholder={m.apps_not_located()}
@@ -285,7 +305,7 @@ function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile:
         error={pathError}
         action={<ActionButton action={locate} />}
       />
-      <ArgumentsField label={m.apps_launch_arguments()} value={values.args} onChange={(args) => set({ args }, ["args", "executable"])} tokens={TOKENS} placeholder={m.apps_launch_placeholder({ token: "{view}" })} error={shown({}, "args")} />
+      <ArgumentsField label={m.apps_launch_arguments()} tip={m.apps_launch_arguments_tip()} value={values.args} onChange={(args) => set({ args }, ["args", "executable"])} tokens={TOKENS} placeholder={m.apps_launch_placeholder({ token: "{view}" })} error={shown({}, "args")} />
     </FormDialog>
   )
 }

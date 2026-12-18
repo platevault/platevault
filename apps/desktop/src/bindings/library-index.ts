@@ -67,6 +67,12 @@ export const commands = {
  */
 "needs_target" | 
 /**
+ *  The review queue: sessions with a confirmed Target and rig whose
+ *  review is not finished, as their readiness reads (LIB-FR-17,
+ *  LIB-FR-20).
+ */
+"needs_review" | 
+/**
  *  Sessions with a confirmed Target, or one associated by agreeing
  *  evidence, that are neither a Project's candidate nor a member of any
  *  Project's run.
@@ -93,6 +99,18 @@ export const commands = {
 	 *  `NotFound` for an unknown session.
 	 */
 	librarySession: (sessionId: string) => typedError<LibrarySession_Serialize, ErrorResponse>(__TAURI_INVOKE("library_session", { sessionId })),
+	/**
+	 *  Set a session's name and notes (LIB-FR-28): a blank value clears it, and the
+	 *  name then reads as the derived label. Works whichever Project holds the
+	 *  session, a Closed or Archived one included; only a Trashed session is
+	 *  refused. The edit does not change the session's decision revision.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision or a superseded session; `NotFound` for an
+	 *  unknown session; `InvalidInput` for a Trashed session or a name or notes
+	 *  text past its limit.
+	 */
+	librarySessionUpdate: (sessionId: string, expectedDecisionRevision: number, name: string | null, notes: string | null) => typedError<Session, ErrorResponse>(__TAURI_INVOKE("library_session_update", { sessionId, expectedDecisionRevision, name, notes })),
 	/**
 	 *  Durable correction plan setting `field` to `value` on every expected asset;
 	 *  proposed sessions/lineage are computed without changing the catalog.
@@ -221,10 +239,10 @@ export const commands = {
 	 */
 	libraryUpdateLocation: (locationId: string, displayName: string, expectedDecisionRevision: number) => typedError<Location, ErrorResponse>(__TAURI_INVOKE("library_update_location", { locationId, displayName, expectedDecisionRevision })),
 	/**
-	 *  Record and start a new scan of a failed relative subtree.
+	 *  Record and start a new scan of a failed scope; the root rescans the whole location.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for the root or an escaping scope, or when a scan is running.
+	 *  `InvalidInput` for an escaping scope, or when a scan is running.
 	 */
 	libraryRetryScope: (locationId: string, scope: NativePathWire) => typedError<ScanOperation, ErrorResponse>(__TAURI_INVOKE("library_retry_scope", { locationId, scope })),
 	/**
@@ -325,6 +343,16 @@ export const commands = {
 	 */
 	libraryOpenDeveloperSettings: () => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_open_developer_settings")),
 	/**
+	 *  Ask for a `.csv` file in the native save dialog and write `csv` there
+	 *  (Activity export, J13 S5, S11). A canceled dialog writes nothing and
+	 *  answers `false`.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a blank or path-like `file_name`; `SourceUnavailable`
+	 *  when the dialog or the write failed.
+	 */
+	activityExport: (fileName: string, csv: string) => typedError<boolean, ErrorResponse>(__TAURI_INVOKE("activity_export", { fileName, csv })),
+	/**
 	 *  Whether Windows Developer Mode is on, read from the registry without
 	 *  touching any folder (J18 S7a: the check creates, links or moves no file).
 	 *  `None` when the host is not Windows or the setting can't be read. The
@@ -342,6 +370,15 @@ export const commands = {
 	 *  `PersistenceFailure` when the catalog cannot be read.
 	 */
 	librarySessionFilterCounts: () => typedError<SessionFilterCounts, ErrorResponse>(__TAURI_INVOKE("library_session_filter_counts")),
+	/**
+	 *  One Sessions browse page: rows, matched-set total, group totals and facet
+	 *  counts, all from one snapshot, after the drifted pins it reads are hashed
+	 *  (LIB-AC-33). Writes only those digests.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog or the issue set cannot be read.
+	 */
+	librarySessionsBrowse: (query: SessionBrowseQuery) => typedError<SessionBrowse, ErrorResponse>(__TAURI_INVOKE("library_sessions_browse", { query })),
 	/**
 	 *  Create Project's prefill from a session: its confirmed Target as the one
 	 *  subject and its confirmed rig. Nothing is saved;
@@ -363,7 +400,7 @@ export const commands = {
 	 *  confirmed Target or rig; `Conflict` for a session changed since it was
 	 *  read; `NotFound` for an unknown session, Target or rig.
 	 */
-	projectCreateFromSession: (session: ExpectedSession, input: ProjectInput) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_create_from_session", { session, input })),
+	projectCreateFromSession: (session: ExpectedSession, input: ProjectInput, targetId: string) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_create_from_session", { session, input, targetId })),
 	/**
 	 *  What Add to Project would add for the session, with the note naming a rig
 	 *  it adds. Nothing is saved.
@@ -384,7 +421,7 @@ export const commands = {
 	 *  blocker, such as the calibration kinds to choose first, or for a session
 	 *  with no confirmed Target or rig or one the Project already holds.
 	 */
-	projectAddSession: (session: ExpectedSession, projectId: string, expectedRevision: number) => typedError<ProjectAdded, ErrorResponse>(__TAURI_INVOKE("project_add_session", { session, projectId, expectedRevision })),
+	projectAddSession: (session: ExpectedSession, projectId: string, expectedRevision: number, targetId: string, addsSubject: boolean) => typedError<ProjectAdded_Serialize, ErrorResponse>(__TAURI_INVOKE("project_add_session", { session, projectId, expectedRevision, targetId, addsSubject })),
 	/**
 	 *  Create an open Project at revision 1 with its subjects (the Target it was
 	 *  opened from first), rigs and goals. Writes only Project rows.
@@ -393,14 +430,14 @@ export const commands = {
 	 *  `InvalidInput` for invalid fields or goal scope; `NotFound` for an unsaved
 	 *  Target, unknown equipment or a goal naming a Target or panel not listed.
 	 */
-	projectCreate: (name: string, notes: string | null, subjects: SubjectInput[], rigIds: string[], goals: GoalInput[]) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_create", { name, notes, subjects, rigIds, goals })),
+	projectCreate: (name: string, notes: string | null, subjects: SubjectInput[], rigIds: string[], goals: GoalInput[]) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_create", { name, notes, subjects, rigIds, goals })),
 	/**
 	 *  Read a Project, including its subjects, rigs, goals and current lifecycle.
 	 * 
 	 *  # Errors
 	 *  `NotFound` for an unknown Project; catalog errors.
 	 */
-	projectGet: (projectId: string) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_get", { projectId })),
+	projectGet: (projectId: string) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_get", { projectId })),
 	/**
 	 *  Replace the Project's name and notes.
 	 * 
@@ -408,7 +445,7 @@ export const commands = {
 	 *  `Conflict` for a stale revision; `NotFound` for an unknown Project;
 	 *  `InvalidInput` for a blank name.
 	 */
-	projectUpdate: (projectId: string, expectedRevision: number, name: string, notes: string | null) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_update", { projectId, expectedRevision, name, notes })),
+	projectUpdate: (projectId: string, expectedRevision: number, name: string, notes: string | null) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_update", { projectId, expectedRevision, name, notes })),
 	/**
 	 *  Replace the subject list; a listed Target keeps its subject and an omitted
 	 *  subject is removed with its goals kept hidden, which return when its Target
@@ -419,7 +456,7 @@ export const commands = {
 	 *  unsaved Target; `InvalidInput` for an invalid subject list or for removing a
 	 *  subject a held session joined on.
 	 */
-	projectSetSubjects: (projectId: string, expectedRevision: number, subjects: SubjectInput[]) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_set_subjects", { projectId, expectedRevision, subjects })),
+	projectSetSubjects: (projectId: string, expectedRevision: number, subjects: SubjectInput[]) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_set_subjects", { projectId, expectedRevision, subjects })),
 	/**
 	 *  Replace the rig list. Suggestions follow; no held session changes.
 	 * 
@@ -428,7 +465,7 @@ export const commands = {
 	 *  equipment; `InvalidInput` for a repeated rig, or for removing a rig a group
 	 *  of the Project is on. An empty list is accepted while the Project is edited.
 	 */
-	projectSetRigs: (projectId: string, expectedRevision: number, rigIds: string[]) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_set_rigs", { projectId, expectedRevision, rigIds })),
+	projectSetRigs: (projectId: string, expectedRevision: number, rigIds: string[]) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_set_rigs", { projectId, expectedRevision, rigIds })),
 	/**
 	 *  Replace the goal list; a goal names its subject Target and, for a mosaic
 	 *  panel, its panel group.
@@ -438,10 +475,12 @@ export const commands = {
 	 *  that is no subject or an unknown group; `InvalidInput` for an invalid or
 	 *  repeated goal or a group that is not a mosaic panel.
 	 */
-	projectSetGoals: (projectId: string, expectedRevision: number, goals: GoalInput[]) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_set_goals", { projectId, expectedRevision, goals })),
+	projectSetGoals: (projectId: string, expectedRevision: number, goals: GoalInput[]) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_set_goals", { projectId, expectedRevision, goals })),
 	/**
 	 *  Copy a template's values into one subject's goals: of the mosaic panel group
-	 *  `group_id`, or the subject's own goals when it is absent. The template list
+	 *  `group_id`, or the subject's own goals when it is absent, and its deadline
+	 *  rule into the subject's deadline, a "Season" rule as the Target's season
+	 *  window from tonight at the default site (PRJ-FR-23). The template list
 	 *  never depends on a rig.
 	 * 
 	 *  # Errors
@@ -449,7 +488,34 @@ export const commands = {
 	 *  or group, or a Target that is no subject; `InvalidInput` for a group that is
 	 *  not a mosaic panel.
 	 */
-	projectApplyGoalTemplate: (projectId: string, expectedRevision: number, templateId: string, targetId: string, groupId: string | null) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_apply_goal_template", { projectId, expectedRevision, templateId, targetId, groupId })),
+	projectApplyGoalTemplate: (projectId: string, expectedRevision: number, templateId: string, targetId: string, groupId: string | null) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_apply_goal_template", { projectId, expectedRevision, templateId, targetId, groupId })),
+	/**
+	 *  Set or clear one subject's "Finish by" night or season window (PRJ-FR-23).
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision; `NotFound` for an unknown Project or a
+	 *  Target that is no subject; `InvalidInput` for a season that ends before it
+	 *  starts.
+	 */
+	projectSetSubjectDeadline: (projectId: string, expectedRevision: number, targetId: string, deadline: 
+/**  Finish by this night. */
+({ kind: "finish_by"; night: string }) & { from?: never; to?: never } | 
+/**  The season the Target is visible in, from one night to another. */
+({ kind: "season"; from: string; to: string }) & { night?: never } | null) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_set_subject_deadline", { projectId, expectedRevision, targetId, deadline })),
+	/**
+	 *  The Target's season window from tonight at the default site, which the
+	 *  subject editor pre-fills; `None` for a Target never visible or visible all
+	 *  year (PRJ-FR-23).
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` without a default site or for a Target without a usable
+	 *  position; `NotFound` for an unknown Target.
+	 */
+	targetSeasonWindow: (targetId: string) => typedError<
+/**  Finish by this night. */
+({ kind: "finish_by"; night: string }) & { from?: never; to?: never } | 
+/**  The season the Target is visible in, from one night to another. */
+({ kind: "season"; from: string; to: string }) & { night?: never } | null, ErrorResponse>(__TAURI_INVOKE("target_season_window", { targetId })),
 	/**
 	 *  Project summaries by name, optionally only those with `target_id` as a
 	 *  subject. Projects Wrap up closed (Closing, Closed, Archived) are listed only
@@ -485,7 +551,7 @@ export const commands = {
 	 *  # Errors
 	 *  `PersistenceFailure` when the catalog cannot be read.
 	 */
-	goalTemplateList: () => typedError<GoalTemplate[], ErrorResponse>(__TAURI_INVOKE("goal_template_list")),
+	goalTemplateList: () => typedError<GoalTemplate_Serialize[], ErrorResponse>(__TAURI_INVOKE("goal_template_list")),
 	/**
 	 *  Create (`id` absent) or update a user template by CAS. No Project changes.
 	 * 
@@ -493,7 +559,7 @@ export const commands = {
 	 *  `InvalidInput` for invalid fields or a built-in id; `NotFound` for an
 	 *  unknown id; `Conflict` for a stale revision.
 	 */
-	goalTemplateSave: (id: string | null, name: string, goals: GoalSpec[], expectedRevision: number | null) => typedError<GoalTemplate, ErrorResponse>(__TAURI_INVOKE("goal_template_save", { id, name, goals, expectedRevision })),
+	goalTemplateSave: (id: string | null, name: string, goals: GoalSpec[], deadline: { kind: "finish_by"; night: string } | ({ kind: "season" }) & { night?: never } | null, expectedRevision: number | null) => typedError<GoalTemplate_Serialize, ErrorResponse>(__TAURI_INVOKE("goal_template_save", { id, name, goals, deadline, expectedRevision })),
 	/**
 	 *  Delete a user template; Projects keep the values copied from it.
 	 * 
@@ -503,13 +569,62 @@ export const commands = {
 	 */
 	goalTemplateDelete: (templateId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("goal_template_delete", { templateId, expectedRevision })),
 	/**
+	 *  The library's planning criteria at their revision. A catalog always holds
+	 *  them: they are seeded at revision 1.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` for an unreadable catalog.
+	 */
+	planningLibraryCriteria: () => typedError<LibraryPlanCriteria, ErrorResponse>(__TAURI_INVOKE("planning_library_criteria")),
+	/**
+	 *  Save the library's criteria over `expected_revision`.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` naming the field; `Conflict` for a stale revision. Nothing
+	 *  is stored on either.
+	 */
+	planningSaveLibraryCriteria: (criteria: PlanCriteriaValues, expectedRevision: number) => typedError<LibraryPlanCriteria, ErrorResponse>(__TAURI_INVOKE("planning_save_library_criteria", { criteria, expectedRevision })),
+	/**
+	 *  Restore the seed (30°, astronomical, the spec 047 Moon curves, 60 min)
+	 *  over `expected_revision`, at the next revision.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision; nothing is stored.
+	 */
+	planningResetLibraryCriteria: (expectedRevision: number) => typedError<LibraryPlanCriteria, ErrorResponse>(__TAURI_INVOKE("planning_reset_library_criteria", { expectedRevision })),
+	/**
+	 *  A Project's override, its own revision (0 until the first save) and its
+	 *  effective criteria with each field's source.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; `PersistenceFailure`.
+	 */
+	projectPlanCriteria: (projectId: string) => typedError<ProjectPlanCriteria, ErrorResponse>(__TAURI_INVOKE("project_plan_criteria", { projectId })),
+	/**
+	 *  Replace a Project's whole override over its `expected_revision`
+	 *  (contract v4.1, Override save). The save is a full replace, not a patch:
+	 *  `minAltitudeDeg`, `darkness` or `minDurationMinutes` sent as `null` or
+	 *  left out inherits the library value from then on, so a stored value is
+	 *  kept only by sending it again; a band left out of `moon` inherits too.
+	 *  `moon` itself is required. The override is decoded before anything is
+	 *  replaced, so an unknown band or field is refused and the stored override
+	 *  stays.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; `InvalidInput` naming the field
+	 *  (`moon.Ha.widthDays`, `moon.Oiii` for an unknown band, `moon` when it is
+	 *  missing), or `projectId` for a Closed or Archived Project;
+	 *  `Conflict` for a stale override revision. Nothing is stored on failure.
+	 */
+	projectSavePlanCriteria: (projectId: string, override: PlanCriteriaOverride, expectedRevision: number) => typedError<ProjectPlanCriteria, ErrorResponse>(__TAURI_INVOKE("project_save_plan_criteria", { projectId, override, expectedRevision })),
+	/**
 	 *  The Project's goal progress, in goal order, and its warnings. Read-only.
 	 * 
 	 *  # Errors
 	 *  `NotFound` for an unknown Project; `PersistenceFailure` when the catalog
 	 *  cannot be read.
 	 */
-	projectProgress: (projectId: string) => typedError<ProjectProgress, ErrorResponse>(__TAURI_INVOKE("project_progress", { projectId })),
+	projectProgress: (projectId: string) => typedError<ProjectProgress_Serialize, ErrorResponse>(__TAURI_INVOKE("project_progress", { projectId })),
 	/**
 	 *  The Sessions step: what the Project holds, the keywords in effect, each
 	 *  group's folder and panel-map outline, the pending changes and the
@@ -519,6 +634,15 @@ export const commands = {
 	 *  `NotFound` for an unknown Project; `PersistenceFailure` for a corrupt record.
 	 */
 	projectInputs: (projectId: string) => typedError<ProjectInputs_Serialize, ErrorResponse>(__TAURI_INVOKE("project_inputs", { projectId })),
+	/**
+	 *  The Ready sessions the Project could take, its suggestions first, each
+	 *  with its match reason, blockers, field of view and provenance, separation,
+	 *  overlap and the group an add would put it in. Read-only.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; `PersistenceFailure` for a corrupt record.
+	 */
+	projectSessionPicker: (projectId: string) => typedError<ProjectPicker, ErrorResponse>(__TAURI_INVOKE("project_session_picker", { projectId })),
 	/**
 	 *  Add whole Ready sessions, each at the admission basis the user saw, into
 	 *  `group_id` when given, else into the framing group of its rig and optics.
@@ -817,7 +941,7 @@ export const commands = {
 	 *  the admission rule refuses now, naming its blockers; `Conflict` for a
 	 *  session regrouped since; `NotFound` for an unknown Project.
 	 */
-	projectDuplicate: (request: DuplicateRequest) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_duplicate", { request })),
+	projectDuplicate: (request: DuplicateRequest) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_duplicate", { request })),
 	/**
 	 *  Reopen `step` from the step strip: it and the later steps are no longer
 	 *  recorded, until the Project is closed. Returns where Wrap up stands then.
@@ -849,7 +973,9 @@ export const commands = {
 	/**
 	 *  Clean up as it opens (STO-FR-01): every entry still in the installed
 	 *  View, Copies ticked and Symlinks unticked, and every file
-	 *  `View (previous)/` still holds, unticked. Read-only; it hashes nothing.
+	 *  `View (previous)/` still holds, unticked. Each row names its evidence
+	 *  and whether the OS Trash can take it, and each folder its Trash support
+	 *  with movable and blocked counts. Read-only; it hashes no file.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for a Project that is not open; `NotFound` for an unknown
@@ -858,14 +984,14 @@ export const commands = {
 	projectCleanUpReview: (projectId: string) => typedError<CleanUpReview, ErrorResponse>(__TAURI_INVOKE("project_clean_up_review", { projectId })),
 	/**
 	 *  Clean up the rows the user confirmed (STO-FR-04/05), echoing the
-	 *  review's revisions: a placed link is deleted, a copy or leftover goes to
+	 *  review's revisions and digest: a placed link is deleted, a copy or leftover goes to
 	 *  the OS Trash, each once it re-verifies, and anything else stays, named.
 	 *  Records the step: Finished, or Skipped when nothing was selected though
 	 *  something was offered.
 	 * 
 	 *  # Errors
-	 *  `Conflict` when the Project or its View moved since the review;
-	 *  `InvalidInput` for a row the review doesn't offer, while Wrap up doesn't
+	 *  `Conflict` when the Project, its View or the review moved since the
+	 *  user saw it; `InvalidInput` for a row the review doesn't offer, while Wrap up doesn't
 	 *  open or out of order; `NotFound` for an unknown Project.
 	 */
 	projectCleanUp: (request: CleanUpRequest) => typedError<CleanUpReport, ErrorResponse>(__TAURI_INVOKE("project_clean_up", { request })),
@@ -1093,15 +1219,17 @@ export const commands = {
 	 */
 	pixConfirmImport: (reviewId: string, resolutions: RowResolution[]) => typedError<ConfirmedImport_Serialize, ErrorResponse>(__TAURI_INVOKE("pix_confirm_import", { reviewId, resolutions })),
 	/**
-	 *  One thumbnail state per asset in request order. Thumbnails cached for the
-	 *  frame's current bytes come from the catalog without reading the source;
-	 *  others read `pending` while they decode, so clients request again. Starts
-	 *  no measurement and changes no library record.
+	 *  One thumbnail state per asset in request order, rendered under `stretch`
+	 *  (the view's display stretch; Auto when absent). Thumbnails cached for the
+	 *  frame's current bytes under that stretch come from the catalog without
+	 *  reading the source; others read `pending` while they decode, so clients
+	 *  request again. Starts no measurement and changes no library record.
 	 * 
 	 *  # Errors
-	 *  `NotFound` for an unknown asset; `InvalidInput` for an asset listed twice.
+	 *  `NotFound` for an unknown asset; `InvalidInput` for an asset listed twice;
+	 *  `InvalidField` naming the stretch field for an invalid stretch.
 	 */
-	pixThumbnails: (assets: string[]) => typedError<ThumbnailEntry_Serialize[], ErrorResponse>(__TAURI_INVOKE("pix_thumbnails", { assets })),
+	pixThumbnails: (assets: string[], stretch: { kind: "linear"; black: number | null; white: number | null } | { kind: "mtf"; shadows: number | null; midtones: number | null; highlights: number | null } | { kind: "auto" } | null) => typedError<ThumbnailEntry_Serialize[], ErrorResponse>(__TAURI_INVOKE("pix_thumbnails", { assets, stretch })),
 	/**
 	 *  Review frames over a Project's candidate sessions (PIX-FR-17, PIX-FR-18):
 	 *  the frames `filter` admits with their two-level labels, sorted (capture
@@ -1280,7 +1408,8 @@ export const commands = {
 	 *  # Errors
 	 *  `NotFound` for an unknown session; `Conflict` (with successors for a
 	 *  superseded session) for another generation than `expected_generation`;
-	 *  `InvalidInput` when the kind has no suggestion.
+	 *  `InvalidInput` when the kind has no suggestion, or its master's library
+	 *  copy is missing or drifted.
 	 */
 	calibrationConfirm: (sessionId: string, kind: InputKind, expectedGeneration: number) => typedError<SessionCalibration_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_confirm", { sessionId, kind, expectedGeneration })),
 	/**
@@ -1323,6 +1452,23 @@ export const commands = {
 	 *  `NotFound` for an unknown master; `InvalidInput` for one that is not hidden.
 	 */
 	calibrationRestoreMaster: (masterId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("calibration_restore_master", { masterId })),
+	/**
+	 *  Add an adopted master as a dated version of a library master (CAL-FR-14,
+	 *  CAL-AC-16). No pin moves. Returns the record's versions in capture order.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master; `InvalidInput` naming why the file
+	 *  cannot be a version (kind, camera or settings differ, a duplicate, a
+	 *  hidden master, or one that already has or is a version).
+	 */
+	calibrationAddMasterVersion: (masterId: string, versionId: string) => typedError<AdoptedMaster_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_add_master_version", { masterId, versionId })),
+	/**
+	 *  The dated versions of a library master, in capture order (CAL-FR-14).
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master.
+	 */
+	calibrationMasterVersions: (masterId: string) => typedError<AdoptedMaster_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_master_versions", { masterId })),
 	/**
 	 *  Every raw set's calibration process; one without a process gets one
 	 *  awaiting Stack.
@@ -1369,6 +1515,16 @@ export const commands = {
 	 *  `InvalidInput` when no step failed.
 	 */
 	calibrationRetry: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_retry", { processId })),
+	/**
+	 *  Suggest a type for each frame of `session_id` from a sampled read of its
+	 *  pixels and its exposure, with the frame's recorded `IMAGETYP` and a flag
+	 *  when a strong measurement contradicts it. Never re-types a frame.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown session; `PersistenceFailure` for an unreadable
+	 *  catalog. A frame that cannot be measured is a row, not an error.
+	 */
+	suggestFrameType: (sessionId: string) => typedError<SessionFrameSuggestions, ErrorResponse>(__TAURI_INVOKE("suggest_frame_type", { sessionId })),
 	/**
 	 *  Every handoff profile by name.
 	 * 
@@ -1618,6 +1774,40 @@ export const commands = {
 	 */
 	importChooseTarget: (id: string, expectedRevision: number, seq: number, targetId: string | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_target", { id, expectedRevision, seq, targetId })),
 	/**
+	 *  Confirm, refuse or postpone the suggested `kind` calibration for the
+	 *  session holding item `seq` (LIB-FR-24); `null` leaves it to matching.
+	 *  Accept names in `shown` the input the review showed.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an item in no session or an Accept without `shown`;
+	 *  `Conflict` for a stale revision or a suggestion that is no longer `shown`.
+	 */
+	importChooseCalibration: (id: string, expectedRevision: number, seq: number, kind: InputKind, choice: "accept" | "no" | "later" | null, shown: {
+	/**  The library input's id; `None` for a raw set of this import. */
+	inputId: string | null,
+	/**  The import's items forming it; empty for a library input. */
+	items: number[],
+	captured?: string | null,
+} | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_calibration", { id, expectedRevision, seq, kind, choice, shown })),
+	/**
+	 *  Tick or untick one library session to repin to the raw set that
+	 *  calibration item `seq` belongs to (LIB-FR-25, LIB-FR-29).
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a session the review does not offer; `Conflict` for a
+	 *  stale revision.
+	 */
+	importChooseRepin: (id: string, expectedRevision: number, seq: number, sessionId: string, ticked: boolean) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_repin", { id, expectedRevision, seq, sessionId, ticked })),
+	/**
+	 *  Choose which of several cameras of one model the darks or bias `seqs`
+	 *  were taken with; once indexed, their sessions match by that camera.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an item that asks no camera question or a camera it
+	 *  does not offer; `Conflict` for a stale revision.
+	 */
+	importChooseCamera: (id: string, expectedRevision: number, seqs: number[], cameraId: string) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_camera", { id, expectedRevision, seqs, cameraId })),
+	/**
 	 *  The connected removable devices, by name. A device whose layout no rule
 	 *  recognised has no `layout`: a generic device.
 	 */
@@ -1687,14 +1877,14 @@ export const commands = {
 	 */
 	libraryListCameras: () => typedError<Camera[], ErrorResponse>(__TAURI_INVOKE("library_list_cameras")),
 	/**
-	 *  Create a camera or edit it at its expected revision, leaving every rig version and calibration link unchanged.
+	 *  Create a camera or edit it at its expected revision, leaving every rig version and calibration link unchanged. Its kind and sensor geometry are saved on the camera, mounted or not, and are what every rig whose latest version mounts it reads.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for invalid camera fields, an alias/model collision or an edit without an id;
 	 *  `Conflict` for a stale revision or a new id already in use;
 	 *  `NotFound` for an edit of an unknown camera.
 	 */
-	librarySaveCamera: (input: CameraSaveInput, expectedRevision: number | null, submissionId: string) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision, submissionId })),
+	librarySaveCamera: (input: CameraSaveInput_Deserialize, expectedRevision: number | null, submissionId: string) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision, submissionId })),
 	/**
 	 *  Delete a camera nothing refers to; nothing cascades.
 	 * 
@@ -2000,8 +2190,8 @@ export const commands = {
 	 *  Moon-avoidance curve, best first, with when they are next suited; the
 	 *  best window tonight of each Target in My targets that has one; the Moon
 	 *  and the darkness window, each naming the site and time zone. Without a
-	 *  default site or Home's criteria it computes nothing and names the reason
-	 *  (`no_site`, `no_criteria`). Read-only.
+	 *  default site it computes nothing and names the reason (`no_site`);
+	 *  unreadable library criteria fail the read. Read-only.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for a night outside the supported calendar;
@@ -2123,7 +2313,7 @@ export const commands = {
 	 */
 	targetsSearchResultAction: (result: TargetsSearchResult) => typedError<TargetsSearchAction, ErrorResponse>(__TAURI_INVOKE("targets_search_result_action", { result })),
 	/**
-	 *  Add or remove a saved Target's ★; returns the new state.
+	 *  Add or remove a saved Target's ★; returns whether this write changed it.
 	 * 
 	 *  # Errors
 	 *  `NotFound` for an unsaved Target.
@@ -2253,9 +2443,10 @@ export const commands = {
 	 *  Save the whole settings document over `expected_revision`.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for an invalid setting, `Conflict` for a stale revision and
-	 *  a retryable `PersistenceFailure` when the save did not commit; nothing is
-	 *  stored on any of them.
+	 *  `InvalidInput` for an invalid setting or a document carrying
+	 *  `moonAvoidance`, `Conflict` for a stale revision and a retryable
+	 *  `PersistenceFailure` when the save did not commit; nothing is stored on
+	 *  any of them.
 	 */
 	workflowSettingsSave: (settings: WorkflowSettings_Deserialize, expectedRevision: number) => typedError<WorkflowSettingsRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("workflow_settings_save", { settings, expectedRevision })),
 	/**
@@ -2345,10 +2536,77 @@ export const commands = {
 	 *  The request was already answered or never made.
 	 */
 	libraryNativeQuitAnswer: (requestId: string, confirmed: boolean) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_native_quit_answer", { requestId, confirmed })),
+	/**
+	 *  The page the last reminder click left to open, once; `None` when there is
+	 *  none.
+	 * 
+	 *  # Errors
+	 *  Never; the result is a `Result` like every library command.
+	 */
+	libraryReminderOpenTake: () => typedError<
+/**  The Targets page for tonight. */
+{ page: "targetsTonight" } | 
+/**  The reminder's Target at its site. */
+{ page: "target"; targetId: string; siteId: string } | null, ErrorResponse>(__TAURI_INVOKE("library_reminder_open_take")),
+	/**
+	 *  `library_update_status` — the update status to show now; changes arrive as
+	 *  `update:status` events.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateStatus: () => typedError<UpdateStatus, ErrorResponse>(__TAURI_INVOKE("library_update_status")),
+	/**
+	 *  `library_update_offer` — where the offer for the release the last check found was
+	 *  made; changes arrive as `update:offer` events.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateOffer: () => typedError<UpdateOffer, ErrorResponse>(__TAURI_INVOKE("library_update_offer")),
+	/**
+	 *  `library_update_check_on_startup` — the check at app start, once per process, only
+	 *  when `automatic` is on.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateCheckOnStartup: (automatic: boolean, includeCandidates: boolean) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_update_check_on_startup", { automatic, includeCandidates })),
+	/**
+	 *  `library_update_check` — a manual check. Never downloads.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateCheck: (includeCandidates: boolean) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_update_check", { includeCandidates })),
+	/**
+	 *  `library_update_install_now` — download, verify, install, relaunch.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateInstallNow: () => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_update_install_now")),
+	/**
+	 *  `library_update_install_on_quit` — download and verify now, install at quit.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateInstallOnQuit: () => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_update_install_on_quit")),
 };
 
 /* Constants */
+export const ACTIVITY_RECORDED_EVENT = "activity_recorded" as const;
+
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
+
+export const BOOT_READY_EVENT = "library_boot_ready" as const;
 
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
 
@@ -2358,9 +2616,24 @@ export const NATIVE_QUIT_CONFIRM_EVENT = "native_quit_confirm" as const;
 
 export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 
+export const REMINDER_OPEN_EVENT = "reminder_open" as const;
+
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
 
+export const STARTUP_STATUS_EVENT = "library_startup_status" as const;
+
+export const STARTUP_STATUS_REQUEST_EVENT = "library_startup_status_request" as const;
+
 /* Types */
+/**  Who performed a recorded action: the user, or the app on its own. */
+export type ActivityActor = "user" | "system";
+
+/**  A committed settings edit's value before and after, each as JSON text. */
+export type ActivityChange = {
+	before: string,
+	after: string,
+};
+
 export type ActivityItemOutcome = {
 	item: string,
 	path: NativePathWire,
@@ -2377,7 +2650,14 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
 /**  An operation the app refused before any effect. */
 "refusal" | 
 /**  A save that did not commit. */
-"failed_save";
+"failed_save" | 
+/**
+ *  The kept-View links of one Closed or Archived Project that an archive
+ *  repointed to its verified copies (STO-FR-06).
+ */
+"view_repoint" | 
+/**  A settings save that committed a changed value. */
+"settings_edit";
 
 export type ActivityOperation = {
 	id: string,
@@ -2391,6 +2671,8 @@ export type ActivityOperation = {
 	action: string | null,
 	subject: ActivitySubject | null,
 	retry: ActivityRetry | null,
+	change: ActivityChange | null,
+	actor: ActivityActor | null,
 };
 
 /**  A refusal or failed save to record. `operation` names what was attempted. */
@@ -2473,6 +2755,12 @@ export type AdoptedMaster_Deserialize = {
 	 *  matched, suggested or assigned until restored.
 	 */
 	hidden?: boolean,
+	/**
+	 *  The library master this file is a dated version of (CAL-FR-14), or
+	 *  `None` for the master record itself. Hide and Restore act on a record
+	 *  with all its versions; each version is matched and pinned on its own.
+	 */
+	versionOf?: string | null,
 };
 
 /**
@@ -2496,6 +2784,12 @@ export type AdoptedMaster_Serialize = {
 	 *  matched, suggested or assigned until restored.
 	 */
 	hidden: boolean,
+	/**
+	 *  The library master this file is a dated version of (CAL-FR-14), or
+	 *  `None` for the master record itself. Hide and Restore act on a record
+	 *  with all its versions; each version is matched and pinned on its own.
+	 */
+	versionOf: string | null,
 };
 
 /**  A new file below a registered Calibration location. */
@@ -2569,22 +2863,25 @@ export type AdoptionReview_Serialize = {
 };
 
 /**
- *  The file a review adopts: an indexed asset at its expected revision.
- *  Adopting a master `Processing/` offered is an open CAL item.
+ *  The file a review adopts: an indexed asset at its expected revision, or
+ *  a generated master a Project's `Processing/` offered, with the digest the
+ *  offer showed. An offer is never an asset: its ID names the offer.
  */
 export type AdoptionSource = AdoptionSource_Serialize | AdoptionSource_Deserialize;
 
 /**
- *  The file a review adopts: an indexed asset at its expected revision.
- *  Adopting a master `Processing/` offered is an open CAL item.
+ *  The file a review adopts: an indexed asset at its expected revision, or
+ *  a generated master a Project's `Processing/` offered, with the digest the
+ *  offer showed. An offer is never an asset: its ID names the offer.
  */
-export type AdoptionSource_Deserialize = { assetId: string; expected: ExpectedAsset_Deserialize };
+export type AdoptionSource_Deserialize = ({ assetId: string; expected: ExpectedAsset_Deserialize }) & { expectedSha256?: never; offerId?: never } | ({ offerId: string; expectedSha256: string }) & { assetId?: never; expected?: never };
 
 /**
- *  The file a review adopts: an indexed asset at its expected revision.
- *  Adopting a master `Processing/` offered is an open CAL item.
+ *  The file a review adopts: an indexed asset at its expected revision, or
+ *  a generated master a Project's `Processing/` offered, with the digest the
+ *  offer showed. An offer is never an asset: its ID names the offer.
  */
-export type AdoptionSource_Serialize = { assetId: string; expected: ExpectedAsset_Serialize };
+export type AdoptionSource_Serialize = ({ assetId: string; expected: ExpectedAsset_Serialize }) & { expectedSha256?: never; offerId?: never } | ({ offerId: string; expectedSha256: string }) & { assetId?: never; expected?: never };
 
 export type AdoptionState = "running" | "completed" | "failed" | "interrupted";
 
@@ -2620,6 +2917,16 @@ export type AppearancePreferences = {
 	 *  Shortcuts with a modifier, such as ⌘K, stay on.
 	 */
 	singleKeyShortcuts: boolean,
+	/**
+	 *  Check for an update at each start (spec 051 J17); a manual check
+	 *  works either way.
+	 */
+	automaticUpdateChecks: boolean,
+	/**
+	 *  Offer release candidates as well as stable releases
+	 *  (docs/release/release-candidates.md).
+	 */
+	releaseCandidates: boolean,
 };
 
 export type ApplicableQuality = "unreviewed" | "usable" | "unusable" | ({ changed_content: {
@@ -2819,6 +3126,13 @@ export type ApplyPreview_Deserialize = {
 	changedCopies: NativePathWire[],
 	/**  What `View (previous)/` still holds, with its review. */
 	leftovers: PreviousItem_Deserialize[],
+	/**
+	 *  The files the user kept in `View (previous)/`, relative to the
+	 *  Project folder, that are gone from disk now (D-W137, STO-AC-30): the
+	 *  sheet names them before Apply, which names them again in
+	 *  [`ApplyReport::kept_missing`]. Reading the sheet moves no file.
+	 */
+	keptMissing?: NativePathWire[],
 	/**  Each light session's dark settings key: darks match within one key. */
 	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
@@ -2872,6 +3186,13 @@ export type ApplyPreview_Serialize = {
 	changedCopies: NativePathWire[],
 	/**  What `View (previous)/` still holds, with its review. */
 	leftovers: PreviousItem_Serialize[],
+	/**
+	 *  The files the user kept in `View (previous)/`, relative to the
+	 *  Project folder, that are gone from disk now (D-W137, STO-AC-30): the
+	 *  sheet names them before Apply, which names them again in
+	 *  [`ApplyReport::kept_missing`]. Reading the sheet moves no file.
+	 */
+	keptMissing?: NativePathWire[],
 	/**  Each light session's dark settings key: darks match within one key. */
 	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
@@ -3114,15 +3435,12 @@ export type ApplyStop =
 
 /**
  *  Apply's wait for a tool (PREP-FR-18): "Waiting for a tool to release a
- *  file in View", with the folder a tool holds a file in, the application
- *  holding it when Windows Restart Manager names one (`None` elsewhere or
- *  when it names none), and when the wait began (RFC 3339, UTC). Recorded by
- *  the journal while it is `BuildVerified`, and cleared in the write that
- *  moves it on.
+ *  file in View", with the folder a tool holds a file in and when the wait
+ *  began (RFC 3339, UTC). Recorded by the journal while it is
+ *  `BuildVerified`, and cleared in the write that moves it on.
  */
 export type ApplyWait = {
 	held: NativePathWire,
-	holder: string | null,
 	since: string,
 };
 
@@ -3205,7 +3523,10 @@ export type ArchiveMove = {
 };
 
 export type ArchiveMoveOutcome = 
-/**  Copied, verified, every link repointed and the source retired. */
+/**
+ *  Copied, verified, every link repointed and the source retired, or
+ *  left in place when the archive keeps originals.
+ */
 "archived" | 
 /**
  *  The record and links moved to the verified copy, but the source stays:
@@ -3216,6 +3537,16 @@ export type ArchiveMoveOutcome =
 "blocked" | 
 /**  An interruption left a state the recorded evidence cannot prove. */
 "uncertain";
+
+/**
+ *  What an archive does with each original once its copy verifies
+ *  (D-W174). `Trash` is the default: the original goes to the OS Trash.
+ */
+export type ArchiveOriginals = 
+/**  Move each original to the OS Trash once its copy verifies. */
+"trash" | 
+/**  Leave each original where it is; the catalog record moves to the copy. */
+"keep";
 
 /**  An archive's durable progress. */
 export type ArchiveProgress = {
@@ -3261,6 +3592,8 @@ export type ArchiveSelection = {
 	destination: string,
 	sessions: string[],
 	digest: string,
+	/**  Keep or trash the originals; absent reads as `Trash`. */
+	originals?: ArchiveOriginals,
 };
 
 /**  One session row of an archive review. */
@@ -3358,6 +3691,16 @@ export type Association_Deserialize = {
 	provenance: Provenance,
 	observationBasis: { [key in string]: ObservationFingerprint_Deserialize },
 	decisionRevision: number,
+	/**
+	 *  What the library had recorded before the user's confirmation replaced
+	 *  it: the automatic subject and state, or Unresolved with no subject when
+	 *  nothing was recorded. `None` while the row is still the automatic
+	 *  record, and for a confirmation made before this was kept. The first
+	 *  confirmation's snapshot stays through later ones. A regrouped session
+	 *  inherits it only when every predecessor recorded the same one; mixed
+	 *  history leaves it `None`.
+	 */
+	recorded?: RecordedAssociation | null,
 };
 
 export type Association_Serialize = {
@@ -3369,6 +3712,16 @@ export type Association_Serialize = {
 	provenance: Provenance,
 	observationBasis: { [key in string]: ObservationFingerprint_Serialize },
 	decisionRevision: number,
+	/**
+	 *  What the library had recorded before the user's confirmation replaced
+	 *  it: the automatic subject and state, or Unresolved with no subject when
+	 *  nothing was recorded. `None` while the row is still the automatic
+	 *  record, and for a confirmation made before this was kept. The first
+	 *  confirmation's snapshot stays through later ones. A regrouped session
+	 *  inherits it only when every predecessor recorded the same one; mixed
+	 *  history leaves it `None`.
+	 */
+	recorded: RecordedAssociation | null,
 };
 
 export type Availability = "available" | "offline" | "missing" | "unreadable" | "identity_conflict" | 
@@ -3396,11 +3749,61 @@ export type Band = "L" | "R" | "G" | "B" | "Ha" | "SII" | "OIII";
  */
 export type BandGrade = "good" | "marginal" | "poor";
 
+/**
+ *  One band's windows on one night (PLAN-FR-02): the windows its saved
+ *  Moon-avoidance curve leaves at that night's Moon age, whatever any other
+ *  band's curve asks, and their total minutes.
+ */
+export type BandNight = BandNight_Serialize | BandNight_Deserialize;
+
+/**
+ *  One band's windows on one night (PLAN-FR-02): the windows its saved
+ *  Moon-avoidance curve leaves at that night's Moon age, whatever any other
+ *  band's curve asks, and their total minutes.
+ */
+export type BandNight_Deserialize = {
+	night: string,
+	band: Band,
+	moon: MoonCriterion,
+	/**  The band's grade that night under its curve (PLAN-FR-02, J29 S2). */
+	grade: BandGrade,
+	/**  In time order. */
+	windows: ObservingWindow_Deserialize[],
+	clearMinutes: number,
+};
+
+/**
+ *  One band's windows on one night (PLAN-FR-02): the windows its saved
+ *  Moon-avoidance curve leaves at that night's Moon age, whatever any other
+ *  band's curve asks, and their total minutes.
+ */
+export type BandNight_Serialize = {
+	night: string,
+	band: Band,
+	moon: MoonCriterion,
+	/**  The band's grade that night under its curve (PLAN-FR-02, J29 S2). */
+	grade: BandGrade,
+	/**  In time order. */
+	windows: ObservingWindow_Serialize[],
+	clearMinutes: number,
+};
+
 /**  The least Moon separation a band's curve asks on the planned night. */
 export type BandSeparation = {
 	band: Band,
 	/**  Degrees; 0 asks none, 180 or more leaves only the Moon below the horizon. */
 	requiredSeparationDeg: number | null,
+};
+
+/**  One source per band, keyed like `MoonAvoidance`. */
+export type BandSources = {
+	L: CriteriaSource,
+	R: CriteriaSource,
+	G: CriteriaSource,
+	B: CriteriaSource,
+	Ha: CriteriaSource,
+	SII: CriteriaSource,
+	OIII: CriteriaSource,
 };
 
 /**
@@ -3865,7 +4268,11 @@ export type CalibrationSettings = {
 	oldMasterAfterDays: number,
 };
 
-/**  One physical camera body. */
+/**
+ *  One physical camera body. Its Mono or OSC kind and sensor geometry belong
+ *  to the camera, so a camera no rig mounts yet still has them (J15 S2,
+ *  PLAN-EQ-FR-02/05); `None` while unknown.
+ */
 export type Camera = {
 	id: string,
 	model: string,
@@ -3875,16 +4282,54 @@ export type Camera = {
 	noDarks: boolean,
 	/**  "Don't use bias": its sessions start settled as No bias. */
 	noBias: boolean,
+	colorKind?: ColorKind | null,
+	pixelSizeUm?: number | null,
+	sensorWidthPx?: number | null,
+	sensorHeightPx?: number | null,
 	revision: number,
 };
 
 /**  Editable fields for one camera create or update. */
-export type CameraSaveInput = {
+export type CameraSaveInput = CameraSaveInput_Serialize | CameraSaveInput_Deserialize;
+
+/**  Editable fields for one camera create or update. */
+export type CameraSaveInput_Deserialize = {
 	id: string | null,
 	model: string,
 	alias: string | null,
 	noDarks: boolean,
 	noBias: boolean,
+	/**
+	 *  Mono or OSC. Each geometry field is three-way: absent keeps what the
+	 *  camera holds (a new camera holds none), `null` clears it, and a value
+	 *  sets it. An absent field stays out of the request, so a save sent
+	 *  before version 36 replays as the same one, and a clear is a different
+	 *  request from a keep.
+	 */
+	colorKind?: ColorKind | null,
+	pixelSizeUm?: number | null,
+	sensorWidthPx?: number | null,
+	sensorHeightPx?: number | null,
+};
+
+/**  Editable fields for one camera create or update. */
+export type CameraSaveInput_Serialize = {
+	id: string | null,
+	model: string,
+	alias: string | null,
+	noDarks: boolean,
+	noBias: boolean,
+	/**
+	 *  Mono or OSC. Each geometry field is three-way: absent keeps what the
+	 *  camera holds (a new camera holds none), `null` clears it, and a value
+	 *  sets it. An absent field stays out of the request, so a save sent
+	 *  before version 36 replays as the same one, and a clear is a different
+	 *  request from a keep.
+	 */
+	colorKind?: ColorKind | null,
+	pixelSizeUm?: number | null,
+	sensorWidthPx?: number | null,
+	sensorHeightPx?: number | null,
 };
 
 /**  Any listed input, reusable or not. */
@@ -4057,6 +4502,24 @@ export type Classification = {
 	master: MasterEvidence | null,
 };
 
+/**
+ *  What reviewed Clean up does with one row, decided before anything moves
+ *  (STO-FR-04/05). Execution still checks each row again.
+ */
+export type CleanUpAction = 
+/**
+ *  A link `PlateVault` placed: deleted after its no-follow check, never
+ *  sent to the Trash.
+ */
+{ action: "delete" } | 
+/**  Moved to the OS Trash. */
+{ action: "trash" } | 
+/**
+ *  Its location has no safe OS Trash, so it stays; Keep files or Reveal
+ *  location instead (STO-FR-05). There is no permanent-delete fallback.
+ */
+{ action: "blocked"; reason: ItemReason };
+
 /**  One Clean up row (STO-FR-01/02). */
 export type CleanUpEntry = {
 	/**  Relative to the Project folder: below `View/` or `View (previous)/`. */
@@ -4067,9 +4530,11 @@ export type CleanUpEntry = {
 	/**  Other open Projects that reference the entry's original, by name. */
 	otherProjects: CleanUpReference[],
 	retainedOriginal: RetainedOriginal,
+	evidence: CleanUpEvidence,
+	action: CleanUpAction,
 	/**
-	 *  Copies are ticked, unless another Project references them; Symlinks
-	 *  and leftovers are not.
+	 *  Copies are ticked, unless another Project references them or the OS
+	 *  Trash can't take them; Symlinks and leftovers are not.
 	 */
 	preselected: boolean,
 };
@@ -4081,13 +4546,48 @@ export type CleanUpEntryKind =
 /**  A file `View (previous)/` still holds. */
 { kind: "leftover"; reason: PreviousItemReason };
 
+/**
+ *  What review recorded for a row and execution re-verifies before it
+ *  moves (STO-FR-04, D19).
+ */
+export type CleanUpEvidence = {
+	/**  The no-follow identity on record; `None` when none was recorded. */
+	identity: FileIdentity | null,
+	/**
+	 *  The SHA-256 a file must still hold: a copy's placed (or patched)
+	 *  bytes. `None` for a link, or when no digest is on record.
+	 */
+	sha256: string | null,
+	/**  A link's recorded target path, read without following it. */
+	linkTarget: NativePathWire | null,
+};
+
+/**
+ *  Trash support for one folder Clean up offers rows from (`View/` or
+ *  `View (previous)/`), with how many of its rows can go and how many stay.
+ */
+export type CleanUpLocation = {
+	/**  Relative to the Project folder. */
+	folder: NativePathWire,
+	support: TrashSupport,
+	/**  Rows Clean up can delete or move to the OS Trash. */
+	movable: number,
+	/**  Rows refused because the OS Trash can't take them. */
+	blocked: number,
+};
+
 export type CleanUpOutcome = 
 /**  A link `PlateVault` placed, deleted after its no-follow check. */
 { outcome: "deleted" } | 
 /**  A copy or leftover that went to the OS Trash. */
 { outcome: "trashed" } | 
 /**  Left in place, naming why. */
-{ outcome: "kept"; reason: ItemReason };
+{ outcome: "kept"; reason: ItemReason } | 
+/**
+ *  Where the entry is was not proven: the reason names where it was last
+ *  known and claims no current place.
+ */
+{ outcome: "uncertain"; reason: ItemReason };
 
 /**
  *  Another open Project that still references an entry's original: it
@@ -4112,6 +4612,8 @@ export type CleanUpRequest = {
 	projectId: string,
 	desiredRevision: number,
 	generation: number | null,
+	/**  The reviewed [`CleanUpReview::digest`]. */
+	digest: string,
 	selected: NativePathWire[],
 };
 
@@ -4129,6 +4631,13 @@ export type CleanUpReview = {
 	desiredRevision: number,
 	/**  The installed View's generation, if there is one. */
 	generation: number | null,
+	/**
+	 *  SHA-256 of this review; Clean up refuses a request that no longer
+	 *  matches it.
+	 */
+	digest: string,
+	/**  One per folder that has rows, in row order. */
+	locations: CleanUpLocation[],
 	entries: CleanUpEntry[],
 };
 
@@ -4215,6 +4724,9 @@ export type ColorKind = "mono" |
 
 /**  How an import column is treated. */
 export type ColumnClass = "mapped" | "unavailable" | "identity" | "excluded";
+
+/**  How sure the suggestion is (Constitution §II). */
+export type Confidence = "low" | "medium" | "high";
 
 /**
  *  A committed metadata correction plus the outcome of re-deriving the target
@@ -4360,6 +4872,12 @@ export type CorrectionOutcome_Deserialize = {
 	/**  Superseded session records, preserved unchanged for traceability. */
 	predecessors: Session[],
 	lineage: SessionLineage | null,
+	/**
+	 *  What the regroup does to each Project holding a replaced session: carried
+	 *  into its successors, released, or kept by a frozen Project (D-W100). Empty
+	 *  in a plan stored before this field existed.
+	 */
+	projectConsequences?: ProjectConsequence[],
 };
 
 /**  Result of applying (or proposing) catalog corrections plus their regroup. */
@@ -4371,6 +4889,12 @@ export type CorrectionOutcome_Serialize = {
 	/**  Superseded session records, preserved unchanged for traceability. */
 	predecessors: Session[],
 	lineage: SessionLineage | null,
+	/**
+	 *  What the regroup does to each Project holding a replaced session: carried
+	 *  into its successors, released, or kept by a frozen Project (D-W100). Empty
+	 *  in a plan stored before this field existed.
+	 */
+	projectConsequences: ProjectConsequence[],
 };
 
 /**  Durable reviewed correction plan; confirming it re-validates every input. */
@@ -4441,6 +4965,19 @@ export type CoverageContribution = {
 export type CreatedFile = {
 	relativePath: NativePathWire,
 	identity: FileIdentity,
+};
+
+/**  Where an effective criteria field came from. */
+export type CriteriaSource = "library" | "project" | 
+/**  The caller's criteria for one read, never stored. */
+"request";
+
+/**  The source of each effective field. */
+export type CriteriaSources = {
+	minAltitudeDeg: CriteriaSource,
+	darkness: CriteriaSource,
+	moon: BandSources,
+	minDurationMinutes: CriteriaSource,
 };
 
 export type CriterionId = "image_type" | "camera" | "dimensions" | "binning" | "gain" | "offset" | "exposure" | "set_temperature" | "channel" | "optical_train" | 
@@ -4532,6 +5069,67 @@ export type DarknessWindow_Serialize = {
 	endLocal: string,
 };
 
+/**  A subject's deadline seen from tonight. */
+export type DeadlineProgress = DeadlineProgress_Serialize | DeadlineProgress_Deserialize;
+
+/**  A subject's deadline seen from tonight. */
+export type DeadlineProgress_Deserialize = {
+	deadline: SubjectDeadline_Deserialize,
+	state: DeadlineState,
+	/**
+	 *  Nights from tonight to its last night: 12 when the last night is 12
+	 *  nights away, 0 on the last night itself, which is still open. An
+	 *  upcoming season counts from its first night to its last; 0 once
+	 *  passed.
+	 */
+	nightsLeft: number,
+	/**  Nights until an upcoming season opens; 0 otherwise. */
+	opensIn: number,
+};
+
+/**  A subject's deadline seen from tonight. */
+export type DeadlineProgress_Serialize = {
+	deadline: SubjectDeadline_Serialize,
+	state: DeadlineState,
+	/**
+	 *  Nights from tonight to its last night: 12 when the last night is 12
+	 *  nights away, 0 on the last night itself, which is still open. An
+	 *  upcoming season counts from its first night to its last; 0 once
+	 *  passed.
+	 */
+	nightsLeft: number,
+	/**  Nights until an upcoming season opens; 0 otherwise. */
+	opensIn: number,
+};
+
+/**
+ *  How a goal template sets a subject's deadline when applied: a fixed
+ *  "Finish by" night, or the season, pre-filled from the subject Target's
+ *  visibility then. A Target visible all year gets no season window.
+ */
+export type DeadlineRule = DeadlineRule_Serialize | DeadlineRule_Deserialize;
+
+/**
+ *  How a goal template sets a subject's deadline when applied: a fixed
+ *  "Finish by" night, or the season, pre-filled from the subject Target's
+ *  visibility then. A Target visible all year gets no season window.
+ */
+export type DeadlineRule_Deserialize = { kind: "finish_by"; night: string } | ({ kind: "season" }) & { night?: never };
+
+/**
+ *  How a goal template sets a subject's deadline when applied: a fixed
+ *  "Finish by" night, or the season, pre-filled from the subject Target's
+ *  visibility then. A Target visible all year gets no season window.
+ */
+export type DeadlineRule_Serialize = { kind: "finish_by"; night: string } | ({ kind: "season" }) & { night?: never };
+
+/**  Where tonight stands in a subject's deadline. */
+export type DeadlineState = 
+/**  A season that opens after tonight. */
+"upcoming" | "open" | 
+/**  Its last night is before tonight. */
+"passed";
+
 /**  Who set a kind to No. The No choice needs no reason. */
 export type DeclineOrigin = "user" | 
 /**  The camera's "Don't use darks" or "Don't use bias" default. */
@@ -4571,7 +5169,9 @@ export type DeliveryState =
 /**  The adapter refused or returned an error. */
 "failed" | 
 /**  Left `sending` by an interrupted run; never sent again. */
-"uncertain";
+"uncertain" | 
+/**  The window ended while `PlateVault` was closed; nothing was sent. */
+"missed";
 
 /**
  *  An installed application found in a standard place (PREP-FR-01). Nothing
@@ -4642,6 +5242,18 @@ export type DuplicateRequest = {
 	goals: boolean,
 	notes: boolean,
 	settings: boolean,
+};
+
+/**  The criteria a read used, with the source of each field. */
+export type EffectivePlanCriteria = {
+	values: PlanCriteriaValues,
+	sources: CriteriaSources,
+	/**  The library row's revision the values were merged from. */
+	libraryRevision: number,
+	/**  The Project the values were merged for; `null` for a library-only read. */
+	projectId: string | null,
+	/**  That Project's override revision; `null` when `projectId` is. */
+	overrideRevision: number | null,
 };
 
 /**  Reviewed evidence of one entry, re-verified immediately before it moves (D19). */
@@ -4771,6 +5383,7 @@ export type ErrorResponse = {
 	 *  `large-error-threshold`.
 	 */
 	drift: ViewDrift | null,
+	refused: TrashRefusal[],
 };
 
 /**
@@ -5065,6 +5678,13 @@ export type ForeignItem_Serialize = {
 	reason: ForeignItemFailure | null,
 };
 
+/**  Where a row's field of view comes from. */
+export type FovProvenance = 
+/**  The confirmed rig's sensor, pixel size and focal length. */
+"equipment" | 
+/**  The session's anchor frame header. */
+"header";
+
 /**  The basis summary shown with a frame state. */
 export type FrameBasis = FrameBasis_Serialize | FrameBasis_Deserialize;
 
@@ -5214,6 +5834,31 @@ export type FrameState_Serialize = {
 	imported: ImportedValue[],
 };
 
+/**  What the pass made of one frame, for the review surface. */
+export type FrameSuggestion = { kind: "suggested"; 
+/**  The proposed types; empty for a master or processed frame. */
+candidates: SuggestedFrameType[]; masterOrProcessed: boolean; confidence: Confidence; 
+/**  The value persisted if the user accepts (FR-010), in [0, 1]. */
+confidenceScore: number | null; reason: string; 
+/**  Median as a fraction of full scale; `None` for normalized data. */
+medianFraction: number | null; 
+/**  Eligible for batch acceptance (FR-009). */
+preselect: boolean; 
+/**  The recorded `IMAGETYP` contradicts a strong measurement (FR-008). */
+disagreesWithImagetyp: boolean } | 
+/**
+ *  Unreadable, unsupported, missing, too small or canceled: never a
+ *  fabricated type.
+ */
+{ kind: "could_not_measure"; reason: string };
+
+/**  One frame of a session with its recorded `IMAGETYP` and its suggestion. */
+export type FrameSuggestionRow = {
+	assetId: string,
+	imagetyp: RecordedImageType,
+	suggestion: FrameSuggestion,
+};
+
 /**
  *  A cached, display-only decode of a frame (PIX-FR-12, D-W40): plane 0 under
  *  the auto display stretch, fit within the thumbnail side. It is bound to the
@@ -5333,6 +5978,8 @@ export type GoalGrade_Deserialize = {
 	 *  absent when the goal is not good or marginal.
 	 */
 	window: ObservingWindow_Deserialize | null,
+	/**  The subject's deadline seen from the graded night (PRJ-FR-23). */
+	deadline: DeadlineProgress_Deserialize | null,
 };
 
 /**  One unfinished goal graded for one night. */
@@ -5357,6 +6004,8 @@ export type GoalGrade_Serialize = {
 	 *  absent when the goal is not good or marginal.
 	 */
 	window: ObservingWindow_Serialize | null,
+	/**  The subject's deadline seen from the graded night (PRJ-FR-23). */
+	deadline: DeadlineProgress_Serialize | null,
 };
 
 /**
@@ -5432,12 +6081,34 @@ export type GoalTally = {
 };
 
 /**  A built-in or user goal template. Applying it copies its values. */
-export type GoalTemplate = {
+export type GoalTemplate = GoalTemplate_Serialize | GoalTemplate_Deserialize;
+
+/**  A built-in or user goal template. Applying it copies its values. */
+export type GoalTemplate_Deserialize = {
 	id: string,
 	name: string,
 	builtin: boolean,
 	revision: number,
 	goals: GoalSpec[],
+	/**
+	 *  The deadline applying it sets on the subject; `None` leaves the
+	 *  subject's own (PRJ-FR-23).
+	 */
+	deadline: DeadlineRule_Deserialize | null,
+};
+
+/**  A built-in or user goal template. Applying it copies its values. */
+export type GoalTemplate_Serialize = {
+	id: string,
+	name: string,
+	builtin: boolean,
+	revision: number,
+	goals: GoalSpec[],
+	/**
+	 *  The deadline applying it sets on the subject; `None` leaves the
+	 *  subject's own (PRJ-FR-23).
+	 */
+	deadline: DeadlineRule_Serialize | null,
 };
 
 /**
@@ -5482,6 +6153,12 @@ export type GroupName = string;
  *  recomputation never changes a user group.
  */
 export type GroupOrigin = "framing" | "user";
+
+/**  One group's size over the whole matched set. */
+export type GroupTotal = {
+	key: string | null,
+	count: number,
+};
 
 /**  One copy a Project holds and whether it resolves to a live frame. */
 export type HeldFrame = {
@@ -5539,8 +6216,11 @@ export type HomeDashboard_Deserialize = {
 	topLine: SessionFilterCounts,
 	/**  1. Import, New Project and Plan tonight. */
 	actions: HomeAction[],
-	/**  2. The open Projects by name (PRJ-FR-32). */
-	projects: HomeProject[],
+	/**
+	 *  2. Open work: the open Projects, those with a subject's deadline open
+	 *     first by the fewest nights left, then by name (PRJ-FR-23, PRJ-FR-32).
+	 */
+	projects: HomeProject_Deserialize[],
 	/**  3. New sessions needing work. */
 	newSessions: NewSessions,
 	/**  4. Tonight at the default site (PLAN-FR-11). */
@@ -5564,8 +6244,11 @@ export type HomeDashboard_Serialize = {
 	topLine: SessionFilterCounts,
 	/**  1. Import, New Project and Plan tonight. */
 	actions: HomeAction[],
-	/**  2. The open Projects by name (PRJ-FR-32). */
-	projects: HomeProject[],
+	/**
+	 *  2. Open work: the open Projects, those with a subject's deadline open
+	 *     first by the fewest nights left, then by name (PRJ-FR-23, PRJ-FR-32).
+	 */
+	projects: HomeProject_Serialize[],
 	/**  3. New sessions needing work. */
 	newSessions: NewSessions,
 	/**  4. Tonight at the default site (PLAN-FR-11). */
@@ -5584,11 +6267,17 @@ export type HomeDashboard_Serialize = {
 export type HomePlanningUnavailable = 
 /**  "Add an observing site in Settings". */
 "no_site" | 
-/**  Home's criteria are not set yet; Home asks for them. */
-"no_criteria";
+/**
+ *  The library's recorded planning criteria are not valid; Home offers
+ *  the criteria dialog, whose save replaces them. Never the seed.
+ */
+"criteria_unreadable";
 
 /**  One open Project on Home (PRJ-FR-17 section 3, PRJ-FR-32). */
-export type HomeProject = {
+export type HomeProject = HomeProject_Serialize | HomeProject_Deserialize;
+
+/**  One open Project on Home (PRJ-FR-17 section 3, PRJ-FR-32). */
+export type HomeProject_Deserialize = {
 	project: ProjectSummary,
 	/**
 	 *  "in project" and "captured" of each integration and frame-count goal,
@@ -5598,6 +6287,41 @@ export type HomeProject = {
 	/**  How many changes wait for the next Apply. */
 	pendingChanges: number,
 	next: NextAction,
+	/**
+	 *  The fewest nights left of a subject's open deadline, which Open work
+	 *  sorts by (PRJ-FR-23); absent when no subject has one open.
+	 */
+	nightsLeft: number | null,
+	/**
+	 *  The subject whose deadline the row shows and its progress: the open
+	 *  one with the fewest nights left, else the season that opens soonest,
+	 *  else the deadline passed last; absent when no subject has one.
+	 */
+	deadline: SubjectDeadlineProgress_Deserialize | null,
+};
+
+/**  One open Project on Home (PRJ-FR-17 section 3, PRJ-FR-32). */
+export type HomeProject_Serialize = {
+	project: ProjectSummary,
+	/**
+	 *  "in project" and "captured" of each integration and frame-count goal,
+	 *  in goal order.
+	 */
+	goals: GoalProgress[],
+	/**  How many changes wait for the next Apply. */
+	pendingChanges: number,
+	next: NextAction,
+	/**
+	 *  The fewest nights left of a subject's open deadline, which Open work
+	 *  sorts by (PRJ-FR-23); absent when no subject has one open.
+	 */
+	nightsLeft: number | null,
+	/**
+	 *  The subject whose deadline the row shows and its progress: the open
+	 *  one with the fewest nights left, else the season that opens soonest,
+	 *  else the deadline passed last; absent when no subject has one.
+	 */
+	deadline: SubjectDeadlineProgress_Serialize | null,
 };
 
 /**  A Sessions row with its one-click actions. */
@@ -5656,6 +6380,68 @@ export type ImportBlock =
 { kind: "duplicate_unproven"; assetId: string; detail: string };
 
 /**
+ *  What the user chose for one calibration kind of a new light session in
+ *  import review (LIB-FR-24): confirm its suggestion, set it to No, or leave
+ *  it for later, when the session waits in "Needs calibration".
+ */
+export type ImportCalibrationChoice = "accept" | "no" | "later";
+
+/**
+ *  The calibration a new light session's kind will use: a library input, or
+ *  a raw set this import brings in (its `items`).
+ */
+export type ImportCalibrationInput = ImportCalibrationInput_Serialize | ImportCalibrationInput_Deserialize;
+
+/**
+ *  The calibration a new light session's kind will use: a library input, or
+ *  a raw set this import brings in (its `items`).
+ */
+export type ImportCalibrationInput_Deserialize = {
+	/**  The library input's id; `None` for a raw set of this import. */
+	inputId: string | null,
+	/**  The import's items forming it; empty for a library input. */
+	items: number[],
+	captured?: string | null,
+};
+
+/**
+ *  The calibration a new light session's kind will use: a library input, or
+ *  a raw set this import brings in (its `items`).
+ */
+export type ImportCalibrationInput_Serialize = {
+	/**  The library input's id; `None` for a raw set of this import. */
+	inputId: string | null,
+	/**  The import's items forming it; empty for a library input. */
+	items: number[],
+	captured: string | null,
+};
+
+/**  A camera import review offers, named by its alias. */
+export type ImportCameraOption = {
+	cameraId: string,
+	/**  The camera's alias, else its model. */
+	name: string,
+};
+
+/**
+ *  Which of several cameras of one model a dark or bias was taken with
+ *  (LIB-AC-28). Nothing is preselected; unanswered, the frames match by
+ *  model, which several cameras of it leave ambiguous.
+ */
+export type ImportCameraQuestion = {
+	/**  The camera model the header names. */
+	model: string,
+	/**
+	 *  The cameras of that model, in id order. Empty when no camera of the
+	 *  rigs matches any more: the user adds a matching camera and rechecks,
+	 *  or excludes the file.
+	 */
+	choices: ImportCameraOption[],
+	/**  The camera the user chose, while it is still one of `choices`. */
+	chosen: string | null,
+};
+
+/**
  *  One cell of a mapped column: the raw text and the parsed number, or a
  *  parse reason.
  */
@@ -5711,64 +6497,7 @@ export type ImportDuplicate =
 export type ImportFormat = "subframe_selector_csv";
 
 /**  One source file of an import. */
-export type ImportItem = {
-	seq: number,
-	/**  Absolute path of the source file. */
-	sourcePath: NativePathWire,
-	/**  The same path below the source folder. */
-	relativePath: NativePathWire,
-	sizeBytes: number,
-	/**  SHA-256 of the settled source snapshot. */
-	sha256: string | null,
-	/**  The header IMAGETYP as read. */
-	imageType: string | null,
-	/**  The frame type the header gives; `None` is Unclassified. */
-	classification: NamingFrameType | null,
-	/**  The frame type the user set; it overrides the header. */
-	userType: NamingFrameType | null,
-	/**
-	 *  The framing label a merge in import review gave the light: lights with
-	 *  one label form one session. Indexing records it as the frame's
-	 *  [`crate::FRAMING_LABEL_FIELD`] correction (LIB-FR-24, D-W107).
-	 */
-	framingLabel?: string | null,
-	/**
-	 *  The Target the user chose for the light's session in import review;
-	 *  `None` keeps the one its pointing matches (D-W129).
-	 */
-	targetChoice?: ImportTargetChoice | null,
-	/**
-	 *  The Target the light's session files under, as its route named
-	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.
-	 */
-	targetId?: string | null,
-	excluded: boolean,
-	role: LocationRole | null,
-	destinationLocationId: string | null,
-	/**
-	 *  Below the destination location: the templated folder and the source's
-	 *  own basename.
-	 */
-	destinationPath: NativePathWire | null,
-	/**  Template tokens that resolved to their fallback. */
-	fallbacks: NamingFallback[],
-	/**
-	 *  Template tokens left out of `destination_path` for having no value, in
-	 *  template order (STO-IMP-FR-07). Empty on records written before it.
-	 */
-	omitted?: string[],
-	rig: ImportRig | null,
-	unknownFilter: UnknownFilter | null,
-	phase: ImportItemPhase,
-	duplicate: ImportDuplicate | null,
-	block: ImportBlock | null,
-	/**  Custody reason of a failed, kept or uncertain transfer. */
-	reason: ItemReason | null,
-	/**  The destination holds a verified copy. */
-	landed: boolean,
-	/**  The landed copy is indexed in the library (LIB-FR-16). */
-	indexed: boolean,
-};
+export type ImportItem = ImportItem_Serialize | ImportItem_Deserialize;
 
 /**  Where an item stands, from the preview through execution. */
 export type ImportItemPhase = 
@@ -5810,6 +6539,243 @@ export type ImportItemPhase =
 "failed" | 
 /**  An interruption left a state the recorded evidence cannot prove. */
 "uncertain";
+
+/**  One source file of an import. */
+export type ImportItem_Deserialize = {
+	seq: number,
+	/**  Absolute path of the source file. */
+	sourcePath: NativePathWire,
+	/**  The same path below the source folder. */
+	relativePath: NativePathWire,
+	sizeBytes: number,
+	/**  SHA-256 of the settled source snapshot. */
+	sha256: string | null,
+	/**  The header IMAGETYP as read. */
+	imageType: string | null,
+	/**  The frame type the header gives; `None` is Unclassified. */
+	classification: NamingFrameType | null,
+	/**  The frame type the user set; it overrides the header. */
+	userType: NamingFrameType | null,
+	/**
+	 *  The framing label a merge in import review gave the light: lights with
+	 *  one label form one session. Indexing records it as the frame's
+	 *  [`crate::FRAMING_LABEL_FIELD`] correction (LIB-FR-24, D-W107).
+	 */
+	framingLabel?: string | null,
+	/**
+	 *  The Target the user chose for the light's session in import review;
+	 *  `None` keeps the one its pointing matches (D-W129).
+	 */
+	targetChoice?: ImportTargetChoice | null,
+	/**
+	 *  What the user chose in import review for each calibration kind of
+	 *  the light's session (LIB-FR-24); a kind not listed is left to
+	 *  matching.
+	 */
+	calibrationChoice?: ImportKindChoice_Deserialize[],
+	/**
+	 *  The library sessions the user ticked to repin to the raw set this
+	 *  calibration frame forms: an "Also use for" or "Better for" opt-in
+	 *  (LIB-FR-25, LIB-FR-29), each with the state the user reviewed.
+	 */
+	repinOptIns?: ImportRepinOptIn_Deserialize[],
+	/**
+	 *  The Target the light's session files under, as its route named
+	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.
+	 */
+	targetId?: string | null,
+	/**
+	 *  The camera the user chose for a dark or bias whose header model names
+	 *  several cameras of the rigs (LIB-FR-26, D-W104). Indexing confirms it
+	 *  on the session the frame forms.
+	 */
+	cameraChoice?: string | null,
+	/**
+	 *  The "which camera?" question import review asks for such a frame;
+	 *  `None` when its model names one camera, none, or it isn't a dark or
+	 *  bias.
+	 */
+	camera?: ImportCameraQuestion | null,
+	excluded: boolean,
+	role: LocationRole | null,
+	destinationLocationId: string | null,
+	/**
+	 *  Below the destination location: the templated folder and the source's
+	 *  own basename.
+	 */
+	destinationPath: NativePathWire | null,
+	/**  Template tokens that resolved to their fallback. */
+	fallbacks: NamingFallback[],
+	/**
+	 *  Template tokens left out of `destination_path` for having no value, in
+	 *  template order (STO-IMP-FR-07). Empty on records written before it.
+	 */
+	omitted?: string[],
+	rig: ImportRig | null,
+	unknownFilter: UnknownFilter | null,
+	phase: ImportItemPhase,
+	duplicate: ImportDuplicate | null,
+	block: ImportBlock | null,
+	/**  Custody reason of a failed, kept or uncertain transfer. */
+	reason: ItemReason | null,
+	/**  The destination holds a verified copy. */
+	landed: boolean,
+	/**  The landed copy is indexed in the library (LIB-FR-16). */
+	indexed: boolean,
+};
+
+/**  One source file of an import. */
+export type ImportItem_Serialize = {
+	seq: number,
+	/**  Absolute path of the source file. */
+	sourcePath: NativePathWire,
+	/**  The same path below the source folder. */
+	relativePath: NativePathWire,
+	sizeBytes: number,
+	/**  SHA-256 of the settled source snapshot. */
+	sha256: string | null,
+	/**  The header IMAGETYP as read. */
+	imageType: string | null,
+	/**  The frame type the header gives; `None` is Unclassified. */
+	classification: NamingFrameType | null,
+	/**  The frame type the user set; it overrides the header. */
+	userType: NamingFrameType | null,
+	/**
+	 *  The framing label a merge in import review gave the light: lights with
+	 *  one label form one session. Indexing records it as the frame's
+	 *  [`crate::FRAMING_LABEL_FIELD`] correction (LIB-FR-24, D-W107).
+	 */
+	framingLabel: string | null,
+	/**
+	 *  The Target the user chose for the light's session in import review;
+	 *  `None` keeps the one its pointing matches (D-W129).
+	 */
+	targetChoice: ImportTargetChoice | null,
+	/**
+	 *  What the user chose in import review for each calibration kind of
+	 *  the light's session (LIB-FR-24); a kind not listed is left to
+	 *  matching.
+	 */
+	calibrationChoice: ImportKindChoice_Serialize[],
+	/**
+	 *  The library sessions the user ticked to repin to the raw set this
+	 *  calibration frame forms: an "Also use for" or "Better for" opt-in
+	 *  (LIB-FR-25, LIB-FR-29), each with the state the user reviewed.
+	 */
+	repinOptIns: ImportRepinOptIn_Serialize[],
+	/**
+	 *  The Target the light's session files under, as its route named
+	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.
+	 */
+	targetId: string | null,
+	/**
+	 *  The camera the user chose for a dark or bias whose header model names
+	 *  several cameras of the rigs (LIB-FR-26, D-W104). Indexing confirms it
+	 *  on the session the frame forms.
+	 */
+	cameraChoice: string | null,
+	/**
+	 *  The "which camera?" question import review asks for such a frame;
+	 *  `None` when its model names one camera, none, or it isn't a dark or
+	 *  bias.
+	 */
+	camera: ImportCameraQuestion | null,
+	excluded: boolean,
+	role: LocationRole | null,
+	destinationLocationId: string | null,
+	/**
+	 *  Below the destination location: the templated folder and the source's
+	 *  own basename.
+	 */
+	destinationPath: NativePathWire | null,
+	/**  Template tokens that resolved to their fallback. */
+	fallbacks: NamingFallback[],
+	/**
+	 *  Template tokens left out of `destination_path` for having no value, in
+	 *  template order (STO-IMP-FR-07). Empty on records written before it.
+	 */
+	omitted: string[],
+	rig: ImportRig | null,
+	unknownFilter: UnknownFilter | null,
+	phase: ImportItemPhase,
+	duplicate: ImportDuplicate | null,
+	block: ImportBlock | null,
+	/**  Custody reason of a failed, kept or uncertain transfer. */
+	reason: ItemReason | null,
+	/**  The destination holds a verified copy. */
+	landed: boolean,
+	/**  The landed copy is indexed in the library (LIB-FR-16). */
+	indexed: boolean,
+};
+
+/**  One kind's choice, as a light records it. */
+export type ImportKindChoice = ImportKindChoice_Serialize | ImportKindChoice_Deserialize;
+
+/**  One kind's choice, as a light records it. */
+export type ImportKindChoice_Deserialize = {
+	kind: InputKind,
+	choice: ImportCalibrationChoice,
+	/**
+	 *  The input review showed when the user chose Accept: Start confirms
+	 *  only a suggestion of this input, never one that replaced it.
+	 */
+	reviewed?: ImportCalibrationInput_Deserialize | null,
+};
+
+/**  One kind's choice, as a light records it. */
+export type ImportKindChoice_Serialize = {
+	kind: InputKind,
+	choice: ImportCalibrationChoice,
+	/**
+	 *  The input review showed when the user chose Accept: Start confirms
+	 *  only a suggestion of this input, never one that replaced it.
+	 */
+	reviewed: ImportCalibrationInput_Serialize | null,
+};
+
+/**  One calibration kind of a new light session in import review. */
+export type ImportKindReview = ImportKindReview_Serialize | ImportKindReview_Deserialize;
+
+/**  One calibration kind of a new light session in import review. */
+export type ImportKindReview_Deserialize = {
+	kind: InputKind,
+	state: ImportKindState_Deserialize,
+	/**  The user's answer; `None` leaves the kind to matching. */
+	choice: ImportCalibrationChoice | null,
+};
+
+/**  One calibration kind of a new light session in import review. */
+export type ImportKindReview_Serialize = {
+	kind: InputKind,
+	state: ImportKindState_Serialize,
+	/**  The user's answer; `None` leaves the kind to matching. */
+	choice: ImportCalibrationChoice | null,
+};
+
+/**  How one kind of a new light session reads in import review (LIB-FR-24). */
+export type ImportKindState = ImportKindState_Serialize | ImportKindState_Deserialize;
+
+/**  How one kind of a new light session reads in import review (LIB-FR-24). */
+export type ImportKindState_Deserialize = 
+/**  Pinned automatically once imported. */
+({ state: "pinned"; input: ImportCalibrationInput_Deserialize }) & { cautions?: never; origin?: never } | 
+/**  Suggested for the user to confirm, with why it is not pinned. */
+({ state: "suggested"; input: ImportCalibrationInput_Deserialize; cautions: MatchCaution[] }) & { origin?: never } | 
+/**  Nothing matches: add calibration files, choose No, or leave it. */
+({ state: "not_found" }) & { cautions?: never; input?: never; origin?: never } | 
+/**  No by a camera's "Don't use" setting. */
+({ state: "declined"; origin: DeclineOrigin }) & { cautions?: never; input?: never };
+
+/**  How one kind of a new light session reads in import review (LIB-FR-24). */
+export type ImportKindState_Serialize = 
+/**  Pinned automatically once imported. */
+({ state: "pinned"; input: ImportCalibrationInput_Serialize }) & { cautions?: never; origin?: never } | 
+/**  Suggested for the user to confirm, with why it is not pinned. */
+({ state: "suggested"; input: ImportCalibrationInput_Serialize; cautions: MatchCaution[] }) & { origin?: never } | 
+/**  Nothing matches: add calibration files, choose No, or leave it. */
+({ state: "not_found" }) & { cautions?: never; input?: never; origin?: never } | 
+/**  No by a camera's "Don't use" setting. */
+({ state: "declined"; origin: DeclineOrigin }) & { cautions?: never; input?: never };
 
 /**  One started import with its durable state and exact counts. */
 export type ImportListEntry = {
@@ -5855,7 +6821,7 @@ export type ImportOperation_Deserialize = {
 	 *  items shown at this revision.
 	 */
 	revision: number,
-	items: ImportItem[],
+	items: ImportItem_Deserialize[],
 	destinations: ImportDestination[],
 	summary: ImportSummary,
 	/**
@@ -5863,6 +6829,11 @@ export type ImportOperation_Deserialize = {
 	 *  until the import starts.
 	 */
 	sessions: ImportSession_Deserialize[],
+	/**
+	 *  What each raw set this import brings in will calibrate (LIB-FR-25,
+	 *  LIB-FR-29).
+	 */
+	receiving?: ImportReceiving_Deserialize[],
 	/**
 	 *  The centre and rotation limits the sessions split with: the import's
 	 *  own when `split_overridden`, else the Settings default (CF2).
@@ -5891,7 +6862,7 @@ export type ImportOperation_Serialize = {
 	 *  items shown at this revision.
 	 */
 	revision: number,
-	items: ImportItem[],
+	items: ImportItem_Serialize[],
 	destinations: ImportDestination[],
 	summary: ImportSummary,
 	/**
@@ -5899,6 +6870,11 @@ export type ImportOperation_Serialize = {
 	 *  until the import starts.
 	 */
 	sessions: ImportSession_Serialize[],
+	/**
+	 *  What each raw set this import brings in will calibrate (LIB-FR-25,
+	 *  LIB-FR-29).
+	 */
+	receiving: ImportReceiving_Serialize[],
 	/**
 	 *  The centre and rotation limits the sessions split with: the import's
 	 *  own when `split_overridden`, else the Settings default (CF2).
@@ -5908,6 +6884,99 @@ export type ImportOperation_Serialize = {
 	createdAt: string,
 	updatedAt: string,
 	settledAt: string | null,
+};
+
+/**  A library session an incoming raw set is offered to, as "Ha · 12 Oct". */
+export type ImportReceiver = ImportReceiver_Serialize | ImportReceiver_Deserialize;
+
+/**  A library session an incoming raw set is offered to, as "Ha · 12 Oct". */
+export type ImportReceiver_Deserialize = {
+	sessionId: string,
+	filter: string | null,
+	night?: string | null,
+};
+
+/**  A library session an incoming raw set is offered to, as "Ha · 12 Oct". */
+export type ImportReceiver_Serialize = {
+	sessionId: string,
+	filter: string | null,
+	night: string | null,
+};
+
+/**
+ *  What one raw set this import brings in will calibrate (LIB-FR-25,
+ *  LIB-FR-29): the waiting library sessions it will pin and those it only
+ *  suggests itself to, and the unticked opt-ins to repin sessions set to No
+ *  or pinned to a strictly worse match. A pin never changes silently.
+ */
+export type ImportReceiving = ImportReceiving_Serialize | ImportReceiving_Deserialize;
+
+/**
+ *  What one raw set this import brings in will calibrate (LIB-FR-25,
+ *  LIB-FR-29): the waiting library sessions it will pin and those it only
+ *  suggests itself to, and the unticked opt-ins to repin sessions set to No
+ *  or pinned to a strictly worse match. A pin never changes silently.
+ */
+export type ImportReceiving_Deserialize = {
+	kind: InputKind,
+	/**  The items forming the raw set; the first stands for it in an opt-in. */
+	items: number[],
+	/**  "Used for: …". */
+	usedFor: ImportReceiver_Deserialize[],
+	/**  Matches outside the window or with unknown rotation. */
+	suggestedFor: ImportReceiver_Deserialize[],
+	/**  "Also use for these sessions", unticked unless opted in. */
+	alsoUseFor: ImportReceiver_Deserialize[],
+	/**  "Better for: …", unticked unless opted in. */
+	betterFor: ImportReceiver_Deserialize[],
+	/**  The sessions the user ticked. */
+	optedIn: string[],
+};
+
+/**
+ *  What one raw set this import brings in will calibrate (LIB-FR-25,
+ *  LIB-FR-29): the waiting library sessions it will pin and those it only
+ *  suggests itself to, and the unticked opt-ins to repin sessions set to No
+ *  or pinned to a strictly worse match. A pin never changes silently.
+ */
+export type ImportReceiving_Serialize = {
+	kind: InputKind,
+	/**  The items forming the raw set; the first stands for it in an opt-in. */
+	items: number[],
+	/**  "Used for: …". */
+	usedFor: ImportReceiver_Serialize[],
+	/**  Matches outside the window or with unknown rotation. */
+	suggestedFor: ImportReceiver_Serialize[],
+	/**  "Also use for these sessions", unticked unless opted in. */
+	alsoUseFor: ImportReceiver_Serialize[],
+	/**  "Better for: …", unticked unless opted in. */
+	betterFor: ImportReceiver_Serialize[],
+	/**  The sessions the user ticked. */
+	optedIn: string[],
+};
+
+/**
+ *  A library session ticked to repin, with the kind's state the user
+ *  reviewed: a change to that state since leaves the session as it is.
+ */
+export type ImportRepinOptIn = ImportRepinOptIn_Serialize | ImportRepinOptIn_Deserialize;
+
+/**
+ *  A library session ticked to repin, with the kind's state the user
+ *  reviewed: a change to that state since leaves the session as it is.
+ */
+export type ImportRepinOptIn_Deserialize = {
+	sessionId: string,
+	reviewed: PinState_Deserialize,
+};
+
+/**
+ *  A library session ticked to repin, with the kind's state the user
+ *  reviewed: a change to that state since leaves the session as it is.
+ */
+export type ImportRepinOptIn_Serialize = {
+	sessionId: string,
+	reviewed: PinState_Serialize,
 };
 
 /**  A durable import proposal, or the confirmed import. */
@@ -6048,6 +7117,8 @@ export type ImportSession_Deserialize = {
 	 *  preselected and nothing files under it until the user chooses it.
 	 */
 	recommended: ImportSessionTarget | null,
+	/**  Its darks, flats and bias (LIB-FR-24). */
+	calibration?: ImportKindReview_Deserialize[],
 };
 
 /**
@@ -6092,6 +7163,8 @@ export type ImportSession_Serialize = {
 	 *  preselected and nothing files under it until the user chooses it.
 	 */
 	recommended: ImportSessionTarget | null,
+	/**  Its darks, flats and bias (LIB-FR-24). */
+	calibration: ImportKindReview_Serialize[],
 };
 
 /**  The CSV file as read. */
@@ -6391,6 +7464,11 @@ export type IssuePageCount = {
 	severity: IssueSeverity,
 	page: IssuePage,
 	count: number,
+	/**
+	 *  The rows those issues are on: on Sessions each session once, even with
+	 *  several issues; on any other page, `count`.
+	 */
+	rows: number,
 };
 
 /**  A status-bar counter. */
@@ -6419,6 +7497,12 @@ export type ItemReason = {
 	code: ReasonCode,
 	/**  Diagnostic text, not user-facing: the client words `code`. */
 	detail: string,
+	/**
+	 *  Where an entry that left its path now is, when it could not be put
+	 *  back: native bytes, so the client can name and reveal it exactly.
+	 *  A record written before this field reads as `None`.
+	 */
+	nowAt: NativePathWire | null,
 };
 
 /**
@@ -6523,7 +7607,9 @@ export type LibraryCleanupReport = {
 	partial: TrashRefusal[],
 	/**
 	 *  Items whose recorded state cannot prove where the file is: it may be
-	 *  in place or already in the OS Trash.
+	 *  in place or already in the OS Trash, or it could not be put back, and
+	 *  the reason's detail names where it was last known. The clean-up
+	 *  stopped at the first put-back that failed.
 	 */
 	uncertain: TrashRefusal[],
 	/**
@@ -6574,16 +7660,34 @@ export type LibraryErrorCode = "invalid_input" | "not_found" | "conflict" | "ide
  */
 "input_write_risk";
 
+/**  The library's stored criteria at their revision. */
+export type LibraryPlanCriteria = {
+	criteria: PlanCriteriaValues,
+	revision: number,
+};
+
 export type LibrarySession = LibrarySession_Serialize | LibrarySession_Deserialize;
 
 export type LibrarySession_Deserialize = {
 	detail: SessionDetail_Deserialize,
 	targetAssessments: TargetAssessment[],
+	/**
+	 *  The Target the session resolves to now: the one a membership add must
+	 *  name (a confirmation, else the one Target holding every pointing).
+	 *  `None` where it has none or several candidates.
+	 */
+	currentTarget: string | null,
 };
 
 export type LibrarySession_Serialize = {
 	detail: SessionDetail_Serialize,
 	targetAssessments: TargetAssessment[],
+	/**
+	 *  The Target the session resolves to now: the one a membership add must
+	 *  name (a confirmation, else the one Target holding every pointing).
+	 *  `None` where it has none or several candidates.
+	 */
+	currentTarget: string | null,
 };
 
 /**  One lifecycle move from a Project's current state. */
@@ -6736,8 +7840,13 @@ export type MasterOfferState = "offered" |
  */
 "dismissed" | "adopted";
 
-/**  Where a master came from (R17): an indexed file, its location and path. */
-export type MasterOrigin = { kind: "location"; locationId: string; locationName: string; relativePath: NativePathWire };
+/**
+ *  Where a master came from (R17): an indexed file, its location and path,
+ *  or a generated master a Project's `Processing/` offered (CAL-FR-06).
+ */
+export type MasterOrigin = { kind: "location"; locationId: string; locationName: string; relativePath: NativePathWire } | 
+/**  `relative_path` is below the Project's `Processing/`. */
+{ kind: "processing"; projectId: string; projectName: string; offerId: string; relativePath: NativePathWire };
 
 export type MasterProvenance = MasterProvenance_Serialize | MasterProvenance_Deserialize;
 
@@ -6801,6 +7910,18 @@ export type MatchOffer_Serialize = {
 	target: PinTarget_Serialize,
 	/**  Empty when every check passed inside the window. */
 	cautions: MatchCaution[],
+};
+
+/**
+ *  One measurement column of a session row: the median over its measured
+ *  frames. `median` `None` is Not measured.
+ */
+export type MeasurementColumn = {
+	median: number | null,
+	/**  Units the frames declared; the most common when they differ. */
+	units: Units | null,
+	/**  Frames that contributed a value. */
+	frames: number,
 };
 
 /**  A stable category for a failed frame measurement. */
@@ -6901,34 +8022,6 @@ export type MetricValue = {
 	state: MetricState,
 	reason: string | null,
 	source: ValueSource,
-};
-
-/**
- *  The Moon-avoidance curve of every band the Filters strip grades
- *  (PLAN-FR-02, PLAN-TGT-FR-06), keyed by the band's wire name. The
- *  defaults are spec 047 D4's: LRGB 120°/14 d, Ha and SII 60°/7 d, OIII
- *  110°/10 d.
- */
-export type MoonAvoidance = {
-	L: MoonAvoidanceCurve,
-	R: MoonAvoidanceCurve,
-	G: MoonAvoidanceCurve,
-	B: MoonAvoidanceCurve,
-	Ha: MoonAvoidanceCurve,
-	SII: MoonAvoidanceCurve,
-	OIII: MoonAvoidanceCurve,
-};
-
-/**
- *  One band's Moon-avoidance curve (PLAN-FR-02, D-W88): the Lorentzian of
- *  ACP and Target Scheduler, so the separation it requires from the Moon is
- *  `distance` at full Moon and shrinks with `width` as the Moon dims.
- */
-export type MoonAvoidanceCurve = {
-	/**  The separation required at full Moon, in [0, 180] degrees. */
-	distanceDeg: number | null,
-	/**  The half width in days from full Moon, in [0.5, 30]. */
-	widthDays: number | null,
 };
 
 /**
@@ -7319,6 +8412,46 @@ export type ObservingWindow_Serialize = {
 };
 
 /**
+ *  Where the Install now and Install on quit offer for a release is made
+ *  (astro-plan-c72oo).
+ */
+export type OfferChannel = 
+/**
+ *  A system notification with both buttons is outstanding that stays on
+ *  screen until the user answers it, for a bounded time: on macOS, the
+ *  Alert notification style, unless it was presented while the app was
+ *  frontmost, which shows it as a banner. A Focus may send even an alert
+ *  unseen to Notification Center, which the app cannot read, so after
+ *  that time the in-app notice offers the update too. Elsewhere the
+ *  notification is only a heads-up beside the in-app notice.
+ */
+"system" | 
+/**
+ *  The in-app notice carries them: the notification is a heads-up that
+ *  may leave the screen unanswered (a macOS banner, including any
+ *  notification presented while the app is frontmost, a Windows toast, a
+ *  freedesktop notification), a notification that stays on screen went
+ *  unanswered for that bounded time, notification permission was
+ *  denied, the notification system shows no buttons, the notification
+ *  could not be shown or was not accepted in time, or the user answered
+ *  or closed it, or it was withdrawn.
+ */
+"in-app";
+
+/**
+ *  A Processing offer a review read (CAL-FR-06/07): the offer, its Project,
+ *  and the `Processing/` folder with the identity it had at review, so a
+ *  confirmation reads the same folder or refuses.
+ */
+export type OfferedSource = {
+	offerId: string,
+	projectId: string,
+	/**  The absolute `Processing/` folder `relative_path` is below. */
+	folder: NativePathWire,
+	folderIdentity: FileIdentity,
+};
+
+/**
  *  One running, waiting or failed process for Home's Open work (PRJ-FR-17
  *  §3), with the Projects whose sessions are pinned to its raw session.
  */
@@ -7505,19 +8638,19 @@ export type PendingChange = PendingChange_Serialize | PendingChange_Deserialize;
  *  One difference between a Project's desired state and its applied View,
  *  computed on read and never stored. A Closed Project has none.
  */
-export type PendingChange_Deserialize = ({ change: "session_added"; sessionId: string; groupId: string }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "session_removed"; sessionId: string; groupId: string }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "session_moved"; sessionId: string; fromGroup: string; toGroup: string }) & { captureKeys?: never; from?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never } | ({ change: "frames_included"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "frames_excluded"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_added"; groupId: string; name: GroupName }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_removed"; groupId: string; name: GroupName }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_renamed"; groupId: string; from: GroupName; to: GroupName }) & { captureKeys?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | ({ change: "group_panel_changed"; groupId: string; panel: boolean }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "mode_switched"; from: ViewMode; to: ViewMode }) & { captureKeys?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | ({ change: "keywords_changed"; from: GroupKeywords_Deserialize; to: GroupKeywords_Deserialize }) & { captureKeys?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | 
+export type PendingChange_Deserialize = ({ change: "session_added"; sessionId: string; groupId: string }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "session_removed"; sessionId: string; groupId: string }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "session_moved"; sessionId: string; fromGroup: string; toGroup: string }) & { captureKeys?: never; field?: never; from?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; value?: never } | ({ change: "frames_included"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "frames_excluded"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_added"; groupId: string; name: GroupName }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_removed"; groupId: string; name: GroupName }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_renamed"; groupId: string; from: GroupName; to: GroupName }) & { captureKeys?: never; field?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | ({ change: "group_panel_changed"; groupId: string; panel: boolean }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "mode_switched"; from: ViewMode; to: ViewMode }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | ({ change: "keywords_changed"; from: GroupKeywords_Deserialize; to: GroupKeywords_Deserialize }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | 
 /**
  *  Frames the Library rejected, or whose every copy left the Library
  *  (Trashed), since the View was applied: a pending removal.
  */
-({ change: "library_rejected"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "library_rejected"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**  Frames the Library made Usable again: a pending addition. */
-({ change: "library_restored"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "library_restored"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**
  *  A session's calibration reassigned since the View was applied; `None`
  *  when the kind needs calibration again, which Apply refuses.
  */
-({ change: "calibration_changed"; sessionId: string; kind: InputKind; from: SettledPin_Deserialize; to: SettledPin_Deserialize | null }) & { captureKeys?: never; fromGroup?: never; groupId?: never; name?: never; panel?: never; readiness?: never; successors?: never; toGroup?: never } | 
+({ change: "calibration_changed"; sessionId: string; kind: InputKind; from: SettledPin_Deserialize; to: SettledPin_Deserialize | null }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; name?: never; panel?: never; readiness?: never; successors?: never; toGroup?: never; value?: never } | 
 /**
  *  A held session is no longer Ready in the Library: its review was
  *  reopened, or its Target or rig association changed (LIB-FR-20,
@@ -7525,7 +8658,7 @@ export type PendingChange_Deserialize = ({ change: "session_added"; sessionId: s
  *  changes arrive as [`Self::LibraryRejected`] and
  *  [`Self::LibraryRestored`].
  */
-({ change: "session_not_ready"; sessionId: string; readiness: SessionReadiness }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "session_not_ready"; sessionId: string; readiness: SessionReadiness }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**
  *  A regroup in the Library replaced a session the View holds. The
  *  Project holds every successor that took one of its frames in its
@@ -7533,25 +8666,32 @@ export type PendingChange_Deserialize = ({ change: "session_added"; sessionId: s
  *  one reads [`Self::SessionNotReady`] until it is Ready, and Apply
  *  waits for them.
  */
-({ change: "session_regrouped"; sessionId: string; successors: string[] }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; to?: never; toGroup?: never };
+({ change: "session_regrouped"; sessionId: string; successors: string[] }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; to?: never; toGroup?: never; value?: never } | 
+/**
+ *  A correction recorded on a held session's frames after the View was
+ *  built (PREP-FR-03): the View keeps the earlier value until Apply.
+ *  `field` is the capture field as the catalog names it, such as
+ *  `filter`; `value` is `None` when the correction clears it.
+ */
+({ change: "value_corrected"; sessionId: string; field: string; value: string | null }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never };
 
 /**
  *  One difference between a Project's desired state and its applied View,
  *  computed on read and never stored. A Closed Project has none.
  */
-export type PendingChange_Serialize = ({ change: "session_added"; sessionId: string; groupId: string }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "session_removed"; sessionId: string; groupId: string }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "session_moved"; sessionId: string; fromGroup: string; toGroup: string }) & { captureKeys?: never; from?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never } | ({ change: "frames_included"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "frames_excluded"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_added"; groupId: string; name: GroupName }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_removed"; groupId: string; name: GroupName }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_renamed"; groupId: string; from: GroupName; to: GroupName }) & { captureKeys?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | ({ change: "group_panel_changed"; groupId: string; panel: boolean }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "mode_switched"; from: ViewMode; to: ViewMode }) & { captureKeys?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | ({ change: "keywords_changed"; from: GroupKeywords_Serialize; to: GroupKeywords_Serialize }) & { captureKeys?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | 
+export type PendingChange_Serialize = ({ change: "session_added"; sessionId: string; groupId: string }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "session_removed"; sessionId: string; groupId: string }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "session_moved"; sessionId: string; fromGroup: string; toGroup: string }) & { captureKeys?: never; field?: never; from?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; value?: never } | ({ change: "frames_included"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "frames_excluded"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_added"; groupId: string; name: GroupName }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_removed"; groupId: string; name: GroupName }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_renamed"; groupId: string; from: GroupName; to: GroupName }) & { captureKeys?: never; field?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | ({ change: "group_panel_changed"; groupId: string; panel: boolean }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "mode_switched"; from: ViewMode; to: ViewMode }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | ({ change: "keywords_changed"; from: GroupKeywords_Serialize; to: GroupKeywords_Serialize }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | 
 /**
  *  Frames the Library rejected, or whose every copy left the Library
  *  (Trashed), since the View was applied: a pending removal.
  */
-({ change: "library_rejected"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "library_rejected"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**  Frames the Library made Usable again: a pending addition. */
-({ change: "library_restored"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "library_restored"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**
  *  A session's calibration reassigned since the View was applied; `None`
  *  when the kind needs calibration again, which Apply refuses.
  */
-({ change: "calibration_changed"; sessionId: string; kind: InputKind; from: SettledPin_Serialize; to: SettledPin_Serialize | null }) & { captureKeys?: never; fromGroup?: never; groupId?: never; name?: never; panel?: never; readiness?: never; successors?: never; toGroup?: never } | 
+({ change: "calibration_changed"; sessionId: string; kind: InputKind; from: SettledPin_Serialize; to: SettledPin_Serialize | null }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; name?: never; panel?: never; readiness?: never; successors?: never; toGroup?: never; value?: never } | 
 /**
  *  A held session is no longer Ready in the Library: its review was
  *  reopened, or its Target or rig association changed (LIB-FR-20,
@@ -7559,7 +8699,7 @@ export type PendingChange_Serialize = ({ change: "session_added"; sessionId: str
  *  changes arrive as [`Self::LibraryRejected`] and
  *  [`Self::LibraryRestored`].
  */
-({ change: "session_not_ready"; sessionId: string; readiness: SessionReadiness }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "session_not_ready"; sessionId: string; readiness: SessionReadiness }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**
  *  A regroup in the Library replaced a session the View holds. The
  *  Project holds every successor that took one of its frames in its
@@ -7567,13 +8707,66 @@ export type PendingChange_Serialize = ({ change: "session_added"; sessionId: str
  *  one reads [`Self::SessionNotReady`] until it is Ready, and Apply
  *  waits for them.
  */
-({ change: "session_regrouped"; sessionId: string; successors: string[] }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; to?: never; toGroup?: never };
+({ change: "session_regrouped"; sessionId: string; successors: string[] }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; to?: never; toGroup?: never; value?: never } | 
+/**
+ *  A correction recorded on a held session's frames after the View was
+ *  built (PREP-FR-03): the View keeps the earlier value until Apply.
+ *  `field` is the capture field as the catalog names it, such as
+ *  `filter`; `value` is `None` when the correction clears it.
+ */
+({ change: "value_corrected"; sessionId: string; field: string; value: string | null }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never };
 
 /**
  *  OS notification permission as the notification adapter reports it. Only
  *  `granted` lets a reminder be submitted.
  */
 export type PermissionState = { state: "granted" } | { state: "denied" } | { state: "not_determined" } | { state: "unavailable"; reason: UnavailableReason };
+
+/**  A row's field of view with where it comes from (VSEL-FR-04). */
+export type PickerFov = {
+	field: FieldOfView,
+	provenance: FovProvenance,
+};
+
+/**  The group an add would put a session in: a dry run of placement. */
+export type PickerGroup = {
+	/**  `None` for a group the add would create. */
+	groupId: string | null,
+	name: GroupName,
+	/**  The session joins flagged "Framing unknown" (PRJ-FR-31). */
+	framingUnknown: boolean,
+};
+
+/**  One Ready session of the picker. */
+export type PickerRow = {
+	sessionId: string,
+	/**  The session's confirmed Target and rig: the match reason, never OBJECT. */
+	targetId: string,
+	targetDesignation: string,
+	rigId: string,
+	rigName: string,
+	/**  The Project's suggestion: its Target is a subject and its rig is on the list. */
+	suggested: boolean,
+	/**  An add puts the Target on the Project's subjects (VSEL-FR-03). */
+	addsTarget: boolean,
+	/**  An add puts the rig on the Project's rigs (VSEL-AC-18). */
+	addsRig: boolean,
+	basis: AdmissionBasis,
+	/**  What keeps it from being added for now, such as calibration not settled. */
+	blockers: AdmissionBlocker[],
+	fov: PickerFov | null,
+	/**
+	 *  Degrees from the session's pointing to the nearest subject; `None`
+	 *  when either position is unknown.
+	 */
+	separationDeg: number | null,
+	/**
+	 *  Percent of the footprint shared with the group it would join; `None`
+	 *  without a footprint on both sides.
+	 */
+	overlapPercent: number | null,
+	joins: PickerGroup,
+};
 
 /**
  *  Whether a pin's files still hold what it recorded (D-W113). Computed on
@@ -7737,6 +8930,11 @@ export type PlanCalendarReview_Deserialize = {
 	nights: PlanNight_Deserialize[],
 	/**  Each window's separation from the Moon at its midpoint, by key. */
 	moonSeparations: WindowMoonSeparation[],
+	/**
+	 *  Each Planned Target's per-band windows on the nights whose plan holds
+	 *  it, with `moonCurves`; none without. In `planned` order.
+	 */
+	bands?: PlannedBands_Deserialize[],
 };
 
 /**
@@ -7758,6 +8956,11 @@ export type PlanCalendarReview_Serialize = {
 	nights: PlanNight_Serialize[],
 	/**  Each window's separation from the Moon at its midpoint, by key. */
 	moonSeparations: WindowMoonSeparation[],
+	/**
+	 *  Each Planned Target's per-band windows on the nights whose plan holds
+	 *  it, with `moonCurves`; none without. In `planned` order.
+	 */
+	bands: PlannedBands_Serialize[],
 };
 
 /**  Explicit astronomical criteria; every field is required and none defaults. */
@@ -7768,6 +8971,59 @@ export type PlanCriteria = {
 	moon: MoonCriterion,
 	/**  Shortest window kept after inward rounding to whole minutes. */
 	minDurationMinutes: number,
+};
+
+/**  A Project's overrides: `null`, or a band left out of `moon`, inherits. */
+export type PlanCriteriaOverride = {
+	minAltitudeDeg: number | null,
+	darkness: Darkness | null,
+	/**  Only the bands the Project overrides; `{}` overrides none. */
+	moon: PlanMoonOverride,
+	minDurationMinutes: number | null,
+};
+
+/**  A full criteria set: the library's, or the effective one after a merge. */
+export type PlanCriteriaValues = {
+	/**  Geometric altitude above a flat horizon, without refraction, in [0, 90). */
+	minAltitudeDeg: number,
+	darkness: Darkness,
+	/**  The input Moon rule of every band. */
+	moon: PlanMoonAvoidance,
+	/**  Shortest window kept after inward rounding, 1 to 1440. */
+	minDurationMinutes: number,
+};
+
+/**  Every band's Moon-avoidance curve. */
+export type PlanMoonAvoidance = {
+	L: PlanMoonCurve,
+	R: PlanMoonCurve,
+	G: PlanMoonCurve,
+	B: PlanMoonCurve,
+	Ha: PlanMoonCurve,
+	SII: PlanMoonCurve,
+	OIII: PlanMoonCurve,
+};
+
+/**  One band's Moon-avoidance curve (spec 047 FR-009/010). */
+export type PlanMoonCurve = {
+	/**  The separation required at full Moon, in [0, 180] degrees. */
+	distanceDeg: number,
+	/**  The half width in days from full Moon, in [0.5, 30]. */
+	widthDays: number,
+};
+
+/**
+ *  The bands a Project overrides: each optional, never `null`; a band
+ *  left out inherits the library's curve.
+ */
+export type PlanMoonOverride = {
+	L?: PlanMoonCurve,
+	R?: PlanMoonCurve,
+	G?: PlanMoonCurve,
+	B?: PlanMoonCurve,
+	Ha?: PlanMoonCurve,
+	SII?: PlanMoonCurve,
+	OIII?: PlanMoonCurve,
 };
 
 /**  One night of a [`PlanCalendarReview`]'s range. */
@@ -7854,6 +9110,30 @@ export type PlaneSummary = {
 	histogram: number[],
 };
 
+/**
+ *  A Planned Target's [`BandNight`]s, one per Filters strip band per planned
+ *  night, in night then strip order.
+ */
+export type PlannedBands = PlannedBands_Serialize | PlannedBands_Deserialize;
+
+/**
+ *  A Planned Target's [`BandNight`]s, one per Filters strip band per planned
+ *  night, in night then strip order.
+ */
+export type PlannedBands_Deserialize = {
+	targetId: string,
+	nights: BandNight_Deserialize[],
+};
+
+/**
+ *  A Planned Target's [`BandNight`]s, one per Filters strip band per planned
+ *  night, in night then strip order.
+ */
+export type PlannedBands_Serialize = {
+	targetId: string,
+	nights: BandNight_Serialize[],
+};
+
 /**  A Planned Target by id and designation. */
 export type PlannedTarget = {
 	targetId: string,
@@ -7875,16 +9155,16 @@ export type PlannerContext = {
 };
 
 /**
- *  Home's calendar at the default site under Home's criteria. Without
- *  either nothing is computed: `nights` is empty and `unavailableReason`
- *  names what is missing, the site first.
+ *  Home's calendar at the default site under the library criteria. Without
+ *  a default site nothing is computed: `nights` is empty and
+ *  `unavailableReason` says so.
  */
 export type PlanningCalendar = PlanningCalendar_Serialize | PlanningCalendar_Deserialize;
 
 /**
- *  Home's calendar at the default site under Home's criteria. Without
- *  either nothing is computed: `nights` is empty and `unavailableReason`
- *  names what is missing, the site first.
+ *  Home's calendar at the default site under the library criteria. Without
+ *  a default site nothing is computed: `nights` is empty and
+ *  `unavailableReason` says so.
  */
 export type PlanningCalendar_Deserialize = {
 	site: SiteBasis | null,
@@ -7896,9 +9176,9 @@ export type PlanningCalendar_Deserialize = {
 };
 
 /**
- *  Home's calendar at the default site under Home's criteria. Without
- *  either nothing is computed: `nights` is empty and `unavailableReason`
- *  names what is missing, the site first.
+ *  Home's calendar at the default site under the library criteria. Without
+ *  a default site nothing is computed: `nights` is empty and
+ *  `unavailableReason` says so.
  */
 export type PlanningCalendar_Serialize = {
 	site: SiteBasis | null,
@@ -7929,8 +9209,6 @@ export type PlanningSites = {
 export type PlanningUnknownReason = 
 /**  "Add an observing site in Settings". */
 "no_site" | 
-/**  Home's criteria are not set yet; the planning values wait for them. */
-"no_criteria" | 
 /**  "This target has no catalogued coordinates, so visibility can't be computed." */
 "target_coordinates_unknown" | "unsupported_coordinate_frame";
 
@@ -7941,7 +9219,7 @@ export type PreambleEntry = {
 };
 
 /**  One preference the user changed; the others keep their values. */
-export type PreferenceChange = { field: "theme"; choice: ThemeChoice } | { field: "systemThemes"; themes: SystemThemes } | { field: "language"; language: Language } | { field: "singleKeyShortcuts"; enabled: boolean };
+export type PreferenceChange = { field: "theme"; choice: ThemeChoice } | { field: "systemThemes"; themes: SystemThemes } | { field: "language"; language: Language } | { field: "singleKeyShortcuts"; enabled: boolean } | { field: "automaticUpdateChecks"; enabled: boolean } | { field: "releaseCandidates"; enabled: boolean };
 
 /**  A stored value the store read as its default, and why. */
 export type PreferenceFallback = {
@@ -7953,7 +9231,7 @@ export type PreferenceFallback = {
 };
 
 /**  A preference of [`AppearancePreferences`], as the store's file names it. */
-export type PreferenceField = "theme" | "systemThemes" | "language" | "singleKeyShortcuts";
+export type PreferenceField = "theme" | "systemThemes" | "language" | "singleKeyShortcuts" | "automaticUpdateChecks" | "releaseCandidates";
 
 /**
  *  The preferences in effect, with what the store read as a default when
@@ -8204,31 +9482,29 @@ export type ProfileKind =
  *  A Project as committed. It has no capture-site field; its sessions keep their
  *  own sites.
  */
-export type Project = {
-	id: string,
-	name: string,
-	notes: string | null,
-	/**  Open until Wrap up closes it (PRJ-FR-32); there is no Reopen. */
-	lifecycle: ProjectLifecycle,
-	/**  When Close project… confirmed; set exactly when not open. */
-	closedAt: string | null,
-	revision: number,
-	createdAt: string,
-	updatedAt: string,
-	/**  In order; each Target once. */
-	subjects: ProjectSubject[],
-	/**  The rigs (saved equipment) taking part, in order. */
-	rigIds: string[],
-	/**  In order. */
-	goals: ProjectGoal[],
+export type Project = Project_Serialize | Project_Deserialize;
+
+/**
+ *  The committed Project holding the session a row's Add to Project added,
+ *  and the subject and rig it added with it.
+ */
+export type ProjectAdded = ProjectAdded_Serialize | ProjectAdded_Deserialize;
+
+/**
+ *  The committed Project holding the session a row's Add to Project added,
+ *  and the subject and rig it added with it.
+ */
+export type ProjectAdded_Deserialize = {
+	project: Project_Deserialize,
+	addition: ProjectAddition,
 };
 
 /**
  *  The committed Project holding the session a row's Add to Project added,
  *  and the subject and rig it added with it.
  */
-export type ProjectAdded = {
-	project: Project,
+export type ProjectAdded_Serialize = {
+	project: Project_Serialize,
 	addition: ProjectAddition,
 };
 
@@ -8302,6 +9578,8 @@ export type ProjectCandidate = {
 	decisionRevision: number,
 	dateBasis: string | null,
 	subjectId: string,
+	/**  The subject's Target, the session's current Target when read. */
+	targetId: string,
 	rigId: string,
 	/**  The session's frames outside the Trash, in id order. */
 	assetIds: string[],
@@ -8345,6 +9623,42 @@ export type ProjectCloseStatus =
 { state: "stopped"; progress: ArchiveProgress } | 
 /**  The archive settled, with one outcome per reviewed file. */
 { state: "settled"; report: ArchiveProgress };
+
+/**
+ *  One Project's hold on a session a regroup replaced, and what becomes of it
+ *  (LIB-FR-12, D-W100). Read from the regroup's own carry, so a preview and
+ *  the confirmed correction cannot disagree.
+ */
+export type ProjectConsequence = {
+	projectId: string,
+	projectName: string,
+	lifecycle: ProjectLifecycle,
+	groupId: string,
+	groupName: string,
+	/**  The group is a panel of a mosaic Project. */
+	panel: boolean,
+	/**
+	 *  Why the replaced session sits in that group; a user move survives
+	 *  recomputation.
+	 */
+	placement: SessionPlacement,
+	/**  The replaced session the Project held. */
+	predecessorSessionId: string,
+	outcome: ProjectOutcome,
+	/**  Sessions that take the predecessor's place; empty unless carried. */
+	successorSessionIds: string[],
+	/**
+	 *  Digest of each successor's member frames and of the group, placement and
+	 *  Target it takes in the Project, sorted. It names the reviewed result:
+	 *  session ids are new on every run, the frames and placements are not.
+	 */
+	successorKeys: string[],
+	/**
+	 *  The Project reads the replaced session as Needs review until it is Ready
+	 *  again, and Apply waits (D-W100): true for a carried session.
+	 */
+	needsReview: boolean,
+};
 
 /**  Everything a Project holds as its intent, read in one snapshot. */
 export type ProjectDesired = ProjectDesired_Serialize | ProjectDesired_Deserialize;
@@ -8497,6 +9811,36 @@ export type ProjectOperationKind = "apply" | "copy_to_output" |
 
 export type ProjectOperationState = "active" | "settled";
 
+/**  What a regroup does to a Project's hold on one session it replaced. */
+export type ProjectOutcome = 
+/**
+ *  An open Project: the successors that took the session's frames now
+ *  hold its place in the same group (D-W100).
+ */
+"carried" | 
+/**
+ *  An open Project that held the session with no frames: it leaves the
+ *  Project and no successor takes its place.
+ */
+"released" | 
+/**  A Closing, Closed or Archived Project: it keeps the replaced session. */
+"kept";
+
+/**  The picker: rows in order, suggestions first. */
+export type ProjectPicker = {
+	projectId: string,
+	rows: PickerRow[],
+};
+
+/**  A Project's stored override and the criteria it plans under. */
+export type ProjectPlanCriteria = {
+	projectId: string,
+	override: PlanCriteriaOverride,
+	/**  The override's own revision: 0 until the first save. */
+	revision: number,
+	effective: EffectivePlanCriteria,
+};
+
 /**
  *  A Project page's planning: only the Project's own subjects. Without a
  *  planning site no window is computed and `unavailableReason` reads "Add an
@@ -8572,11 +9916,32 @@ export type ProjectPlanning_Serialize = {
 };
 
 /**  A Project's goal progress, in goal order, and its warnings at its revision. */
-export type ProjectProgress = {
+export type ProjectProgress = ProjectProgress_Serialize | ProjectProgress_Deserialize;
+
+/**  A Project's goal progress, in goal order, and its warnings at its revision. */
+export type ProjectProgress_Deserialize = {
 	projectId: string,
 	revision: number,
 	goals: GoalProgress[],
 	warnings: ProjectWarning[],
+	/**
+	 *  Each subject with a deadline, in subject order, seen from tonight at
+	 *  the default site (PRJ-FR-23).
+	 */
+	deadlines: SubjectDeadlineProgress_Deserialize[],
+};
+
+/**  A Project's goal progress, in goal order, and its warnings at its revision. */
+export type ProjectProgress_Serialize = {
+	projectId: string,
+	revision: number,
+	goals: GoalProgress[],
+	warnings: ProjectWarning[],
+	/**
+	 *  Each subject with a deadline, in subject order, seen from tonight at
+	 *  the default site (PRJ-FR-23).
+	 */
+	deadlines: SubjectDeadlineProgress_Serialize[],
 };
 
 /**
@@ -8612,11 +9977,26 @@ export type ProjectSessionMember = {
 export type ProjectStep = "sessions" | "view";
 
 /**  A stored subject; `designation` is its Target's current designation. */
-export type ProjectSubject = {
+export type ProjectSubject = ProjectSubject_Serialize | ProjectSubject_Deserialize;
+
+/**  A stored subject; `designation` is its Target's current designation. */
+export type ProjectSubject_Deserialize = {
 	id: string,
 	targetId: string,
 	designation: string,
 	name: string | null,
+	/**  Its optional "Finish by" night or season window (PRJ-FR-23). */
+	deadline: SubjectDeadline_Deserialize | null,
+};
+
+/**  A stored subject; `designation` is its Target's current designation. */
+export type ProjectSubject_Serialize = {
+	id: string,
+	targetId: string,
+	designation: string,
+	name: string | null,
+	/**  Its optional "Finish by" night or season window (PRJ-FR-23). */
+	deadline: SubjectDeadline_Serialize | null,
 };
 
 /**
@@ -8629,6 +10009,11 @@ export type ProjectSubject = {
 export type ProjectSuggestion = {
 	sessionId: string,
 	subjectId: string,
+	/**
+	 *  The subject's Target the session was suggested on; adding it names
+	 *  this Target, so a session that moved since is refused.
+	 */
+	targetId: string,
 	rigId: string,
 	basis: AdmissionBasis,
 	blockers: AdmissionBlocker[],
@@ -8712,9 +10097,65 @@ export type ProjectWork = {
 	next: NextAction,
 };
 
+/**
+ *  A Project as committed. It has no capture-site field; its sessions keep their
+ *  own sites.
+ */
+export type Project_Deserialize = {
+	id: string,
+	name: string,
+	notes: string | null,
+	/**  Open until Wrap up closes it (PRJ-FR-32); there is no Reopen. */
+	lifecycle: ProjectLifecycle,
+	/**  When Close project… confirmed; set exactly when not open. */
+	closedAt: string | null,
+	revision: number,
+	createdAt: string,
+	updatedAt: string,
+	/**  In order; each Target once. */
+	subjects: ProjectSubject_Deserialize[],
+	/**  The rigs (saved equipment) taking part, in order. */
+	rigIds: string[],
+	/**  In order. */
+	goals: ProjectGoal[],
+};
+
+/**
+ *  A Project as committed. It has no capture-site field; its sessions keep their
+ *  own sites.
+ */
+export type Project_Serialize = {
+	id: string,
+	name: string,
+	notes: string | null,
+	/**  Open until Wrap up closes it (PRJ-FR-32); there is no Reopen. */
+	lifecycle: ProjectLifecycle,
+	/**  When Close project… confirmed; set exactly when not open. */
+	closedAt: string | null,
+	revision: number,
+	createdAt: string,
+	updatedAt: string,
+	/**  In order; each Target once. */
+	subjects: ProjectSubject_Serialize[],
+	/**  The rigs (saved equipment) taking part, in order. */
+	rigIds: string[],
+	/**  In order. */
+	goals: ProjectGoal[],
+};
+
 export type Provenance = { source: "seed"; dataset: string } | { source: "user" } | { source: "provider"; name: string; id: string | null } | { source: "observed"; fields: string[] } | { source: "inferred"; rule: string };
 
 export type Quality = "unreviewed" | "usable" | "unusable";
+
+/**
+ *  Logical captures of a session in each recorded quality state. A capture
+ *  counts once however many copies it has.
+ */
+export type QualityCounts = {
+	unreviewed: number,
+	usable: number,
+	unusable: number,
+};
 
 /**
  *  The one criterion a quality bar names. A member without the measurement the
@@ -8729,6 +10170,13 @@ export type QualityCriterion =
  *  pixel scale is unknown cannot be judged (PRJ-FR-03).
  */
 { criterion: "max_fwhm_median"; maxArcsec: number | null };
+
+/**  The quality-state facet's counts: sessions holding a capture in each state. */
+export type QualityFacet = {
+	unreviewed: number,
+	usable: number,
+	unusable: number,
+};
 
 /**
  *  The review label of a frame's library quality (PIX-FR-14), in sort
@@ -8799,10 +10247,51 @@ export type ReasonCode =
  *  A library frame, an original source, a file in `Output/` or a master
  *  `Processing/` offered: Clean up, Trash and Close never touch it.
  */
-"protected";
+"protected" | 
+/**  A session's calibration pin names the copy (STO-FR-18). */
+"pinned_by_calibration" | 
+/**  The View of an open Project links or copies the copy (STO-FR-18). */
+"in_project_view" | 
+/**
+ *  Another entry took the source path before the move and could not be
+ *  put back: `detail` is the path where that entry now is, for the user
+ *  to recover by hand. The operation stopped at this item.
+ */
+"put_back_failed" | 
+/**
+ *  An earlier item could not put an entry back, so the operation stopped
+ *  before this one; nothing of it moved.
+ */
+"stopped" | 
+/**
+ *  Import only: the raw set this calibration frame joins reads another
+ *  camera than the one Start saved for it. Found before the transfer,
+ *  nothing moved; found after indexing, the frame is in the library but
+ *  its set does not read that camera.
+ */
+"camera_mismatch";
 
 /**  The Filters strip's recommendation label. */
 export type Recommendation = "broadband_ok" | "narrowband_only" | "avoid_tonight";
+
+/**  An association as it was recorded before the user confirmed one (LIB-FR-20). */
+export type RecordedAssociation = {
+	subjectId: string | null,
+	state: AssociationState,
+	evidence: EvidenceItem[],
+	provenance: Provenance,
+};
+
+/**
+ *  The `IMAGETYP` a frame's header records, as the shared normalization table
+ *  reads it: what the user would call unknown, unmapped or labeled (FR-001).
+ *  A catalog correction never changes it.
+ */
+export type RecordedImageType = { kind: "absent" } | { kind: "blank" } | 
+/**  A normalized type: `light`, `dark`, `bias` or `flat`. */
+{ kind: "known"; frameType: string } | 
+/**  Text that names no recognised type. */
+{ kind: "unrecognised"; text: string };
 
 /**  What a blocked subscription offers. */
 export type RecoveryAction = 
@@ -8964,6 +10453,13 @@ export type ReminderLeadTime = {
 	leadMinutes: number,
 	revision: number,
 };
+
+/**  The page a clicked reminder opens. */
+export type ReminderOpen = 
+/**  The Targets page for tonight. */
+{ page: "targetsTonight" } | 
+/**  The reminder's Target at its site. */
+{ page: "target"; targetId: string; siteId: string };
 
 /**  A read-only review of reminder activation against the default site. */
 export type ReminderReview = ReminderReview_Serialize | ReminderReview_Deserialize;
@@ -9177,10 +10673,24 @@ export type ReviewCounts = {
 	picked: number,
 	rejected: number,
 	unreviewed: number,
+	/**
+	 *  Frames the `ChangedContent` filter admits. They count in no other
+	 *  bucket but `all`, though their label reads Unreviewed (LIB-FR-09).
+	 */
+	changedContent: number,
 };
 
-/**  ⌥1–⌥4: All, Picked, Rejected or Unreviewed (D-W14). */
-export type ReviewFilter = "all" | "picked" | "rejected" | "unreviewed";
+/**
+ *  ⌥1–⌥4: All, Picked, Rejected or Unreviewed (D-W14), and `ChangedContent`:
+ *  only the frames whose bytes drifted from their review (LIB-FR-09).
+ */
+export type ReviewFilter = "all" | "picked" | "rejected" | "unreviewed" | 
+/**
+ *  Frames whose applicable quality is `ChangedContent`; each keeps its
+ *  historical decision in `quality.previous` and its Unreviewed label,
+ *  and the `Unreviewed` filter leaves it out.
+ */
+"changed_content";
 
 /**
  *  One listed frame: a logical capture (D16) shown, previewed and marked
@@ -9325,22 +10835,39 @@ export type ReviewedFrames_Serialize = {
 	running: MeasurementRun | null,
 };
 
-/**  The reviewed source bytes: identity, path and the SHA-256 hashed at review. */
+/**
+ *  The reviewed source bytes: identity, path and the SHA-256 hashed at review.
+ *  The file is in exactly one place: a registered location (`location_id`,
+ *  with `relative_path` below its root) or a Project's `Processing/` folder
+ *  that offered it (`offer`, with `relative_path` below that folder).
+ */
 export type ReviewedSource = ReviewedSource_Serialize | ReviewedSource_Deserialize;
 
-/**  The reviewed source bytes: identity, path and the SHA-256 hashed at review. */
+/**
+ *  The reviewed source bytes: identity, path and the SHA-256 hashed at review.
+ *  The file is in exactly one place: a registered location (`location_id`,
+ *  with `relative_path` below its root) or a Project's `Processing/` folder
+ *  that offered it (`offer`, with `relative_path` below that folder).
+ */
 export type ReviewedSource_Deserialize = {
 	assetId?: string | null,
-	locationId: string,
+	locationId?: string | null,
+	offer?: OfferedSource | null,
 	relativePath: NativePathWire,
 	fingerprint: ObservationFingerprint_Deserialize,
 	sha256: string,
 };
 
-/**  The reviewed source bytes: identity, path and the SHA-256 hashed at review. */
+/**
+ *  The reviewed source bytes: identity, path and the SHA-256 hashed at review.
+ *  The file is in exactly one place: a registered location (`location_id`,
+ *  with `relative_path` below its root) or a Project's `Processing/` folder
+ *  that offered it (`offer`, with `relative_path` below that folder).
+ */
 export type ReviewedSource_Serialize = {
 	assetId?: string | null,
-	locationId: string,
+	locationId?: string | null,
+	offer?: OfferedSource | null,
 	relativePath: NativePathWire,
 	fingerprint: ObservationFingerprint_Serialize,
 	sha256: string,
@@ -9357,6 +10884,19 @@ export type Rig = {
 	bands: Band[],
 	/**  `None` when the sensor size, pixel size or focal length is unknown. */
 	fieldOfView: FieldOfView | null,
+};
+
+/**  One Rig facet option's count; `None` id is No rig. */
+export type RigCount = {
+	equipmentId: string | null,
+	name: string | null,
+	count: number,
+};
+
+/**  The Rig facet: any of these rigs, or No rig; an unknown id is ignored. */
+export type RigFacet = {
+	equipmentIds?: string[],
+	includeNoRig?: boolean,
 };
 
 /**  One filter on a rig's list. */
@@ -9608,6 +11148,12 @@ export type ScanOperation = {
 	issues: ScanIssue[],
 	completeScopes: NativePathWire[],
 	incompleteScopes: NativePathWire[],
+	/**
+	 *  The scope to retry for a scan a restart stopped (spec 063 FR-039), else
+	 *  none: the scope it was running over, or the root when an incomplete scope
+	 *  lies outside that. It holds every incomplete scope, so one Retry resumes them all.
+	 */
+	interruptedScope?: NativePathWire | null,
 	startedAt: string,
 	finishedAt: string | null,
 };
@@ -9663,6 +11209,10 @@ export type Session = {
 	dateBasis: string | null,
 	/**  The framing the session was split by at intake; `None` without pointing. */
 	framing?: SessionFraming | null,
+	/**  The user's name for the session (LIB-FR-28); `None` reads as the derived label. */
+	name?: string | null,
+	/**  The user's notes; `None` is no notes. */
+	notes?: string | null,
 };
 
 /**  A new-sessions row's one-click action (PRJ-FR-17 section 2, PRJ-FR-19). */
@@ -9701,6 +11251,11 @@ export type SessionAdmission_Deserialize = {
 	intake: SessionIntake,
 	calibration: SessionCalibration_Deserialize,
 	health: CalibrationHealth,
+	/**
+	 *  The pinned kinds with a file on an offline drive; their health is not
+	 *  read from it.
+	 */
+	offline: InputKind[],
 	blockers: AdmissionBlocker[],
 };
 
@@ -9712,7 +11267,39 @@ export type SessionAdmission_Serialize = {
 	intake: SessionIntake,
 	calibration: SessionCalibration_Serialize,
 	health: CalibrationHealth,
+	/**
+	 *  The pinned kinds with a file on an offline drive; their health is not
+	 *  read from it.
+	 */
+	offline: InputKind[],
 	blockers: AdmissionBlocker[],
+};
+
+/**  A Sessions browse page. */
+export type SessionBrowse = {
+	rows: SessionSummary[],
+	total: number,
+	groups: GroupTotal[],
+	facets: SessionFacets,
+};
+
+/**
+ *  One Sessions browse read. `status` `None` is All; `search` is trimmed,
+ *  case-insensitive and blank means none; `limit` 0 reads a full page.
+ */
+export type SessionBrowseQuery = {
+	locationId?: string | null,
+	includeSuperseded?: boolean,
+	status?: SessionFilter | null,
+	rig?: RigFacet | null,
+	withIssues?: boolean,
+	/**  Sessions holding a capture in this quality state (VSEL-FR-05). */
+	quality?: Quality | null,
+	search?: string | null,
+	sort?: SessionSort,
+	group?: SessionGroup,
+	offset: number,
+	limit: number,
 };
 
 /**
@@ -9775,6 +11362,14 @@ export type SessionDetail_Serialize = {
 	lineage: SessionLineage[],
 };
 
+/**  Every facet count; each leaves out only its own narrowing (EQB-FR-04). */
+export type SessionFacets = {
+	status: StatusCounts,
+	rig: RigCount[],
+	withIssues: number,
+	quality: QualityFacet,
+};
+
 /**  A Sessions filter (LIB-FR-17, LIB-FR-18). */
 export type SessionFilter = 
 /**
@@ -9790,6 +11385,12 @@ export type SessionFilter =
  */
 "needs_target" | 
 /**
+ *  The review queue: sessions with a confirmed Target and rig whose
+ *  review is not finished, as their readiness reads (LIB-FR-17,
+ *  LIB-FR-20).
+ */
+"needs_review" | 
+/**
  *  Sessions with a confirmed Target, or one associated by agreeing
  *  evidence, that are neither a Project's candidate nor a member of any
  *  Project's run.
@@ -9802,17 +11403,28 @@ export type SessionFilter =
 "needs_calibration";
 
 /**
- *  The lengths of the "Needs a Target", "Not in any Project" and "Needs
- *  calibration" lists, which Home's top line and Pending work report.
+ *  The lengths of the "Needs a Target", "Needs review", "Not in any Project"
+ *  and "Needs calibration" lists, which Home's top line and Pending work report.
  */
 export type SessionFilterCounts = {
 	needsTarget: number,
+	/**
+	 *  The review queue: sessions with a confirmed Target and rig whose
+	 *  review is not finished (LIB-FR-17, LIB-FR-20).
+	 */
+	needsReview: number,
 	notInAnyProject: number,
 	/**
 	 *  Sessions whose calibration is not settled, or whose pinned file
 	 *  changed or went missing (LIB-FR-17, LIB-FR-24).
 	 */
 	needsCalibration: number,
+};
+
+/**  A session's deep-classify result, in the session's asset order. */
+export type SessionFrameSuggestions = {
+	sessionId: string,
+	frames: FrameSuggestionRow[],
 };
 
 /**  The framing a session was split by at intake. */
@@ -9852,6 +11464,9 @@ export type SessionFraming = {
 	splitLimits: SplitLimits,
 };
 
+/**  How Sessions groups its rows. */
+export type SessionGroup = "none" | "night" | "rig";
+
 /**  The facts readiness is computed from, read in one catalog snapshot. */
 export type SessionIntake = {
 	sessionId: string,
@@ -9883,6 +11498,14 @@ export type SessionLineage = {
 	successors: string[],
 	movedAssets: string[],
 	groupingRevision: number,
+};
+
+/**  A session row's measurement columns. */
+export type SessionMeasurements = {
+	stars: MeasurementColumn,
+	fwhm: MeasurementColumn,
+	eccentricity: MeasurementColumn,
+	hfr: MeasurementColumn,
 };
 
 /**
@@ -9941,6 +11564,21 @@ export type SessionReviewList_Serialize = {
 	frames: ReviewFrame_Serialize[],
 };
 
+/**  A session's confirmed rig, named as it is now (EQB-FR-11). */
+export type SessionRig = {
+	equipmentId: string,
+	name: string,
+};
+
+/**  A Sessions sort: column and direction. */
+export type SessionSort = {
+	column: SessionSortColumn,
+	descending: boolean,
+};
+
+/**  A Sessions sort column; `rig` puts No rig last in both directions. */
+export type SessionSortColumn = "session" | "night" | "filter" | "exposure" | "frames" | "availability" | "provisional" | "rig";
+
 export type SessionSummary = {
 	session: Session,
 	locationIds: string[],
@@ -9953,15 +11591,26 @@ export type SessionSummary = {
 	provisional: boolean,
 	/**  Successor sessions when this record was superseded by a regroup. */
 	successors: string[],
+	/**  The confirmed rig as named now; `None` is No rig (EQB-FR-05). */
+	rig?: SessionRig | null,
+	/**  Captures in each recorded quality state (VSEL-FR-05). */
+	qualityCounts?: QualityCounts,
+	/**
+	 *  Median measurements of the session's frames; a column with no value
+	 *  is Not measured (VSEL-FR-05).
+	 */
+	measurements?: SessionMeasurements,
 };
 
 /**
  *  One session to add, at the admission basis the user saw (`None` takes
- *  the current one).
+ *  the current one), on the Target the user saw it on: the add refuses it
+ *  with `StalePrefill` when the session's current Target is another.
  */
 export type SessionToAdd = {
 	sessionId: string,
 	expected?: AdmissionBasis | null,
+	targetId: string,
 };
 
 /**  `planning_open_notification_settings` result. */
@@ -10193,6 +11842,25 @@ export type StarState = "fitted" | "failed" | "not_fitted";
 /**  Fit warnings (R8). */
 export type StarWarning = "saturated" | "masked_samples_excluded" | "near_edge" | "blended" | "saturation_unknown";
 
+/**  A real startup stage, in the order they happen. */
+export type StartupStage = 
+/**  The library is open; its window is being created. */
+"opening_window" | 
+/**  The library window is loading the interface. */
+"loading_interface" | 
+/**  The interface has loaded and is drawing its first page. */
+"starting_interface";
+
+/**  The Status facet's six options' counts. */
+export type StatusCounts = {
+	all: number,
+	needsTarget: number,
+	needsReview: number,
+	notInAnyProject: number,
+	needsCalibration: number,
+	trashed: number,
+};
+
 /**  One step's state, when it last read Done, and why it is not Done. */
 export type StepRecord = {
 	state: StepState,
@@ -10244,6 +11912,36 @@ export type Stretch = { kind: "linear"; black: number | null; white: number | nu
 
 /**  Which stretch was requested. */
 export type StretchKind = "linear" | "mtf" | "auto";
+
+/**  A subject's deadline. */
+export type SubjectDeadline = SubjectDeadline_Serialize | SubjectDeadline_Deserialize;
+
+/**  One subject's deadline seen from tonight. */
+export type SubjectDeadlineProgress = SubjectDeadlineProgress_Serialize | SubjectDeadlineProgress_Deserialize;
+
+/**  One subject's deadline seen from tonight. */
+export type SubjectDeadlineProgress_Deserialize = {
+	subjectId: string,
+} & DeadlineProgress_Deserialize;
+
+/**  One subject's deadline seen from tonight. */
+export type SubjectDeadlineProgress_Serialize = {
+	subjectId: string,
+} & DeadlineProgress_Serialize;
+
+/**  A subject's deadline. */
+export type SubjectDeadline_Deserialize = 
+/**  Finish by this night. */
+({ kind: "finish_by"; night: string }) & { from?: never; to?: never } | 
+/**  The season the Target is visible in, from one night to another. */
+({ kind: "season"; from: string; to: string }) & { night?: never };
+
+/**  A subject's deadline. */
+export type SubjectDeadline_Serialize = 
+/**  Finish by this night. */
+({ kind: "finish_by"; night: string }) & { from?: never; to?: never } | 
+/**  The season the Target is visible in, from one night to another. */
+({ kind: "season"; from: string; to: string }) & { night?: never };
 
 /**
  *  One subject's gaps: the subject-level goals and, for a mosaic, every
@@ -10302,6 +12000,9 @@ export type SubscriptionState =
 "needs_reconfirmation" | 
 /**  Explicitly disabled. */
 "disabled";
+
+/**  A type the heuristic may suggest. No `dark_flat` (FR-013). */
+export type SuggestedFrameType = "light" | "dark" | "flat" | "bias";
 
 /**
  *  Whether a folder can hold the symlinks of a Symlinks View (PREP-FR-15),
@@ -10567,8 +12268,8 @@ export type TargetsBasis_Serialize = {
 	method: string,
 };
 
-/**  A sortable column; ★ is not sortable. */
-export type TargetsColumn = "designation" | "type" | "max_alt" | "lunar" | "img_time" | "filters" | "opposition" | "sessions" | "captured";
+/**  A sortable column. */
+export type TargetsColumn = "designation" | "favourite" | "type" | "max_alt" | "lunar" | "img_time" | "filters" | "opposition" | "sessions" | "captured";
 
 /**
  *  One Targets list page. The Moon and the darkness window appear here once,
@@ -10913,8 +12614,8 @@ export type ThumbnailState_Serialize =
 export type Tolerance = "none";
 
 /**
- *  Home's Tonight section. Without a default site, or with one but without
- *  Home's criteria, nothing is computed: `night`, `moon`, `darkness` and
+ *  Home's Tonight section. Without a default site, or on Home when the
+ *  library's recorded criteria are unreadable, nothing is computed: `night`, `moon`, `darkness` and
  *  `nextGoodNight` are absent, `goals` and `windows` are empty and
  *  `unavailableReason` names what is missing, the site first; `site` and
  *  `timeZone` name the default site when there is one.
@@ -10980,8 +12681,8 @@ export type TonightWindow_Serialize = {
 };
 
 /**
- *  Home's Tonight section. Without a default site, or with one but without
- *  Home's criteria, nothing is computed: `night`, `moon`, `darkness` and
+ *  Home's Tonight section. Without a default site, or on Home when the
+ *  library's recorded criteria are unreadable, nothing is computed: `night`, `moon`, `darkness` and
  *  `nextGoodNight` are absent, `goals` and `windows` are empty and
  *  `unavailableReason` names what is missing, the site first; `site` and
  *  `timeZone` name the default site when there is one.
@@ -11015,8 +12716,8 @@ export type Tonight_Deserialize = {
 };
 
 /**
- *  Home's Tonight section. Without a default site, or with one but without
- *  Home's criteria, nothing is computed: `night`, `moon`, `darkness` and
+ *  Home's Tonight section. Without a default site, or on Home when the
+ *  library's recorded criteria are unreadable, nothing is computed: `night`, `moon`, `darkness` and
  *  `nextGoodNight` are absent, `goals` and `windows` are empty and
  *  `unavailableReason` names what is missing, the site first; `site` and
  *  `timeZone` name the default site when there is one.
@@ -11203,6 +12904,20 @@ export type TrashReview = {
 	protectedMasters: NativePathWire[],
 };
 
+/**  Whether the OS Trash keeps an entry restorable, decided per location. */
+export type TrashSupport = { support: "supported" } | { support: "unsupported"; reason: TrashUnsupported; detail: string };
+
+/**  Why an entry's volume cannot take it to the OS Trash. */
+export type TrashUnsupported = 
+/**  The OS would delete the entry immediately instead of keeping it restorable. */
+"deletes_immediately" | 
+/**  The volume has no Trash this platform can use. */
+"no_trash" | 
+/**  The volume is read-only. */
+"read_only" | 
+/**  The volume's Trash behaviour could not be established. */
+"unqualified";
+
 /**  A Trashed frame as the Sessions "Trashed" filter lists it. */
 export type TrashedAsset = TrashedAsset_Serialize | TrashedAsset_Deserialize;
 
@@ -11325,6 +13040,83 @@ export type UpcomingReminder_Serialize = {
 	timeZone: string,
 	night: string,
 	leadMinutes: number,
+};
+
+/**
+ *  Why the last update step failed. The UI words it in the user's language;
+ *  the English detail goes to the log only.
+ */
+export type UpdateFailure = 
+/**
+ *  The update server could not be reached or answered with an error, or
+ *  the download stalled, ran out of time or was larger than an update can
+ *  be.
+ */
+{ code: "network" } | 
+/**
+ *  The update information is malformed, has nothing for this platform, or
+ *  points at a file that is not this platform's package.
+ */
+{ code: "manifest" } | 
+/**
+ *  The update's signature is missing, does not verify, or was made for
+ *  another version.
+ */
+{ code: "signature" } | 
+/**  The new macOS app is not signed by the identity of the installed one. */
+{ code: "identity" } | 
+/**
+ *  The macOS app was moved or replaced after it was launched, so nothing
+ *  was installed; a restart launches what is there now. What the install
+ *  found in the app's place and could not put back is kept at `kept_at`
+ *  instead of being deleted; empty when nothing was.
+ */
+{ code: "app-replaced"; keptAt: string[] } | 
+/**  Permission to install was refused or not given. */
+{ code: "permission" } | 
+/**  The install step failed. */
+{ code: "install" } | 
+/**  The update's files could not be written or read. */
+{ code: "file-system" } | 
+/**
+ *  This copy cannot update itself: no release package installed it, or
+ *  no update endpoint is configured.
+ */
+{ code: "unsupported" } | 
+/**
+ *  The install failed and the previous macOS app could not be put back.
+ *  It was kept at `kept_at` instead of being deleted.
+ */
+{ code: "previous-app-not-restored"; keptAt: string };
+
+/**  Where the offer for the release the last check found stands. */
+export type UpdateOffer = {
+	/**  The release offered; `None` until a check has found one. */
+	version: string | null,
+	channel: OfferChannel,
+};
+
+/**  Where the update flow stands. */
+export type UpdatePhase = 
+/**  No check has run in this session. */
+"idle" | "checking" | "up-to-date" | "check-failed" | 
+/**
+ *  A newer release exists. Nothing is installed until the user chooses
+ *  Install now or Install on quit.
+ */
+"available" | "downloading" | "download-failed" | "installing" | "install-failed" | 
+/**  Downloaded and signature-verified; installs when the app quits. */
+"install-on-quit";
+
+/**  The update state the UI shows. */
+export type UpdateStatus = {
+	phase: UpdatePhase,
+	/**  The release version, from the phase a check found it in onwards. */
+	version: string | null,
+	/**  The release notes, when the release has any. */
+	body: string | null,
+	/**  Why the last step failed, in the `*-failed` phases. */
+	error: UpdateFailure | null,
 };
 
 /**  Fields of an explicit user-defined target. */
@@ -11540,7 +13332,6 @@ export type WorkflowSettings_Deserialize = {
 	/**  The input mode a new Project starts with. */
 	viewMode: ViewMode,
 	calibration: CalibrationSettings,
-	moonAvoidance: MoonAvoidance,
 	/**
 	 *  The Settings › Locations storage values. A catalog row saved before
 	 *  they existed reads them as the defaults rather than being refused.
@@ -11558,7 +13349,6 @@ export type WorkflowSettings_Serialize = {
 	/**  The input mode a new Project starts with. */
 	viewMode: ViewMode,
 	calibration: CalibrationSettings,
-	moonAvoidance: MoonAvoidance,
 	/**
 	 *  The Settings › Locations storage values. A catalog row saved before
 	 *  they existed reads them as the defaults rather than being refused.
