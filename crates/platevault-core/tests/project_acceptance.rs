@@ -25,8 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use apply_support::{
-    catalogued, lights, meta, scan, world, Recorder, World, HA, HA_GAIN_0, OIII, OIII_FLATS,
-    PROJECT,
+    catalogued, lights, meta, world, Recorder, World, HA, HA_GAIN_0, OIII, OIII_FLATS, PROJECT,
 };
 use cleanup_support::ScopedTrash;
 use home_support::{default_site, ha_goal, quiet, tonight};
@@ -206,18 +205,42 @@ async fn trash_rejected(world: &World) -> TrashReport {
 async fn a_trashed_frame_leaves_sessions_goals_totals_and_home() {
     let world = world(ViewMode::Symlinks).await;
     quiet(&world).await;
-    ha_goal(&world, 50).await;
+    let project = world.catalog().project(world.project).await.unwrap();
+    let goals = ha_oiii(project.subjects[0].target_id);
+    world.catalog().set_project_goals(project.id, project.revision, &goals).await.unwrap();
     world.apply().await;
     let ha = world.session_of(&world.captures, HA[0]).await;
     let oiii = world.session_of(&world.captures, OIII[0]).await;
-    let counts = |progress: &ProjectProgress| {
-        let goal = &progress.goals[0];
-        (goal.in_project.frames, goal.captured.frames)
+    let tallies = |progress: &ProjectProgress| {
+        let [ha_goal, oiii_goal] = progress.goals.as_slice() else { panic!("{progress:#?}") };
+        ((ha_goal.in_project, ha_goal.captured), (oiii_goal.in_project, oiii_goal.captured))
     };
     let before = world.library.project_progress(world.project).await.unwrap();
-    assert_eq!(counts(&before), (2, 2), "both Ha frames count first: {before:#?}");
+    let (ha_before, oiii_before) = tallies(&before);
+    assert_eq!(
+        (ha_before.0.frames, ha_before.1.frames, ha_before.0.seconds),
+        (2, 2, Microseconds(600_000_000)),
+        "both Ha frames count first: {before:#?}"
+    );
+    assert_eq!((oiii_before.0.frames, oiii_before.1.frames), (2, 2), "{before:#?}");
     let held_before = world.library.project_inputs(world.project).await.unwrap().held_frames;
     assert_eq!(held_before.len(), 4, "{held_before:#?}");
+    let remaining = |detail: &persistence_library::SessionDetail| {
+        let mut copies: Vec<Uuid> =
+            detail.members.iter().flat_map(|member| member.copies.clone()).collect();
+        copies.sort();
+        copies
+    };
+    let ha_detail = world.catalog().session(ha.id).await.unwrap();
+    assert_eq!(ha_detail.summary.capture_count, 2, "both Ha frames are the session's first");
+    let mut ha_assets: Vec<Uuid> = ha_detail.assets.iter().map(|asset| asset.id).collect();
+    ha_assets.sort();
+    assert_eq!(remaining(&ha_detail), ha_assets);
+    let oiii_detail_before = world.catalog().session(oiii.id).await.unwrap();
+    let mut oiii_assets: Vec<Uuid> =
+        oiii_detail_before.assets.iter().map(|asset| asset.id).collect();
+    oiii_assets.sort();
+    assert_eq!(oiii_assets.len(), 2);
 
     world.mark(&ha, Quality::Unusable).await;
     world.apply().await;
@@ -235,7 +258,21 @@ async fn a_trashed_frame_leaves_sessions_goals_totals_and_home() {
     assert!(world.light(OIII[0]).exists(), "the OIII frames stay");
 
     let after = world.library.project_progress(world.project).await.unwrap();
-    assert_eq!(counts(&after), (0, 0), "the Trashed frames count in no goal: {after:#?}");
+    let (ha_after, oiii_after) = tallies(&after);
+    assert_eq!(ha_after.0, GoalTally::default(), "the Trashed frames count in no goal: {after:#?}");
+    assert_eq!(ha_after.1, GoalTally::default(), "nor as captured, in frames or seconds");
+    assert_eq!(oiii_after, oiii_before, "the surviving OIII frames count as before: {after:#?}");
+    // The session reads: the Trashed frames are not among the session's
+    // members or its capture total; the surviving session is untouched.
+    let ha_detail = world.catalog().session(ha.id).await.unwrap();
+    assert!(
+        remaining(&ha_detail).iter().all(|id| !ha_assets.contains(id)),
+        "no Trashed frame is a visible member: {ha_detail:#?}"
+    );
+    assert_eq!(ha_detail.summary.capture_count, 0, "the displayed total: {ha_detail:#?}");
+    let oiii_detail = world.catalog().session(oiii.id).await.unwrap();
+    assert_eq!(remaining(&oiii_detail), oiii_assets, "the OIII session keeps both frames");
+    assert_eq!(oiii_detail.summary.capture_count, 2);
     let held = world.library.project_inputs(world.project).await.unwrap();
     let state_of = |id: Uuid| {
         held.held_frames.iter().find(|frame| frame.asset_id == id).map(|frame| frame.state)
@@ -252,8 +289,17 @@ async fn a_trashed_frame_leaves_sessions_goals_totals_and_home() {
     assert!(members.contains(&oiii.id), "{members:?}");
     let home = world.library.home_dashboard(&tonight()).await.unwrap();
     let [project] = home.projects.as_slice() else { panic!("{:#?}", home.projects) };
-    let goal = &project.goals[0];
-    assert_eq!((goal.in_project.frames, goal.captured.frames), (0, 0), "Home counts: {goal:#?}");
+    let [ha_home, oiii_home] = project.goals.as_slice() else { panic!("{:#?}", project.goals) };
+    assert_eq!(
+        (ha_home.in_project, ha_home.captured),
+        (GoalTally::default(), GoalTally::default()),
+        "Home counts: {ha_home:#?}"
+    );
+    assert_eq!(
+        (oiii_home.in_project, oiii_home.captured),
+        oiii_before,
+        "Home keeps the surviving frames: {oiii_home:#?}"
+    );
     assert!(!home.new_sessions.not_in_project.iter().any(|row| row.session.session.id == ha.id));
 }
 
@@ -307,8 +353,8 @@ fn framing_at(anchor: Uuid, ra_deg: f64, dec_deg: f64, ordinal: u32) -> SessionF
 }
 
 /// Confirm the session at `path` on `target` and the world's rig, admissible
-/// to join, framed at (`ra_deg`, `dec_deg`) as intake framing `ordinal`.
-async fn prepared(world: &World, path: &str, target: Uuid, pointing: (f64, f64, u32)) -> Session {
+/// to join: its framing is whatever intake recorded.
+async fn confirmed(world: &World, path: &str, target: Uuid) -> Session {
     let expected = |session: &Session| ExpectedSession {
         session_id: session.id,
         grouping_revision: session.grouping_revision,
@@ -318,7 +364,12 @@ async fn prepared(world: &World, path: &str, target: Uuid, pointing: (f64, f64, 
     world.catalog().associate_target(&[expected(&session)], target).await.unwrap();
     let session = world.session_of(&world.captures, path).await;
     world.catalog().confirm_equipment(&[expected(&session)], world.rig).await.unwrap();
-    let session = world.admissible(path).await;
+    world.admissible(path).await
+}
+
+/// [`confirmed`], framed at (`ra_deg`, `dec_deg`) as intake framing `ordinal`.
+async fn prepared(world: &World, path: &str, target: Uuid, pointing: (f64, f64, u32)) -> Session {
+    let session = confirmed(world, path, target).await;
     let (ra_deg, dec_deg, ordinal) = pointing;
     frame(world, session.id, &framing_at(session.asset_ids[0], ra_deg, dec_deg, ordinal)).await;
     session
@@ -370,26 +421,98 @@ fn galaxy(designation: &str, aliases: &[&str], ra_deg: f64, dec_deg: f64) -> Tar
 
 // ── PRJ-AC-47 ────────────────────────────────────────────────────────────────
 
-/// PRJ-AC-47 (D-W95, D-W107): two sessions of one night that intake split by
-/// framing, added to a Project, each join the group of their own framing as a
-/// whole session; moving one between groups moves every frame of it, and the
-/// move names sessions only, so no frame goes alone.
+/// A real FITS light of the night of 12 October, `minute` after 19:00 UTC,
+/// pointed at (`ra_deg`, 44.31) with the same filter, exposure and gain as
+/// every other: only the pointing tells two of them apart.
+fn intake_light(path: &Path, minute: u32, ra_deg: f64) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let (hour, minute) = (19 + minute / 60, minute % 60);
+    let cards = [
+        ("IMAGETYP", "'LIGHT'".to_owned()),
+        ("FILTER", "'Ha'".to_owned()),
+        ("EXPTIME", "300".to_owned()),
+        ("GAIN", "100".to_owned()),
+        ("OFFSET", "50".to_owned()),
+        ("INSTRUME", "'ASI2600MM'".to_owned()),
+        ("TELESCOP", "'RedCat 51'".to_owned()),
+        ("FOCALLEN", "250".to_owned()),
+        ("XPIXSZ", "3.76".to_owned()),
+        ("OBJECT", "'NGC 7000'".to_owned()),
+        ("DATE-OBS", format!("'2026-10-12T{hour:02}:{minute:02}:00'")),
+        ("DATE-LOC", format!("'2026-10-12T{:02}:{minute:02}:00'", hour + 2)),
+        ("RA", format!("{ra_deg:.7}")),
+        ("DEC", "44.310000000".to_owned()),
+        ("ROTATANG", "12.400".to_owned()),
+    ];
+    let cards: Vec<(&str, &str)> =
+        cards.iter().map(|(key, value)| (*key, value.as_str())).collect();
+    support::fits(path, &cards).unwrap();
+}
+
+/// PRJ-AC-47 (D-W95, D-W107): one night of NGC 7000 Ha shot at two pointings
+/// is split by intake itself into two sessions; added to a Project, each
+/// joins the group of its own framing as a whole session; moving one between
+/// groups moves every frame of it, and the move names sessions only, so no
+/// frame goes alone.
 #[tokio::test]
 async fn intake_split_sessions_join_their_framing_groups_whole() {
     let world = open_world().await;
-    let second = "2026-10-12/Ha_framing2_001.fits";
-    let third = "2026-10-12/Ha_framing2_002.fits";
-    let mut frames = lights();
-    for path in [second, third] {
-        frames.push((path.into(), meta("LIGHT", Some("Ha"), 300.0, 200.0, "2026-10-12")));
+    // A second Captures location, so the real scan never touches the world's.
+    let root = world.temp.path().join("Captures-intake");
+    fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
+    let location = world
+        .library
+        .register_location(
+            NativePath::from_path(&root),
+            "Captures-intake".into(),
+            LocationRole::Captures,
+        )
+        .await
+        .unwrap();
+    let night = |name: &str| format!("2026-10-12/{name}.fits");
+    let (north_1, north_2) = (night("Ha_A_001"), night("Ha_A_002"));
+    let (east_1, east_2) = (night("Ha_B_001"), night("Ha_B_002"));
+    for (path, minute, ra_deg) in
+        [(&north_1, 0, 314.68), (&north_2, 5, 314.68), (&east_1, 10, 316.68), (&east_2, 15, 316.68)]
+    {
+        intake_light(&root.join(path), minute, ra_deg);
     }
-    scan(&world.library, &world.captures, &world.captures.path.to_path_buf().unwrap(), &frames)
-        .await;
-    let ngc = world.catalog().project(world.project).await.unwrap().subjects[0].target_id;
-    let framing_1 = prepared(&world, HA[0], ngc, (314.0, 44.3, 1)).await;
-    let framing_2 = prepared(&world, second, ngc, (316.5, 44.3, 2)).await;
+    let scanned = scan_support::scan_to_end(&world.library, location.id).await;
+    assert_eq!(scanned.state, ScanState::Completed, "{scanned:#?}");
+
+    let intake = World {
+        temp: tempfile::tempdir().unwrap(),
+        db: world.db.clone(),
+        library: Arc::clone(&world.library),
+        captures: location,
+        calibration: world.calibration.clone(),
+        parent: world.parent.clone(),
+        project: world.project,
+        group: world.group,
+        rig: world.rig,
+    };
+    let (framing_1, framing_1_other) = (
+        intake.session_of(&intake.captures, &north_1).await,
+        intake.session_of(&intake.captures, &north_2).await,
+    );
+    let (framing_2, framing_2_other) = (
+        intake.session_of(&intake.captures, &east_1).await,
+        intake.session_of(&intake.captures, &east_2).await,
+    );
+    assert_eq!(framing_1.id, framing_1_other.id, "one pointing, one session");
+    assert_eq!(framing_2.id, framing_2_other.id, "the other pointing, one session");
+    assert_ne!(framing_1.id, framing_2.id, "one night, two sessions: intake split them");
+    let ordinals: Vec<u32> = [&framing_1, &framing_2]
+        .iter()
+        .map(|session| session.framing.as_ref().expect("intake recorded the framing").ordinal)
+        .collect();
+    assert_eq!(ordinals.iter().copied().collect::<std::collections::BTreeSet<_>>().len(), 2);
+    assert_eq!(framing_1.asset_ids.len(), 2, "{framing_1:#?}");
     assert_eq!(framing_2.asset_ids.len(), 2, "the split session holds both its frames");
-    assert_ne!(framing_1.id, framing_2.id, "one night, two sessions");
+    let ngc = world.catalog().project(world.project).await.unwrap().subjects[0].target_id;
+    let framing_1 = confirmed(&intake, &north_1, ngc).await;
+    let framing_2 = confirmed(&intake, &east_1, ngc).await;
 
     let added = add_to(&world, world.project, &[framing_1.id, framing_2.id]).await;
 
@@ -705,24 +828,28 @@ async fn the_rejected_frames_offer_spans_closed_and_archived_and_refuses_an_open
     let review = world.library.trash_review(world.project, bin(&world).dyn_trash()).await.unwrap();
 
     let rejected = group(&review, TrashGroup::RejectedFrames);
-    let offered: Vec<PathBuf> = rejected
-        .items
-        .iter()
-        .flat_map(|item| &item.files)
-        .map(|path| path.to_path_buf().unwrap())
-        .collect();
     assert_eq!(
-        offered.len(),
+        rejected.items.len(),
         3,
-        "N = 3: the gain 0 frame and the two archived OIII: {rejected:#?}"
+        "N = 3 offered frames, as the dialog counts them: {rejected:#?}"
     );
+    for item in &rejected.items {
+        assert_eq!(item.files.len(), 1, "each offered frame is one candidate: {item:#?}");
+    }
+    let mut offered: Vec<PathBuf> =
+        rejected.items.iter().map(|item| item.files[0].to_path_buf().unwrap()).collect();
+    offered.sort();
     let closed_frame = world.light(HA_GAIN_0);
-    assert!(
-        offered.contains(&closed_frame),
-        "the Closed Project's frame is offered: {rejected:#?}"
+    let mut expected_offer = vec![
+        closed_frame,
+        archive_root.join("NGC 7000/OIII/2026-10-13/light/Light_001.fits"),
+        archive_root.join("NGC 7000/OIII/2026-10-13/light/Light_002.fits"),
+    ];
+    expected_offer.sort();
+    assert_eq!(
+        offered, expected_offer,
+        "the Closed Project's frame and the Archived Project's two, at their archive paths: {rejected:#?}"
     );
-    let archived = offered.iter().filter(|path| path.starts_with(&archive_root)).count();
-    assert_eq!(archived, 2, "the Archived Project's frames are offered at their archive path");
     let size: u64 = offered.iter().map(|path| fs::metadata(path).unwrap().len()).sum();
     assert_eq!(rejected.size_bytes, size, "the size is the three frames: {rejected:#?}");
     assert!(!rejected.preselected, "a rejected frame is never preselected");
@@ -862,6 +989,7 @@ fn placements(desired: &ProjectDesired) -> BTreeMap<Uuid, (String, SessionPlacem
 /// reassigned after Close while P's snapshot keeps the old ones, shows no
 /// "Duplicated from" note, and editing it never changes P.
 #[tokio::test]
+#[allow(clippy::too_many_lines, reason = "one scenario: Close, reassign, Duplicate, edit")]
 async fn duplicating_a_closed_project_keeps_its_shape_and_uses_the_new_flats() {
     let world = world(ViewMode::Symlinks).await;
     let catalog = world.catalog();
@@ -888,6 +1016,12 @@ async fn duplicating_a_closed_project_keeps_its_shape_and_uses_the_new_flats() {
         .await
         .unwrap();
     assert_eq!(split.groups.len(), 2, "P has two groups: {:#?}", split.groups);
+    // A real override: one Ha frame the user excluded from P alone.
+    let excluded_key = world.asset_at(&world.captures, HA[1]).await.id;
+    catalog
+        .set_project_frames(project.id, split.revision, &[excluded_key], FrameChoice::Exclude)
+        .await
+        .unwrap();
     world.apply().await;
     close(&world).await;
 
@@ -931,6 +1065,26 @@ async fn duplicating_a_closed_project_keeps_its_shape_and_uses_the_new_flats() {
         "fresh group ids, no link to P"
     );
     assert_eq!(copied.captures.len(), source.captures.len(), "the same captures");
+    let inclusions = |desired: &ProjectDesired| {
+        let mut held: Vec<(Uuid, Uuid, CaptureInclusion)> = desired
+            .captures
+            .iter()
+            .map(|capture| (capture.capture_key, capture.session_id, capture.inclusion))
+            .collect();
+        held.sort_by_key(|(key, _, _)| *key);
+        held
+    };
+    assert_eq!(inclusions(&copied), inclusions(&source), "the same overrides on the same captures");
+    assert_eq!(
+        copied
+            .captures
+            .iter()
+            .find(|capture| capture.capture_key == excluded_key)
+            .map(|c| c.inclusion),
+        Some(CaptureInclusion::Excluded { basis: ExclusionBasis::User }),
+        "the user's exclusion carries over: {:#?}",
+        copied.captures
+    );
     assert!(
         catalog.apply_inputs(duplicate.id).await.unwrap().installed.is_none(),
         "no View until its first Apply"
@@ -939,7 +1093,11 @@ async fn duplicating_a_closed_project_keeps_its_shape_and_uses_the_new_flats() {
     assert_eq!(tree(), files_before, "no file was copied or moved");
 
     let now = flats(&catalog.apply_inputs(duplicate.id).await.unwrap().basis);
-    assert_ne!(now[&ha.id], old_flats[&ha.id], "the duplicate uses the new flats");
+    let expected_flat = new_pin.target().expect("the reassigned flat is pinned");
+    let used_flat = now[&ha.id].target().expect("the duplicate pins Ha's flat");
+    assert_eq!(used_flat.input, expected_flat.input, "the duplicate uses the reassigned flat set");
+    assert_eq!(used_flat.files, expected_flat.files, "with exactly its files");
+    assert_ne!(now[&ha.id], old_flats[&ha.id], "not the flat P closed with");
     assert_eq!(now[&oiii.id], old_flats[&oiii.id], "an untouched session keeps its flats");
     let still = world.library.closed_snapshot(world.project).await.unwrap().unwrap();
     assert_eq!(flats(&still.basis), old_flats, "P's snapshot keeps the old flats");
@@ -1151,6 +1309,39 @@ async fn home_next_is_the_first_applicable_rule_in_every_state() {
     assert_eq!(next_of(&fresh).await, NextAction::AddSessions, "rule 4, add sessions");
 }
 
+/// PRJ-FR-18 rule 1 (D-W27, D-W35): "N sessions need review" counts the
+/// matching sessions that still need review, not their frames: one session
+/// holding two Unreviewed frames reads N = 1.
+#[tokio::test]
+#[ignore = "astro_plan-z6g6h: PRJ-FR-18 rule 1 counts Unreviewed frames, not sessions (home.rs next_action)"]
+async fn home_next_rule_1_counts_sessions_not_frames() {
+    let world = world(ViewMode::Symlinks).await;
+    default_site(&world.library).await;
+    ha_goal(&world, 50).await;
+    let second = "2026-10-14/Ha_002.fits";
+    let cards = ["IMAGETYP= 'LIGHT   '", "FILTER  = 'Ha      '"];
+    world
+        .add_lights(&[(
+            second.into(),
+            meta("LIGHT", Some("Ha"), 300.0, 0.0, "2026-10-14"),
+            apply_support::frame(second, false, &cards),
+        )])
+        .await;
+    let candidate = world.session_of(&world.captures, HA_GAIN_0).await;
+    assert_eq!(candidate.asset_ids.len(), 2, "one session, two Unreviewed frames: {candidate:#?}");
+    assert_eq!(world.session_of(&world.captures, second).await.id, candidate.id);
+
+    assert_eq!(
+        next_of(&world).await,
+        NextAction::ReviewNewFrames {
+            frames: 1,
+            context: ReviewContext::ProjectCandidates { project_id: world.project },
+            filter: ReviewFilter::Unreviewed,
+        },
+        "one matching session needs review, so N = 1"
+    );
+}
+
 // ── PRJ-AC-30 ────────────────────────────────────────────────────────────────
 
 /// A location of `role` named `name` holding byte-identical copies of
@@ -1194,8 +1385,29 @@ struct FrameRecord {
     available: usize,
 }
 
-/// The record of the frame whose original is the Captures copy at `light`.
-async fn frame_record(world: &World, light: &str) -> FrameRecord {
+/// The ids of every copy of the frame whose original is the Captures copy
+/// at `light`, as the Trash basis lists them now.
+async fn copy_ids(world: &World, light: &str) -> Vec<Uuid> {
+    let original = world.asset_at(&world.captures, light).await.id;
+    let basis = world.catalog().trash_basis(world.project).await.unwrap();
+    let frame = basis
+        .frames
+        .iter()
+        .find(|frame| frame.copies.iter().any(|copy| copy.id == original))
+        .unwrap_or_else(|| panic!("{light} has no frame: {:#?}", basis.frames));
+    frame.copies.iter().map(|copy| copy.id).collect()
+}
+
+/// The record of the frame whose original is the Captures copy at `light`:
+/// its memberships are the Projects among `holders` that hold any of its
+/// `copies` (read before trashing, so a Trashed copy still names its holder),
+/// and the session.
+async fn frame_record(
+    world: &World,
+    light: &str,
+    holders: &[Uuid],
+    copies: &[Uuid],
+) -> FrameRecord {
     let original = world.asset_at(&world.captures, light).await.id;
     let basis = world.catalog().trash_basis(world.project).await.unwrap();
     let frame = basis
@@ -1204,10 +1416,13 @@ async fn frame_record(world: &World, light: &str) -> FrameRecord {
         .find(|frame| frame.copies.iter().any(|copy| copy.id == original))
         .unwrap_or_else(|| panic!("{light} has no frame: {:#?}", basis.frames));
     let session = world.session_of(&world.captures, light).await.id;
-    let (_, held) = world.catalog().project_desired_and_held_frames(world.project).await.unwrap();
-    let mut memberships: Vec<Uuid> =
-        held.iter().filter(|held| held.capture_key == frame.key).map(|_| world.project).collect();
-    memberships.push(session);
+    let mut memberships = vec![session];
+    for holder in holders {
+        let (_, held) = world.catalog().project_desired_and_held_frames(*holder).await.unwrap();
+        if held.iter().any(|held| copies.contains(&held.asset_id)) {
+            memberships.push(*holder);
+        }
+    }
     memberships.sort();
     FrameRecord {
         quality: frame.quality,
@@ -1271,17 +1486,27 @@ async fn repoint_to_copy(other: &World, location: &Location, light: &str) {
 /// copies. F1 has one in a Results location. F2, F3 and F4 have one in
 /// Captures-B, registered later; F3's B copy is the source of a link in the
 /// View of another open Project, F4's the source of a link in the kept View
-/// of a Closed Project: only an open Project's View protects a copy. The
-/// spec's Archived Project is built as Closed, because an Archive relocates
-/// the files its kept View links, so no B copy would be left to link.
+/// of an Archived Project: only an open Project's View protects a copy. That
+/// Project, Veil, holds F4's session and a second session of its own that
+/// the Archive moves, so Veil reads Archived while its kept View still
+/// links F4's B copy.
 ///
 /// The Trash step offers the Results copy of F1 and the B copies of F2 and
 /// F4, each naming the kept A copy, and lists F3's B copy as not selectable;
 /// every frame keeps its record, quality and memberships.
 #[tokio::test]
+#[allow(clippy::too_many_lines, reason = "one scenario: five Projects and a Trash step")]
 async fn duplicate_copies_are_offered_but_one_an_open_view_links_is_not_selectable() {
     let world = catalogued(ViewMode::Symlinks).await;
     let (f1, f2, f3, f4) = (HA[0], HA_GAIN_0, OIII[0], HA[1]);
+    let spare = "2026-10-15/Ha_001.fits";
+    world
+        .add_lights(&[(
+            spare.into(),
+            meta("LIGHT", Some("Ha"), 300.0, 100.0, "2026-10-15"),
+            apply_support::frame(spare, false, &["IMAGETYP= 'LIGHT   '", "FILTER  = 'Ha      '"]),
+        )])
+        .await;
     let (b, b_root) =
         copy_location(&world, "Captures-B", LocationRole::Captures, &[f2, f3, f4]).await;
     let (_, results_root) = copy_location(&world, "Results", LocationRole::Results, &[f1]).await;
@@ -1290,18 +1515,50 @@ async fn duplicate_copies_are_offered_but_one_an_open_view_links_is_not_selectab
     world.hold(HA_GAIN_0).await;
     let open = other_project_in(&world, "Sadr region", f3, ViewMode::Symlinks).await;
     repoint_to_copy(&open, &b, f3).await;
-    let no_longer_open = other_project_in(&world, "Veil", f4, ViewMode::Symlinks).await;
-    repoint_to_copy(&no_longer_open, &b, f4).await;
-    close(&no_longer_open).await;
+    let archived = other_project_in(&world, "Veil", f4, ViewMode::Symlinks).await;
+    repoint_to_copy(&archived, &b, f4).await;
+    // Veil's second session, which no other Project holds: the Archive moves
+    // that one and leaves F4's session, which the open Project holds, in place.
+    let ngc = world.catalog().project(world.project).await.unwrap().subjects[0].target_id;
+    let veil_own = confirmed(&world, spare, ngc).await;
+    add_to(&world, archived.project, &[veil_own.id]).await;
+    archived.apply().await;
+    archive_selecting(&archived, |offer| offer.kept_by.is_empty()).await;
+    let veil = world.library.wrap_up_status(archived.project).await.unwrap();
+    assert_eq!(veil.lifecycle, ProjectLifecycle::Archived, "Veil reads Archived, not Closed");
+    let b_copy_f4 = b_root.join(f4);
+    let kept_links: Vec<PathBuf> = files_below(&archived.parent.join("Veil"))
+        .into_iter()
+        .filter(|path| fs::read_link(path).is_ok_and(|target| target == b_copy_f4))
+        .collect();
+    assert_eq!(kept_links.len(), 1, "Veil's kept View links F4's B copy: {kept_links:#?}");
+    assert!(kept_links[0].exists(), "and that link resolves");
     world.apply().await;
     past_clean_up(&world).await;
     let trash = bin(&world);
-    let before = [
-        frame_record(&world, f1).await,
-        frame_record(&world, f2).await,
-        frame_record(&world, f3).await,
-        frame_record(&world, f4).await,
+    let holders = [world.project, open.project, archived.project];
+    let copies = [
+        copy_ids(&world, f1).await,
+        copy_ids(&world, f2).await,
+        copy_ids(&world, f3).await,
+        copy_ids(&world, f4).await,
     ];
+    let before = [
+        frame_record(&world, f1, &holders, &copies[0]).await,
+        frame_record(&world, f2, &holders, &copies[1]).await,
+        frame_record(&world, f3, &holders, &copies[2]).await,
+        frame_record(&world, f4, &holders, &copies[3]).await,
+    ];
+    let held_by = |record: &FrameRecord| {
+        holders.iter().filter(|holder| record.memberships.contains(holder)).count()
+    };
+    assert_eq!(
+        before.iter().map(held_by).collect::<Vec<_>>(),
+        [2, 1, 2, 2],
+        "F1 and F4 share a session Veil holds, F3 is also held by the open Project: {before:#?}"
+    );
+    assert!(before[2].memberships.contains(&open.project), "{before:#?}");
+    assert!(before[3].memberships.contains(&archived.project), "{before:#?}");
 
     let review = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
 
@@ -1341,10 +1598,10 @@ async fn duplicate_copies_are_offered_but_one_an_open_view_links_is_not_selectab
     assert!(report.refused.is_empty(), "{report:#?}");
     assert!(extra(&b_root, f3).to_path_buf().unwrap().exists(), "F3's B copy stays");
     let after = [
-        frame_record(&world, f1).await,
-        frame_record(&world, f2).await,
-        frame_record(&world, f3).await,
-        frame_record(&world, f4).await,
+        frame_record(&world, f1, &holders, &copies[0]).await,
+        frame_record(&world, f2, &holders, &copies[1]).await,
+        frame_record(&world, f3, &holders, &copies[2]).await,
+        frame_record(&world, f4, &holders, &copies[3]).await,
     ];
     for (index, (before, after)) in before.iter().zip(&after).enumerate() {
         let one_fewer = usize::from(index != 2);
