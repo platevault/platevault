@@ -78,6 +78,14 @@ export const allMastersQuery = (client: QueryClient) => ({
   queryKey: ["library", "calibrationListInputs", "all-master-pages"] as const,
   queryFn: () => readAllPages((offset) => client.fetchQuery({ ...mastersPageQuery(offset), staleTime: 0 })),
 })
+/** Every hidden master (CAL-FR-16), all pages: the library lists hidden and shown masters together under `showHidden`, so the hidden ones are picked out here. */
+export const allHiddenMastersQuery = (client: QueryClient) => ({
+  queryKey: ["library", "calibrationListInputs", "hidden-master-pages"] as const,
+  queryFn: async () => {
+    const rows = await readAllPages((offset) => client.fetchQuery({ ...libraryQuery("calibrationListInputs", null, "master", null, true, offset, SESSION_PAGE), staleTime: 0 }))
+    return rows.filter((row) => row.state.hidden)
+  },
+})
 /** A session's Duplicates review: its verified duplicate groups, each with every copy (LIB-FR-22). */
 export const sessionDuplicatesQuery = (sessionId: string) => libraryQuery("librarySessionDuplicates", sessionId)
 export const admissionQuery = (sessionId: string) => libraryQuery("pixSessionIntake", sessionId)

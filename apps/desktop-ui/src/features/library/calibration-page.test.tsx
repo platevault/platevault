@@ -14,14 +14,14 @@ import { routeSearch } from "@/lib/route-contract"
 import { CalibrationPage } from "./calibration-page"
 
 const path = (display: string) => ({ encoding: "unix-bytes", payload: [], display })
-const master = (id: string, name: string, kind: string) => ({
+const master = (id: string, name: string, kind: string, hidden = false) => ({
   input: { form: "master", masterId: id, revision: 2 },
   kind,
   form: "master",
   group: { kind, camera: "ASI2600MM", gain: null, offset: null, channel: null, dimensions: null, binning: null },
   evidence: { values: {}, confirmedEquipment: null },
   missing: [],
-  state: { availability: "available", members: 1, availableMembers: 1, excludedMembers: 0, superseded: false },
+  state: { availability: "available", members: 1, availableMembers: 1, excludedMembers: 0, superseded: false, hidden },
   master: { basis: "imagetyp", stackCount: 30, detector: "d" },
   origin: null,
   provenance: { origin: { kind: "location", locationId: "l", locationName: "Cal", relativePath: path(`darks/${name}`) } },
@@ -55,6 +55,8 @@ interface World {
   sessions?: unknown[]
   masters?: unknown[]
   admission?: (sessionId: string) => unknown
+  /** The refusal Hide answers with, in place of hiding the master. */
+  hideRefusal?: unknown
   /** What matching offers the open master to the session, read at each Assign and Confirm. */
   offers?: { current: unknown[] }
 }
@@ -68,7 +70,14 @@ function open(calls: Record<string, unknown>[], world: World = {}, at = "/calibr
     const fields = (args ?? {}) as Record<string, unknown>
     if (command === "plugin:event|listen") return fields.handler
     const page = (rows: unknown[]) => rows.slice(fields.offset as number, (fields.offset as number) + (fields.limit as number))
-    if (command === "calibration_list_inputs") return page(masters)
+    if (command === "calibration_list_inputs") return page(masters.filter((row) => fields.showHidden === true || !(row as ReturnType<typeof master>).state.hidden))
+    if (command === "calibration_hide_master" || command === "calibration_restore_master") {
+      calls.push({ command, ...fields })
+      if (world.hideRefusal) return Promise.reject(world.hideRefusal)
+      const row = masters.find((r) => (r as ReturnType<typeof master>).input.masterId === fields.masterId) as ReturnType<typeof master>
+      row.state.hidden = command === "calibration_hide_master"
+      return command === "calibration_hide_master" ? [] : null
+    }
     if (command === "library_list_sessions") return page(sessions)
     if (command === "pix_session_intake") return world.admission ? world.admission(fields.sessionId as string) : intake(pinned("m-old"))
     if (command === "calibration_candidates") return world.offers?.current ?? []
@@ -198,4 +207,59 @@ describe("Calibration masters", () => {
     const panel = await screen.findByRole("complementary", { name: "right-dark.fits" }, { timeout: 10000 })
     await waitFor(() => expect(within(panel).getByText("Used by").parentElement?.textContent).toMatch(/F500/), { timeout: 10000 })
   }, 30000)
+
+  it("hides the open master after a confirmation and moves it to the Hidden list", async () => {
+    const calls: Record<string, unknown>[] = []
+    open(calls)
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    await userEvent.click(within(panel).getByRole("button", { name: `${m.calibration_hide_master()}…` }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(within(dialog).getByText(m.calibration_hide_master_title({ name: "right-dark.fits" }))).toBeInTheDocument()
+    // Nothing is written before Confirm.
+    expect(calls).toEqual([])
+    await userEvent.click(within(dialog).getByRole("button", { name: m.calibration_hide_master() }))
+    await waitFor(() => expect(calls).toEqual([{ command: "calibration_hide_master", masterId: "m-new" }]))
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "right-dark.fits" })).not.toBeInTheDocument())
+    await userEvent.click(screen.getByRole("tab", { name: new RegExp(m.calibration_hidden()) }))
+    expect(await screen.findByRole("row", { name: /right-dark\.fits/ })).toBeInTheDocument()
+  })
+
+  it("names the sessions the master is pinned on in the Hide confirmation", async () => {
+    open([], {}, "/calibration?master=m-old")
+    const panel = await screen.findByRole("complementary", { name: "old-dark.fits" })
+    await waitFor(() => expect(within(panel).getByText("Used by").parentElement?.textContent).toMatch(/OIII/))
+    await userEvent.click(within(panel).getByRole("button", { name: `${m.calibration_hide_master()}…` }))
+    expect(within(await screen.findByRole("alertdialog")).getByText(/OIII/)).toBeInTheDocument()
+  })
+
+  it("lists hidden masters with Restore, which restores one and returns it to the Masters list", async () => {
+    const calls: Record<string, unknown>[] = []
+    open(calls, { masters: [master("m-old", "old-dark.fits", "dark", true), master("m-new", "right-dark.fits", "dark")] }, "/calibration")
+    await screen.findByRole("row", { name: /right-dark\.fits/ })
+    expect(screen.queryByRole("row", { name: /old-dark\.fits/ })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole("tab", { name: new RegExp(m.calibration_hidden()) }))
+    const row = await screen.findByRole("row", { name: /old-dark\.fits/ })
+    await userEvent.click(within(row).getByRole("button", { name: m.verb_restore() }))
+    await waitFor(() => expect(calls).toEqual([{ command: "calibration_restore_master", masterId: "m-old" }]))
+    await waitFor(() => expect(screen.getByText(m.calibration_nothing_hidden())).toBeInTheDocument())
+    await userEvent.click(screen.getByRole("tab", { name: /Masters/ }))
+    expect(await screen.findByRole("row", { name: /old-dark\.fits/ })).toBeInTheDocument()
+  })
+
+  it("says Nothing hidden when no master is hidden", async () => {
+    open([], {}, "/calibration")
+    await userEvent.click(await screen.findByRole("tab", { name: new RegExp(m.calibration_hidden()) }))
+    expect(await screen.findByText(m.calibration_nothing_hidden())).toBeInTheDocument()
+  })
+
+  it("names the Projects that refuse a Hide", async () => {
+    const calls: Record<string, unknown>[] = []
+    const refusal = { code: "invalid_input", identity: "m-new", scope: null, retry: "none", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: { reason: "used_by_project", master: "m-new", projects: ["NGC 7000", "M 31"] }, refused: [] }
+    open(calls, { hideRefusal: refusal })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    await userEvent.click(within(panel).getByRole("button", { name: `${m.calibration_hide_master()}…` }))
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: m.calibration_hide_master() }))
+    expect(await screen.findByText(m.calibration_hide_refused({ projects: "NGC 7000, M 31" }))).toBeInTheDocument()
+    expect(screen.getByRole("complementary", { name: "right-dark.fits" })).toBeInTheDocument()
+  })
 })

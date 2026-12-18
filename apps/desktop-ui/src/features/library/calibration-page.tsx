@@ -13,6 +13,11 @@
  * no input assigned. The Current column names a pin only; a suggestion, a
  * No, a wait and a failed read each read as themselves.
  *
+ * Hide (CAL-FR-16) acts on the open master with all its versions after a
+ * confirmation that names the sessions it is pinned on; a Project that uses
+ * the master refuses it, and the refusal names those Projects. The Hidden
+ * view lists hidden masters, each with Restore.
+ *
  * `?master=` opens one master. Masters and sessions are read page by page
  * until a short page, so a library past one page is listed whole. shortcut:
  * the assignment list reads each session's admission (one read per
@@ -22,14 +27,14 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useRef, useState } from "react"
-import { SlidersHorizontal } from "lucide-react"
+import { EyeOff, SlidersHorizontal } from "lucide-react"
 import { type ActionResult, type CalibrationInputSummary_Serialize, type InputKind, type InputRef, library, type MatchOffer_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { BoxTable } from "@/components/app/box"
-import { EmptyState } from "@/components/app/feedback"
+import { EmptyState, type PageNotice } from "@/components/app/feedback"
 import { Section } from "@/components/app/page"
 import { StatusBadge } from "@/components/app/status"
 import { type CalibrationChoiceRow, type Reviewing, ReviewPick } from "@/components/domain/calibration-choices"
@@ -39,7 +44,7 @@ import { ListPage } from "@/components/templates/list-page"
 import { formatCount } from "@/lib/format"
 import { type Messages, msg, verbatim } from "@/lib/i18n"
 import { readError } from "./parts"
-import { admissionQuery, allMastersQuery, allSessionsQuery, homeWrite } from "./queries"
+import { admissionQuery, allHiddenMastersQuery, allMastersQuery, allSessionsQuery, homeWrite } from "./queries"
 import { goneOffer, inputKey, offerChoices } from "./session-calibration"
 
 type Master = CalibrationInputSummary_Serialize
@@ -67,11 +72,34 @@ export function CalibrationPage() {
   const search = useSearch({ strict: false }) as { master?: string }
   const client = useQueryClient()
   const masters = useQuery(allMastersQuery(client))
+  const hiddenMasters = useQuery(allHiddenMastersQuery(client))
+  const [view, setView] = useState<"masters" | "hidden">("masters")
+  const [refusal, setRefusal] = useState<string | null>(null)
   const [query, setQuery] = useState("")
+  const matches = (row: Master) => masterName(row).toLowerCase().includes(query.trim().toLowerCase())
   const all = (masters.data ?? []).filter((row) => row.input.form === "master")
-  const rows = all.filter((row) => masterName(row).toLowerCase().includes(query.trim().toLowerCase()))
-  const open = rows.find((row) => masterId(row) === search.master)
-  const setMaster = (id: string | undefined) => void navigate({ to: "/calibration", search: id ? { master: id } : {}, replace: true })
+  const hidden = (hiddenMasters.data ?? []).filter((row) => row.input.form === "master")
+  const showingHidden = view === "hidden"
+  const list = showingHidden ? hiddenMasters : masters
+  const rows = (showingHidden ? hidden : all).filter(matches)
+  const open = showingHidden ? undefined : rows.find((row) => masterId(row) === search.master)
+  const usage = useMasterUsage(open)
+  const setMaster = (id: string | undefined) => {
+    setRefusal(null)
+    void navigate({ to: "/calibration", search: id ? { master: id } : {}, replace: true })
+  }
+  const hide = (master: Master): Action => ({
+    id: "hide-master",
+    label: m.calibration_hide_master(),
+    confirm: { title: m.calibration_hide_master_title({ name: masterName(master) }), summary: usage.usedBy.length ? usage.usedBy.map((row) => row.label).join(", ") : undefined, confirm: { label: m.calibration_hide_master() } },
+    run: async () => {
+      const result = await homeWrite(client, () => library.calibrationHideMaster(masterId(master)))
+      setRefusal(!result.ok && result.failure.source === "library" ? (result.failure.error.masterRefusal?.projects.join(", ") ?? null) : null)
+      return result
+    },
+  })
+  const restore = (row: Master): Action => ({ id: `restore-${masterId(row)}`, label: m.verb_restore(), run: () => homeWrite(client, () => library.calibrationRestoreMaster(masterId(row))) })
+  const notice: PageNotice | null = refusal ? { tone: "warning", title: m.calibration_hide_refused({ projects: refusal }) } : null
   const columns: Column<Master>[] = [
     { id: "master", header: m.calibration_master(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: masterName, cell: masterName },
     { id: "kind", header: m.calibration_column_kind(), sortValue: (r) => r.kind, cell: (r) => kindLabel(m, r.kind) },
@@ -83,19 +111,33 @@ export function CalibrationPage() {
     <ListPage
       title={m.nav_calibration()}
       summary={masters.data ? m.calibration_masters_count({ count: all.length }) : undefined}
+      notice={notice}
+      views={{
+        label: m.calibration_views(),
+        value: view,
+        onChange: (id) => {
+          setView(id === "hidden" ? "hidden" : "masters")
+          setRefusal(null)
+        },
+        items: [
+          { id: "masters", label: m.calibration_masters(), count: masters.data ? all.length : undefined },
+          { id: "hidden", label: m.calibration_hidden(), count: hiddenMasters.data ? hidden.length : undefined },
+        ],
+      }}
       table={{
-        label: m.calibration_masters(),
+        label: showingHidden ? m.calibration_hidden_masters() : m.calibration_masters(),
         rows,
         columns,
         columnsId: "calibration-masters",
         getRowId: masterId,
         rowLabel: masterName,
         activeRowId: open ? masterId(open) : null,
-        onRowClick: (row) => setMaster(masterId(row)),
-        loading: masters.isPending,
-        error: masters.error ? { message: readError(m, masters.error), onRetry: () => void masters.refetch() } : undefined,
+        onRowClick: showingHidden ? undefined : (row) => setMaster(masterId(row)),
+        primaryRowAction: showingHidden ? restore : undefined,
+        loading: list.isPending,
+        error: list.error ? { message: readError(m, list.error), onRetry: () => void list.refetch() } : undefined,
         toolbar: { search: { label: m.calibration_filter_label(), placeholder: m.calibration_filter_placeholder(), value: query, onChange: setQuery }, matchCount: rows.length },
-        empty: <EmptyState icon={SlidersHorizontal} title={m.calibration_no_masters()} action={null} />,
+        empty: showingHidden ? <EmptyState icon={EyeOff} title={m.calibration_nothing_hidden()} action={null} /> : <EmptyState icon={SlidersHorizontal} title={m.calibration_no_masters()} action={null} />,
       }}
       detail={
         open
@@ -103,7 +145,8 @@ export function CalibrationPage() {
               dockId: "calibration-masters",
               title: masterName(open),
               status: <StatusBadge kind="availability" value={availabilityValue(open.state.availability)} />,
-              content: <MasterDetail master={open} names={new Map(all.map((row) => [masterId(row), masterName(row)]))} />,
+              actions: [hide(open)],
+              content: <MasterDetail master={open} usage={usage} names={new Map(all.map((row) => [masterId(row), masterName(row)]))} />,
               onClose: () => setMaster(undefined),
             }
           : null
@@ -124,20 +167,26 @@ function noKind(m: Messages, kind: InputKind): string {
   return kind === "dark" ? m.calibration_no_darks() : kind === "flat" ? m.calibration_no_flats() : m.calibration_no_bias()
 }
 
-function MasterDetail({ master, names }: { master: Master; names: ReadonlyMap<string, string> }) {
+/** The light sessions with their admissions, and the ones pinned to `master`; read only while a master is open. */
+function useMasterUsage(master: Master | undefined) {
   const m = useMessages()
-  const client = useQueryClient()
-  const id = masterId(master)
-  const sessions = useQuery(allSessionsQuery(null))
-  const admissions = useQueries({ queries: (sessions.data ?? []).map((s) => admissionQuery(s.session.id)) })
+  const sessions = useQuery({ ...allSessionsQuery(null), enabled: master !== undefined })
+  const admissions = useQueries({ queries: master ? (sessions.data ?? []).map((s) => admissionQuery(s.session.id)) : [] })
   const rows: SessionRow[] = (sessions.data ?? []).map((s, i) => ({ id: s.session.id, label: sessionLabel(m, s.session), night: keyParts(s.session.key).night, admission: admissions[i]?.data, readError: admissions[i]?.error }))
-  const pinOf = (row: SessionRow) => row.admission?.calibration[master.kind]
-  const source = (input: { form: string; masterId?: string }) => (input.form === "master" ? (names.get(input.masterId ?? "") ?? m.calibration_master()) : m.calibration_raw_set())
+  const pinOf = (row: SessionRow) => (master ? row.admission?.calibration[master.kind] : undefined)
   const usesThis = (row: SessionRow) => {
     const pin = pinOf(row)
-    return pin?.state === "pinned" && pin.target.input.form === "master" && pin.target.input.masterId === id
+    return pin?.state === "pinned" && pin.target.input.form === "master" && master !== undefined && pin.target.input.masterId === masterId(master)
   }
-  const usedBy = rows.filter(usesThis)
+  return { sessions, rows, pinOf, usesThis, usedBy: rows.filter(usesThis) }
+}
+type MasterUsage = ReturnType<typeof useMasterUsage>
+
+function MasterDetail({ master, names, usage }: { master: Master; names: ReadonlyMap<string, string>; usage: MasterUsage }) {
+  const m = useMessages()
+  const client = useQueryClient()
+  const { sessions, rows, pinOf, usesThis, usedBy } = usage
+  const source = (input: { form: string; masterId?: string }) => (input.form === "master" ? (names.get(input.masterId ?? "") ?? m.calibration_master()) : m.calibration_raw_set())
   const current = (row: SessionRow): string => {
     if (row.readError) return readError(m, row.readError)
     const pin = pinOf(row)

@@ -5772,6 +5772,7 @@
   "calibration_hide_master": "Ocultar master",
   "calibration_hide_master_title": "Ocultar {name}?",
   "calibration_hid_master": "{name} ocultado",
+  "calibration_hide_refused": "Não ocultado: usado por {projects}",
   "stepflow_closed_on": "Fechado em {date}",
   "stepflow_step_todo": "{step}, a fazer",
   "stepflow_step_current": "{step}, etapa atual",
