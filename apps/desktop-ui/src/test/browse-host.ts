@@ -70,6 +70,7 @@ export function browseFrom(answer: Answer, query: SessionBrowseQuery): SessionBr
       status: { all: total, needsTarget: counts.needsTarget ?? 0, needsReview: counts.needsReview ?? 0, notInAnyProject: counts.notInAnyProject ?? 0, needsCalibration: counts.needsCalibration ?? 0, trashed: 0 },
       rig: [...rigs.values()],
       withIssues: 0,
+      quality: { unreviewed: 0, usable: 0, unusable: 0 },
     },
     next,
   }
@@ -79,7 +80,7 @@ const NO_STATUS = { all: 0, needsTarget: 0, needsReview: 0, notInAnyProject: 0, 
 
 /** A `library_sessions_browse` reply of exactly `rows`, with `over` set on it: what a test says the library answered. */
 export function browseReply(rows: readonly object[], over: Partial<SessionBrowse> = {}): SessionBrowse {
-  return { rows: rows as SessionSummary[], total: rows.length, groups: [], facets: { status: { ...NO_STATUS, all: rows.length }, rig: [], withIssues: 0 }, next: null, ...over }
+  return { rows: rows as SessionSummary[], total: rows.length, groups: [], facets: { status: { ...NO_STATUS, all: rows.length }, rig: [], withIssues: 0, quality: { unreviewed: 0, usable: 0, unusable: 0 } }, next: null, ...over }
 }
 
 /** `answer`, with `library_sessions_browse` answered from its `library_list_sessions`. */

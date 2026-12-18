@@ -9,7 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use platevault_model::{
-    CalibrationNeed, CaptureKey, Issue, IssueKind, IssueOwner, IssueSeverity, SessionFraming,
+    CalibrationNeed, CaptureKey, Issue, IssueKind, IssueOwner, IssueSeverity, Quality,
+    SessionFraming,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqliteConnection;
@@ -18,8 +19,8 @@ use uuid::Uuid;
 
 use super::{
     admission, calibration, from_json, issues, listed_sessions, load_session_row, parse_uuid,
-    session_filters, summarize_rows, Catalog, Members, Result, SessionFilter, SessionSummary,
-    SourceProbe, MAX_PAGE,
+    session_filters, session_quality_states, summarize_rows, Catalog, Members, Result,
+    SessionFilter, SessionSummary, SourceProbe, MAX_PAGE,
 };
 
 /// A session's confirmed rig, named as it is now (EQB-FR-11).
@@ -129,6 +130,9 @@ pub struct SessionBrowseQuery {
     /// Keep only these sessions (a link's own set, such as Pending work).
     #[serde(default)]
     pub session_ids: Option<Vec<Uuid>>,
+    /// Sessions holding a capture in this quality state (VSEL-FR-05).
+    #[serde(default)]
+    pub quality: Option<Quality>,
     #[serde(default)]
     pub search: Option<String>,
     #[serde(default)]
@@ -182,6 +186,16 @@ pub struct RigCount {
     pub count: u64,
 }
 
+/// The quality-state facet's counts: sessions holding a capture in each state.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct QualityFacet {
+    pub unreviewed: u64,
+    pub usable: u64,
+    pub unusable: u64,
+}
+
 /// Every facet count; each leaves out only its own narrowing (EQB-FR-04).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -190,6 +204,7 @@ pub struct SessionFacets {
     pub status: StatusCounts,
     pub rig: Vec<RigCount>,
     pub with_issues: u64,
+    pub quality: QualityFacet,
 }
 
 /// A Sessions browse page.
@@ -279,6 +294,8 @@ where
         with_issues: query.with_issues,
         severity: query.severity.map(|severity| (severity, query.library_issues)),
         dismissed: query.dismissed_issues,
+        quality: query.quality,
+        trashed: query.status == Some(SessionFilter::Trashed),
         search,
     };
 
@@ -289,25 +306,19 @@ where
     };
     let members = status_members(&mut tx, &facts, query.status, selected.clone()).await?;
     let unrigged = Narrowing { rig: None, ..narrow.clone() };
-    let mut rig_counts: Vec<RigCount> = facts
-        .rigs
-        .iter()
-        .map(|(id, name)| RigCount {
-            equipment_id: Some(*id),
-            name: Some(name.clone()),
-            count: count(&members, |s| {
-                unrigged.holds(&facts, s) && facts.rig(s).is_some_and(|r| r.equipment_id == *id)
-            }),
-        })
-        .collect();
-    rig_counts.push(RigCount {
-        equipment_id: None,
-        name: None,
-        count: count(&members, |s| unrigged.holds(&facts, s) && facts.rig(s).is_none()),
-    });
+    let rig_counts = rig_counts(&facts, &members, &unrigged);
     // The With issues count keeps every other narrowing, a severity included.
     let issued = Narrowing { with_issues: true, dismissed: false, ..narrow.clone() };
     let with_issues = count(&members, |s| issued.holds(&facts, s));
+    let of_quality = |quality| {
+        let only = Narrowing { quality: Some(quality), ..narrow.clone() };
+        count(&members, |s| only.holds(&facts, s))
+    };
+    let quality = QualityFacet {
+        unreviewed: of_quality(Quality::Unreviewed),
+        usable: of_quality(Quality::Usable),
+        unusable: of_quality(Quality::Unusable),
+    };
 
     let matched: Vec<Uuid> = members.into_iter().filter(|s| narrow.holds(&facts, *s)).collect();
     let summary_member = Members::of(query.status);
@@ -340,7 +351,7 @@ where
         rows,
         total,
         groups,
-        facets: SessionFacets { status, rig: rig_counts, with_issues },
+        facets: SessionFacets { status, rig: rig_counts, with_issues, quality },
         next,
     })
 }
@@ -367,6 +378,28 @@ fn page_after(
     Ok((keyed[start..end].iter().map(|(_, id)| *id).collect(), next))
 }
 
+/// The Rig facet: each saved rig, then No rig, over `members` with every
+/// narrowing but the rig's (`unrigged`).
+fn rig_counts(facts: &Facts, members: &[Uuid], unrigged: &Narrowing<'_>) -> Vec<RigCount> {
+    let mut counts: Vec<RigCount> = facts
+        .rigs
+        .iter()
+        .map(|(id, name)| RigCount {
+            equipment_id: Some(*id),
+            name: Some(name.clone()),
+            count: count(members, |s| {
+                unrigged.holds(facts, s) && facts.rig(s).is_some_and(|r| r.equipment_id == *id)
+            }),
+        })
+        .collect();
+    counts.push(RigCount {
+        equipment_id: None,
+        name: None,
+        count: count(members, |s| unrigged.holds(facts, s) && facts.rig(s).is_none()),
+    });
+    counts
+}
+
 fn count(ids: &[Uuid], keep: impl Fn(Uuid) -> bool) -> u64 {
     u64::try_from(ids.iter().filter(|id| keep(**id)).count()).unwrap_or(u64::MAX)
 }
@@ -379,9 +412,12 @@ async fn status_counts(
     trashed: &[Uuid],
     narrow: &Narrowing<'_>,
 ) -> Result<StatusCounts> {
-    let counted = |ids: Vec<Uuid>| count(&ids, |s| narrow.holds(facts, s));
+    // Live buckets read the live copies' states whichever status is selected.
+    let live_only = Narrowing { trashed: false, ..narrow.clone() };
+    let counted = |ids: Vec<Uuid>| count(&ids, |s| live_only.holds(facts, s));
+    let apart = Narrowing { trashed: true, ..narrow.clone() };
     let all = counted(live.to_vec());
-    let trashed = counted(trashed.to_vec());
+    let trashed = count(trashed, |s| apart.holds(facts, s));
     let needs_target =
         status_members(conn, facts, Some(SessionFilter::NeedsTarget), live.to_vec()).await?;
     let needs_review =
@@ -444,6 +480,9 @@ struct Narrowing<'a> {
     /// Severity and whether Library counts a session is a member of count.
     severity: Option<(IssueSeverity, bool)>,
     dismissed: bool,
+    quality: Option<Quality>,
+    /// Read the Trashed copies' quality states, not the live ones'.
+    trashed: bool,
     search: Option<String>,
 }
 
@@ -467,6 +506,12 @@ impl Narrowing<'_> {
             }
         } else if self.with_issues && !facts.issued.contains(&id) {
             return false;
+        }
+        if let Some(quality) = self.quality {
+            let held = if self.trashed { &facts.quality_trashed } else { &facts.quality_live };
+            if !held.get(&id).is_some_and(|states| states.contains(&quality)) {
+                return false;
+            }
         }
         match &self.search {
             Some(text) => facts
@@ -502,6 +547,9 @@ struct Facts {
     member_severity: HashMap<Uuid, BTreeSet<IssueSeverity>>,
     /// Sessions holding a dismissed issue, own or a Library count's.
     dismissed: HashSet<Uuid>,
+    /// Each session's quality states over its live copies, and over its Trashed ones.
+    quality_live: HashMap<Uuid, HashSet<Quality>>,
+    quality_trashed: HashMap<Uuid, HashSet<Quality>>,
 }
 
 impl Facts {
@@ -563,6 +611,7 @@ impl Facts {
             &standing,
             &issues::dismissals(conn).await?,
         );
+        let (quality_live, quality_trashed) = session_quality_states(conn).await?;
         Ok(Self {
             rigs,
             rig_of,
@@ -575,6 +624,8 @@ impl Facts {
             own_severity,
             member_severity,
             dismissed,
+            quality_live,
+            quality_trashed,
         })
     }
 
@@ -926,20 +977,16 @@ mod tests {
     use super::*;
     use crate::tests::indexed_catalog;
     use crate::SessionQuery;
+    use platevault_model::{FileIdentity, Location, ObservationFingerprint};
+    use std::path::Path;
 
-    /// No pin drifted, so no source is read.
+    /// No pinned source drifted, so no source is read.
     struct UnusedProbe;
-    impl SourceProbe for UnusedProbe {
-        fn fingerprint(
-            &self,
-            _: &std::path::Path,
-        ) -> Result<platevault_model::ObservationFingerprint> {
+    impl crate::SourceProbe for UnusedProbe {
+        fn fingerprint(&self, _: &Path) -> crate::Result<ObservationFingerprint> {
             unreachable!("no pinned source is read")
         }
-        fn root_identity(
-            &self,
-            _: &platevault_model::Location,
-        ) -> Result<platevault_model::FileIdentity> {
+        fn root_identity(&self, _: &Location) -> crate::Result<FileIdentity> {
             unreachable!("no pinned source is read")
         }
     }
@@ -1171,6 +1218,8 @@ mod tests {
             own_severity: HashMap::new(),
             member_severity: HashMap::new(),
             dismissed: HashSet::new(),
+            quality_live: HashMap::new(),
+            quality_trashed: HashMap::new(),
         }
     }
 

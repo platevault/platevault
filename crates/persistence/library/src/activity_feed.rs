@@ -13,9 +13,9 @@
 use std::cmp::Reverse;
 
 use platevault_model::{
-    ActivityChange, ActivityItemOutcome, ActivityItemOutcomeKind, ActivityKind, ActivityOperation,
-    ActivityRecordInput, ActivityRecordKind, ActivityRetry, ActivitySubject, ArchiveStop,
-    CountedState, LandCounts, LibraryError, ManifestEntry, ReasonCode, RunState,
+    ActivityActor, ActivityChange, ActivityItemOutcome, ActivityItemOutcomeKind, ActivityKind,
+    ActivityOperation, ActivityRecordInput, ActivityRecordKind, ActivityRetry, ActivitySubject,
+    ArchiveStop, CountedState, LandCounts, LibraryError, ManifestEntry, ReasonCode, RunState,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -112,8 +112,8 @@ impl Catalog {
         write_txn!(self, |conn| {
             sqlx::query(
                 "INSERT INTO activity_records (id, kind, action, subject_kind, subject_id, \
-                 subject_label, reason, retry_command, retry_payload, recorded_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 subject_label, reason, retry_command, retry_payload, recorded_at, actor) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )
             .bind(id.to_string())
             .bind(match input.kind {
@@ -128,12 +128,18 @@ impl Catalog {
             .bind(input.retry.as_ref().map(|retry| retry.command.as_str()))
             .bind(input.retry.as_ref().map(|retry| retry.payload.as_str()))
             .bind(&recorded_at)
+            .bind(RECORD_ACTOR.as_str())
             .execute(&mut *conn)
             .await?;
         });
-        Ok(ActivityOperation::from_record(id, input, recorded_at))
+        Ok(ActivityOperation::from_record(id, input, RECORD_ACTOR, recorded_at))
     }
 }
+
+/// Who the Activity store's writers record as the actor. shortcut: every
+/// writer today is a command the user ran (a save, a Close, `activity_record`);
+/// a writer the app starts on its own passes `System` once one exists.
+pub const RECORD_ACTOR: ActivityActor = ActivityActor::User;
 
 // The page: one snapshot, in two steps. First every source gives only its
 // `(id, stamp)` key, the keys merge newest first by instant then id (one rule
@@ -564,7 +570,7 @@ async fn adoption_rows(
 async fn record_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<ActivityOperation>> {
     let rows = sqlx::query(
         "SELECT id, kind, action, subject_kind, subject_id, subject_label, reason, \
-         retry_command, retry_payload, recorded_at, before_value, after_value \
+         retry_command, retry_payload, recorded_at, before_value, after_value, actor \
          FROM activity_records \
          WHERE id IN (SELECT value FROM json_each(?1))",
     )
@@ -584,6 +590,10 @@ async fn record_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
                 .try_get::<Option<String>, _>("subject_id")?
                 .map(|id| parse_uuid(&id))
                 .transpose()?;
+            let actor = match row.try_get::<String, _>("actor")?.as_str() {
+                "system" => ActivityActor::System,
+                _ => ActivityActor::User,
+            };
             let kind = row.try_get::<String, _>("kind")?;
             if kind == "settings_edit" {
                 return Ok(ActivityOperation::from_settings_edit(
@@ -598,6 +608,7 @@ async fn record_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
                         before: row.try_get("before_value")?,
                         after: row.try_get("after_value")?,
                     },
+                    actor,
                     row.try_get("recorded_at")?,
                 ));
             }
@@ -618,6 +629,7 @@ async fn record_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
             Ok(ActivityOperation::from_record(
                 parse_uuid(&row.try_get::<String, _>("id")?)?,
                 &input,
+                actor,
                 row.try_get("recorded_at")?,
             ))
         })
