@@ -8,7 +8,7 @@ The aggregates in ci.yml decide which jobs a change needs from the lane outputs 
 evaluates the second against the same outputs so test-check-gates.sh can prove
 the two agree.
 
-Usage: gate-if-eval.py ci.yml rust=true frontend=false scripts=false spec_contracts=false all_files=... [draft=true] [changes_result=success] [result.<job>=<result> ...]
+Usage: gate-if-eval.py ci.yml rust=true frontend=false scripts=false spec_contracts=false all_files=... [heavy=true] [queue_covered=true] [draft=true] [changes_result=success] [result.<job>=<result> ...]
 A `needs.<job>.result` read (any job but `changes`) takes the value of `result.<job>`,
 and `success` when that argument is absent. This lets a test model a failed shard.
 Prints `job<TAB>true|false` for every job whose `if:` reads only `needs.changes.outputs`,
@@ -127,7 +127,7 @@ def evaluate(expr, outputs, declared=None):
 def main():
     path = sys.argv[1]
     outputs = {"rust": "", "frontend": "", "scripts": "", "spec_contracts": "", "all_files": "", "heavy": "true",
-               "draft": "false", "changes_result": "success"}
+               "draft": "false", "changes_result": "success", "queue_covered": "false"}
     for arg in sys.argv[2:]:
         key, _, value = arg.partition("=")
         outputs[key] = value
