@@ -340,13 +340,16 @@ where
         summaries = summarize(&mut tx, &matched, summary_member).await?;
     }
     let keys = SortKeys { facts: &facts, summaries: &summaries };
+    // The directions of the query's key; every row's key has this shape.
+    let shape: Vec<bool> =
+        keys.key(query.group, query.sort, Uuid::nil()).iter().map(|(_, d)| *d).collect();
     let mut keyed: Vec<(SortKey, Uuid)> =
         matched.iter().map(|id| (keys.key(query.group, query.sort, *id), *id)).collect();
     keyed.sort_by(compare_keys);
     let matched: Vec<Uuid> = keyed.iter().map(|(_, id)| *id).collect();
     let groups = group_totals(&facts, query.group, &matched);
     let total = u64::try_from(matched.len()).unwrap_or(u64::MAX);
-    let (start, end) = page_range(&keyed, query.after.as_deref(), query.limit)?;
+    let (start, end) = page_range(&keyed, query.after.as_deref(), &shape, query.limit)?;
     let page: Vec<Uuid> = keyed[start..end].iter().map(|(_, id)| *id).collect();
     if !sort_by_summary {
         summaries = summarize(&mut tx, &page, summary_member).await?;
@@ -398,14 +401,14 @@ fn fill_page(
     Ok(browse)
 }
 
-/// The range of `keyed` (sorted by [`compare_keys`]) strictly after `after`,
-/// at most `limit` (0 or past the cap reads [`MAX_PAGE`]). A cursor whose key
-/// was cut resumes at its own row when that row is still listed with the same
-/// key; otherwise at the first row whose cut key is not before it, which can
-/// read a row of that tie twice but never skips one.
+/// The range of `keyed` (sorted by [`compare_keys`]) strictly after the
+/// cursor `after`, at most `limit` (0 or past the cap reads [`MAX_PAGE`]). A
+/// pure seek on the cursor's tuple: whether its row is still listed, or still
+/// has that key, changes nothing. `shape` is the query key's directions.
 fn page_range(
     keyed: &[(SortKey, Uuid)],
     after: Option<&str>,
+    shape: &[bool],
     limit: u32,
 ) -> Result<(usize, usize)> {
     let limit = usize::try_from(if limit == 0 { MAX_PAGE } else { limit.min(MAX_PAGE) })
@@ -413,26 +416,8 @@ fn page_range(
     let start = match after {
         None => 0,
         Some(cursor) => {
-            let cursor = decode_cursor(cursor)?;
-            match &cursor.hash {
-                None => {
-                    let at = (cursor.key.clone(), cursor.id);
-                    keyed.partition_point(|row| {
-                        compare_keys(row, &at) != std::cmp::Ordering::Greater
-                    })
-                }
-                Some(hash) => keyed
-                    .iter()
-                    .position(|(key, id)| *id == cursor.id && key_hash(key) == *hash)
-                    .map_or_else(
-                        || {
-                            keyed.partition_point(|(key, _)| {
-                                key_order(&cut_key(key), &cursor.key) == std::cmp::Ordering::Less
-                            })
-                        },
-                        |at| at + 1,
-                    ),
-            }
+            let at = decode_cursor(cursor, shape)?;
+            keyed.partition_point(|row| compare_keys(row, &at) != std::cmp::Ordering::Greater)
         }
     };
     Ok((start, keyed.len().min(start.saturating_add(limit))))
@@ -923,69 +908,43 @@ fn key_order(a: &SortKey, b: &SortKey) -> std::cmp::Ordering {
         .unwrap_or_else(|| a.len().cmp(&b.len()))
 }
 
-/// The most characters of a text value a cursor keeps. A cut is a prefix of
-/// the code points, which compare as the text does (UTF-8 keeps code point
-/// order), so it never puts two values in the opposite order; it can only tie
-/// them. 24 characters of at most 6 JSON bytes each, in at most 9 values, keep
-/// a cursor under [`MAX_CURSOR_BYTES`].
-const CURSOR_TEXT_CHARS: usize = 24;
-
-/// The most bytes a Sessions cursor takes: the cut key, the session id and the
-/// hash of the full key.
-#[cfg(test)]
-const MAX_CURSOR_BYTES: usize = 2048;
-
-/// A Sessions cursor: a compact keyset. `key` is the row's key with long text
-/// cut to [`CURSOR_TEXT_CHARS`]; `hash` is set only when a cut happened and
-/// names the full key, so the row can be found again exactly.
+/// A Sessions cursor: the last row's place in the total order, exact. `key`
+/// is its whole sort key (each text value whole, each number as its bits, each
+/// with its direction) and `id` its session id. A page resumes at the rows
+/// strictly after this tuple; the row itself is never looked up, so a removed
+/// or edited row moves nothing. Nothing is cut: a cut text can tie values the
+/// full text orders, and a seek on a tie cannot be exact. A cursor is as long
+/// as the row's key texts, and the reply's byte budget counts it.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Cursor {
     #[serde(rename = "k")]
     key: SortKey,
     #[serde(rename = "i")]
     id: Uuid,
-    #[serde(rename = "h", default, skip_serializing_if = "Option::is_none")]
-    hash: Option<String>,
-}
-
-/// `key` with each text value cut to [`CURSOR_TEXT_CHARS`].
-fn cut_key(key: &SortKey) -> SortKey {
-    key.iter()
-        .map(|(part, descending)| {
-            let part = match part {
-                Some(Part::Text(text)) => Some(Part::Text(cut_text(text).to_owned())),
-                other => other.clone(),
-            };
-            (part, *descending)
-        })
-        .collect()
-}
-
-fn cut_text(text: &str) -> &str {
-    text.char_indices().nth(CURSOR_TEXT_CHARS).map_or(text, |(end, _)| &text[..end])
-}
-
-/// A short name for the full `key`: its SHA-256, 8 bytes in hex.
-fn key_hash(key: &SortKey) -> String {
-    use sha2::{Digest, Sha256};
-    let bytes = serde_json::to_vec(key).unwrap_or_default();
-    hex::encode(&Sha256::digest(bytes)[..8])
 }
 
 fn encode_cursor(row: &(SortKey, Uuid)) -> String {
-    let cut = cut_key(&row.0);
-    let hash = (cut != row.0).then(|| key_hash(&row.0));
-    let cursor = Cursor { key: cut, id: row.1, hash };
+    let cursor = Cursor { key: row.0.clone(), id: row.1 };
     serde_json::to_string(&cursor).unwrap_or_default()
 }
 
-fn decode_cursor(cursor: &str) -> Result<Cursor> {
-    serde_json::from_str(cursor).map_err(|_| {
-        platevault_model::LibraryError::InvalidInput(format!(
-            "unknown Sessions cursor {:?}",
-            cursor.chars().take(64).collect::<String>()
-        ))
-    })
+/// The cursor's tuple. `shape` is the direction of each value of the query's
+/// key; a cursor of another shape (another sort or group, or the r7 cut form)
+/// is refused. shortcut: only the shape is checked, not the query that made
+/// the cursor, so one reused under another query of the same shape seeks to
+/// an arbitrary place; add a query tag if a client ever reuses cursors.
+fn decode_cursor(cursor: &str, shape: &[bool]) -> Result<(SortKey, Uuid)> {
+    serde_json::from_str::<Cursor>(cursor)
+        .ok()
+        .filter(|c| c.key.iter().map(|(_, descending)| *descending).eq(shape.iter().copied()))
+        .map(|c| (c.key, c.id))
+        .ok_or_else(|| {
+            platevault_model::LibraryError::InvalidInput(format!(
+                "unknown Sessions cursor {:?}",
+                cursor.chars().take(64).collect::<String>()
+            ))
+        })
 }
 
 struct SortKeys<'a> {
@@ -1591,7 +1550,7 @@ mod tests {
 
     /// Gives each session a note of `notes[i % len]` bytes and a capture key
     /// whose filter is `keys[i % len]` characters of a shared prefix (at
-    /// least 30, so a cut cursor ties) and the index. Returns the sessions
+    /// least 30, the length at which r7's cut cursor tied them) and the index. Returns the sessions
     /// in Filter-ascending order.
     async fn shape(catalog: &Catalog, notes: &[usize], keys: &[usize]) -> Vec<Uuid> {
         let mut reader = catalog.reader().await.unwrap();
@@ -1619,13 +1578,13 @@ mod tests {
         filters.into_iter().map(|(_, id)| id).collect()
     }
 
-    /// A whole walk under `query`: each session read, and each page's rows,
-    /// reply bytes and cursor bytes.
+    /// A whole walk under `query`, from its own `after`: each session read,
+    /// and each page's rows, reply bytes and cursor bytes.
     async fn walk_pages(
         catalog: &Catalog,
         query: &SessionBrowseQuery,
     ) -> (Vec<Uuid>, Vec<(usize, usize, usize)>) {
-        let (mut read, mut pages, mut after) = (Vec::new(), Vec::new(), None);
+        let (mut read, mut pages, mut after) = (Vec::new(), Vec::new(), query.after.clone());
         loop {
             let page = SessionBrowseQuery { after, ..query.clone() };
             let page = catalog.sessions_browse(&page).await.unwrap();
@@ -1646,8 +1605,8 @@ mod tests {
 
     /// r6 review: 75 sessions whose filter and capture key are 4.5 KB each
     /// give a 9 KB cursor. Whatever the row size, so wherever the byte budget
-    /// cuts the page, the reply with its cursor stays within the cap, the
-    /// cursor stays compact, and the walk reads every session once in order.
+    /// cuts the page, the reply with its cursor stays within the cap and the
+    /// walk reads every session once in order.
     #[tokio::test]
     async fn a_page_with_a_nine_kb_cursor_stays_within_the_cap() {
         let dir = tempfile::tempdir().unwrap();
@@ -1662,7 +1621,7 @@ mod tests {
             assert!(pages.len() > 1, "note {note}: the budget ends a page early");
             for (rows, bytes, cursor) in pages {
                 assert!(bytes <= crate::MAX_REPLY_BYTES, "note {note}: {rows} rows, {bytes} bytes");
-                assert!(cursor <= MAX_CURSOR_BYTES, "note {note}: a {cursor} byte cursor");
+                assert!(cursor < 20_000, "note {note}: a {cursor} byte cursor");
             }
         }
     }
@@ -1682,27 +1641,286 @@ mod tests {
         assert!(huge.iter().all(|p| p.0 == 1), "each goes alone");
     }
 
-    /// A cursor whose key was cut finds its row again by the key's hash. When
-    /// that row is gone it resumes at the first row not before it, so no
-    /// session is skipped; a tied one may be read twice.
-    #[tokio::test]
-    async fn a_cut_cursor_whose_row_is_gone_skips_no_session() {
-        let dir = tempfile::tempdir().unwrap();
-        let catalog = indexed_catalog(dir.path(), 8).await;
-        let order = shape(&catalog, &[100], &[200]).await;
-        let query = SessionBrowseQuery { sort: filter_sort(), limit: 3, ..Default::default() };
-        let first = catalog.sessions_browse(&query).await.unwrap();
-        let cursor = first.next.clone().unwrap();
-        assert!(cursor.contains("\"h\""), "the long key was cut and hashed");
-        let seen: Vec<Uuid> = first.rows.iter().map(|s| s.session.id).collect();
-        set_trashed(&catalog, *seen.last().unwrap(), true).await;
-        let (rest, _) =
-            walk_pages(&catalog, &SessionBrowseQuery { after: Some(cursor), ..query }).await;
-        let mut read = seen.clone();
-        read.extend(rest);
-        for id in &order {
-            assert!(read.contains(id) || id == seen.last().unwrap(), "{id} skipped");
+    /// The shared 24-character prefix of the r7 probe filters: 23 ASCII
+    /// characters and a 4-byte one, so a 24-character cut ties them all.
+    const PREFIX: &str = "abcdefghijklmnopqrstuvw\u{1F52D}";
+
+    /// One session's sort values in the paging fixtures.
+    #[derive(Clone, Debug)]
+    struct Row {
+        id: Uuid,
+        filter: String,
+        night: String,
+    }
+
+    impl Row {
+        fn capture_key(&self) -> String {
+            format!("k|night={}|filter={}|exposure_s=60", self.night, self.filter)
         }
+    }
+
+    /// The spec's total order for `sort` (group None) over fixture rows, whose
+    /// `date_basis` is one value: the column, then newest night, then the
+    /// capture key, then the id. Written apart from the browse, as the oracle.
+    fn model_cmp(a: &Row, b: &Row, sort: SessionSort) -> std::cmp::Ordering {
+        let column = match sort.column {
+            SessionSortColumn::Filter => a.filter.cmp(&b.filter),
+            SessionSortColumn::Night => a.night.cmp(&b.night),
+            other => unreachable!("no model for {other:?}"),
+        };
+        let column = if sort.descending { column.reverse() } else { column };
+        column
+            .then_with(|| b.night.cmp(&a.night))
+            .then_with(|| a.capture_key().cmp(&b.capture_key()))
+            .then_with(|| a.id.cmp(&b.id))
+    }
+
+    fn model_order(rows: &[Row], sort: SessionSort) -> Vec<Row> {
+        let mut rows = rows.to_vec();
+        rows.sort_by(|a, b| model_cmp(a, b, sort));
+        rows
+    }
+
+    /// Writes `row`'s sort values and the shared `date_basis`.
+    async fn put_row(catalog: &Catalog, row: &Row) {
+        let mut writer = catalog.writer().await.unwrap();
+        sqlx::query("UPDATE sessions SET capture_key = ?1, date_basis = ?2 WHERE id = ?3")
+            .bind(row.capture_key())
+            .bind("2026-09-18T22:00:00")
+            .bind(row.id.to_string())
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        drop(writer);
+    }
+
+    /// The catalog's sessions, by id, given `values` (filter suffix, night).
+    async fn rows_of(catalog: &Catalog, values: &[(&str, &str)]) -> Vec<Row> {
+        let mut reader = catalog.reader().await.unwrap();
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM sessions ORDER BY id")
+            .fetch_all(&mut *reader)
+            .await
+            .unwrap();
+        drop(reader);
+        assert_eq!(ids.len(), values.len());
+        ids.iter()
+            .zip(values)
+            .map(|(id, (suffix, night))| Row {
+                id: parse_uuid(id).unwrap(),
+                filter: format!("{PREFIX}{suffix}"),
+                night: (*night).to_owned(),
+            })
+            .collect()
+    }
+
+    /// A write between the first two pages of a walk.
+    #[derive(Clone, Copy, Debug)]
+    enum Change {
+        /// Trash the listed row at this index of the fixture.
+        Remove(usize),
+        /// Put the hidden row back.
+        PutBack(usize),
+        /// Move the row's filter and night to the low (`false`) or high end.
+        Edit(usize, bool),
+    }
+
+    /// One walk: the fixture `rows` with `hidden` trashed, a first page of
+    /// `limit` under `sort`, then `change`, then the rest of the walk from the
+    /// first page's cursor. The walk must hold the first page's rows, then
+    /// exactly the rows listed after the write whose key is strictly after the
+    /// first page's last row as it was read (the anchor's key), in order. So a
+    /// row listed and unchanged throughout is read once; a removed row, the
+    /// anchor included, moves nothing; a row put back or edited is read on
+    /// this walk only if its new key is after the anchor's. Returns why the
+    /// walk broke that, or `None`.
+    async fn walk_with_change(
+        catalog: &Catalog,
+        rows: &[Row],
+        hidden: Option<usize>,
+        sort: SessionSort,
+        limit: u32,
+        change: Change,
+    ) -> Option<String> {
+        let case = format!("{sort:?} limit {limit} hidden {hidden:?} {change:?}");
+        for (index, row) in rows.iter().enumerate() {
+            put_row(catalog, row).await;
+            set_trashed(catalog, row.id, hidden == Some(index)).await;
+        }
+        let mut listed: Vec<Row> = (0..rows.len())
+            .filter(|index| hidden != Some(*index))
+            .map(|index| rows[index].clone())
+            .collect();
+        let query = SessionBrowseQuery { sort, limit, ..Default::default() };
+        let first = catalog.sessions_browse(&query).await.unwrap();
+        let page: Vec<Uuid> = first.rows.iter().map(|s| s.session.id).collect();
+        let expected: Vec<Uuid> =
+            model_order(&listed, sort).iter().take(page.len()).map(|r| r.id).collect();
+        if page != expected || page.len() != usize::try_from(limit).unwrap() {
+            return Some(format!("{case}: first page {page:?}, expected {expected:?}"));
+        }
+        let anchor = listed.iter().find(|r| r.id == *page.last().unwrap()).unwrap().clone();
+        let Some(cursor) = first.next else {
+            return Some(format!("{case}: no cursor after a short first page"));
+        };
+        let changed = match change {
+            Change::Remove(index) => {
+                set_trashed(catalog, rows[index].id, true).await;
+                listed.retain(|r| r.id != rows[index].id);
+                rows[index].id
+            }
+            Change::PutBack(index) => {
+                set_trashed(catalog, rows[index].id, false).await;
+                listed.push(rows[index].clone());
+                rows[index].id
+            }
+            Change::Edit(index, high) => {
+                let row = listed.iter_mut().find(|r| r.id == rows[index].id).unwrap();
+                let (suffix, night) = if high { ("z", "2026-09-30") } else { ("0", "2026-08-01") };
+                row.filter = format!("{PREFIX}{suffix}");
+                row.night = night.to_owned();
+                put_row(catalog, row).await;
+                row.id
+            }
+        };
+        let resume = SessionBrowseQuery { after: Some(cursor), ..query };
+        let (rest, _) = walk_pages(catalog, &resume).await;
+        let expected: Vec<Uuid> = model_order(&listed, sort)
+            .into_iter()
+            .filter(|r| model_cmp(r, &anchor, sort) == std::cmp::Ordering::Greater)
+            .map(|r| r.id)
+            .collect();
+        if rest != expected {
+            return Some(format!("{case}: rest {rest:?}, expected {expected:?}"));
+        }
+        // The contract on its own terms: each row listed and unchanged for
+        // the whole walk is read exactly once.
+        let read: Vec<Uuid> = page.iter().chain(&rest).copied().collect();
+        let unchanged =
+            rows.iter().enumerate().filter(|(index, r)| hidden != Some(*index) && changed != r.id);
+        for (_, row) in unchanged {
+            let times = read.iter().filter(|id| **id == row.id).count();
+            if times != 1 {
+                return Some(format!("{case}: {} read {times} times", row.id));
+            }
+        }
+        None
+    }
+
+    /// The fixture: filters share [`PREFIX`] and tie in pairs, nights tie in
+    /// pairs, so every sort has ties broken by later keys.
+    const FIXTURE: [(&str, &str); 6] = [
+        ("a", "2026-09-01"),
+        ("b", "2026-09-02"),
+        ("c", "2026-09-03"),
+        ("b", "2026-09-01"),
+        ("a", "2026-09-03"),
+        ("c", "2026-09-02"),
+    ];
+
+    /// Every write of [`Change`] between the first two pages, for each sort,
+    /// first-page size and hidden row given. Returns each broken case.
+    async fn mutation_matrix(hidden: &[Option<usize>], limits: &[u32]) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), FIXTURE.len()).await;
+        let rows = rows_of(&catalog, &FIXTURE).await;
+        let sorts = [SessionSortColumn::Filter, SessionSortColumn::Night]
+            .into_iter()
+            .flat_map(|column| [false, true].map(|descending| SessionSort { column, descending }));
+        let mut broken = Vec::new();
+        for sort in sorts {
+            for &hide in hidden {
+                for &limit in limits {
+                    let mut changes = Vec::new();
+                    for index in 0..rows.len() {
+                        if hide == Some(index) {
+                            changes.push(Change::PutBack(index));
+                        } else {
+                            changes.extend([
+                                Change::Remove(index),
+                                Change::Edit(index, false),
+                                Change::Edit(index, true),
+                            ]);
+                        }
+                    }
+                    for change in changes {
+                        let walk = walk_with_change(&catalog, &rows, hide, sort, limit, change);
+                        broken.extend(walk.await);
+                    }
+                }
+            }
+        }
+        broken
+    }
+
+    /// Removing, putting back or editing any row between two pages, the
+    /// anchor included, before or after it, skips no row listed and unchanged
+    /// throughout and reads none twice. The default run: no row or one hidden,
+    /// first pages of 1 and 3.
+    #[tokio::test]
+    async fn a_write_between_pages_skips_and_repeats_nothing() {
+        let broken = mutation_matrix(&[None, Some(2)], &[1, 3]).await;
+        assert!(broken.is_empty(), "{} broken: {broken:#?}", broken.len());
+    }
+
+    /// [`a_write_between_pages_skips_and_repeats_nothing`] over every hidden
+    /// row and every first-page size.
+    #[tokio::test]
+    #[ignore = "the full matrix: cargo test -p persistence_library -- --ignored every_write"]
+    async fn every_write_between_pages_skips_and_repeats_nothing() {
+        let hidden: Vec<Option<usize>> =
+            std::iter::once(None).chain((0..FIXTURE.len()).map(Some)).collect();
+        let broken = mutation_matrix(&hidden, &[1, 2, 3, 4]).await;
+        assert!(broken.is_empty(), "{} broken: {broken:#?}", broken.len());
+    }
+
+    /// The r7 probes, resumed from the saved cursor. Skip: nights Sep 1, 2 and
+    /// 3 on filters a, b and c; the first row read is trashed. Repeat: one
+    /// night; the second row of a page of two is trashed. In both directions
+    /// the rest of the walk is exactly the rows after the trashed one.
+    #[tokio::test]
+    async fn a_trashed_anchor_resumes_exactly_after_its_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 3).await;
+        let probes: [(&[(&str, &str)], u32); 2] = [
+            (&[("a", "2026-09-01"), ("b", "2026-09-02"), ("c", "2026-09-03")], 1),
+            (&[("a", "2026-09-18"), ("b", "2026-09-18"), ("c", "2026-09-18")], 2),
+        ];
+        for (values, limit) in probes {
+            let rows = rows_of(&catalog, values).await;
+            for descending in [false, true] {
+                let sort = SessionSort { column: SessionSortColumn::Filter, descending };
+                for row in &rows {
+                    put_row(&catalog, row).await;
+                    set_trashed(&catalog, row.id, false).await;
+                }
+                let order: Vec<Uuid> = model_order(&rows, sort).iter().map(|r| r.id).collect();
+                let query = SessionBrowseQuery { sort, limit, ..Default::default() };
+                let first = catalog.sessions_browse(&query).await.unwrap();
+                let page: Vec<Uuid> = first.rows.iter().map(|s| s.session.id).collect();
+                let cut = usize::try_from(limit).unwrap();
+                assert_eq!(page, order[..cut], "{values:?} {descending}");
+                set_trashed(&catalog, order[cut - 1], true).await;
+                let resume = SessionBrowseQuery { after: first.next, ..query };
+                let (rest, _) = walk_pages(&catalog, &resume).await;
+                assert_eq!(rest, order[cut..], "{values:?} descending {descending}");
+            }
+        }
+    }
+
+    /// A cursor of another key shape, or the r7 cut form, is refused.
+    #[tokio::test]
+    async fn a_cursor_of_another_shape_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 3).await;
+        let query = SessionBrowseQuery { sort: filter_sort(), limit: 1, ..Default::default() };
+        let cursor = catalog.sessions_browse(&query).await.unwrap().next.unwrap();
+        let descending = SessionSort { descending: true, ..filter_sort() };
+        let other =
+            SessionBrowseQuery { sort: descending, after: Some(cursor.clone()), ..query.clone() };
+        assert!(catalog.sessions_browse(&other).await.is_err(), "another sort's cursor");
+        let cut = format!("{}{}", cursor.trim_end_matches('}'), ",\"h\":\"00\"}");
+        let cut = SessionBrowseQuery { after: Some(cut), ..query };
+        assert!(catalog.sessions_browse(&cut).await.is_err(), "the r7 cut form");
     }
 
     proptest::proptest! {
@@ -1738,9 +1956,8 @@ mod tests {
                 let sort = SessionSort { column, descending };
                 let query = SessionBrowseQuery { sort, group, limit, ..Default::default() };
                 let (read, pages) = walk_pages(&catalog, &query).await;
-                for (rows, bytes, cursor) in pages {
+                for (rows, bytes, _) in pages {
                     assert!(rows == 1 || bytes <= crate::MAX_REPLY_BYTES, "{rows} rows, {bytes} bytes");
-                    assert!(cursor <= MAX_CURSOR_BYTES, "a {cursor} byte cursor");
                 }
                 let singly = SessionBrowseQuery { limit: 1, ..query };
                 let (control, _) = walk_pages(&catalog, &singly).await;
