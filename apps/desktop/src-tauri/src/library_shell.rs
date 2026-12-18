@@ -297,6 +297,7 @@ macro_rules! library_commands {
             crate::commands::calibration_inputs::calibration_custody_facts,
             crate::commands::session_calibration::calibration_needs,
             crate::commands::session_calibration::calibration_reassign,
+            crate::commands::session_calibration::calibration_unassign,
             crate::commands::session_calibration::calibration_confirm,
             crate::commands::session_calibration::calibration_decline,
             crate::commands::session_calibration::calibration_hide_master,
@@ -315,6 +316,7 @@ macro_rules! library_commands {
             crate::commands::calibration_process::calibration_raws_retirement,
             // frame-type suggestion (053)
             crate::commands::frame_type_suggestion::suggest_frame_type,
+            crate::commands::frame_type_suggestion::apply_frame_type_suggestion,
             // profiles
             crate::commands::profiles::prepare_profiles,
             crate::commands::profiles::prepare_profile_create,

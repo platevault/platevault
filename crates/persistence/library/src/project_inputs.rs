@@ -1447,6 +1447,7 @@ pub async fn read_desired(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
                 .transpose()?,
             position: u32::try_from(group.try_get::<i64, _>("position")?)
                 .map_err(|_| LibraryError::PersistenceFailure("corrupt group position".into()))?,
+            subject_ids: Vec::new(),
         });
     }
     let mut sessions = Vec::new();
@@ -1468,6 +1469,13 @@ pub async fn read_desired(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
             calibration_generation: revision(member.try_get("calibration_generation")?)?,
             added_at: member.try_get("added_at")?,
         });
+    }
+    for member in &sessions {
+        if let Some(group) = groups.iter_mut().find(|group| group.id == member.group_id) {
+            if !group.subject_ids.contains(&member.target_id) {
+                group.subject_ids.push(member.target_id);
+            }
+        }
     }
     let captures = read_captures(conn, id).await?.into_values().flatten().collect();
     Ok(ProjectDesired {
