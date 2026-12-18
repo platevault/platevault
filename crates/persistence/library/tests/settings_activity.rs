@@ -11,10 +11,11 @@ mod support;
 
 use persistence_library::{
     Catalog, NamingChange, SettingsAttempt, SettingsOutcome, LOOKUP_PROVIDER_ID,
+    REMINDER_LEAD_TIME_ID, WORKFLOW_SETTINGS_ID,
 };
 use platevault_model::{
     ActivityActor, ActivityChange, ActivityKind, ActivityRetry, ActivitySubject, LibraryError,
-    LookupSettings, NamingFrameType, OperationStatus,
+    LookupSettings, NamingFrameType, OperationStatus, WorkflowSettings,
 };
 use serde_json::json;
 use support::Fixture;
@@ -410,6 +411,121 @@ async fn an_old_edit_sharing_a_refusals_id_is_kept_under_a_new_id() {
         "2026-01-02T00:00:00Z".into(),
     );
     assert_eq!(edit, &expected);
+}
+
+fn workflow_attempt() -> SettingsAttempt {
+    SettingsAttempt {
+        action: "workflow_settings_save".into(),
+        subject_id: Some(WORKFLOW_SETTINGS_ID),
+        label: "Workflow settings".into(),
+        retry: None,
+    }
+}
+
+/// One workflow settings save is one edit holding the whole document before
+/// and after it, written in the save's transaction; an edit that cannot be
+/// recorded is not saved, and a save that changes nothing records nothing.
+#[tokio::test]
+async fn a_workflow_settings_save_is_one_edit_in_its_own_transaction() {
+    use sqlx::{Connection, Executor};
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let default = WorkflowSettings::default();
+    let mut changed = default.clone();
+    changed.calibration.keep_raw_frames = !default.calibration.keep_raw_frames;
+    let mut raw = sqlx::sqlite::SqliteConnection::connect(&format!("sqlite://{}", fx.db.display()))
+        .await
+        .unwrap();
+    raw.execute(
+        "CREATE TRIGGER refuse_edit BEFORE INSERT ON activity_records \
+         WHEN NEW.kind = 'settings_edit' \
+         BEGIN SELECT RAISE(ABORT, 'audit refused'); END",
+    )
+    .await
+    .unwrap();
+
+    let error = catalog
+        .save_workflow_settings_recorded(0, &changed, &workflow_attempt())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, LibraryError::PersistenceFailure(_)), "{error:?}");
+    assert_eq!(catalog.workflow_settings().await.unwrap(), (default.clone(), 0));
+    assert_eq!(catalog.activity_operations(None, 0, 10).await.unwrap(), []);
+
+    raw.execute("DROP TRIGGER refuse_edit").await.unwrap();
+    let (revision, row) =
+        catalog.save_workflow_settings_recorded(0, &changed, &workflow_attempt()).await.unwrap();
+    assert_eq!(revision, 1);
+    let row = row.unwrap();
+    let change =
+        ActivityChange { before: json!(default).to_string(), after: json!(changed).to_string() };
+    assert_eq!(row.change, Some(change));
+    assert_eq!(row.action.as_deref(), Some("workflow_settings_save"));
+    assert_eq!(catalog.activity_operations(None, 0, 10).await.unwrap(), vec![row]);
+
+    // The same value again moves the revision and records nothing.
+    let (revision, row) =
+        catalog.save_workflow_settings_recorded(1, &changed, &workflow_attempt()).await.unwrap();
+    assert_eq!((revision, row), (2, None));
+    assert_eq!(catalog.activity_operations(None, 0, 10).await.unwrap().len(), 1);
+}
+
+/// A save that conflicts or is invalid is stored nowhere and records no edit.
+#[tokio::test]
+async fn a_stale_or_invalid_workflow_settings_save_records_no_edit() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut changed = WorkflowSettings::default();
+    changed.calibration.keep_raw_frames = true;
+    let stale = catalog
+        .save_workflow_settings_recorded(5, &changed, &workflow_attempt())
+        .await
+        .unwrap_err();
+    assert!(matches!(stale, LibraryError::Conflict { .. }), "{stale:?}");
+    let mut invalid = changed.clone();
+    invalid.calibration.old_master_after_days = 0;
+    let refused = catalog
+        .save_workflow_settings_recorded(0, &invalid, &workflow_attempt())
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, LibraryError::InvalidField { .. }), "{refused:?}");
+    assert_eq!(catalog.workflow_settings().await.unwrap().1, 0);
+    assert_eq!(catalog.activity_operations(None, 0, 10).await.unwrap(), []);
+}
+
+fn lead_attempt() -> SettingsAttempt {
+    SettingsAttempt {
+        action: "planning_save_reminder_lead_time".into(),
+        subject_id: Some(REMINDER_LEAD_TIME_ID),
+        label: "Reminder lead time".into(),
+        retry: None,
+    }
+}
+
+/// A reminder lead time save is one edit with the minutes before and after;
+/// a refused one (stale revision, out of range) and an unchanged one are none.
+#[tokio::test]
+async fn a_reminder_lead_time_save_is_one_edit_and_a_refused_one_is_none() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let (saved, row) =
+        catalog.save_reminder_lead_time_recorded(0, 90, &lead_attempt()).await.unwrap();
+    assert_eq!((saved.lead_minutes, saved.revision), (90, 1));
+    let row = row.unwrap();
+    let change = ActivityChange {
+        before: json!({ "leadMinutes": 720 }).to_string(),
+        after: json!({ "leadMinutes": 90 }).to_string(),
+    };
+    assert_eq!(row.change, Some(change));
+
+    let stale = catalog.save_reminder_lead_time_recorded(0, 60, &lead_attempt()).await;
+    assert!(matches!(stale, Err(LibraryError::Conflict { .. })), "{stale:?}");
+    let short = catalog.save_reminder_lead_time_recorded(1, 30, &lead_attempt()).await;
+    assert!(matches!(short, Err(LibraryError::InvalidField { .. })), "{short:?}");
+    let (saved, unchanged) =
+        catalog.save_reminder_lead_time_recorded(1, 90, &lead_attempt()).await.unwrap();
+    assert_eq!((saved.revision, unchanged), (2, None));
+    assert_eq!(catalog.activity_operations(None, 0, 10).await.unwrap(), vec![row]);
 }
 
 /// Every Activity store row names its actor (FR-133, J13 S6): a catalog whose

@@ -21,10 +21,11 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Eye, FolderPlus, LayoutGrid, Pencil, Plus, Scissors, Trash2 } from "lucide-react"
 import { Fragment, type ReactNode, useRef, useState } from "react"
-import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion } from "@/api/ipc"
+import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type SessionSummary } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
+import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { DataTable } from "@/components/app/data-table"
@@ -84,6 +85,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
   const { rigName, rigKnown } = useRigNames([...(record.state === "ready" ? record.project.rigIds : []), ...groups.map((g) => g.rigId), ...suggestions.map((s) => s.rigId)])
   const sessions = useSessionSummaries([...members.map((s) => s.sessionId), ...suggestions.map((s) => s.sessionId)])
   const sessionName = (id: string) => labelOf(m, sessions, id)
+  const sessionSummary = (id: string) => sessions.get(id)
   const groupName = (id: string) => groups.find((g) => g.id === id)?.name ?? m.project_group_missing()
   const subjectName = (subjectId: string): string => {
     if (record.state === "ready") {
@@ -128,7 +130,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
       />
     ))
   )
-  const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, rigKnown, sessionName, groupName, writes, open: setDialog, liveQuality }
+  const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, rigKnown, sessionName, sessionSummary, groupName, writes, open: setDialog, liveQuality }
 
   const sections: DetailSection[] = [
     goalsSection(ctx, progress.data?.goals ?? [], subjectName, progressNotes, Boolean(progress.error)),
@@ -245,6 +247,8 @@ interface SectionContext {
   /** Whether the rig's saved name has been read: only then may it go into a group name. */
   rigKnown: (rigId: string) => boolean
   sessionName: (sessionId: string) => string
+  /** The session's Library summary, or undefined while it is unread. */
+  sessionSummary: (sessionId: string) => SessionSummary | undefined
   groupName: (groupId: string) => string
   writes: Writes
   open: (dialog: Dialog) => void
@@ -378,6 +382,7 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
       sortValue: (r) => r.count.included,
       align: "right",
     },
+    { id: "duplicates", header: m.sessions_column_duplicates(), align: "right", sortValue: (r) => ctx.sessionSummary(r.member.sessionId)?.duplicates?.copies ?? null, cell: (r) => { const s = ctx.sessionSummary(r.member.sessionId); return s ? <DuplicatesBadge summary={s} /> : "–" } },
     { id: "status", header: m.dialog_col_status(), static: true, cell: (r) => <HeldStatusCell member={r.member} captures={r.captures} /> },
     { id: "added", header: m.project_pending_added(), cell: (r) => formatDateTime(r.member.addedAt), sortValue: (r) => r.member.addedAt },
   ]
@@ -501,6 +506,7 @@ function suggestionsSection(ctx: SectionContext, suggestions: ProjectSuggestion[
     { id: "session", header: m.project_col_session(), cell: (s) => ctx.sessionName(s.sessionId), sortValue: (s) => ctx.sessionName(s.sessionId), rowHeader: true, truncate: true },
     { id: "subject", header: m.project_col_subject(), cell: (s) => subjectName(s.subjectId), sortValue: (s) => subjectName(s.subjectId), truncate: true },
     { id: "rig", header: m.project_col_rig(), cell: (s) => ctx.rigName(s.rigId), sortValue: (s) => ctx.rigName(s.rigId), truncate: true },
+    { id: "duplicates", header: m.sessions_column_duplicates(), align: "right", sortValue: (s) => ctx.sessionSummary(s.sessionId)?.duplicates?.copies ?? null, cell: (s) => { const summary = ctx.sessionSummary(s.sessionId); return summary ? <DuplicatesBadge summary={summary} /> : "–" } },
     { id: "status", header: m.dialog_col_status(), cell: (s) => admissionText(m, s), sortValue: (s) => s.blockers.length, truncate: true },
   ]
   const rowActions = (s: ProjectSuggestion): MenuItem[] => {

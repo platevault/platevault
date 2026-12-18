@@ -26,23 +26,28 @@ impl Catalog {
         input.validate()?;
         let id = Uuid::new_v4();
         let at = now()?;
-        write_txn!(self, |conn| {
-            refuse_duplicate(conn, id, input).await?;
-            sqlx::query(
-                "INSERT INTO profiles (id, name, kind, executable, args, capability_evidence, \
+        audited_write!(
+            self,
+            &crate::settings_audit::PROFILES,
+            crate::settings_audit::profiles_snapshot,
+            |conn| {
+                refuse_duplicate(conn, id, input).await?;
+                sqlx::query(
+                    "INSERT INTO profiles (id, name, kind, executable, args, capability_evidence, \
                  revision, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7)",
-            )
-            .bind(id.to_string())
-            .bind(input.name.trim())
-            .bind(to_text(&input.kind)?)
-            .bind(input.executable.as_ref().map(to_json).transpose()?)
-            .bind(to_json(&input.args)?)
-            .bind(to_json(&input.capability_evidence)?)
-            .bind(&at)
-            .execute(&mut *conn)
-            .await?;
-            load_profile(conn, id).await
-        })
+                )
+                .bind(id.to_string())
+                .bind(input.name.trim())
+                .bind(to_text(&input.kind)?)
+                .bind(input.executable.as_ref().map(to_json).transpose()?)
+                .bind(to_json(&input.args)?)
+                .bind(to_json(&input.capability_evidence)?)
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+                load_profile(conn, id).await
+            }
+        )
     }
 
     /// Replace a profile at `expected`. A Project keeps naming the profile by
@@ -59,36 +64,41 @@ impl Catalog {
     ) -> Result<Profile> {
         input.validate()?;
         let at = now()?;
-        write_txn!(self, |conn| {
-            let current = load_profile(conn, id).await?;
-            require_revision(id, current.revision, expected)?;
-            refuse_duplicate(conn, id, input).await?;
-            // The input proof qualifies the launch it was observed on: another
-            // executable or other arguments keep none of the old Input proofs.
-            // Only a proof this update adds is evidence for the new launch;
-            // removing proofs or relabelling the behaviour observes nothing.
-            let launch_changed =
-                current.executable != input.executable || current.args != input.args;
-            let evidence = if launch_changed {
-                renewed_for_launch(&current.capability_evidence, &input.capability_evidence)
-            } else {
-                input.capability_evidence.clone()
-            };
-            sqlx::query(
-                "UPDATE profiles SET name = ?2, kind = ?3, executable = ?4, args = ?5, \
+        audited_write!(
+            self,
+            &crate::settings_audit::PROFILES,
+            crate::settings_audit::profiles_snapshot,
+            |conn| {
+                let current = load_profile(conn, id).await?;
+                require_revision(id, current.revision, expected)?;
+                refuse_duplicate(conn, id, input).await?;
+                // The input proof qualifies the launch it was observed on: another
+                // executable or other arguments keep none of the old Input proofs.
+                // Only a proof this update adds is evidence for the new launch;
+                // removing proofs or relabelling the behaviour observes nothing.
+                let launch_changed =
+                    current.executable != input.executable || current.args != input.args;
+                let evidence = if launch_changed {
+                    renewed_for_launch(&current.capability_evidence, &input.capability_evidence)
+                } else {
+                    input.capability_evidence.clone()
+                };
+                sqlx::query(
+                    "UPDATE profiles SET name = ?2, kind = ?3, executable = ?4, args = ?5, \
                  capability_evidence = ?6, revision = revision + 1, updated_at = ?7 WHERE id = ?1",
-            )
-            .bind(id.to_string())
-            .bind(input.name.trim())
-            .bind(to_text(&input.kind)?)
-            .bind(input.executable.as_ref().map(to_json).transpose()?)
-            .bind(to_json(&input.args)?)
-            .bind(to_json(&evidence)?)
-            .bind(&at)
-            .execute(&mut *conn)
-            .await?;
-            load_profile(conn, id).await
-        })
+                )
+                .bind(id.to_string())
+                .bind(input.name.trim())
+                .bind(to_text(&input.kind)?)
+                .bind(input.executable.as_ref().map(to_json).transpose()?)
+                .bind(to_json(&input.args)?)
+                .bind(to_json(&evidence)?)
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+                load_profile(conn, id).await
+            }
+        )
     }
 
     /// Delete a profile no Project names (PREP-FR-02).
@@ -98,27 +108,32 @@ impl Catalog {
     /// `InvalidInput` on field `profile` while a Project's View still opens
     /// in it.
     pub async fn delete_profile(&self, id: Uuid, expected: Revision) -> Result<()> {
-        write_txn!(self, |conn| {
-            let current = load_profile(conn, id).await?;
-            require_revision(id, current.revision, expected)?;
-            let used: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM projects WHERE profile_id = ?1")
+        audited_write!(
+            self,
+            &crate::settings_audit::PROFILES,
+            crate::settings_audit::profiles_snapshot,
+            |conn| {
+                let current = load_profile(conn, id).await?;
+                require_revision(id, current.revision, expected)?;
+                let used: i64 =
+                    sqlx::query_scalar("SELECT count(*) FROM projects WHERE profile_id = ?1")
+                        .bind(id.to_string())
+                        .fetch_one(&mut *conn)
+                        .await?;
+                if used > 0 {
+                    return Err(LibraryError::invalid_field(
+                        "profile",
+                        format!("{used} Project(s) still open their View in {}", current.name),
+                    )
+                    .concerning(id));
+                }
+                sqlx::query("DELETE FROM profiles WHERE id = ?1")
                     .bind(id.to_string())
-                    .fetch_one(&mut *conn)
+                    .execute(&mut *conn)
                     .await?;
-            if used > 0 {
-                return Err(LibraryError::invalid_field(
-                    "profile",
-                    format!("{used} Project(s) still open their View in {}", current.name),
-                )
-                .concerning(id));
+                Ok(())
             }
-            sqlx::query("DELETE FROM profiles WHERE id = ?1")
-                .bind(id.to_string())
-                .execute(&mut *conn)
-                .await?;
-            Ok(())
-        })
+        )
     }
 
     /// # Errors
