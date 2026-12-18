@@ -721,14 +721,15 @@ fn mac_share(
 /// keeps file IDs. Apple's `statshares.c` prints a JSON array with one object
 /// per share, so one mount lists exactly one; the share name is a string value
 /// and can never be read as an attribute. macOS 13 and later (`SMBClient` 382+)
-/// always write `FILE_IDS_SUPPORTED` as a JSON boolean, beside other booleans.
-/// macOS 12 (`SMBClient` 286/287) writes `USER_ID` as a decimal string, each
-/// capability as the string `"TRUE"`, omits it when unset, and writes no
-/// boolean at all: only in that complete shape (string `USER_ID`, no boolean)
-/// is a missing key a definite "no". Anything else is an error, never a "no":
-/// output that is not one JSON array, no share (the share could not be read),
-/// more than one share, an object without its `share_name` and `SMB_VERSION`,
-/// a missing key beside booleans, or any other value or mix of the two shapes.
+/// always write `USER_ID` as a number and `FILE_IDS_SUPPORTED` as a JSON
+/// boolean. macOS 12 (`SMBClient` 286/287) writes `USER_ID` as a decimal string,
+/// each capability as the string `"TRUE"`, omits it when unset, and writes no
+/// boolean at all. The era comes from the whole object first, then the value
+/// must have that era's type: macOS 12 `"TRUE"` is yes and absent is no; macOS
+/// 13+ requires a boolean. Anything else is an error, never a "no": output that
+/// is not one JSON array, no share (the share could not be read), more than one
+/// share, an object without its `share_name` and `SMB_VERSION`, an unknown or
+/// mixed era, or a value of the wrong type for its era.
 #[cfg(any(target_os = "macos", test))]
 fn smb_file_ids(listing: &str) -> Result<bool, String> {
     use serde_json::Value;
@@ -750,19 +751,21 @@ fn smb_file_ids(listing: &str) -> Result<bool, String> {
     {
         return Err("smbutil statshares listed a share without its name and SMB version".into());
     }
-    // macOS 12 (`SMBClient` 286/287) writes `USER_ID` as a decimal string and
-    // every capability as the string "TRUE", never a boolean. macOS 13+ writes
-    // `USER_ID` as a number. The string `USER_ID` with no boolean anywhere is the
-    // positive evidence of a complete macOS 12 listing; an object that is
-    // missing it, or has a number there, is modern, partial or unknown.
-    let monterey = share.get("USER_ID").is_some_and(Value::is_string)
-        && !share.values().any(Value::is_boolean);
-    match (share.get(KEY), monterey) {
-        (Some(Value::Bool(supported)), _) => Ok(*supported),
-        (Some(Value::String(value)), true) if value == "TRUE" => Ok(true),
-        (None, true) => Ok(false),
-        (None, false) => Err(format!("smbutil statshares has no {KEY}")),
-        (Some(_), _) => Err(format!("smbutil statshares {KEY} is not true or false")),
+    // One rule: classify the era from the whole object, then require that era's
+    // value type. macOS 12 (`SMBClient` 286/287) writes `USER_ID` as a decimal
+    // string and every capability as the string "TRUE", never a boolean. macOS
+    // 13+ writes `USER_ID` as a number and the capability as a boolean. Any
+    // other shape, including a string `USER_ID` beside a boolean, is unknown.
+    let monterey = match share.get("USER_ID") {
+        Some(Value::String(_)) if !share.values().any(Value::is_boolean) => true,
+        Some(Value::Number(_)) => false,
+        _ => return Err("smbutil statshares listed a share of no known macOS format".into()),
+    };
+    match (monterey, share.get(KEY)) {
+        (true, Some(Value::String(value))) if value == "TRUE" => Ok(true),
+        (true, None) => Ok(false),
+        (false, Some(Value::Bool(supported))) => Ok(*supported),
+        _ => Err(format!("smbutil statshares {KEY} is not valid for its macOS format")),
     }
 }
 
@@ -1448,7 +1451,8 @@ mod tests {
     fn smb_servers_qualify_folders_only_when_they_report_file_ids() {
         // Apple's exact layout: NSJSONSerialization pretty-printed, sorted.
         let apple = "[\n  {\n    \"FILE_IDS_SUPPORTED\" : true,\n    \"SERVER_NAME\" : \"nas.local\",\n    \
-                     \"SMB_VERSION\" : \"SMB_3.1.1\",\n    \"share_name\" : \"Captures\"\n  }\n]";
+                     \"SMB_VERSION\" : \"SMB_3.1.1\",\n    \"USER_ID\" : 501,\n    \
+                     \"share_name\" : \"Captures\"\n  }\n]";
         assert_eq!(smb_file_ids(apple), Ok(true));
         assert_eq!(smb_file_ids(&apple.replace("true", "false")), Ok(false));
         let yes = listing(&[modern_share("Captures", Some(true.into()))]);
@@ -1546,6 +1550,63 @@ mod tests {
             let modern = listing(&[modern_share("Captures", Some(supported.into()))]);
             assert_eq!(smb_file_ids(&modern), Ok(supported));
         }
+    }
+
+    #[test]
+    fn the_era_decides_which_file_id_value_is_valid() {
+        use serde_json::{json, Value};
+        // (value form, macOS 12 result, macOS 13+ result); None is absent.
+        let forms = [
+            ("bool true", Some(json!(true)), Err(()), Ok(true)),
+            ("bool false", Some(json!(false)), Err(()), Ok(false)),
+            ("\"TRUE\"", Some(json!("TRUE")), Ok(true), Err(())),
+            ("other string", Some(json!("FALSE")), Err(()), Err(())),
+            ("absent", None, Ok(false), Err(())),
+            ("null", Some(Value::Null), Err(()), Err(())),
+            ("number", Some(json!(1)), Err(()), Err(())),
+            ("padded string", Some(json!(" TRUE ")), Err(()), Err(())),
+        ];
+        for (form, value, monterey, modern) in forms {
+            for (era, user_id, want) in
+                [("macOS 12", json!("501"), monterey), ("macOS 13+", json!(501), modern)]
+            {
+                let mut share = json!({
+                    "share_name": "Captures",
+                    "SMB_VERSION": "SMB_3.1.1",
+                    "USER_ID": user_id,
+                });
+                if let Some(value) = value.clone() {
+                    share["FILE_IDS_SUPPORTED"] = value;
+                }
+                let got = smb_file_ids(&listing(&[share])).map_err(|_| ());
+                assert_eq!(got, want, "{era} with {form}");
+            }
+        }
+        // No era at all, or a USER_ID of another type, is never a yes or a no.
+        for user_id in [None, Some(json!(null)), Some(json!(true)), Some(json!([501]))] {
+            for value in [None, Some(json!(true)), Some(json!(false)), Some(json!("TRUE"))] {
+                let mut share = json!({"share_name": "Captures", "SMB_VERSION": "SMB_3.1.1"});
+                if let Some(user_id) = user_id.clone() {
+                    share["USER_ID"] = user_id;
+                }
+                if let Some(value) = value {
+                    share["FILE_IDS_SUPPORTED"] = value;
+                }
+                assert!(smb_file_ids(&listing(&[share.clone()])).is_err(), "{share}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_boolean_never_skips_the_era_check() {
+        // r4: a string USER_ID beside a boolean mixes both formats, and a
+        // boolean with no USER_ID has no era.
+        let mut mixed = macos12_share("Captures", false);
+        mixed["FILE_IDS_SUPPORTED"] = true.into();
+        assert!(smb_file_ids(&listing(&[mixed])).is_err());
+        let partial =
+            r#"[{"share_name":"Captures","SMB_VERSION":"SMB_3.1.1","FILE_IDS_SUPPORTED":false}]"#;
+        assert!(smb_file_ids(partial).is_err());
     }
 
     #[test]
