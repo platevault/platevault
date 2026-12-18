@@ -179,6 +179,18 @@ pub(super) mod test_hook {
         BeforeWrite,
         /// Recovery committed, owner entry not yet dropped.
         AfterCommit,
+        /// `skip_plan_item`: reservation made, skip row not yet written.
+        SkipReserved,
+        /// `retry_plan_item`: item state checked `failed`, nothing else read.
+        RetryChecked,
+        /// `retry_plan_item`: item read `failed`, retry UPDATE not yet run.
+        RetryRead,
+        /// `retry_plan_item`: the close barrier held and the queue seen open,
+        /// the retry UPDATE not yet run.
+        RetryOpen,
+        /// `retry_plan_item`: the `retry_queued` event committed, the id not
+        /// yet pushed to the in-memory queue.
+        RetryQueued,
     }
 
     type Key = (String, Stage);
@@ -232,6 +244,14 @@ pub(super) mod test_hook {
 
         pub(in crate::plan_apply) fn release(&self) {
             self.hold.release.add_permits(1);
+        }
+
+        /// Stop holding new arrivals; a caller already held stays held until
+        /// `release`.
+        pub(in crate::plan_apply) fn disarm(&self) {
+            if let Some(map) = HOLDS.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+                map.remove(&self.key);
+            }
         }
     }
 

@@ -63,6 +63,7 @@ function admission(readiness: Readiness) {
     intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed, rigId: rigConfirmed ? "rig-1" : null, reviewFinished: readiness === "ready", unreviewedFrames: 0, changedFrames: 0 },
     calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
     health: { bias: "intact", dark: "intact", flat: "intact" },
+    offline: [],
     blockers: readiness === "ready" ? [] : [{ blocker: "not_ready", readiness }],
   }
 }
@@ -135,14 +136,17 @@ describe("session intake with the registered review", () => {
     expect(screen.getByRole("button", { name: finish })).toHaveAccessibleDescription(`${finish} · ${reason}`)
   })
 
-  // LIB-FR-20, PIX-FR-18, LIB-AC-22: a Ready session's review stays open to marks.
-  it("keeps a Ready session's Review editable: P marks, and no step is locked", async () => {
+  // LIB-FR-20, PIX-FR-18, LIB-AC-22: a Ready session's review is read-only until Reopen review; no step is locked.
+  it("keeps a Ready session's Review read-only: P sends no mark, and no step is locked", async () => {
     const review = reviewHost({ marked: 6 })
     installHost(review, () => "ready")
     openReviewStep()
     await waitFor(() => expect(caption()).toContain(frameName(1)), { timeout: TEST_MS })
     press("p")
-    await waitFor(() => expect(commandsSent(review, "pix_session_review_mark")).toHaveLength(1), { timeout: TEST_MS })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    })
+    expect(commandsSent(review, "pix_session_review_mark")).toEqual([])
     expect(document.querySelector("[data-step-locked]")).toBeNull()
   })
 
@@ -168,5 +172,25 @@ describe("session intake with the registered review", () => {
     await waitFor(() => expect(finish).not.toHaveAttribute("aria-describedby"), { timeout: TEST_MS })
     press("Enter", { mod: true })
     await waitFor(() => expect(commandsSent(review, "pix_finish_review")).toHaveLength(1), { timeout: TEST_MS })
+  })
+
+  it("leaves the keys inside an Undo toast to the toast: K moves back from Review, and Escape on Undo closes the toast with the selection kept", async () => {
+    const review = reviewHost({ marked: 6 })
+    installHost(review, () => "needs_review")
+    openReviewStep()
+    await waitFor(() => expect(caption()).toContain(frameName(1)), { timeout: TEST_MS })
+    press("u")
+    const undo = await screen.findByRole("button", { name: m.wrapup_undo() }, { timeout: TEST_MS })
+    await waitFor(() => expect(caption()).toContain(frameName(2)), { timeout: TEST_MS })
+    // A visible toast does not own Review's keys.
+    press("k")
+    await waitFor(() => expect(caption()).toContain(frameName(1)), { timeout: TEST_MS })
+    press("a", { mod: true })
+    await waitFor(() => expect(document.body).toHaveTextContent(m.status_bar_selected({ count: 6 })), { timeout: TEST_MS })
+    // A key pressed on the toast's own Undo is the toast's.
+    act(() => undo.focus())
+    press("Escape")
+    await waitFor(() => expect(undo).not.toBeInTheDocument(), { timeout: TEST_MS })
+    expect(document.body).toHaveTextContent(m.status_bar_selected({ count: 6 }))
   })
 })

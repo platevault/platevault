@@ -21,7 +21,18 @@ import { Fragment, type ReactNode, useId } from "react"
 import { createPortal } from "react-dom"
 import { useMessages } from "@/app/preferences"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { InfoTip } from "@/components/ui/info-tip"
 import { cn } from "@/lib/utils"
+
+/** A settings label or value with its InfoTip (hover only) beside it: the read view's counterpart of a row's `tip`. */
+export function TipText({ text, tip, label }: { text: string; tip: string; label?: string }) {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      {text}
+      <InfoTip tip={tip} label={label ?? text} />
+    </span>
+  )
+}
 
 // A ::before pseudo-element widens the hit area to 24 px square (its inset counts from inside the border)
 // without moving the glyph or its neighbours.

@@ -5,6 +5,7 @@ pub mod actors;
 pub mod calibration_sessions;
 pub mod change_sequence;
 pub mod equipment_resolution;
+pub mod matching_settings_writes;
 pub mod materialization;
 pub mod metadata_resolution;
 pub mod result_snapshots;

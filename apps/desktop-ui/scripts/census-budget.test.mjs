@@ -1,4 +1,7 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
 import { checkBudget, checkFixture, checkHomeCards, checkHomeRow, checkTargetRows, checkHost, checkRoute, homeRows, homeSpans, LOAD_FAILURES } from "./census.mjs"
 describe("census route budgets", () => {
@@ -100,6 +103,14 @@ describe("census route budgets", () => {
     const expected = { btn: 1, dt: 1 }
     assert.deepEqual(checkFixture({ btn: 1, dt: 1, raw: 0 }, expected), [])
     assert.deepEqual(checkFixture({ btn: 2, dt: 1 }, expected), ["fixture btn=2 expected 1"])
+  })
+
+  it("pins the fixture's table counts to main's dt=1, raw=0 and marks the fixture table", () => {
+    const dir = dirname(fileURLToPath(import.meta.url))
+    const { expected } = JSON.parse(readFileSync(join(dir, "census-budget-baseline.json"), "utf8")).fixture
+    assert.equal(expected.dt, 1)
+    assert.equal(expected.raw, 0)
+    assert.match(readFileSync(join(dir, "census-fixture.tsx"), "utf8"), /createElement\("table", \{ "data-datatable": "" \}/)
   })
 })
 describe("census mock host", () => {

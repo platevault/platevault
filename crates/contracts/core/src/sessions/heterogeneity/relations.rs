@@ -1003,6 +1003,8 @@ pub struct ManualRelationCreateRequest {
     pub proposed_lineage: Option<BoundedList<ProposedLineage, 500>>,
     pub target_scope: ManualTargetScope,
     pub evidence: RelationEvidence,
+    /// The `MatchingSettings.revision` the caller measured `evidence` under.
+    pub expected_matching_settings_revision: u64,
     pub review_reason: NonBlankSafeText,
     pub mutation_context: MutationContext,
 }
@@ -1076,6 +1078,7 @@ struct ManualRelationCreateWire {
     proposed_lineage: Option<BoundedList<ProposedLineage, 500>>,
     target_scope: ManualTargetScope,
     evidence: RelationEvidence,
+    expected_matching_settings_revision: u64,
     review_reason: NonBlankSafeText,
     mutation_context: MutationContext,
 }
@@ -1095,6 +1098,7 @@ impl<'de> Deserialize<'de> for ManualRelationCreateRequest {
             proposed_lineage: wire.proposed_lineage,
             target_scope: wire.target_scope,
             evidence: wire.evidence,
+            expected_matching_settings_revision: wire.expected_matching_settings_revision,
             review_reason: wire.review_reason,
             mutation_context: wire.mutation_context,
         };
@@ -1137,6 +1141,14 @@ pub struct ProposalRejectRequest {
     pub expected_proposal_revision: u64,
     pub rejection_reason: NonBlankSafeText,
     pub mutation_context: MutationContext,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalRejectResponse {
+    pub proposal: RelationProposal,
+    pub suppression_fingerprint: Digest,
+    pub audit_id: CanonicalId,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
@@ -1305,6 +1317,11 @@ pub struct MosaicEdgeItem {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(transparent)]
 pub struct PanelGroupListPage(pub Page<PanelGroupRevision>);
+
+/// Page of `relation_proposal.list`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(transparent)]
+pub struct RelationProposalPage(pub Page<RelationProposal>);
 
 /// Page of `panel_group.membership.list`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]

@@ -4,12 +4,13 @@
 
 **Created**: 2026-07-21
 
-**Status**: Partial. US1, US3, and US4 shipped. US2 is not built: the 15 Tauri
-commands invoked from
-`apps/desktop/src/features/sessions/sessionsGroupsIpc.ts` (`panel_group_*`,
-`mosaic_*`, `relation_proposal_*`, `matching_settings_*`) have no backend
-handlers. Each name appears in that one TypeScript file and nowhere else in
-`apps/`, `crates/`, or `packages/`.
+**Status**: Partial. US1, US3, and US4 shipped. US2 has all 15 Tauri commands
+that `apps/desktop/src/features/sessions/sessionsGroupsIpc.ts` invokes
+registered. Not built: the mosaic relation kinds (manual creation refuses
+`proposedEdges`), and acceptance of anything but a `same_target`
+`panel_add` or `panel_replace` (no split, merge, mosaic or cross-target
+acceptance); `relation_proposal.correct` and the other proposal child lists
+have no handler. No process creates automatic proposals yet.
 
 **Input**: Product-owner decisions recorded in Bead `astro-plan-ic9h`: replace
 mutable, folder-led session accumulation with immutable ingestion sessions;

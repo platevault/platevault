@@ -98,6 +98,8 @@ function sampleValue(path: string, key: string): string {
   const enums: Record<string, string> = {
     sheet: "import",
     issues: "with-issues",
+    severity: "warning",
+    library: "1",
     new: "open",
     duplicate: "open",
     apply: "open",

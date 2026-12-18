@@ -51,7 +51,7 @@ After import, the user resolves Target and rig associations, reviews new session
 - **Do:** Open Home and read its Pending work section.
 - **Expect:** Home's Pending work section includes one session needing a Target, `4 Oct Ha`, with `OBJECT NGC7000` shown only as a label. It also lists sessions not held by a Project. Home has no Sessions summary box or Ready to add group.
 - **Expect (negative):** `4 Oct Ha` is not offered `Confirm NGC 7000` or any other Target suggested from its OBJECT. Home shows no issues strip or top line.
-- **Trace:** LIB-FR-17 · PRJ-FR-17, PRJ-FR-19 · D-W89, D-W96
+- **Trace:** LIB-FR-17 (primary) · PRJ-FR-17, PRJ-FR-19 · D-W89, D-W96
 
 ### S3 — Confirm a Target and rig for the Unclassified session {#S3}
 
@@ -87,7 +87,7 @@ After import, the user resolves Target and rig associations, reviews new session
   - Pressing P on the 32 frames selected with ⌘A opens the bulk confirmation `Mark 32 frames Usable?`. After confirming, the three X frames read Rejected and the rest read Picked, and the review counts 32 Picked, 3 Rejected and 0 Unreviewed. **Finish review** makes the session Ready.
   - The session detail reads 32 Usable and 3 Unusable frames, still 35 frames in all, and the session reads Ready.
 - **Expect (negative):** While the bulk confirmation is open, the 32 frames still read Unreviewed. The marks change library quality only. The 3 Unusable frames stay on disk: no file is written, moved, renamed or sent to the OS Trash (P5 still matches), and Sessions' Trashed filter still reads 0. No Project-only reject is offered. No Project membership changes because the session has not been added.
-- **Trace:** LIB-FR-20, LIB-FR-23 · PIX-FR-13, PIX-FR-14, PIX-FR-18, PIX-AC-20, PIX-AC-21 · D-W78, D-W79, D-W105, D-W118
+- **Trace:** LIB-FR-20 (primary), LIB-FR-23 · PIX-FR-13, PIX-FR-14, PIX-FR-18, PIX-AC-20, PIX-AC-21 · D-W78, D-W79, D-W105, D-W118
 
 ### S7 — Create a Project prefilled from a session {#S7}
 
@@ -99,7 +99,7 @@ After import, the user resolves Target and rig associations, reviews new session
   - The `2 Oct Ha` detail lists `NGC 7000 HOO` as a Project that holds the session.
   - Sessions' Not in any Project filter reads 9 and lists every light session except `2 Oct Ha`.
 - **Expect (negative):** Creating the Project adds no session automatically. No session's frames, marks or files change when the Project is created or the Ready session is added.
-- **Trace:** LIB-FR-17 · PRJ-FR-01, PRJ-FR-02, PRJ-FR-08, PRJ-FR-09, PRJ-FR-12 · D-W94, D-W96, D-W105
+- **Trace:** LIB-FR-17 (primary) · PRJ-FR-01, PRJ-FR-02, PRJ-FR-08, PRJ-FR-09, PRJ-FR-12 · D-W94, D-W96, D-W105
 
 ### S8 — Add the other-camera session and its rig {#S8}
 
@@ -111,21 +111,21 @@ After import, the user resolves Target and rig associations, reviews new session
   - The Project's rigs are `RedCat` and `Esprit`. It holds the sessions the user added, while matching Ready sessions it does not hold remain suggestions.
   - Not in any Project reads 8. The status bar's ℹ counter menu names `Sessions · 8`, which still opens Sessions filtered to Not in any Project.
 - **Expect (negative):** Adding a session changes no source file and never adds a subject unless the Project lacks that Target. The session joins only after the user chooses Add to Project.
-- **Trace:** LIB-FR-17 · PRJ-FR-02, PRJ-FR-08 · D-W59, D-W94, D-W96, D-W105
+- **Trace:** LIB-FR-17 (primary) · PRJ-FR-02, PRJ-FR-08 · D-W59, D-W94, D-W96, D-W105
 
 ### S9 — Finish intake review for `4 Oct Ha` {#S9}
 
 - **Do:** Open `4 Oct Ha`'s intake Review step from Sessions. Select all 12 frames with ⌘A, press P, confirm, then choose **Finish review**.
 - **Expect:** Review opens filtered to Unreviewed with 12 frames. P opens the bulk confirmation `Mark 12 frames Usable?`. After confirming, all 12 frames read Picked. **Finish review** makes the session Ready, and the Project suggests it because its confirmed Target and rig match and its calibration is settled.
 - **Expect (negative):** No frame reads Picked before the confirmation is accepted. No Project-only reject is offered, and the Ready session is not added to the Project automatically.
-- **Trace:** LIB-FR-20, LIB-FR-23 · PIX-FR-14, PIX-FR-18, PIX-AC-20, PIX-AC-21 · PRJ-FR-09 · D-W78, D-W79, D-W105, D-W118
+- **Trace:** LIB-FR-20 (primary), LIB-FR-23 · PIX-FR-14, PIX-FR-18, PIX-AC-20, PIX-AC-21 · PRJ-FR-09 · D-W78, D-W79, D-W105, D-W118
 
 ### S10 — Add the other Ready sessions explicitly {#S10}
 
 - **Do:** In Project `NGC 7000 HOO`'s Sessions step, choose **Add sessions…** and add `2 Oct OIII` and `4 Oct Ha`.
 - **Expect:** Both sessions are Ready, have settled calibration, and are offered in the Project's suggestions. After the user adds them, the Project holds the four explicitly added sessions and still lists other matching Ready sessions as suggestions. Not in any Project reads 6.
 - **Expect (negative):** Opening the suggestions adds no session. Sessions join only after the user adds them.
-- **Trace:** LIB-FR-20, LIB-FR-23 · PRJ-FR-08, PRJ-FR-09 · VSEL-FR-03 · D-W94, D-W96, D-W105
+- **Trace:** LIB-FR-20 (primary), LIB-FR-23 · PRJ-FR-08, PRJ-FR-09 · VSEL-FR-03 · D-W94, D-W96, D-W105
 
 ### S11 — Verify custody {#S11}
 

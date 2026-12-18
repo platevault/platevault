@@ -9,8 +9,11 @@
 //! for the destination, keeps each session an open Project holds, and lists the
 //! kept-View links of Closed and Archived Projects the archive repoints; it
 //! writes and moves nothing. The archive runs as reviewed, refused when the
-//! review moved since (its digest), unattended like Close, and retires each
-//! verified original to the [`WrapUpTrash`] the shell manages. No Project
+//! review moved since (its digest), unattended like Close. The selection's
+//! `originals` choice decides each verified original: Trash (the default when
+//! omitted) retires it to the [`WrapUpTrash`] the shell manages; Keep leaves
+//! it where it is. Either way its catalog record and kept-View links move to
+//! the verified copy (D-W174). No Project
 //! closes or changes. Failures follow the library
 //! [`platevault_core::ErrorResponse`] conventions, naming the destination.
 
@@ -18,7 +21,7 @@ use std::sync::Arc;
 
 use platevault_core::apply::Unattended;
 use platevault_core::library::Library;
-use platevault_core::{ArchiveProgress, ArchiveReview, ArchiveSelection};
+use platevault_core::{ArchiveProgress, ArchiveRetryRequest, ArchiveReview, ArchiveSelection};
 use tauri::State;
 use uuid::Uuid;
 
@@ -57,4 +60,26 @@ pub async fn sessions_archive(
         .sessions_archive(&selection, trash.get(), &Unattended)
         .await
         .map_err(fail(Some(selection.destination)))
+}
+
+/// Retry one archive file, Wrap up's or Sessions > Archive's, that settled
+/// blocked or with its source retained (071 STO-FR-08): it resumes from its
+/// recorded journal work, unattended like Close. Returns the archive's
+/// progress once it settles.
+///
+/// # Errors
+/// `Conflict` when the file moved since the user saw it; `InvalidInput` while
+/// the archive runs or for a file with no recorded work to retry; `NotFound`
+/// for an unknown archive or file; journal and catalog failures.
+#[tauri::command]
+#[specta::specta]
+pub async fn archive_retry(
+    library: State<'_, Arc<Library>>,
+    trash: State<'_, WrapUpTrash>,
+    request: ArchiveRetryRequest,
+) -> Reply<ArchiveProgress> {
+    library
+        .retry_archive_move(&request, trash.get(), &Unattended)
+        .await
+        .map_err(fail(Some(request.storage_operation_id)))
 }

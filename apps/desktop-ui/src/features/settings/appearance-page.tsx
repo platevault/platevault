@@ -45,13 +45,13 @@ export function AppearancePage() {
           />
         }
       >
-        <SettingsRow label={m.shell_theme()}>
+        <SettingsRow label={m.shell_theme()} tip={m.settings_tip_theme()}>
           <ThemePicker />
         </SettingsRow>
         <LanguageField />
       </SettingsSection>
       <SettingsSection title={m.settings_group_keyboard()}>
-        <SingleKeyShortcutsField />
+        <SingleKeyShortcutsField tip={m.settings_tip_single_key()} />
       </SettingsSection>
     </SettingsPage>
   )

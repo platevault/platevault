@@ -111,7 +111,7 @@ async fn a_destination_that_names_no_folder_is_refused_naming_its_tokens() {
     let library = open(temp.path()).await;
     library.save_naming_template(NamingFrameType::Light, "{filter}_{gain}").await.unwrap();
     match library.resolve_naming(NamingFrameType::Light, &NamingMetadata::default()).await {
-        Err(LibraryError::InvalidInput(message)) => {
+        Err(LibraryError::InvalidField { message, .. }) => {
             assert!(message.contains("no folder"), "{message:?}");
             assert!(message.contains("filter, gain"), "{message:?}");
         }
@@ -138,7 +138,7 @@ fn a_folder_left_as_spaces_by_a_missing_token_drops() {
 fn a_literal_blank_folder_is_still_refused() {
     let refused =
         Library::preview_naming(NamingFrameType::Light, "{target}/ /light", Some(metadata()));
-    assert!(matches!(refused, Err(LibraryError::InvalidInput(_))), "{refused:?}");
+    assert!(matches!(refused, Err(LibraryError::InvalidField { .. })), "{refused:?}");
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn an_unsafe_value_stays_an_error_not_an_omission() {
     let unsafe_target = NamingMetadata { target: Some("..".into()), ..metadata() };
     match Library::preview_naming(NamingFrameType::Light, "{target}/{filter}", Some(unsafe_target))
     {
-        Err(LibraryError::InvalidInput(message)) => {
+        Err(LibraryError::InvalidField { message, .. }) => {
             assert!(!message.contains("no folder"), "{message:?}");
         }
         other => panic!("an unsafe value must be refused, got {other:?}"),
@@ -250,7 +250,7 @@ fn a_template_that_never_names_a_folder_fails_preview() {
         for sample in [None, Some(metadata()), Some(NamingMetadata::default())] {
             let refused = Library::preview_naming(NamingFrameType::Dark, template, sample);
             assert!(
-                matches!(refused, Err(LibraryError::InvalidInput(_))),
+                matches!(refused, Err(LibraryError::InvalidField { .. })),
                 "{template:?} must fail preview, got {refused:?}"
             );
         }
@@ -272,7 +272,7 @@ async fn a_template_that_never_names_a_folder_fails_save_and_keeps_the_override(
     for template in NO_FOLDER_TEMPLATES {
         let refused = library.save_naming_template(NamingFrameType::Dark, template).await;
         assert!(
-            matches!(refused, Err(LibraryError::InvalidInput(_))),
+            matches!(refused, Err(LibraryError::InvalidField { .. })),
             "{template:?} must fail save, got {refused:?}"
         );
         let dark = library

@@ -602,6 +602,23 @@ impl Intent {
     }
 }
 
+/// `config`'s endpoints, each a URL `allowed` accepts, else a configuration
+/// error saying it is not `what`.
+fn endpoints(
+    config: &UpdaterConfig,
+    allowed: impl Fn(&Url) -> bool,
+    what: &str,
+) -> Result<Vec<Url>, UpdateError> {
+    config
+        .endpoints
+        .iter()
+        .map(|endpoint| match Url::parse(endpoint) {
+            Ok(url) if allowed(&url) => Ok(url),
+            _ => Err(UpdateError::Config(format!("the update endpoint {endpoint} is not {what}"))),
+        })
+        .collect()
+}
+
 impl Updater {
     /// An updater for the app `config` describes, installing through the OS
     /// installer for `config.platform` and asking `host` to relaunch or exit.
@@ -615,17 +632,40 @@ impl Updater {
         host: impl UpdateHost,
         locale: ActiveLocale,
     ) -> Result<Self, UpdateError> {
-        let endpoints = config
-            .endpoints
-            .iter()
-            .map(|endpoint| match Url::parse(endpoint) {
-                Ok(url) if url.scheme() == "https" => Ok(url),
-                _ => Err(UpdateError::Config(format!(
-                    "the update endpoint {endpoint} is not an HTTPS URL"
-                ))),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let endpoints = endpoints(&config, |url| url.scheme() == "https", "an HTTPS URL")?;
         let source = Http::new(&format!("PlateVault/{}", config.current_version))?;
+        Self::from_config(config, endpoints, source, host, locale)
+    }
+
+    /// [`Self::new`] for a test feed served over plain HTTP on the loopback
+    /// address, so a host test can run a real check without TLS. Only the
+    /// `local-feed` feature, which no shipping build enables, has it.
+    ///
+    /// # Errors
+    ///
+    /// An endpoint that is not an HTTP(S) URL on `127.0.0.1`, or what
+    /// [`Self::new`] refuses.
+    #[cfg(feature = "local-feed")]
+    pub fn for_local_feed(
+        config: UpdaterConfig,
+        host: impl UpdateHost,
+        locale: ActiveLocale,
+    ) -> Result<Self, UpdateError> {
+        let loopback = |url: &Url| {
+            url.host_str() == Some("127.0.0.1") && matches!(url.scheme(), "http" | "https")
+        };
+        let endpoints = endpoints(&config, loopback, "a loopback URL")?;
+        let source = Http::local(&format!("PlateVault/{}", config.current_version))?;
+        Self::from_config(config, endpoints, source, host, locale)
+    }
+
+    fn from_config(
+        config: UpdaterConfig,
+        endpoints: Vec<Url>,
+        source: Http,
+        host: impl UpdateHost,
+        locale: ActiveLocale,
+    ) -> Result<Self, UpdateError> {
         Ok(Self::assemble(Parts {
             current_version: config.current_version,
             endpoints,

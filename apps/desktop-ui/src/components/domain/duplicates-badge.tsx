@@ -1,20 +1,27 @@
 /**
- * DuplicatesBadge (L2-domain, F5): the badge a session row carries wherever
- * session rows appear (Sessions, a session's details, Home's suggestions,
- * a Target's or a Project's session rows) when its frames have extra
- * byte-identical copies in library storage (`sessionDuplicateCopies`,
- * domain/storage.ts). Display only: the Duplicates review over Sessions ›
- * Duplicates cleans them up, and no Project carries a badge of its own.
+ * DuplicatesBadge (L2-domain, LIB-FR-22, J38 S11): a session row's verified
+ * duplicate copies and their bytes, "{n} copies · {size}"; "–" when the
+ * session has none. The badge opens the session's Duplicates review, which
+ * moves nothing. Every session row carries it: Sessions, a Target's sessions
+ * and a Project's sessions and suggestions. Project rows carry none.
  */
-import { Copy } from "lucide-react"
+import type { SessionSummary } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
-import { Pill } from "@/components/app/pill"
+import { ActionButton } from "@/components/app/actions"
+import { useFollowLink } from "@/components/app/links"
+import { formatBytes } from "@/lib/format"
+import type { Messages } from "@/lib/i18n"
 
-export function DuplicatesBadge({ count }: { count: number }) {
+/** "{n} copies · {size}", or "–" when the session has no verified duplicate copies. */
+export function duplicatesText(m: Messages, summary: Pick<SessionSummary, "duplicates">): string {
+  const duplicates = summary.duplicates
+  return duplicates && duplicates.copies > 0 ? m.sessions_duplicates_cell({ count: duplicates.copies, size: formatBytes(duplicates.bytes) }) : "–"
+}
+
+export function DuplicatesBadge({ summary }: { summary: Pick<SessionSummary, "duplicates"> & { session: { id: string } } }) {
   const m = useMessages()
-  return (
-    <Pill tone="warning" icon={Copy}>
-      {m.duplicates_badge({ count })}
-    </Pill>
-  )
+  const follow = useFollowLink()
+  const label = duplicatesText(m, summary)
+  if (label === "–") return label
+  return <ActionButton size="xs" action={{ id: "duplicates-review", label, run: () => follow({ to: "/sessions/$sessionId/duplicates", params: { sessionId: summary.session.id } }) }} />
 }

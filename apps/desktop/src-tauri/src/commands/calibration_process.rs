@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use platevault_core::calibration_process::ProcessHost;
 use platevault_core::library::Library;
-use platevault_core::{CalibrationProcessView, NativePath, OpenCalibrationProcess};
+use platevault_core::{CalibrationProcessView, NativePath, OpenCalibrationProcess, RawsRetirement};
 use tauri::State;
 use uuid::Uuid;
 
@@ -125,6 +125,20 @@ pub async fn calibration_cancel_stack(
         .await
         .map(|process| CalibrationProcessView::from(&process))
         .map_err(fail(Some(process_id)))
+}
+
+/// Whether a process's raw frames may go to the OS Trash, and what stands
+/// in the way. A read: nothing moves.
+///
+/// # Errors
+/// `NotFound` for an unknown process.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_raws_retirement(
+    library: State<'_, Arc<Library>>,
+    process_id: Uuid,
+) -> Reply<RawsRetirement> {
+    library.calibration_raws_retirement(process_id).await.map_err(fail(Some(process_id)))
 }
 
 /// Retry the failed step; the raws are never handed over again.

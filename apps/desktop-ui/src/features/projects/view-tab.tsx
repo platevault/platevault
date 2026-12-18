@@ -16,7 +16,7 @@
  * stopped or refused Apply is reported as such and never as applied.
  */
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
+import { Link, useNavigate } from "@tanstack/react-router"
 import { CopyCheck, FolderOpen, Pencil, Trash2, Undo2, X } from "lucide-react"
 import { useState } from "react"
 import { type ApplyReport_Serialize, library, type LibraryFailure, type NativePathWire, type PendingChange_Serialize, type PreviousItem_Serialize, type ProjectDesired_Serialize, type ProjectViewSettings_Serialize, type ViewMode } from "@/api/ipc"
@@ -31,17 +31,17 @@ import { SegmentedField, SelectField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { BoxTable } from "@/components/app/box"
 import { Refusal } from "@/components/app/refusal"
-import { failureMessage } from "@/components/app/run-result"
+import { failureMessage, readFailureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
-import { formatBytes, formatCount, formatDateTime } from "@/lib/format"
+import { formatCount, formatDateTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { ApplySheet } from "./apply-sheet"
 import { applicationSections, ViewSettingsSummary } from "./view-settings"
-import { type ApplyRun, cancelApply, dismissApply, useApplyRun } from "./apply-run"
+import { type ApplyRun, cancelApply, dismissApply, retryApply, useApplyRun } from "./apply-run"
 import { changeSession, changeSource, changeText, pendingGroupName, sourceText, stopText } from "./apply-words"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, previousItemsQuery, projectWrite } from "./queries"
-import { modeText, pathText, reasonText } from "./words"
+import { footprintText, modeText, pathText, phaseText, reasonText } from "./words"
 
 export function ViewTab({ header, chrome, search, developerMode }: ProjectTabProps) {
   const m = useMessages()
@@ -53,6 +53,7 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
   const run = useApplyRun(header.id)
   const [editing, setEditing] = useState(false)
   const [openRefused, setOpenRefused] = useState<OpenRefusal | null>(null)
+  const [opened, setOpened] = useState<string | null>(null)
   const desired = inputs.data?.desired
   const pending = inputs.data?.pending ?? []
   const sessions = useSessionSummaries(pending.flatMap((c) => changeSession(c) ?? []))
@@ -71,10 +72,19 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
       id: "view-settings",
       title: m.project_view_settings(),
       actions: locked ? [] : [{ id: "edit-view-settings", label: m.view_edit_settings(), icon: Pencil, opensDialog: true, run: () => setEditing(true) }],
-      more: viewMore(m, header.id, desired.settings.profileId ?? null, appName, setOpenRefused),
+      more: viewMore(m, header.id, desired.settings.profileId ?? null, appName, setOpenRefused, setOpened),
       content: (
         <>
-          {openRefused ? <Refusal action={openRefused.action} reason={openRefused.reason} blockers={openRefused.blockers} listLabel={m.view_open_changed_entries()} /> : null}
+          {openRefused ? (
+            <Refusal
+              action={openRefused.action}
+              reason={openRefused.reason}
+              blockers={openRefused.blockers}
+              listLabel={m.view_open_changed_entries()}
+              actions={openRefused.locate ? <Link to="/settings/applications">{m.settings_locate_named({ name: openRefused.locate })}</Link> : undefined}
+            />
+          ) : null}
+          {opened ? <p>{m.view_open_opened({ name: opened })}</p> : null}
           <ViewSettingsSummary settings={desired.settings} />
         </>
       ),
@@ -118,6 +128,7 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
 
 function ApplyRunPanel({ projectId, run, onReview }: { projectId: string; run: ApplyRun; onReview: () => void }) {
   const m = useMessages()
+  const client = useQueryClient()
   if (run.phase === "starting" || run.phase === "running") {
     const blocked = (reason: string) => ({ action: m.actions_blocked({ action: m.verb_cancel() }), reason, blockers: [] })
     const canceling = run.phase === "running" && run.cancelRequested
@@ -130,10 +141,12 @@ function ApplyRunPanel({ projectId, run, onReview }: { projectId: string; run: A
     }
     const waiting = run.phase === "running" ? run.progress.waiting : null
     const readFailure = run.phase === "running" ? run.readFailure : null
+    const phase = run.phase === "running" ? phaseText(m, run.progress.phase) : null
     return (
       <Notice tone="info" title={canceling ? m.view_apply_canceling() : m.view_apply_running()}>
+        {phase ? <p>{phase}</p> : null}
         {waiting ? <p>{m.project_apply_waiting({ time: formatDateTime(waiting.since), path: pathText(waiting.held) })}</p> : null}
-        {readFailure ? <p>{`${m.view_apply_status_unread()} ${failureMessage(m, readFailure)}`}</p> : null}
+        {readFailure ? <p>{`${m.view_apply_status_unread()} ${readFailureMessage(m, readFailure)}`}</p> : null}
         <ActionButton action={cancel} />
       </Notice>
     )
@@ -160,17 +173,17 @@ function ApplyRunPanel({ projectId, run, onReview }: { projectId: string; run: A
     }
     return (
       <>
-        <Refusal action={m.actions_blocked({ action: m.project_apply() })} reason={failureMessage(m, run.result.failure)} blockers={[]} />
+        <Refusal action={m.view_apply_not_started()} reason={failureMessage(m, run.result.failure)} blockers={[]} />
         <ActionButton action={review} />
         <ActionButton action={dismiss} />
       </>
     )
   }
-  return <ApplyReportView report={run.result.data} dismiss={dismiss} />
+  return <ApplyReportView report={run.result.data} dismiss={dismiss} retry={run.result.data.outcome === "failed" ? () => void retryApply(client, projectId, onReview) : undefined} />
 }
 
 /** How a build ended, from its report: applied with its footprint, or failed, canceled or interrupted with why and each file it names. */
-function ApplyReportView({ report, dismiss }: { report: ApplyReport_Serialize; dismiss: Action }) {
+function ApplyReportView({ report, dismiss, retry }: { report: ApplyReport_Serialize; dismiss: Action; retry?: () => void }) {
   const m = useMessages()
   const failures = report.failures.map((f, i) => ({ id: String(i), path: pathText(f.path), reason: reasonText(m, f.reason.code) }))
   const columns: Column<(typeof failures)[number]>[] = [
@@ -187,7 +200,7 @@ function ApplyReportView({ report, dismiss }: { report: ApplyReport_Serialize; d
       {applied ? (
         <KeyValueList
           items={[
-            { label: m.view_footprint(), value: report.footprint.frames === 0 ? m.view_footprint_links_only() : `${m.view_footprint_copied({ count: report.footprint.frames, n: formatCount(report.footprint.frames) })} · ${formatBytes(report.footprint.bytes)}` },
+            { label: m.view_footprint(), value: footprintText(m, report.footprint) },
             ...(report.correctedValues > 0 ? [{ label: m.view_col_corrected(), value: m.view_corrections_patched({ count: report.correctedValues, n: formatCount(report.correctedValues) }) }] : []),
             ...(movedForeign > 0 ? [{ label: m.project_apply_unplaced(), value: m.view_apply_foreign_moved({ count: movedForeign }) }] : []),
           ]}
@@ -198,6 +211,7 @@ function ApplyReportView({ report, dismiss }: { report: ApplyReport_Serialize; d
         <p key={pathText(path)}>{m.op_apply_kept_missing({ path: pathText(path) })}</p>
       ))}
       {failures.length > 0 ? <BoxTable label={m.view_apply_failures()} rows={failures} columns={columns} getRowId={(r) => r.id} /> : null}
+      {retry ? <ActionButton action={{ id: "retry-apply", label: m.verb_retry(), run: retry }} /> : null}
       <ActionButton action={dismiss} />
     </Notice>
   )
@@ -213,12 +227,13 @@ function ApplyReportView({ report, dismiss }: { report: ApplyReport_Serialize; d
  * executable or a changed entry, and the refusal shows beside the trigger.
  * Without an application, Open in is unavailable and names why.
  */
-function viewMore(m: Messages, projectId: string, profileId: string | null, appName: string | null, onRefused: (refusal: OpenRefusal | null) => void): MenuItem[] {
+function viewMore(m: Messages, projectId: string, profileId: string | null, appName: string | null, onRefused: (refusal: OpenRefusal | null) => void, onOpened: (name: string | null) => void): MenuItem[] {
   const generic = m.project_open_in({ name: m.view_your_tool() })
   const openIn = async (name: string) => {
     const result = await library.projectViewOpen(projectId)
     const reason = result.ok ? null : openRefusal(m, result.failure, projectId, profileId, name)
     onRefused(reason === null ? null : { action: m.actions_blocked({ action: m.project_open_in({ name }) }), ...reason })
+    onOpened(result.ok ? name : null)
     // A refusal worded here shows beside the settings; any other failure goes to the generic host.
     return reason === null ? result : undefined
   }
@@ -233,6 +248,8 @@ interface OpenRefusal {
   action: string
   reason: string
   blockers: Blocker[]
+  /** The application whose executable may be missing: the refusal then offers Settings › Applications to locate it. */
+  locate?: string
 }
 
 /**
@@ -248,7 +265,7 @@ interface OpenRefusal {
 function openRefusal(m: Messages, failure: LibraryFailure, projectId: string, profileId: string | null, name: string): Omit<OpenRefusal, "action"> | null {
   if (failure.source !== "library") return null
   const { code, identity, drift } = failure.error
-  if (code === "source_unavailable" && identity !== null && identity === profileId) return { reason: m.view_open_launch_fails({ name }), blockers: [] }
+  if (code === "source_unavailable" && identity !== null && identity === profileId) return { reason: m.view_open_launch_fails({ name }), blockers: [], locate: name }
   if (code !== "identity_conflict" || identity !== projectId) return null
   if (!drift || drift.entries.length === 0) return { reason: m.view_open_not_confirmed({ name }), blockers: [] }
   const count = drift.entries.length + drift.more

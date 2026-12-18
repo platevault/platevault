@@ -123,7 +123,7 @@ fn serve_tap(basic: &'static str, ident: &'static str) -> String {
 #[tokio::test]
 async fn saved_provider_and_edited_records_replace_the_warm_seed_record_with_the_same_id() {
     let endpoint = serve_tap(
-        "oid\tmain_id\tra\tdec\totype_txt\tV\n1575544\t\"M  31\"\t12.5\t38.0\t\"G\"\t3.44\n",
+        "oid\tmain_id\tra\tdec\totype_txt\tV\tgaldim_majaxis\tgaldim_minaxis\tgaldim_angle\n1575544\t\"M  31\"\t12.5\t38.0\t\"G\"\t3.44\t\t\t\n",
         "id\n\"M   31\"\n\"NGC   224\"\n",
     );
     let temp = tempfile::tempdir().unwrap();

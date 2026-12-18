@@ -6,8 +6,25 @@
 //! read and saved whole under one revision. [`Library::resolve_target`]
 //! honours it; local search never reads it.
 
+use persistence_library::SettingsAttempt;
+
 use crate::library::Library;
-use crate::{LibraryError, LookupSettings, LookupSettingsRecord, Revision};
+use crate::{
+    ActivityOperation, LibraryError, LookupProvider, LookupSettings, LookupSettingsRecord, Revision,
+};
+
+/// The settings in force for `settings` stored at `revision`: a launch
+/// endpoint serves as online SIMBAD until the user saves a setting.
+pub(crate) fn effective_lookup(
+    launch_endpoint: bool,
+    settings: LookupSettings,
+    revision: Revision,
+) -> LookupSettings {
+    if launch_endpoint && revision == 0 {
+        return LookupSettings { online: true, provider: LookupProvider::Simbad };
+    }
+    settings
+}
 
 impl Library {
     /// The lookup settings target lookups act on, at their revision; online
@@ -34,5 +51,29 @@ impl Library {
     ) -> Result<LookupSettingsRecord, LibraryError> {
         let revision = self.catalog().save_lookup_settings(expected, settings).await?;
         Ok(LookupSettingsRecord { settings: *settings, revision })
+    }
+
+    /// [`Self::save_lookup_settings`] that also records the edit for
+    /// Activity in the same transaction, with the settings in force before
+    /// it read inside it. The row is returned for the caller to announce
+    /// after the commit.
+    ///
+    /// # Errors
+    /// As [`Self::save_lookup_settings`]; `PersistenceFailure` also when the
+    /// edit cannot be recorded, and then nothing is saved.
+    pub async fn save_lookup_settings_recorded(
+        &self,
+        expected: Revision,
+        settings: &LookupSettings,
+        attempt: &SettingsAttempt,
+    ) -> Result<(LookupSettingsRecord, Option<ActivityOperation>), LibraryError> {
+        let launch_endpoint = self.launch_endpoint();
+        let (revision, row) = self
+            .catalog()
+            .save_lookup_settings_recorded(expected, settings, attempt, |stored, revision| {
+                effective_lookup(launch_endpoint, stored, revision)
+            })
+            .await?;
+        Ok((LookupSettingsRecord { settings: *settings, revision }, row))
     }
 }

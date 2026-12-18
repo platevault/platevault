@@ -107,6 +107,8 @@ async function rowOf(name: string) {
 }
 
 const announced = () => document.querySelector("[data-live-announcer]")?.textContent ?? ""
+// The visible detail only: the live announcer repeats the running status in its own node, 100ms after the scan starts.
+const detail = () => within(document.querySelector<HTMLElement>("[data-location-detail]")!)
 
 describe("Settings › Locations scan recovery", () => {
   it(
@@ -153,10 +155,52 @@ describe("Settings › Locations scan recovery", () => {
       expect(sent("library_start_scan")).toEqual([])
       // The detail keeps focus while its button gives way to the running scan.
       await waitFor(() => expect(document.activeElement?.closest("[data-location-detail]")).toBeTruthy(), SETTLE)
-      await waitFor(() => expect(screen.getByText(m.location_scan_status_running({ name: "Astro-T7 captures", found: "12", read: "10" }))).toBeTruthy(), SETTLE)
+      await waitFor(() => expect(detail().getByText(m.location_scan_status_running({ name: "Astro-T7 captures", found: "12", read: "10" }))).toBeTruthy(), SETTLE)
       settle("partial", [nativePath("2026-09-18")])
       await waitFor(() => expect(announced()).toBe(m.location_scan_status_partial({ name: "Astro-T7 captures", count: 1, n: "1" })), SETTLE)
       expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-18" }) }, SETTLE)).toBeTruthy()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "Verify content starts a content-verify scan, not an ordinary one, and a location that cannot be read does not offer it",
+    async () => {
+      const captures = location("loc-cap", "Astro-T7 captures", "captures")
+      const denied = location("loc-cal", "Astro-T7 calibration", "calibration", { availability: "unreadable" })
+      const { sent } = serve({ locations: [captures, denied], scans: [] })
+      const { user } = await open()
+      const calibration = await rowOf("Astro-T7 calibration")
+      await user.click(within(calibration).getByRole("button", { name: m.actions_for({ name: "Astro-T7 calibration" }) }))
+      await screen.findByRole("menuitem", { name: m.verb_retry() })
+      expect(screen.queryByRole("menuitem", { name: m.location_verify_content() })).toBeNull()
+      await user.keyboard("{Escape}")
+      const row = await rowOf("Astro-T7 captures")
+      await user.click(within(row).getByRole("button", { name: m.actions_for({ name: "Astro-T7 captures" }) }))
+      await user.click(await screen.findByRole("menuitem", { name: m.location_verify_content() }))
+      await waitFor(() => expect(sent("library_start_content_verify_scan")).toEqual([{ locationId: "loc-cap" }]))
+      expect(sent("library_start_scan")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a verification shows the files it has hashed of the files it will hash, beside the walk's counts",
+    async () => {
+      const captures = location("loc-cap", "Astro-T7 captures", "captures")
+      const { host, sent } = serve({ locations: [captures], scans: [] })
+      const { user } = await open()
+      const row = await rowOf("Astro-T7 captures")
+      await user.click(within(row).getByRole("button", { name: m.actions_for({ name: "Astro-T7 captures" }) }))
+      await user.click(await screen.findByRole("menuitem", { name: m.location_verify_content() }))
+      await waitFor(() => expect(sent("library_start_content_verify_scan").length).toBe(1))
+      await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
+      await waitFor(() => expect(detail().getByText(m.location_scan_status_running({ name: "Astro-T7 captures", found: "12", read: "10" }))).toBeTruthy(), SETTLE)
+      // The walk has read 10 files; the hashing has done 7 of 40: the two counts differ on purpose.
+      const [newest, ...rest] = host.state.scans
+      host.state.scans = [{ ...newest!, progress: { ...newest!.progress, rehashTotal: 40, rehashed: 7, rehashKept: 0 } }, ...rest]
+      const hashing = m.location_scan_status_hashing({ name: "Astro-T7 captures", found: "12", read: "10", hashed: "7", total: "40" })
+      await waitFor(() => expect(detail().getByText(hashing)).toBeTruthy(), SETTLE)
     },
     TEST_MS,
   )
@@ -194,7 +238,7 @@ describe("Settings › Locations scan recovery", () => {
       const row = await rowOf("Astro-T7 captures")
       await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
       await user.click(await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-18" }) }))
-      await waitFor(() => expect(screen.getByText(m.location_scan_status_running({ name: "Astro-T7 captures", found: "12", read: "10" }))).toBeTruthy(), SETTLE)
+      await waitFor(() => expect(detail().getByText(m.location_scan_status_running({ name: "Astro-T7 captures", found: "12", read: "10" }))).toBeTruthy(), SETTLE)
       // The library's answer once the retry read the first folder.
       host.state.unread = { "loc-cap": [b] }
       settle("completed", [], [a])

@@ -319,12 +319,16 @@ export interface WeekLine {
   bar: { left: number; width: number } | null
   card: ReactNode
   onOpen: () => void
+  /** Rows under the bar, one per filter: its label and its value. */
+  rows?: { id: string; label: string; value: string }[]
 }
 
 export interface WeekNight {
   /** `YYYY-MM-DD`. */
   night: string
   lines: WeekLine[]
+  /** Under the night's lines: the night's total, when it has lines. */
+  total?: string | null
 }
 
 /** Where `span` sits inside `dark`, in percent of the dark period, clipped to it. */
@@ -361,6 +365,11 @@ export function NightWeek({ label, nights }: { label: string; nights: WeekNight[
                   </li>
                 ))}
               </ul>
+              {byNight.get(night)!.total ? (
+                <p data-week-total="" className="px-1.5 pt-1 text-xs tabular-nums text-muted-foreground">
+                  {byNight.get(night)!.total}
+                </p>
+              ) : null}
             </div>
           )}
         />
@@ -386,6 +395,16 @@ function WeekLineButton({ line }: { line: WeekLine }) {
       {line.bar ? (
         <span aria-hidden="true" data-week-track="" className="relative block h-1.5 w-full rounded-full bg-muted">
           <span data-week-bar="" className={cn("absolute inset-y-0 rounded-full", colour)} style={{ left: `${line.bar.left}%`, width: `${line.bar.width}%` }} />
+        </span>
+      ) : null}
+      {line.rows?.length ? (
+        <span data-week-rows="" className="flex flex-col gap-0.5">
+          {line.rows.map((row) => (
+            <span key={row.id} data-week-row={row.id} className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
+              <span className="shrink-0 font-medium">{row.label}</span>{" "}
+              <span className="ms-auto min-w-0 truncate text-end">{row.value}</span>
+            </span>
+          ))}
         </span>
       ) : null}
     </button>

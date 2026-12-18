@@ -1,21 +1,38 @@
 /**
- * Home's stored planning criteria (PLAN-FR-11/12): the one source Home's
- * Tonight and calendar are computed with. The library reads them on its
- * side (`home_dashboard`, `planning_calendar`); Home only reads and saves
- * them here. They read `null` until the user sets them: `PlanCriteria` has
- * no defaults by design and no spec gives every criterion a value, so Home
- * asks for them (`no_criteria`).
+ * The library's default planning criteria (PLAN-FR-11/12, D-W175): the one
+ * source Home's Tonight and calendar are computed with. The library reads
+ * them on its side (`home_dashboard`, `planning_calendar`); Home only reads
+ * and saves them here. A new library holds the seed, so they always read.
  *
  * The form checks the ranges the library refuses (`PlanCriteria::validate`)
  * on their field before it saves. Refusal paths are mapped by the shared
  * PlanCriteria dialog, and the dialog shows the library's named field.
  */
-import type { Darkness, PlanCriteria } from "@/api/ipc"
+import type { Darkness, PlanCriteria, PlanCriteriaValues } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import type { FieldErrors } from "@/components/app/form-dialog"
 import type { Messages } from "@/lib/i18n"
 
-export const homeCriteriaQuery = () => libraryQuery("planningHomeCriteria")
+export const homeCriteriaQuery = () => libraryQuery("planningLibraryCriteria")
+
+/**
+ * The library seed (`PlanCriteriaValues::SEED`, D-W175: 30°, astronomical, spec 047's curves, 60 minutes).
+ * The editable draft that repairs a stored library row too corrupt to decode: it needs no old values.
+ */
+export const SEED_CRITERIA: PlanCriteriaValues = {
+  minAltitudeDeg: 30,
+  darkness: "astronomical",
+  moon: {
+    L: { distanceDeg: 120, widthDays: 14 },
+    R: { distanceDeg: 120, widthDays: 14 },
+    G: { distanceDeg: 120, widthDays: 14 },
+    B: { distanceDeg: 120, widthDays: 14 },
+    Ha: { distanceDeg: 60, widthDays: 7 },
+    SII: { distanceDeg: 60, widthDays: 7 },
+    OIII: { distanceDeg: 110, widthDays: 10 },
+  },
+  minDurationMinutes: 60,
+}
 
 /** The Moon limit's kind, or `""` before the user chooses one. */
 export type MoonKind = PlanCriteria["moon"]["kind"] | ""

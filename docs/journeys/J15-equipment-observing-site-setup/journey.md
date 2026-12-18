@@ -56,7 +56,7 @@ added and removed with the Default pill moving as stated, and Backyard and
 - **Do:** Add a second ASI2600MM camera with the P2 pixel count and pixel size and no alias, and save it. Then give it the alias `ASI2600MM B` and save. On `ASI2600MM B`, set **Don't use darks** and **Don't use bias**. Then remove `ASI2600MM B`.
 - **Expect:** While two ASI2600MM cameras exist, the save without an alias is refused inline, because each camera of that model needs an alias that no other camera uses; the first camera keeps `ZWO ASI2600MM Pro`. `ASI2600MM B` then saves with its alias and shows **Don't use darks** and **Don't use bias** set. No rig uses it, so its removal succeeds, and Settings → Equipment again lists the cameras ASI2600MM and ASI533MC.
 - **Expect (negative):** Setting the defaults on `ASI2600MM B` changes no session, because no session was captured with it, and nothing on ASI2600MM or ASI533MC changes.
-- **Trace:** PLAN-EQ-FR-08 · PLAN-EQ-AC-10 · CAL-FR-22 · D-W104
+- **Trace:** PLAN-EQ-FR-08 (primary) · PLAN-EQ-AC-10 · CAL-FR-22 · D-W104
 
 ### S3 — Compose the mono rig `RedCat` {#S3}
 
@@ -91,14 +91,14 @@ added and removed with the Default pill moving as stated, and Backyard and
 - **Do:** Arm the P4 fault. On `RedCat`'s OIII filter, add the matched FILTER value `O3` and save. Then disarm the fault and click **Retry**.
 - **Expect:** The first save fails: the edit stays visibly unsaved with **Retry**, and the saved list (OIII matching `OIII` only) stays in effect. After **Retry** the OIII filter matches `OIII` and `O3`.
 - **Expect (negative):** No durable success is reported before the retried save commits.
-- **Trace:** PLAN-EQ-FR-06 · PLAN-EQ-AC-06 · LIB-FR-11 · D-W31
+- **Trace:** PLAN-EQ-FR-06 (primary) · PLAN-EQ-AC-06 · LIB-FR-11 · D-W31
 
 ### S4b — Confirm the session's rig and meet the unknown filter {#S4b}
 
 - **Do:** In Sessions, open `Halpha-test`. Note its filter, then choose **Confirm rig** with the rig `RedCat`.
 - **Expect:** Before the rig is confirmed, the session reads rig `RedCat` Associated (S3b) and shows the observed FILTER value `Halpha` with no prompt. After confirmation it reads rig `RedCat` Confirmed, shows the filter `Halpha` as unknown, and offers **Add Halpha to RedCat**, which asks for the bands it passes (PLAN-EQ-FR-04; owner's answer, 2026-10-19, astro-plan-rzbzu.1, D-W127).
 - **Expect (negative):** No prompt names a rig before the session's rig is confirmed. Confirming the rig changes no header byte.
-- **Trace:** LIB-FR-05, PLAN-EQ-FR-04 · PLAN-EQ-AC-03, edge case "rig not yet confirmed" · D-W31, D-W37, D-W127 · HARNESS-V5-IA.md §Screens S12 (Confirm rig) · owner's answer, 2026-10-19 (astro-plan-rzbzu.1); the prototype still lacks this session control (G10)
+- **Trace:** LIB-FR-05 (primary), PLAN-EQ-FR-04 · PLAN-EQ-AC-03, edge case "rig not yet confirmed" · D-W31, D-W37, D-W127 · HARNESS-V5-IA.md §Screens S12 (Confirm rig) · owner's answer, 2026-10-19 (astro-plan-rzbzu.1); the prototype still lacks this session control (G10)
 
 ### S4c — Decline the prompt {#S4c}
 
@@ -112,7 +112,7 @@ added and removed with the Default pill moving as stated, and Backyard and
 - **Do:** On `RedCat`'s "Unknown FILTER “Halpha” · 1 session" notice, choose **Add filter**. In the "Add Halpha" dialog keep the band Ha it offers and save. Return to `Halpha-test`.
 - **Expect:** The dialog fixes the name `Halpha` and preselects the band Ha. `RedCat`'s list includes a filter matching `Halpha` with band Ha, and the notice is gone. The session reads band Ha instead of an unknown filter.
 - **Expect (negative):** Every `Halpha-test` file still matches its P5 SHA-256, and the session's observed FILTER evidence still reads `Halpha`. `Esprit`'s filter list is unchanged.
-- **Trace:** PLAN-EQ-FR-04 · PLAN-EQ-AC-03 · LIB-FR-05 · D-W31 · settings-equipment.tsx (Add {value}, guessed bands the user confirms) @ b5e813a5
+- **Trace:** PLAN-EQ-FR-04 (primary) · PLAN-EQ-AC-03 · LIB-FR-05 · D-W31 · settings-equipment.tsx (Add {value}, guessed bands the user confirms) @ b5e813a5
 
 ### S4e — Goal templates ignore the rig {#S4e}
 

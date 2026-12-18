@@ -39,21 +39,21 @@ The user wraps up the open Project `NGC 7000 HOO` through Clean up, Trash and Ar
 - **Do:** With two group moves pending, open Wrap up and read the gate. Choose its link to View, discard both pending changes, then open Wrap up again.
 - **Expect:** Before the changes are cleared, Wrap up reads "Apply or discard 2 changes first ▸" and leads to View. Once no change or Project operation is pending, **Wrap up…** in the Project menu opens one dialog on Clean up, with the steps Clean up, Move to Trash and Finish at the top.
 - **Expect (negative):** The dialog shows Move to Trash and Finish only after Clean up is Finished or Skipped. There is no Wrap up tab, stage or Wrap up ▾ dropdown.
-- **Trace:** PRJ-FR-14, PRJ-FR-32 · VSEL-FR-12 · D-W80, D-W97
+- **Trace:** PRJ-FR-14 (primary), PRJ-FR-32 · VSEL-FR-12 · D-W80, D-W97
 
 ### S2 — Review Copy-mode cleanup offers {#S2}
 
 - **Do:** From Project `NGC 7000 HOO`'s Project menu, pick Wrap up… and on Clean up read the View and `View (previous)/` rows and expand the previous-view entries.
 - **Expect:** The View removal row starts selected for Copies. The unverifiable copy and the notes file in `View (previous)/` are listed separately and start unselected, with their exact paths and sizes.
 - **Expect (negative):** `Processing/`, `Output/`, originals and library files are not listed for Clean up.
-- **Trace:** STO-FR-01, STO-AC-01 · PRJ-FR-14 · D-W97, D-W100
+- **Trace:** STO-FR-01 (primary), STO-AC-01 · PRJ-FR-14 · D-W97, D-W100
 
 ### S3 — Review Symlinks-mode cleanup offers {#S3}
 
 - **Do:** Pick Wrap up… in the other Project's Project menu and read the Symlinks View row on Clean up.
 - **Expect:** The View removal row starts unselected. Its item count and proposed action identify the 35 light links and 32 calibration links PlateVault placed.
 - **Expect (negative):** The View target files and target directories are not included in the selection.
-- **Trace:** STO-FR-01, STO-AC-01 · PRJ-FR-14 · D-W81, D-W97
+- **Trace:** STO-FR-01 (primary), STO-AC-01 · PRJ-FR-14 · D-W81, D-W97
 
 ### S4 — Inspect cleanup entries {#S4}
 
@@ -109,14 +109,14 @@ The user wraps up the open Project `NGC 7000 HOO` through Clean up, Trash and Ar
 - **Do:** Arm P9 to hold Apply running on a separate open Project, then try to open that Project's Wrap up. Release Apply after reading the refusal.
 - **Expect:** Proceed in the Wrap up dialog is disabled and names the running Apply operation. After Apply settles and no change is pending, Clean up can proceed.
 - **Expect (negative):** The refusal starts no cleanup or Trash move and does not stop Apply.
-- **Trace:** PRJ-FR-14 · RES-AC-07 · PREP-FR-19 · D-W97, D-W100
+- **Trace:** PRJ-FR-14 (primary) · RES-AC-07 · PREP-FR-19 · D-W97, D-W100
 
 ### S12 — Review rejected-frame Trash offers {#S12}
 
 - **Do:** Proceed from Clean up to Move to Trash in the Wrap up dialog and review the rejected-frame offer for the 40 Unusable frames in P6.
 - **Expect:** The offer covers 37 frames. The three frames in another open Project are not selectable and name that Project; the four frames also held by a Closed or Archived Project are included.
 - **Expect (negative):** Frames still in the View of another open Project are not moved, and no View copy is offered as a rejected original.
-- **Trace:** PRJ-FR-15 · STO-FR-14, STO-FR-15 · STO-AC-18 · D-W43, D-W79, D-W97
+- **Trace:** PRJ-FR-15 (primary) · STO-FR-14, STO-FR-15 · STO-AC-18 · D-W43, D-W79, D-W97
 
 ### S13 — Review Processing and duplicate-copy offers {#S13}
 
@@ -130,7 +130,7 @@ The user wraps up the open Project `NGC 7000 HOO` through Clean up, Trash and Ar
 - **Do:** Proceed to Finish in `NGC 7000 HOO`'s Wrap up dialog, pick Archive, review its sessions, expand the selected rows and check each file's from and to paths. Press **Archive and close**.
 - **Expect:** `Wrap-2` is not selectable and names the other open Project that holds it. The selected sessions show their source and archive paths. After confirmation the Project reads Closing while the transfer runs, then Archived when it succeeds; `Output/` remains in place.
 - **Expect (negative):** No file moves before confirmation. `Wrap-2` stays at its source path, and files in `Output/` are neither archived nor trashed.
-- **Trace:** PRJ-FR-14 · STO-FR-06, STO-FR-07, STO-FR-13 · STO-AC-17 · RES-FR-06 · D-W97, D-W98
+- **Trace:** PRJ-FR-14 (primary) · STO-FR-06, STO-FR-07, STO-FR-13 · STO-AC-17 · RES-FR-06 · D-W97, D-W98
 
 ### S14a — Confirm the finished Project stays locked {#S14a}
 

@@ -1,11 +1,11 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
-//! Bias frame matching rule (spec 007 US3, FR-005).
+//! Bias frame matching rule.
 #![allow(clippy::collapsible_match, clippy::single_match_else, clippy::must_use_candidate)]
 //!
 //! Hard dimensions: `gain`, `offset` — exact match required unless the user
-//! clears the corresponding Settings toggle, which turns the dimension into a
+//! clears the corresponding match-required flag, which turns the dimension into a
 //! soft penalty instead of an exclusion.
 //! Exposure and temperature are explicitly excluded from bias matching.
 //! Soft dimension: `date_proximity` (master age), evaluated only when both the

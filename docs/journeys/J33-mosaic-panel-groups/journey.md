@@ -48,7 +48,7 @@ The user organizes the seven in-scope Veil sessions in Project `Veil Mosaic HOO`
 ### S1a — Add the settled sessions {#S1a}
 - **Do:** On Sessions, add the seven Ready, calibration-settled sessions listed in P2. Leave 16 Aug out of the Project.
 - **Expect:** The Project contains 120 lights. Suggestions are not added automatically, and no unsettled session can be added.
-- **Trace:** PRJ-FR-08, PRJ-FR-09 · LIB-FR-20, LIB-FR-23 · D-W96, D-W105
+- **Trace:** PRJ-FR-08 (primary), PRJ-FR-09 · LIB-FR-20, LIB-FR-23 · D-W96, D-W105
 
 ### S1b — Mark the framing groups as mosaic panels {#S1b}
 - **Do:** In the Project's Sessions step, mark the four groups formed by the panel framings as mosaic panels.
@@ -70,7 +70,7 @@ The user organizes the seven in-scope Veil sessions in Project `Veil Mosaic HOO`
 ### S2a — Read the panel map {#S2a}
 - **Do:** Open the linked sky-coverage view and read the panel map.
 - **Expect:** The map shows the four panel group outlines from their framings. It does not draw a stitched image or invent a fifth panel.
-- **Trace:** VSEL-FR-07, PRJ-FR-29 · D-W95
+- **Trace:** VSEL-FR-07 (primary), PRJ-FR-29 · D-W95
 
 ### S3 — Read Project-level progress {#S3}
 - **Do:** Read the Project's panel progress and group list.
@@ -81,7 +81,7 @@ The user organizes the seven in-scope Veil sessions in Project `Veil Mosaic HOO`
 ### S5 — Choose the application and View mode {#S5}
 - **Do:** On View, select PixInsight and Symlinks.
 - **Expect:** Symlinks is the View mode and Copies is the alternative. The application and mode are Project settings; there is no shared panel setup to save.
-- **Trace:** PRJ-FR-07, PREP-FR-01, PREP-FR-04 · D-W81, D-W83, D-W100
+- **Trace:** PRJ-FR-07 (primary), PREP-FR-01, PREP-FR-04 · D-W81, D-W83, D-W100
 
 ### S5a — Set a panel goal {#S5a}
 - **Do:** Change Panel 4's OIII goal to 12h.
@@ -91,12 +91,12 @@ The user organizes the seven in-scope Veil sessions in Project `Veil Mosaic HOO`
 ### S6 — Review the grouped sessions {#S6}
 - **Do:** Read the four panel groups, their session lists and frame-quality counts on Sessions.
 - **Expect:** Each session appears in its Project group, and the panel group labels correspond to the framing evidence. Frame review is reached through Sessions, not through the Project.
-- **Trace:** PRJ-FR-07, PRJ-FR-27, VSEL-FR-02, VSEL-FR-08 · D-W95, D-W100
+- **Trace:** PRJ-FR-07 (primary), PRJ-FR-27, VSEL-FR-02, VSEL-FR-08 · D-W95, D-W100
 
 ### S7 — Check session-pinned calibration {#S7}
 - **Do:** Open the Project's Calibrate step and read the group-and-night diagram.
 - **Expect:** The step is a read-only view of the calibration pinned on each session at ingestion. It shows the panel groups and nights; it offers no per-panel matching or exceptions.
-- **Trace:** CAL-FR-09, LIB-FR-23, PRJ-FR-07 · D-W101, D-W105
+- **Trace:** CAL-FR-09 (primary), LIB-FR-23, PRJ-FR-07 · D-W101, D-W105
 
 ### S8 — Review the first Apply {#S8}
 - **Do:** Choose Apply… on View and read the folder tree and space estimate.
@@ -117,7 +117,7 @@ The user organizes the seven in-scope Veil sessions in Project `Veil Mosaic HOO`
 ### S11 — Save panel stacks and assemble the mosaic {#S11}
 - **Do:** In PixInsight, process the panels and assemble the mosaic. Save the four panel stacks and `Veil_HOO_mosaic.xisf` outside PlateVault for copying to Output.
 - **Expect:** The user, not PlateVault, assembles the mosaic. The panel output folders and the finished mosaic are distinct deliverables.
-- **Trace:** PRJ-FR-29, RES-FR-08 · D-W95, D-W98
+- **Trace:** PRJ-FR-29 (primary), RES-FR-08 · D-W95, D-W98
 
 ### S12 — Copy the files to Output {#S12}
 - **Do:** Use Copy to Output… for the four panel stacks and copy the finished mosaic into the Project's `Output/` folder. Then copy `Panel4_OIII_drizzle.xisf` into Panel 2's folder under `Output/Panels/`, and save `stray.xisf` outside `Output/`.
@@ -129,7 +129,7 @@ The user organizes the seven in-scope Veil sessions in Project `Veil Mosaic HOO`
 - **Do:** In Sessions, reopen the 12 Aug session's review and mark Q1 and Q2 Unusable. Return to the Project and Apply the pending Library removals.
 - **Expect:** The open Project shows two pending removals labelled as Library changes, and its View stays unchanged until Apply. Apply rebuilds the View without those frames from the originals; `Output/` remains unchanged.
 - **Expect (negative):** The rejection applies library-wide, not only to this Project. No original is moved by marking a frame Unusable or by Apply.
-- **Trace:** LIB-FR-20, VSEL-FR-12, VSEL-FR-15, PREP-FR-06 · D-W78, D-W100
+- **Trace:** LIB-FR-20 (primary), VSEL-FR-12, VSEL-FR-15, PREP-FR-06 · D-W78, D-W100
 
 ### S14 — Read the Project's Output {#S14}
 - **Do:** Open Output and read the panel Results and the finished mosaic.
@@ -140,7 +140,7 @@ The user organizes the seven in-scope Veil sessions in Project `Veil Mosaic HOO`
 - **Do:** From Wrap up… in the Project menu, remove the View in Clean up and proceed, then select the two rejected frames in Move to Trash and proceed. In Finish, choose Close without archive and press Close project, so nothing is archived.
 - **Expect:** Only the Project's library-Unusable frames are offered for the OS Trash, through Wrap up. The two selected captures move to the OS Trash after custody re-verification. The Project closes and `Output/` is kept.
 - **Expect (negative):** Clean up does not trash originals. No file in `Output/` is removed, and nothing is permanently deleted.
-- **Trace:** PRJ-FR-14 to PRJ-FR-16, STO-FR-01, STO-FR-14, STO-FR-15, RES-FR-06 · D-W43, D-W97
+- **Trace:** PRJ-FR-14 (primary) to PRJ-FR-16, STO-FR-01, STO-FR-14, STO-FR-15, RES-FR-06 · D-W43, D-W97
 
 ## Success criteria
 

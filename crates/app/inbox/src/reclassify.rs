@@ -838,12 +838,10 @@ fn build_raw_file_metadata(
     // SET-TEMP is the only temperature persisted to inbox_file_metadata (R-18).
     let base_set_temp_c = base_meta.and_then(|m| m.temperature_c);
 
-    // image_typ: manual_override > 'frameType' override > header frame_type.
-    let effective_image_typ = ev
-        .manual_override
-        .clone()
-        .or_else(|| overrides_index.get(&(fp, "frameType")).copied().map(str::to_owned))
-        .or_else(|| ev.frame_type.clone());
+    // image_typ: the raw header value the scan recorded, never the effective
+    // type. The frame type the grouping uses travels beside it, so an edit
+    // never rewrites a file's recorded header (astro_plan-sew65).
+    let scanned_image_typ = ev.raw_value.clone();
     let effective_filter =
         overrides_index.get(&(fp, "filter")).copied().map(str::to_owned).or(base_filter);
     let effective_exposure =
@@ -866,7 +864,7 @@ fn build_raw_file_metadata(
         .or(base_set_temp_c);
 
     metadata_core::RawFileMetadata {
-        image_typ: effective_image_typ,
+        image_typ: scanned_image_typ,
         filter: effective_filter,
         exposure: effective_exposure,
         gain: effective_gain,

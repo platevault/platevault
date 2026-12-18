@@ -52,30 +52,13 @@ struct OpEventPayload {
     payload: serde_json::Value,
 }
 
-/// The prior state and failure detail an item's outcome event records. An item
-/// in `late_skips` was skipped after the executor had started it
-/// ([`apply_repo::batch_flush_item_states`]): its event reads `skipped` before
-/// the outcome, and an outcome with no failure of its own carries the
-/// skip-too-late note.
-fn outcome_event_detail<'a>(
-    item: &'a BufferedItem,
-    late_skips: &[String],
-) -> (&'a str, Option<apply_repo::EventFailure<'a>>) {
-    let own = item.failure_code.as_deref().map(|code| apply_repo::EventFailure {
+/// The failure detail an item's outcome event records.
+fn event_failure(item: &BufferedItem) -> Option<apply_repo::EventFailure<'_>> {
+    item.failure_code.as_deref().map(|code| apply_repo::EventFailure {
         code,
         message: item.failure_message.as_deref().unwrap_or(""),
         recoverable: item.failure_recoverable.unwrap_or(false),
-    });
-    if !late_skips.contains(&item.item_id) {
-        return (item.prior_state.as_str(), own);
-    }
-    tracing::warn!(item_id = %item.item_id, "a skip arrived after the item had started; its outcome is recorded");
-    let late = apply_repo::EventFailure {
-        code: apply_repo::SKIP_TOO_LATE_CODE,
-        message: apply_repo::SKIP_TOO_LATE_MESSAGE,
-        recoverable: false,
-    };
-    ("skipped", Some(own.unwrap_or(late)))
+    })
 }
 
 // ── Flush buffer ──────────────────────────────────────────────────────────────
@@ -90,9 +73,11 @@ impl FlushBuffer {
         Self { items: Vec::with_capacity(FLUSH_ITEM_COUNT + 1), last_flush: Instant::now() }
     }
 
-    fn should_flush(&self) -> bool {
+    fn should_flush(&self, timer_held: bool) -> bool {
         self.items.len() >= FLUSH_ITEM_COUNT
-            || (!self.items.is_empty() && self.last_flush.elapsed() >= FLUSH_INTERVAL)
+            || (!timer_held
+                && !self.items.is_empty()
+                && self.last_flush.elapsed() >= FLUSH_INTERVAL)
     }
 }
 
@@ -129,6 +114,8 @@ enum FlushError {
     Begin(sqlx::Error),
     #[error("write item states: {0}")]
     ItemStates(persistence_core::DbError),
+    #[error("plan_apply_events row for item {item_id}: {source}")]
+    Event { item_id: String, source: persistence_core::DbError },
     #[error("audit row for item {item_id}: {source}")]
     Audit { item_id: String, source: persistence_core::DbError },
     #[error("commit: {0}")]
@@ -376,7 +363,7 @@ impl PlanApplyCallbacks {
 
         let mut tx = self.pool.begin().await.map_err(FlushError::Begin)?;
 
-        let late_skips = apply_repo::batch_flush_item_states(
+        apply_repo::batch_flush_item_states(
             &mut tx,
             plan_id,
             &batch_states,
@@ -387,30 +374,30 @@ impl PlanApplyCallbacks {
         .await
         .map_err(FlushError::ItemStates)?;
 
-        // plan_apply_events — one row per item.
+        // plan_apply_events — one row per item, required: the latest event
+        // is the failure a Retry observes, so a `failed` row never commits
+        // without it (astro_plan-x21gg review 2119-4 #4).
         for item in items {
-            let (prior_state, failure_ref) = outcome_event_detail(item, &late_skips);
+            let failure_ref = event_failure(item);
             let rollback_ref = item.rollback_attempted.then(|| apply_repo::EventRollback {
                 attempted: item.rollback_attempted,
                 outcome: item.rollback_outcome.as_str(),
                 message: item.rollback_message.as_deref(),
             });
-            if let Err(e) = apply_repo::append_event_conn(
+            apply_repo::append_event_conn(
                 &mut tx,
                 &new_id(),
                 run_id,
                 plan_id,
                 Some(item.item_id.as_str()),
-                prior_state,
+                item.prior_state.as_str(),
                 item.new_state.as_str(),
                 item.at.as_str(),
                 failure_ref.as_ref(),
                 rollback_ref.as_ref(),
             )
             .await
-            {
-                tracing::error!(item_id = %item.item_id, error = %e, "group-commit flush: append_event_conn failed");
-            }
+            .map_err(|source| FlushError::Event { item_id: item.item_id.clone(), source })?;
         }
 
         // audit_log_entry — the item outcome, then its rollback attempt.
@@ -483,7 +470,7 @@ impl ExecutorCallbacks for PlanApplyCallbacks {
         Box<dyn std::future::Future<Output = Result<fs_executor::ItemStart, String>> + Send + '_>,
     > {
         // Journal before the disk (GF-15): a committed `pending -> applying`
-        // write comes first, so an item whose outcome flush is later lost is
+        // (or queued-retry `failed -> applying`) write comes first, so an item whose outcome flush is later lost is
         // left `applying`. Boot recovery marks it interrupted and resume does
         // not run it again without an explicit retry. If this write fails the
         // executor does not run the item.
@@ -493,18 +480,84 @@ impl ExecutorCallbacks for PlanApplyCallbacks {
             if FlushFaults::take(&self.faults.item_starts) {
                 return Err("injected item start failure".to_owned());
             }
-            match apply_repo::item_start_applying(&self.pool, &self.plan_id, &item_id)
+            // An outcome batch that could not be saved holds every slot, with
+            // free slots or not: no new claim until it commits, and a batch
+            // that failed twice never does (review 2119-4 #2).
+            if self.diverged.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(fs_executor::ItemStart::WindowFull);
+            }
+            let mut start = apply_repo::item_start_applying(&self.pool, &self.plan_id, &item_id)
                 .await
-                .map_err(|e| e.to_string())?
-            {
+                .map_err(|e| e.to_string())?;
+            // Every claim slot holds an unsaved outcome: save them, then try
+            // once more. A flush that cannot save them frees no slot, so the
+            // item does not run (astro_plan-x21gg B5).
+            if start == apply_repo::ItemStart::WindowFull && self.flush().await.is_ok() {
+                start = apply_repo::item_start_applying(&self.pool, &self.plan_id, &item_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            match start {
                 apply_repo::ItemStart::Started => Ok(fs_executor::ItemStart::Started),
+                apply_repo::ItemStart::WindowFull => Ok(fs_executor::ItemStart::WindowFull),
                 // A Skip committed first: the executor records it, no disk work.
                 apply_repo::ItemStart::Skipped => Ok(fs_executor::ItemStart::Skipped),
                 // Any other missed write: do not run the item; pause.
                 apply_repo::ItemStart::Missed(state) => {
                     Err(format!("item start not journaled: row reads '{state}', not 'pending'"))
                 }
+                apply_repo::ItemStart::Dropped => Ok(fs_executor::ItemStart::Dropped),
             }
+        })
+    }
+
+    fn on_retry_start<'a>(
+        &'a self,
+        item_id: &'a str,
+        queued_event: Option<&'a str>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<fs_executor::ItemStart, String>> + Send + 'a>,
+    > {
+        // An entry with no queued event (none is pushed in production) keeps
+        // the item-id claim.
+        let Some(queued_event) = queued_event else { return self.on_item_start(item_id) };
+        // The drain claims a queued retry only while its queued event is the
+        // row's latest and the row reads `failed`; anything else is dropped
+        // with no write (astro_plan-x21gg review 2119-6 #2).
+        Box::pin(async move {
+            #[cfg(test)]
+            if FlushFaults::take(&self.faults.item_starts) {
+                return Err("injected item start failure".to_owned());
+            }
+            if self.diverged.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(fs_executor::ItemStart::WindowFull);
+            }
+            let claim = || {
+                apply_repo::retry_start_applying(&self.pool, &self.plan_id, item_id, queued_event)
+            };
+            let mut start = claim().await.map_err(|e| e.to_string())?;
+            if start == apply_repo::ItemStart::WindowFull && self.flush().await.is_ok() {
+                start = claim().await.map_err(|e| e.to_string())?;
+            }
+            Ok(match start {
+                apply_repo::ItemStart::Started => fs_executor::ItemStart::Started,
+                apply_repo::ItemStart::WindowFull => fs_executor::ItemStart::WindowFull,
+                _ => fs_executor::ItemStart::Dropped,
+            })
+        })
+    }
+
+    fn queued_retries(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Vec<(String, String)>, String>> + Send + '_>,
+    > {
+        // An unreadable record is an error, never an empty queue: the run
+        // pauses for recovery (review 2119-8 #2).
+        Box::pin(async move {
+            apply_repo::list_queued_retries(&self.pool, &self.plan_id)
+                .await
+                .map_err(|e| e.to_string())
         })
     }
 
@@ -611,10 +664,13 @@ impl ExecutorCallbacks for PlanApplyCallbacks {
                 op_event,
             };
 
+            // A test can hold the timer through the executor's pacing seam;
+            // always false in a release build.
+            let timer_held = fs_executor::run::timed_flush_held(&self.plan_id);
             let should_flush = {
                 let mut buf = self.buffer.lock().expect("flush buffer poisoned");
                 buf.items.push(buffered);
-                buf.should_flush()
+                buf.should_flush(timer_held)
             };
 
             if should_flush {
@@ -689,6 +745,19 @@ pub(super) async fn audit_item_cancelled(
     )
     .await;
 
+    log_item_cancelled(bus, run_id, plan_id, item_id, prior_state, at).await;
+}
+
+/// The durable `audit_log_entry` row of [`audit_item_cancelled`], for a cancel
+/// whose `plan_apply_events` row its own transaction already wrote.
+pub(super) async fn log_item_cancelled(
+    bus: &EventBus,
+    run_id: &str,
+    plan_id: &str,
+    item_id: &str,
+    prior_state: &str,
+    at: &str,
+) {
     let entry = AuditLogEntry::new(
         EntityType::FilesystemPlan,
         deterministic_entity_id("plan_apply.item", item_id),

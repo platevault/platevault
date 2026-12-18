@@ -21,7 +21,7 @@ use uuid::Uuid;
 use super::cameras::load_camera;
 use super::load_rig_filters;
 use super::records::{find_filter, load_reducer, load_telescope};
-use crate::{load_all_equipment, load_equipment, require_revision, Catalog, Result};
+use crate::{load_all_equipment, load_equipment, parse_uuid, require_revision, Catalog, Result};
 
 impl Catalog {
     /// Every saved rig, by name and then id.
@@ -61,25 +61,30 @@ impl Catalog {
     /// refers to it: the Project's rigs, its groups, or a group of its
     /// installed or previous View or Closed snapshot. Nothing is then written.
     pub async fn delete_equipment(&self, id: Uuid, expected: Revision) -> Result<()> {
-        write_txn!(self, |conn| {
-            let rig = load_equipment(conn, id).await?;
-            require_revision(id, rig.decision_revision, expected)?;
-            let uses = rig_uses(conn, id).await?;
-            if !uses.is_empty() {
-                return Err(LibraryError::InvalidInput(format!(
-                    "rig {} is used by {}",
-                    rig.name,
-                    uses.join(", ")
-                )));
+        audited_write!(
+            self,
+            &crate::settings_audit::EQUIPMENT,
+            crate::settings_audit::equipment_snapshot,
+            |conn| {
+                let rig = load_equipment(conn, id).await?;
+                require_revision(id, rig.decision_revision, expected)?;
+                let uses = rig_uses(conn, id).await?;
+                if !uses.is_empty() {
+                    return Err(LibraryError::InvalidInput(format!(
+                        "rig {} is used by {}",
+                        rig.name,
+                        uses.join(", ")
+                    )));
+                }
+                for sql in [
+                    "DELETE FROM rig_filters WHERE equipment_id = ?1",
+                    "DELETE FROM rig_filter_lists WHERE equipment_id = ?1",
+                ] {
+                    sqlx::query(sql).bind(id.to_string()).execute(&mut *conn).await?;
+                }
+                delete_row(conn, "DELETE FROM equipment WHERE id = ?1", id).await?;
             }
-            for sql in [
-                "DELETE FROM rig_filters WHERE equipment_id = ?1",
-                "DELETE FROM rig_filter_lists WHERE equipment_id = ?1",
-            ] {
-                sqlx::query(sql).bind(id.to_string()).execute(&mut *conn).await?;
-            }
-            delete_row(conn, "DELETE FROM equipment WHERE id = ?1", id).await?;
-        });
+        );
         Ok(())
     }
 
@@ -90,24 +95,45 @@ impl Catalog {
     /// its current revision; `InvalidInput` naming the camera while a rig
     /// version, a session's camera link, an adopted master or a Project
     /// group's optics refer to it (as for rigs, a group of a View or Closed
-    /// snapshot counts). Nothing is then written.
+    /// snapshot counts); `InvalidInput` in a `Context` whose identity is the
+    /// import while a started import's item chose it in review, indexed or
+    /// pending, adopted or not. Nothing is then written.
     pub async fn delete_camera(&self, id: Uuid, expected: Revision) -> Result<()> {
-        write_txn!(self, |conn| {
-            let camera = load_camera(conn, id).await?;
-            require_revision(id, camera.revision, expected)?;
-            let uses = camera_uses(conn, id).await?;
-            if !uses.is_empty() {
+        audited_write!(
+            self,
+            &crate::settings_audit::EQUIPMENT,
+            crate::settings_audit::equipment_snapshot,
+            |conn| {
+                let camera = load_camera(conn, id).await?;
+                require_revision(id, camera.revision, expected)?;
                 let label = camera.alias.as_ref().map_or_else(
                     || camera.model.clone(),
                     |alias| format!("{alias} ({})", camera.model),
                 );
-                return Err(LibraryError::InvalidInput(format!(
-                    "camera {label} is used by {}",
-                    uses.join(", ")
-                )));
+                let uses = camera_uses(conn, id).await?;
+                if !uses.is_empty() {
+                    return Err(LibraryError::InvalidInput(format!(
+                        "camera {label} is used by {}",
+                        uses.join(", ")
+                    )));
+                }
+                let imports = camera_imports(conn, id).await?;
+                if let Some(&import_id) = imports.first() {
+                    return Err(LibraryError::Context {
+                        error: Box::new(LibraryError::InvalidInput(format!(
+                            "camera {label} is the camera import {import_id} chose in review{}",
+                            match imports.len() {
+                                1 => String::new(),
+                                n => format!(" ({} more import(s) chose it too)", n - 1),
+                            }
+                        ))),
+                        scope: None,
+                        identity: Some(import_id),
+                    });
+                }
+                delete_row(conn, "DELETE FROM cameras WHERE id = ?1", id).await?;
             }
-            delete_row(conn, "DELETE FROM cameras WHERE id = ?1", id).await?;
-        });
+        );
         Ok(())
     }
 }
@@ -178,14 +204,19 @@ impl Catalog {
     /// its current revision; `InvalidInput` naming it while a rig version or
     /// a Project group's optics name it. Nothing is then written.
     pub async fn delete_telescope(&self, id: Uuid, expected: Revision) -> Result<()> {
-        write_txn!(self, |conn| {
-            let telescope = load_telescope(conn, id).await?;
-            require_revision(id, telescope.revision, expected)?;
-            let uses =
-                optics_uses(conn, optics_uses_sql!("telescope_id", "telescopeId"), id).await?;
-            refuse_used("telescope", &telescope.name, &uses)?;
-            delete_row(conn, "DELETE FROM telescopes WHERE id = ?1", id).await?;
-        });
+        audited_write!(
+            self,
+            &crate::settings_audit::EQUIPMENT,
+            crate::settings_audit::equipment_snapshot,
+            |conn| {
+                let telescope = load_telescope(conn, id).await?;
+                require_revision(id, telescope.revision, expected)?;
+                let uses =
+                    optics_uses(conn, optics_uses_sql!("telescope_id", "telescopeId"), id).await?;
+                refuse_used("telescope", &telescope.name, &uses)?;
+                delete_row(conn, "DELETE FROM telescopes WHERE id = ?1", id).await?;
+            }
+        );
         Ok(())
     }
 
@@ -194,13 +225,19 @@ impl Catalog {
     /// # Errors
     /// As [`Self::delete_telescope`], for a reducer.
     pub async fn delete_reducer(&self, id: Uuid, expected: Revision) -> Result<()> {
-        write_txn!(self, |conn| {
-            let reducer = load_reducer(conn, id).await?;
-            require_revision(id, reducer.revision, expected)?;
-            let uses = optics_uses(conn, optics_uses_sql!("reducer_id", "reducerId"), id).await?;
-            refuse_used("reducer", &reducer.name, &uses)?;
-            delete_row(conn, "DELETE FROM reducers WHERE id = ?1", id).await?;
-        });
+        audited_write!(
+            self,
+            &crate::settings_audit::EQUIPMENT,
+            crate::settings_audit::equipment_snapshot,
+            |conn| {
+                let reducer = load_reducer(conn, id).await?;
+                require_revision(id, reducer.revision, expected)?;
+                let uses =
+                    optics_uses(conn, optics_uses_sql!("reducer_id", "reducerId"), id).await?;
+                refuse_used("reducer", &reducer.name, &uses)?;
+                delete_row(conn, "DELETE FROM reducers WHERE id = ?1", id).await?;
+            }
+        );
         Ok(())
     }
 
@@ -211,20 +248,25 @@ impl Catalog {
     /// its current revision; `InvalidInput` naming it while a rig selects it.
     /// Nothing is then written.
     pub async fn delete_filter_record(&self, id: Uuid, expected: Revision) -> Result<()> {
-        write_txn!(self, |conn| {
-            let filter = find_filter(conn, id)
-                .await?
-                .ok_or_else(|| LibraryError::NotFound(format!("filter {id}")))?;
-            require_revision(id, filter.revision, expected)?;
-            let rigs: i64 = sqlx::query_scalar(
-                "SELECT count(DISTINCT equipment_id) FROM rig_filters WHERE filter_id = ?1",
-            )
-            .bind(id.to_string())
-            .fetch_one(&mut *conn)
-            .await?;
-            refuse_used("filter", &filter.name, &uses(&[(rigs, "rig(s)")]))?;
-            delete_row(conn, "DELETE FROM filters WHERE id = ?1", id).await?;
-        });
+        audited_write!(
+            self,
+            &crate::settings_audit::EQUIPMENT,
+            crate::settings_audit::equipment_snapshot,
+            |conn| {
+                let filter = find_filter(conn, id)
+                    .await?
+                    .ok_or_else(|| LibraryError::NotFound(format!("filter {id}")))?;
+                require_revision(id, filter.revision, expected)?;
+                let rigs: i64 = sqlx::query_scalar(
+                    "SELECT count(DISTINCT equipment_id) FROM rig_filters WHERE filter_id = ?1",
+                )
+                .bind(id.to_string())
+                .fetch_one(&mut *conn)
+                .await?;
+                refuse_used("filter", &filter.name, &uses(&[(rigs, "rig(s)")]))?;
+                delete_row(conn, "DELETE FROM filters WHERE id = ?1", id).await?;
+            }
+        );
         Ok(())
     }
 }
@@ -261,10 +303,10 @@ async fn rig_uses(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<String>> 
 async fn camera_uses(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<String>> {
     let (versions, sessions, masters, projects): (i64, i64, i64, i64) = sqlx::query_as(concat!(
         "SELECT \
-             (SELECT count(*) FROM rig_versions WHERE camera_id = ?1), \
-             (SELECT count(*) FROM session_cameras WHERE camera_id = ?1), \
-             (SELECT count(*) FROM adopted_masters WHERE camera_id = ?1), \
-             (SELECT count(DISTINCT project_id) FROM (",
+         (SELECT count(*) FROM rig_versions WHERE camera_id = ?1), \
+         (SELECT count(*) FROM session_cameras WHERE camera_id = ?1), \
+         (SELECT count(*) FROM adopted_masters WHERE camera_id = ?1), \
+         (SELECT count(DISTINCT project_id) FROM (",
         project_groups_sql!(),
         ") WHERE json_extract(grp, '$.optics.cameraId') = ?1)",
     ))
@@ -277,6 +319,24 @@ async fn camera_uses(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<String
         (masters, "calibration master(s)"),
         (projects, "Project(s)"),
     ]))
+}
+
+/// The started imports whose items name a camera as their review answer,
+/// indexed or pending, adopted or not, oldest first. A raw set or master
+/// derives its camera from those answers, so deleting the camera would hand
+/// its frames to whatever their header resolves to next. A preview holds no
+/// camera: Start checks its answers instead.
+async fn camera_imports(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<Uuid>> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT o.id FROM import_operations o WHERE o.state <> 'previewed' \
+         AND EXISTS (SELECT 1 FROM import_items i WHERE i.op_id = o.id \
+                     AND json_extract(i.detail, '$.camera.chosen') = ?1) \
+         ORDER BY o.created_at, o.id",
+    )
+    .bind(id.to_string())
+    .fetch_all(&mut *conn)
+    .await?;
+    ids.iter().map(|id| parse_uuid(id)).collect()
 }
 
 fn uses(counts: &[(i64, &str)]) -> Vec<String> {

@@ -81,16 +81,18 @@ pub async fn add_at(
     expected: Option<AdmissionBasis>,
 ) -> Result<ProjectDesired, LibraryError> {
     let desired = catalog.project_desired(project).await.unwrap();
-    let (groups, adds) = place(&desired.groups, session, rig, expected);
+    let target = catalog.session_current_target(session).await.unwrap().expect("a Target");
+    let (groups, adds) = place(&desired.groups, session, rig, target, expected);
     catalog.add_project_sessions(project, revision, &groups, &adds).await
 }
 
 /// Where `session` goes among a Project's `groups`, as core places it: the
-/// group on `rig`, or a new group for it.
+/// group on `rig`, or a new group for it, on the Target the user saw.
 pub fn place(
     groups: &[ProjectGroup],
     session: Uuid,
     rig: Uuid,
+    target: Uuid,
     expected: Option<AdmissionBasis>,
 ) -> (Vec<NewGroup>, [SessionAdd; 1]) {
     let mut new = Vec::new();
@@ -113,6 +115,7 @@ pub fn place(
         group_id,
         placement: SessionPlacement::FramingUnknown,
         expected,
+        target_id: target,
     };
     (new, [add])
 }

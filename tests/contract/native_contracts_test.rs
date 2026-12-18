@@ -135,6 +135,7 @@ fn file_pick_request_has_all_required_keys() {
         filters: vec![FileFilter {
             name: "FITS files".to_owned(),
             extensions: vec!["fits".to_owned(), "fit".to_owned()],
+            all_files: false,
         }],
         default_path: None,
     };
@@ -157,6 +158,7 @@ fn file_filter_shape_matches_contract() {
     let filter = FileFilter {
         name: "FITS files".to_owned(),
         extensions: vec!["fits".to_owned(), "fit".to_owned()],
+        all_files: false,
     };
     let value = serde_json::to_value(&filter).unwrap();
 

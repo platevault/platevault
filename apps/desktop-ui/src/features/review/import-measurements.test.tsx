@@ -86,7 +86,7 @@ describe("Review Import measurements (PIX-FR-06/07, J22 S14, S15)", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: m.importdlg_title() })).toBeNull())
     expect(commandsSent(host, "pix_confirm_import")).toHaveLength(1)
     expect(commandsSent(host, "pix_confirm_import")[0]!.args).toMatchObject({ reviewId: "import-1", resolutions: [] })
-    expect(toasts).toHaveBeenCalledWith({ message: m.importdlg_attached_summary({ count: 2 }) })
+    expect(toasts).toHaveBeenCalledWith({ message: m.importdlg_attached_summary({ count: 2 }), href: `/sessions/${SESSION_ID}` })
     expect(commandsSent(host, "pix_start_measurement")).toEqual([])
     expect(commandsSent(host, "pix_session_review_mark")).toEqual([])
 
@@ -143,7 +143,7 @@ describe("Review Import measurements (PIX-FR-06/07, J22 S14, S15)", () => {
     await user.click(within(dialog).getByRole("button", { name: m.importdlg_import_rows({ count: 1 }) }))
     await waitFor(() => expect(commandsSent(host, "pix_confirm_import")).toHaveLength(1))
     expect(commandsSent(host, "pix_confirm_import")[0]!.args).toMatchObject({ resolutions: [] })
-    await waitFor(() => expect(toasts).toHaveBeenCalledWith({ message: m.importdlg_attached_summary({ count: 1 }) }))
+    await waitFor(() => expect(toasts).toHaveBeenCalledWith({ message: m.importdlg_attached_summary({ count: 1 }), href: `/sessions/${SESSION_ID}` }))
     expect(host.frames[1]!.state.imported).toEqual([])
     expect(host.frames[0]!.state.imported.length).toBeGreaterThan(0)
   })

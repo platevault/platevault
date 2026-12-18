@@ -3,9 +3,14 @@
  * are out of range. The ranges are the library's, as `MoonAvoidanceCurve`
  * validates them in crates/platevault-model/src/workflow_settings.rs.
  */
-import type { Band, MoonAvoidance, MoonAvoidanceCurve } from "@/api/ipc"
+import type { Band, PlanMoonAvoidance, PlanMoonCurve } from "@/api/ipc"
 
-/** The bands the workflow settings hold a curve for, in `Band` order. */
+/** One band's curve as the table edits it: a cleared cell is `null` until Save checks it. */
+export type MoonAvoidanceCurve = { [K in keyof PlanMoonCurve]: PlanMoonCurve[K] | null }
+/** Every band's curve as the table edits it. */
+export type MoonAvoidance = { [B in keyof PlanMoonAvoidance]: MoonAvoidanceCurve }
+
+/** The bands the library criteria hold a curve for, in `Band` order. */
 export const MOON_BANDS = ["L", "R", "G", "B", "Ha", "SII", "OIII"] as const satisfies readonly (keyof MoonAvoidance & Band)[]
 
 /** Distance in [0, 180] degrees, width in [0.5, 30] days. */
@@ -34,4 +39,25 @@ export function invalidCells(curves: MoonAvoidance): Array<{ band: Band; field: 
 export function firstInvalidIndex(curves: MoonAvoidance): number {
   const first = invalidCells(curves)[0]
   return first ? MOON_BANDS.indexOf(first.band) * CURVE_FIELDS.length + CURVE_FIELDS.indexOf(first.field) : -1
+}
+
+type Moon = MoonAvoidance | PlanMoonAvoidance
+
+const sameCurve = (a: MoonAvoidanceCurve, b: MoonAvoidanceCurve) => a.distanceDeg === b.distanceDeg && a.widthDays === b.widthDays
+
+/**
+ * The curves to save over `fresh`, the criteria read now: the bands the user `edited` from the dialog's `draft`, every
+ * other band as `fresh` holds it, so a retry after a conflict keeps another writer's edit of a band the user left alone.
+ * `clashes` names each edited band that `fresh` changed since `base`, the curves the dialog opened on, to a curve other
+ * than the user's: the user resolves those before anything is saved.
+ */
+export function rebaseEdits(base: Moon, fresh: PlanMoonAvoidance, draft: MoonAvoidance, edited: ReadonlySet<Band>): { moon: MoonAvoidance; clashes: Band[] } {
+  const moon: MoonAvoidance = { ...fresh }
+  const clashes: Band[] = []
+  for (const band of MOON_BANDS) {
+    if (!edited.has(band)) continue
+    moon[band] = draft[band]
+    if (!sameCurve(fresh[band], base[band]) && !sameCurve(fresh[band], draft[band])) clashes.push(band)
+  }
+  return { moon, clashes }
 }

@@ -1,7 +1,7 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
-//! Calibration family domain model (spec 062 US4, FR-062 through FR-075).
+//! Calibration family domain model.
 //!
 //! Pure domain types — no SQL, no filesystem reads.
 //! Persistence repositories map these to/from DB rows.
@@ -16,7 +16,7 @@ use crate::CalibrationKind;
 /// Temperature regulation mode for a dark family or calibration session.
 ///
 /// `Unregulated` is only valid for dark families after an explicit reviewed
-/// camera decision (FR-067, FR-068). `Unknown` applies to a dark session with
+/// camera decision. `Unknown` applies to a dark session with
 /// no cooling set point when the camera has no accepted regulation decision.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -67,7 +67,7 @@ impl AgeState {
 // ── Thermal state ─────────────────────────────────────────────────────────────
 
 /// Thermal severity for a regulated dark session based on per-frame sensor
-/// temperature deviation from the cooling set point (FR-088).
+/// temperature deviation from the cooling set point.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThermalState {
@@ -93,7 +93,7 @@ impl ThermalState {
 
 // ── Orientation state ─────────────────────────────────────────────────────────
 
-/// Physical orientation compatibility severity for a flat candidate (FR-073, FR-089).
+/// Physical orientation compatibility severity for a flat candidate.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OrientationState {
@@ -131,7 +131,7 @@ pub enum RecipeCompatibility {
 // ── Automatic eligibility ─────────────────────────────────────────────────────
 
 /// Whether a calibration candidate can be selected automatically by the
-/// handoff creation command (contract `CalibrationCandidateEvidence.automaticEligibility`).
+/// caller's automatic selection step.
 ///
 /// `Blocked` overrides `ReviewRequired`; review cannot override blocked.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -155,7 +155,7 @@ impl AutomaticEligibility {
 
 // ── Assignment state ──────────────────────────────────────────────────────────
 
-/// Family assignment state for a calibration session (FR-067).
+/// Family assignment state for a calibration session.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AssignmentState {
@@ -177,18 +177,18 @@ impl AssignmentState {
 
 // ── Exposure tolerance ────────────────────────────────────────────────────────
 
-/// Compute the dark exposure matching tolerance in microseconds (FR-065).
+/// Compute the dark exposure matching tolerance in microseconds.
 ///
 /// Formula: `max(1000, min(100000, representative_us / 2000))`.
 ///
 /// Uses integer microseconds to avoid floating-point accumulation across
-/// the tolerance boundary. The spec states the same formula as
+/// the tolerance boundary. The same formula in time units is
 /// `max(1 ms, min(100 ms, 0.05% of representative))`.
 ///
 /// # Examples
 ///
 /// ```
-/// use calibration_core::families::dark_exposure_tolerance_us;
+/// use calibration_match::families::dark_exposure_tolerance_us;
 /// assert_eq!(dark_exposure_tolerance_us(0), 1_000);
 /// assert_eq!(dark_exposure_tolerance_us(60_000_000), 30_000);
 /// assert_eq!(dark_exposure_tolerance_us(300_000_000), 100_000);
@@ -201,7 +201,7 @@ pub fn dark_exposure_tolerance_us(representative_us: u64) -> u64 {
 
 // ── Dark thermal evidence ─────────────────────────────────────────────────────
 
-/// Per-session dark thermal deviation statistics (FR-066, FR-088).
+/// Per-session dark thermal deviation statistics.
 ///
 /// All deviation fields are in integer milli-Celsius. Missing readings are
 /// excluded from statistics; fewer than 80 % valid readings yields `Unknown`
@@ -223,7 +223,7 @@ pub struct DarkThermalEvidence {
 
 // ── Source availability ───────────────────────────────────────────────────────
 
-/// Rebuilt per-session frame-availability projection (FR-071 sufficiency rule).
+/// Rebuilt per-session frame-availability projection.
 ///
 /// `sufficient` is true when `readable_frame_count >= 1` and the parent
 /// calibration-session recipe evidence is complete. Sufficiency is evaluated
@@ -238,7 +238,7 @@ pub struct SourceAvailability {
 
 // ── Family recipe types ───────────────────────────────────────────────────────
 
-/// Physical orientation evidence state for a flat session (FR-089).
+/// Physical orientation evidence state for a flat session.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PhysicalRotatorState {
@@ -258,7 +258,7 @@ pub enum FieldState {
     Absent,
 }
 
-/// Dark family recipe identity (FR-065, FR-067).
+/// Dark family recipe identity.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DarkRecipe {
     pub temperature_mode: TemperatureMode,
@@ -278,7 +278,7 @@ pub struct DarkRecipe {
 }
 
 impl DarkRecipe {
-    /// Exposure tolerance in microseconds for this recipe (FR-065).
+    /// Exposure tolerance in microseconds for this recipe.
     #[must_use]
     pub fn exposure_tolerance_us(&self) -> u64 {
         dark_exposure_tolerance_us(self.representative_exposure_us)
@@ -295,7 +295,7 @@ impl DarkRecipe {
     }
 }
 
-/// Bias family recipe identity (FR-069).
+/// Bias family recipe identity.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BiasRecipe {
     pub gain_text: String,
@@ -310,7 +310,7 @@ pub struct BiasRecipe {
     pub raster_height: u32,
 }
 
-/// Flat family identity (FR-072).
+/// Flat family identity.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FlatFamilyIdentity {
     pub gain_text: String,
@@ -352,11 +352,11 @@ pub struct CalibrationFamily {
 
 // ── Age evaluation ────────────────────────────────────────────────────────────
 
-/// Default dark/bias age thresholds in days (FR-070).
+/// Default dark/bias age thresholds in days.
 pub const DARK_BIAS_FRESH_DAYS_DEFAULT: u32 = 270;
 pub const DARK_BIAS_RED_DAYS_DEFAULT: u32 = 365;
 
-/// Default flat age thresholds in observing-night distance (FR-074).
+/// Default flat age thresholds in observing-night distance.
 pub const FLAT_FRESH_NIGHTS_DEFAULT: u32 = 1;
 pub const FLAT_RED_NIGHTS_DEFAULT: u32 = 7;
 
@@ -381,7 +381,7 @@ pub fn dark_bias_age_state(
     }
 }
 
-/// Evaluate flat age severity given observing-night distance (FR-074).
+/// Evaluate flat age severity given observing-night distance.
 ///
 /// Same-night (distance 0) and one-night-old are `Fresh`. Two through
 /// `red_after_nights` (exclusive) are `Yellow`. Above is `Red`.
@@ -396,7 +396,7 @@ pub fn flat_age_state(night_distance: u32, red_after_nights: u32) -> AgeState {
     }
 }
 
-/// Evaluate flat physical orientation severity (FR-073, FR-088).
+/// Evaluate flat physical orientation severity.
 ///
 /// `delta_udeg` is the minimum circular delta in micro-degrees.
 /// `normal_through_udeg` / `red_above_udeg` are the configured thresholds.
@@ -421,13 +421,13 @@ pub fn flat_orientation_state(
     }
 }
 
-/// Default flat orientation thresholds in micro-degrees (FR-073).
+/// Default flat orientation thresholds in micro-degrees.
 pub const FLAT_ORIENTATION_NORMAL_UDEG_DEFAULT: u32 = 2_000_000;
 pub const FLAT_ORIENTATION_RED_UDEG_DEFAULT: u32 = 5_000_000;
 
-/// Evaluate dark regulated thermal severity from p95 absolute deviation (FR-088).
+/// Evaluate dark regulated thermal severity from p95 absolute deviation.
 ///
-/// `moderate_millic` / `severe_millic` come from `matching_settings_revision`.
+/// `moderate_millic` / `severe_millic` are the caller-supplied thresholds (milli-°C).
 #[must_use]
 pub fn dark_thermal_state_from_p95(
     p95_millic: Option<i32>,
@@ -458,7 +458,7 @@ pub fn dark_thermal_state_from_p95(
     }
 }
 
-/// Default dark thermal thresholds in milli-Celsius (FR-088).
+/// Default dark thermal thresholds in milli-Celsius.
 pub const DARK_THERMAL_MODERATE_MILLIC_DEFAULT: i32 = 500;
 pub const DARK_THERMAL_SEVERE_MILLIC_DEFAULT: i32 = 2_000;
 
@@ -466,7 +466,7 @@ pub const DARK_THERMAL_SEVERE_MILLIC_DEFAULT: i32 = 2_000;
 
 /// Parameters for computing [`AutomaticEligibility`].
 ///
-/// Mirrors the conditions in the contract definition and FR-071 / FR-074.
+/// Each flag is one independent eligibility condition.
 #[allow(clippy::struct_excessive_bools)] // all flags are independent eligibility conditions, not state machine axes
 pub struct EligibilityInput {
     pub kind: CalibrationKind,
@@ -479,13 +479,13 @@ pub struct EligibilityInput {
     pub temperature_mode: TemperatureMode,
     pub orientation_state: OrientationState,
     /// True when this flat candidate is from the same observing night as its
-    /// light requirement (FR-074, contract).
+    /// light requirement.
     pub is_same_night_flat: bool,
 }
 
 /// Evaluate automatic eligibility from pre-computed evidence fields.
 ///
-/// The returned eligibility follows the contract priority: `Blocked` ≥
+/// The returned eligibility follows a fixed priority: `Blocked` ≥
 /// `ReviewRequired` ≥ `Eligible`.
 #[must_use]
 pub fn automatic_eligibility(input: &EligibilityInput) -> AutomaticEligibility {

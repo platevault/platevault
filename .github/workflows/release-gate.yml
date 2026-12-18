@@ -31,6 +31,8 @@ name: Release Gate
 on:
   pull_request:
     branches: [main]
+    # `labeled` lets the `run-e2e` label start the scope job on a PR.
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   # A queue entry waits on every required context, so this workflow must
   # publish "Release Gate" for it too.
   merge_group:
@@ -44,7 +46,8 @@ permissions:
 
 concurrency:
   group: release-gate-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel a merge-queue run: each group has its own gh-readonly-queue ref.
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 env:
   # Per-check gating policy: "hard" fails the verdict, "soft" only warns.
@@ -59,6 +62,12 @@ env:
 jobs:
   scope:
     name: Release Gate scope
+    # A plain PR skips the scope job to spare the runner pool; the result job
+    # below still reports. The merge queue, tags and dispatch always run it.
+    if: >-
+      ${{ github.event_name != 'pull_request'
+      || startsWith(github.head_ref, 'release-please--')
+      || contains(github.event.pull_request.labels.*.name, 'run-e2e') }}
     runs-on: ubuntu-latest
     outputs:
       release: ${{ steps.scope.outputs.release }}
@@ -324,9 +333,14 @@ jobs:
         env:
           RELEASE: ${{ needs.scope.outputs.release }}
           SCOPE_RESULT: ${{ needs.scope.result }}
+          EVENT: ${{ github.event_name }}
           CHECKS: ${{ needs.release-gate.result }}
         run: |
           set -euo pipefail
+          if [ "$EVENT" = pull_request ] && [ "$SCOPE_RESULT" = skipped ]; then
+            echo "PR without run-e2e label: scope skipped; the merge queue gates."
+            exit 0
+          fi
           if [ "$SCOPE_RESULT" != success ]; then
             echo "Release Gate could not decide its scope (scope job: $SCOPE_RESULT)."
             exit 1

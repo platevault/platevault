@@ -22,7 +22,10 @@ import { useState, useRef, type FormEvent } from 'react';
 import { Modal } from '@/components';
 import { Btn, Banner } from '@/ui';
 import { m } from '@/lib/i18n';
-import { useRelationProposalManualCreate } from './useGroupsStore';
+import {
+  useMatchingSettings,
+  useRelationProposalManualCreate,
+} from './useGroupsStore';
 import type { ProposalKind, ManualRelationReview } from './groupsTypes';
 
 // Missing evidence codes as defined in the spec contracts. The frontend
@@ -71,6 +74,7 @@ export function ManualRelationDialog({
   defaultSubjectIds,
 }: ManualRelationDialogProps) {
   const create = useRelationProposalManualCreate();
+  const settingsRevision = useMatchingSettings().data?.revision;
 
   const [relationKind, setRelationKind] =
     useState<Exclude<ProposalKind, 'manual_relation'>>('panel_add');
@@ -99,7 +103,8 @@ export function ManualRelationDialog({
     targetScopeKind !== 'new_reviewed_cross_target' ||
     uniqueCrossTargetIds.length >= 2;
 
-  const canSubmit = trimmedReason.length > 0 && crossTargetValid;
+  const canSubmit =
+    trimmedReason.length > 0 && crossTargetValid && settingsRevision != null;
 
   function buildTargetScope(): ManualRelationReview['targetScope'] {
     if (targetScopeKind === 'same_target') {
@@ -123,7 +128,7 @@ export function ManualRelationDialog({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!canSubmit) return;
+    if (!canSubmit || settingsRevision == null) return;
     setSubmitError(null);
 
     const subjectRefs = (defaultSubjectIds ?? []).map((id) => ({
@@ -153,6 +158,7 @@ export function ManualRelationDialog({
           missingEvidenceCodes: [...missingCodes],
           thresholdSnapshot: [],
         },
+        expectedMatchingSettingsRevision: settingsRevision,
         reviewReason: trimmedReason,
         mutationContext: { commandId: crypto.randomUUID() },
       });

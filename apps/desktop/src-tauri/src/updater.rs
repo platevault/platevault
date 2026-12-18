@@ -41,7 +41,7 @@ pub const UPDATE_STATUS_EVENT: &str = "update:status";
 pub const UPDATE_OFFER_EVENT: &str = "update:offer";
 
 /// Hands installs back to the Tauri app.
-struct TauriHost<R: Runtime> {
+pub struct TauriHost<R: Runtime> {
     app: AppHandle<R>,
     notifier: Notifier,
 }
@@ -67,12 +67,20 @@ impl<R: Runtime> UpdateHost for TauriHost<R> {
 /// the user once the window is gone, the offer posts under `identity`, and
 /// an install replaces the app `launched` names or nothing. A configuration
 /// the updater cannot use is logged, and the app runs without updates.
+///
+/// `build` makes the updater from the config and host; the shell passes
+/// [`Updater::new`], a test a loopback-feed constructor.
 pub fn register<R: Runtime>(
     app: &AppHandle<R>,
     notifier: Notifier,
     locale: desktop_services::locale::ActiveLocale,
     identity: &AppIdentity,
     launched: LaunchedApp,
+    build: impl FnOnce(
+        UpdaterConfig,
+        TauriHost<R>,
+        desktop_services::locale::ActiveLocale,
+    ) -> Result<Updater, desktop_services::update::UpdateError>,
 ) {
     let config = match updater_config(app.config(), current_version(app), launched) {
         Ok(config) => config,
@@ -81,13 +89,19 @@ pub fn register<R: Runtime>(
             return;
         }
     };
-    let updater = match Updater::new(config, TauriHost { app: app.clone(), notifier }, locale) {
+    let updater = match build(config, TauriHost { app: app.clone(), notifier }, locale) {
         Ok(updater) => updater,
         Err(error) => {
             tracing::error!(%error, "updates are off");
             return;
         }
     };
+    start(app, updater, identity);
+}
+
+/// Manage `updater` and its offer, which posts under `identity`, and start
+/// pushing their state to the webview.
+pub fn start<R: Runtime>(app: &AppHandle<R>, updater: Updater, identity: &AppIdentity) {
     tauri::async_runtime::spawn(crate::bootstrap::feeds::forward(
         app.clone(),
         UPDATE_STATUS_EVENT,
@@ -220,6 +234,26 @@ mod tests {
             desktop_services::locale::ActiveLocale::new()
         )
         .is_ok());
+    }
+
+    /// astro-plan-ut6sr: the library host checks the same signed feed as the
+    /// legacy shell, in its production and dev configs alike.
+    #[test]
+    fn the_library_configs_carry_the_signed_feed() {
+        let legacy: tauri::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        let feed = legacy.plugins.0.get("updater").expect("legacy plugins.updater");
+        for (name, text) in [
+            ("library", include_str!("../library/tauri.conf.json")),
+            ("library-dev", include_str!("../library-dev/tauri.conf.json")),
+        ] {
+            let config: tauri::Config = serde_json::from_str(text).expect(name);
+            assert_eq!(config.plugins.0.get("updater"), Some(feed), "{name}");
+            assert!(
+                updater_config(&config, Version::new(0, 6, 0), LaunchedApp::record()).is_ok(),
+                "{name}"
+            );
+        }
     }
 
     #[test]

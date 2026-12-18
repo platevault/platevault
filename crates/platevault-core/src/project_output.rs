@@ -463,6 +463,61 @@ fn classify_with(
 
 // ── Hide and Restore on a Processing master offer ────────────────────────────
 
+/// Read a Processing offer's file for an adoption review (CAL-FR-06/07):
+/// the Project's `Processing/` folder and its identity, then the offered file
+/// reached from it without following a link, hashed in one read whose header
+/// bytes are classified. Only the bytes the offer names, and only a master.
+///
+/// # Errors
+/// `NotFound` for an unknown offer; `InvalidInput` for another digest than
+/// `expected_sha256`, an adopted offer, a Project without a processing
+/// location, or a file that no longer holds the offered master's bytes or is
+/// not a master; the folder's identity errors.
+pub(crate) async fn read_offer(
+    library: &Library,
+    offer_id: Uuid,
+    expected_sha256: &str,
+) -> Result<persistence_library::OfferRead, LibraryError> {
+    let offer = library.catalog().processing_master_offer(offer_id).await?;
+    if offer.sha256 != expected_sha256 {
+        return Err(invalid(format!("offer {} changed; refresh the offer", offer.id)));
+    }
+    if offer.state == MasterOfferState::Adopted {
+        return Err(invalid(format!("offer {} was already adopted", offer.id)));
+    }
+    let basis = library.catalog().output_basis(offer.project_id).await?;
+    let place = Place::of(&basis)?
+        .ok_or_else(|| invalid("the offer's Project has no processing location"))?;
+    let processing = place.processing();
+    let relative = offer.path.relative_path()?;
+    blocking(move || {
+        let folder_identity = inventory::observe_root_identity(&processing)?;
+        let source = processing.join(&relative);
+        let gone =
+            || invalid(format!("{} no longer holds the offered master's bytes", source.display()));
+        let (evidence, prefix) = read_hashed(&processing, &source)?;
+        if evidence.kind != EntryKind::File || evidence.sha256.as_deref() != Some(&offer.sha256) {
+            return Err(gone());
+        }
+        let observed = header_from_prefix(&source, &prefix).unwrap_or_default();
+        let classification = Rules
+            .classify(&observed, &offer.path)
+            .filter(|classification| classification.master.is_some())
+            .ok_or_else(|| invalid(format!("{} is not a master", source.display())))?;
+        Ok(persistence_library::OfferRead {
+            offer_id: offer.id,
+            folder: processing,
+            folder_identity,
+            relative_path: offer.path,
+            fingerprint: evidence.fingerprint,
+            sha256: offer.sha256,
+            classification,
+            observed,
+        })
+    })
+    .await
+}
+
 impl Library {
     /// Hide on a generated master offer in a Project's Output step
     /// (RES-FR-11, CAL-FR-06): the decline for the bytes with
