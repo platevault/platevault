@@ -6564,11 +6564,13 @@ export type ImportItem_Deserialize = {
 	 */
 	targetChoice?: ImportTargetChoice | null,
 	/**
-	 *  The lights of the session `target_choice` was made for. The choice
-	 *  applies only while the light's session holds exactly these; empty on
-	 *  records written before it.
+	 *  The session `target_choice` was made for: the binding import review
+	 *  takes over its lights as reviewed (each light's seq, content SHA-256
+	 *  and rig version), with the generation of the saved Targets it was
+	 *  made with. The choice applies only while both still hold; `None`
+	 *  never applies.
 	 */
-	targetBound?: number[],
+	targetBinding?: string | null,
 	/**
 	 *  What the user chose in import review for each calibration kind of
 	 *  the light's session (LIB-FR-24); a kind not listed is left to
@@ -6654,11 +6656,13 @@ export type ImportItem_Serialize = {
 	 */
 	targetChoice: ImportTargetChoice | null,
 	/**
-	 *  The lights of the session `target_choice` was made for. The choice
-	 *  applies only while the light's session holds exactly these; empty on
-	 *  records written before it.
+	 *  The session `target_choice` was made for: the binding import review
+	 *  takes over its lights as reviewed (each light's seq, content SHA-256
+	 *  and rig version), with the generation of the saved Targets it was
+	 *  made with. The choice applies only while both still hold; `None`
+	 *  never applies.
 	 */
-	targetBound: number[],
+	targetBinding: string | null,
 	/**
 	 *  What the user chose in import review for each calibration kind of
 	 *  the light's session (LIB-FR-24); a kind not listed is left to
@@ -6729,11 +6733,12 @@ export type ImportKindChoice_Deserialize = {
 	 */
 	reviewed?: ImportCalibrationInput_Deserialize | null,
 	/**
-	 *  The lights of the session the answer was made for. It applies only
-	 *  while the light's session holds exactly these; empty on records
-	 *  written before it.
+	 *  The session the answer was made for: the binding import review takes
+	 *  over its lights as reviewed (each light's seq, content SHA-256 and
+	 *  rig version). It applies only while the light's session has that
+	 *  binding; `None` never applies.
 	 */
-	bound?: number[],
+	binding?: string | null,
 };
 
 /**  One kind's choice, as a light records it. */
@@ -6746,11 +6751,12 @@ export type ImportKindChoice_Serialize = {
 	 */
 	reviewed: ImportCalibrationInput_Serialize | null,
 	/**
-	 *  The lights of the session the answer was made for. It applies only
-	 *  while the light's session holds exactly these; empty on records
-	 *  written before it.
+	 *  The session the answer was made for: the binding import review takes
+	 *  over its lights as reviewed (each light's seq, content SHA-256 and
+	 *  rig version). It applies only while the light's session has that
+	 *  binding; `None` never applies.
 	 */
-	bound: number[],
+	binding: string | null,
 };
 
 /**  One calibration kind of a new light session in import review. */

@@ -183,7 +183,8 @@ impl Library {
         let (root, source_identity) = observe_source(&source_path).await?;
         let mut items = self.settle_source(&root, Vec::new(), check).await?;
         let margins = self.framing_margins().await?;
-        self.route(source_id, Uuid::nil(), &[], &margins, &mut items).await?;
+        let (generation, saved) = self.saved_targets_at().await?;
+        self.route(source_id, Uuid::nil(), &[], &margins, (generation, &saved), &mut items).await?;
         let draft = ImportDraft { source_id, source_path, source_identity, items };
         let record = self.catalog().record_import(&draft).await?;
         self.import_view(record).await
@@ -208,7 +209,7 @@ impl Library {
         let (root, source_identity) = observe_source(&record.source_path).await?;
         let margins = self.import_margins(&record).await?;
         let mut items = self.settle_source(&root, record.items, check).await?;
-        self.route(record.source_id, id, &record.choices, &margins, &mut items).await?;
+        self.replan(record.source_id, id, &record.choices, &margins, &mut items).await?;
         let record = self
             .catalog()
             .revise_import(
@@ -278,7 +279,7 @@ impl Library {
             )));
         }
         let mut items = self.settle_source(&root, items, check).await?;
-        self.route(record.source_id, id, &record.choices, &margins, &mut items).await?;
+        self.replan(record.source_id, id, &record.choices, &margins, &mut items).await?;
         let record = self
             .catalog()
             .revise_import(
@@ -378,9 +379,10 @@ impl Library {
         seq: u32,
         target_id: Option<Uuid>,
     ) -> Result<ImportOperation, LibraryError> {
+        let (generation, saved) = self.saved_targets_at().await?;
         let choice = match target_id {
             Some(target_id) => {
-                if self.known_target(&self.saved_targets().await?, target_id).is_none() {
+                if self.known_target(&saved, target_id).is_none() {
                     return Err(LibraryError::NotFound(format!("target {target_id}")));
                 }
                 ImportTargetChoice::Target { target_id }
@@ -388,7 +390,7 @@ impl Library {
             None => ImportTargetChoice::Unclassified,
         };
         self.revise_preview(id, expected_revision, |record, margins| {
-            review::choose_target(&mut record.items, seq, margins, choice)
+            review::choose_target(&mut record.items, seq, margins, generation, choice)
         })
         .await
     }
@@ -664,13 +666,14 @@ impl Library {
         mode: ImportMode,
     ) -> Result<ImportOperation, LibraryError> {
         let shown = self.catalog().import_record(id).await?;
+        // One read of the margins: the ones the review is checked against are
+        // the ones Start records, and execution, Retry and every later view
+        // split with them, whatever Settings say later.
+        let margins = self.import_margins(&shown).await?;
         if shown.revision == expected_revision && shown.state == ImportState::Previewed {
-            self.require_reviewed_plan(&shown).await?;
+            self.require_reviewed_plan(&shown, &margins).await?;
             self.require_one_camera(&shown).await?;
         }
-        // The margins the preview split with: execution, Retry and every
-        // later view split with these, whatever Settings say later.
-        let margins = self.import_margins(&shown).await?;
         let record = self.catalog().start_import(id, expected_revision, mode, &margins).await?;
         self.import_view(record).await
     }
@@ -679,21 +682,25 @@ impl Library {
     /// would freeze: routed again now, with the Settings margins, saved
     /// Targets and rig versions of now, some light would split into another
     /// session than its answers were made for, file under another Target, or
-    /// read another rig version. The preview is saved as routed now, its
-    /// unbound answers taken back, and Start answers `Conflict` with the new
-    /// revision, so the review shows it before anything is applied.
-    async fn require_reviewed_plan(&self, shown: &ImportRecord) -> Result<(), LibraryError> {
-        let margins = self.import_margins(shown).await?;
+    /// read another rig version, or some answer no longer binds to its
+    /// session (a light replaced at its path, another member). The preview
+    /// is saved as routed now, its unbound answers taken back, and Start
+    /// answers `Conflict` with the new revision, so the review shows it
+    /// before anything is applied.
+    async fn require_reviewed_plan(
+        &self,
+        shown: &ImportRecord,
+        margins: &FramingMargins,
+    ) -> Result<(), LibraryError> {
         let mut items = shown.items.clone();
-        review::drop_unbound(&mut items, &margins);
-        self.route(shown.source_id, shown.id, &shown.choices, &margins, &mut items).await?;
+        self.replan(shown.source_id, shown.id, &shown.choices, margins, &mut items).await?;
         // The plan inputs Start freezes: each light's session answers, the
         // Target it files under and its rig version. Cameras keep their own
         // check at Start (`require_one_camera`, the catalog's Start).
         let planned = |item: &ImportItem| {
             (
                 item.target_choice,
-                item.target_bound.clone(),
+                item.target_binding.clone(),
                 item.calibration_choice.clone(),
                 item.target_id,
                 item.rig.clone(),
@@ -1106,8 +1113,7 @@ impl Library {
         let before = import_margins(&defaults, &record);
         change(&mut record, &before)?;
         let margins = import_margins(&defaults, &record);
-        review::drop_unbound(&mut record.items, &margins);
-        self.route(record.source_id, id, &record.choices, &margins, &mut record.items).await?;
+        self.replan(record.source_id, id, &record.choices, &margins, &mut record.items).await?;
         let record = self
             .catalog()
             .revise_import(
@@ -1120,6 +1126,28 @@ impl Library {
             )
             .await?;
         self.import_view(record).await
+    }
+
+    /// Route `items` again and take back every answer that no longer binds
+    /// to its session: once before routing, so a Target choice made for
+    /// another session files nothing, and once after, when routing read
+    /// another rig version; a Target choice taken back then routes again.
+    async fn replan(
+        &self,
+        source_id: Option<Uuid>,
+        operation_id: Uuid,
+        choices: &[ImportChoice],
+        margins: &FramingMargins,
+        items: &mut [ImportItemRecord],
+    ) -> Result<(), LibraryError> {
+        let (generation, saved) = self.saved_targets_at().await?;
+        let targets = (generation, saved.as_slice());
+        review::drop_unbound(items, margins, generation);
+        self.route(source_id, operation_id, choices, margins, targets, items).await?;
+        if review::drop_unbound(items, margins, generation) {
+            self.route(source_id, operation_id, choices, margins, targets, items).await?;
+        }
+        Ok(())
     }
 
     /// The margins an import's lights split with: the ones Start recorded,
@@ -1177,35 +1205,38 @@ impl Library {
     /// nothing files under a recommendation until the user chooses it. Once
     /// `started`, a session shows the Target routing filed it under at Start,
     /// whatever Targets were saved since; only its name is read live.
-    async fn session_targets(
+    /// `targets` are the saved Targets with their generation. Each with
+    /// whether the user's choice decides it.
+    fn session_targets(
         &self,
         formed: &[review::Formed],
         started: bool,
-    ) -> Result<Vec<(Option<TargetCandidate>, Option<TargetCandidate>)>, LibraryError> {
-        let saved = self.saved_targets().await?;
-        Ok(formed
+        (generation, saved): (u64, &[TargetCandidate]),
+    ) -> Vec<(Option<TargetCandidate>, Option<TargetCandidate>, bool)> {
+        formed
             .iter()
             .map(|formed| {
                 if started {
-                    let filed = formed.filed.and_then(|id| self.known_target(&saved, id));
-                    return (filed, None);
+                    let filed = formed.filed.and_then(|id| self.known_target(saved, id));
+                    return (filed, None, formed.choice.is_some());
                 }
-                let mut matches = self.pointing_matches(&formed.frames, &saved);
+                let mut matches = self.pointing_matches(&formed.frames, saved);
                 let (prefill, recommended) = if matches.len() > 1 {
                     (None, Some(matches.swap_remove(0)))
                 } else {
                     (matches.pop(), None)
                 };
-                let target = match formed.choice {
+                let choice = formed.choice_at(generation);
+                let target = match choice {
                     Some(ImportTargetChoice::Unclassified) => None,
                     Some(ImportTargetChoice::Target { target_id }) => {
-                        self.known_target(&saved, target_id)
+                        self.known_target(saved, target_id)
                     }
                     None => prefill,
                 };
-                (target, recommended)
+                (target, recommended, choice.is_some())
             })
-            .collect())
+            .collect()
     }
 
     /// The formed sessions as import review shows them, each with its Target,
@@ -1234,7 +1265,8 @@ impl Library {
         formed: Vec<review::Formed>,
         started: bool,
     ) -> Result<Vec<ImportSession>, LibraryError> {
-        let targets = self.session_targets(&formed, started).await?;
+        let (generation, saved) = self.saved_targets_at().await?;
+        let targets = self.session_targets(&formed, started, (generation, &saved));
         let shown = |candidate: TargetCandidate| ImportSessionTarget {
             id: candidate.id,
             designation: candidate.designation,
@@ -1243,10 +1275,10 @@ impl Library {
         Ok(formed
             .into_iter()
             .zip(targets)
-            .map(|(formed, (target, recommended))| ImportSession {
+            .map(|(formed, (target, recommended, chosen))| ImportSession {
                 target: target.map(shown),
                 recommended: recommended.map(shown),
-                target_chosen: formed.choice.is_some(),
+                target_chosen: chosen,
                 ..formed.session
             })
             .collect())
@@ -1268,6 +1300,10 @@ impl Library {
         let listed_paths: HashSet<NativePath> =
             listed.iter().map(|relative| NativePath::from_path(&root.join(relative))).collect();
         add_listed(&mut items, root, &listed, None)?;
+        let reviewed: HashMap<u32, String> = items
+            .iter()
+            .filter_map(|record| Some((record.item.seq, record.item.sha256.clone()?)))
+            .collect();
         let started = Instant::now();
         let mut second = Vec::new();
         for (index, record) in items.iter_mut().enumerate() {
@@ -1293,6 +1329,7 @@ impl Library {
         for index in second {
             self.second_check(&mut items[index]).await?;
         }
+        forget_changed_merges(&mut items, &reviewed);
         Ok(items)
     }
 
@@ -1423,6 +1460,7 @@ impl Library {
         operation_id: Uuid,
         choices: &[ImportChoice],
         margins: &FramingMargins,
+        targets: (u64, &[TargetCandidate]),
         items: &mut [ImportItemRecord],
     ) -> Result<(), LibraryError> {
         let locations = self.active_locations().await?;
@@ -1449,9 +1487,9 @@ impl Library {
         let to_place: HashSet<u32> =
             placing.iter().map(|&(index, _)| items[index].item.seq).collect();
         let formed = review::sessions(items, margins, |record| to_place.contains(&record.item.seq));
-        let targets = self.session_targets(&formed, false).await?;
+        let targets = self.session_targets(&formed, false, targets);
         let mut target_of: HashMap<u32, &TargetCandidate> = HashMap::new();
-        for (formed, (target, _recommended)) in formed.iter().zip(&targets) {
+        for (formed, (target, _recommended, _chosen)) in formed.iter().zip(&targets) {
             if let Some(target) = target {
                 target_of.extend(formed.session.items.iter().map(|seq| (*seq, target)));
             }
@@ -2486,7 +2524,7 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
             user_type: None,
             framing_label: None,
             target_choice: None,
-            target_bound: Vec::new(),
+            target_binding: None,
             calibration_choice: Vec::new(),
             repin_opt_ins: Vec::new(),
             camera_choice: None,
@@ -2525,9 +2563,34 @@ fn forget_evidence(record: &mut ImportItemRecord) {
     record.item.image_type = None;
     record.item.classification = None;
     record.item.block = None;
-    // The camera answer was given for the reviewed file; a changed or
-    // replaced file at this path is asked again.
+    // The camera answer and the frame type were given for the reviewed
+    // file; a changed or replaced file at this path is asked again.
     record.item.camera_choice = None;
+    record.item.user_type = None;
+}
+
+/// Take back each merge (framing label) a light whose content changed
+/// since `reviewed` (seq to the SHA-256 the review showed) was part of: the
+/// merge was made for the lights as reviewed, and its lights split by
+/// framing again.
+fn forget_changed_merges(items: &mut [ImportItemRecord], reviewed: &HashMap<u32, String>) {
+    let changed: HashSet<String> = items
+        .iter()
+        .filter(|record| {
+            reviewed
+                .get(&record.item.seq)
+                .is_some_and(|sha256| record.item.sha256.as_ref() != Some(sha256))
+        })
+        .filter_map(|record| record.item.framing_label.clone())
+        .collect();
+    if changed.is_empty() {
+        return;
+    }
+    for record in items.iter_mut() {
+        if record.item.framing_label.as_ref().is_some_and(|label| changed.contains(label)) {
+            record.item.framing_label = None;
+        }
+    }
 }
 
 fn intake_failure(record: &mut ImportItemRecord, error: &LibraryError) {

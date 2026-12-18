@@ -5210,3 +5210,448 @@ async fn a_replaced_added_folder_is_not_listed_again() {
         fixture.library.add_import_folder(shown.id, shown.revision, native(&added), CHECK).await;
     assert!(matches!(refused, Err(LibraryError::InvalidInput(_))), "{refused:?}");
 }
+
+// ── Review answers against the reference model (astro_plan-c3vln r7) ───────────
+
+/// The r6 review, finding 1: "No flats" on an M31 Ha light, which is then
+/// replaced at its path by an M42 OIII light of another night. Recheck shows
+/// the replacement unanswered, and the catalog records no decline.
+#[tokio::test]
+async fn a_light_replaced_at_its_path_is_asked_again() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let path = fixture.card.join("lights/one.fits");
+    light(&path, Some("M31"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let no = Some(ImportCalibrationChoice::No);
+    let answered = library
+        .choose_import_calibration(preview.id, preview.revision, seq, InputKind::Flat, no, None)
+        .await
+        .unwrap();
+    assert_eq!(kind_review(&answered.sessions[0], InputKind::Flat).choice, no);
+    let before = answered.items[0].sha256.clone();
+
+    light(&path, Some("M42"), "OIII", "2026-04-14T22:00:00");
+    let rechecked = library.recheck_import(answered.id, answered.revision, CHECK).await.unwrap();
+    assert_ne!(rechecked.items[0].sha256, before, "another file at the path");
+    assert_eq!(rechecked.sessions[0].items, [seq], "the same item");
+    assert_eq!(kind_review(&rechecked.sessions[0], InputKind::Flat).choice, None);
+    assert!(rechecked.items[0].calibration_choice.is_empty(), "the answer is taken back");
+
+    let done = fixture.run(&rechecked, ImportMode::Copy, &fixture.trash()).await;
+    assert_eq!(done.state, ImportState::Settled);
+    assert_eq!(kind_review(&done.sessions[0], InputKind::Flat).choice, None);
+    assert_eq!(catalog_flats(&fixture).await, [(1, false)], "no decline in the catalog");
+}
+//
+// The model (slot-c3vln-r7.md) is written from the specs alone: a session
+// answer binds to the session's lights as reviewed (each light and the
+// revision of its content), a Target choice also to the saved Targets it was
+// made with. An import revision (an answer, a Recheck, Start's Conflict)
+// takes back every answer that no longer binds; a Settings or Target change
+// outside the import is read at the next view and refused at Start. The
+// sequences below run the code and the model side by side.
+
+/// One review event of the model.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Step {
+    /// "No flats" on the session holding light `i`.
+    NoFlats(usize),
+    /// Unclassified chosen for the session holding light `i`.
+    Unclassified(usize),
+    /// Light `i` replaced at its path by other bytes (another OBJECT), then
+    /// Recheck.
+    Replace(usize),
+    /// The Settings margins: 2′/3° (`true`, four sessions) or 10′ (`false`,
+    /// one).
+    Margins(bool),
+    /// A Target saved far from the pointing: it matches no light.
+    SaveTarget,
+    /// Light 3 deleted, then Recheck.
+    Remove,
+    /// A fifth light at light 0's framing, then Recheck.
+    Add,
+}
+
+const STEPS: [Step; 10] = [
+    Step::NoFlats(0),
+    Step::NoFlats(3),
+    Step::Unclassified(0),
+    Step::Replace(0),
+    Step::Replace(2),
+    Step::Margins(true),
+    Step::Margins(false),
+    Step::SaveTarget,
+    Step::Remove,
+    Step::Add,
+];
+
+const OBJECTS: [&str; 5] = ["NGC7000", "M42", "M31", "M33", "M45"];
+
+/// A session answer as the model records it.
+#[derive(Clone, Debug, PartialEq)]
+struct Answer {
+    target: bool,
+    /// The session's lights, each with its content revision.
+    lights: Vec<(usize, u32)>,
+    /// The saved-Target generation a Target choice was made at.
+    generation: u32,
+}
+
+#[derive(Clone, Debug)]
+struct Model {
+    /// Each light's content revision; `None` while it is not in the source.
+    /// Light 4 is the added one, at light 0's framing.
+    revisions: [Option<u32>; 5],
+    /// `None` is the 5′ default; `Some(true)` 2′/3°, `Some(false)` 10′.
+    margins: Option<bool>,
+    generation: u32,
+    answers: Vec<Answer>,
+}
+
+impl Model {
+    const fn new() -> Self {
+        Self {
+            revisions: [Some(0), Some(0), Some(0), Some(0), None],
+            margins: None,
+            generation: 0,
+            answers: Vec::new(),
+        }
+    }
+
+    /// The sessions the lights form: by framing, `spread_night` gives
+    /// [0][1][2][3] at 2′/3°, [0 1 3][2] at 5′ and [0 1 2 3] at 10′.
+    fn sessions(&self) -> Vec<Vec<usize>> {
+        let groups: &[&[usize]] = match self.margins {
+            Some(true) => &[&[0], &[1], &[2], &[3]],
+            None => &[&[0, 1, 3], &[2]],
+            Some(false) => &[&[0, 1, 2, 3]],
+        };
+        let framing = |light: usize| if light == 4 { 0 } else { light };
+        groups
+            .iter()
+            .map(|group| {
+                (0..5)
+                    .filter(|light| {
+                        self.revisions[*light].is_some() && group.contains(&framing(*light))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .filter(|session| !session.is_empty())
+            .collect()
+    }
+
+    fn key(&self, session: &[usize]) -> Vec<(usize, u32)> {
+        session.iter().map(|light| (*light, self.revisions[*light].unwrap())).collect()
+    }
+
+    fn session_of(&self, light: usize) -> Vec<usize> {
+        self.sessions().into_iter().find(|session| session.contains(&light)).unwrap()
+    }
+
+    fn binds(&self, answer: &Answer) -> bool {
+        self.sessions().iter().any(|session| self.key(session) == answer.lights)
+            && (!answer.target || answer.generation == self.generation)
+    }
+
+    fn answered(&self, session: &[usize], target: bool) -> bool {
+        let key = self.key(session);
+        self.answers
+            .iter()
+            .any(|answer| answer.target == target && answer.lights == key && self.binds(answer))
+    }
+
+    /// An import revision: answers that no longer bind are taken back.
+    fn revise(&mut self) {
+        let answers = std::mem::take(&mut self.answers);
+        self.answers = answers.into_iter().filter(|answer| self.binds(answer)).collect();
+    }
+
+    fn answer(&mut self, light: usize, target: bool) {
+        // A light no longer in the source is in no session: nothing to answer.
+        if self.revisions[light].is_none() {
+            return;
+        }
+        let lights = self.key(&self.session_of(light));
+        self.answers.retain(|answer| !(answer.target == target && answer.lights == lights));
+        self.answers.push(Answer { target, lights, generation: self.generation });
+        self.revise();
+    }
+
+    fn apply(&mut self, step: Step) {
+        match step {
+            Step::NoFlats(light) => self.answer(light, false),
+            Step::Unclassified(light) => self.answer(light, true),
+            Step::Replace(light) => {
+                if let Some(revision) = &mut self.revisions[light] {
+                    *revision += 1;
+                }
+                self.revise();
+            }
+            Step::Margins(narrow) => self.margins = Some(narrow),
+            Step::SaveTarget => self.generation += 1,
+            Step::Remove => {
+                self.revisions[3] = None;
+                self.revise();
+            }
+            Step::Add => {
+                self.revisions[4].get_or_insert(0);
+                self.revise();
+            }
+        }
+    }
+
+    /// Start refuses while any answer the review holds no longer binds.
+    fn start_conflicts(&self) -> bool {
+        self.answers.iter().any(|answer| !self.binds(answer))
+    }
+
+    /// What the review shows: each session's lights, whether it holds "No
+    /// flats", whether a Target was chosen.
+    fn shown(&self) -> Vec<(Vec<usize>, bool, bool)> {
+        let mut shown: Vec<_> = self
+            .sessions()
+            .into_iter()
+            .map(|session| {
+                let flats = self.answered(&session, false);
+                let target = self.answered(&session, true);
+                (session, flats, target)
+            })
+            .collect();
+        shown.sort();
+        shown
+    }
+
+    /// The catalog after the import: each session's size and whether its
+    /// flats were declined.
+    fn catalog(&self) -> Vec<(usize, bool)> {
+        let mut catalog: Vec<_> = self
+            .sessions()
+            .into_iter()
+            .map(|session| (session.len(), self.answered(&session, false)))
+            .collect();
+        catalog.sort_unstable();
+        catalog
+    }
+}
+
+fn spread_path(card: &Path, light: usize) -> PathBuf {
+    card.join(format!("spread_14_{light}.fits"))
+}
+
+/// The review as the code shows it, in the model's terms.
+fn code_shown(view: &ImportOperation) -> Vec<(Vec<usize>, bool, bool)> {
+    let light_of = |seq: u32| {
+        let item = view.items.iter().find(|item| item.seq == seq).unwrap();
+        let name = item.relative_path.display();
+        let index = name.trim_end_matches(".fits").rsplit('_').next().unwrap();
+        index.parse::<usize>().unwrap()
+    };
+    let mut shown: Vec<_> = view
+        .sessions
+        .iter()
+        .map(|session| {
+            let mut lights: Vec<usize> = session.items.iter().map(|seq| light_of(*seq)).collect();
+            lights.sort_unstable();
+            let flats =
+                kind_review(session, InputKind::Flat).choice == Some(ImportCalibrationChoice::No);
+            (lights, flats, session.target_chosen)
+        })
+        .collect();
+    shown.sort();
+    shown
+}
+
+fn seq_of(view: &ImportOperation, card: &Path, light: usize) -> u32 {
+    let path = native(&spread_path(card, light));
+    view.items.iter().find(|item| item.source_path == path).unwrap().seq
+}
+
+async fn recheck(library: &Library, view: &ImportOperation) -> ImportOperation {
+    library.recheck_import(view.id, view.revision, CHECK).await.unwrap()
+}
+
+/// Answer the session holding `light` in the code: "No flats", or
+/// Unclassified with `target`. A light no longer in the source is in no
+/// session, and the answer is refused.
+async fn answer_step(
+    library: &Library,
+    view: &ImportOperation,
+    card: &Path,
+    light: usize,
+    target: bool,
+    absent: bool,
+) -> ImportOperation {
+    let seq = seq_of(view, card, light);
+    let answered = if target {
+        library.choose_import_target(view.id, view.revision, seq, None).await
+    } else {
+        let no = Some(ImportCalibrationChoice::No);
+        library
+            .choose_import_calibration(view.id, view.revision, seq, InputKind::Flat, no, None)
+            .await
+    };
+    match answered {
+        Ok(answered) => answered,
+        Err(LibraryError::InvalidInput(_)) if absent => {
+            library.import_operation(view.id).await.unwrap()
+        }
+        Err(error) => panic!("light {light}: {error:?}"),
+    }
+}
+
+/// Apply `step` in the code, as `model` stands before it.
+async fn code_step(
+    library: &Library,
+    view: &ImportOperation,
+    card: &Path,
+    model: &Model,
+    step: Step,
+) -> ImportOperation {
+    match step {
+        Step::NoFlats(light) | Step::Unclassified(light) => {
+            let target = matches!(step, Step::Unclassified(_));
+            answer_step(library, view, card, light, target, model.revisions[light].is_none()).await
+        }
+        Step::Replace(light) => {
+            let revision = model.revisions[light].map_or(0, |revision| revision + 1);
+            let object = OBJECTS[usize::try_from(revision).unwrap()];
+            let shot = if light == 0 { Pointed::at(0) } else { Pointed::at(2).offset(7.0) };
+            shot.day(14).object(object).write(&spread_path(card, light));
+            recheck(library, view).await
+        }
+        Step::Margins(narrow) => {
+            let split = if narrow { limits(2.0, 3.0) } else { limits(10.0, 5.0) };
+            save_margins(library, FramingMargins { split, ..FramingMargins::default() }).await;
+            library.import_operation(view.id).await.unwrap()
+        }
+        Step::SaveTarget => {
+            let name = format!("Far Away {}", model.generation);
+            saved_target_north(library, &name, 36_000.0).await;
+            library.import_operation(view.id).await.unwrap()
+        }
+        Step::Remove => {
+            let _ = fs::remove_file(spread_path(card, 3));
+            recheck(library, view).await
+        }
+        Step::Add => {
+            Pointed::at(5).write(&spread_path(card, 4));
+            recheck(library, view).await
+        }
+    }
+}
+
+/// Start the import in the code; Start refuses exactly when the model holds
+/// an answer that no longer binds, and then succeeds on the review it saved.
+async fn start_step(
+    library: &Library,
+    view: &ImportOperation,
+    model: &mut Model,
+    steps: &[Step],
+) -> ImportOperation {
+    match library.start_import(view.id, view.revision, ImportMode::Copy).await {
+        Ok(started) => {
+            assert!(!model.start_conflicts(), "{steps:?}: Start took a stale review");
+            started
+        }
+        Err(LibraryError::Conflict { current, .. }) => {
+            assert!(model.start_conflicts(), "{steps:?}: Start refused a current review");
+            model.revise();
+            let shown = library.import_operation(view.id).await.unwrap();
+            assert_eq!(shown.revision, current);
+            assert_eq!(code_shown(&shown), model.shown(), "{steps:?}: after the Conflict");
+            library.start_import(shown.id, shown.revision, ImportMode::Copy).await.unwrap()
+        }
+        Err(error) => panic!("{steps:?}: {error:?}"),
+    }
+}
+
+/// Run `steps` on a 4-light import and on the model, comparing the review
+/// after each step, Start, and the catalog after the run.
+async fn check_sequence(steps: Vec<Step>) {
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let mut model = Model::new();
+    let mut view = fixture.preview().await;
+    assert_eq!(code_shown(&view), model.shown(), "{steps:?}: preview");
+    for (index, step) in steps.iter().enumerate() {
+        view = code_step(library, &view, &fixture.card, &model, *step).await;
+        model.apply(*step);
+        assert_eq!(code_shown(&view), model.shown(), "{steps:?}: after step {index}");
+    }
+    let started = start_step(library, &view, &mut model, &steps).await;
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled, "{steps:?}");
+    assert_eq!(catalog_flats(&fixture).await, model.catalog(), "{steps:?}: catalog");
+}
+
+/// Every sequence of `depth` steps.
+fn sequences(depth: u32) -> Vec<Vec<Step>> {
+    (0..STEPS.len().pow(depth))
+        .map(|mut index| {
+            (0..depth)
+                .map(|_| {
+                    let step = STEPS[index % STEPS.len()];
+                    index /= STEPS.len();
+                    step
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Every `stride`-th sequence of depth 3 and 4, from `offset`.
+fn sampled(stride: usize, offset: usize) -> Vec<Vec<Step>> {
+    sequences(3).into_iter().chain(sequences(4)).skip(offset).step_by(stride).collect()
+}
+
+async fn check_all(sequences: Vec<Vec<Step>>) -> usize {
+    let count = sequences.len();
+    let mut running = tokio::task::JoinSet::new();
+    for steps in sequences {
+        if running.len() >= 8 {
+            running.join_next().await.unwrap().unwrap();
+        }
+        running.spawn(check_sequence(steps));
+    }
+    while let Some(done) = running.join_next().await {
+        done.unwrap();
+    }
+    count
+}
+
+/// The review cases each r1-r6 finding turned on, and the r6 one exactly: a
+/// light replaced at its path after "No flats" is asked again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn model_named_sequences() {
+    let named = vec![
+        vec![Step::NoFlats(0), Step::Replace(0)],
+        vec![Step::NoFlats(3), Step::Replace(0)],
+        vec![Step::Margins(true), Step::NoFlats(0), Step::Replace(2)],
+        vec![Step::NoFlats(0), Step::Margins(false)],
+        vec![Step::Margins(true), Step::NoFlats(3), Step::Margins(false), Step::Margins(true)],
+        vec![Step::Unclassified(0), Step::SaveTarget],
+        vec![Step::NoFlats(0), Step::Add],
+        vec![Step::NoFlats(3), Step::Remove],
+        vec![Step::NoFlats(0), Step::Margins(false), Step::Replace(2)],
+    ];
+    check_all(named).await;
+}
+
+/// A fixed sample of the depth-3 and depth-4 sequences.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn model_sampled_sequences() {
+    assert_eq!(check_all(sampled(397, 11)).await, 28);
+}
+
+/// Every depth-3 sequence and every 7th of depth 4. Long: `cargo test --
+/// --ignored model_every_sequence`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "long: about 2,400 sequences"]
+async fn model_every_sequence() {
+    let mut all = sequences(3);
+    all.extend(sequences(4).into_iter().step_by(7));
+    check_all(all).await;
+}

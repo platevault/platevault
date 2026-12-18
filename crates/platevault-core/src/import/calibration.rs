@@ -196,15 +196,15 @@ fn draft_light(items: &[ImportItemRecord], formed: &Formed) -> Option<DraftLight
 }
 
 /// The kinds the user answered on a session: each kind's answer on its lead
-/// light, while it was made for exactly this session's lights.
-fn session_choices(items: &[ImportItemRecord], session: &ImportSession) -> Vec<ImportKindChoice> {
-    lead(items, session)
+/// light, while it was made for this session as it is now.
+fn session_choices(items: &[ImportItemRecord], formed: &Formed) -> Vec<ImportKindChoice> {
+    lead(items, &formed.session)
         .map(|record| {
             record
                 .item
                 .calibration_choice
                 .iter()
-                .filter(|answered| review::binds(&answered.bound, &session.items))
+                .filter(|answered| review::binds(answered.binding.as_deref(), &formed.binding))
                 .cloned()
                 .collect()
         })
@@ -280,7 +280,7 @@ impl Library {
                 let Some(kinds) = draft.as_ref().and_then(|_| previewed.next()) else {
                     return Vec::new();
                 };
-                let choices = session_choices(items, &formed.session);
+                let choices = session_choices(items, formed);
                 kinds
                     .into_iter()
                     .map(|(kind, read)| {

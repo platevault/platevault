@@ -43,7 +43,7 @@ struct StoredDetail {
     #[serde(default)]
     target_choice: Option<ImportTargetChoice>,
     #[serde(default)]
-    target_bound: Vec<u32>,
+    target_binding: Option<String>,
     #[serde(default)]
     calibration_choice: Vec<ImportKindChoice>,
     #[serde(default)]
@@ -666,7 +666,7 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         excluded: item.excluded,
         framing_label: item.framing_label.clone(),
         target_choice: item.target_choice,
-        target_bound: item.target_bound.clone(),
+        target_binding: item.target_binding.clone(),
         calibration_choice: item.calibration_choice.clone(),
         repin_opt_ins: item.repin_opt_ins.clone(),
         target_id: item.target_id,
@@ -885,7 +885,7 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
             excluded: detail.excluded,
             framing_label: detail.framing_label,
             target_choice: detail.target_choice,
-            target_bound: detail.target_bound,
+            target_binding: detail.target_binding,
             calibration_choice: detail.calibration_choice,
             repin_opt_ins: detail.repin_opt_ins,
             target_id: detail.target_id,
