@@ -26,14 +26,16 @@ use super::library::{fail, Reply};
 use super::library_dialogs::reveal;
 use super::native::TauriRevealOpener;
 
-/// Every handoff profile by name.
+/// Every handoff profile by name, the detected applications among them
+/// (PREP-FR-01): the list is complete whichever page reads it first.
 ///
 /// # Errors
-/// `PersistenceFailure` when the catalog cannot be read.
+/// `PersistenceFailure` when the catalog cannot be read or written.
 #[tauri::command]
 #[specta::specta]
 pub async fn prepare_profiles(library: State<'_, Arc<Library>>) -> Reply<Vec<Profile>> {
-    library.catalog().profiles().await.map_err(fail(None))
+    let detected = detect_applications();
+    library.profiles_after_detection(&detected).await.map_err(fail(None))
 }
 
 /// Record a profile with its executable, launch arguments and capability

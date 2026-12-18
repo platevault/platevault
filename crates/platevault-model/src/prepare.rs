@@ -110,9 +110,25 @@ pub struct CapabilityEvidence {
     /// sheet to name (PREP-AC-07). A capability with a proof is not here.
     #[serde(default)]
     pub unsupported: Vec<Capability>,
+    /// The executable these correction facts were recorded against: its path,
+    /// size and modification time. Owned by the catalog, which stamps it on
+    /// every write and drops the facts when the file no longer matches it.
+    #[serde(default)]
+    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
+    pub observed_on: Option<String>,
 }
 
 impl CapabilityEvidence {
+    /// The route Apply delivers corrected values by, and the Applications
+    /// page reports: the one place that decides it.
+    // shortcut: no configuration delivery is built, so every profile gets
+    // patched copies whatever it claims; return `Configuration` here once an
+    // application's settings can take corrected values.
+    #[must_use]
+    pub fn delivered_route(&self) -> CorrectionRoute {
+        CorrectionRoute::PatchedCopies
+    }
+
     fn proves(&self, capability: Capability) -> bool {
         self.proofs.iter().any(|proof| proof.capability == capability)
     }

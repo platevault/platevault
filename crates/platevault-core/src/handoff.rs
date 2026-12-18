@@ -27,7 +27,7 @@ use crate::layout::{self, VIEW_FOLDER};
 use crate::library::{blocking, Library};
 use crate::{
     DetectedApplication, EntryKind, EntryPlacement, EntrySource, ExecutableStatus, FileIdentity,
-    LibraryError, NativePath, ProfileCheck, ProfileKind, ViewDrift,
+    LibraryError, NativePath, Profile, ProfileCheck, ProfileKind, ViewDrift,
 };
 
 /// What an application is started with.
@@ -142,6 +142,20 @@ fn source_id(source: &EntrySource) -> Uuid {
 }
 
 impl Library {
+    /// Every profile by name, once each application in `detected` is a
+    /// profile too (PREP-FR-01). Every read of the list goes through this, so
+    /// what a page shows never depends on which page was opened first.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be written or read.
+    pub async fn profiles_after_detection(
+        &self,
+        detected: &[DetectedApplication],
+    ) -> Result<Vec<Profile>, LibraryError> {
+        self.catalog().record_detected_applications(detected).await?;
+        self.catalog().profiles().await
+    }
+
     /// Whether profile `id`'s executable can be started (PREP-AC-10).
     ///
     /// # Errors

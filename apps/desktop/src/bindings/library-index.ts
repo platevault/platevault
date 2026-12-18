@@ -1516,10 +1516,11 @@ export const commands = {
 	 */
 	suggestFrameType: (sessionId: string) => typedError<SessionFrameSuggestions, ErrorResponse>(__TAURI_INVOKE("suggest_frame_type", { sessionId })),
 	/**
-	 *  Every handoff profile by name.
+	 *  Every handoff profile by name, the detected applications among them
+	 *  (PREP-FR-01): the list is complete whichever page reads it first.
 	 * 
 	 *  # Errors
-	 *  `PersistenceFailure` when the catalog cannot be read.
+	 *  `PersistenceFailure` when the catalog cannot be read or written.
 	 */
 	prepareProfiles: () => typedError<Profile[], ErrorResponse>(__TAURI_INVOKE("prepare_profiles")),
 	/**

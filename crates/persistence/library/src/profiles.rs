@@ -7,8 +7,8 @@
 //! Every write is one `BEGIN IMMEDIATE` transaction.
 
 use platevault_model::{
-    Capability, CapabilityEvidence, DetectedApplication, InputBehavior, LibraryError,
-    LibraryErrorCode, Profile, ProfileInput, Revision,
+    Capability, CapabilityEvidence, CorrectionRoute, DetectedApplication, InputBehavior,
+    LibraryError, LibraryErrorCode, NativePath, Profile, ProfileInput, Revision,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -101,11 +101,21 @@ impl Catalog {
             // removing proofs or relabelling the behaviour observes nothing.
             let launch_changed =
                 current.executable != input.executable || current.args != input.args;
-            let evidence = if launch_changed {
+            let mut evidence = if launch_changed {
                 renewed_for_launch(&current.capability_evidence, &input.capability_evidence)
             } else {
                 input.capability_evidence.clone()
             };
+            // The correction facts belong to one executable: another path, or
+            // the same path holding another file, keeps none of them unless
+            // this update records new ones.
+            let observed = observe(input.executable.as_ref());
+            if current.executable != input.executable
+                || current.capability_evidence.observed_on != observed
+            {
+                renewed_for_executable(&current.capability_evidence, &mut evidence);
+            }
+            evidence.observed_on = observed;
             sqlx::query(
                 "UPDATE profiles SET name = ?2, kind = ?3, executable = ?4, args = ?5, \
                  capability_evidence = ?6, revision = revision + 1, updated_at = ?7 WHERE id = ?1",
@@ -188,7 +198,10 @@ async fn insert_profile(
     .bind(to_text(&input.kind)?)
     .bind(input.executable.as_ref().map(to_json).transpose()?)
     .bind(to_json(&input.args)?)
-    .bind(to_json(&input.capability_evidence)?)
+    .bind(to_json(&CapabilityEvidence {
+        observed_on: observe(input.executable.as_ref()),
+        ..input.capability_evidence.clone()
+    })?)
     .bind(at)
     .execute(&mut *conn)
     .await?;
@@ -246,20 +259,53 @@ pub async fn load_profile(conn: &mut SqliteConnection, id: Uuid) -> Result<Profi
 
 fn profile_row(row: &SqliteRow) -> Result<Profile> {
     let executable: Option<String> = row.try_get("executable")?;
-    // Stored before the route existed reads as the default, patched copies.
-    let evidence: CapabilityEvidence = from_json(row.try_get("capability_evidence")?)?;
+    let executable: Option<NativePath> = executable.as_deref().map(from_json).transpose()?;
+    let mut evidence: CapabilityEvidence = from_json(row.try_get("capability_evidence")?)?;
+    // Facts recorded against another file than the one at the path now hold
+    // for nothing: stored before the route existed, they read as the default.
+    if evidence.observed_on != observe(executable.as_ref()) {
+        evidence.correction_route = CorrectionRoute::default();
+        evidence.unsupported.clear();
+    }
     Ok(Profile {
         id: parse_uuid(row.try_get("id")?)?,
         name: row.try_get("name")?,
         kind: from_text(row.try_get("kind")?)?,
-        executable: executable.as_deref().map(from_json).transpose()?,
+        executable,
         args: from_json(row.try_get("args")?)?,
-        correction_route: evidence.correction_route,
+        correction_route: evidence.delivered_route(),
         capability_evidence: evidence,
         revision: revision(row.try_get("revision")?)?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })
+}
+
+/// The path, size and modification time of `executable` as one token, or
+/// `None` when it has no readable file. Evidence is keyed on it.
+// shortcut: size and mtime, not a hash, and a macOS `.app` folder reports its
+// own; upgrade to a digest if a replaced file keeps both.
+fn observe(executable: Option<&NativePath>) -> Option<String> {
+    let path = executable?.to_path_buf().ok()?;
+    let meta = std::fs::metadata(&path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    Some(format!("{}|{}|{modified}", path.display(), meta.len()))
+}
+
+/// `evidence` for a replaced executable: the route and unsupported list only
+/// when the update changed them from `current`; an echo of what the old
+/// executable had is not an observation of the new one.
+fn renewed_for_executable(current: &CapabilityEvidence, evidence: &mut CapabilityEvidence) {
+    if evidence.correction_route == current.correction_route {
+        evidence.correction_route = CorrectionRoute::default();
+    }
+    if evidence.unsupported == current.unsupported {
+        evidence.unsupported.clear();
+    }
 }
 
 /// The evidence a changed launch keeps: every non-Input proof the update

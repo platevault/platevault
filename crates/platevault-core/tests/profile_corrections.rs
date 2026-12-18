@@ -58,7 +58,9 @@ async fn a_route_and_unsupported_capabilities_round_trip_through_profiles() {
         catalog.create_profile(&input("Tool", Some(SIRIL), evidence.clone())).await.unwrap();
     let listed = catalog.profiles().await.unwrap();
 
-    assert_eq!(saved.correction_route, CorrectionRoute::Configuration);
+    // Apply plans patched copies for this profile, so that is the route it reports.
+    assert_eq!(saved.correction_route, CorrectionRoute::PatchedCopies);
+    assert_eq!(saved.correction_route, saved.capability_evidence.delivered_route());
     assert_eq!(listed, vec![saved.clone()]);
     assert_eq!(listed[0].capability_evidence, evidence);
 
@@ -74,16 +76,20 @@ async fn a_route_and_unsupported_capabilities_round_trip_through_profiles() {
     assert_eq!(reset.capability_evidence.unsupported, Vec::<Capability>::new());
 }
 
-#[tokio::test]
-async fn a_changed_launch_keeps_the_route_and_unsupported_list() {
-    let world = world(ViewMode::Copies).await;
-    let catalog = world.catalog();
-    let evidence = CapabilityEvidence {
+fn facts(unsupported: Capability) -> CapabilityEvidence {
+    CapabilityEvidence {
         correction_route: CorrectionRoute::Configuration,
         proofs: vec![proof(Capability::Configuration)],
-        unsupported: vec![Capability::Layout],
+        unsupported: vec![unsupported],
         ..CapabilityEvidence::default()
-    };
+    }
+}
+
+#[tokio::test]
+async fn a_replaced_executable_does_not_inherit_the_correction_facts() {
+    let world = world(ViewMode::Copies).await;
+    let catalog = world.catalog();
+    let evidence = facts(Capability::Layout);
     let saved =
         catalog.create_profile(&input("Tool", Some(SIRIL), evidence.clone())).await.unwrap();
 
@@ -92,8 +98,50 @@ async fn a_changed_launch_keeps_the_route_and_unsupported_list() {
         .await
         .unwrap();
 
-    assert_eq!(moved.correction_route, CorrectionRoute::Configuration);
-    assert_eq!(moved.capability_evidence.unsupported, vec![Capability::Layout]);
+    assert_eq!(moved.capability_evidence.correction_route, CorrectionRoute::PatchedCopies);
+    assert_eq!(moved.capability_evidence.unsupported, Vec::<Capability>::new());
+
+    // Evidence the update itself records for the new executable is kept.
+    let fresh = facts(Capability::RecognizedOutput);
+    let recorded = catalog
+        .update_profile(moved.id, moved.revision, &input("Tool", Some(SIRIL), fresh))
+        .await
+        .unwrap();
+    assert_eq!(recorded.capability_evidence.unsupported, vec![Capability::RecognizedOutput]);
+    assert_eq!(recorded.capability_evidence.correction_route, CorrectionRoute::Configuration);
+}
+
+#[tokio::test]
+async fn a_file_replaced_at_the_same_path_drops_the_correction_facts() {
+    let world = world(ViewMode::Copies).await;
+    let catalog = world.catalog();
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("tool");
+    std::fs::write(&exe, b"v1").unwrap();
+    let path = exe.to_str().unwrap();
+    let saved = catalog
+        .create_profile(&input("Tool", Some(path), facts(Capability::Layout)))
+        .await
+        .unwrap();
+    assert_eq!(saved.capability_evidence.unsupported, vec![Capability::Layout]);
+    assert_eq!(catalog.profile(saved.id).await.unwrap(), saved);
+
+    std::fs::write(&exe, b"version two").unwrap();
+
+    let read = catalog.profile(saved.id).await.unwrap();
+    assert_eq!(read.capability_evidence.correction_route, CorrectionRoute::PatchedCopies);
+    assert_eq!(read.capability_evidence.unsupported, Vec::<Capability>::new());
+    // An update that only renames the profile, echoing what it read, does not
+    // bring them back.
+    let renamed = catalog
+        .update_profile(
+            read.id,
+            read.revision,
+            &input("Renamed", Some(path), read.capability_evidence.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.capability_evidence.unsupported, Vec::<Capability>::new());
 }
 
 #[tokio::test]
@@ -168,8 +216,14 @@ async fn detection_skips_an_executable_or_name_a_profile_already_has() {
         .create_profile(&input("My Siril", Some(SIRIL), CapabilityEvidence::default()))
         .await
         .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = dir.path().join("pi");
     catalog
-        .create_profile(&input("PixInsight", Some("/elsewhere/pi"), CapabilityEvidence::default()))
+        .create_profile(&input(
+            "PixInsight",
+            Some(elsewhere.to_str().unwrap()),
+            CapabilityEvidence::default(),
+        ))
         .await
         .unwrap();
 
@@ -183,4 +237,20 @@ async fn detection_skips_an_executable_or_name_a_profile_already_has() {
 
     assert!(added.is_empty(), "{added:?}");
     assert_eq!(names(&world).await, ["My Siril", "PixInsight"]);
+}
+
+#[tokio::test]
+async fn the_list_holds_the_detected_applications_whichever_read_comes_first() {
+    let world = world(ViewMode::Copies).await;
+    let apps = [detected("Siril", SIRIL), detected("PixInsight", PIXINSIGHT)];
+
+    // The View's read, first on a fresh catalog.
+    let first = world.library.profiles_after_detection(&apps).await.unwrap();
+    // Settings: the list read, then the detection's own write.
+    let list = world.library.profiles_after_detection(&apps).await.unwrap();
+    let recorded = world.catalog().record_detected_applications(&apps).await.unwrap();
+
+    assert_eq!(first.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["PixInsight", "Siril"]);
+    assert_eq!(list, first);
+    assert!(recorded.is_empty(), "{recorded:?}");
 }

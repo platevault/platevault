@@ -1046,14 +1046,13 @@ fn patch_corrections(inputs: &ApplyInputs, plan: &mut Plan, blockers: &mut Vec<A
     }
 }
 
-/// The route Apply delivers corrected values by: the Project's profile's
-/// `correction_route`, the same field the Applications page shows, or the
-/// default when the Project has no profile.
+/// The route Apply delivers corrected values by: the one the Project's
+/// profile's evidence resolves to, the same resolver behind the route the
+/// Applications page shows, or the default when the Project has no profile.
 fn correction_route(inputs: &ApplyInputs) -> crate::CorrectionRoute {
-    inputs
-        .profile
-        .as_ref()
-        .map_or_else(crate::CorrectionRoute::default, |profile| profile.correction_route)
+    inputs.profile.as_ref().map_or_else(crate::CorrectionRoute::default, |profile| {
+        profile.capability_evidence.delivered_route()
+    })
 }
 
 /// The processing location as a real folder, and the Project folder in it.
@@ -2717,16 +2716,24 @@ mod tests {
         assert_eq!(blockers_with(temp.path(), ViewMode::Symlinks, None), Vec::new());
     }
 
-    /// Apply delivers corrections by the Project's profile's
-    /// `correction_route`, the field the Applications page shows, and by
-    /// the default route only when the Project has no profile.
+    /// Apply delivers corrections by the route the Project's profile's
+    /// evidence resolves to, the resolver behind the route the Applications
+    /// page shows, even when the profile claims `Configuration`, which has
+    /// no delivery; with no profile it takes the default route.
     #[test]
     fn apply_takes_the_correction_route_of_the_projects_profile() {
         let temp = tempfile::tempdir().unwrap();
-        let profile = profile(InputBehavior::ReadOnly, true);
+        let mut profile = profile(InputBehavior::ReadOnly, true);
+        profile.capability_evidence.correction_route = crate::CorrectionRoute::Configuration;
+        profile.capability_evidence.proofs.push(CapabilityProof {
+            capability: Capability::Configuration,
+            evidence: "observed".into(),
+        });
+        profile.correction_route = profile.capability_evidence.delivered_route();
         let shown = profile.correction_route;
         let with = ApplyInputs { profile: Some(profile), ..inputs(temp.path(), ViewMode::Copies) };
         assert_eq!(correction_route(&with), shown);
+        assert_eq!(correction_route(&with), crate::CorrectionRoute::PatchedCopies);
         let without = inputs(temp.path(), ViewMode::Copies);
         assert_eq!(correction_route(&without), crate::CorrectionRoute::default());
     }
