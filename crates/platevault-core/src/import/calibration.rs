@@ -19,13 +19,12 @@ use uuid::Uuid;
 use super::review::{self, Formed};
 use crate::calibration::Rules;
 use crate::grouping::{file_name, group_frames, Frame};
-use crate::library::{InventoryProbe, Library};
+use crate::library::Library;
 use crate::{
     CalibrationRules, CaptureEvidence, CaptureKey, CaptureMetadata, FramingMargins,
-    ImportCalibrationChoice, ImportCalibrationInput, ImportItemRecord, ImportKindChoice,
-    ImportKindReview, ImportKindState, ImportReceiver, ImportReceiving, ImportRepinOptIn,
-    ImportSession, InputKind, InputRef, LibraryError, MatchCamera, PinState, PinTarget, PinnedFile,
-    SessionInput, SessionLight,
+    ImportCalibrationInput, ImportItemRecord, ImportKindChoice, ImportKindReview, ImportKindState,
+    ImportReceiver, ImportReceiving, ImportSession, InputKind, InputRef, LibraryError, MatchCamera,
+    PinTarget, PinnedFile, SessionInput, SessionLight,
 };
 
 /// The marker of an incoming raw set's stand-in id: no catalog id carries it.
@@ -282,126 +281,5 @@ impl Library {
             })
             .collect();
         Ok(Shown { calibration, receiving })
-    }
-
-    /// Apply what the user answered in review on the sessions the import's
-    /// indexed copies formed or rejoined, after matching ran: Accept confirms
-    /// a kind's suggestion only while it is the input review showed, No
-    /// declines it, Later leaves it waiting in "Needs calibration"; each
-    /// ticked session is reassigned to the raw set the import's calibration
-    /// frames formed, only while its kind is as the user reviewed it. A kind
-    /// already settled by matching, a suggestion that changed, or a session
-    /// changed since review is left as it is: import never fails on
-    /// calibration.
-    // shortcut: sequential steps over one landed import; split when another step joins.
-    #[allow(clippy::cognitive_complexity)]
-    pub(super) async fn apply_import_calibration(
-        &self,
-        indexed: &[(&ImportItemRecord, Uuid)],
-    ) -> Result<(), LibraryError> {
-        let assets: HashMap<u32, Uuid> =
-            indexed.iter().map(|(record, asset_id)| (record.item.seq, *asset_id)).collect();
-        let mut by_choice: Vec<(BTreeSet<Uuid>, ImportKindChoice)> = Vec::new();
-        let mut opt_ins: Vec<(BTreeSet<Uuid>, Vec<ImportRepinOptIn>)> = Vec::new();
-        for (record, asset_id) in indexed {
-            for choice in &record.item.calibration_choice {
-                match by_choice.iter_mut().find(|(_, known)| known == choice) {
-                    Some((held, _)) => {
-                        held.insert(*asset_id);
-                    }
-                    None => by_choice.push((BTreeSet::from([*asset_id]), choice.clone())),
-                }
-            }
-            if !record.item.repin_opt_ins.is_empty() {
-                opt_ins.push((BTreeSet::from([*asset_id]), record.item.repin_opt_ins.clone()));
-            }
-        }
-        for (held, choice) in by_choice {
-            let reviewed = match (&choice.choice, &choice.reviewed) {
-                (ImportCalibrationChoice::Accept, Some(input)) => {
-                    self.reviewed_input(input, &assets).await?
-                }
-                _ => None,
-            };
-            for session in self.catalog().sessions_holding(&held).await? {
-                let status = self
-                    .catalog()
-                    .session_calibration(session.session_id, InventoryProbe::default())
-                    .await?;
-                let current = status.calibration.kind(choice.kind);
-                let generation = status.calibration.generation;
-                let outcome = match (choice.choice, current) {
-                    (ImportCalibrationChoice::Accept, PinState::Suggested { target })
-                        if reviewed == Some(target.input.id()) =>
-                    {
-                        self.catalog()
-                            .confirm_calibration(
-                                session.session_id,
-                                choice.kind,
-                                generation,
-                                InventoryProbe::default(),
-                            )
-                            .await
-                            .map(drop)
-                    }
-                    (
-                        ImportCalibrationChoice::No,
-                        PinState::Unresolved | PinState::Suggested { .. },
-                    ) => self
-                        .catalog()
-                        .decline_calibration(&[(session.session_id, generation)], choice.kind)
-                        .await
-                        .map(drop),
-                    _ => Ok(()),
-                };
-                if let Err(error) = outcome {
-                    tracing::warn!(%error, session = %session.session_id, "import calibration choice not applied");
-                }
-            }
-        }
-        for (held, sessions) in opt_ins {
-            let Some((input, kind)) = self.catalog().input_holding(&Rules, &held).await? else {
-                continue;
-            };
-            for opt in sessions {
-                let Ok(status) = self
-                    .catalog()
-                    .session_calibration(opt.session_id, InventoryProbe::default())
-                    .await
-                else {
-                    continue;
-                };
-                if *status.calibration.kind(kind) != opt.reviewed {
-                    tracing::info!(session_id = %opt.session_id, "import repin skipped: the session changed since review");
-                    continue;
-                }
-                let generation = status.calibration.generation;
-                if let Err(error) =
-                    self.reassign_calibration(opt.session_id, kind, input, generation).await
-                {
-                    tracing::warn!(%error, session_id = %opt.session_id, "import repin not applied");
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// The id of the input review showed: a library input's own, or that of
-    /// the raw set the import's indexed items formed. `None` when the items
-    /// formed none.
-    async fn reviewed_input(
-        &self,
-        input: &ImportCalibrationInput,
-        assets: &HashMap<u32, Uuid>,
-    ) -> Result<Option<Uuid>, LibraryError> {
-        if let Some(id) = input.input_id {
-            return Ok(Some(id));
-        }
-        let held: BTreeSet<Uuid> =
-            input.items.iter().filter_map(|seq| assets.get(seq).copied()).collect();
-        if held.is_empty() {
-            return Ok(None);
-        }
-        Ok(self.catalog().input_holding(&Rules, &held).await?.map(|(found, _)| found.id()))
     }
 }

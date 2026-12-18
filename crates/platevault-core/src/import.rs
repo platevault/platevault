@@ -29,6 +29,8 @@
 //! Import review shows the sessions the lights form, split by framing, and
 //! the user can merge or re-split them before the import starts.
 
+mod answers;
+pub use answers::{derive, AnswerAction, AnswerFacts, AnswerState, AnswerStatus, SessionAnswer};
 mod calibration;
 pub mod devices;
 mod review;
@@ -56,18 +58,18 @@ use crate::naming::{names_no_folder, Rendered};
 use crate::{
     AssociationKind, AssociationState, Availability, CalibrationRules, Camera, CameraChoiceState,
     CaptureMetadata, CorrectionInput, EntryKind, EvidenceItem, ExpectedAsset, ExpectedSession,
-    FieldPath, FileIdentity, FramingMargins, ImageTypeEvidence, ImportBlock,
+    FieldPath, FileIdentity, FramingMargins, ImageTypeEvidence, ImportAnswer, ImportBlock,
     ImportCalibrationChoice, ImportCalibrationInput, ImportChoice, ImportDestination, ImportDraft,
     ImportDuplicate, ImportHashProgress, ImportItem, ImportItemPhase, ImportItemRecord,
-    ImportKindState, ImportListEntry, ImportListState, ImportMode, ImportOperation,
-    ImportReceiving, ImportRecord, ImportRepinOptIn, ImportRig, ImportSession, ImportSessionTarget,
-    ImportSourceSpec, ImportState, ImportSummary, ImportTargetChoice, InputKind, IssueKind,
-    ItemOutcome, ItemPhase, ItemReason, KeptCopy, LibraryError, Location, LocationLifecycle,
-    LocationRole, NamingFrameType, NamingMetadata, NativePath, ObservationFingerprint, Provenance,
-    ReasonCode, RigFilters, SavedSource, SavedSourceView, ScanOperation, ScanState,
-    SettleObservation, SourceEpoch, SplitLimits, StorageItem, StorageItemDraft, StorageOperation,
-    StorageOperationKind, StorageOperationState, StorageRef, TargetCandidate, TransferDestination,
-    UnknownFilter, Writability, FRAMING_LABEL_FIELD,
+    ImportKindChoice, ImportKindState, ImportListEntry, ImportListState, ImportMode,
+    ImportOperation, ImportReceiving, ImportRecord, ImportRepinOptIn, ImportRig, ImportSession,
+    ImportSessionTarget, ImportSourceSpec, ImportState, ImportSummary, ImportTargetChoice,
+    InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason, KeptCopy, LibraryError, Location,
+    LocationLifecycle, LocationRole, NamingFrameType, NamingMetadata, NativePath,
+    ObservationFingerprint, Provenance, ReasonCode, RigFilters, SavedSource, SavedSourceView,
+    ScanOperation, ScanState, SettleObservation, SourceEpoch, SplitLimits, StorageItem,
+    StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState, StorageRef,
+    TargetCandidate, TransferDestination, UnknownFilter, Writability, FRAMING_LABEL_FIELD,
 };
 use platevault_model::{camera_choice_state, camera_question};
 
@@ -105,6 +107,10 @@ pub struct ImportCheck {
     /// Test seam: called with the step's name after each durable step of a
     /// run, a pause or a recovery, so a test can stop the process there.
     pub after_step: Option<fn(&str)>,
+    /// Test seam: called with the step's name before each durable write of
+    /// a run, a pause or a recovery; `true` fails that write, as a write the
+    /// catalog refuses would, with nothing written.
+    pub fail_write: Option<fn(&str) -> bool>,
 }
 
 impl Default for ImportCheck {
@@ -117,6 +123,7 @@ impl Default for ImportCheck {
             change_time: None,
             after_offline: None,
             after_step: None,
+            fail_write: None,
         }
     }
 }
@@ -125,6 +132,16 @@ impl ImportCheck {
     fn stepped(&self, step: &str) {
         if let Some(hook) = self.after_step {
             hook(step);
+        }
+    }
+
+    /// Before the write of `step`: a failure the seam injects.
+    fn writing(&self, step: &str) -> Result<(), LibraryError> {
+        match self.fail_write {
+            Some(fail) if fail(step) => {
+                Err(LibraryError::PersistenceFailure(format!("the {step} write failed")))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -468,17 +485,29 @@ impl Library {
         } else {
             None
         };
-        self.revise_preview(id, expected_revision, |record, margins| {
-            review::choose_calibration(
-                &mut record.items,
-                seq,
-                margins,
-                kind,
-                choice,
-                reviewed.as_ref(),
-            )
-        })
-        .await
+        let record = self.preview_record(id, expected_revision).await?;
+        let margins = self.import_margins(&record).await?;
+        let members = review::calibration_members(&record.items, seq, &margins)?;
+        let answer = ImportAnswer::Calibration {
+            kind,
+            given: choice.map(|choice| ImportKindChoice { kind, choice, reviewed }),
+        };
+        self.answer(id, expected_revision, &members, &answer).await
+    }
+
+    /// Record one review answer about `items` (LIB-FR-24): appended, synced
+    /// to disk before the view returns. A failed write is returned and
+    /// leaves every earlier answer and the preview as they were.
+    async fn answer(
+        &self,
+        id: Uuid,
+        expected_revision: u64,
+        items: &[u32],
+        answer: &ImportAnswer,
+    ) -> Result<ImportOperation, LibraryError> {
+        let record =
+            self.catalog().record_import_answer(id, expected_revision, items, answer).await?;
+        self.import_view(record).await
     }
 
     /// Tick (or untick) one library session to repin to the raw set the
@@ -515,7 +544,6 @@ impl Library {
                 "session {session_id} is not offered this calibration set"
             )));
         }
-        let lead = set.items[0];
         let reviewed = if ticked {
             let status =
                 self.catalog().session_calibration(session_id, InventoryProbe::default()).await?;
@@ -523,20 +551,13 @@ impl Library {
         } else {
             None
         };
-        self.revise_preview(id, expected_revision, |record, _| {
-            let item = record
-                .items
-                .iter_mut()
-                .find(|record| record.item.seq == lead)
-                .map(|record| &mut record.item)
-                .ok_or_else(|| LibraryError::InvalidInput(format!("item {lead}")))?;
-            item.repin_opt_ins.retain(|known| known.session_id != session_id);
-            if let Some(reviewed) = reviewed.clone() {
-                item.repin_opt_ins.push(ImportRepinOptIn { session_id, reviewed });
-            }
-            Ok(())
-        })
-        .await
+        let items = set.items.clone();
+        self.preview_record(id, expected_revision).await?;
+        let answer = ImportAnswer::Repin {
+            session_id,
+            given: reviewed.map(|reviewed| ImportRepinOptIn { session_id, reviewed }),
+        };
+        self.answer(id, expected_revision, &items, &answer).await
     }
 
     /// Choose which camera the darks or bias `seqs` were taken with, when
@@ -838,6 +859,23 @@ impl Library {
         if record.state != ImportState::Running {
             return;
         }
+        // An import holding a review answer it has not applied is never
+        // settled short: it waits for Retry as it is, so the answer still
+        // applies (LIB-FR-24).
+        let outstanding = match self.import_answer_statuses(id).await {
+            Ok(statuses) => statuses.iter().any(answers::AnswerStatus::outstanding),
+            Err(_) => record.answers.iter().any(|answer| {
+                matches!(
+                    &answer.answer,
+                    ImportAnswer::Calibration { given: Some(_), .. }
+                        | ImportAnswer::Repin { given: Some(_), .. }
+                )
+            }),
+        };
+        if outstanding {
+            let _ = self.catalog().set_import_state(id, ImportState::Interrupted).await;
+            return;
+        }
         let open: Vec<ImportItemRecord> = record
             .items
             .iter()
@@ -928,6 +966,7 @@ impl Library {
             // Recorded before anything acts on it: the journal step below
             // can go on without stopping, and a later look may find the
             // source back (R19).
+            check.writing("sighting")?;
             self.sighted(&record.source_path, &sighting, check).await?;
             check.stepped("sighting");
         }
@@ -935,6 +974,7 @@ impl Library {
             let operation = self.catalog().storage_operation(storage_id.operation_id).await?;
             let changes = journal_changes(&record, &operation, online)?;
             if !changes.is_empty() {
+                check.writing("journal")?;
                 self.catalog().record_import_progress(id, &changes).await?;
                 check.stepped("journal");
             }
@@ -944,6 +984,7 @@ impl Library {
             if !online {
                 return Ok(Advance::Offline);
             }
+            check.writing("storage")?;
             self.step_storage_operation(storage_id.operation_id, Arc::clone(trash)).await?;
             check.stepped("storage");
             return Ok(Advance::Continue);
@@ -962,6 +1003,7 @@ impl Library {
         if transfers.is_empty() {
             self.queue_retirements(id, &retirements, roots).await?;
         } else {
+            check.writing("cameras")?;
             let transfers = self.refuse_held_cameras(id, transfers).await?;
             check.stepped("cameras");
             if transfers.is_empty() {
@@ -975,6 +1017,7 @@ impl Library {
                 .iter()
                 .map(|item| transfer_draft(item, roots))
                 .collect::<Result<Vec<_>, _>>()?;
+            check.writing("queue")?;
             self.queue(id, kind, &transfers, &drafts).await?;
         }
         check.stepped("queue");
@@ -1878,6 +1921,7 @@ impl Library {
         let record = self.catalog().import_record(id).await?;
         let roots = self.roots(&record).await?;
         self.index_landed(id, &roots, check).await?;
+        check.writing("interrupted")?;
         let record = self.catalog().set_import_state(id, ImportState::Interrupted).await?;
         check.stepped("interrupted");
         Ok(record)
@@ -1899,6 +1943,9 @@ impl Library {
         };
         for record in records {
             let Ok(_runner) = Runner::claim(record.id) else { continue };
+            if check.writing("uncertain source").is_err() {
+                continue;
+            }
             if self.catalog().observe_import_source(&record.source_path, None).await.is_ok() {
                 check.stepped("uncertain source");
                 let _ = self.pause(record.id, check).await;
@@ -2026,7 +2073,6 @@ impl Library {
         let mut indexed = Vec::new();
         let mut decisions = Vec::new();
         let mut filed: HashMap<Uuid, BTreeSet<Uuid>> = HashMap::new();
-        let mut answered = Vec::new();
         let mut skipped = Vec::new();
         for record in landed {
             let (Some(location_id), Some(path), Some(written)) = (
@@ -2059,70 +2105,30 @@ impl Library {
             if let Some(target_id) = record.item.target_id {
                 filed.entry(target_id).or_default().insert(asset_id);
             }
-            answered.push((record, asset_id));
             let mut next = record.clone();
             next.item.indexed = true;
             next.indexed_asset = Some(asset_id);
-            next.answers_pending = has_answers(&record.item);
             indexed.push(next);
         }
-        // Answers an earlier pause or run recorded with indexing and did not
-        // get to apply: replayed from what was stored, never re-derived.
-        for record in &record.items {
-            if let (true, true, Some(asset_id)) =
-                (record.item.indexed, record.answers_pending, record.indexed_asset)
-            {
-                answered.push((record, asset_id));
-            }
-        }
+        check.writing("decisions")?;
         self.record_decisions(&decisions, &margins).await?;
         check.stepped("decisions");
         let landed: BTreeSet<Uuid> = decisions.iter().map(|decision| decision.asset_id).collect();
+        check.writing("targets")?;
         self.file_under_targets(&filed, &landed).await?;
         check.stepped("targets");
+        check.writing("indexed")?;
         self.record_indexed(id, &indexed, skipped, &decisions).await?;
         check.stepped("indexed");
         // The review's frame types regroup the frames: match the sessions
         // that regroup made, after its commit. Import never waits on it.
         self.match_calibration_after_commit().await;
         check.stepped("matching");
-        // Then what the user answered in review: confirmations, Nos and the
-        // ticked repins. Each applies only while the session reads as the
-        // user reviewed it, so a replay never overrides a later choice.
-        // Import never fails on calibration: answers that did not apply stay
-        // pending for the next pause or run.
-        match self.apply_import_calibration(&answered).await {
-            Ok(()) => {
-                check.stepped("answers");
-                self.clear_answers(id, &answered).await?;
-                check.stepped("answers cleared");
-            }
-            Err(error) => tracing::warn!(%error, "import calibration choices not applied"),
-        }
-        Ok(waiting)
-    }
-
-    /// Mark the stored answers of `answered` applied.
-    async fn clear_answers(
-        &self,
-        id: Uuid,
-        answered: &[(&ImportItemRecord, Uuid)],
-    ) -> Result<(), LibraryError> {
-        let seqs: BTreeSet<u32> = answered.iter().map(|(record, _)| record.item.seq).collect();
-        let record = self.catalog().import_record(id).await?;
-        let cleared: Vec<ImportItemRecord> = record
-            .items
-            .into_iter()
-            .filter(|item| item.answers_pending && seqs.contains(&item.item.seq))
-            .map(|mut item| {
-                item.answers_pending = false;
-                item
-            })
-            .collect();
-        if !cleared.is_empty() {
-            self.catalog().record_import_progress(id, &cleared).await?;
-        }
-        Ok(())
+        // Then what the user answered in review, each answer as derive reads
+        // it from the answers and the catalog now (LIB-FR-24). An answer
+        // still outstanding keeps the import from settling.
+        let outstanding = self.settle_answers(id, check).await;
+        Ok(waiting || outstanding)
     }
 
     /// Whether the frame indexing found holds the bytes review approved,
@@ -2777,11 +2783,6 @@ fn import_margins(defaults: &FramingMargins, record: &ImportRecord) -> FramingMa
     FramingMargins { split: record.split_override.unwrap_or(defaults.split), ..*defaults }
 }
 
-/// Whether review recorded answers for `item` that indexing applies.
-fn has_answers(item: &ImportItem) -> bool {
-    !item.calibration_choice.is_empty() || !item.repin_opt_ins.is_empty()
-}
-
 fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> ImportItemRecord {
     ImportItemRecord {
         item: ImportItem {
@@ -2823,7 +2824,6 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
         indexed_asset: None,
         read_epoch: None,
         change_ns: None,
-        answers_pending: false,
     }
 }
 

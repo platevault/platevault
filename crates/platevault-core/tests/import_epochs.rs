@@ -30,6 +30,7 @@ const CHECK: ImportCheck = ImportCheck {
     change_time: None,
     after_offline: None,
     after_step: None,
+    fail_write: None,
 };
 
 const SOURCES: usize = 2;

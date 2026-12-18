@@ -13,10 +13,10 @@ use std::collections::HashMap;
 
 use platevault_model::{
     camera_choice_state, camera_question, CameraChoiceState, CaptureMetadata, EntryEvidence,
-    ExpectedSession, FileIdentity, ImportBlock, ImportCameraQuestion, ImportChoice, ImportDraft,
-    ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportKindChoice, ImportMode,
-    ImportRecord, ImportRepinOptIn, ImportRig, ImportState, ImportTargetChoice, IssueKind,
-    ItemReason, LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
+    ExpectedSession, FileIdentity, ImportAnswer, ImportAnswerRecord, ImportBlock,
+    ImportCameraQuestion, ImportChoice, ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase,
+    ImportItemRecord, ImportMode, ImportRecord, ImportRig, ImportState, ImportTargetChoice,
+    IssueKind, ItemReason, LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
     ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SourceEpoch,
     SplitLimits, StorageRef, UnknownFilter,
 };
@@ -44,10 +44,6 @@ struct StoredDetail {
     #[serde(default)]
     target_choice: Option<ImportTargetChoice>,
     #[serde(default)]
-    calibration_choice: Vec<ImportKindChoice>,
-    #[serde(default)]
-    repin_opt_ins: Vec<ImportRepinOptIn>,
-    #[serde(default)]
     target_id: Option<Uuid>,
     #[serde(default)]
     camera_choice: Option<Uuid>,
@@ -73,8 +69,6 @@ struct StoredDetail {
     read_epoch: Option<u64>,
     #[serde(default)]
     change_ns: Option<i64>,
-    #[serde(default)]
-    answers_pending: bool,
 }
 
 impl Catalog {
@@ -648,6 +642,116 @@ impl Catalog {
         .transpose()
     }
 
+    /// Append one answer the user gave in review of preview `id` at
+    /// `expected` (LIB-FR-24), and move the preview's revision. The answer is
+    /// synced to disk before this returns, so an acknowledged answer outlives
+    /// a crash or a power loss. Nothing else is written; when the write
+    /// fails, no answer is added and the earlier ones stand.
+    ///
+    /// # Errors
+    /// `Conflict` at another revision; `InvalidInput` once the import started;
+    /// `PersistenceFailure` when the write fails.
+    pub async fn record_import_answer(
+        &self,
+        id: Uuid,
+        expected: Revision,
+        items: &[u32],
+        answer: &ImportAnswer,
+    ) -> Result<ImportRecord> {
+        let mut writer = self.writer().await?;
+        // The pool writes at `synchronous = NORMAL`; an answer is a user
+        // decision, so its commit syncs the WAL (constitution §V tier 1).
+        sqlx::query("PRAGMA synchronous = FULL").execute(&mut *writer).await?;
+        let written = async {
+            let mut txn = writer.begin_with("BEGIN IMMEDIATE").await?;
+            let (state, current) = operation_head(&mut txn, id).await?;
+            if current != expected {
+                return Err(conflict(id, current));
+            }
+            if state != ImportState::Previewed {
+                return Err(LibraryError::InvalidInput(
+                    "an import that has started is no longer a preview".into(),
+                ));
+            }
+            let at = now()?;
+            sqlx::query(
+                "INSERT INTO import_answers (op_id, items, answer, recorded_at) \
+                 VALUES (?1, ?2, ?3, ?4)",
+            )
+            .bind(id.to_string())
+            .bind(to_json(items)?)
+            .bind(to_json(answer)?)
+            .bind(&at)
+            .execute(&mut *txn)
+            .await?;
+            sqlx::query(
+                "UPDATE import_operations SET revision = revision + 1, updated_at = ?2 \
+                 WHERE id = ?1",
+            )
+            .bind(id.to_string())
+            .bind(&at)
+            .execute(&mut *txn)
+            .await?;
+            let record = load_import(&mut txn, id).await?;
+            txn.commit().await?;
+            Ok(record)
+        }
+        .await;
+        // A writer left at FULL only syncs more often.
+        let _ = sqlx::query("PRAGMA synchronous = NORMAL").execute(&mut *writer).await;
+        drop(writer);
+        written
+    }
+
+    /// Record that answer `answer_seq` was applied to `session_id`. Once
+    /// recorded it is never applied there again.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the write fails.
+    pub async fn record_answer_applied(&self, answer_seq: u64, session_id: Uuid) -> Result<()> {
+        let seq = i64::try_from(answer_seq)
+            .map_err(|_| LibraryError::InvalidInput(format!("answer {answer_seq}")))?;
+        write_txn!(self, |conn| {
+            sqlx::query(
+                "INSERT OR IGNORE INTO import_answers_applied (answer_seq, session_id, applied_at) \
+                 VALUES (?1, ?2, ?3)",
+            )
+            .bind(seq)
+            .bind(session_id.to_string())
+            .bind(now()?)
+            .execute(&mut *conn)
+            .await?;
+        });
+        Ok(())
+    }
+
+    /// The (answer, session) pairs of import `id` already applied.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn answers_applied(
+        &self,
+        id: Uuid,
+    ) -> Result<std::collections::BTreeSet<(u64, Uuid)>> {
+        let mut conn = self.reader().await?;
+        let rows = sqlx::query(
+            "SELECT p.answer_seq, p.session_id FROM import_answers_applied p \
+             JOIN import_answers a ON a.seq = p.answer_seq WHERE a.op_id = ?1",
+        )
+        .bind(id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let seq: i64 = row.try_get("answer_seq")?;
+                let seq = u64::try_from(seq).map_err(|_| {
+                    LibraryError::PersistenceFailure(format!("corrupt answer {seq}"))
+                })?;
+                Ok((seq, parse_uuid(&row.try_get::<String, _>("session_id")?)?))
+            })
+            .collect()
+    }
+
     /// The current sessions holding any of these frames, as a Target
     /// confirmation expects them: the sessions an import's lights formed.
     ///
@@ -718,6 +822,50 @@ async fn operation_head(conn: &mut SqliteConnection, id: Uuid) -> Result<(Import
         .await?
         .ok_or_else(|| LibraryError::NotFound(format!("import {id}")))?;
     Ok((from_text(&row.try_get::<String, _>("state")?)?, revision(row.try_get("revision")?)?))
+}
+
+/// The answers given in review of import `id`, oldest first.
+async fn read_answers(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<ImportAnswerRecord>> {
+    let rows =
+        sqlx::query("SELECT seq, items, answer FROM import_answers WHERE op_id = ?1 ORDER BY seq")
+            .bind(id.to_string())
+            .fetch_all(&mut *conn)
+            .await?;
+    rows.iter()
+        .map(|row| {
+            let seq: i64 = row.try_get("seq")?;
+            Ok(ImportAnswerRecord {
+                seq: u64::try_from(seq).map_err(|_| {
+                    LibraryError::PersistenceFailure(format!("corrupt answer {seq}"))
+                })?,
+                items: from_json(&row.try_get::<String, _>("items")?)?,
+                answer: from_json(&row.try_get::<String, _>("answer")?)?,
+            })
+        })
+        .collect()
+}
+
+/// Set `item`'s answers as the latest answer about it to each question says.
+fn answered(item: &mut ImportItem, answers: &[ImportAnswerRecord]) {
+    let mut latest: Vec<&ImportAnswer> = Vec::new();
+    for record in answers.iter().filter(|record| record.items.contains(&item.seq)) {
+        latest.retain(|known| !known.same_question(&record.answer));
+        latest.push(&record.answer);
+    }
+    item.calibration_choice.clear();
+    item.repin_opt_ins.clear();
+    for answer in latest {
+        match answer {
+            ImportAnswer::Calibration { given: Some(given), .. } => {
+                item.calibration_choice.push(given.clone());
+            }
+            ImportAnswer::Repin { given: Some(given), .. } => {
+                item.repin_opt_ins.push(given.clone());
+            }
+            ImportAnswer::Calibration { given: None, .. }
+            | ImportAnswer::Repin { given: None, .. } => {}
+        }
+    }
 }
 
 /// Refuse a write of import `id` unless `read_epoch` is its source path's
@@ -904,8 +1052,6 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         excluded: item.excluded,
         framing_label: item.framing_label.clone(),
         target_choice: item.target_choice,
-        calibration_choice: item.calibration_choice.clone(),
-        repin_opt_ins: item.repin_opt_ins.clone(),
         target_id: item.target_id,
         camera_choice: item.camera_choice,
         camera: item.camera.clone(),
@@ -925,7 +1071,6 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         indexed_asset: record.indexed_asset,
         read_epoch: record.read_epoch,
         change_ns: record.change_ns,
-        answers_pending: record.answers_pending,
     }
 }
 
@@ -1039,6 +1184,11 @@ where
     .bind(id.to_string())
     .fetch_all(&mut *conn)
     .await?;
+    let answers = read_answers(conn, id).await?;
+    let mut items: Vec<ImportItemRecord> = rows.iter().map(item_from_row).collect::<Result<_>>()?;
+    for item in &mut items {
+        answered(&mut item.item, &answers);
+    }
     Ok(ImportRecord {
         id,
         source_id: row
@@ -1057,7 +1207,8 @@ where
             .map(from_json)
             .transpose()?,
         revision: revision(row.try_get("revision")?)?,
-        items: rows.iter().map(item_from_row).collect::<Result<_>>()?,
+        items,
+        answers,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
         settled_at: row.try_get("settled_at")?,
@@ -1106,8 +1257,8 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
             excluded: detail.excluded,
             framing_label: detail.framing_label,
             target_choice: detail.target_choice,
-            calibration_choice: detail.calibration_choice,
-            repin_opt_ins: detail.repin_opt_ins,
+            calibration_choice: Vec::new(),
+            repin_opt_ins: Vec::new(),
             target_id: detail.target_id,
             camera_choice: detail.camera_choice,
             camera: detail.camera,
@@ -1141,7 +1292,6 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
         indexed_asset: detail.indexed_asset,
         read_epoch: detail.read_epoch,
         change_ns: detail.change_ns,
-        answers_pending: detail.answers_pending,
     })
 }
 

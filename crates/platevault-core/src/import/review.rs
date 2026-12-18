@@ -17,9 +17,8 @@ use uuid::Uuid;
 use super::image_type_text;
 use crate::grouping::{file_name, group_frames, observing_night, Frame};
 use crate::{
-    CaptureMetadata, FramingMargins, ImportCalibrationChoice, ImportCalibrationInput,
-    ImportItemPhase, ImportItemRecord, ImportKindChoice, ImportSession, ImportTargetChoice,
-    InputKind, LibraryError, NamingFrameType,
+    CaptureMetadata, FramingMargins, ImportItemPhase, ImportItemRecord, ImportSession,
+    ImportTargetChoice, LibraryError, NamingFrameType,
 };
 
 /// A light this import brings in, as intake will read it once indexed.
@@ -231,25 +230,14 @@ pub(super) fn choose_target(
     Ok(())
 }
 
-/// Record `choice` for `kind` on every light of the session holding `seq`;
-/// `None` takes the answer back (LIB-FR-24). `reviewed` is the input review
-/// showed for an Accept.
-pub(super) fn choose_calibration(
-    items: &mut [ImportItemRecord],
+/// The lights of the session holding `seq`: a calibration answer about that
+/// session is about them (LIB-FR-24).
+pub(super) fn calibration_members(
+    items: &[ImportItemRecord],
     seq: u32,
     margins: &FramingMargins,
-    kind: InputKind,
-    choice: Option<ImportCalibrationChoice>,
-    reviewed: Option<&ImportCalibrationInput>,
-) -> Result<(), LibraryError> {
+) -> Result<Vec<u32>, LibraryError> {
     let sessions = sessions(items, margins, imported_light);
     let members = members_of(&chosen(&sessions, &[seq])?);
-    for record in items.iter_mut().filter(|record| members.contains(&record.item.seq)) {
-        let answers = &mut record.item.calibration_choice;
-        answers.retain(|answered| answered.kind != kind);
-        if let Some(choice) = choice {
-            answers.push(ImportKindChoice { kind, choice, reviewed: reviewed.cloned() });
-        }
-    }
-    Ok(())
+    Ok(items.iter().map(|record| record.item.seq).filter(|seq| members.contains(seq)).collect())
 }

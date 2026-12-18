@@ -120,3 +120,78 @@ END;
 -- still pointed at; an older settled Import's transfer can list on its own.
 INSERT OR IGNORE INTO import_transfers (storage_op_id, op_id)
     SELECT storage_op_id, op_id FROM import_items WHERE storage_op_id IS NOT NULL;
+
+-- Every answer the user gave in review (LIB-FR-24), appended and never
+-- changed or removed: a changed answer is a new row with a higher seq.
+-- `items` is the JSON array of item seqs the answer is about, `answer` the
+-- answer (JSON, `ImportAnswer`).
+CREATE TABLE IF NOT EXISTS import_answers (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    op_id TEXT NOT NULL REFERENCES import_operations (id),
+    items TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS import_answers_op ON import_answers (op_id, seq);
+
+CREATE TRIGGER IF NOT EXISTS import_answers_never_changed
+BEFORE UPDATE ON import_answers
+BEGIN
+    SELECT RAISE(ABORT, 'import answers are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS import_answers_never_removed
+BEFORE DELETE ON import_answers
+BEGIN
+    SELECT RAISE(ABORT, 'import answers are append-only');
+END;
+
+-- Each answer applied to a library session, by the answer's seq: applying
+-- it again changes nothing. Appended and never changed or removed.
+CREATE TABLE IF NOT EXISTS import_answers_applied (
+    answer_seq INTEGER NOT NULL REFERENCES import_answers (seq),
+    session_id TEXT NOT NULL,
+    applied_at TEXT NOT NULL,
+    PRIMARY KEY (answer_seq, session_id)
+) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS import_answers_applied_never_changed
+BEFORE UPDATE ON import_answers_applied
+BEGIN
+    SELECT RAISE(ABORT, 'applied import answers are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS import_answers_applied_never_removed
+BEFORE DELETE ON import_answers_applied
+BEGIN
+    SELECT RAISE(ABORT, 'applied import answers are append-only');
+END;
+
+-- A catalog written before the answers table kept each light's answers in
+-- its item detail: copy each one in once, as an answer about that item. An
+-- item already indexed had its answers applied then, so only answers of
+-- items still to index are copied: none is applied twice.
+INSERT INTO import_answers (op_id, items, answer, recorded_at)
+    SELECT i.op_id, json_array(i.seq),
+        json_object('type', 'calibration', 'kind', json_extract(c.value, '$.kind'),
+            'given', json(c.value)),
+        'before answers were kept'
+    FROM import_items i, json_each(i.detail, '$.calibrationChoice') c
+    WHERE json_extract(i.detail, '$.indexed') = 0 AND NOT EXISTS (
+        SELECT 1 FROM import_answers a WHERE a.op_id = i.op_id
+            AND a.items = json_array(i.seq)
+            AND a.answer = json_object('type', 'calibration',
+                'kind', json_extract(c.value, '$.kind'), 'given', json(c.value)));
+
+INSERT INTO import_answers (op_id, items, answer, recorded_at)
+    SELECT i.op_id, json_array(i.seq),
+        json_object('type', 'repin', 'sessionId', json_extract(r.value, '$.sessionId'),
+            'given', json(r.value)),
+        'before answers were kept'
+    FROM import_items i, json_each(i.detail, '$.repinOptIns') r
+    WHERE json_extract(i.detail, '$.indexed') = 0 AND NOT EXISTS (
+        SELECT 1 FROM import_answers a WHERE a.op_id = i.op_id
+            AND a.items = json_array(i.seq)
+            AND a.answer = json_object('type', 'repin',
+                'sessionId', json_extract(r.value, '$.sessionId'), 'given', json(r.value)));

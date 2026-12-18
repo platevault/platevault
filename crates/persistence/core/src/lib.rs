@@ -95,8 +95,11 @@ impl Database {
     ///   at most losing the last un-checkpointed transaction — the database is
     ///   never corrupted.  This is materially faster than `FULL` on spinning or
     ///   network-backed storage without sacrificing integrity guarantees the app
-    ///   depends on.  No writer raises `synchronous`; this pool default is the
-    ///   only setting in the repo.  One tier-1 path syncs separately: the
+    ///   depends on.  This pool default is the only pool setting in the repo.
+    ///   One writer raises `synchronous` for its own commit: an import review
+    ///   answer (`Catalog::record_import_answer` in `persistence_library`)
+    ///   commits at `FULL`, so the WAL is synced before the answer is
+    ///   acknowledged, then sets `NORMAL` again.  One tier-1 path syncs separately: the
     ///   filesystem-mutation intent commit is followed by a best-effort
     ///   `PRAGMA wal_checkpoint(TRUNCATE)` (see `checkpoint_intent` in
     ///   `persistence_plans::repositories::plan_apply`), whose failure both

@@ -38,6 +38,7 @@ const CHECK: ImportCheck = ImportCheck {
     change_time: None,
     after_offline: None,
     after_step: None,
+    fail_write: None,
 };
 
 type Hook = Box<dyn Fn(&Path) + Send + Sync>;
@@ -506,6 +507,7 @@ async fn growing_file_waits_to_settle() {
         change_time: None,
         after_offline: None,
         after_step: None,
+        fail_write: None,
     };
     let check = growing_check;
 
@@ -4991,4 +4993,573 @@ async fn a_content_verify_scan_drops_the_import_camera_of_a_stat_preserving_rewr
     assert_eq!(raw_set_cameras(library).await, [a.id], "stats alone keep the stale answer");
     scan_support::verify_to_end(library, calibration).await;
     assert_eq!(raw_set_cameras(library).await, Vec::<Uuid>::new(), "the rewritten bytes lose it");
+}
+
+// ── #2407 r10 review findings (self-contained, so they also run on r10) ──
+
+#[cfg(unix)]
+thread_local! {
+    static REGRESSION_STEPS: std::cell::RefCell<(Vec<String>, usize)> =
+        const { std::cell::RefCell::new((Vec::new(), 0)) };
+}
+
+/// Record each step; stop right after step `stop` of the plan (1-based).
+#[cfg(unix)]
+fn regression_step(step: &str) {
+    let halt = REGRESSION_STEPS.with(|plan| {
+        let mut plan = plan.borrow_mut();
+        plan.0.push(step.to_owned());
+        plan.0.len() == plan.1
+    });
+    assert!(!halt, "crash after {step}");
+}
+
+#[cfg(unix)]
+fn regression_check(stop: usize) -> ImportCheck {
+    REGRESSION_STEPS.with(|plan| *plan.borrow_mut() = (Vec::new(), stop));
+    ImportCheck { after_step: Some(regression_step), ..CHECK }
+}
+
+#[cfg(unix)]
+fn regression_steps() -> Vec<String> {
+    REGRESSION_STEPS.with(|plan| plan.borrow().0.clone())
+}
+
+/// A started Copy whose review accepted a suggested flat for its light:
+/// F1 in the library (`library`), or a flat the import brings in. Returns
+/// the fixture and the import.
+#[cfg(unix)]
+async fn started_with_accepted_flat(library: bool) -> (Fixture, Uuid) {
+    let fixture = Fixture::new().await;
+    if library {
+        flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+        index_captures(&fixture).await;
+    } else {
+        flat(&fixture.card.join("flat_Ha_001.fits"), "Ha", "2026-04-09T21:00:00");
+    }
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let session = preview
+        .sessions
+        .iter()
+        .find(|session| item(&preview, "ha_001.fits").seq == session.items[0])
+        .expect("the light session");
+    let shown = suggested_flat(session);
+    assert_eq!(shown.input_id.is_some(), library, "the premise: {shown:?}");
+    let accepted = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            session.items[0],
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::Accept),
+            Some(&shown),
+        )
+        .await
+        .unwrap();
+    let started = fixture
+        .library
+        .start_import(accepted.id, accepted.revision, ImportMode::Copy)
+        .await
+        .unwrap();
+    (fixture, started.id)
+}
+
+/// The flat decision of the session holding the import's light.
+#[cfg(unix)]
+async fn light_flat(library: &Library) -> PinState {
+    let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+    let summary = sessions.first().expect("a light session");
+    let status = library
+        .catalog()
+        .session_calibration(summary.session.id, InventoryProbe::default())
+        .await
+        .unwrap();
+    status.calibration.flat
+}
+
+/// Run `import` on `library` with `check` until the hook stops it.
+#[cfg(unix)]
+async fn stopped_run(fixture: &Fixture, import: Uuid, check: ImportCheck) {
+    let library = Arc::clone(&fixture.library);
+    let trash = as_dyn(&fixture.trash());
+    let ran =
+        tokio::spawn(async move { library.run_import_checked(import, trash, check).await }).await;
+    assert!(ran.is_err_and(|stopped| stopped.is_panic()), "the run stopped");
+}
+
+/// The step the run indexes at, read from a run that never stops.
+#[cfg(unix)]
+async fn indexing_step(library: bool) -> usize {
+    let (fixture, import) = started_with_accepted_flat(library).await;
+    let ran = fixture
+        .library
+        .run_import_checked(import, as_dyn(&fixture.trash()), regression_check(0))
+        .await
+        .unwrap();
+    assert_eq!(ran.state, ImportState::Settled);
+    assert!(
+        matches!(light_flat(&fixture.library).await, PinState::Pinned { .. }),
+        "the control confirms the flat"
+    );
+    regression_steps().iter().position(|step| step == "decisions").expect("indexing")
+}
+
+/// r10 review finding 1: a flat the import itself brings, accepted in
+/// review, keeps its confirmation when recovery stops right after indexing
+/// was recorded, through two more opens and two Retries.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_accepted_imported_flat_survives_recovery_stopped_after_indexing() {
+    let indexing = indexing_step(false).await;
+    let (fixture, import) = started_with_accepted_flat(false).await;
+    stopped_run(&fixture, import, regression_check(indexing)).await;
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    // A recovery that runs through, to find the step after indexing.
+    let (probe, probe_import) = started_with_accepted_flat(false).await;
+    stopped_run(&probe, probe_import, regression_check(indexing)).await;
+    Library::open_checked(&probe.temp.path().join("catalog.sqlite"), regression_check(0))
+        .await
+        .unwrap();
+    let recovery = regression_steps();
+    let after_indexed = 1 + recovery.iter().position(|step| step == "indexed").expect("indexed");
+    let path = catalog.clone();
+    let check = regression_check(after_indexed);
+    let opened = tokio::spawn(async move { Library::open_checked(&path, check).await }).await;
+    assert!(opened.is_err_and(|stopped| stopped.is_panic()), "recovery stopped");
+    let mut reopened = Library::open(&catalog, None).await.unwrap();
+    reopened = {
+        drop(reopened);
+        Library::open(&catalog, None).await.unwrap()
+    };
+    for _ in 0..2 {
+        reopened.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+    }
+    let flat = light_flat(&reopened).await;
+    assert!(
+        matches!(flat, PinState::Pinned { origin: PinOrigin::Confirmed, .. }),
+        "the accepted imported flat stays confirmed: {flat:?}"
+    );
+}
+
+/// r10 review finding 2: a confirmation the catalog refuses to write during
+/// recovery is not treated as applied; Retry applies it once the catalog
+/// takes writes again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_confirmation_write_leaves_the_answer_to_retry() {
+    let indexing = indexing_step(true).await;
+    let (fixture, import) = started_with_accepted_flat(true).await;
+    stopped_run(&fixture, import, regression_check(indexing)).await;
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", catalog.display())).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TRIGGER refuse_pinned_insert BEFORE INSERT ON session_calibration_kinds \
+         WHEN NEW.state = 'pinned' BEGIN SELECT RAISE(ABORT, 'refused'); END; \
+         CREATE TRIGGER refuse_pinned_update BEFORE UPDATE ON session_calibration_kinds \
+         WHEN NEW.state = 'pinned' BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .execute(&raw)
+    .await
+    .unwrap();
+    let recovered = Library::open(&catalog, None).await.unwrap();
+    assert!(
+        !matches!(light_flat(&recovered).await, PinState::Pinned { .. }),
+        "the premise: the confirmation write was refused"
+    );
+    sqlx::raw_sql("DROP TRIGGER refuse_pinned_insert; DROP TRIGGER refuse_pinned_update;")
+        .execute(&raw)
+        .await
+        .unwrap();
+    raw.close().await;
+    for _ in 0..2 {
+        recovered.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+    }
+    let flat = light_flat(&recovered).await;
+    assert!(
+        matches!(flat, PinState::Pinned { origin: PinOrigin::Confirmed, .. }),
+        "the refused confirmation applies on Retry: {flat:?}"
+    );
+}
+
+// ── #2407 r11: answers are records; every fault leaves them to Retry ──
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    /// The process stops right after the step.
+    Crash,
+    /// The step's write fails, with nothing written.
+    FailedWrite,
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct Plan {
+    steps: Vec<String>,
+    writes: Vec<String>,
+    crash_after: usize,
+    fail_write: usize,
+}
+
+#[cfg(unix)]
+thread_local! {
+    static PLAN: std::cell::RefCell<Plan> = std::cell::RefCell::new(Plan::default());
+}
+
+#[cfg(unix)]
+fn planned_step(step: &str) {
+    let halt = PLAN.with(|plan| {
+        let mut plan = plan.borrow_mut();
+        plan.steps.push(step.to_owned());
+        plan.steps.len() == plan.crash_after
+    });
+    assert!(!halt, "crash after {step}");
+}
+
+#[cfg(unix)]
+fn planned_write(step: &str) -> bool {
+    PLAN.with(|plan| {
+        let mut plan = plan.borrow_mut();
+        plan.writes.push(step.to_owned());
+        plan.writes.len() == plan.fail_write
+    })
+}
+
+/// A check that faults as `fault` says (step or write `k`, 1-based), and
+/// records the steps and writes it saw.
+#[cfg(unix)]
+fn planned(fault: Option<(Fault, usize)>) -> ImportCheck {
+    PLAN.with(|plan| {
+        *plan.borrow_mut() = match fault {
+            None => Plan::default(),
+            Some((Fault::Crash, k)) => Plan { crash_after: k, ..Plan::default() },
+            Some((Fault::FailedWrite, k)) => Plan { fail_write: k, ..Plan::default() },
+        };
+    });
+    ImportCheck { after_step: Some(planned_step), fail_write: Some(planned_write), ..CHECK }
+}
+
+#[cfg(unix)]
+fn plan_seen() -> (Vec<String>, Vec<String>) {
+    PLAN.with(|plan| {
+        let plan = plan.borrow();
+        (plan.steps.clone(), plan.writes.clone())
+    })
+}
+
+/// What the user sees of an import, and what `derive` reads of its answers.
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+struct Outcome {
+    seen: Seen,
+    reasons: Vec<Option<ReasonCode>>,
+    answers: Vec<(u64, bool, Vec<String>)>,
+}
+
+#[cfg(unix)]
+async fn outcome(library: &Library, import: Uuid, f1: Uuid) -> Outcome {
+    use platevault_core::import::{AnswerAction, AnswerState};
+    let shown = library.import_operation(import).await.unwrap();
+    let reasons = shown.items.iter().map(|item| item.reason.as_ref().map(|r| r.code)).collect();
+    let answers = library
+        .import_answer_statuses(import)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|status| {
+            let states = status
+                .sessions
+                .iter()
+                .map(|session| match session.state {
+                    AnswerState::Applied => "applied".to_owned(),
+                    AnswerState::InPlace => "in place".to_owned(),
+                    AnswerState::Superseded => "superseded".to_owned(),
+                    AnswerState::Waiting => "waiting".to_owned(),
+                    AnswerState::Due(AnswerAction::Confirm { kind }) => format!("confirm {kind:?}"),
+                    AnswerState::Due(AnswerAction::Decline { kind }) => format!("decline {kind:?}"),
+                    AnswerState::Due(AnswerAction::Repin { kind, .. }) => format!("repin {kind:?}"),
+                })
+                .collect();
+            (status.seq, status.waiting, states)
+        })
+        .collect();
+    Outcome { seen: seen(library, import, f1).await, reasons, answers }
+}
+
+/// The accepted-flat Copy of `library` (see [`started_with_accepted_flat`])
+/// and the id F1 reads as: the library flat's, else none.
+#[cfg(unix)]
+async fn accepted_flat(library: bool) -> (Fixture, Uuid, Uuid) {
+    let (fixture, import) = started_with_accepted_flat(library).await;
+    let f1 = if library {
+        let inputs = fixture.library.import_operation(import).await.unwrap();
+        inputs
+            .items
+            .iter()
+            .flat_map(|item| &item.calibration_choice)
+            .find_map(|choice| choice.reviewed.as_ref()?.input_id)
+            .expect("the reviewed library flat")
+    } else {
+        Uuid::nil()
+    };
+    (fixture, import, f1)
+}
+
+/// Run `import` with `check` in a task, as a process the check can stop.
+#[cfg(unix)]
+async fn run_faulted(
+    fixture: &Fixture,
+    import: Uuid,
+    check: ImportCheck,
+) -> Result<Result<ImportOperation, LibraryError>, tokio::task::JoinError> {
+    let library = Arc::clone(&fixture.library);
+    let trash = as_dyn(&fixture.trash());
+    tokio::spawn(async move { library.run_import_checked(import, trash, check).await }).await
+}
+
+/// Open the catalog, then Retry twice; returns what the user then sees.
+#[cfg(unix)]
+async fn reopen_and_retry_twice(fixture: &Fixture, import: Uuid, label: &str) -> Arc<Library> {
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let reopened = Library::open(&catalog, None).await.unwrap();
+    let state = reopened.import_operation(import).await.unwrap().state;
+    assert!(
+        matches!(state, ImportState::Interrupted | ImportState::Settled),
+        "{label}: Retry is offered or nothing is left: {state:?}"
+    );
+    for retry in 0..2 {
+        let ran = reopened.run_import(import, as_dyn(&fixture.trash())).await;
+        assert!(ran.is_ok(), "{label}: Retry {retry}: {ran:?}");
+    }
+    reopened
+}
+
+/// The Copy run with no fault: what every arm must end as.
+#[cfg(unix)]
+async fn no_fault(library: bool) -> (Outcome, Vec<String>, Vec<String>) {
+    let (fixture, import, f1) = accepted_flat(library).await;
+    let ran = fixture
+        .library
+        .run_import_checked(import, as_dyn(&fixture.trash()), planned(None))
+        .await
+        .unwrap();
+    assert_eq!(ran.state, ImportState::Settled);
+    let (steps, writes) = plan_seen();
+    let control = outcome(&fixture.library, import, f1).await;
+    assert!(
+        control.seen.sessions.iter().any(|kinds| kinds[1].starts_with("pinned Confirmed")),
+        "the control confirms the accepted flat: {control:?}"
+    );
+    assert_eq!(control.answers, [(1, false, vec!["applied".to_owned()])], "{control:?}");
+    (control, steps, writes)
+}
+
+/// #2407 r11: a crash after, or a failed write at, every step of the run
+/// (transfer, indexing, applying the answer), then an open and two Retries,
+/// ends as the run with no fault did: the same statuses, decisions and
+/// derived answers.
+#[cfg(unix)]
+async fn every_run_fault_ends_as_no_fault(library: bool) {
+    let (control, steps, writes) = no_fault(library).await;
+    assert!(steps.iter().any(|step| step == "answer"), "the run applies the answer: {steps:?}");
+    for (fault, names) in [(Fault::Crash, &steps), (Fault::FailedWrite, &writes)] {
+        for (k, name) in names.iter().enumerate().map(|(at, name)| (at + 1, name)) {
+            let label = format!("{fault:?} at run step {k} ({name})");
+            let (fixture, import, f1) = accepted_flat(library).await;
+            let ran = run_faulted(&fixture, import, planned(Some((fault, k)))).await;
+            match fault {
+                Fault::Crash => {
+                    assert!(ran.is_err_and(|stopped| stopped.is_panic()), "{label}: stopped");
+                }
+                Fault::FailedWrite => assert!(ran.is_ok(), "{label}: no panic"),
+            }
+            let reopened = reopen_and_retry_twice(&fixture, import, &label).await;
+            assert_eq!(outcome(&reopened, import, f1).await, control, "{label}");
+        }
+    }
+}
+
+/// #2407 r11: the run stops before indexing; then a crash after, or a
+/// failed write at, every step of the recovery the next open runs, then two
+/// more opens and two Retries, ends as the run with no fault did.
+#[cfg(unix)]
+async fn every_recovery_fault_ends_as_no_fault(library: bool) {
+    let (control, steps, _) = no_fault(library).await;
+    let indexing = steps.iter().position(|step| step == "decisions").expect("indexing");
+    let stopped = || async move {
+        let (fixture, import, f1) = accepted_flat(library).await;
+        let ran = run_faulted(&fixture, import, planned(Some((Fault::Crash, indexing)))).await;
+        assert!(ran.is_err_and(|stopped| stopped.is_panic()), "stopped before indexing");
+        (fixture, import, f1)
+    };
+    let (fixture, _, _) = stopped().await;
+    Library::open_checked(&fixture.temp.path().join("catalog.sqlite"), planned(None))
+        .await
+        .unwrap();
+    let (recovery, recovery_writes) = plan_seen();
+    assert!(recovery.iter().any(|step| step == "answer"), "recovery applies: {recovery:?}");
+    for (fault, names) in [(Fault::Crash, &recovery), (Fault::FailedWrite, &recovery_writes)] {
+        for (k, name) in names.iter().enumerate().map(|(at, name)| (at + 1, name)) {
+            let label = format!("{fault:?} at recovery step {k} ({name})");
+            let (fixture, import, f1) = stopped().await;
+            let catalog = fixture.temp.path().join("catalog.sqlite");
+            let check = planned(Some((fault, k)));
+            let opened =
+                tokio::spawn(async move { Library::open_checked(&catalog, check).await }).await;
+            match fault {
+                Fault::Crash => {
+                    assert!(opened.is_err_and(|stopped| stopped.is_panic()), "{label}: stopped");
+                }
+                Fault::FailedWrite => assert!(opened.is_ok_and(|opened| opened.is_ok()), "{label}"),
+            }
+            // A second recovery, then the open Retry runs from.
+            Library::open(&fixture.temp.path().join("catalog.sqlite"), None).await.unwrap();
+            let reopened = reopen_and_retry_twice(&fixture, import, &label).await;
+            assert_eq!(outcome(&reopened, import, f1).await, control, "{label}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn every_run_fault_keeps_an_accepted_library_flat() {
+    every_run_fault_ends_as_no_fault(true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn every_run_fault_keeps_an_accepted_imported_flat() {
+    every_run_fault_ends_as_no_fault(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn every_recovery_fault_keeps_an_accepted_library_flat() {
+    every_recovery_fault_ends_as_no_fault(true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn every_recovery_fault_keeps_an_accepted_imported_flat() {
+    every_recovery_fault_ends_as_no_fault(false).await;
+}
+
+/// An answer the catalog cannot write is refused with its error; the
+/// earlier answer and the preview stay as they were (LIB-FR-24).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_answer_write_keeps_the_earlier_answer() {
+    let fixture = Fixture::new().await;
+    flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+    index_captures(&fixture).await;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let shown = suggested_flat(&preview.sessions[0]);
+    let accepted = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            seq,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::Accept),
+            Some(&shown),
+        )
+        .await
+        .unwrap();
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", catalog.display())).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TRIGGER refuse_answers BEFORE INSERT ON import_answers \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .execute(&raw)
+    .await
+    .unwrap();
+    let refused = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            accepted.revision,
+            seq,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::No),
+            None,
+        )
+        .await;
+    assert!(refused.is_err(), "the failed write is the answer: {refused:?}");
+    let now = fixture.library.import_operation(preview.id).await.unwrap();
+    assert_eq!(now.revision, accepted.revision, "nothing else changed");
+    assert_eq!(
+        item(&now, "ha_001.fits").calibration_choice,
+        item(&accepted, "ha_001.fits").calibration_choice,
+        "the earlier Accept stands"
+    );
+    for change in ["UPDATE import_answers SET items = '[]'", "DELETE FROM import_answers"] {
+        assert!(sqlx::query(change).execute(&raw).await.is_err(), "{change}: append-only");
+    }
+    sqlx::raw_sql("DROP TRIGGER refuse_answers;").execute(&raw).await.unwrap();
+    raw.close().await;
+    let declined = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            accepted.revision,
+            seq,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::No),
+            None,
+        )
+        .await
+        .unwrap();
+    let answers = fixture.library.catalog().import_record(preview.id).await.unwrap().answers;
+    assert_eq!(answers.iter().map(|answer| answer.seq).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(
+        item(&declined, "ha_001.fits").calibration_choice[0].choice,
+        ImportCalibrationChoice::No,
+        "a change is a new record"
+    );
+    let settings = fixture.library.catalog().writer_settings().await.unwrap();
+    assert_eq!(settings.synchronous, 1, "the answer's FULL commit leaves the writer at NORMAL");
+}
+
+/// An answer a catalog written before the answers table kept in an item's
+/// detail is copied in once, at open, and reads as before.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_answer_kept_in_item_detail_is_copied_in_once() {
+    let fixture = Fixture::new().await;
+    flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+    index_captures(&fixture).await;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let legacy = ImportKindChoice {
+        kind: InputKind::Flat,
+        choice: ImportCalibrationChoice::Accept,
+        reviewed: Some(suggested_flat(&preview.sessions[0])),
+    };
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", catalog.display())).await.unwrap();
+    sqlx::query(
+        "UPDATE import_items SET detail = json_set(detail, '$.calibrationChoice', json(?1)) \
+         WHERE op_id = ?2 AND seq = ?3",
+    )
+    .bind(serde_json::to_string(&[&legacy]).unwrap())
+    .bind(preview.id.to_string())
+    .bind(i64::from(seq))
+    .execute(&raw)
+    .await
+    .unwrap();
+    raw.close().await;
+    for open in 0..2 {
+        let reopened = Library::open(&catalog, None).await.unwrap();
+        let record = reopened.catalog().import_record(preview.id).await.unwrap();
+        assert_eq!(record.answers.len(), 1, "open {open}: copied in once");
+        let item = record.items.iter().find(|item| item.item.seq == seq).unwrap();
+        assert_eq!(item.item.calibration_choice, std::slice::from_ref(&legacy), "open {open}");
+    }
 }

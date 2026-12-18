@@ -593,13 +593,6 @@ pub struct ImportItemRecord {
     /// volume keeps none; such a digest is read again after a loss.
     #[serde(default)]
     pub change_ns: Option<i64>,
-    /// What the user answered in review for this item (its calibration
-    /// choices and repin opt-ins) is recorded with its indexing and not yet
-    /// applied. Set in the same write that indexes it and cleared once the
-    /// answers ran, so a process that stops between the two applies them on
-    /// the next pause or run, from these stored answers (STO-IMP-FR-06).
-    #[serde(default)]
-    pub answers_pending: bool,
 }
 
 /// How often the folder at an import source path was seen to change
@@ -681,9 +674,49 @@ pub struct ImportRecord {
     pub split_override: Option<SplitLimits>,
     pub revision: Revision,
     pub items: Vec<ImportItemRecord>,
+    /// Every answer the user gave in review, oldest first (LIB-FR-24). The
+    /// items' `calibration_choice` and `repin_opt_ins` are read from it.
+    pub answers: Vec<ImportAnswerRecord>,
     pub created_at: String,
     pub updated_at: String,
     pub settled_at: Option<String>,
+}
+
+/// One answer the user gave in review, as the catalog keeps it: appended,
+/// never changed or removed (LIB-FR-24). A later answer to the same question
+/// is a new record with a higher `seq`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportAnswerRecord {
+    pub seq: u64,
+    /// The frames the answer is about, by item `seq`: the lights of the
+    /// session for a calibration answer, the calibration set for a repin.
+    pub items: Vec<u32>,
+    pub answer: ImportAnswer,
+}
+
+/// What one review answer said.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ImportAnswer {
+    /// The answer for `kind` of the light session the items form; `None`
+    /// takes it back.
+    Calibration { kind: InputKind, given: Option<ImportKindChoice> },
+    /// Whether library session `session_id` takes the calibration set the
+    /// items form; `None` unticks it.
+    Repin { session_id: Uuid, given: Option<ImportRepinOptIn> },
+}
+
+impl ImportAnswer {
+    /// Two answers to the same question replace one another.
+    #[must_use]
+    pub fn same_question(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Calibration { kind: a, .. }, Self::Calibration { kind: b, .. }) => a == b,
+            (Self::Repin { session_id: a, .. }, Self::Repin { session_id: b, .. }) => a == b,
+            _ => false,
+        }
+    }
 }
 
 /// A new preview to record.

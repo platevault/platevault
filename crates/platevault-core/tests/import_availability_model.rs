@@ -69,6 +69,7 @@ const CHECK: ImportCheck = ImportCheck {
     change_time: None,
     after_offline: None,
     after_step: None,
+    fail_write: None,
 };
 
 /// A volume that keeps no change time (FAT, exFAT, `WebDAV`, SMB without
