@@ -54,7 +54,7 @@ async fn a_version_32_catalog_upgrades_to_the_footprint_only_admission_trigger()
     let (version, upgraded) = version_and_trigger(&fx.db).await;
     // The chain runs 32 -> ... -> SCHEMA_VERSION; assert the recorded version is the latest.
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 39, "this chain ends at 39");
+    assert_eq!(SCHEMA_VERSION, 40, "this chain ends at 40");
     assert!(!upgraded.contains("'alias'"), "no alias requirement survives: {upgraded}");
     assert!(old.contains("'coordinates'"), "version 32 took the centre in field: {old}");
     assert!(
