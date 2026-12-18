@@ -17,7 +17,7 @@ mod apply_support;
 use apply_support::{catalogued, lights, meta, scan, World, AT, HA, HA_GAIN_0, OIII, OIII_FLATS};
 use platevault_core::library::InventoryProbe;
 use platevault_core::project_groups::{
-    group_folders, place_sessions, require_distinct_folders, SessionToPlace,
+    group_folders, place_sessions, require_distinct_folders, PlacementPlan, SessionToPlace,
 };
 use platevault_core::projects::SessionToAdd;
 use platevault_core::*;
@@ -529,6 +529,94 @@ fn sessions_group_by_rig_optics_and_framing_without_chaining() {
     assert_eq!(names, ["RedCat", "Esprit 100", "Esprit 100 · Framing 2"]);
 }
 
+/// VSEL-AC-17, PRJ-FR-31: a Project of two subjects on one rig and optics
+/// keeps each subject's sessions in their own framing groups, with and
+/// without pointing, whether the groups are planned in one add or already
+/// held, and a group that holds nothing takes no session.
+#[test]
+fn each_subjects_sessions_get_their_own_framing_groups() {
+    let redcat = (Uuid::from_u128(1), "RedCat");
+    let ngc = Uuid::from_u128(0x6a);
+    let m81 = Uuid::from_u128(0x81);
+    let of = |n: u128, subject: Uuid, framing: Option<FramingEvidence>| SessionToPlace {
+        target_id: subject,
+        ..to_place(n, redcat, optics(250.0), framing)
+    };
+    let margins = FramingMargins::default();
+    let group_of = |plan: &PlacementPlan, n: u128| {
+        plan.adds.iter().find(|add| add.session_id == Uuid::from_u128(n)).unwrap().group_id
+    };
+
+    // Pointing: the same framing under two subjects is two groups.
+    let pointed = [
+        of(10, ngc, Some(evidence(100.0, Some(10.0), None))),
+        of(11, m81, Some(evidence(100.0, Some(10.0), None))),
+        of(12, ngc, Some(evidence(100.0, Some(10.0), None))),
+    ];
+    let plan = place_sessions(&[], &pointed, &margins).unwrap();
+    assert_eq!(plan.groups.len(), 2);
+    assert_ne!(group_of(&plan, 10), group_of(&plan, 11));
+    assert_eq!(group_of(&plan, 10), group_of(&plan, 12), "a subject keeps its group");
+
+    // No pointing: each subject's first group of these optics.
+    let unpointed = [of(20, ngc, None), of(21, m81, None), of(22, m81, None)];
+    let plan = place_sessions(&[], &unpointed, &margins).unwrap();
+    assert_eq!(plan.groups.len(), 2);
+    assert_ne!(group_of(&plan, 20), group_of(&plan, 21));
+    assert_eq!(group_of(&plan, 21), group_of(&plan, 22));
+    assert!(plan.adds.iter().all(|add| add.placement == SessionPlacement::FramingUnknown));
+
+    // Groups the Project already holds, each with its subject.
+    let first = place_sessions(
+        &[],
+        &[of(30, ngc, Some(evidence(100.0, Some(10.0), None))), of(31, m81, None)],
+        &margins,
+    )
+    .unwrap();
+    let held: Vec<ProjectGroup> = first
+        .groups
+        .iter()
+        .zip([ngc, m81])
+        .enumerate()
+        .map(|(position, (new, subject))| ProjectGroup {
+            id: new.id,
+            rig_id: new.rig_id,
+            name: new.name.clone(),
+            panel: false,
+            origin: new.origin,
+            optics: new.optics.clone(),
+            framing: new.framing,
+            position: u32::try_from(position).unwrap(),
+            subject_ids: vec![subject],
+        })
+        .collect();
+    let later = [
+        of(32, m81, Some(evidence(100.0, Some(10.0), None))),
+        of(33, ngc, None),
+        of(34, m81, None),
+    ];
+    let plan = place_sessions(&held, &later, &margins).unwrap();
+    // M81's pointed session cannot join NGC's anchor; it gets a group of its
+    // own, and the unpointed ones join their own subject's first group.
+    assert_eq!(plan.groups.len(), 1);
+    assert_eq!(group_of(&plan, 33), held[0].id);
+    assert_eq!(group_of(&plan, 34), held[1].id);
+    assert_ne!(group_of(&plan, 32), held[0].id);
+
+    // A group that holds nothing (its sessions removed, the removal pending)
+    // takes no session, so a discard cannot leave two subjects in it.
+    let empty = ProjectGroup { subject_ids: Vec::new(), ..held[0].clone() };
+    let plan = place_sessions(
+        std::slice::from_ref(&empty),
+        &[of(40, m81, None), of(41, ngc, None)],
+        &margins,
+    )
+    .unwrap();
+    assert_ne!(group_of(&plan, 40), empty.id);
+    assert_ne!(group_of(&plan, 41), empty.id);
+    assert_ne!(group_of(&plan, 40), group_of(&plan, 41));
+}
+
 /// D-W114, PRJ-FR-27/28: names that would share a folder are refused, a
 /// one-group Project has no group folder, and several groups get GROUP_ or,
 /// for a panel, only PANEL_ folders with hyphenated names.
@@ -548,6 +636,7 @@ fn group_folders_are_distinct_hyphenated_and_only_with_several_groups() {
         optics: optics(250.0),
         framing: None,
         position,
+        subject_ids: Vec::new(),
     };
     let mut project = empty_project();
     project.groups.push(group("Panel 1", true, 0));

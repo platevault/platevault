@@ -8,12 +8,14 @@
 //! Project revision it read.
 //!
 //! A group holds one rig with one optical setup (a rig version starts a new
-//! group only when its optics change) and one framing. A new session joins
-//! the framing group of its rig and optics whose anchor framing lies nearest
+//! group only when its optics change), one framing and one subject: a
+//! Project of several subjects keeps each subject's sessions in their own
+//! groups (VSEL-AC-17). A new session joins the framing group of its rig,
+//! optics and subject whose anchor framing lies nearest
 //! within the margins, compared with the rule intake splits sessions by;
 //! anchors are compared non-transitively, so drift never chains groups
 //! together. Otherwise it anchors a new group. A session without pointing
-//! joins its rig's first group of that optics flagged "Framing unknown"
+//! joins its rig's first group of that optics and subject flagged "Framing unknown"
 //! (provisional, PRJ-FR-31). A user's group and a user's move are never
 //! recomputed: placement only considers framing groups, and only for new
 //! sessions.
@@ -65,6 +67,13 @@ struct Candidate {
     origin: GroupOrigin,
     optics: OpticsSignature,
     framing: Option<FramingEvidence>,
+    /// The Targets of the sessions it holds. A group that holds none reads
+    /// no subject and takes no session: its subject is not recorded, and a
+    /// guess could merge two subjects into one group.
+    /// shortcut: derived from members, no stored subject; a Project that
+    /// empties a group and re-adds its subject gets a new group until the
+    /// subject is persisted on the group.
+    subjects: Vec<Uuid>,
 }
 
 impl From<&ProjectGroup> for Candidate {
@@ -75,6 +84,7 @@ impl From<&ProjectGroup> for Candidate {
             origin: group.origin,
             optics: group.optics.clone(),
             framing: group.framing,
+            subjects: group.subject_ids.clone(),
         }
     }
 }
@@ -98,6 +108,7 @@ pub fn place_sessions(
             candidate.origin == GroupOrigin::Framing
                 && candidate.rig_id == session.rig_id
                 && candidate.optics == session.optics
+                && candidate.subjects.contains(&session.target_id)
         };
         let joined = match &session.framing {
             Some(framing) => nearest(candidates.iter().filter(fits), framing, margins)
@@ -126,6 +137,7 @@ pub fn place_sessions(
                 origin: group.origin,
                 optics: group.optics.clone(),
                 framing: group.framing,
+                subjects: vec![session.target_id],
             });
             names.push(name);
             let placement = if session.framing.is_some() {
@@ -493,6 +505,7 @@ mod tests {
             optics: OpticsSignature::new(None, None, None, None).unwrap(),
             framing: Some(framing),
             position: 0,
+            subject_ids: Vec::new(),
         };
         [group(1, left), group(2, framing(44.3 + f64::midpoint(low, high)))]
     }
@@ -588,6 +601,7 @@ mod tests {
                 field: Some(FieldOfView { width_deg: 2.0, height_deg: 1.0 }),
             }),
             position: 0,
+            subject_ids: Vec::new(),
         }
     }
 

@@ -133,6 +133,7 @@ fn group(n: u128, name: &str) -> ProjectGroup {
         optics: optics(),
         framing: None,
         position: 0,
+        subject_ids: Vec::new(),
     }
 }
 
