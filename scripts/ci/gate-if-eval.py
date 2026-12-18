@@ -8,14 +8,16 @@ The aggregates in ci.yml decide which jobs a change needs from the lane outputs 
 evaluates the second against the same outputs so test-check-gates.sh can prove
 the two agree.
 
-Usage: gate-if-eval.py ci.yml rust=true frontend=false scripts=false spec_contracts=false all_files=...
-Prints `job<TAB>true|false` for every job whose `if:` reads only `needs.changes.outputs`.
+Usage: gate-if-eval.py ci.yml rust=true frontend=false scripts=false spec_contracts=false all_files=... [draft=true] [changes_result=success] [select_result=success|failure|skipped]
+Prints `job<TAB>true|false` for every job whose `if:` reads only `needs.changes.outputs`
+(frontend-lint's also reads the selector result, the draft flag and the changes result).
 A job with no `if:`, or one using anything else, is left out.
 
 Only the expression subset ci.yml uses is understood: `needs.changes.outputs.X`,
 string literals, ==, !=, &&, ||, parentheses and contains(). Anything else makes
 the job fail to translate and the script exits 1, rather than guessing.
 """
+import json
 import re
 import sys
 
@@ -54,6 +56,8 @@ def job_conditions(path):
 
 
 def evaluate(expr, outputs):
+    if "needs.select-runner.result" in expr:
+        return evaluate_selector_aware(expr, outputs)
     if re.search(r"github\.|needs\.(?!changes\.outputs\.)|always\(|success\(|failure\(|cancelled\(", expr):
         return None
     py = expr
@@ -67,9 +71,37 @@ def evaluate(expr, outputs):
     return bool(eval(py, {"__builtins__": {}}, {"o": outputs}))
 
 
+def evaluate_selector_aware(expr, outputs):
+    """Evaluate the one `if:` that also reads the selector job (frontend-lint).
+
+    Beyond the subset above it understands `!cancelled()` (modelled as never
+    cancelled), `!github.event.pull_request.draft`, `needs.changes.result`,
+    `needs.select-runner.result` and `contains(fromJSON('["a","b"]'), X)`. The
+    extra inputs are the keys `draft`, `changes_result` and `select_result` of
+    `outputs`. Any other github./needs. reference, or always()/success()/
+    failure(), still fails to translate.
+    """
+    py = expr.strip()
+    if py.startswith("${{") and py.endswith("}}"):
+        py = py[3:-2]
+    py = re.sub(r"!cancelled\(\)", "True", py)
+    py = re.sub(r"!github\.event\.pull_request\.draft", "(o['draft'] != 'true')", py)
+    py = re.sub(r"needs\.changes\.result", "o['changes_result']", py)
+    py = re.sub(r"needs\.select-runner\.result", "o['select_result']", py)
+    py = re.sub(r"contains\(\s*fromJSON\(\s*'(\[[^']*\])'\s*\)\s*,\s*(o\['select_result'\])\s*\)",
+                lambda m: "(%s in %s)" % (m.group(2), json.loads(m.group(1))), py)
+    py = re.sub(r"needs\.changes\.outputs\.(\w+)", lambda m: "o[%r]" % m.group(1), py)
+    py = py.replace("&&", " and ").replace("||", " or ")
+    py = re.sub(r"(?<![=!<>])!(?!=)", " not ", py)
+    if re.search(r"github\.|needs\.|always\(|success\(|failure\(|cancelled\(|[A-Za-z_]+\(", py):
+        raise ValueError("unsupported expression: %s" % expr)
+    return bool(eval(py, {"__builtins__": {}}, {"o": outputs}))
+
+
 def main():
     path = sys.argv[1]
-    outputs = {"rust": "", "frontend": "", "scripts": "", "spec_contracts": "", "all_files": ""}
+    outputs = {"rust": "", "frontend": "", "scripts": "", "spec_contracts": "", "all_files": "",
+               "draft": "false", "changes_result": "success", "select_result": "success"}
     for arg in sys.argv[2:]:
         key, _, value = arg.partition("=")
         outputs[key] = value

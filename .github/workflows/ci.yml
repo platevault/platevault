@@ -665,18 +665,27 @@ jobs:
   # scripts read `.ts`/`.tsx`/`.css`, all pinned to `eol=lf` in .gitattributes,
   # so no rule can reach a per-OS difference.
   # gh-runner-pool: the org's self-hosted x64 runner (the nightwatch-ci host)
-  # takes this one light job when it was idle at selection time, which frees a
-  # GitHub-hosted slot. Otherwise the job runs on ubuntu-latest as before. The
-  # choice is best-effort: another run can take the runner between selection
-  # and dispatch, and this job then waits for it. The host runs one job per org
-  # and two across all orgs, so this workflow sends it only this job. Fork pull
-  # requests and Dependabot always get ubuntu-latest, with no API call and no
-  # key. The select step never fails the job (continue-on-error), and
-  # `frontend-lint` reads an empty output as ubuntu-latest. Its own `if:` stays
-  # unchanged because gate-if-eval.py reads it.
+  # takes this one light job on pull requests when it was idle at selection
+  # time, which frees a GitHub-hosted slot. Otherwise the job runs on
+  # ubuntu-latest as before. merge_group never uses the pool: the selector is
+  # skipped and the job runs on ubuntu-latest, so a busy pool can never hold up
+  # a queue entry. The choice is best-effort: another run can take the runner
+  # between selection and dispatch, and a pull-request lint then waits for it.
+  # shortcut: timeout-minutes bounds the run, not the queue wait, so that wait
+  # has no workflow-side bound (GitHub fails a job still queued after 24 hours).
+  # min-idle stays 1 because the pool size is not known here. Upgrade to
+  # min-idle: 2, or a watchdog that cancels and reruns on ubuntu-latest, if a
+  # stuck wait is ever seen. A pool-routed run gets the shorter timeout below.
+  # The host runs one job per org and two across all orgs, so this workflow
+  # sends it only this job. Fork pull requests and Dependabot always get
+  # ubuntu-latest, with no API call and no key. The select step never fails the
+  # job (continue-on-error). If the selector job itself fails or is skipped,
+  # frontend-lint still runs on ubuntu-latest: its `runs-on` reads an empty
+  # output as ubuntu-latest, and its `if:` no longer needs select-runner to
+  # succeed.
   select-runner:
     name: Select runner
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ github.event_name != 'merge_group' && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -697,12 +706,25 @@ jobs:
   frontend-lint:
     name: Frontend lint
     needs: [changes, select-runner]
-    if: needs.changes.outputs.frontend == 'true'
+    # always(): select-runner may be failed or skipped (merge_group, draft) and
+    # lint must still run when change detection succeeded and frontend changed.
+    # !cancelled() keeps cancellation working. The draft rule is unchanged.
+    if: >-
+      ${{ !cancelled()
+      && !github.event.pull_request.draft
+      && needs.changes.result == 'success'
+      && needs.changes.outputs.frontend == 'true'
+      && contains(fromJSON('["success","failure","skipped"]'), needs.select-runner.result) }}
     runs-on: >-
-      ${{ fromJSON(needs.select-runner.outputs.runs-on || '"ubuntu-latest"') }}
-    timeout-minutes: 20
+      ${{ github.event_name == 'merge_group' && 'ubuntu-latest'
+      || fromJSON(needs.select-runner.outputs.runs-on || '"ubuntu-latest"') }}
+    # Pool-routed runs have a shorter bound (observed 5 min). The queue wait is
+    # not covered, see the select-runner comment.
+    timeout-minutes: ${{ contains(needs.select-runner.outputs.runs-on, 'self-hosted') && 10 || 20 }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/js-setup
 
       # Keep locale parity as a named CI gate, independent of the broader lint
