@@ -22,6 +22,8 @@ export const SESSION_PAGE = 500
 export type SessionFilter = "needs_target" | "not_in_any_project" | "needs_calibration" | "trashed"
 
 export const locationsQuery = () => libraryQuery("libraryListLocations")
+/** The Projects that hold a session: one read, whatever the Project count. */
+export const holdingProjectsQuery = (sessionId: string) => libraryQuery("projectHoldingSession", sessionId)
 export const newCapturesQuery = () => libraryQuery("libraryNewCaptures")
 /** One Captures location's last scan: `library_list_operations` lists newest first, so the first row is it. */
 export const lastScanQuery = (locationId: string) => libraryQuery("libraryListOperations", locationId, 0, 1)

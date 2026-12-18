@@ -561,6 +561,15 @@ pub struct ProjectSummary {
     pub goal_count: u64,
 }
 
+/// A Project that holds a session, of any lifecycle.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct HoldingProject {
+    pub id: Uuid,
+    pub name: String,
+}
+
 /// A derived candidate session: its confirmed Target is the subject's Target and
 /// its confirmed rig is one of the Project's rigs. Nothing of it is stored.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
