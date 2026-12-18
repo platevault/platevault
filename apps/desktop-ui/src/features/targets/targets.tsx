@@ -642,8 +642,7 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
     { id: "lunar", header: m.tonight_lunar(), align: "right", hideable: true, defaultHidden: true, sortValue: order, cell: (v) => (v.row.lunarSeparationDeg === null ? unknown(v.row) : formatDegrees(v.row.lunarSeparationDeg, 0)) },
     { id: "img_time", header: m.tonight_img_time(), align: "right", sortValue: order, cell: (v) => imgTimeText(m, v.row) ?? unknown(v.row) },
     // shortcut: the badge strip clips at 1280 px so Projects, Sessions and Captured stay in view; wrap or a chip count if clipped grades matter.
-    { id: "filters", header: m.domain_suitable_filters(), truncate: true, sortValue: order, cell: (v) => filtersCell(v.row, data) },
-    { id: "guidance", header: m.target_why_guidance(), static: true, cell: (v) => guidanceCell(m, v.row, curves) },
+    { id: "filters", header: m.domain_suitable_filters(), truncate: true, sortValue: order, cell: (v) => filtersCell(m, v.row, data, curves) },
   )
   for (const rig of data?.rigs ?? []) {
     columns.push({
@@ -678,25 +677,20 @@ function altitudeCell(basis: TargetsBasis_Serialize | null, darkness: Darkness, 
   return <AltitudeSpark night={grid} sky={sky} darkness={darkness} minAltitudeDeg={limit} timeZone={basis.timeZone} />
 }
 
-/** Each band graded for the night, then the library's recommendation, which opens its explanation; unknown with the row's reason. */
-function filtersCell(row: TargetRow_Serialize, data: TargetsPage_Serialize | undefined) {
+/** Why this guidance first, then each band graded for the night and the library's recommendation, which opens its explanation; unknown with the row's reason. The strip clips at its end, so the trigger leads, as an icon that fits the narrowest Filters column at 1280 px. */
+function filtersCell(m: Messages, row: TargetRow_Serialize, data: TargetsPage_Serialize | undefined, curves: PlanMoonAvoidance | null) {
   if (row.bands.length === 0) return <Unknown reason={row.unknownReason} />
   return (
     <>
+      {curves ? (
+        // The trigger sits in a row that activates on click: keep its clicks and keys off the row.
+        <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+          <WhyGuidance compact m={m} bands={row.bands.map((b) => b.band)} curves={curves} />{" "}
+        </span>
+      ) : null}
       <GradeBadges grades={bandGrades(row.bands)} />
       {row.recommendation ? <> <RecommendationExplained row={row} recommendation={row.recommendation} data={data} /></> : null}
     </>
-  )
-}
-
-/** Why this guidance: the Moon curve behind each graded band, in a column of its own so the clipped Filters strip never hides it. */
-function guidanceCell(m: Messages, row: TargetRow_Serialize, curves: PlanMoonAvoidance | null) {
-  if (!curves || row.bands.length === 0) return null
-  // The trigger sits in a row that activates on click: keep its clicks and keys off the row.
-  return (
-    <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-      <WhyGuidance m={m} bands={row.bands.map((b) => b.band)} curves={curves} />
-    </span>
   )
 }
 
