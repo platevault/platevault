@@ -21,6 +21,8 @@ use sqlx::SqliteConnection;
 
 use persistence_core::{DbError, DbResult};
 
+pub use super::proposal_writes::RotationRange;
+
 /// The highest `repository_change` sequence: the read watermark a first page
 /// fixes. `0` when the repository holds no change yet.
 pub async fn current_watermark(conn: &mut SqliteConnection) -> DbResult<i64> {
@@ -556,7 +558,7 @@ pub struct MosaicEdgeView {
     pub acquisition_geometry: Option<String>,
     /// The envelope's allowed residual rotation ranges, `(lower, upper)` in
     /// microdegrees, in ordinal order. `None` without an envelope.
-    pub allowed_rotation_udeg: Option<Vec<(i64, i64)>>,
+    pub allowed_rotation_udeg: Option<Vec<RotationRange>>,
 }
 
 /// List the edges of a mosaic revision after the exclusive `after_ordinal`.
@@ -621,9 +623,9 @@ pub async fn list_mosaic_edges(
     let mut edges = Vec::with_capacity(rows.len());
     for r in rows {
         let allowed_rotation_udeg = match r.9 {
-            Some(evidence_row_id) => {
-                Some(allowed_rotation_ranges(conn, evidence_row_id, watermark).await?)
-            }
+            Some(evidence_row_id) => Some(
+                super::proposal_reads::rotation_ranges(conn, evidence_row_id, watermark).await?,
+            ),
             None => None,
         };
         edges.push(MosaicEdgeView {
@@ -642,24 +644,6 @@ pub async fn list_mosaic_edges(
         });
     }
     Ok(edges)
-}
-
-/// An envelope's allowed residual rotation ranges in ordinal order, as they
-/// stood at `watermark`: a range written after the page's watermark is not
-/// part of that page.
-async fn allowed_rotation_ranges(
-    conn: &mut SqliteConnection,
-    evidence_row_id: i64,
-    watermark: i64,
-) -> DbResult<Vec<(i64, i64)>> {
-    Ok(sqlx::query_as(
-        "SELECT lower_udeg, upper_udeg FROM relation_evidence_allowed_rotation
-         WHERE evidence_row_id = ? AND created_sequence <= ? ORDER BY ordinal",
-    )
-    .bind(evidence_row_id)
-    .bind(watermark)
-    .fetch_all(&mut *conn)
-    .await?)
 }
 
 /// One canonical object intersecting a mosaic revision's captured union.
