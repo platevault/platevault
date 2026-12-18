@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
-import { checkBudget, checkFixture, checkHomeCards, checkHomeRow, checkTargetRows, checkHost, checkRoute, homeRows, homeSpans, LOAD_FAILURES } from "./census.mjs"
+import { checkBudget, checkFixture, checkFixtureCentre, checkHomeCards, checkHomeRow, checkTargetRows, checkHost, checkRoute, homeRows, homeSpans, LOAD_FAILURES } from "./census.mjs"
 describe("census route budgets", () => {
   const rules = { raw: 0, pill: 0, handRolled: 0, overflowX: 0, rowMisalign: 0, tipMaximum: 1, tipApprovals: [], combosMaximum: 4, pageErrors: 0 }
   const passing = () => ({ route: "/", raw: 0, pill: 0, handRolled: 0, overflowX: 0, rowMisalign: 0, ttl: 1, ttlTruncation: 1, tip: 0, combos: 4, sort: 2, headers: 3, dataHeaders: 2 })
@@ -103,6 +103,15 @@ describe("census route budgets", () => {
     const expected = { btn: 1, dt: 1 }
     assert.deepEqual(checkFixture({ btn: 1, dt: 1, raw: 0 }, expected), [])
     assert.deepEqual(checkFixture({ btn: 2, dt: 1 }, expected), ["fixture btn=2 expected 1"])
+  })
+
+  it("fails the fixture run when the centre measure misses a displaced empty state", () => {
+    const cards = (centred, displaced) => ({ cards: [{ id: "fixture-centred", emptyOffsets: centred }, { id: "fixture-displaced", emptyOffsets: displaced }] })
+    assert.deepEqual(checkFixtureCentre(cards([0], [4])), [])
+    assert.deepEqual(checkFixtureCentre(cards([0], [2])), ["fixture displaced card reads [2] expected [4]"])
+    assert.deepEqual(checkFixtureCentre(cards([0], [])), ["fixture displaced card reads [] expected [4]"])
+    assert.equal(checkFixtureCentre(cards([3], [4])).length, 1)
+    assert.equal(checkFixtureCentre({}).length, 2)
   })
 
   it("pins the fixture's table counts to main's dt=1, raw=0 and marks the fixture table", () => {

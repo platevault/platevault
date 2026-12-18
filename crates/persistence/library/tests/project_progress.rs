@@ -474,6 +474,73 @@ async fn held_session_attribution_ignores_a_stored_suggestion() {
     assert_eq!(tally(m81_subject), 0, "a stored suggestion attributes nothing");
     world.catalog.close().await.unwrap();
 }
+
+/// VSEL-AC-17, PRJ-FR-31: a Project of two subjects on one rig holds each
+/// subject's session in its own framing group, and each subject's goals
+/// count only its own subject's frames.
+#[tokio::test]
+async fn two_subjects_on_one_rig_hold_separate_groups_with_their_own_goals() {
+    let world = world(&[], &[]).await;
+    let (ngc, m81) = (world.ngc.candidate.id, world.m81.candidate.id);
+    world.retarget(OIII[0], m81).await;
+    let project = world
+        .catalog
+        .create_project(&ProjectInput {
+            name: "Two subjects".into(),
+            notes: None,
+            subjects: vec![
+                SubjectInput { target_id: ngc, name: None },
+                SubjectInput { target_id: m81, name: None },
+            ],
+            rig_ids: vec![world.redcat.id],
+            goals: vec![
+                frame_count(ngc, "Ha", 4),
+                frame_count(ngc, "OIII", 2),
+                frame_count(m81, "Ha", 4),
+                frame_count(m81, "OIII", 2),
+            ],
+        })
+        .await
+        .unwrap();
+    let (ha, oiii) = (world.session(HA[0]).await.id, world.session(OIII[0]).await.id);
+    hold(&world.catalog, project.id, ha, world.redcat.id).await;
+    let desired = hold(&world.catalog, project.id, oiii, world.redcat.id).await;
+
+    assert_eq!(desired.groups.len(), 2, "one group per subject");
+    let group_of = |session: Uuid| {
+        desired.sessions.iter().find(|member| member.session_id == session).unwrap().group_id
+    };
+    assert_ne!(group_of(ha), group_of(oiii));
+    for (session, subject) in [(ha, ngc), (oiii, m81)] {
+        let group = desired.groups.iter().find(|group| group.id == group_of(session)).unwrap();
+        assert_eq!(group.subject_ids, [subject], "the group reads its session's subject");
+    }
+
+    let basis = world.catalog.project_progress_basis(project.id, &method()).await.unwrap();
+    let in_project = |subject: Uuid, channel: &str| {
+        let subject_id = project
+            .subjects
+            .iter()
+            .find(|subject_row| subject_row.target_id == subject)
+            .unwrap()
+            .id;
+        basis
+            .goals
+            .iter()
+            .find(|progress| {
+                progress.goal.subject_id == subject_id
+                    && progress.goal.goal.channel() == Some(channel)
+            })
+            .unwrap()
+            .in_project
+            .frames
+    };
+    assert_eq!(in_project(ngc, "Ha"), 4, "NGC counts its own Ha frames");
+    assert_eq!(in_project(m81, "OIII"), 2, "M 81 counts its own OIII frames");
+    assert_eq!(in_project(ngc, "OIII"), 0, "NGC counts none of M 81's frames");
+    assert_eq!(in_project(m81, "Ha"), 0, "M 81 counts none of NGC's frames");
+    world.catalog.close().await.unwrap();
+}
 /// PRJ-FR-04, PRJ-FR-09: "captured" is the frames of the Project's own
 /// sessions plus its suggestions'. A session it removes is a suggestion
 /// again; one re-confirmed as another Target is neither, until it is
