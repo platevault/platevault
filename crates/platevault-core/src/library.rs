@@ -208,6 +208,17 @@ impl Library {
         Self::open_with_lookup(path, provider, None).await
     }
 
+    /// [`Self::open`] with the test seams of `check` in import recovery.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub async fn open_checked(
+        path: &Path,
+        check: crate::import::ImportCheck,
+    ) -> Result<Arc<Self>, LibraryError> {
+        Box::pin(Self::open_inner(path, None, None, check)).await
+    }
+
     /// [`Self::open`] with the CDS Sesame endpoint as well; `None` keeps the
     /// default CDS endpoint.
     ///
@@ -217,6 +228,16 @@ impl Library {
         path: &Path,
         provider: Option<&SimbadConfig>,
         sesame: Option<&SimbadConfig>,
+    ) -> Result<Arc<Self>, LibraryError> {
+        Box::pin(Self::open_inner(path, provider, sesame, crate::import::ImportCheck::default()))
+            .await
+    }
+
+    async fn open_inner(
+        path: &Path,
+        provider: Option<&SimbadConfig>,
+        sesame: Option<&SimbadConfig>,
+        check: crate::import::ImportCheck,
     ) -> Result<Arc<Self>, LibraryError> {
         let catalog = Arc::new(Catalog::open(path).await?);
         let targets = blocking(TargetIndex::bundled).await?;
@@ -264,7 +285,7 @@ impl Library {
         crate::apply::reconcile(&library).await;
         // IMP (071, STO-IMP-FR-06): an import an earlier run left Running
         // reads Interrupted with Retry, as a run that stops leaves it.
-        Box::pin(library.recover_imports()).await;
+        Box::pin(library.recover_imports(check)).await;
         // CAL (068, F4): match the sessions whose calibration matching an
         // earlier run left pending (LIB-FR-23, LIB-FR-25).
         library.match_calibration_after_commit().await;

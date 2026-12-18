@@ -966,7 +966,7 @@ static CRASH_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 /// Count a run's durable steps; stop the run (as a process that dies would)
 /// right after step `CRASH_AT`.
 #[cfg(unix)]
-fn crash_after_step() {
+fn crash_after_step(_: &str) {
     let step = STEPS.fetch_add(1, Ordering::AcqRel) + 1;
     assert_ne!(step, CRASH_AT.load(Ordering::Acquire), "crash after step {step}");
 }
@@ -4367,6 +4367,194 @@ async fn start_confirms_the_reviewed_suggestion() {
         "the reviewed F1 is confirmed: {:?}",
         calibration.flat
     );
+}
+
+#[cfg(unix)]
+static RECOVERY_STEPS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+#[cfg(unix)]
+static RECOVERY_CRASH_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Record each step's name; stop (as a process that dies would) right after
+/// step `RECOVERY_CRASH_AT`, counted from 1. 0 never stops.
+#[cfg(unix)]
+fn recovery_step(step: &str) {
+    let taken = {
+        let mut steps = RECOVERY_STEPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        steps.push(step.to_owned());
+        steps.len()
+    };
+    assert_ne!(taken, RECOVERY_CRASH_AT.load(Ordering::Acquire), "crash after {step}");
+}
+
+#[cfg(unix)]
+fn recorded_steps(crash_at: usize) -> ImportCheck {
+    RECOVERY_STEPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    RECOVERY_CRASH_AT.store(crash_at, Ordering::Release);
+    ImportCheck { after_step: Some(recovery_step), ..CHECK }
+}
+
+#[cfg(unix)]
+fn steps_taken() -> Vec<String> {
+    RECOVERY_STEPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+/// What the user sees of the accepted-flat import: its state (Interrupted
+/// offers Retry), each item's phase, hold and indexing, and each session's
+/// dark, flat and bias decision, with F1 named.
+#[derive(Debug, PartialEq, Eq)]
+struct Seen {
+    state: ImportState,
+    items: Vec<(String, ImportItemPhase, Option<ImportBlock>, bool, bool)>,
+    sessions: Vec<[String; 3]>,
+}
+
+async fn seen(library: &Library, import: Uuid, f1: Uuid) -> Seen {
+    let shown = library.import_operation(import).await.unwrap();
+    let items = shown
+        .items
+        .iter()
+        .map(|item| {
+            (
+                item.relative_path.to_path_buf().unwrap().display().to_string(),
+                item.phase,
+                item.block.clone(),
+                item.landed,
+                item.indexed,
+            )
+        })
+        .collect();
+    let pin = |state: &PinState| match state {
+        PinState::Unresolved => "unresolved".to_owned(),
+        PinState::Suggested { target } => {
+            format!("suggested {}", if target.input.id() == f1 { "F1" } else { "other" })
+        }
+        PinState::Pinned { target, origin } => {
+            format!("pinned {origin:?} {}", if target.input.id() == f1 { "F1" } else { "other" })
+        }
+        PinState::Declined { origin } => format!("declined {origin:?}"),
+    };
+    let mut sessions = Vec::new();
+    for summary in library.catalog().list_sessions(&SessionQuery::default()).await.unwrap() {
+        let status = library
+            .catalog()
+            .session_calibration(summary.session.id, InventoryProbe::default())
+            .await
+            .unwrap();
+        let calibration = status.calibration;
+        sessions.push([pin(&calibration.dark), pin(&calibration.flat), pin(&calibration.bias)]);
+    }
+    sessions.sort();
+    Seen { state: shown.state, items, sessions }
+}
+
+/// The accepted-flat Copy, stopped after the copy landed and before it was
+/// indexed (after step `stop_at` of the run; 0 runs it to the end). Returns
+/// the fixture, the import, F1 and the run's step names.
+#[cfg(unix)]
+async fn accepted_flat_copy(stop_at: usize) -> (Fixture, Uuid, Uuid, Vec<String>) {
+    let fixture = Fixture::new().await;
+    flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+    index_captures(&fixture).await;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let shown = suggested_flat(&preview.sessions[0]);
+    let f1 = shown.input_id.expect("a library input");
+    let accepted = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            preview.sessions[0].items[0],
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::Accept),
+            Some(&shown),
+        )
+        .await
+        .unwrap();
+    let started = fixture
+        .library
+        .start_import(accepted.id, accepted.revision, ImportMode::Copy)
+        .await
+        .unwrap();
+    let check = recorded_steps(stop_at);
+    let library = Arc::clone(&fixture.library);
+    let trash = as_dyn(&fixture.trash());
+    let ran =
+        tokio::spawn(async move { library.run_import_checked(started.id, trash, check).await })
+            .await;
+    match (stop_at, ran) {
+        (0, Ok(Ok(ran))) => assert_eq!(ran.state, ImportState::Settled),
+        (0, other) => panic!("the run without a stop: {other:?}"),
+        (_, ran) => assert!(ran.is_err_and(|stopped| stopped.is_panic()), "stopped at {stop_at}"),
+    }
+    (fixture, started.id, f1, steps_taken())
+}
+
+/// #2407 r9 review, and the class: recovery advances only from what is
+/// recorded and never rewrites a user decision, so it is idempotent. The
+/// accepted-flat Copy stops after its copy landed, before indexing. Then
+/// recovery (the next `Library::open`) stops after each of its steps in
+/// turn, and the catalog is opened twice more. Each arm must read, after
+/// each open and after Retry, exactly as the arm whose recovery ran without
+/// a stop; and after Retry, as the Copy that never stopped: Settled, F1
+/// Pinned by the user (Confirmed).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recovery_stopped_at_any_step_keeps_every_user_decision() {
+    // The Copy that never stops, and the step it indexes at.
+    let (whole, import, f1, steps) = accepted_flat_copy(0).await;
+    let never_stopped = seen(&whole.library, import, f1).await;
+    assert_eq!(never_stopped.sessions[0][1], "pinned Confirmed F1", "{never_stopped:?}");
+    let indexing = steps.iter().position(|step| step == "decisions").expect("indexing");
+    assert!(indexing > 0, "steps: {steps:?}");
+
+    // Control: recovery runs to the end, then two more opens.
+    let (fixture, import, f1, _) = accepted_flat_copy(indexing).await;
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let recovered = Library::open_checked(&catalog, recorded_steps(0)).await.unwrap();
+    let recovery = steps_taken();
+    let control = seen(&recovered, import, f1).await;
+    assert_eq!(control.state, ImportState::Interrupted, "Retry is offered");
+    assert_eq!(control.sessions, never_stopped.sessions, "the decision stands at once");
+    for again in 0..2 {
+        let reopened = Library::open(&catalog, None).await.unwrap();
+        assert_eq!(seen(&reopened, import, f1).await, control, "open {again}: idempotent");
+    }
+    let retried = recovered.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(retried.state, ImportState::Settled);
+    let control_retried = seen(&recovered, import, f1).await;
+    assert_eq!(control_retried, never_stopped, "after Retry, as if it never stopped");
+    assert!(recovery.len() >= 6, "recovery has its steps: {recovery:?}");
+    eprintln!("run stopped after step {indexing} of {steps:?}; recovery steps {recovery:?}");
+
+    // Each arm: recovery stops after step k.
+    for k in 1..=recovery.len() {
+        let (fixture, import, f1, _) = accepted_flat_copy(indexing).await;
+        let catalog = fixture.temp.path().join("catalog.sqlite");
+        let check = recorded_steps(k);
+        let path = catalog.clone();
+        let opened = tokio::spawn(async move { Library::open_checked(&path, check).await }).await;
+        let step = &recovery[k - 1];
+        assert!(opened.is_err_and(|stopped| stopped.is_panic()), "k {k} ({step}): stopped");
+        let mut last = None;
+        for again in 0..2 {
+            let reopened = Library::open(&catalog, None).await.unwrap();
+            assert_eq!(
+                seen(&reopened, import, f1).await,
+                control,
+                "k {k} ({step}), open {again}: as the recovery that ran through"
+            );
+            last = Some(reopened);
+        }
+        let reopened = last.unwrap();
+        let retried = reopened.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+        assert_eq!(retried.state, ImportState::Settled, "k {k} ({step})");
+        assert_eq!(
+            seen(&reopened, import, f1).await,
+            never_stopped,
+            "k {k} ({step}): after Retry, as if it never stopped"
+        );
+    }
 }
 
 #[tokio::test]

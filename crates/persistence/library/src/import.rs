@@ -33,6 +33,7 @@ use super::{
 /// The item fields kept in the `detail` column.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // stored mirror of independent item flags
 struct StoredDetail {
     relative_path: NativePath,
     size_bytes: u64,
@@ -72,6 +73,8 @@ struct StoredDetail {
     read_epoch: Option<u64>,
     #[serde(default)]
     change_ns: Option<i64>,
+    #[serde(default)]
+    answers_pending: bool,
 }
 
 impl Catalog {
@@ -922,6 +925,7 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         indexed_asset: record.indexed_asset,
         read_epoch: record.read_epoch,
         change_ns: record.change_ns,
+        answers_pending: record.answers_pending,
     }
 }
 
@@ -1137,6 +1141,7 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
         indexed_asset: detail.indexed_asset,
         read_epoch: detail.read_epoch,
         change_ns: detail.change_ns,
+        answers_pending: detail.answers_pending,
     })
 }
 

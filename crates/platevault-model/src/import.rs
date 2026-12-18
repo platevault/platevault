@@ -593,6 +593,13 @@ pub struct ImportItemRecord {
     /// volume keeps none; such a digest is read again after a loss.
     #[serde(default)]
     pub change_ns: Option<i64>,
+    /// What the user answered in review for this item (its calibration
+    /// choices and repin opt-ins) is recorded with its indexing and not yet
+    /// applied. Set in the same write that indexes it and cleared once the
+    /// answers ran, so a process that stops between the two applies them on
+    /// the next pause or run, from these stored answers (STO-IMP-FR-06).
+    #[serde(default)]
+    pub answers_pending: bool,
 }
 
 /// How often the folder at an import source path was seen to change

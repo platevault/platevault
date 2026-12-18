@@ -102,9 +102,9 @@ pub struct ImportCheck {
     /// destination offline and before the run records it, so a test can
     /// bring the source back in between.
     pub after_offline: Option<fn(&Path)>,
-    /// Test seam: called after each durable step of a run, so a test can
-    /// stop the process there.
-    pub after_step: Option<fn()>,
+    /// Test seam: called with the step's name after each durable step of a
+    /// run, a pause or a recovery, so a test can stop the process there.
+    pub after_step: Option<fn(&str)>,
 }
 
 impl Default for ImportCheck {
@@ -122,9 +122,9 @@ impl Default for ImportCheck {
 }
 
 impl ImportCheck {
-    fn stepped(&self) {
+    fn stepped(&self, step: &str) {
         if let Some(hook) = self.after_step {
-            hook();
+            hook(step);
         }
     }
 
@@ -890,7 +890,7 @@ impl Library {
         let sighting = roots.online(record).await?;
         if !sighting.online {
             self.sighted(&record.source_path, &sighting, check).await?;
-            return self.interrupt(id).await;
+            return self.interrupt(id, check).await;
         }
         if record.state == ImportState::Interrupted {
             self.catalog().set_import_state(id, ImportState::Running).await?;
@@ -898,11 +898,11 @@ impl Library {
         loop {
             match self.advance_import(id, mode, &roots, trash, check).await? {
                 Advance::Continue => {}
-                Advance::Offline => return self.interrupt(id).await,
+                Advance::Offline => return self.interrupt(id, check).await,
                 Advance::Done => break,
             }
         }
-        let state = if self.index_landed(id, &roots).await? {
+        let state = if self.index_landed(id, &roots, check).await? {
             ImportState::Interrupted
         } else {
             ImportState::Settled
@@ -929,14 +929,14 @@ impl Library {
             // can go on without stopping, and a later look may find the
             // source back (R19).
             self.sighted(&record.source_path, &sighting, check).await?;
-            check.stepped();
+            check.stepped("sighting");
         }
         if let Some(storage_id) = record.items.iter().find_map(|item| item.storage) {
             let operation = self.catalog().storage_operation(storage_id.operation_id).await?;
             let changes = journal_changes(&record, &operation, online)?;
             if !changes.is_empty() {
                 self.catalog().record_import_progress(id, &changes).await?;
-                check.stepped();
+                check.stepped("journal");
             }
             if operation.state == StorageOperationState::Settled {
                 return Ok(Advance::Continue);
@@ -945,7 +945,7 @@ impl Library {
                 return Ok(Advance::Offline);
             }
             self.step_storage_operation(storage_id.operation_id, Arc::clone(trash)).await?;
-            check.stepped();
+            check.stepped("storage");
             return Ok(Advance::Continue);
         }
         let phase = |phase| move |item: &&ImportItemRecord| item.item.phase == phase;
@@ -963,7 +963,7 @@ impl Library {
             self.queue_retirements(id, &retirements, roots).await?;
         } else {
             let transfers = self.refuse_held_cameras(id, transfers).await?;
-            check.stepped();
+            check.stepped("cameras");
             if transfers.is_empty() {
                 return Ok(Advance::Continue);
             }
@@ -977,7 +977,7 @@ impl Library {
                 .collect::<Result<Vec<_>, _>>()?;
             self.queue(id, kind, &transfers, &drafts).await?;
         }
-        check.stepped();
+        check.stepped("queue");
         Ok(Advance::Continue)
     }
 
@@ -1855,19 +1855,32 @@ impl Library {
         Ok(())
     }
 
-    async fn interrupt(self: &Arc<Self>, id: Uuid) -> Result<ImportOperation, LibraryError> {
-        let record = self.pause(id).await?;
+    async fn interrupt(
+        self: &Arc<Self>,
+        id: Uuid,
+        check: ImportCheck,
+    ) -> Result<ImportOperation, LibraryError> {
+        let record = self.pause(id, check).await?;
         self.import_view(record).await
     }
 
-    /// Stop a started import so it waits for Retry: index what landed, then
-    /// read Interrupted. The one transition both a run that stops and the
-    /// recovery of a run an earlier process left take.
-    async fn pause(self: &Arc<Self>, id: Uuid) -> Result<ImportRecord, LibraryError> {
+    /// Stop a started import so it waits for Retry: index what landed and
+    /// apply its stored review answers, then read Interrupted. The one
+    /// transition both a run that stops and the recovery of a run an earlier
+    /// process left take. It advances only from what is recorded and never
+    /// rewrites a user's decision, so running it again, after a stop at any
+    /// of its steps, reaches the same state.
+    async fn pause(
+        self: &Arc<Self>,
+        id: Uuid,
+        check: ImportCheck,
+    ) -> Result<ImportRecord, LibraryError> {
         let record = self.catalog().import_record(id).await?;
         let roots = self.roots(&record).await?;
-        self.index_landed(id, &roots).await?;
-        self.catalog().set_import_state(id, ImportState::Interrupted).await
+        self.index_landed(id, &roots, check).await?;
+        let record = self.catalog().set_import_state(id, ImportState::Interrupted).await?;
+        check.stepped("interrupted");
+        Ok(record)
     }
 
     /// Recover every import an earlier process left Running: its run stopped
@@ -1879,7 +1892,7 @@ impl Library {
     ///
     /// shortcut: one process owns a catalog; a second process opening it
     /// while the first runs an import would pause that import too.
-    pub(crate) async fn recover_imports(self: &Arc<Self>) {
+    pub(crate) async fn recover_imports(self: &Arc<Self>, check: ImportCheck) {
         let Ok(records) = self.catalog().import_records(&[ImportState::Running], false).await
         else {
             return;
@@ -1887,7 +1900,8 @@ impl Library {
         for record in records {
             let Ok(_runner) = Runner::claim(record.id) else { continue };
             if self.catalog().observe_import_source(&record.source_path, None).await.is_ok() {
-                let _ = self.pause(record.id).await;
+                check.stepped("uncertain source");
+                let _ = self.pause(record.id, check).await;
             }
         }
     }
@@ -1975,7 +1989,12 @@ impl Library {
     /// it and record what the user set (STO-IMP-FR-08).
     // shortcut: sequential steps over one landed import; split when another step joins.
     #[allow(clippy::cognitive_complexity)]
-    async fn index_landed(self: &Arc<Self>, id: Uuid, roots: &Roots) -> Result<bool, LibraryError> {
+    async fn index_landed(
+        self: &Arc<Self>,
+        id: Uuid,
+        roots: &Roots,
+        check: ImportCheck,
+    ) -> Result<bool, LibraryError> {
         let record = self.catalog().import_record(id).await?;
         let landed: Vec<&ImportItemRecord> =
             record.items.iter().filter(|item| item.item.landed && !item.item.indexed).collect();
@@ -2044,21 +2063,66 @@ impl Library {
             let mut next = record.clone();
             next.item.indexed = true;
             next.indexed_asset = Some(asset_id);
+            next.answers_pending = has_answers(&record.item);
             indexed.push(next);
         }
+        // Answers an earlier pause or run recorded with indexing and did not
+        // get to apply: replayed from what was stored, never re-derived.
+        for record in &record.items {
+            if let (true, true, Some(asset_id)) =
+                (record.item.indexed, record.answers_pending, record.indexed_asset)
+            {
+                answered.push((record, asset_id));
+            }
+        }
         self.record_decisions(&decisions, &margins).await?;
+        check.stepped("decisions");
         let landed: BTreeSet<Uuid> = decisions.iter().map(|decision| decision.asset_id).collect();
         self.file_under_targets(&filed, &landed).await?;
+        check.stepped("targets");
         self.record_indexed(id, &indexed, skipped, &decisions).await?;
+        check.stepped("indexed");
         // The review's frame types regroup the frames: match the sessions
         // that regroup made, after its commit. Import never waits on it.
         self.match_calibration_after_commit().await;
+        check.stepped("matching");
         // Then what the user answered in review: confirmations, Nos and the
-        // ticked repins. Import never fails on calibration.
-        if let Err(error) = self.apply_import_calibration(&answered).await {
-            tracing::warn!(%error, "import calibration choices not applied");
+        // ticked repins. Each applies only while the session reads as the
+        // user reviewed it, so a replay never overrides a later choice.
+        // Import never fails on calibration: answers that did not apply stay
+        // pending for the next pause or run.
+        match self.apply_import_calibration(&answered).await {
+            Ok(()) => {
+                check.stepped("answers");
+                self.clear_answers(id, &answered).await?;
+                check.stepped("answers cleared");
+            }
+            Err(error) => tracing::warn!(%error, "import calibration choices not applied"),
         }
         Ok(waiting)
+    }
+
+    /// Mark the stored answers of `answered` applied.
+    async fn clear_answers(
+        &self,
+        id: Uuid,
+        answered: &[(&ImportItemRecord, Uuid)],
+    ) -> Result<(), LibraryError> {
+        let seqs: BTreeSet<u32> = answered.iter().map(|(record, _)| record.item.seq).collect();
+        let record = self.catalog().import_record(id).await?;
+        let cleared: Vec<ImportItemRecord> = record
+            .items
+            .into_iter()
+            .filter(|item| item.answers_pending && seqs.contains(&item.item.seq))
+            .map(|mut item| {
+                item.answers_pending = false;
+                item
+            })
+            .collect();
+        if !cleared.is_empty() {
+            self.catalog().record_import_progress(id, &cleared).await?;
+        }
+        Ok(())
     }
 
     /// Whether the frame indexing found holds the bytes review approved,
@@ -2713,6 +2777,11 @@ fn import_margins(defaults: &FramingMargins, record: &ImportRecord) -> FramingMa
     FramingMargins { split: record.split_override.unwrap_or(defaults.split), ..*defaults }
 }
 
+/// Whether review recorded answers for `item` that indexing applies.
+fn has_answers(item: &ImportItem) -> bool {
+    !item.calibration_choice.is_empty() || !item.repin_opt_ins.is_empty()
+}
+
 fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> ImportItemRecord {
     ImportItemRecord {
         item: ImportItem {
@@ -2754,6 +2823,7 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
         indexed_asset: None,
         read_epoch: None,
         change_ns: None,
+        answers_pending: false,
     }
 }
 
