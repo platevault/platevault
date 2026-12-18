@@ -113,7 +113,7 @@ running, and the notifications history. Done means:
   - The rows keep their state: the 2 Oct Ha flat process still awaits Stack, and `M 31 OSC`'s Output step still shows its pending master offer with Add to calibration library and Hide actions.
   - With Show dismissed on, each page lists its dismissed issue on its row with **Restore**. After the first Restore ℹ reads 2, and after the second it reads 3.
 - **Expect (negative):** Dismissing or restoring an issue starts no stack, hides no master offer, and changes no Project, calibration process or file. No counter counts a dismissed issue, and no counter reads 0.
-- **Trace:** D-W92 · 063 FR-032, FR-032-AC-01 · PRJ-FR-17 · CAL-FR-06 · RES-FR-11 (Dismiss and Restore act on rows; counters count undismissed issues).
+- **Trace:** D-W92 · 063 FR-032 (primary), FR-032-AC-01 · PRJ-FR-17 · CAL-FR-06 · RES-FR-11 (Dismiss and Restore act on rows; counters count undismissed issues).
 
 ### S5b — A dismissed issue returns when it changes {#S5b}
 
@@ -148,7 +148,7 @@ running, and the notifications history. Done means:
   - ⚠ returns to 3, and no row shows the interrupted issue.
   - Sessions lists a new `4 Oct` Ha session of 12 frames with its Target NGC 7000 confirmed. Home's Pending work still reads `2 need a Target`, equal to the number of sessions under the Sessions filter Needs a Target.
 - **Expect (negative):** PlateVault does not quit while the import runs without that confirmation. No verified item is copied a second time, and every `Card-2` file still matches P7. The imported session is not listed under Needs a Target.
-- **Trace:** src/store/operations.ts interruptRunningOperations, resumeOperation · messages op_interrupted_summary · src/domain/issues.ts work-interrupted · D-W11 · HARNESS-V5-FEEDBACK-R1.md §Round 6 P-IMP2 · J31/S10 · 063 FR-032, FR-038, FR-039 · 064 LIB-FR-17 · 071 STO-IMP-FR-06 · D-W149
+- **Trace:** src/store/operations.ts interruptRunningOperations, resumeOperation · messages op_interrupted_summary · src/domain/issues.ts work-interrupted · D-W11 · HARNESS-V5-FEEDBACK-R1.md §Round 6 P-IMP2 · J31/S10 · 063 FR-032 (primary), FR-038, FR-039 · 064 LIB-FR-17 · 071 STO-IMP-FR-06 · D-W149
 
 ### S9 — See the automatic duplicate scan {#S9}
 
@@ -174,7 +174,7 @@ running, and the notifications history. Done means:
 
   J39 continues the clean-up from here, with each duplicates issue on its session row and a row-level Dismiss.
 - **Expect (negative):** Neither the index, the scan nor opening the review moves, trashes or writes a file. Sessions still lists `4 Oct M 33` with the same frame count. The 12 `Card-2` sources, still connected, are not counted: the issue does not read 14 copies, and no group lists a `Card-2` path.
-- **Trace:** HARNESS-V5-FEEDBACK-R1.md §Round 5 Storage and duplicates (⚠ issue "N duplicate copies · 2.1 GB" opening the Duplicates review) · HARNESS-V5-FEEDBACK-R1.md §Round 6 "registered library locations only … the copy in the earliest-registered location" · J39 · 063 FR-032 · 064 LIB-FR-22, LIB-AC-43 · 065 PRJ-FR-15 · 071 STO-FR-16
+- **Trace:** HARNESS-V5-FEEDBACK-R1.md §Round 5 Storage and duplicates (⚠ issue "N duplicate copies · 2.1 GB" opening the Duplicates review) · HARNESS-V5-FEEDBACK-R1.md §Round 6 "registered library locations only … the copy in the earliest-registered location" · J39 · 063 FR-032 (primary) · 064 LIB-FR-22, LIB-AC-43 · 065 PRJ-FR-15 · 071 STO-FR-16
 
 ### S12 — Read and clear the notification history {#S12}
 

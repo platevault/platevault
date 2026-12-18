@@ -30,7 +30,7 @@ fn unavailable() -> ContractError {
     ContractError::internal("updates are unavailable in this build")
 }
 
-fn updater<R: Runtime>(app: &AppHandle<R>) -> Result<Updater, ContractError> {
+pub(super) fn updater<R: Runtime>(app: &AppHandle<R>) -> Result<Updater, ContractError> {
     app.try_state::<Updater>().map(|updater| updater.inner().clone()).ok_or_else(unavailable)
 }
 

@@ -17,7 +17,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::{Date, OffsetDateTime, PrimitiveDateTime, UtcOffset};
 use uuid::Uuid;
 
-use crate::{LibraryError, NativePath, Revision};
+use crate::{
+    EffectivePlanCriteria, LibraryError, NativePath, PlanCriteriaValues, ReminderCriteria, Revision,
+};
 
 /// Most nights one window request covers.
 pub const MAX_NIGHTS: u32 = 366;
@@ -185,20 +187,6 @@ pub struct SiteBasis {
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct PlanningSettings {
     pub default_site_id: Option<Uuid>,
-    pub revision: Revision,
-}
-
-/// Home's stored planning criteria (PLAN-FR-11/12, PRJ-FR-17): what Home's
-/// Tonight and calendar compute under. No spec gives a value for every field
-/// and [`PlanCriteria`] has no defaults, so a catalog that never saved them
-/// reads none at revision 0 and Home asks the user to set them. The revision
-/// is their own, so saving them never stales a reminder review's planning
-/// settings revision.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
-pub struct HomeCriteria {
-    pub criteria: Option<PlanCriteria>,
     pub revision: Revision,
 }
 
@@ -397,18 +385,24 @@ pub struct WindowQuery {
     #[serde(with = "iso_date")]
     pub first_night: Date,
     pub nights: u32,
-    pub criteria: PlanCriteria,
+    /// Caller criteria for this read, never stored: absent, the effective
+    /// criteria of `project_id` when set, else the library's.
+    #[serde(default)]
+    #[cfg_attr(feature = "wire", specta(type = Option<crate::plan_criteria_ts::Values>))]
+    pub criteria: Option<PlanCriteriaValues>,
+    /// The Project whose effective criteria a read without `criteria` uses.
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
     /// The Plan area's rig selection (PLAN-FR-02): when present, each night's
     /// Moon limit is the saved Moon-avoidance curve, of the bands this
-    /// selection's Filters strip shows, that leaves the most window time, and
-    /// `criteria`'s Moon criterion plans no night. Absent, it plans them all.
+    /// selection's Filters strip shows. Absent, it plans all seven bands.
     #[serde(default)]
     pub moon_curves: Option<crate::RigSelection>,
 }
 
 impl WindowQuery {
     /// # Errors
-    /// `InvalidInput` naming `nights` outside 1 to 366, or the invalid criterion.
+    /// `InvalidInput` naming `nights` outside 1 to 366, or the invalid criteria.
     pub fn validate(&self) -> Result<(), LibraryError> {
         if !(1..=MAX_NIGHTS).contains(&self.nights) {
             return Err(LibraryError::invalid_field(
@@ -416,7 +410,10 @@ impl WindowQuery {
                 format!("nights {} is not a count from 1 to {MAX_NIGHTS}", self.nights),
             ));
         }
-        self.criteria.validate().map_err(|error| error.within_field("criteria"))
+        self.criteria
+            .as_ref()
+            .map_or(Ok(()), PlanCriteriaValues::validate)
+            .map_err(|error| error.within_field("criteria"))
     }
 }
 
@@ -587,6 +584,11 @@ pub struct NightPlan {
     pub night: Date,
     pub windows: Vec<ObservingWindow>,
     pub no_window_reason: Option<NoWindowReason>,
+    /// Whether the Target is above the site's obstruction floor at some
+    /// point of the night's darkness. It ignores the criteria's minimum
+    /// altitude, Moon rule and minimum duration, so a visible night can have
+    /// no window.
+    pub visible: bool,
 }
 
 /// What a window set was computed from.
@@ -599,7 +601,8 @@ pub struct WindowBasis {
     pub designation: String,
     pub site: SiteBasis,
     pub time_zone: String,
-    pub criteria: PlanCriteria,
+    #[cfg_attr(feature = "wire", specta(type = crate::plan_criteria_ts::Effective))]
+    pub criteria: EffectivePlanCriteria,
     pub method: String,
 }
 
@@ -611,6 +614,10 @@ pub struct WindowSet {
     pub basis: WindowBasis,
     pub nights: Vec<NightPlan>,
     pub unavailable_reason: Option<WindowUnavailableReason>,
+    /// The Moon limit each planned night was planned under: the band in
+    /// context that left the most window time that night. Empty with no band
+    /// in context.
+    pub moon_limits: Vec<NightMoonLimit>,
 }
 
 impl WindowSet {
@@ -707,7 +714,12 @@ pub struct NightSky {
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct ReminderInput {
     pub target_id: Uuid,
-    pub criteria: PlanCriteria,
+    /// The Project whose effective criteria the values merge over; absent,
+    /// the library's.
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
+    #[cfg_attr(feature = "wire", specta(type = crate::plan_criteria_ts::Values))]
+    pub criteria: PlanCriteriaValues,
     pub lead_minutes: u32,
 }
 
@@ -730,6 +742,11 @@ pub struct EnableReminders {
     pub site_id: Uuid,
     pub site_revision: Revision,
     pub settings_revision: Revision,
+    /// The library criteria revision the review merged from.
+    pub library_revision: Revision,
+    /// The Project override revision the review merged, when it had a Project.
+    #[serde(default)]
+    pub override_revision: Option<Revision>,
     /// The subscription revision the user saw; none when there is none yet.
     #[serde(default)]
     pub expected_revision: Option<Revision>,
@@ -861,7 +878,7 @@ pub struct ReminderSubscription {
     pub site_name: String,
     pub site_revision: Revision,
     pub settings_revision: Revision,
-    pub criteria: PlanCriteria,
+    pub criteria: ReminderCriteria,
     pub lead_minutes: u32,
     pub state: SubscriptionState,
     pub block_reason: Option<BlockReason>,
@@ -919,7 +936,13 @@ pub enum DeliveryState {
     Failed,
     /// Left `sending` by an interrupted run; never sent again.
     Uncertain,
+    /// The window ended while `PlateVault` was closed; nothing was sent.
+    Missed,
 }
+
+/// What Activity records for a window that ended while `PlateVault` was closed
+/// (PLAN-FR-06).
+pub const MISSED_WHILE_CLOSED: &str = "Missed while PlateVault was closed";
 
 /// The durable record of one window identity's reminder.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -958,13 +981,15 @@ pub struct ReminderReview {
     pub site: SiteBasis,
     pub time_zone: String,
     pub settings_revision: Revision,
-    pub criteria: PlanCriteria,
+    pub criteria: ReminderCriteria,
     pub lead_minutes: u32,
     pub permission: PermissionState,
     pub app_closed_delivery: AppClosedDelivery,
     /// The Target's current subscription revision, when one exists.
     pub subscription_revision: Option<Revision>,
     pub upcoming: Vec<UpcomingReminder>,
+    /// As [`WindowSet::moon_limits`], for the nights `upcoming` covers.
+    pub moon_limits: Vec<NightMoonLimit>,
 }
 
 /// Reminder state read in one call; reading it writes nothing.
@@ -1026,11 +1051,11 @@ pub struct CalendarSnapshot {
     #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
     #[serde(with = "iso_date")]
     pub last_night: Date,
-    pub criteria: PlanCriteria,
+    #[cfg_attr(feature = "wire", specta(type = crate::plan_criteria_ts::Effective))]
+    pub criteria: EffectivePlanCriteria,
     pub windows: Vec<ObservingWindow>,
     /// The Moon limit of each night planned under a saved Moon-avoidance
-    /// curve (PLAN-FR-02), by night. A night not listed is planned under
-    /// `criteria`'s Moon criterion.
+    /// curve (PLAN-FR-02), by night; empty with no band in context.
     #[serde(default)]
     pub moon_limits: Vec<NightMoonLimit>,
 }
@@ -1046,6 +1071,35 @@ pub struct NightMoonLimit {
     pub night: Date,
     pub band: crate::Band,
     pub moon: MoonCriterion,
+}
+
+/// One band's windows on one night (PLAN-FR-02): the windows its saved
+/// Moon-avoidance curve leaves at that night's Moon age, whatever any other
+/// band's curve asks, and their total minutes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct BandNight {
+    #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
+    #[serde(with = "iso_date")]
+    pub night: Date,
+    pub band: crate::Band,
+    pub moon: MoonCriterion,
+    /// The band's grade that night under its curve (PLAN-FR-02, J29 S2).
+    pub grade: BandGrade,
+    /// In time order.
+    pub windows: Vec<ObservingWindow>,
+    pub clear_minutes: u32,
+}
+
+/// A Planned Target's [`BandNight`]s, one per Filters strip band per planned
+/// night, in night then strip order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PlannedBands {
+    pub target_id: Uuid,
+    pub nights: Vec<BandNight>,
 }
 
 /// A read-only export review; export repeats the request with its digest.
@@ -1070,7 +1124,10 @@ pub struct PlanCalendarQuery {
     #[serde(with = "iso_date")]
     pub first_night: Date,
     pub nights: u32,
-    pub criteria: PlanCriteria,
+    /// Absent, the library's criteria (the Planned view has no Project).
+    #[serde(default)]
+    #[cfg_attr(feature = "wire", specta(type = Option<crate::plan_criteria_ts::Values>))]
+    pub criteria: Option<PlanCriteriaValues>,
     /// As [`WindowQuery::moon_curves`].
     #[serde(default)]
     pub moon_curves: Option<crate::RigSelection>,
@@ -1086,6 +1143,7 @@ impl PlanCalendarQuery {
             first_night: self.first_night,
             nights: self.nights,
             criteria: self.criteria,
+            project_id: None,
             moon_curves: self.moon_curves,
         }
     }
@@ -1107,6 +1165,10 @@ pub struct PlannedTarget {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct PlanCalendarReview {
+    /// The criteria the export was planned under, present with or without
+    /// snapshots.
+    #[cfg_attr(feature = "wire", specta(type = crate::plan_criteria_ts::Effective))]
+    pub criteria: EffectivePlanCriteria,
     /// Every Planned Target, with a window in these nights or not, in id order.
     pub planned: Vec<PlannedTarget>,
     /// One per Planned Target with a window; each snapshot's windows in time order.
@@ -1118,6 +1180,10 @@ pub struct PlanCalendarReview {
     pub nights: Vec<PlanNight>,
     /// Each window's separation from the Moon at its midpoint, by key.
     pub moon_separations: Vec<WindowMoonSeparation>,
+    /// Each Planned Target's per-band windows on the nights whose plan holds
+    /// it, with `moonCurves`; none without. In `planned` order.
+    #[serde(default)]
+    pub bands: Vec<PlannedBands>,
 }
 
 /// One night of a [`PlanCalendarReview`]'s range.

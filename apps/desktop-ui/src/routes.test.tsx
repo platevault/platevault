@@ -63,6 +63,7 @@ function admission(readiness: Readiness) {
     intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed, rigId: rigConfirmed ? "rig-1" : null, reviewFinished: readiness === "ready", unreviewedFrames: 0, changedFrames: 0 },
     calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
     health: { bias: "intact", dark: "intact", flat: "intact" },
+    offline: [],
     blockers: readiness === "ready" ? [] : [{ blocker: "not_ready", readiness }],
   }
 }
@@ -135,14 +136,17 @@ describe("session intake with the registered review", () => {
     expect(screen.getByRole("button", { name: finish })).toHaveAccessibleDescription(`${finish} · ${reason}`)
   })
 
-  // LIB-FR-20, PIX-FR-18, LIB-AC-22: a Ready session's review stays open to marks.
-  it("keeps a Ready session's Review editable: P marks, and no step is locked", async () => {
+  // LIB-FR-20, PIX-FR-18, LIB-AC-22: a Ready session's review is read-only until Reopen review; no step is locked.
+  it("keeps a Ready session's Review read-only: P sends no mark, and no step is locked", async () => {
     const review = reviewHost({ marked: 6 })
     installHost(review, () => "ready")
     openReviewStep()
     await waitFor(() => expect(caption()).toContain(frameName(1)), { timeout: TEST_MS })
     press("p")
-    await waitFor(() => expect(commandsSent(review, "pix_session_review_mark")).toHaveLength(1), { timeout: TEST_MS })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    })
+    expect(commandsSent(review, "pix_session_review_mark")).toEqual([])
     expect(document.querySelector("[data-step-locked]")).toBeNull()
   })
 

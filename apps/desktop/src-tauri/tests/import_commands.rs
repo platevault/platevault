@@ -107,6 +107,7 @@ impl Shell {
                 desktop_shell::commands::import::import_split_preview,
                 desktop_shell::commands::import::import_set_split_limits,
                 desktop_shell::commands::import::import_choose_target,
+                desktop_shell::commands::import::import_choose_camera,
                 desktop_shell::commands::import::import_list,
                 desktop_shell::commands::import::import_dismiss,
             ])
@@ -278,6 +279,26 @@ fn a_session_target_is_chosen_over_ipc() {
     );
     assert_eq!(chosen["sessions"][0]["targetChosen"], json!(true), "Unclassified, chosen");
     assert_eq!(chosen["sessions"][0]["target"], Value::Null);
+}
+
+#[test]
+fn a_camera_is_chosen_only_for_frames_that_ask_over_ipc() {
+    let shell = Shell::new();
+    let preview = shell.preview();
+    let id = id_of(&preview);
+    assert!(preview["items"][0]["camera"].is_null(), "a light asks no camera");
+    let seq = first_items(&preview)[0].clone();
+    shell.refuses(
+        "import_choose_camera",
+        &json!({
+            "id": id,
+            "expectedRevision": preview["revision"],
+            "seqs": [seq],
+            "cameraId": Uuid::new_v4(),
+        }),
+        LibraryErrorCode::InvalidInput,
+        id,
+    );
 }
 
 #[test]

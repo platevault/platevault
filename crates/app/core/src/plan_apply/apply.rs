@@ -127,7 +127,7 @@ pub async fn apply_plan(
     let path_set = compute_plan_path_set(&item_rows, &root_map);
     let cancel_token = CancellationToken::new();
     let skip_set = SkipSet::new();
-    let retry_queue = RetryQueue::new();
+    let retry_queue = super::plan_retry_queue(plan_id);
     let run_guard = check_overlap_and_register(
         plan_id,
         ActiveRun {
@@ -269,8 +269,8 @@ pub(super) async fn cumulative_counts(
 /// any surface that offers the retry again (astro-plan-ts1z window c).
 pub(super) const RETRY_NOT_EXECUTED_REASON: &str = "retry.not_executed";
 
-/// Put every retry this run accepted but never executed back to `failed`, and
-/// append an audit event naming why.
+/// Close every retry this run accepted but never executed, with an event
+/// naming why; the rows already read `failed`.
 ///
 /// `execute_plan` closes the retry queue before returning, so this set is
 /// final: no further push can land. Restoring here — before the terminal
@@ -282,35 +282,51 @@ pub(super) async fn restore_unexecuted_retries(
     run_id: &str,
     retry_queue: &RetryQueue,
 ) {
-    for item_id in retry_queue.take_orphaned() {
-        match apply_repo::item_retry_rollback_to_failed(pool, &item_id, plan_id).await {
-            Ok(()) => {
-                let _ = apply_repo::append_event(
-                    pool,
-                    &new_id(),
-                    run_id,
-                    plan_id,
-                    Some(&item_id),
-                    "applying",
-                    "failed",
-                    &Timestamp::now_iso(),
-                    Some(&apply_repo::EventFailure {
-                        code: RETRY_NOT_EXECUTED_REASON,
-                        message: "the run stopped before this retry was executed; \
-                                  the item was not retried and remains retryable",
-                        recoverable: true,
-                    }),
-                    None,
-                )
-                .await;
-            }
-            Err(e) => {
-                tracing::error!(
-                    error = %e, plan_id, item_id,
-                    "could not restore an unexecuted retry to 'failed'; it will be swept to \
-                     'cancelled' and must be retried at plan level"
-                );
-            }
+    for (item_id, queued_event) in retry_queue.take_orphaned_queued() {
+        restore_unexecuted_retry(pool, plan_id, run_id, &item_id, queued_event.as_deref()).await;
+    }
+}
+
+/// Close a queued retry that never ran. The row is still `failed` (the
+/// executor claims a retry only when it runs it), so only its event trail
+/// changes: a new `failed` event ends the `retry_queued` one, and is the
+/// failure a later Retry observes (astro_plan-x21gg B4). The write is a
+/// compare-and-set on the queued event: a row a Skip or an attempt already
+/// took gets no event (review 2119-6 #2).
+///
+/// Returns `Some(true)` when it closed the retry, `Some(false)` when the
+/// record shows the retry already taken (its event is no longer the latest,
+/// or the row is no longer `failed`), and `None` when the write failed.
+pub(super) async fn restore_unexecuted_retry(
+    pool: &SqlitePool,
+    plan_id: &str,
+    run_id: &str,
+    item_id: &str,
+    queued_event: Option<&str>,
+) -> Option<bool> {
+    match apply_repo::close_queued_retry(
+        pool,
+        run_id,
+        plan_id,
+        item_id,
+        queued_event,
+        &Timestamp::now_iso(),
+        &apply_repo::EventFailure {
+            code: RETRY_NOT_EXECUTED_REASON,
+            message: "the run stopped before this retry was executed; \
+                      the item was not retried and remains retryable",
+            recoverable: true,
+        },
+    )
+    .await
+    {
+        Ok(closed) => Some(closed),
+        Err(e) => {
+            tracing::error!(
+                error = %e, plan_id, item_id,
+                "could not close an unexecuted retry; Retry stays refused until a new failure"
+            );
+            None
         }
     }
 }
@@ -357,6 +373,12 @@ pub(super) fn spawn_executor_run(params: SpawnExecutorParams) {
         let outcome =
             execute_plan(executor_items, &callbacks, &cancel_token, &skip_set, &retry_queue).await;
 
+        // The executor will consume no more skips: end this run's skip
+        // generation, so a Skip still in flight refuses before it commits
+        // rather than marking a row a later resume claims (astro_plan-x21gg
+        // R3). Before the flush, so the in-tx check sees it.
+        skip_set.close();
+
         finish_run(
             &callbacks,
             outcome,
@@ -396,7 +418,11 @@ pub(super) async fn finish_run(
     // truth, and retryable — instead of `cancelled`, which is
     // indistinguishable from a cancellation the user asked for
     // (astro-plan-ts1z, constitution II).
-    restore_unexecuted_retries(pool, plan_id, run_id, retry_queue).await;
+    // A Cancel leaves them queued instead: `handle_cancelled` cancels every
+    // queued retry with the rest of the pending work (review 2119-10).
+    if !(flushed.is_ok() && matches!(outcome, ApplyOutcome::Cancelled(_))) {
+        restore_unexecuted_retries(pool, plan_id, run_id, retry_queue).await;
+    }
 
     // GF-15: a flush that failed twice left the saved counters short of
     // what the executor did. Finalizing from them could publish `applied`
@@ -437,15 +463,13 @@ pub(super) async fn finish_run(
             )
             .await;
         }
-        ApplyOutcome::Cancelled(counts) => {
-            super::terminal::handle_cancelled(
-                pool, bus, plan_id, run_id, op_emitter, counts, run_guard,
-            )
-            .await;
+        ApplyOutcome::Cancelled(_) => {
+            super::terminal::handle_cancelled(pool, bus, plan_id, run_id, op_emitter, run_guard)
+                .await;
         }
-        ApplyOutcome::Paused { reason, counts } => {
+        ApplyOutcome::Paused { reason, .. } => {
             super::terminal::handle_paused(
-                pool, bus, plan_id, run_id, &reason, op_emitter, counts, run_guard,
+                pool, bus, plan_id, run_id, &reason, op_emitter, run_guard,
             )
             .await;
         }

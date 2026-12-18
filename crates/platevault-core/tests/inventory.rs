@@ -324,6 +324,32 @@ fn grouping_is_input_order_independent_and_follows_effective_corrections() {
 
 // ── Inventory ────────────────────────────────────────────────────────────────
 
+/// A session's name and notes follow its first frame in the order intake
+/// assigns frames (LIB-FR-28): parsed capture time, `DATE-LOC` without
+/// `DATE-OBS`, then file name, then id.
+#[test]
+fn intake_capture_order_is_time_then_date_loc_then_file_name_then_id() {
+    use persistence_library::Grouping;
+    let frame = |name: &str, id: u128, date_obs: Option<&str>, date_local: Option<&str>| {
+        let mut frame = asset(CaptureMetadata::default());
+        frame.id = Uuid::from_u128(id);
+        frame.relative_path = rel(name);
+        frame.effective.date_obs = date_obs.map(Into::into);
+        frame.effective.date_local = date_local.map(Into::into);
+        frame
+    };
+    // Tied times: A.fits comes first though its id is higher.
+    let a = frame("A.fits", 2, Some("2026-10-14T21:00:00"), None);
+    let b = frame("B.fits", 1, Some("2026-10-14T21:00:00"), None);
+    // DATE-LOC alone at 20:00 local time (UTC): earlier than both.
+    let local = frame("C.fits", 3, None, Some("2026-10-14T20:00:00"));
+    // No time of day: last.
+    let none = frame("0.fits", 0, None, None);
+    let margins = FramingMargins::default();
+    let order = grouping::Intake(&margins).capture_order(&[&none, &b, &a, &local]);
+    assert_eq!(order, vec![3, 2, 1, 0]);
+}
+
 fn location(root: &Path) -> Location {
     Location {
         id: Uuid::new_v4(),

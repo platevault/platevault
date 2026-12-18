@@ -194,6 +194,10 @@ impl Rigs {
             alias: alias.map(str::to_owned),
             no_darks: false,
             no_bias: false,
+            color_kind: None,
+            pixel_size_um: None,
+            sensor_width_px: None,
+            sensor_height_px: None,
             revision: 0,
         };
         self.catalog.save_cameras(&[camera]).await.unwrap().remove(0)
@@ -529,6 +533,10 @@ async fn cameras_of_one_model_need_unique_aliases() {
         alias: alias.map(str::to_owned),
         no_darks: false,
         no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
         revision: 0,
     };
 
@@ -633,6 +641,10 @@ async fn a_second_camera_never_reinterprets_a_link() {
         alias: Some("2600 B".into()),
         no_darks: false,
         no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
         revision: 0,
     };
     let saved = fx.catalog.save_cameras(&[a_named, b.clone()]).await.unwrap();
@@ -642,6 +654,10 @@ async fn a_second_camera_never_reinterprets_a_link() {
         "the earlier link keeps camera A"
     );
     assert_eq!(fx.catalog.session_camera(early.id).await.unwrap(), Some(saved[0].clone()));
+    // A link by model is never moved to another camera by a confirmation.
+    let moved = fx.catalog.confirm_session_camera(&[expected_session(&early)], b.id).await;
+    assert_eq!(kind(&moved.unwrap_err()), "conflict");
+    assert_eq!(fx.catalog.link_session_camera(early.id).await.unwrap(), Some(by_model));
     assert_eq!(
         fx.catalog.link_session_camera(late.id).await.unwrap(),
         None,
@@ -656,6 +672,15 @@ async fn a_second_camera_never_reinterprets_a_link() {
     assert_eq!(kind(&stale.unwrap_err()), "conflict");
     let unknown = fx.catalog.confirm_session_camera(&fresh, Uuid::new_v4()).await;
     assert_eq!(kind(&unknown.unwrap_err()), "not_found");
+    // A confirmed camera is never replaced; confirming it again is a no-op.
+    let other = fx.catalog.confirm_session_camera(&fresh, a.id).await;
+    assert_eq!(kind(&other.unwrap_err()), "conflict");
+    assert_eq!(fx.catalog.session_camera(late.id).await.unwrap(), Some(saved[1].clone()));
+    let again = fx.catalog.confirm_session_camera(&fresh, b.id).await.unwrap();
+    assert_eq!(
+        again[0].decision_revision, fresh[0].decision_revision,
+        "the same camera changes nothing"
+    );
 }
 
 /// A split dark session's successors keep the camera the user confirmed.

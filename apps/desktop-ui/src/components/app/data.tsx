@@ -60,11 +60,12 @@ export function Stat({ label, value, hint, className }: { label: string; value: 
  * A filesystem path in monospace. It wraps by default so the whole path is
  * visible to everyone; `truncate` is for dense table cells only, where the
  * row's detail pane must show the full path, and the cut path shows in full
- * on hover.
+ * on hover. A caller that cuts the text itself (the middle, say) passes the
+ * whole path as `full` for the tooltip.
  */
-export function PathText({ path, className, truncate = false }: { path: string; className?: string; truncate?: boolean }) {
+export function PathText({ path, className, truncate = false, full }: { path: string; className?: string; truncate?: boolean; full?: string }) {
   return (
-    <span className={cn("block font-mono text-xs", truncate ? "truncate" : "whitespace-normal [overflow-wrap:anywhere]", className)} onPointerEnter={truncate ? titleWhenCut : undefined}>
+    <span className={cn("block font-mono text-xs", truncate ? "truncate" : "whitespace-normal [overflow-wrap:anywhere]", className)} title={full} onPointerEnter={truncate ? titleWhenCut : undefined}>
       {path}
     </span>
   )
@@ -74,8 +75,12 @@ export function PathText({ path, className, truncate = false }: { path: string; 
  * A digest such as a SHA-256, whole and in monospace: it wraps at any
  * character instead of being cut, and a click selects all of it to copy.
  */
-export function DigestText({ text }: { text: string }) {
-  return <span className="block font-mono text-xs whitespace-normal break-all select-all">{text}</span>
+export function DigestText({ text, full }: { text: string; full?: string }) {
+  return (
+    <span className="block font-mono text-xs whitespace-normal break-all select-all" title={full}>
+      {text}
+    </span>
+  )
 }
 
 /**

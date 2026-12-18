@@ -4,7 +4,8 @@ import { X } from "lucide-react"
 import { useState } from "react"
 import { describe, expect, it, vi } from "vitest"
 import { IconButton } from "./actions"
-import { FieldGroup, NumberField, SelectField, TextAreaField } from "./fields"
+import { FieldGroup, NumberField, SelectField, SwitchField, TextAreaField } from "./fields"
+import { SettingsSection } from "./settings"
 
 const LABEL = "Notes"
 const PROBLEM = "Notes are too long"
@@ -23,6 +24,24 @@ function Notes({ onChange, error }: { onChange: (value: string) => void; error?:
     />
   )
 }
+
+describe("tip", () => {
+  it("puts an InfoTip beside a settings row label and a loose field label", () => {
+    render(
+      <>
+        <SettingsSection title="Section">
+          <SwitchField label="Row switch" tip="Row tip" checked onChange={() => {}} />
+          <NumberField label="Plain row" value={1} onChange={() => {}} />
+        </SettingsSection>
+        <TextAreaField label="Loose" tip="Loose tip" value="" onChange={() => {}} />
+      </>,
+    )
+    const tips = screen.getAllByRole("note")
+    expect(tips).toHaveLength(2)
+    expect(tips[0]).toHaveAccessibleName(/Row tip/)
+    expect(tips[1]).toHaveAccessibleName(/Loose tip/)
+  })
+})
 
 describe("TextAreaField", () => {
   it("is named by its label and hands every edit, line breaks included, to the host", async () => {

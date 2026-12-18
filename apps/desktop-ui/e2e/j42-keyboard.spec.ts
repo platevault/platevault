@@ -8,7 +8,7 @@ async function launch(page: Page, singleKey = true) {
     const w = window as unknown as Record<string, unknown>
     w.isTauri = true
     w.__PLATEVAULT_PREFERENCES__ = {
-      preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: single },
+      preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: single, automaticUpdateChecks: true, releaseCandidates: false },
       fallbacks: [],
     }
     w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
@@ -158,7 +158,8 @@ test.describe("J42 keyboard-first", () => {
     const flip = async (scope: ReturnType<Page["locator"]>, expected: "true" | "false") => {
       const sw = scope.getByRole("switch", { name: "Single-key shortcuts" })
       let reached = false
-      for (let i = 0; i < 40 && !reached; i++) {
+      await expect(sw).toBeVisible()
+      for (let i = 0; i < 60 && !reached; i++) {
         await page.keyboard.press("Tab")
         reached = await sw.evaluate((el) => el === document.activeElement)
       }
@@ -184,6 +185,9 @@ test.describe("J42 keyboard-first", () => {
     await page.keyboard.type("Appearance")
     await page.keyboard.press("Enter")
     await expect(page).toHaveURL(/\/settings/)
+    // Tab only after the palette is gone and the route has taken focus (shell.tsx useRouteFocus: rAF, then CLOSE_TRANSITION_MS). Earlier, the Tab budget burns inside the closing palette and the start point moves under the loop.
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeFocused()
     await flip(page.locator("main"), "true")
     await page.keyboard.press("g")
     await page.keyboard.press("p")

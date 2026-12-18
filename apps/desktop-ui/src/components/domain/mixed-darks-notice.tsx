@@ -53,7 +53,7 @@ export function MixedDarksNotice({ versions, sessionName }: MixedDarksProps) {
   const m = useMessages()
   const label = m.calibration_diagram_mixed_darks()
   return (
-    <Alert role="status" className="m-2 rounded-md border-warning/30 bg-warning/[0.07] px-3 py-2 [&>svg]:text-warning" data-mixed-darks="">
+    <Alert role="status" className="m-2 w-auto rounded-md border-warning/30 bg-warning/[0.07] px-3 py-2 [&>svg]:text-warning" data-mixed-darks="">
       <TriangleAlert aria-hidden="true" />
       <AlertTitle>
         <MixedDarksHover versions={versions} sessionName={sessionName} trigger={<button type="button" className="cursor-default rounded-sm text-left underline decoration-dotted underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2" />}>

@@ -275,13 +275,15 @@ async fn a_second_apply_and_wrap_up_are_refused_while_an_apply_runs() {
         status.blocker,
         Some(WrapUpBlocker::OperationRunning { kind: ProjectOperationKind::Apply })
     );
+    let trash = ScopedTrash::new(&world.temp.path().join("bin"));
+    let review = world.library.clean_up_review(world.project, trash.dyn_trash()).await.unwrap();
     let started = CleanUpRequest {
         project_id: world.project,
         desired_revision: status.desired_revision,
         generation: None,
+        digest: review.digest,
         selected: Vec::new(),
     };
-    let trash = ScopedTrash::new(&world.temp.path().join("bin"));
     let error = world.library.clean_up(&started, trash.dyn_trash()).await.unwrap_err();
     assert!(
         matches!(error, LibraryError::InvalidInput(ref message) if message.contains("Apply")),
@@ -299,11 +301,12 @@ async fn a_second_apply_and_wrap_up_are_refused_while_an_apply_runs() {
 async fn archive_during_apply_is_refused_naming_apply() {
     let world = world(ViewMode::Symlinks).await;
     let trash = ScopedTrash::new(&world.temp.path().join("bin"));
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world.library.clean_up_review(world.project, trash.dyn_trash()).await.unwrap();
     let clean = CleanUpRequest {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest,
         selected: Vec::new(),
     };
     world.library.clean_up(&clean, trash.dyn_trash()).await.unwrap();

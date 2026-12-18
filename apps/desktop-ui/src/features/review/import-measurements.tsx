@@ -39,6 +39,8 @@ export interface ImportMeasurementsProps {
   onOpenChange: (open: boolean) => void
   frames: readonly ReviewFrame_Serialize[]
   writes: ReturnType<typeof useReviewWrites>
+  /** Where the notification of a finished import leads. */
+  href?: string
 }
 
 /**
@@ -105,7 +107,7 @@ function unmappedReason(m: Messages, reason: string | null): string {
   }
 }
 
-export function ImportMeasurementsDialog({ open, onOpenChange, frames, writes }: ImportMeasurementsProps) {
+export function ImportMeasurementsDialog({ open, onOpenChange, frames, writes, href }: ImportMeasurementsProps) {
   const m = useMessages()
   const [phase, setPhase] = useState<Phase>({ kind: "choose" })
   const [chosen, setChosen] = useState<Record<number, string>>({})
@@ -183,7 +185,7 @@ export function ImportMeasurementsDialog({ open, onOpenChange, frames, writes }:
     unavailable: blocked ? { action: label, reason: blocked, blockers: [] } : undefined,
     run: async () => {
       const result = await writes.confirmImport(review!.reviewId, resolutions)
-      if (result.ok) toast({ message: m.importdlg_attached_summary({ count: result.data.attached.length }) })
+      if (result.ok) toast({ message: m.importdlg_attached_summary({ count: result.data.attached.length }), href })
       else if (result.failure.source === "library" && result.failure.error.code === "conflict") {
         const asset = result.failure.error.identity
         if (asset !== null && rows.some((row) => row.assetId === asset || row.candidates.includes(asset))) setChanged((current) => new Set([...current, asset]))

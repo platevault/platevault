@@ -13,6 +13,7 @@
 //! - `dev.calls.push`     — record a call captured by the JS recording proxy
 //! - `dev.export`         — dump registry + calls to a JSON file
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -24,6 +25,7 @@ use contracts_core::dev::{
 use contracts_core::ContractError;
 use tauri::State;
 
+use crate::commands::dev_digest;
 use crate::commands::lifecycle::AppState;
 
 // ── Call ring buffer Tauri state ──────────────────────────────────────────────
@@ -110,9 +112,9 @@ impl Default for CallBuffer {
 // non-dev registry — no schema was ever authored for them) legitimately keep
 // an empty path and render `schema.missing` (spec 021 follow-up #736).
 
-/// `(contract name, path relative to the repo root)` for every contract with
-/// a known schema file on disk.
-const KNOWN_SCHEMA_PATHS: &[(&str, &str)] = &[
+/// `(contract name, path relative to the repo root)` for every contract with a
+/// known schema file.
+const KNOWN_SCHEMAS: &[(&str, &str)] = &[
     (
         "lifecycle.transition",
         "specs/002-data-lifecycle-state-model/contracts/lifecycle.transition.json",
@@ -133,14 +135,106 @@ fn repo_root() -> PathBuf {
     std::fs::canonicalize(&joined).unwrap_or(joined)
 }
 
-/// Fill in `schema_path` for contracts present in [`KNOWN_SCHEMA_PATHS`].
-fn attach_schema_paths(mut resp: DevContractsListResponse) -> DevContractsListResponse {
+// ── FR-006 declarations ───────────────────────────────────────────────────────
+//
+// The TS side is the committed `apps/desktop/src/bindings/index.ts`, embedded
+// in this build; the Rust side is a fresh specta export of the Rust types.
+// Both are the same generator's output, so a contract's block differs only
+// when a declaration drifted (a hand-edited binding, or Rust types changed
+// without regenerating). See `dev_digest` for what a block holds.
+
+/// Digest shown for a contract whose command is absent from one side.
+const MISSING: &str = "missing";
+
+/// The Rust bindings, exported by specta from the compiled types into a
+/// private temporary directory that is removed when its guard drops. `None`
+/// (logged) when the export fails, so no mismatch is claimed.
+fn rust_bindings() -> Option<String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string());
+    dir.and_then(|dir| {
+        let path = dir.path().join("bindings.ts");
+        crate::specta_builder()
+            .export(specta_typescript::Typescript::default(), &path)
+            .map_err(|e| e.to_string())?;
+        std::fs::read_to_string(&path).map_err(|e| e.to_string())
+    })
+    .map_err(|error| tracing::warn!(%error, "rust contract bindings unavailable"))
+    .ok()
+}
+
+/// Per-contract declaration digests, computed once at startup (T015) and
+/// managed as Tauri state.
+#[derive(Debug, Default)]
+pub struct ContractDigests {
+    by_name: HashMap<String, (Option<String>, Option<String>)>,
+}
+
+impl ContractDigests {
+    /// Digest every registry contract: TS side from the embedded bindings,
+    /// Rust side from a fresh specta export.
+    #[must_use]
+    pub fn compute() -> Self {
+        Self::from_sources(Some(dev_digest::TS_BINDINGS), rust_bindings().as_deref())
+    }
+
+    /// Digest both bindings texts.
+    #[cfg(test)]
+    fn from_declarations(ts: &str, rust: &str) -> Self {
+        Self::from_sources(Some(ts), Some(rust))
+    }
+
+    /// A side that is unavailable stays unknown; a contract whose command a
+    /// side lacks gets [`MISSING`] on that side.
+    fn from_sources(ts: Option<&str>, rust: Option<&str>) -> Self {
+        let names: Vec<String> =
+            app_core::dev_contracts::list_contracts(true, DevContractsListRequest::default())
+                .map(|r| r.contracts.into_iter().map(|c| c.name).collect())
+                .unwrap_or_default();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let digests = |src: Option<&str>| -> Vec<Option<String>> {
+            match src {
+                None => vec![None; refs.len()],
+                Some(src) => dev_digest::contract_blocks(src, &refs)
+                    .into_iter()
+                    .map(|block| {
+                        Some(block.map_or_else(
+                            || MISSING.to_owned(),
+                            |text| {
+                                app_core::dev_contracts::schema_digest(&serde_json::Value::String(
+                                    text,
+                                ))
+                            },
+                        ))
+                    })
+                    .collect(),
+            }
+        };
+        let ts_digests = digests(ts);
+        let rust_digests = digests(rust);
+        let by_name = names.into_iter().zip(ts_digests.into_iter().zip(rust_digests)).collect();
+        Self { by_name }
+    }
+}
+
+/// Fill in `schema_path` for contracts present in [`KNOWN_SCHEMAS`], and the
+/// FR-006 digests for every registry contract. A side that lacks the command
+/// counts as a mismatch.
+fn attach_schema_paths(
+    mut resp: DevContractsListResponse,
+    digests: &ContractDigests,
+) -> DevContractsListResponse {
     let root = repo_root();
     for contract in &mut resp.contracts {
-        for (name, rel) in KNOWN_SCHEMA_PATHS {
+        for (name, rel) in KNOWN_SCHEMAS {
             if *name == contract.name {
                 contract.schema_path = root.join(rel).to_string_lossy().into_owned();
                 break;
+            }
+        }
+        if let Some((ts, rust)) = digests.by_name.get(&contract.name) {
+            app_core::dev_contracts::apply_schema_digests(contract, ts.as_deref(), rust.as_deref());
+            if [ts, rust].iter().any(|side| side.as_deref() == Some(MISSING)) {
+                contract.mismatch = Some(true);
             }
         }
     }
@@ -159,6 +253,7 @@ fn attach_schema_paths(mut resp: DevContractsListResponse) -> DevContractsListRe
 #[specta::specta]
 pub async fn dev_contracts_list(
     state: State<'_, AppState>,
+    digests: State<'_, ContractDigests>,
     request: DevContractsListRequest,
 ) -> Result<DevContractsListResponse, ContractError> {
     let pool = state.repo.pool();
@@ -166,7 +261,8 @@ pub async fn dev_contracts_list(
         .await
         .is_ok_and(|v| v.as_bool().unwrap_or(false));
 
-    app_core::dev_contracts::list_contracts(dev_mode, request).map(attach_schema_paths)
+    app_core::dev_contracts::list_contracts(dev_mode, request)
+        .map(|resp| attach_schema_paths(resp, &digests))
 }
 
 /// `dev.calls.push` — record a call captured by the JS-side recording proxy
@@ -393,7 +489,7 @@ mod tests {
 
     use contracts_core::dev::{ContractMeta, DevContractsListResponse};
 
-    use super::attach_schema_paths;
+    use super::{attach_schema_paths, ContractDigests};
 
     fn make_meta(name: &str) -> ContractMeta {
         ContractMeta {
@@ -414,7 +510,7 @@ mod tests {
         let resp = DevContractsListResponse {
             contracts: vec![make_meta("dev.contracts.list"), make_meta("settings.get")],
         };
-        let resp = attach_schema_paths(resp);
+        let resp = attach_schema_paths(resp, &ContractDigests::default());
 
         for contract in &resp.contracts {
             assert!(!contract.schema_path.is_empty(), "{} should get a path", contract.name);
@@ -432,8 +528,79 @@ mod tests {
     #[test]
     fn attach_schema_paths_leaves_unknown_contracts_empty() {
         let resp = DevContractsListResponse { contracts: vec![make_meta("sessions.list")] };
-        let resp = attach_schema_paths(resp);
+        let resp = attach_schema_paths(resp, &ContractDigests::default());
 
         assert_eq!(resp.contracts[0].schema_path, "");
+    }
+
+    // ── FR-006 mismatch (T015) ────────────────────────────────────────────────
+
+    /// The `name` row after listing with `digests`.
+    fn list_row(digests: &ContractDigests, name: &str) -> ContractMeta {
+        let resp = app_core::dev_contracts::list_contracts(
+            true,
+            contracts_core::dev::DevContractsListRequest::default(),
+        )
+        .unwrap();
+        attach_schema_paths(resp, digests).contracts.into_iter().find(|c| c.name == name).unwrap()
+    }
+
+    use super::dev_digest::TS_BINDINGS as BINDINGS;
+
+    /// `BINDINGS` with exactly one `from` replaced by `to`.
+    fn edit(from: &str, to: &str) -> String {
+        assert_eq!(BINDINGS.matches(from).count(), 1, "binding shape changed: {from:?}");
+        BINDINGS.replacen(from, to, 1)
+    }
+
+    #[test]
+    fn ts_only_return_type_drift_shows_the_warning_row() {
+        let drifted = edit(
+            "typedError<DevExportResponse, ContractError_Serialize>",
+            "typedError<string, ContractError_Serialize>",
+        );
+        let digests = ContractDigests::from_declarations(&drifted, BINDINGS);
+        let row = list_row(&digests, "dev.export");
+        assert_eq!(row.mismatch, Some(true));
+        assert_ne!(row.ts_hash, row.rust_hash);
+
+        // Control: identical texts match, and other contracts are untouched.
+        let same = ContractDigests::from_declarations(BINDINGS, BINDINGS);
+        let row = list_row(&same, "dev.export");
+        assert_eq!(row.mismatch, Some(false));
+        assert_eq!(row.ts_hash, row.rust_hash);
+        assert_eq!(list_row(&digests, "dev.contracts.list").mismatch, Some(false));
+    }
+
+    #[test]
+    fn rust_only_field_after_a_comment_shows_the_warning_row() {
+        let comment = "\t/**  Absolute path of the written export file. */\n";
+        let drifted = edit(comment, &comment.replace(" */\n", " */ extra: number,\n"));
+        let row = list_row(&ContractDigests::from_declarations(BINDINGS, &drifted), "dev.export");
+        assert_eq!(row.mismatch, Some(true));
+    }
+
+    #[test]
+    fn missing_command_shows_a_missing_mismatch() {
+        let drifted = edit("\tdevExport: (", "\tdevDump: (");
+        let row = list_row(&ContractDigests::from_declarations(&drifted, BINDINGS), "dev.export");
+        assert_eq!(row.ts_hash.as_deref(), Some("missing"));
+        assert!(row.rust_hash.is_some_and(|h| h != "missing"));
+        assert_eq!(row.mismatch, Some(true));
+    }
+
+    #[test]
+    fn startup_digests_match_when_declarations_agree() {
+        // The embedded bindings are the TS side; the live specta export is the Rust side.
+        let digests = ContractDigests::compute();
+        let resp = app_core::dev_contracts::list_contracts(
+            true,
+            contracts_core::dev::DevContractsListRequest::default(),
+        )
+        .unwrap();
+        for contract in attach_schema_paths(resp, &digests).contracts {
+            assert!(contract.ts_hash.is_some(), "{} has no TS hash", contract.name);
+            assert_eq!(contract.mismatch, Some(false), "{} should match", contract.name);
+        }
     }
 }

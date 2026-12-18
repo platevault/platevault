@@ -11,10 +11,11 @@ use super::{
     finalize_archive_lifecycle, finalize_calibration_master_archive,
     finalize_calibration_master_restore, finalize_prepared_lifecycle,
     finalize_project_create_manifest, finalize_restore_lifecycle, finalize_view_generation,
-    finalize_view_regeneration, finalize_view_removal, json, ActiveRunGuard, AuditLogEntry,
-    EntityType, EventBus, OpEventEmitter, OperationEventType, OperationStatus, Outcome,
-    PlanApplyingCompleted, PlanApplyingPaused, Severity, Source, SqlitePool, TerminalCounts,
-    Timestamp, TOPIC_PLAN_APPLYING_COMPLETED, TOPIC_PLAN_APPLYING_PAUSED,
+    finalize_view_regeneration, finalize_view_removal, json, log_item_cancelled,
+    plan_close_barrier, ActiveRunGuard, AuditLogEntry, EntityType, EventBus, OpEventEmitter,
+    OperationEventType, OperationStatus, Outcome, PlanApplyingCompleted, PlanApplyingPaused,
+    Severity, Source, SqlitePool, TerminalCounts, Timestamp, TOPIC_PLAN_APPLYING_COMPLETED,
+    TOPIC_PLAN_APPLYING_PAUSED,
 };
 
 use super::apply::cumulative_counts;
@@ -159,21 +160,26 @@ pub(super) async fn handle_completed(
     // before the plan reads finished, so a plan over the same paths that
     // reacts to the terminal state is not refused as overlapping.
     drop(run_guard);
-    if let Err(e) = apply_repo::complete_run(
-        pool,
-        plan_id,
-        run_id,
-        &terminal,
-        counts.succeeded,
-        counts.failed,
-        counts.skipped,
-        counts.cancelled,
-    )
-    .await
-    {
-        report_unwritten_state(plan_id, run_id, &terminal, None, &e.to_string(), op_emitter, &at);
-        return;
-    }
+    // The plan row holds the committed counters: a Retry or Skip that lands
+    // after the read above moved them as a delta, so record those, not the
+    // read (review 2119-11).
+    let counts = match apply_repo::complete_run_committed(pool, plan_id, run_id, &terminal).await {
+        Ok((succeeded, failed, skipped, cancelled)) => {
+            TerminalCounts { succeeded, failed, skipped, cancelled }
+        }
+        Err(e) => {
+            report_unwritten_state(
+                plan_id,
+                run_id,
+                &terminal,
+                None,
+                &e.to_string(),
+                op_emitter,
+                &at,
+            );
+            return;
+        }
+    };
 
     append_plan_transition(pool, plan_id, run_id, "applying", &terminal, &at).await;
 
@@ -219,21 +225,58 @@ pub(super) async fn handle_completed(
     }
 }
 
+/// Cancel the plan's queued retries under its close barrier, released before
+/// the audit rows, and log each one.
+async fn cancel_queued_retries(
+    pool: &SqlitePool,
+    bus: &EventBus,
+    plan_id: &str,
+    run_id: &str,
+    at: &str,
+) -> Result<(), persistence_core::DbError> {
+    let settled = {
+        let _barrier = plan_close_barrier(plan_id).write_owned().await;
+        apply_repo::cancel_queued_retries(pool, run_id, plan_id, at).await?
+    };
+    for item_id in &settled {
+        log_item_cancelled(bus, run_id, plan_id, item_id, "retry_queued", at).await;
+    }
+    Ok(())
+}
+
+/// Pause reason when a Cancel could not cancel the plan's queued retries.
+pub(super) const QUEUED_RETRIES_UNSETTLED: &str = "persist.queued_retries_unsettled";
+
 /// Handle `ApplyOutcome::Cancelled`: batch-cancel pending items, sweep orphans,
 /// persist terminal state, emit events.
 ///
 /// `run_guard` is the run's path claim; it is released just before the
 /// terminal state is written (see [`ActiveRunGuard`]).
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "cancel terminal sequence: queued retries, pending items, orphans, state write"
+)]
 pub(super) async fn handle_cancelled(
     pool: &SqlitePool,
     bus: &EventBus,
     plan_id: &str,
     run_id: &str,
     op_emitter: Option<&OpEventEmitter>,
-    counts: TerminalCounts,
     run_guard: ActiveRunGuard,
 ) {
     let at = Timestamp::now_iso();
+
+    // A queued retry is pending work: cancel every one the record holds,
+    // under the plan's close barrier, released before anything else here.
+    // The settlement checks that none is left. If it fails, the plan pauses
+    // with the error and stays recoverable; it never reads `cancelled` over
+    // a queued retry (review 2119-10).
+    if let Err(e) = cancel_queued_retries(pool, bus, plan_id, run_id, &at).await {
+        tracing::error!(error=%e, plan_id, "could not cancel queued retries; pausing");
+        let reason = format!("{QUEUED_RETRIES_UNSETTLED}: {e}");
+        handle_paused(pool, bus, plan_id, run_id, &reason, op_emitter, run_guard).await;
+        return;
+    }
 
     // Batch-cancel remaining pending items (T021: per-item audit row for EACH).
     cancel_pending_items(pool, bus, run_id, plan_id, &at).await;
@@ -251,27 +294,30 @@ pub(super) async fn handle_cancelled(
         }
     }
 
-    // Fetch cumulative counters AFTER batch-cancel so cancelled items are counted.
-    let counts = cumulative_counts(pool, plan_id, &counts).await;
-
     // The item cancels above were the last work under the claim. Release it
     // before the plan reads cancelled, as `handle_completed` does.
     drop(run_guard);
-    if let Err(e) = apply_repo::complete_run(
-        pool,
-        plan_id,
-        run_id,
-        "cancelled",
-        counts.succeeded,
-        counts.failed,
-        counts.skipped,
-        counts.cancelled,
-    )
-    .await
+    // The plan row holds the committed counters: a Retry or Skip that lands
+    // after the read above moved them as a delta, so record those, not the
+    // read (review 2119-11).
+    let counts = match apply_repo::complete_run_committed(pool, plan_id, run_id, "cancelled").await
     {
-        report_unwritten_state(plan_id, run_id, "cancelled", None, &e.to_string(), op_emitter, &at);
-        return;
-    }
+        Ok((succeeded, failed, skipped, cancelled)) => {
+            TerminalCounts { succeeded, failed, skipped, cancelled }
+        }
+        Err(e) => {
+            report_unwritten_state(
+                plan_id,
+                run_id,
+                "cancelled",
+                None,
+                &e.to_string(),
+                op_emitter,
+                &at,
+            );
+            return;
+        }
+    };
 
     append_plan_transition(pool, plan_id, run_id, "applying", "cancelled", &at).await;
 
@@ -330,13 +376,12 @@ pub(super) async fn handle_paused(
     run_id: &str,
     reason: &str,
     op_emitter: Option<&OpEventEmitter>,
-    counts: TerminalCounts,
     run_guard: ActiveRunGuard,
 ) {
     // Release the claim first, before this handler reads anything. The
     // executor has stopped, so a skip landing from here on must be refused
-    // (`run.not_found`) rather than accepted: a skip accepted between
-    // `list_pending_items` and `pause_run` below would make the pause record
+    // (`run.not_found`) rather than accepted: a skip accepted before
+    // `pause_run` below counts the `pending` rows would make the pause record
     // one item too many still to run (astro-plan-ajy4v). `resume_plan`
     // (lifecycle.rs, R-Concur-1) and `cancel_plan` (GF-5) also require that a
     // paused plan holds no `ActiveRun`, and both react to the paused plan row
@@ -347,14 +392,21 @@ pub(super) async fn handle_paused(
     // so the claim has nothing left to protect.
     drop(run_guard);
     let at = Timestamp::now_iso();
-    let counts = cumulative_counts(pool, plan_id, &counts).await;
 
-    // `pause_run`'s last argument is the count of items still to run. It comes
-    // from the item rows rather than `plans.items_pending`, which lags a skip
-    // the run never reached (`skip_pending_item`) and would inflate this
-    // Tier-1 record by one item per such skip.
-    let items_pending = match apply_repo::list_pending_items(pool, plan_id).await {
-        Ok(ids) => i64::try_from(ids.len()).unwrap_or(i64::MAX),
+    // `pause_run` is a compare-and-set on `applying`: it reads the committed
+    // counters and the `pending` item rows in its own transaction. A terminal
+    // state that won the race (a Cancel admitted while paused, finishing after
+    // a resume) is final, so this pause writes and emits nothing (review
+    // 2119-12).
+    match apply_repo::pause_run(pool, plan_id, run_id, reason).await {
+        Ok(apply_repo::PauseOutcome::Paused { .. }) => {}
+        Ok(apply_repo::PauseOutcome::NotApplying(state)) => {
+            tracing::info!(
+                %plan_id, %run_id, %state, pause_reason = reason,
+                "pause dropped: the plan already left applying"
+            );
+            return;
+        }
         Err(e) => {
             report_unwritten_state(
                 plan_id,
@@ -367,31 +419,6 @@ pub(super) async fn handle_paused(
             );
             return;
         }
-    };
-
-    if let Err(e) = apply_repo::pause_run(
-        pool,
-        plan_id,
-        run_id,
-        reason,
-        counts.succeeded,
-        counts.failed,
-        counts.skipped,
-        counts.cancelled,
-        items_pending,
-    )
-    .await
-    {
-        report_unwritten_state(
-            plan_id,
-            run_id,
-            "paused",
-            Some(reason),
-            &e.to_string(),
-            op_emitter,
-            &at,
-        );
-        return;
     }
 
     append_plan_transition(pool, plan_id, run_id, "applying", "paused", &at).await;

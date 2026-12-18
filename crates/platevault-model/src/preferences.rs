@@ -175,6 +175,12 @@ pub struct AppearancePreferences {
     /// `?`, `/`, `[`, G-sequences and Space on a table row (WCAG 2.1.4).
     /// Shortcuts with a modifier, such as ⌘K, stay on.
     pub single_key_shortcuts: bool,
+    /// Check for an update at each start (spec 051 J17); a manual check
+    /// works either way.
+    pub automatic_update_checks: bool,
+    /// Offer release candidates as well as stable releases
+    /// (docs/release/release-candidates.md).
+    pub release_candidates: bool,
 }
 
 impl Default for AppearancePreferences {
@@ -184,6 +190,8 @@ impl Default for AppearancePreferences {
             system_themes: SystemThemes::default(),
             language: Language::EnGb,
             single_key_shortcuts: true,
+            automatic_update_checks: true,
+            release_candidates: false,
         }
     }
 }
@@ -197,6 +205,8 @@ pub enum PreferenceChange {
     SystemThemes { themes: SystemThemes },
     Language { language: Language },
     SingleKeyShortcuts { enabled: bool },
+    AutomaticUpdateChecks { enabled: bool },
+    ReleaseCandidates { enabled: bool },
 }
 
 /// A preference of [`AppearancePreferences`], as the store's file names it.
@@ -208,6 +218,8 @@ pub enum PreferenceField {
     SystemThemes,
     Language,
     SingleKeyShortcuts,
+    AutomaticUpdateChecks,
+    ReleaseCandidates,
 }
 
 impl PreferenceField {
@@ -219,6 +231,8 @@ impl PreferenceField {
             Self::SystemThemes => "systemThemes",
             Self::Language => "language",
             Self::SingleKeyShortcuts => "singleKeyShortcuts",
+            Self::AutomaticUpdateChecks => "automaticUpdateChecks",
+            Self::ReleaseCandidates => "releaseCandidates",
         }
     }
 }
@@ -285,6 +299,8 @@ mod tests {
                 "systemThemes": { "dark": "platevault-dark", "light": "platevault-light" },
                 "language": "en-GB",
                 "singleKeyShortcuts": true,
+                "automaticUpdateChecks": true,
+                "releaseCandidates": false,
             })
         );
         let change = PreferenceChange::Theme { choice: ThemeChoice::System };

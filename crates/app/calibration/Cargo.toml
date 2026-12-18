@@ -10,7 +10,7 @@ path = "src/lib.rs"
 [dependencies]
 app_core_cache = { path = "../cache" }
 audit = { path = "../../audit" }
-calibration_core = { path = "../../calibration/core" }
+calibration_core = { package = "calibration-match", path = "../../calibration/core" }
 contracts_core = { path = "../../contracts/core" }
 domain_core = { path = "../../domain/core" }
 persistence_calibration = { path = "../../persistence/calibration" }

@@ -11,8 +11,8 @@ import type {
   ImportDuplicate,
   ReasonCode,
   LayoutMarker,
+  NativePathWire,
   NamingFrameType,
-  PinState_Serialize,
   RemovableDevice,
   SessionAdmission_Serialize,
   SessionReadiness,
@@ -143,22 +143,6 @@ export function blockText(m: Messages, block: ImportBlock, locationName: (id: st
   }
 }
 
-// Calibration ----------------------------------------------------------------
-
-/** One kind's pin as a short state: pinned, suggested, waiting or No. */
-export function pinText(m: Messages, kind: string, pin: PinState_Serialize): string {
-  switch (pin.state) {
-    case "pinned":
-      return m.calibration_summary_pinned({ kind })
-    case "suggested":
-      return m.calibration_summary_suggested({ kind })
-    case "unresolved":
-      return m.calibration_summary_waiting({ kind })
-    case "declined":
-      return m.calibration_summary_declined({ kind })
-  }
-}
-
 /** Why one item didn't finish, from its stable code; the reason's `detail` is a log diagnostic. */
 export function reasonText(m: Messages, code: ReasonCode): string {
   const words: Record<ReasonCode, () => string> = {
@@ -173,6 +157,11 @@ export function reasonText(m: Messages, code: ReasonCode): string {
     write_failed: m.import_reason_write_failed,
     interrupted: m.import_reason_interrupted,
     protected: m.import_reason_protected,
+    pinned_by_calibration: m.reason_pinned_by_calibration,
+    in_project_view: m.reason_in_project_view,
+    put_back_failed: m.reason_put_back_failed,
+    stopped: m.reason_stopped,
+    camera_mismatch: m.reason_camera_mismatch,
   }
   return words[code]()
 }
@@ -189,4 +178,9 @@ export function duplicateText(m: Messages, duplicate: ImportDuplicate): string {
     case "at_destination":
       return m.import_duplicate_at_destination()
   }
+}
+
+/** The last segment of a picked folder: the name it suggests. */
+export function folderName(path: NativePathWire): string {
+  return path.display.split(/[\\/]/).filter(Boolean).at(-1) ?? path.display
 }

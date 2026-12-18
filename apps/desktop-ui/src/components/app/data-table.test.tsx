@@ -58,6 +58,21 @@ describe("DataTable", () => {
     vi.unstubAllGlobals()
   })
 
+  // A sideways-scrolling table's state row spans every column, wider than its frame: its message and Retry hold to the visible width.
+  it.each([
+    ["load failure", { error: { message: "Could not load frames.", onRetry: vi.fn() } }, () => screen.getByRole("button", { name: m.verb_retry() })],
+    ["empty list", { empty: <p>No frames</p> }, () => screen.getByText("No frames")],
+  ] as const)("keeps a pinned table's %s inside the visible frame", (_name, state, content) => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
+    render(<DataTable label="Frames" rows={[]} columns={COLUMNS} getRowId={(row) => row.id} stickyFirstColumn {...state} />)
+    const frame = screen.getByRole("region", { name: m.table_scroll_region({ name: "Frames" }) })
+    expect(frame.style.getPropertyValue("--frame-w")).toBe(`${frame.clientWidth}px`)
+    const fit = content().closest(".sticky")
+    expect(fit).not.toBeNull()
+    expect(fit!.className).toContain("w-[calc(var(--frame-w)-2rem)]")
+    vi.unstubAllGlobals()
+  })
+
   it("pins the first and the actions column of a pinned table", () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
     render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} rowLabel={(row) => row.name} rowActions={() => ITEMS} stickyFirstColumn />)
@@ -65,6 +80,11 @@ describe("DataTable", () => {
     expect(document.querySelector('th[data-column-kind="action"]')?.className).toMatch(/\bsticky\b/)
     expect(screen.getByRole("rowheader", { name: "Vega" }).className).toMatch(/\bsticky\b/)
     vi.unstubAllGlobals()
+  })
+
+  it("marks its table for the census, which a minified build cannot find by component name", () => {
+    render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} />)
+    expect(screen.getByRole("table")).toHaveAttribute("data-datatable")
   })
 
   it("leaves an unpinned table's frame a plain container", () => {
@@ -336,7 +356,9 @@ describe("DataTable", () => {
       initial = [],
       onShowHidden,
       batchActions = batch,
+      gestures = true,
     }: {
+      gestures?: boolean
       membership?: boolean
       initial?: string[]
       onShowHidden?: () => void
@@ -351,10 +373,38 @@ describe("DataTable", () => {
           getRowId={(row) => row.id}
           toolbar={toolbar}
           batchActions={batchActions}
-          selection={{ selected, onChange: setSelected, rowLabel: (row) => row.name, membership, countLabel: membership ? (count) => `${count} frames in the run` : undefined, onShowHidden }}
+          selection={{ selected, onChange: setSelected, rowGestures: gestures, rowLabel: (row) => row.name, membership, countLabel: membership ? (count) => `${count} frames in the run` : undefined, onShowHidden }}
         />
       )
     }
+
+    it("Ctrl/Cmd-click toggles a row into the selection and Shift-click selects a range", () => {
+      render(<Selectable />)
+      const cell = (name: string) => screen.getByRole("rowheader", { name })
+      fireEvent.click(cell("Vega"), { ctrlKey: true })
+      fireEvent.click(cell("Deneb"), { metaKey: true })
+      expect(screen.getAllByText(/^2 selected/)[0]).toBeInTheDocument()
+      fireEvent.click(cell("Vega"), { ctrlKey: true })
+      expect(screen.getAllByText(/^1 selected/)[0]).toBeInTheDocument()
+      fireEvent.click(cell("Deneb"))
+      fireEvent.click(cell("Vega"), { shiftKey: true })
+      expect(screen.getAllByText(/^3 selected/)[0]).toBeInTheDocument()
+    })
+
+    it("Shift mousedown on a cell is cancelled so the browser selects no text; a plain mousedown is not", () => {
+      render(<Selectable />)
+      const cell = screen.getByRole("rowheader", { name: "Vega" })
+      expect(fireEvent.mouseDown(cell, { shiftKey: true })).toBe(false)
+      expect(fireEvent.mouseDown(cell)).toBe(true)
+    })
+
+    it("a table without rowGestures ignores Ctrl/Shift-clicks and keeps its text selectable", () => {
+      render(<Selectable gestures={false} />)
+      const cell = screen.getByRole("rowheader", { name: "Vega" })
+      fireEvent.click(cell, { ctrlKey: true })
+      expect(screen.queryByText(/^1 selected/)).toBeNull()
+      expect(fireEvent.mouseDown(cell, { shiftKey: true })).toBe(true)
+    })
 
     it("membership: selecting keeps the toolbar row, shows no batch bar, and counts the members", async () => {
       const user = userEvent.setup()

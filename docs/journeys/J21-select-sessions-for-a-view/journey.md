@@ -1,7 +1,7 @@
 ---
 id: J21
 title: Select sessions for a Project View
-version: 5
+version: 6
 status: draft
 last_reviewed: 2026-10-03
 actors: [primary-user]
@@ -27,6 +27,7 @@ Project counts those sessions "in project" and its matching suggestions as
 - P1: J20 completed through S9. Project `NGC 7000 HOO` has subject NGC 7000, rigs `RedCat` and `Esprit`, goals Ha 10h and OIII 12h (if J20/S9 changed the goals, J20/G9, the validator sets them back to these values first), and no held sessions. It suggests the five RedCat sessions 12, 18, 24, 26 and 28 Sep and the other-camera Esprit session. Ha reads `0h00 in project · 12h35 captured · goal 10h` and OIII reads `0h00 in project · 6h35 captured · goal 12h`. No View exists yet.
 - P2: The J19 catalog holds the five Ready, fully reviewed RedCat sessions 12, 18, 24, 26 and 28 Sep with settled calibration, confirmed Target NGC 7000 and confirmed rig `RedCat`. The 30 Sep session reads Needs review with its 48 frames Unreviewed, so the Project doesn't suggest it (J20/P1). `Cold-1` is offline, so 12 Sep reads Offline with 24 last-observed OIII frames. The Ready, reviewed and calibrated other-camera session holds 40 Ha 300 s lights with confirmed Target NGC 7000 and rig `Esprit`.
 - P3: No frame measurement has been computed for any fixture frame.
+- P4: Fixture values for S9a: a variant of the J19 library for the RedCat camera. It holds one dark master of 120 s with the gain, offset and temperature of the 300 s lights, and no 300 s dark master. The lights of the four selected sessions are 300 s.
 
 ## Steps
 
@@ -92,6 +93,13 @@ Project counts those sessions "in project" and its matching suggestions as
 - **Expect (negative):** Apply makes no change if any original it needs is Offline; this Apply needs only the four online originals. It changes no library quality state and creates no folder beside or from the original captures. 12 Sep, 30 Sep and the Esprit session are not held by the Project. No goal reads "in project" above "captured".
 - **Trace:** PRJ-FR-04 (primary), PRJ-FR-07, PRJ-FR-08, PRJ-FR-27, PRJ-FR-31 · VSEL-FR-12, VSEL-FR-14, VSEL-FR-16 · FR-033, FR-034 · D-W94, D-W95, D-W96, D-W100
 
+### S9a — Read the exposure mismatch warning {#S9a}
+
+- **Do:** On the Project's Sessions step, read its warnings.
+- **Expect:** Sessions shows one exposure mismatch warning for subject NGC 7000 on rig `RedCat` for each channel the sessions hold, Ha and OIII. Each names the 300 s light exposure and the 120 s dark exposure.
+- **Expect (negative):** The warnings are no goal and no mixed-equipment warning, and none blocks **Apply…**. They assign no dark, change no pin and change no session's calibration state.
+- **Trace:** PRJ-FR-11 (primary) · PRJ-FR-09 · D-W29, D-W105 · `apps/desktop-ui/src/features/projects/sessions-tab.tsx`, `crates/platevault-core/src/project_progress.rs`
+
 ## Success criteria
 
 - SC1: At S3 the suggestion list holds 5 RedCat and 1 Esprit session; the selection at S6 and S9 is exactly {18, 24, 26, 28 Sep}.
@@ -125,3 +133,6 @@ Project counts those sessions "in project" and its matching suggestions as
 - **Δ5** 2026-10-15 · S1, S2, S3, S4, S5, S6, S7, S8, S9 · behavior-change
   The Project's Sessions step holds user-added sessions in groups by rig and framing, with matching suggestions kept separate. Selecting and adding sessions updates the Project's desired inputs; Apply builds its View from originals, without membership revisions. J21 owns adding sessions and the first Apply; J20/S8 no longer adds any. 30 Sep still needs review, so J21 adds four sessions (166 lights / 13h 50m) and leaves 30 Sep for J22/S10. G4 is dissolved and G6 is new.
   Evidence: D-W78, D-W93 to D-W106 (F4 Project model, owner's answers of 2026-10-14) in PR #1804, FR-033 to FR-035, CAL-FR-09, LIB-FR-17, LIB-FR-20, LIB-FR-23, PRJ-FR-04, PRJ-FR-07 to PRJ-FR-09, PRJ-FR-27, PRJ-FR-31, VSEL-FR-02 to VSEL-FR-09, VSEL-FR-12, VSEL-FR-14, VSEL-FR-16 · by: SpecF4Writer2 (intent-gated)
+- **Δ6** 2026-12-17 · +S9a, +P4 · behavior-change
+  The Project's Sessions step warns when a channel's lights and the only matching darks differ in exposure. The warning blocks nothing.
+  Evidence: PRJ-FR-11, conductor ruling of 2026-12-17 (astro_plan-4d3i1), `crates/platevault-core/src/calibration.rs` `exposure_mismatch` · by: agent (intent-gated)

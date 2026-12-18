@@ -368,8 +368,15 @@ pub fn on_window_event(window: &tauri::Window<Wry>, event: &WindowEvent) {
     }
 }
 
-fn show_window(app: &AppHandle<Wry>) {
-    let Some(window) = app.webview_windows().into_values().next() else {
+/// The window Show brings forward: the launch splash while it is up, so the
+/// hidden library window is never shown before boot-ready (spec 057), then
+/// the library window.
+pub(crate) fn show_window(app: &AppHandle<Wry>) {
+    let Some(window) = app
+        .get_webview_window(crate::library_shell::splash::SPLASH_WINDOW)
+        .or_else(|| app.get_webview_window(crate::library_shell::splash::LIBRARY_WINDOW))
+        .or_else(|| app.webview_windows().into_values().next())
+    else {
         return;
     };
     for result in [window.unminimize(), window.show(), window.set_focus()] {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { admitted, afterHeightKey, currentAfterMark, currentIn, listHeightOf, NO_SELECTION, selectionAfter, stepFrom, type TableHeight } from "./model"
+import { admitted, afterHeightKey, countOf, countsOf, currentAfterMark, currentIn, listHeightOf, NO_SELECTION, selectionAfter, stepFrom, type TableHeight } from "./model"
 
 const IDS = ["a", "b", "c", "d"]
 
@@ -42,12 +42,26 @@ describe("current frame", () => {
 
   it("filters by the frame's label", () => {
     const frames = [
-      { id: "a", label: "picked" as const },
-      { id: "b", label: "rejected" as const },
-      { id: "c", label: "unreviewed" as const },
+      { id: "a", label: "picked" as const, quality: "usable" as const },
+      { id: "b", label: "rejected" as const, quality: "unusable" as const },
+      { id: "c", label: "unreviewed" as const, quality: "unreviewed" as const },
     ]
     expect(admitted(frames, "rejected").map((f) => f.id)).toEqual(["b"])
     expect(admitted(frames, "all")).toHaveLength(3)
+  })
+
+  it("shows a drifted frame under Changed content only, and counts it there (LIB-FR-09)", () => {
+    const frames = [
+      { id: "drifted", label: "unreviewed" as const, quality: { changed_content: { previous: "usable" as const } } },
+      { id: "picked", label: "picked" as const, quality: "usable" as const },
+      { id: "never", label: "unreviewed" as const, quality: "unreviewed" as const },
+    ]
+    const counts = countsOf(frames)
+    expect(counts).toEqual({ all: 3, picked: 1, rejected: 0, unreviewed: 1, changedContent: 1 })
+    for (const [filter, ids] of [["changed_content", ["drifted"]], ["picked", ["picked"]], ["unreviewed", ["never"]], ["rejected", []]] as const) {
+      expect(admitted(frames, filter).map((f) => f.id)).toEqual(ids)
+      expect(countOf(counts, filter)).toBe(ids.length)
+    }
   })
 })
 

@@ -42,6 +42,7 @@
 
 pub(crate) mod files;
 mod plan;
+pub(crate) mod siril;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -69,8 +70,8 @@ use crate::{
     CorrectedValue, EntryEvidence, EntryPlacement, EntrySource, ErrorResponse, ExpectedTree,
     FileIdentity, ForeignFile, ForeignItem, ForeignItemFailure, ForeignItemState, InputKind,
     ItemReason, LibraryError, ManifestEntry, NativePath, PinHealth, PreviousItem,
-    PreviousItemReview, Profile, ReasonCode, Revision, SymlinkCapability, ViewFootprint,
-    ViewManifest, ViewMode, ViewPlanEntry,
+    PreviousItemReview, Profile, ProfileKind, ReasonCode, Revision, SymlinkCapability,
+    ViewFootprint, ViewManifest, ViewMode, ViewPlanEntry,
 };
 
 /// What Apply asks while it runs (PREP-FR-09, PREP-FR-18).
@@ -394,6 +395,22 @@ impl Library {
                 None => ApplyStatus::Stopped { progress, error: None },
             },
         })
+    }
+
+    /// The state of the Project's latest Apply, settled or not, read without
+    /// an operation id so Apply details survives Close and a reload
+    /// (PREP-FR-10). `None` when the Project was never applied.
+    ///
+    /// # Errors
+    /// Catalog errors.
+    pub async fn latest_apply_status(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Option<ApplyStatus>, LibraryError> {
+        match self.catalog().latest_apply_journal(project_id).await? {
+            Some(journal) => self.apply_status(journal.operation_id).await.map(Some),
+            None => Ok(None),
+        }
     }
 
     /// Ask the Apply `operation_id` this process runs to stop where it is
@@ -753,6 +770,8 @@ struct Checked {
     blockers: Vec<ApplyBlocker>,
     plan: Option<Plan>,
     project: Option<PathBuf>,
+    /// Held, included captures the build can't place (VSEL-FR-15).
+    unresolved: Vec<crate::UnresolvedInput>,
     /// `View (previous)/` is absent or holds nothing.
     previous_gone: bool,
     /// The kept files of `View (previous)/` gone from disk (D-W137).
@@ -806,6 +825,7 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
         foreign,
         changed_copies,
         leftovers: inputs.leftovers.clone(),
+        kept_missing: checked.kept_missing,
         dark_keys: plan::dark_keys(&inputs.metadata),
         corrected: corrected_values(
             &inputs.basis,
@@ -816,6 +836,7 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
                 .filter_map(|entry| Some((entry.source, entry.patch.as_ref()?.changes.as_slice()))),
         ),
         blockers: checked.blockers,
+        unresolved: checked.unresolved,
     }
 }
 
@@ -942,9 +963,24 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
             Err(blocker) => blockers.push(blocker),
             Ok((parent, folder)) => {
                 found = folder_blockers(inputs, &folder, &mut blockers);
-                if inputs.basis.mode == ViewMode::Symlinks {
+                // Siril's sets are symlinks in either View mode (PREP-FR-17,
+                // PREP-AC-08): no copy of the View gives Siril its sets.
+                if inputs.basis.mode == ViewMode::Symlinks || for_siril(inputs) {
                     if let Some(blocker) = symlink_blocker(&parent, (os.symlinks)(&parent)) {
                         blockers.push(blocker);
+                    }
+                }
+                if for_siril(inputs) {
+                    let sets = plan::siril_sets(
+                        &inputs.basis,
+                        &inputs.metadata,
+                        inputs.installed.as_ref(),
+                    )
+                    .unwrap_or_default();
+                    if let Some(path) = siril::occupied(&folder, &sets) {
+                        blockers.push(ApplyBlocker::ProjectFolderOccupied {
+                            path: NativePath::from_path(&path),
+                        });
                     }
                 }
                 project = Some(folder);
@@ -957,7 +993,9 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
         .filter(|location| inventory::validate_location_root(location).is_ok())
         .map(|location| location.id)
         .collect();
-    let chosen = choose_copies(inputs, &online, &mut blockers);
+    let mut unresolved: Vec<crate::UnresolvedInput> = Vec::new();
+    unresolved_gone(inputs, &mut unresolved, &mut blockers);
+    let chosen = choose_copies(inputs, &online, &mut blockers, &mut unresolved);
     pin_health(inputs, &online, &mut blockers);
     let mut plan = match plan::plan(&PlanInput {
         basis: &inputs.basis,
@@ -965,6 +1003,7 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
         sources: &inputs.sources,
         names: &inputs.names,
         chosen: &chosen,
+        installed: inputs.installed.as_ref(),
     }) {
         Ok(plan) => Some(plan),
         Err(blocker) => {
@@ -981,6 +1020,7 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
         blockers,
         plan,
         project,
+        unresolved,
         previous_gone: found.previous_gone,
         kept_missing: found.kept_missing,
         foreign: found.foreign,
@@ -1053,6 +1093,12 @@ fn location(parent: &NativePath, name: &str) -> Result<(PathBuf, PathBuf), Apply
     let folder =
         layout::project_folder(&path, name).map_err(|error| unavailable(error.to_string()))?;
     Ok((path, folder))
+}
+
+/// Whether the Project's View opens in Siril, whose working sets Apply
+/// installs in `Processing/Siril/` (PREP-FR-17).
+fn for_siril(inputs: &ApplyInputs) -> bool {
+    inputs.profile.as_ref().is_some_and(|profile| profile.kind == ProfileKind::Siril)
 }
 
 /// The blocker a Symlinks View meets in `parent`, by what the probe found
@@ -1185,6 +1231,37 @@ fn kept_missing(inputs: &ApplyInputs, folder: &Path) -> Vec<NativePath> {
         .collect()
 }
 
+/// A held capture whose every copy is Trashed or retired reads as not
+/// placed; naming it and refusing keeps it from vanishing (VSEL-FR-15).
+fn unresolved_gone(
+    inputs: &ApplyInputs,
+    unresolved: &mut Vec<crate::UnresolvedInput>,
+    blockers: &mut Vec<ApplyBlocker>,
+) {
+    for gone in &inputs.unresolved {
+        unresolved.push(gone.clone());
+        blockers.push(ApplyBlocker::OriginalChanged {
+            path: gone.path.clone(),
+            detail: match gone.reason {
+                crate::UnresolvedReason::Trashed => "is in the Trash".into(),
+                _ => "is retired".into(),
+            },
+        });
+    }
+}
+
+/// An original's fingerprint, once it is known to open for reading: one
+/// no-follow handle gives both, so a swap of the path in between can't make
+/// them describe two files. A file the user can't read is refused here, with
+/// the real error, not at the build. `recorded` is the volume its basis
+/// recorded the file on.
+fn probe_original(
+    path: &Path,
+    recorded: &crate::VolumeIdentity,
+) -> Result<crate::ObservationFingerprint, crate::LibraryError> {
+    inventory::probe_readable_fingerprint(path, Some(recorded))
+}
+
 /// The copy each included capture places: its first copy on an online
 /// location, which must still be the file its basis recorded. A capture with
 /// no online copy is offline (VSEL-AC-31).
@@ -1192,16 +1269,20 @@ fn choose_copies(
     inputs: &ApplyInputs,
     online: &BTreeSet<Uuid>,
     blockers: &mut Vec<ApplyBlocker>,
+    unresolved: &mut Vec<crate::UnresolvedInput>,
 ) -> BTreeMap<Uuid, Uuid> {
     let mut chosen = BTreeMap::new();
-    let captures = inputs
-        .basis
-        .groups
-        .iter()
-        .flat_map(|group| &group.sessions)
-        .flat_map(|session| &session.captures)
-        .filter(|capture| capture.included);
-    for capture in captures {
+    let held = inputs.basis.groups.iter().flat_map(|group| &group.sessions).flat_map(|session| {
+        session.captures.iter().map(move |capture| (session.session_id, capture))
+    });
+    // A session whose calibration isn't settled is outside the basis; its
+    // captures are still checked, so a lost file is named without first
+    // settling the calibration.
+    let unsettled = inputs.unsettled_captures.iter().flat_map(|(session_id, captures)| {
+        captures.iter().map(move |capture| (*session_id, capture))
+    });
+    let captures = held.chain(unsettled).filter(|(_, capture)| capture.included);
+    for (session_id, capture) in captures {
         let mut first_offline = None;
         let mut placed = false;
         for copy in &capture.copies {
@@ -1211,7 +1292,15 @@ fn choose_copies(
                 continue;
             }
             let Ok(path) = source.path.to_path_buf() else { continue };
-            match inventory::probe_fingerprint(&path) {
+            let mut unavailable = |reason| {
+                unresolved.push(crate::UnresolvedInput {
+                    session_id,
+                    capture_key: capture.capture_key,
+                    path: source.path.clone(),
+                    reason,
+                });
+            };
+            match probe_original(&path, &copy.fingerprint.identity.volume) {
                 Ok(now) if files::same_file(&now, &copy.fingerprint) => {}
                 Ok(_) => blockers.push(ApplyBlocker::OriginalChanged {
                     path: source.path.clone(),
@@ -1219,6 +1308,11 @@ fn choose_copies(
                 }),
                 Err(error) => {
                     tracing::warn!(path = %path.display(), %error, "an original can't be read");
+                    unavailable(if error.code() == crate::LibraryErrorCode::NotFound {
+                        crate::UnresolvedReason::Missing
+                    } else {
+                        crate::UnresolvedReason::Unreadable
+                    });
                     blockers.push(ApplyBlocker::OriginalChanged {
                         path: source.path.clone(),
                         detail: "can't be read".into(),
@@ -1230,6 +1324,12 @@ fn choose_copies(
             break;
         }
         if let (false, Some(source)) = (placed, first_offline) {
+            unresolved.push(crate::UnresolvedInput {
+                session_id,
+                capture_key: capture.capture_key,
+                path: source.path.clone(),
+                reason: crate::UnresolvedReason::Offline,
+            });
             blockers.push(ApplyBlocker::OriginalOffline {
                 path: source.path.clone(),
                 location_id: source.location_id,
@@ -2016,7 +2116,12 @@ impl Run<'_> {
             return Ok((aside, false));
         }
         let held = NativePath::from_path(view);
-        self.library.catalog().record_apply_wait(self.journal.operation_id, &held).await?;
+        let folder = view.to_path_buf();
+        let holder = blocking(move || Ok(files::holder_of(&folder))).await?;
+        self.library
+            .catalog()
+            .record_apply_wait(self.journal.operation_id, &held, holder.as_deref())
+            .await?;
         self.control.waiting(Some(view));
         let aside =
             files::wait_aside(self.os.rename, self.os.poll, view, previous, self.control).await;
@@ -2335,12 +2440,14 @@ impl Run<'_> {
                 return Ok(report);
             }
         }
-        let delivered = inputs
+        let applied = inputs
             .installed
             .as_ref()
-            .filter(|manifest| manifest.generation == self.journal.generation)
-            .map(Delivered::of)
-            .unwrap_or_default();
+            .filter(|manifest| manifest.generation == self.journal.generation);
+        if let Some(manifest) = applied.filter(|_| for_siril(&inputs)) {
+            self.install_siril(&inputs, manifest).await?;
+        }
+        let delivered = applied.map(Delivered::of).unwrap_or_default();
         let Some(old) = inputs.previous.clone() else {
             let report = self.report(Some(ApplyOutcome::Applied), foreign, Vec::new(), delivered);
             catalog.settle_apply(&self.journal, &[], true, &report).await?;
@@ -2359,6 +2466,32 @@ impl Run<'_> {
             self.report(Some(ApplyOutcome::Applied), foreign, retired.leftovers, delivered);
         catalog.settle_apply(&self.journal, &report.leftovers, retired.gone, &report).await?;
         Ok(report)
+    }
+}
+
+impl Run<'_> {
+    /// Link Siril's working sets to the installed View (PREP-FR-17,
+    /// PREP-AC-37), only to files the View holds.
+    async fn install_siril(
+        &self,
+        inputs: &ApplyInputs,
+        manifest: &ViewManifest,
+    ) -> Result<(), LibraryError> {
+        // The build laid its darks out over the View it replaced, now the
+        // previous one; the same input gives the same folders and links.
+        let sets = plan::siril_sets(&inputs.basis, &inputs.metadata, inputs.previous.as_ref())
+            .map_err(|blocker| refusal(&[blocker]))?;
+        let view: Vec<(PathBuf, crate::EntrySource)> = manifest
+            .entries
+            .iter()
+            .filter_map(|entry| Some((entry.path.to_path_buf().ok()?, entry.source)))
+            .collect();
+        let project = self.project.clone();
+        blocking(move || {
+            Ok(siril::install(&project, &sets, &view)
+                .map_err(|(path, error)| LibraryError::from_io(&path, &error)))
+        })
+        .await?
     }
 }
 
@@ -2684,6 +2817,7 @@ mod tests {
             basis: ProjectBasis { mode, keywords: GroupKeywords::default(), groups: Vec::new() },
             basis_digest: String::new(),
             unsettled: Vec::new(),
+            unsettled_captures: Vec::new(),
             not_ready: Vec::new(),
             metadata: BTreeMap::new(),
             corrected: BTreeMap::new(),
@@ -2697,6 +2831,7 @@ mod tests {
             profile: None,
             failed_building: None,
             installed_view: None,
+            unresolved: Vec::new(),
         }
     }
 
@@ -2731,6 +2866,46 @@ mod tests {
         assert_eq!(error.code().as_str(), "links_unsupported");
         assert_eq!(error.response(None, None).scope, Some(parent));
         assert_eq!(check(&inputs(temp.path(), ViewMode::Copies), os).blockers, Vec::new());
+    }
+
+    /// A Siril profile whose input behaviour is unknown.
+    fn siril() -> Profile {
+        Profile { kind: ProfileKind::Siril, ..profile(InputBehavior::Unknown, false) }
+    }
+
+    /// PREP-FR-17, PREP-AC-03/08: Siril's sets are symlinks in either View
+    /// mode, so a Siril Project in Copies mode is refused wherever symlinks
+    /// can't be made, with the same blocker a Symlinks Project meets.
+    #[test]
+    fn a_siril_project_in_copies_mode_needs_symlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        let copies =
+            || ApplyInputs { profile: Some(siril()), ..inputs(temp.path(), ViewMode::Copies) };
+        let off = Os { symlinks: developer_mode_off, ..Os::SYSTEM };
+        assert_eq!(check(&copies(), off).blockers, [ApplyBlocker::SymlinksUnavailable]);
+        let none = Os { symlinks: no_links, ..Os::SYSTEM };
+        assert_eq!(
+            check(&copies(), none).blockers,
+            [ApplyBlocker::LinksUnsupported { path: NativePath::from_path(temp.path()) }]
+        );
+        let able = Os { symlinks: links_available, ..Os::SYSTEM };
+        assert_eq!(check(&copies(), able).blockers, Vec::new());
+    }
+
+    /// A folder in `Processing/Siril/` where a set's link goes refuses
+    /// Apply naming it; Apply never replaces what it didn't make.
+    #[test]
+    fn a_siril_folder_apply_didnt_make_refuses_apply() {
+        let temp = tempfile::tempdir().unwrap();
+        let inputs =
+            ApplyInputs { profile: Some(siril()), ..inputs(temp.path(), ViewMode::Copies) };
+        let siril_root = siril::root(&project_folder(&inputs).unwrap());
+        fs::create_dir_all(siril_root.parent().unwrap()).unwrap();
+        fs::write(&siril_root, b"not a folder").unwrap();
+        let os = Os { symlinks: links_available, ..Os::SYSTEM };
+        assert!(check(&inputs, os).blockers.contains(&ApplyBlocker::ProjectFolderOccupied {
+            path: NativePath::from_path(&siril_root),
+        }));
     }
 
     /// A blocker's wire tag is its refusal's code, so the sheet words the

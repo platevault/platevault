@@ -146,13 +146,37 @@ fn criteria(moon: MoonCriterion) -> PlanCriteria {
     }
 }
 
-/// Store `criteria` as Home's criteria, the one source the Targets list reads.
-/// Home stores no flat Moon rule (the library's band curves grade the Moon),
-/// so a flat rule here is dropped before the save, which refuses one.
+/// Store `criteria`'s scalar fields as the library criteria, the default every
+/// Targets list read plans under. The library stores no flat Moon rule (its
+/// band curves grade the Moon), so the flat rule is not stored.
 async fn store_criteria(library: &Library, criteria: PlanCriteria) {
-    let current = library.home_criteria().await.unwrap().revision;
-    let home = PlanCriteria { moon: MoonCriterion::None, ..criteria };
-    library.save_home_criteria(current, &home).await.unwrap();
+    let catalog = library.catalog();
+    let current = catalog.library_plan_criteria().await.unwrap();
+    let values = PlanCriteriaValues { moon: current.criteria.moon, ..values_of(&criteria) };
+    catalog.save_library_plan_criteria(current.revision, &values).await.unwrap();
+}
+
+/// A flat criteria's scalar fields as library values, with the seed's curves.
+fn values_of(criteria: &PlanCriteria) -> PlanCriteriaValues {
+    PlanCriteriaValues {
+        min_altitude_deg: criteria.min_altitude_deg,
+        darkness: criteria.darkness,
+        moon: PlanCriteriaValues::SEED.moon,
+        min_duration_minutes: criteria.min_duration_minutes,
+    }
+}
+
+/// The library criteria's Moon curves, which grade every band (D-W175).
+async fn library_moon(library: &Library) -> MoonAvoidance {
+    library.catalog().library_plan_criteria().await.unwrap().criteria.moon
+}
+
+/// Save `moon` as the library criteria's Moon curves.
+async fn save_moon(library: &Library, moon: &MoonAvoidance) {
+    let catalog = library.catalog();
+    let mut saved = catalog.library_plan_criteria().await.unwrap();
+    saved.criteria.moon = *moon;
+    catalog.save_library_plan_criteria(saved.revision, &saved.criteria).await.unwrap();
 }
 
 fn query(show: TargetsShow, site: Option<Uuid>, night: Date) -> TargetsQuery {
@@ -432,28 +456,39 @@ async fn edited_criteria_plan_at_the_chosen_darkness_without_saving() {
     library.set_favourite(m31.id, true).await.unwrap();
 
     let mut request = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 10));
-    let civil = PlanCriteria { darkness: Darkness::Civil, min_duration_minutes: 1, ..stored };
+    let civil = PlanCriteriaValues {
+        darkness: Darkness::Civil,
+        min_duration_minutes: 1,
+        ..values_of(&stored)
+    };
     request.criteria = Some(civil);
     let page = library.target_rows(&request).await.unwrap();
-    assert_eq!(page.basis.as_ref().unwrap().criteria, civil, "planned under the edited criteria");
-    assert_eq!(page.stored_criteria, Some(stored));
+    assert_eq!(page.criteria.values, civil, "planned under the edited criteria");
+    assert_eq!(page.criteria.sources.darkness, CriteriaSource::Request);
+    assert_eq!(page.criteria.sources.min_altitude_deg, CriteriaSource::Library);
     let civil_minutes = row(&page, m31.id).img_time_minutes.unwrap();
 
-    let astronomical = PlanCriteria { darkness: Darkness::Astronomical, ..civil };
+    let astronomical = PlanCriteriaValues { darkness: Darkness::Astronomical, ..civil };
     request.criteria = Some(astronomical);
     let page = library.target_rows(&request).await.unwrap();
     let dark_minutes = row(&page, m31.id).img_time_minutes.unwrap();
     assert!(dark_minutes < civil_minutes, "astronomical {dark_minutes} < civil {civil_minutes}");
 
-    request.criteria = Some(PlanCriteria { min_duration_minutes: civil_minutes, ..astronomical });
+    request.criteria =
+        Some(PlanCriteriaValues { min_duration_minutes: civil_minutes, ..astronomical });
     assert_eq!(
         library.target_rows(&request).await.unwrap().total,
         0,
         "short of the minimum at astronomical"
     );
-    request.criteria = Some(PlanCriteria { min_duration_minutes: civil_minutes, ..civil });
+    request.criteria = Some(PlanCriteriaValues { min_duration_minutes: civil_minutes, ..civil });
     assert_eq!(library.target_rows(&request).await.unwrap().total, 1, "enough at civil");
-    assert_eq!(library.home_criteria().await.unwrap().criteria, Some(stored), "nothing saved");
+    let after = library
+        .target_rows(&query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 10)))
+        .await
+        .unwrap();
+    assert_eq!(after.criteria.values, values_of(&stored), "nothing saved");
+    assert_eq!(after.criteria.sources, CriteriaSources::all(CriteriaSource::Library));
 }
 
 /// PLAN-TGT-FR-15: Suitable filters keep the rows where a chosen band is good
@@ -469,14 +504,14 @@ async fn suitable_filters_keep_suited_rows_by_clear_time() {
     mine(&library, "Unplaced", None).await;
     store_criteria(&library, criteria(MoonCriterion::None)).await;
     // Under a curve asking 180° no band suits; one asking nothing suits.
-    let mut settings = library.workflow_settings().await.unwrap().settings;
+    let mut moon = library_moon(&library).await;
     let never = MoonAvoidanceCurve { distance_deg: 180.0, width_days: 30.0 };
     for band in [Band::L, Band::R, Band::G, Band::B, Band::Ha, Band::Sii] {
-        settings.moon_avoidance.set(band, never);
+        moon.set(band, never);
     }
     let always = MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 };
-    settings.moon_avoidance.set(Band::Oiii, always);
-    library.save_workflow_settings(0, &settings).await.unwrap();
+    moon.set(Band::Oiii, always);
+    save_moon(&library, &moon).await;
 
     let mut request = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25));
     let all = library.target_rows(&request).await.unwrap();
@@ -573,8 +608,8 @@ fn serve_tap(basic: &'static str, ident: &'static str) -> String {
 #[tokio::test]
 async fn search_is_read_only_and_result_action_uses_current_membership() {
     let endpoint = serve_tap(
-        "oid\tmain_id\tra\tdec\totype_txt\tV\n\
-         9001\t\"PVQ  Nebula\"\t300.0\t40.0\t\"HII\"\t12.0\n",
+        "oid\tmain_id\tra\tdec\totype_txt\tV\tgaldim_majaxis\tgaldim_minaxis\tgaldim_angle\n\
+         9001\t\"PVQ  Nebula\"\t300.0\t40.0\t\"HII\"\t12.0\t\t\t\n",
         "id\n\"PVQ  Nebula\"\n",
     );
     let temp = tempfile::tempdir().unwrap();
@@ -752,15 +787,20 @@ async fn plan_area(
     night: Date,
     criteria: PlanCriteria,
 ) -> WindowSet {
-    let query = WindowQuery {
-        target_id: target,
-        site_id: site,
-        first_night: night,
-        nights: 1,
-        criteria,
-        moon_curves: None,
-    };
-    library.compute_windows(&query).await.unwrap()
+    let query = one_night(target, site, night);
+    fixed_windows(library, &query, &criteria).await
+}
+
+/// `query`'s windows under one flat Moon criterion every night: the
+/// fixed-criterion calculator, which no command exposes.
+async fn fixed_windows(
+    library: &Library,
+    query: &WindowQuery,
+    criteria: &PlanCriteria,
+) -> WindowSet {
+    let target = library.catalog().target(query.target_id).await.unwrap();
+    let site = library.catalog().site(query.site_id).await.unwrap();
+    planning::compute_windows_fixed(&target, &site, query, criteria).unwrap()
 }
 
 /// PLAN-TGT-AC-06, PLAN-TGT-FR-05: an Img time of zero names altitude, the
@@ -775,7 +815,7 @@ async fn img_time_zero_names_altitude_moon_or_darkness() {
     let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
     let southern = mine(&library, "Southern", Some((84.0, -69.0))).await.candidate.id;
     store_criteria(&library, criteria(MoonCriterion::None)).await;
-    let avoidance = library.workflow_settings().await.unwrap().settings.moon_avoidance;
+    let avoidance = library_moon(&library).await;
 
     // A moonless autumn night: Andromeda is up, the southern Target never clears 30°.
     let night = date!(2026 - 10 - 10);
@@ -828,7 +868,8 @@ async fn img_time_zero_names_altitude_moon_or_darkness() {
         let criteria = PlanCriteria { moon: MoonCriterion::None, ..criteria };
         let page =
             library.target_rows(&query(TargetsShow::MyTargets, Some(site), night)).await.unwrap();
-        assert_eq!(page.basis.as_ref().unwrap().criteria, criteria, "the stored criteria");
+        assert_eq!(page.criteria.values.min_altitude_deg, criteria.min_altitude_deg);
+        assert_eq!(page.criteria.values.darkness, criteria.darkness);
         for id in [andromeda, southern] {
             let windows = plan_area(&library, id, site, night, criteria).await;
             let listed = row(&page, id);
@@ -867,12 +908,12 @@ async fn page_carries_per_band_required_separation_and_moon_age() {
     let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
     mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await;
     store_criteria(&library, criteria(MoonCriterion::None)).await;
-    let mut settings = library.workflow_settings().await.unwrap().settings;
+    let mut moon = library_moon(&library).await;
     let ha = MoonAvoidanceCurve { distance_deg: 30.0, width_days: 7.0 };
     let lum = MoonAvoidanceCurve { distance_deg: 90.0, width_days: 7.0 };
-    settings.moon_avoidance.set(Band::Ha, ha);
-    settings.moon_avoidance.set(Band::L, lum);
-    library.save_workflow_settings(0, &settings).await.unwrap();
+    moon.set(Band::Ha, ha);
+    moon.set(Band::L, lum);
+    save_moon(&library, &moon).await;
     let full = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25));
     let page = library.target_rows(&full).await.unwrap();
     let age = page.moon.as_ref().unwrap().age_days;
@@ -889,9 +930,93 @@ async fn page_carries_per_band_required_separation_and_moon_age() {
     assert!(new_age > 10.0, "new Moon age {new_age}");
 }
 
+/// astro_plan-9vpwc: the page's required separations and its band grades take
+/// the saved library Moon curves, as Tonight does: a library save moves them
+/// and leaves the workflow settings as they were.
+#[tokio::test]
+async fn page_takes_the_saved_library_moon_curves() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
+    let before = library.workflow_settings().await.unwrap();
+    let catalog = library.catalog();
+    let saved = catalog.library_plan_criteria().await.unwrap();
+    let mut values = saved.criteria;
+    let ha = MoonAvoidanceCurve { distance_deg: 177.0, width_days: 7.0 };
+    values.moon.set(Band::Ha, ha);
+    catalog.save_library_plan_criteria(saved.revision, &values).await.unwrap();
+    assert_eq!(library.workflow_settings().await.unwrap(), before);
+    let full = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25));
+    let page = library.target_rows(&full).await.unwrap();
+    let age = page.moon.as_ref().unwrap().age_days;
+    let required =
+        page.band_separations.iter().find(|s| s.band == Band::Ha).unwrap().required_separation_deg;
+    assert!((required - ha.min_separation_deg(age)).abs() < 1e-9, "Ha required {required}");
+    assert!((required - 176.32).abs() < 0.01, "Ha required {required}");
+    // 176° from a full Moon that is up all night leaves Ha no window.
+    let ha_state = row(&page, andromeda).bands.iter().find(|s| s.band == Band::Ha).unwrap();
+    assert_eq!((ha_state.grade, ha_state.clear_minutes), (BandGrade::Poor, 0));
+}
+
+/// astro_plan-9vpwc: a Project's list row and the Target page opened from it
+/// grade one band the same, under the Project's Moon curve over the library's.
+#[tokio::test]
+async fn list_and_detail_grade_alike_under_a_project_moon_curve() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
+    let esprit = rig(&library).await;
+    let ha = RigFilter {
+        id: Uuid::new_v4(),
+        name: "Ha".into(),
+        match_values: vec!["Ha".into()],
+        bands: vec![Band::Ha],
+    };
+    library.save_rig_filters(esprit, &[ha], 0).await.unwrap();
+    let catalog = library.catalog();
+    let saved = catalog.library_plan_criteria().await.unwrap();
+    let mut values = saved.criteria;
+    values.moon.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
+    catalog.save_library_plan_criteria(saved.revision, &values).await.unwrap();
+    let project = catalog
+        .create_project(&ProjectInput {
+            name: "Galaxies".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: andromeda, name: None }],
+            rig_ids: vec![esprit],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let over = PlanCriteriaOverride {
+        moon: MoonAvoidanceOverride {
+            ha: Some(MoonAvoidanceCurve { distance_deg: 177.0, width_days: 7.0 }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    catalog.save_project_plan_criteria(project.id, 0, &over).await.unwrap();
+    let mut list = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25));
+    list.rigs = RigSelection::Project { project_id: project.id };
+    list.project_id = Some(project.id);
+    let page = library.target_rows(&list).await.unwrap();
+    let detail = library.targets_get(andromeda, &list).await.unwrap();
+    let band = |row: &TargetRow| {
+        let s = row.bands.iter().find(|s| s.band == Band::Ha).unwrap();
+        (s.grade, s.clear_minutes)
+    };
+    let listed = band(row(&page, andromeda));
+    assert_eq!(listed, (BandGrade::Poor, 0), "the Project curve applies in the list");
+    assert_eq!(band(&detail.row), listed, "the detail grades as the list does");
+}
+
 /// PLAN-FR-02, PLAN-TGT-FR-06 (D-W88): each band of the Filters strip is
 /// graded under its own saved Moon-avoidance curve, saved through the
-/// library's revision-checked workflow settings.
+/// library's revision-checked planning criteria (D-W175).
 #[tokio::test]
 async fn bands_are_graded_under_the_saved_moon_avoidance_curves() {
     let temp = tempfile::tempdir().unwrap();
@@ -916,28 +1041,29 @@ async fn bands_are_graded_under_the_saved_moon_avoidance_curves() {
         row.bands.iter().filter(|state| state.suits()).map(|state| state.band).collect()
     };
 
-    let record = library.workflow_settings().await.unwrap();
-    assert_eq!((record.settings.clone(), record.revision), (WorkflowSettings::default(), 0));
-    let mut settings = record.settings;
+    let catalog = library.catalog();
+    let record = catalog.library_plan_criteria().await.unwrap();
+    assert_eq!(record.criteria.moon, MoonAvoidance::default());
+    let read = record.revision;
+    let mut values = record.criteria;
     let never = MoonAvoidanceCurve { distance_deg: 180.0, width_days: 30.0 };
     for band in [Band::L, Band::R, Band::G, Band::B, Band::Sii, Band::Oiii] {
-        settings.moon_avoidance.set(band, never);
+        values.moon.set(band, never);
     }
-    settings
-        .moon_avoidance
-        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
-    let saved = library.save_workflow_settings(0, &settings).await.unwrap();
-    assert_eq!((saved.settings.clone(), saved.revision), (settings.clone(), 1));
+    values.moon.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
+    let saved = catalog.save_library_plan_criteria(read, &values).await.unwrap();
+    assert_eq!((saved.criteria, saved.revision), (values, read + 1));
     assert_eq!(suited(&library.target_rows(&full).await.unwrap()), [Band::Ha]);
 
-    settings.moon_avoidance.set(Band::Ha, never);
-    settings
-        .moon_avoidance
-        .set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
-    let stale = library.save_workflow_settings(0, &settings).await.unwrap_err();
-    assert!(matches!(stale, LibraryError::Conflict { current: 1, .. }), "{stale:?}");
+    values.moon.set(Band::Ha, never);
+    values.moon.set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
+    let stale = catalog.save_library_plan_criteria(read, &values).await.unwrap_err();
+    assert!(
+        matches!(stale, LibraryError::Conflict { current, .. } if current == saved.revision),
+        "{stale:?}"
+    );
     assert_eq!(suited(&library.target_rows(&full).await.unwrap()), [Band::Ha], "stale: unchanged");
-    library.save_workflow_settings(1, &settings).await.unwrap();
+    catalog.save_library_plan_criteria(saved.revision, &values).await.unwrap();
     assert_eq!(suited(&library.target_rows(&full).await.unwrap()), [Band::Oiii]);
 }
 
@@ -955,7 +1081,7 @@ async fn band_grades_and_clear_minutes_follow_the_plan_area_under_each_curve() {
     let pleiades = mine(&library, "Pleiades", Some((56.75, 24.116_667))).await.candidate.id;
     let stored = criteria(MoonCriterion::MinSeparation { min_separation_deg: 20.0 });
     store_criteria(&library, stored).await;
-    let avoidance = library.workflow_settings().await.unwrap().settings.moon_avoidance;
+    let avoidance = library_moon(&library).await;
     let site_record = library.catalog().site(backyard).await.unwrap();
     let mut grades = Vec::new();
     for night in [date!(2026 - 10 - 10), date!(2026 - 10 - 18), date!(2026 - 10 - 25)] {
@@ -1075,7 +1201,7 @@ async fn without_a_site_rows_list_with_planning_unavailable() {
     store_criteria(&library, criteria(MoonCriterion::None)).await;
     let page = library.target_rows(&request).await.unwrap();
     assert_eq!(page.planning_unavailable, None);
-    assert_eq!(page.basis.as_ref().unwrap().criteria, criteria(MoonCriterion::None));
+    assert_eq!(page.criteria.values, values_of(&criteria(MoonCriterion::None)));
     assert!(row(&page, andromeda).img_time_minutes.is_some());
 }
 
@@ -1120,6 +1246,36 @@ async fn unknown_sorts_last() {
     request.sort = Some(TargetsSort { column: TargetsColumn::MaxAlt, descending: false });
     let page = library.target_rows(&request).await.unwrap();
     assert_eq!(page.rows.iter().map(|row| row.target.id).collect::<Vec<_>>(), [low, high, unknown]);
+}
+
+/// PLAN-TGT-FR-04: Favourite sorts like every column; favourites first when
+/// descending, ties by Designation.
+#[tokio::test]
+async fn favourite_column_sorts_both_ways() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let m31 = seed(&library, "M 31").await;
+    let ic1396 = seed(&library, "IC 1396").await;
+    library.catalog().record_seed_target(&m31).await.unwrap();
+    library.catalog().set_favourite(m31.id, true).await.unwrap();
+    library.catalog().record_seed_target(&ic1396).await.unwrap();
+    library
+        .catalog()
+        .create_project(&ProjectInput {
+            name: "Summer nebulae".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: ic1396.id, name: None }],
+            rig_ids: vec![rig(&library).await],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let mut request = query(TargetsShow::MyTargets, None, date!(2026 - 10 - 10));
+    for (descending, expected) in [(true, ["M 31", "IC 1396"]), (false, ["IC 1396", "M 31"])] {
+        request.sort = Some(TargetsSort { column: TargetsColumn::Favourite, descending });
+        let page = library.target_rows(&request).await.unwrap();
+        assert_eq!(designations(&page), expected, "descending={descending}");
+    }
 }
 
 /// PLAN-TGT-AC-15: with no saved planning site the planning columns read "-"
@@ -1310,19 +1466,16 @@ async fn plan_area_windows_and_img_time_take_the_band_curves() {
     let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
     let pleiades = mine(&library, "Pleiades", Some((56.75, 24.116_667))).await.candidate.id;
     store_criteria(&library, criteria(MoonCriterion::None)).await;
-    let mut settings = library.workflow_settings().await.unwrap().settings;
+    let mut moon = library_moon(&library).await;
     for band in [Band::L, Band::R, Band::G, Band::B, Band::Sii, Band::Oiii] {
-        settings
-            .moon_avoidance
-            .set(band, MoonAvoidanceCurve { distance_deg: 140.0, width_days: 7.0 });
+        moon.set(band, MoonAvoidanceCurve { distance_deg: 140.0, width_days: 7.0 });
     }
-    settings
-        .moon_avoidance
-        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 60.0, width_days: 4.0 });
-    library.save_workflow_settings(0, &settings).await.unwrap();
+    moon.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 60.0, width_days: 4.0 });
+    save_moon(&library, &moon).await;
     let first = date!(2026 - 10 - 20);
-    let page = library.target_rows(&query(TargetsShow::MyTargets, Some(backyard), first)).await;
-    let basis = page.unwrap().basis.unwrap();
+    let page =
+        library.target_rows(&query(TargetsShow::MyTargets, Some(backyard), first)).await.unwrap();
+    let basis = page.basis.unwrap();
     let mut limited = false;
     for id in [andromeda, pleiades] {
         let request = WindowQuery {
@@ -1330,12 +1483,14 @@ async fn plan_area_windows_and_img_time_take_the_band_curves() {
             site_id: backyard,
             first_night: basis.night,
             nights: 7,
-            criteria: basis.criteria,
+            criteria: None,
+            project_id: None,
             moon_curves: Some(RigSelection::None),
         };
         let windows = library.compute_windows(&request).await.unwrap();
         let stored =
-            library.compute_windows(&WindowQuery { moon_curves: None, ..request }).await.unwrap();
+            fixed_windows(&library, &request, &page.criteria.values.with_moon(MoonCriterion::None))
+                .await;
         assert_eq!(windows.nights.len(), 7);
         for (night, unlimited) in windows.nights.iter().zip(&stored.nights) {
             let total: u32 = night.windows.iter().map(|window| window.duration_minutes).sum();
@@ -1365,11 +1520,9 @@ async fn moon_presets_read_the_band_curve_windows() {
     let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
     let stored = criteria(MoonCriterion::BelowHorizon);
     store_criteria(&library, stored).await;
-    let mut settings = library.workflow_settings().await.unwrap().settings;
-    settings
-        .moon_avoidance
-        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
-    library.save_workflow_settings(0, &settings).await.unwrap();
+    let mut moon = library_moon(&library).await;
+    moon.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
+    save_moon(&library, &moon).await;
     let mut found = false;
     for night in [date!(2026 - 10 - 24), date!(2026 - 10 - 25), date!(2026 - 10 - 26)] {
         // Visible only while the Moon is up: no window with the Moon below
@@ -1426,24 +1579,23 @@ async fn moon_up_andromeda(database: &Path) -> (Arc<Library>, Uuid, Uuid, PlanCr
     let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
     let stored = criteria(MoonCriterion::BelowHorizon);
     store_criteria(&library, stored).await;
-    let mut settings = library.workflow_settings().await.unwrap().settings;
-    settings
-        .moon_avoidance
-        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
-    library.save_workflow_settings(0, &settings).await.unwrap();
+    let mut moon = library_moon(&library).await;
+    moon.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
+    save_moon(&library, &moon).await;
     (library, backyard, andromeda, stored)
 }
 
 const MOON_UP_NIGHTS: [Date; 3] =
     [date!(2026 - 10 - 24), date!(2026 - 10 - 25), date!(2026 - 10 - 26)];
 
-fn one_night(target: Uuid, site: Uuid, night: Date, criteria: PlanCriteria) -> WindowQuery {
+fn one_night(target: Uuid, site: Uuid, night: Date) -> WindowQuery {
     WindowQuery {
         target_id: target,
         site_id: site,
         first_night: night,
         nights: 1,
-        criteria,
+        criteria: None,
+        project_id: None,
         moon_curves: None,
     }
 }
@@ -1460,8 +1612,8 @@ async fn tonight_takes_the_no_rig_plan_area_windows() {
     library.set_default_site(Some(backyard), settings).await.unwrap();
     let mut found = false;
     for night in MOON_UP_NIGHTS {
-        let query = one_night(andromeda, backyard, night, stored);
-        let below = library.compute_windows(&query).await.unwrap();
+        let query = one_night(andromeda, backyard, night);
+        let below = fixed_windows(&library, &query, &stored).await;
         let plan = WindowQuery { moon_curves: Some(RigSelection::None), ..query };
         let plan = library.compute_windows(&plan).await.unwrap();
         let best = plan.windows().max_by(|first, second| {
@@ -1514,14 +1666,15 @@ async fn project_subject_windows_take_the_project_band_curves() {
                 site_id: Some(backyard),
                 first_night: night,
                 nights: 1,
-                criteria: stored,
+                criteria: None,
             })
             .await
             .unwrap();
-        let query = one_night(andromeda, backyard, night, stored);
-        let below = library.compute_windows(&query).await.unwrap();
+        let query = one_night(andromeda, backyard, night);
+        let below = fixed_windows(&library, &query, &stored).await;
         let rigs = RigSelection::Project { project_id: project.id };
-        let target_page = WindowQuery { moon_curves: Some(rigs), ..query };
+        let target_page =
+            WindowQuery { moon_curves: Some(rigs), project_id: Some(project.id), ..query };
         let target_page = library.compute_windows(&target_page).await.unwrap();
         assert_eq!(planning.subjects[0].windows.as_ref(), Some(&target_page), "{night}");
         found |= below.windows().next().is_none() && target_page.windows().next().is_some();
@@ -1539,8 +1692,8 @@ async fn calendar_export_states_the_band_curve_it_planned_under() {
         moon_up_andromeda(&temp.path().join("library.sqlite")).await;
     let mut found = false;
     for night in MOON_UP_NIGHTS {
-        let query = one_night(andromeda, backyard, night, stored);
-        let below = library.compute_windows(&query).await.unwrap();
+        let query = one_night(andromeda, backyard, night);
+        let below = fixed_windows(&library, &query, &stored).await;
         let query = WindowQuery { moon_curves: Some(RigSelection::None), ..query };
         let plan = library.compute_windows(&query).await.unwrap();
         if below.windows().next().is_some() || plan.windows().next().is_none() {
@@ -1563,4 +1716,71 @@ async fn calendar_export_states_the_band_curve_it_planned_under() {
         }
     }
     assert!(found, "a night must have Andromeda only while the Moon is up");
+}
+
+/// J29 S2, PLAN-FR-02: the Planned view's review gives each Planned Target
+/// every Filters strip band's own windows and clear minutes per planned
+/// night, each under its own Moon-avoidance curve. Raising OIII's curve
+/// from 60° to 90° at full Moon changes OIII's windows and leaves R, G, B
+/// and Ha's unchanged.
+#[tokio::test]
+async fn plan_review_gives_each_band_its_own_windows_per_night() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let target = mine(&library, "NGC 7000", Some((314.75, 44.53))).await.candidate.id;
+    let night = date!(2026 - 10 - 25);
+    library.catalog().set_night_planned(target, night, true, 0).await.unwrap();
+    // The library's altitude, so the library's curves (saved below) still apply.
+    store_criteria(
+        &library,
+        PlanCriteria { min_altitude_deg: 25.0, ..criteria(MoonCriterion::None) },
+    )
+    .await;
+    let query = PlanCalendarQuery {
+        site_id: backyard,
+        first_night: night,
+        nights: 1,
+        criteria: None,
+        moon_curves: Some(RigSelection::None),
+    };
+    let save_oiii = |distance_deg: f64| {
+        let library = library.clone();
+        async move {
+            let mut moon = library_moon(&library).await;
+            moon.set(Band::Oiii, MoonAvoidanceCurve { distance_deg, width_days: 7.0 });
+            save_moon(&library, &moon).await;
+        }
+    };
+    save_oiii(60.0).await;
+    let before = library.review_plan_calendar_export(&query).await.unwrap();
+    save_oiii(90.0).await;
+    let after = library.review_plan_calendar_export(&query).await.unwrap();
+
+    let bands = |review: &PlanCalendarReview| -> Vec<BandNight> {
+        assert_eq!(review.bands.len(), 1, "one Planned Target with windows");
+        assert_eq!(review.bands[0].target_id, target);
+        review.bands[0].nights.clone()
+    };
+    let (before, after) = (bands(&before), bands(&after));
+    assert_eq!(before.len(), 7, "one row per Filters strip band on the planned night");
+    for row in &before {
+        assert_eq!(row.night, night);
+        let minutes: u32 = row.windows.iter().map(|window| window.duration_minutes).sum();
+        assert_eq!(row.clear_minutes, minutes, "{:?}", row.band);
+    }
+    let pick =
+        |rows: &[BandNight], band: Band| rows.iter().find(|row| row.band == band).cloned().unwrap();
+    assert!(pick(&before, Band::Oiii).clear_minutes > 0, "OIII is clear under 60°");
+    assert!(
+        pick(&after, Band::Oiii).clear_minutes < pick(&before, Band::Oiii).clear_minutes,
+        "raising OIII's curve to 90° costs it time"
+    );
+    // J29 S2: each Per filter row reads its grade; OIII is Good under 60°
+    // and Poor under 90°.
+    assert_eq!(pick(&before, Band::Oiii).grade, BandGrade::Good);
+    assert_eq!(pick(&after, Band::Oiii).grade, BandGrade::Poor);
+    for band in [Band::R, Band::G, Band::B, Band::Ha] {
+        assert_eq!(pick(&before, band), pick(&after, band), "{band:?} is unchanged by OIII");
+    }
 }

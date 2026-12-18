@@ -8,7 +8,7 @@
 //! independent astroplan reference in `fixtures/planning`.
 
 use platevault_core::planning::{
-    compute_windows, night_of, night_sky, night_spans, validate_time_zone, Span,
+    compute_windows_fixed, night_of, night_sky, night_spans, validate_time_zone, Span,
 };
 use platevault_core::{
     Darkness, LibraryError, MoonCriterion, MoonPhase, NoWindowReason, ObservingSite, PlanCriteria,
@@ -89,19 +89,14 @@ fn quickstart() -> PlanCriteria {
     }
 }
 
-fn query(
-    target: &TargetRecord,
-    site: &ObservingSite,
-    first: Date,
-    nights: u32,
-    criteria: PlanCriteria,
-) -> WindowQuery {
+fn query(target: &TargetRecord, site: &ObservingSite, first: Date, nights: u32) -> WindowQuery {
     WindowQuery {
         target_id: target.candidate.id,
         site_id: site.id,
         first_night: first,
         nights,
-        criteria,
+        criteria: None,
+        project_id: None,
         moon_curves: None,
     }
 }
@@ -113,7 +108,7 @@ fn windows(
     nights: u32,
     criteria: PlanCriteria,
 ) -> WindowSet {
-    compute_windows(target, site, &query(target, site, first, nights, criteria)).unwrap()
+    compute_windows_fixed(target, site, &query(target, site, first, nights), &criteria).unwrap()
 }
 
 /// Whether one instant meets the criteria, sampled directly with skymath.
@@ -149,16 +144,21 @@ fn meets(
     altitude >= criteria.min_altitude_deg && sun < criteria.darkness.sun_altitude_deg() && moon
 }
 
-fn assert_every_minute_meets(set: &WindowSet, target: &TargetRecord, site: &ObservingSite) {
+fn assert_every_minute_meets(
+    set: &WindowSet,
+    target: &TargetRecord,
+    site: &ObservingSite,
+    criteria: &PlanCriteria,
+) {
     for window in set.windows() {
         assert_eq!(window.start_utc.second(), 0, "{window:?}");
         assert_eq!(window.end_utc.second(), 0, "{window:?}");
         let minutes = (window.end_utc - window.start_utc).whole_minutes();
         assert_eq!(i64::from(window.duration_minutes), minutes);
-        assert!(window.duration_minutes >= set.basis.criteria.min_duration_minutes);
+        assert!(window.duration_minutes >= criteria.min_duration_minutes);
         for minute in 0..=minutes {
             let at = window.start_utc + Duration::minutes(minute);
-            assert!(meets(target, site, &set.basis.criteria, at), "{at} in {window:?}");
+            assert!(meets(target, site, criteria, at), "{at} in {window:?}");
         }
     }
 }
@@ -187,7 +187,7 @@ fn every_listed_minute_at_backyard_meets_altitude_darkness_and_moon_criteria() {
             );
         }
     }
-    assert_every_minute_meets(&set, &ngc, &backyard);
+    assert_every_minute_meets(&set, &ngc, &backyard, &quickstart());
 
     let longer = windows(
         &ngc,
@@ -197,7 +197,12 @@ fn every_listed_minute_at_backyard_meets_altitude_darkness_and_moon_criteria() {
         PlanCriteria { min_duration_minutes: 120, ..quickstart() },
     );
     assert!(longer.windows().all(|window| window.duration_minutes >= 120));
-    assert_every_minute_meets(&longer, &ngc, &backyard);
+    assert_every_minute_meets(
+        &longer,
+        &ngc,
+        &backyard,
+        &PlanCriteria { min_duration_minutes: 120, ..quickstart() },
+    );
 }
 
 #[test]
@@ -227,7 +232,7 @@ fn the_second_site_names_its_own_basis_zone_and_offsets() {
             assert_eq!(local, utc);
         }
     }
-    assert_every_minute_meets(&there, &ngc, &athens);
+    assert_every_minute_meets(&there, &ngc, &athens, &quickstart());
 }
 
 /// The 2026-10-25 01:00 UTC change falls in the night labeled by its evening,
@@ -295,7 +300,7 @@ fn the_spring_dst_night_lasts_23_hours_and_a_window_spans_the_change() {
     assert_eq!(night_of(night.end, &site).unwrap(), date!(2026 - 03 - 29));
 
     let set = windows(&ngc, &site, date!(2026 - 03 - 26), 5, low);
-    assert_every_minute_meets(&set, &ngc, &site);
+    assert_every_minute_meets(&set, &ngc, &site, &low);
     let nights: Vec<Date> = set.nights.iter().map(|night| night.night).collect();
     let expected = [26, 27, 28, 29, 30].map(|day| date!(2026 - 03 - 01).replace_day(day).unwrap());
     assert_eq!(nights, expected, "consecutive calendar nights");
@@ -328,7 +333,7 @@ fn set_then_rise_never_dark_and_always_dark_nights_have_their_own_shapes() {
     };
     let twice = windows(&ngc, &backyard, date!(2027 - 01 - 15), 1, low);
     assert_eq!(twice.nights[0].windows.len(), 2, "{twice:?}");
-    assert_every_minute_meets(&twice, &ngc, &backyard);
+    assert_every_minute_meets(&twice, &ngc, &backyard, &low);
 
     let summer = PlanCriteria { moon: MoonCriterion::None, ..quickstart() };
     let bright = windows(&ngc, &backyard, date!(2026 - 06 - 20), 1, summer);
@@ -380,7 +385,12 @@ fn the_moon_limit_excludes_moon_up_and_close_spans() {
                 "{window:?}"
             );
         }
-        assert_every_minute_meets(&limited, &ngc, &backyard);
+        assert_every_minute_meets(
+            &limited,
+            &ngc,
+            &backyard,
+            &PlanCriteria { moon, ..quickstart() },
+        );
         assert!(limited.nights.iter().any(|night| night.no_window_reason
             == Some(NoWindowReason::MoonExcluded)
             || night.windows.len()
@@ -465,8 +475,8 @@ fn targets_without_icrs_coordinates_have_no_nights_and_zones_must_be_bundled_ian
         }
     }
     let mars = ObservingSite { time_zone: "Mars/Olympus".into(), ..backyard };
-    let query = query(&ngc_7000(), &mars, date!(2026 - 10 - 20), 1, quickstart());
-    let refused = compute_windows(&ngc_7000(), &mars, &query).unwrap_err();
+    let query = query(&ngc_7000(), &mars, date!(2026 - 10 - 20), 1);
+    let refused = compute_windows_fixed(&ngc_7000(), &mars, &query, &quickstart()).unwrap_err();
     assert_eq!(refused.code(), platevault_core::LibraryErrorCode::InvalidInput, "{refused:?}");
 }
 

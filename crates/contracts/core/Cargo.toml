@@ -16,7 +16,7 @@ name = "schema-agreement-test"
 path = "src/bin/schema-agreement-test.rs"
 
 [dependencies]
-calibration_core = { path = "../../calibration/core" }
+calibration_core = { package = "calibration-match", path = "../../calibration/core" }
 domain_core = { path = "../../domain/core" }
 # The library-shell request DTOs (`library_requests`) convert into these
 # model types.

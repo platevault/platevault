@@ -148,21 +148,21 @@ Done means:
 - **Do:** Tab to the Project's **Calibrate** step and press Enter.
 - **Expect:** Calibrate shows the read-only calibration check and its diagram for the Project's groups and nights.
 - **Expect (negative):** Opening Calibrate reassigns no calibration and changes no Project input.
-- **Trace:** PRJ-FR-07 · CAL-FR-09 · LIB-FR-23 · D-W101
+- **Trace:** PRJ-FR-07 (primary) · CAL-FR-09 · LIB-FR-23 · D-W101
 
 ### S12 — Review the Apply sheet without applying {#S12}
 
 - **Do:** Tab to the Project's **View** step and press Enter. Tab to **Apply…** and press Enter. Read the sheet, then press **Esc**.
 - **Expect:** The sheet shows the Project folder tree with `View/`, `Processing/Siril/` and `Output/`, the 214 light entries, the Symlinks mode and its limits, and the footprint `Linked · 0 B`. **Esc** closes the sheet and returns focus to **Apply…**.
 - **Expect (negative):** Closing the sheet starts no Apply. The View remains unapplied and no file changes.
-- **Trace:** VSEL-FR-14 · VSEL-FR-16 · PREP-FR-04 · PREP-FR-06 · PREP-FR-16 · PREP-AC-01 · D-W98 · D-W100
+- **Trace:** VSEL-FR-14 (primary) · VSEL-FR-16 · PREP-FR-04 · PREP-FR-06 · PREP-FR-16 · PREP-AC-01 · D-W98 · D-W100
 
 ### S13 — Read the Output step {#S13}
 
 - **Do:** Tab to the Project's **Output** step and press Enter.
 - **Expect:** Output lists Results from the Project's `Output/` folder. This fixture has no Results, so the table is empty and Copy to Output… is available.
 - **Expect (negative):** Opening Output accepts no file and changes no folder.
-- **Trace:** PRJ-FR-07 · RES-FR-01 · RES-FR-02 · D-W98
+- **Trace:** PRJ-FR-07 (primary) · RES-FR-01 · RES-FR-02 · D-W98
 
 ### S14 — Open the Project's Wrap up dialog {#S14}
 

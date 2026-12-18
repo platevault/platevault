@@ -4,9 +4,9 @@ function Button({ children, variant = "default", size = "default" }: { children?
   return createElement("button", { "data-slot": "button", "data-variant": variant, "data-size": size }, children)
 }
 
-// Named DataTable so the census sees it in the fiber tree, as it sees the real component.
+// The census recognises a DataTable by this mark on its table, as the real component's forwards it.
 function DataTable({ children }: { children?: React.ReactNode }) {
-  return createElement("table", null, children)
+  return createElement("table", { "data-datatable": "" }, children)
 }
 
 function CensusFixture() {

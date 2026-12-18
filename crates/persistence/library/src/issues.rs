@@ -49,6 +49,10 @@ pub struct SessionIssueSources {
     /// The Sessions filters' counts; `needs_calibration` is the length of
     /// `calibration`.
     pub counts: SessionFilterCounts,
+    /// The sessions the Needs target filter lists.
+    pub needs_target: Vec<Uuid>,
+    /// The sessions the Not in any Project filter lists.
+    pub not_in_project: Vec<Uuid>,
     /// The Needs calibration queue, in Sessions order.
     pub calibration: Vec<SessionNeeds>,
     /// Each session with reviewed frames whose bytes changed on disk
@@ -135,8 +139,16 @@ impl Catalog {
         let needs_calibration = u64::try_from(calibration.len()).unwrap_or(u64::MAX);
         let counts =
             session_filters::filter_counts(&mut snapshot, &listed, needs_calibration).await?;
+        let (needs_target, not_in_project) =
+            session_filters::filter_sessions(&mut snapshot, &listed).await?;
         snapshot.rollback().await?;
-        Ok(SessionIssueSources { counts, calibration, changed_frames })
+        Ok(SessionIssueSources {
+            counts,
+            needs_target,
+            not_in_project,
+            calibration,
+            changed_frames,
+        })
     }
 
     /// The imports left Interrupted, which wait for Retry.

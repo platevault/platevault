@@ -22,7 +22,9 @@ use std::sync::Arc;
 
 use platevault_core::library::Library;
 use platevault_core::projects::{ProjectInputs, SessionToAdd};
-use platevault_core::{FrameChoice, PendingChange, ProjectDesired, ProjectViewSettings, Revision};
+use platevault_core::{
+    FrameChoice, HoldingProject, PendingChange, ProjectDesired, ProjectViewSettings, Revision,
+};
 use tauri::State;
 use uuid::Uuid;
 
@@ -41,6 +43,20 @@ pub async fn project_inputs(
     project_id: Uuid,
 ) -> Reply<ProjectInputs> {
     library.project_inputs(project_id).await.map_err(fail(Some(project_id)))
+}
+
+/// The Projects that hold session `session_id`, closed ones included, by name:
+/// the session page's links. One read; no per-Project inputs.
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be read.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_holding_session(
+    library: State<'_, Arc<Library>>,
+    session_id: Uuid,
+) -> Reply<Vec<HoldingProject>> {
+    library.catalog().projects_holding_session(session_id).await.map_err(fail(Some(session_id)))
 }
 
 /// Add whole Ready sessions, each at the admission basis the user saw, into

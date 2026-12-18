@@ -96,12 +96,13 @@ the view carries no leftover review-state controls.
   not sessions whose real metadata was previously mis-parsed).
 
 ### S3 — Filter, group, and sort the session list {#S3}
-- **Do:** Use the Filter and Camera dropdowns, the Group-by control
-  (Target/Filter/Night/Camera/Month), and click a sortable column header.
-- **Expect:** Dropdown options are populated from the full, unfiltered
-  session set (picking one filter never removes the other options); the
-  active sort column exposes `aria-sort`; a "Grouped by X" hint appears
-  under the list while grouping is active.
+- **Do:** Use the Status facet (064 LIB-FR-17) and the Issues facet, the
+  Group control (No grouping, By night), and click a sortable column header.
+  The Rig facet and Group by Rig follow spec 073 (EQB-FR-01, EQB-FR-09).
+- **Expect:** Each facet option shows its count (EQB-FR-04); the active sort
+  column exposes `aria-sort`. There is no Camera dropdown and no Target,
+  Filter or Month grouping: spec 073 Q6 rules camera out as its own
+  dimension and Q7 limits equipment dimensions to the Sessions list.
 - **Expect (negative):** There is no frame-type filter — sessions are light
   frames only; calibration frames are handled on their own surface. There is
   no secondary/multi-column sort control — sort is single-column
@@ -133,10 +134,12 @@ the view carries no leftover review-state controls.
   blank em dash with no chip. Below the property grid, the panel is now
   organized into two further sections: a read-only Calibration section
   listing the session's linked calibration matches (with an explicit
-  "no calibration match" empty state when there are none), and a Notes
-  section — a free-text editor that autosaves on a debounced pause after
-  typing stops, shows an explicit saved signal, rejects input past a 16 KiB
-  limit, and persists across navigating away and back.
+  "no calibration match" empty state when there are none), and a read-only
+  Notes section. The session menu's Edit… opens a dialog for the name and
+  notes; Save writes both at the session's decision revision (064
+  LIB-FR-28), and the panel then shows the saved notes, also after
+  navigating away and back. Notes longer than 10 000 characters are
+  refused: the dialog stays open with the error and keeps the draft.
 - **Expect (negative):** Closing the panel via the ✕ control or Escape never
   mutates the session or triggers any lifecycle transition.
 - **Expect:** Pressing Escape closes the panel — `ListPageLayout` now
@@ -146,10 +149,13 @@ the view carries no leftover review-state controls.
   (e.g. a Base UI `Dialog`) that stops propagation on its own Escape
   handling closes first — the page-level listener only fires once no such
   dialog consumes the key first.
-- **Trace:** `apps/desktop/src/features/sessions/SessionDetail.tsx`
-  (Calibration/Notes sections, PR #891 fixes #568),
-  `apps/desktop/src/features/sessions/SessionNotesSection.tsx` (debounced
-  autosave + 16 KiB guard, PR #891 fixes #773),
+- **Trace:** `apps/desktop-ui/src/features/library/session-dock.tsx`
+  (docked detail from the Sessions row, `?open=`; 063 FR-028),
+  `apps/desktop-ui/src/features/library/session-facts.tsx` (property grid),
+  `apps/desktop-ui/src/features/library/edit-session.tsx` (Edit… and Save;
+  astro_plan-chef9, which replaced the autosave Notes editor of PR #891
+  fixes #773), `crates/persistence/library/src/session_edit.rs` (name and
+  notes limits),
   `crates/app/core/src/inventory.rs` (`calibrationMatches`, batch-loaded
   from `calibration_assignment`, PR #891 fixes #772);
   `apps/desktop/src/components/PropertyTable.tsx:171-205`,
@@ -304,3 +310,11 @@ the view carries no leftover review-state controls.
   reports zero frames, which is indistinguishable from genuinely unattributed
   frames (G4).
   Evidence: PR #1736 (da71a9c44) · by: journey-scribe (intent-gated)
+
+- **Δ8** 2026-12-12 · S3 · correction
+  S3 no longer asks for a Camera dropdown or Target, Filter, Camera and Month
+  grouping. Spec 073 (Q6 "Camera as its own dimension? No"; EQB-FR-01,
+  EQB-FR-09) replaces them with the Rig facet and Group by Rig (bead
+  astro_plan-mrzig); 064 LIB-FR-17 names the Status facets. The Rig facet is
+  not built yet; bead astro_plan-s2ppp closes on this doc change.
+  Evidence: specs/073-equipment-browse/spec.md:27,107 · by: w1

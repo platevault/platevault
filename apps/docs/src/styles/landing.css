@@ -1,0 +1,213 @@
+/*
+ * Landing (splash) page styles. Scoped to [data-has-hero] so ordinary docs
+ * pages keep Starlight's defaults. Shared tokens, fonts, the glass header, and
+ * the site-wide starfield/glow background live in theme.css; this file is the
+ * landing-only hero, chapter rhythm, plate framing, and reveal-on-scroll.
+ *
+ * Layout: one shared left-aligned column for every chapter and the closing CTA.
+ * The hero is centered, the one deliberate exception.
+ */
+
+/* Hero: centered at every breakpoint. Override Starlight's asymmetric split so
+ * the plate motif sits centered below the headline instead of flipping sides. */
+/* Full-bleed the hero so its glow gradient spans the viewport instead of being
+ * capped at Starlight's centered .sl-container (max-width ~1080px). The headline,
+ * tagline, and plate keep their own max-width + auto margins, so content stays
+ * centred; only the background band widens. overflow-x: clip on the hero's
+ * scroll root (data-has-hero is on <html>) absorbs the 100vw scrollbar overshoot
+ * without breaking the sticky header (clip, unlike hidden, creates no scroll
+ * container). */
+[data-has-hero] {
+	overflow-x: clip;
+}
+
+[data-has-hero] .hero {
+	position: relative;
+	grid-template-columns: 1fr;
+	width: 100vw;
+	margin-inline: calc(50% - 50vw);
+	min-height: 400px;
+	padding-block: clamp(2.75rem, 9vh, 6rem);
+	padding-inline: clamp(1rem, 4vw, 2rem);
+	text-align: center;
+	isolation: isolate;
+	/* Clip the glow bloom so it never adds horizontal scroll. */
+	overflow: clip;
+}
+
+/* Handoff 07 (BrandAssets.dc.html §06): fade the hero's bottom 46% into the
+ * page background so it reads as one continuous surface, not a hard-edged
+ * band. z-index:-1 (same stacking context as .hero::before, via
+ * isolation:isolate above) keeps it strictly behind all hero content —
+ * headline, tagline, actions, plate art — so it only softens the
+ * background, never dims foreground text/buttons. */
+[data-has-hero] .hero::after {
+	content: '';
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	height: 46%;
+	z-index: -1;
+	pointer-events: none;
+	background: linear-gradient(to bottom, transparent, var(--sl-color-bg));
+}
+
+[data-has-hero] .hero .stack,
+[data-has-hero] .hero .copy {
+	align-items: center;
+	text-align: center;
+}
+
+[data-has-hero] .hero .actions {
+	justify-content: center;
+}
+
+[data-has-hero] .hero h1 {
+	font-size: clamp(2.4rem, 1.2rem + 4.5vw, 4.25rem);
+	line-height: 1.05;
+	max-width: 18ch;
+	margin-inline: auto;
+	text-wrap: balance;
+	/* Teal display glow — solid accent text, never gradient-clipped. */
+	color: var(--sl-color-white);
+	text-shadow: 0 0 42px oklch(var(--pv-oiii) / 0.28);
+}
+
+/* One accented word band: tint the tagline lead-in via the accent token. */
+[data-has-hero] .hero .tagline {
+	max-width: 46ch;
+	margin-inline: auto;
+	font-size: clamp(1.05rem, 0.95rem + 0.55vw, 1.3rem);
+	line-height: 1.55;
+	color: var(--sl-color-gray-2);
+	text-wrap: pretty;
+}
+
+/* Hero plate motif (inline SVG from index.mdx frontmatter). Decorative art
+ * with its own drawn frame, so it gets a soft teal glow, not a second border. */
+[data-has-hero] .hero .pv-hero-plate {
+	display: block;
+	width: min(100%, 34rem);
+	height: auto;
+	margin: clamp(1.5rem, 4vh, 2.75rem) auto 0;
+	border-radius: 16px;
+	filter: drop-shadow(0 18px 48px oklch(0.05 0.02 250 / 0.55))
+		drop-shadow(0 0 32px oklch(var(--pv-oiii) / 0.12));
+}
+
+/* Hero glow: a soft OIII/Hα bloom behind the headline, dark theme richest.
+ * Sits behind hero content (z-index) and never touches text contrast. */
+[data-has-hero] .hero::before {
+	content: '';
+	position: absolute;
+	inset: -8% 0 0;
+	z-index: -1;
+	pointer-events: none;
+	background:
+		radial-gradient(50% 42% at 50% 34%, oklch(var(--pv-oiii) / 0.12), transparent 70%),
+		radial-gradient(46% 40% at 74% 20%, oklch(var(--pv-halpha) / 0.08), transparent 70%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	[data-has-hero] .hero::before {
+		animation: pv-glow-drift 18s ease-in-out infinite alternate;
+	}
+}
+
+@keyframes pv-glow-drift {
+	from { transform: translate3d(-1.5%, 0, 0) scale(1); }
+	to { transform: translate3d(1.5%, 1.5%, 0) scale(1.04); }
+}
+
+:root[data-theme='light'][data-has-hero] .hero::before {
+	background:
+		radial-gradient(50% 42% at 50% 34%, oklch(0.6 0.08 200 / 0.10), transparent 70%),
+		radial-gradient(46% 40% at 74% 20%, oklch(0.7 0.08 350 / 0.05), transparent 70%);
+}
+
+/* Platform line directly under the hero. */
+[data-has-hero] .pv-platforms {
+	margin-top: 0.75rem;
+	text-align: center;
+	font-size: var(--sl-text-sm);
+	color: var(--sl-color-gray-3);
+}
+
+/* Scroll chapters: one idea + one plate per fold, single tracking column
+ * (text left, plate right on wide viewports; never alternating). */
+[data-has-hero] .pv-chapter {
+	display: grid;
+	grid-template-columns: 1fr;
+	gap: 1.75rem 3.5rem;
+	align-items: center;
+	margin-top: clamp(3.5rem, 10vh, 7rem);
+	text-align: left;
+}
+
+[data-has-hero] .pv-chapter-copy {
+	max-width: 36rem;
+}
+
+/* Accented H2: a short teal top rule (not a side stripe), then the heading. */
+[data-has-hero] .pv-chapter-copy h2 {
+	font-size: var(--sl-text-h2);
+	line-height: 1.12;
+	margin-top: 0;
+	text-wrap: balance;
+}
+
+[data-has-hero] .pv-chapter-copy h2::before {
+	content: '';
+	display: block;
+	width: 2.75rem;
+	height: 2px;
+	margin-bottom: 1rem;
+	border-radius: 2px;
+	background: var(--sl-color-accent);
+	box-shadow: 0 0 14px oklch(var(--pv-oiii) / 0.4);
+}
+
+/* Closing boundary chapter: same left-aligned column and measure. */
+[data-has-hero] .pv-chapter--closing {
+	grid-template-columns: 1fr;
+}
+
+[data-has-hero] .pv-chapter--closing .pv-chapter-copy {
+	max-width: 40rem;
+}
+
+/* Reveal-on-scroll: content is visible by default (no-JS and pre-hydration).
+ * RevealOnScroll.astro adds `.reveal-init` to <html> before chapters parse, so
+ * this hidden state never flashes over visible content, and it seeds
+ * `.is-visible` on any chapter already in the initial viewport so above-the-fold
+ * chapters never wait for a scroll event. prefers-reduced-motion drops the
+ * effect entirely (always-visible), not just the transform. */
+@media (prefers-reduced-motion: no-preference) {
+	html.reveal-init[data-has-hero] .pv-chapter > * {
+		opacity: 0;
+		transform: translateY(24px);
+		transition:
+			opacity 0.55s cubic-bezier(0.16, 1, 0.3, 1),
+			transform 0.55s cubic-bezier(0.16, 1, 0.3, 1);
+	}
+
+	/* Real intra-chapter stagger: the plate follows the copy in. */
+	html.reveal-init[data-has-hero] .pv-chapter .pv-chapter-shot {
+		transition-delay: 0.1s;
+	}
+
+	html.reveal-init[data-has-hero] .pv-chapter.is-visible > * {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+/* Closing download block. */
+[data-has-hero] .pv-closing {
+	margin-top: 3rem;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 1rem;
+}

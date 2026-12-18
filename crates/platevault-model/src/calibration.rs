@@ -521,12 +521,24 @@ impl From<InputRef> for CandidateRef {
     }
 }
 
-/// Where a master came from (R17): an indexed file, its location and path.
+/// Where a master came from (R17): an indexed file, its location and path,
+/// or a generated master a Project's `Processing/` offered (CAL-FR-06).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum MasterOrigin {
-    Location { location_id: Uuid, location_name: String, relative_path: NativePath },
+    Location {
+        location_id: Uuid,
+        location_name: String,
+        relative_path: NativePath,
+    },
+    /// `relative_path` is below the Project's `Processing/`.
+    Processing {
+        project_id: Uuid,
+        project_name: String,
+        offer_id: Uuid,
+        relative_path: NativePath,
+    },
 }
 
 /// Current availability of an input's files, counted per logical capture.
@@ -579,13 +591,15 @@ pub struct InputCandidate {
 
 // ── Master adoption ──────────────────────────────────────────────────────────
 
-/// The file a review adopts: an indexed asset at its expected revision.
-/// Adopting a master `Processing/` offered is an open CAL item.
+/// The file a review adopts: an indexed asset at its expected revision, or
+/// a generated master a Project's `Processing/` offered, with the digest the
+/// offer showed. An offer is never an asset: its ID names the offer.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged, rename_all_fields = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum AdoptionSource {
     Asset { asset_id: Uuid, expected: ExpectedAsset },
+    Offer { offer_id: Uuid, expected_sha256: String },
 }
 
 /// A new file below a registered Calibration location.
@@ -640,16 +654,60 @@ pub enum ReviewState {
 }
 
 /// The reviewed source bytes: identity, path and the SHA-256 hashed at review.
+/// The file is in exactly one place: a registered location (`location_id`,
+/// with `relative_path` below its root) or a Project's `Processing/` folder
+/// that offered it (`offer`, with `relative_path` below that folder).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct ReviewedSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_id: Option<Uuid>,
-    pub location_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer: Option<OfferedSource>,
     pub relative_path: NativePath,
     pub fingerprint: ObservationFingerprint,
     pub sha256: String,
+}
+
+/// Where a reviewed source is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SourcePlace<'a> {
+    Location(Uuid),
+    Offer(&'a OfferedSource),
+}
+
+impl ReviewedSource {
+    /// The one place the source is.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for a record naming both a location and an
+    /// offer, or neither.
+    pub fn place(&self) -> Result<SourcePlace<'_>, LibraryError> {
+        match (self.location_id, &self.offer) {
+            (Some(location), None) => Ok(SourcePlace::Location(location)),
+            (None, Some(offer)) => Ok(SourcePlace::Offer(offer)),
+            _ => Err(LibraryError::PersistenceFailure(
+                "a reviewed source names exactly one of a location and an offer".into(),
+            )),
+        }
+    }
+}
+
+/// A Processing offer a review read (CAL-FR-06/07): the offer, its Project,
+/// and the `Processing/` folder with the identity it had at review, so a
+/// confirmation reads the same folder or refuses.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct OfferedSource {
+    pub offer_id: Uuid,
+    pub project_id: Uuid,
+    /// The absolute `Processing/` folder `relative_path` is below.
+    pub folder: NativePath,
+    pub folder_identity: FileIdentity,
 }
 
 /// A durable adoption review; it writes no file.
@@ -719,6 +777,47 @@ pub struct AdoptionOperation {
     pub master: Option<AdoptedMaster>,
 }
 
+/// The review of moving `PlateVault`'s own unregistered copy at an adoption
+/// destination to the OS Trash (CAL-FR-07, STO-FR-04/05). It moves nothing;
+/// confirming echoes `digest`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct OwnCopyTrashReview {
+    /// The adoption operation that left the copy.
+    pub operation_id: Uuid,
+    /// Absolute path of the copy.
+    pub path: NativePath,
+    pub size_bytes: u64,
+    /// The digest the copy holds, which the adoption's review recorded.
+    pub sha256: String,
+    pub support: crate::TrashSupport,
+    pub digest: String,
+}
+
+/// How one Move to Trash of the own copy ended; each attempt records one
+/// (`Catalog::own_copy_trash_attempts`).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum OwnCopyTrashOutcome {
+    /// The copy is in the OS Trash; adoption can be reviewed again.
+    Moved,
+    /// Nothing was moved: a check refused it, or the OS Trash did; the copy
+    /// stayed in place.
+    Refused { reason: crate::ItemReason },
+    /// The move cannot be proven from the copy's path, or was interrupted.
+    Failed { reason: crate::ItemReason },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct OwnCopyTrashReport {
+    pub path: NativePath,
+    pub result: OwnCopyTrashOutcome,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -772,6 +871,85 @@ pub struct AdoptedMaster {
     /// matched, suggested or assigned until restored.
     #[serde(default)]
     pub hidden: bool,
+    /// The library master this file is a dated version of (CAL-FR-14), or
+    /// `None` for the master record itself. Hide and Restore act on a record
+    /// with all its versions; each version is matched and pinned on its own.
+    #[serde(default)]
+    pub version_of: Option<Uuid>,
+}
+
+/// Why `candidate` cannot be added as a dated version of the library master
+/// `record` (CAL-FR-14): the record holds one kind, camera and the settings
+/// matching checks for that kind, so a version must share them. A value
+/// matching needs that is unknown on either side is never a match. `None`
+/// when it can.
+#[must_use]
+pub fn master_version_mismatch(
+    record: &AdoptedMaster,
+    candidate: &AdoptedMaster,
+) -> Option<&'static str> {
+    fn known<T: PartialEq>(a: Option<&T>, b: Option<&T>) -> bool {
+        matches!((a, b), (Some(a), Some(b)) if a == b)
+    }
+    fn differ<T: PartialEq>(a: Option<&T>, b: Option<&T>) -> bool {
+        matches!((a, b), (Some(a), Some(b)) if a != b)
+    }
+    let (r, c) = (&record.observed, &candidate.observed);
+    if record.kind != candidate.kind {
+        return Some("kind");
+    }
+    if !known(r.camera.as_ref(), c.camera.as_ref())
+        || differ(r.camera_id.as_ref(), c.camera_id.as_ref())
+    {
+        return Some("camera");
+    }
+    if !known(r.binning_x.as_ref(), c.binning_x.as_ref())
+        || !known(r.binning_y.as_ref(), c.binning_y.as_ref())
+    {
+        return Some("binning");
+    }
+    if !known(r.width.as_ref(), c.width.as_ref()) || !known(r.height.as_ref(), c.height.as_ref()) {
+        return Some("sensor size");
+    }
+    if record.kind == InputKind::Flat {
+        // Flats match on channel and optical train (CAL-FR-21), not on
+        // gain, offset or temperature.
+        if !known(r.filter.as_ref(), c.filter.as_ref()) {
+            return Some("filter");
+        }
+        if !known(r.telescope.as_ref(), c.telescope.as_ref())
+            || !known(r.focal_length_mm.as_ref(), c.focal_length_mm.as_ref())
+        {
+            return Some("optical train");
+        }
+        return None;
+    }
+    if !known(r.gain.as_ref(), c.gain.as_ref()) {
+        return Some("gain");
+    }
+    if !known(r.offset.as_ref(), c.offset.as_ref()) {
+        return Some("offset");
+    }
+    // Readout mode is compared only when recorded (CAL-FR-21).
+    if r.readout_mode != c.readout_mode {
+        return Some("readout mode");
+    }
+    // Darks match on set temperature; bias does not, so a bias needs only
+    // the same record.
+    let temperature = if record.kind == InputKind::Dark {
+        !known(r.set_temperature_c.as_ref(), c.set_temperature_c.as_ref())
+    } else {
+        r.set_temperature_c != c.set_temperature_c
+    };
+    if temperature {
+        return Some("temperature");
+    }
+    if record.kind == InputKind::Dark
+        && !known(r.exposure_seconds.as_ref(), c.exposure_seconds.as_ref())
+    {
+        return Some("exposure");
+    }
+    None
 }
 
 // ── Custody (STO seam) ───────────────────────────────────────────────────────
