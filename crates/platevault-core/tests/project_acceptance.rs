@@ -303,6 +303,30 @@ async fn a_trashed_frame_leaves_sessions_goals_totals_and_home() {
     assert!(!home.new_sessions.not_in_project.iter().any(|row| row.session.session.id == ha.id));
 }
 
+/// PRJ-AC-17 (D-W43), the frames the open Project lists: `project_inputs`
+/// `desired.captures` is what the Sessions tab lists and totals from, and a
+/// Trashed frame of an OPEN Project is not among them (only a Closed or
+/// Archived Project keeps it, marked).
+#[tokio::test]
+#[ignore = "astro_plan-47l9j"]
+async fn an_open_projects_listed_frames_omit_a_trashed_frame() {
+    let world = world(ViewMode::Symlinks).await;
+    quiet(&world).await;
+    world.apply().await;
+    let ha = world.session_of(&world.captures, HA[0]).await;
+    let oiii = world.session_of(&world.captures, OIII[0]).await;
+    world.mark(&ha, Quality::Unusable).await;
+    world.apply().await;
+    trash_rejected(&world).await;
+
+    let desired = world.library.project_inputs(world.project).await.unwrap().desired;
+    assert_eq!(desired.lifecycle, ProjectLifecycle::Open, "the Project is open");
+    let listed =
+        |session: Uuid| desired.captures.iter().filter(|c| c.session_id == session).count();
+    assert_eq!(listed(oiii.id), 2, "both live OIII frames are listed: {desired:#?}");
+    assert_eq!(listed(ha.id), 0, "no Trashed Ha frame is listed: {desired:#?}");
+}
+
 // ── Membership helpers (PRJ-AC-12, PRJ-AC-47) ────────────────────────────────
 
 /// The shared Apply world without its hand-made group: the membership writer
