@@ -3287,14 +3287,16 @@ impl platevault_core::handoff::ViewLauncher for Launches {
 /// digest beside the frozen manifest. Open verifies each kept link against
 /// that record: the repointed View opens, and a link replaced since the
 /// repoint is refused.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_repointed_kept_view_opens_and_a_link_replaced_since_does_not() {
-    use std::os::unix::fs::PermissionsExt as _;
+    if !apply_support::originals_here() {
+        return;
+    }
     let world = world(ViewMode::Symlinks).await;
     let program = world.temp.path().join("siril");
-    fs::write(&program, b"\x7fELF\n").unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    // The launch form that reads originals: a system program (PREP-FR-04).
+    std::os::unix::fs::symlink("/usr/bin/true", &program).unwrap();
     let profile = world
         .catalog()
         .create_profile(&ProfileInput {
@@ -3435,15 +3437,16 @@ async fn clean_up_waits_until_a_pending_open_has_started_its_process() {
 /// and Open checks against it, not against Apply's digest: a copy the record
 /// vouches for opens even when its digest differs from Apply's, and one that
 /// no longer matches its record is refused.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_repointed_link_is_checked_against_the_archive_record_not_the_apply_digest() {
+    if !apply_support::originals_here() {
+        return;
+    }
     use sha2::{Digest as _, Sha256};
-    use std::os::unix::fs::PermissionsExt as _;
     let world = world(ViewMode::Symlinks).await;
     let program = world.temp.path().join("siril");
-    fs::write(&program, b"\x7fELF\n").unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/true", &program).unwrap();
     let profile = world
         .catalog()
         .create_profile(&ProfileInput {

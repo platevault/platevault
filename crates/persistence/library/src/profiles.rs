@@ -282,10 +282,12 @@ fn profile_row(row: &SqliteRow) -> Result<Profile> {
     // Layout, Configuration and RecognizedOutput proofs, the correction route
     // and the unsupported list. It holds only while the token stored with it
     // equals one taken now; a mismatch, or no token on either side, holds
-    // nothing, so every derived fact reads as unknown. A launch that hands
-    // its work to another program (a `#!` script, a file argument) has no
-    // token. Open and a calibration launch take the token again from the
-    // handle they start ([`HeldExecutable`]), not from this read.
+    // nothing, so every derived fact reads as unknown. A file that is not a
+    // native program image (a `#!` script, a batch file) has no token. Open,
+    // Apply and a calibration launch also need the launch form bound to the
+    // verified bytes before they hand over originals
+    // ([`HeldExecutable::reads_originals`]); Open and a calibration launch
+    // take the token again from the handle they start, not from this read.
     if !holds(evidence.observed_on.as_deref(), observe(executable.as_ref(), &args).as_deref()) {
         evidence = CapabilityEvidence::default();
     }
@@ -304,8 +306,8 @@ fn profile_row(row: &SqliteRow) -> Result<Profile> {
 }
 
 /// The executable at `executable`, launched with `args`, as one token
-/// ([`HeldExecutable::open`]). `None` when it can't be observed or hands its
-/// work to another program: a partial observation proves nothing. Read on
+/// ([`HeldExecutable::open`]). `None` when it can't be observed or is not a
+/// native program image: a partial observation proves nothing. Read on
 /// every use, so a replacement keeping size and modification time still
 /// changes the token.
 // shortcut: a macOS `.app` folder is not a regular file, so it holds no

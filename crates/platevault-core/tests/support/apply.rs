@@ -16,7 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use persistence_library::SourceProbe;
+use persistence_library::{HeldExecutable, SourceProbe};
 use platevault_core::apply::Unattended;
 use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::*;
@@ -34,6 +34,20 @@ pub const HA_FLATS: [&str; 2] = ["flats/Ha/Flat_Ha_001.fits", "flats/Ha/Flat_Ha_
 pub const OIII_FLATS: [&str; 2] =
     ["flats/OIII/Flat_OIII_001.fits", "flats/OIII/Flat_OIII_002.fits"];
 pub const PROJECT: &str = "NGC 7000";
+
+/// Whether this host can run the launch form that reads originals with a
+/// system program (PREP-FR-04): `/usr/bin/true` owned by root as this
+/// process sees it. A sandbox that maps only the user's uid shows it as
+/// unmapped, so the tests that need that form report a skip there.
+#[must_use]
+pub fn originals_here() -> bool {
+    let held = HeldExecutable::open(Path::new("/usr/bin/true"), &[]);
+    let here = held.is_some_and(|held| held.reads_originals());
+    if !here {
+        eprintln!("skipped: /usr/bin/true is not a root-owned program in this namespace");
+    }
+    here
+}
 
 pub fn meta(
     kind: &str,

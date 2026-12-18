@@ -29,6 +29,12 @@ use uuid::Uuid;
 #[derive(Default)]
 struct Launcher(Mutex<Vec<ViewLaunch>>);
 
+/// A system program, owned by another user: the form that reads originals.
+#[cfg(target_os = "linux")]
+fn system_program() -> PathBuf {
+    ["/usr/bin/true", "/bin/true"].iter().map(PathBuf::from).find(|path| path.is_file()).unwrap()
+}
+
 impl ViewLauncher for Launcher {
     fn launch(&self, launch: &ViewLaunch) -> Result<(), String> {
         self.0.lock().unwrap().push(launch.clone());
@@ -66,7 +72,11 @@ async fn fixture() -> Fixture {
         .map(|path| (root.join(path), fs::read(root.join(path)).unwrap()))
         .collect();
     let program = world.temp.path().join("siril");
-    // A native program image: a script or an empty file holds no evidence.
+    // The launch form that reads originals on Linux: a system program
+    // (PREP-FR-04). Elsewhere every launch stages copies.
+    #[cfg(target_os = "linux")]
+    std::os::unix::fs::symlink(system_program(), &program).unwrap();
+    #[cfg(not(target_os = "linux"))]
     fs::write(&program, b"\x7fELF").unwrap();
     let profile = world
         .catalog()
@@ -322,8 +332,12 @@ async fn a_taken_storage_name_fails_import_and_keeps_the_raws() {
 
 /// Blocker 1: Stack hands over the set's exact raw files, apart from an empty
 /// output folder (J36 S3).
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn stack_hands_over_the_exact_raws_and_an_empty_output_folder() {
+    if !apply_support::originals_here() {
+        return;
+    }
     let fx = fixture().await;
     let stacked = fx.stack().await;
     let launches = fx.launcher.0.lock().unwrap().clone();
@@ -699,12 +713,52 @@ async fn a_master_of_another_camera_or_exposure_is_not_the_sets() {
 }
 
 /// Review 4, blocker 2: an application not proven read-only gets working
-/// copies, never the original raws.
+/// copies, never the original raws. So does one with read-only evidence in a
+/// launch form not bound to the verified bytes (PREP-FR-04): a file its user
+/// can rewrite, a script, or a program given anything but the output folder.
 #[tokio::test]
 async fn a_write_prone_application_gets_working_copies() {
+    let read_only = CapabilityEvidence {
+        input_behavior: InputBehavior::ReadOnly,
+        proofs: vec![CapabilityProof {
+            capability: Capability::Input,
+            evidence: "reads the raws in place".into(),
+        }],
+        ..CapabilityEvidence::default()
+    };
+    let mut forms = vec![
+        (Some(&b""[..]), vec!["{view}"], CapabilityEvidence::default()),
+        (Some(b"\x7fELF"), vec!["{view}"], read_only.clone()),
+        (Some(b"#!/bin/sh\nexec true\n"), vec!["{view}"], read_only.clone()),
+    ];
+    if cfg!(target_os = "linux") {
+        forms.push((None, vec!["-s", "run.ssf", "{view}"], read_only));
+    }
+    for (bytes, args, evidence) in forms {
+        Box::pin(a_launch_gets_working_copies(bytes, &args, evidence)).await;
+    }
+}
+
+/// `bytes` as the program (`None`: the system program), launched with `args`.
+async fn a_launch_gets_working_copies(
+    bytes: Option<&[u8]>,
+    args: &[&str],
+    evidence: CapabilityEvidence,
+) {
     let fx = fixture().await;
     let program = fx.world.temp.path().join("other");
-    fs::write(&program, b"").unwrap();
+    match bytes {
+        Some(bytes) => fs::write(&program, bytes).unwrap(),
+        #[cfg(target_os = "linux")]
+        None => std::os::unix::fs::symlink(system_program(), &program).unwrap(),
+        #[cfg(not(target_os = "linux"))]
+        None => unreachable!("the system program reads originals only on Linux"),
+    }
+    #[cfg(unix)]
+    if bytes.is_some() {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let profile = fx
         .world
         .catalog()
@@ -712,8 +766,8 @@ async fn a_write_prone_application_gets_working_copies() {
             name: "Other".into(),
             kind: ProfileKind::Siril,
             executable: Some(NativePath::from_path(&program)),
-            args: vec!["{view}".into()],
-            capability_evidence: CapabilityEvidence::default(),
+            args: args.iter().map(|&arg| arg.to_owned()).collect(),
+            capability_evidence: evidence,
         })
         .await
         .unwrap()

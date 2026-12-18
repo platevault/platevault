@@ -51,7 +51,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use persistence_library::{ApplyInputs, ApplyRecord, ApplyReservation, KeptMove};
+use persistence_library::{ApplyInputs, ApplyRecord, ApplyReservation, HeldExecutable, KeptMove};
 use uuid::Uuid;
 
 use self::files::{Aside, Attempt, Ours, PlannedPatch, Rename};
@@ -68,8 +68,8 @@ use crate::{
     require_subjects_and_rigs, ApplyBlocker, ApplyFailure, ApplyJournal, ApplyOutcome, ApplyPhase,
     ApplyPreview, ApplyProgress, ApplyReport, ApplyRequest, ApplyStatus, ApplyStop, CorrectedField,
     CorrectedValue, EntryEvidence, EntryPlacement, EntrySource, ErrorResponse, ExpectedTree,
-    FileIdentity, ForeignFile, ForeignItem, ForeignItemFailure, ForeignItemState, InputKind,
-    ItemReason, LibraryError, ManifestEntry, NativePath, PinHealth, PreviousItem,
+    FileIdentity, ForeignFile, ForeignItem, ForeignItemFailure, ForeignItemState, InputBehavior,
+    InputKind, ItemReason, LibraryError, ManifestEntry, NativePath, PinHealth, PreviousItem,
     PreviousItemReview, Profile, ProfileKind, ReasonCode, Revision, SymlinkCapability,
     ViewFootprint, ViewManifest, ViewMode, ViewPlanEntry,
 };
@@ -1124,13 +1124,26 @@ fn symlink_blocker(
 /// opens in: a symlink hands the application the original itself, so a
 /// profile not evidenced to leave its inputs unchanged names the
 /// input-write risk, and the sheet offers Copies without switching the mode
-/// (PREP-FR-02, PREP-AC-11; D04, D-W81).
+/// (PREP-FR-02, PREP-AC-11; D04, D-W81). A launch that can't be bound to the
+/// verified bytes ([`HeldExecutable::reads_originals`]) leaves the behaviour
+/// unknown (PREP-FR-04).
 fn input_write_risk(profile: &Profile) -> Option<ApplyBlocker> {
     let evidence = &profile.capability_evidence;
-    (!evidence.inputs_read_only()).then_some(ApplyBlocker::InputWriteRisk {
-        profile_id: profile.id,
-        input_behavior: evidence.input_behavior,
-    })
+    let qualified = || {
+        profile
+            .executable
+            .as_ref()
+            .and_then(|path| path.to_path_buf().ok())
+            .filter(|path| path.is_absolute())
+            .and_then(|path| HeldExecutable::open(&path, &profile.args))
+            .is_some_and(|held| held.reads_originals())
+    };
+    let input_behavior = match evidence.input_behavior {
+        InputBehavior::ReadOnly if !qualified() => InputBehavior::Unknown,
+        behavior => behavior,
+    };
+    (input_behavior != InputBehavior::ReadOnly || !evidence.inputs_read_only())
+        .then_some(ApplyBlocker::InputWriteRisk { profile_id: profile.id, input_behavior })
 }
 
 /// What the Project folder holds that the sheet reports.
@@ -2703,14 +2716,28 @@ mod tests {
         assert_input_write_risk_refused(InputBehavior::WriteProne);
     }
 
-    /// Only read-only input with its recorded proof lets Symlinks through;
-    /// a read-only claim without one is still the risk (D04).
+    /// Only read-only input with its recorded proof, launched in the form
+    /// bound to the verified bytes, lets Symlinks through; a read-only claim
+    /// without a proof is still the risk (D04), and one on any other launch
+    /// form reads unknown (PREP-FR-04).
+    #[cfg(target_os = "linux")]
     #[test]
     fn symlinks_mode_takes_a_profile_evidenced_read_only() {
         let temp = tempfile::tempdir().unwrap();
-        let proven = profile(InputBehavior::ReadOnly, true);
-        assert_eq!(blockers_with(temp.path(), ViewMode::Symlinks, Some(proven)), Vec::new());
-        let unproven = profile(InputBehavior::ReadOnly, false);
+        let system = ["/usr/bin/true", "/bin/true"].map(Path::new);
+        let program = system.into_iter().find(|path| path.is_file()).unwrap();
+        if !HeldExecutable::open(program, &[]).is_some_and(|held| held.reads_originals()) {
+            eprintln!("skipped: {} is not root-owned in this namespace", program.display());
+            return;
+        }
+        let mut proven = profile(InputBehavior::ReadOnly, true);
+        proven.executable = Some(crate::NativePath::from_path(program));
+        assert_eq!(
+            blockers_with(temp.path(), ViewMode::Symlinks, Some(proven.clone())),
+            Vec::new()
+        );
+        let mut unproven = proven.clone();
+        unproven.capability_evidence.proofs.clear();
         assert_eq!(
             blockers_with(temp.path(), ViewMode::Symlinks, Some(unproven.clone())),
             [ApplyBlocker::InputWriteRisk {
@@ -2718,6 +2745,21 @@ mod tests {
                 input_behavior: InputBehavior::ReadOnly
             }]
         );
+        let mut delegated = proven.clone();
+        delegated.args = vec!["-s".into(), "run.ssf".into()];
+        let writable = temp.path().join("tool");
+        fs::write(&writable, b"\x7fELF").unwrap();
+        let mut copied = proven;
+        copied.executable = Some(crate::NativePath::from_path(&writable));
+        for unknown in [delegated, copied, profile(InputBehavior::ReadOnly, true)] {
+            assert_eq!(
+                blockers_with(temp.path(), ViewMode::Symlinks, Some(unknown.clone())),
+                [ApplyBlocker::InputWriteRisk {
+                    profile_id: unknown.id,
+                    input_behavior: InputBehavior::Unknown
+                }]
+            );
+        }
     }
 
     /// Copies never hands the application an original, so the profile's

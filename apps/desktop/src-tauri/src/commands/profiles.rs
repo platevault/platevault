@@ -129,12 +129,7 @@ impl ViewLauncher for ProcessLauncher {
         std::fs::create_dir_all(&launch.working).map_err(|error| error.to_string())?;
         let mut child = launch
             .executable
-            .command()
-            .map_err(|error| error.to_string())?
-            .args(&launch.args)
-            .current_dir(&launch.working)
-            .stdin(std::process::Stdio::null())
-            .spawn()
+            .spawn(&launch.args, &launch.working)
             .map_err(|error| error.to_string())?;
         // Reap it when it ends, off the Open request: an exited child left
         // unwaited is a zombie until PlateVault exits.

@@ -29,7 +29,8 @@ use crate::layout::{self, VIEW_FOLDER};
 use crate::library::{blocking, Library};
 use crate::{
     DetectedApplication, EntryKind, EntryPlacement, EntrySource, ExecutableStatus, FileIdentity,
-    LibraryError, NativePath, Profile, ProfileCheck, ProfileKind, ViewDrift, ViewStatus,
+    InputBehavior, LibraryError, NativePath, Profile, ProfileCheck, ProfileKind, ViewDrift,
+    ViewStatus,
 };
 
 /// What an application is started with.
@@ -37,7 +38,7 @@ use crate::{
 pub struct ViewLaunch {
     pub profile_id: Uuid,
     /// Held open since its evidence was checked; the launch starts this file
-    /// ([`HeldExecutable::command`]).
+    /// ([`HeldExecutable::spawn`]).
     pub executable: HeldExecutable,
     /// One entry per launch argument, `{view}` already replaced.
     pub args: Vec<String>,
@@ -103,7 +104,10 @@ const NAMED: usize = 5;
 /// `profile`'s executable, opened once for the rest of a launch, with the
 /// profile's evidence kept only if it was observed on the file this handle
 /// reads (PREP-AC-11, D04). A file swapped in after a catalog read, or an
-/// executable that can't be held, leaves every derived fact unknown.
+/// executable that can't be held, leaves every derived fact unknown. A
+/// launch form that can't be bound to the verified bytes
+/// ([`HeldExecutable::reads_originals`]) leaves its input behaviour unknown,
+/// so Open refuses a linked View and calibration stages copies (PREP-FR-04).
 ///
 /// # Errors
 /// `PersistenceFailure` when the blocking read is interrupted.
@@ -120,6 +124,9 @@ pub(crate) async fn held(profile: &mut Profile) -> Result<Option<HeldExecutable>
     if !holds(stored, held.as_ref().and_then(HeldExecutable::token)) {
         profile.capability_evidence = crate::CapabilityEvidence::default();
         profile.correction_route = profile.capability_evidence.delivered_route();
+    }
+    if !held.as_ref().is_some_and(HeldExecutable::reads_originals) {
+        profile.capability_evidence.input_behavior = InputBehavior::Unknown;
     }
     Ok(held)
 }
