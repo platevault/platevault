@@ -678,7 +678,7 @@ fn only_a_group_of_exactly_the_sessions_one_subject_is_reused() {
     // stays out.
     let merged = [held(103, &[ngc]), held(104, &[ngc]), held(105, &[ngc, m81])];
     let plan = place_sessions(&merged, &[of(10, ngc, anchor())], &margins).unwrap();
-    assert!(plan.groups.is_empty());
+    assert_eq!(plan.groups.len(), 0);
     assert_eq!(plan.adds[0].group_id, merged[0].id, "the earlier group on a tie");
     let duplicated = [held(106, &[ngc, ngc])];
     assert_eq!(joined(&duplicated, of(11, ngc, None)), (true, 0), "one distinct Target");
@@ -785,6 +785,51 @@ async fn prepared(world: &World, path: &str, target: Uuid, pointed: bool) -> Ses
     session
 }
 
+/// The group `session` is in.
+fn group_of(desired: &ProjectDesired, session: Uuid) -> Uuid {
+    desired.sessions.iter().find(|member| member.session_id == session).unwrap().group_id
+}
+
+/// The Targets `group` holds.
+fn subjects_of(desired: &ProjectDesired, group: Uuid) -> Vec<Uuid> {
+    desired.groups.iter().find(|held| held.id == group).unwrap().subject_ids.clone()
+}
+
+/// A Project of the two Targets on the world's rig.
+async fn two_subject_project(world: &World, first: Uuid, second: Uuid) -> Uuid {
+    world
+        .catalog()
+        .create_project(&ProjectInput {
+            name: "Two subjects".into(),
+            notes: None,
+            subjects: vec![
+                SubjectInput { target_id: first, name: None },
+                SubjectInput { target_id: second, name: None },
+            ],
+            rig_ids: vec![world.rig],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap()
+        .id
+}
+
+/// Hold the two sessions in groups of their own, then move the second into
+/// the first's, as a user can; the group id, read back from the catalog.
+async fn make_mixed_group(world: &World, project: Uuid, first: Uuid, second: Uuid) -> Uuid {
+    add_to(world, project, &[first]).await.unwrap();
+    let held = add_to(world, project, &[second]).await.unwrap();
+    assert_eq!(held.groups.len(), 2, "one group per subject");
+    let mixed = group_of(&held, first);
+    let moved =
+        world.catalog().move_project_sessions(project, held.revision, &[second], mixed).await;
+    let reloaded = world.catalog().project_desired(project).await.unwrap();
+    assert_eq!(reloaded.groups, moved.unwrap().groups);
+    assert_eq!(reloaded.groups.len(), 1, "the emptied group went");
+    assert_eq!(reloaded.groups[0].subject_ids.len(), 2, "the move made a mixed group");
+    mixed
+}
+
 /// VSEL-AC-17, PRJ-FR-31: the Project a user's move left with a group of two
 /// subjects, read back from the catalog, gives a new session of either
 /// subject a group of its own: the mixed group is not reused, with or
@@ -793,21 +838,7 @@ async fn a_moved_in_mixed_group_is_not_reused(pointed: bool) {
     let world = world().await;
     let ngc = subject_target(&world, world.project).await;
     let m81 = world.catalog().save_target(&m81(), None).await.unwrap().candidate.id;
-    let project = world
-        .catalog()
-        .create_project(&ProjectInput {
-            name: "Two subjects".into(),
-            notes: None,
-            subjects: vec![
-                SubjectInput { target_id: ngc, name: None },
-                SubjectInput { target_id: m81, name: None },
-            ],
-            rig_ids: vec![world.rig],
-            goals: Vec::new(),
-        })
-        .await
-        .unwrap()
-        .id;
+    let project = two_subject_project(&world, ngc, m81).await;
     let extra = "2026-10-15/Ha_001.fits";
     let mut frames = lights();
     frames.push((extra.into(), meta("LIGHT", Some("Ha"), 300.0, 100.0, "2026-10-15")));
@@ -817,23 +848,7 @@ async fn a_moved_in_mixed_group_is_not_reused(pointed: bool) {
     let first_m81 = prepared(&world, OIII[0], m81, pointed).await;
     let second_ngc = prepared(&world, HA_GAIN_0, ngc, pointed).await;
     let second_m81 = prepared(&world, extra, m81, pointed).await;
-
-    add_to(&world, project, &[first_ngc.id]).await.unwrap();
-    let held = add_to(&world, project, &[first_m81.id]).await.unwrap();
-    assert_eq!(held.groups.len(), 2, "one group per subject");
-    let group_of = |desired: &ProjectDesired, session: Uuid| {
-        desired.sessions.iter().find(|member| member.session_id == session).unwrap().group_id
-    };
-    let mixed = group_of(&held, first_ngc.id);
-    let moved = world
-        .catalog()
-        .move_project_sessions(project, held.revision, &[first_m81.id], mixed)
-        .await
-        .unwrap();
-    let reloaded = world.catalog().project_desired(project).await.unwrap();
-    assert_eq!(reloaded.groups, moved.groups);
-    assert_eq!(reloaded.groups.len(), 1, "the emptied group went");
-    assert_eq!(reloaded.groups[0].subject_ids.len(), 2, "the move made a mixed group");
+    let mixed = make_mixed_group(&world, project, first_ngc.id, first_m81.id).await;
 
     let added = add_to(&world, project, &[second_ngc.id, second_m81.id]).await.unwrap();
     let (ngc_group, m81_group) = (group_of(&added, second_ngc.id), group_of(&added, second_m81.id));
@@ -842,11 +857,8 @@ async fn a_moved_in_mixed_group_is_not_reused(pointed: bool) {
     assert_ne!(ngc_group, m81_group, "each subject gets its own group");
     assert_eq!(group_of(&added, first_ngc.id), mixed, "memberships stay");
     assert_eq!(group_of(&added, first_m81.id), mixed, "the user's move stays");
-    let subjects = |group: Uuid| {
-        added.groups.iter().find(|held| held.id == group).unwrap().subject_ids.clone()
-    };
-    assert_eq!(subjects(ngc_group), [ngc]);
-    assert_eq!(subjects(m81_group), [m81]);
+    assert_eq!(subjects_of(&added, ngc_group), [ngc]);
+    assert_eq!(subjects_of(&added, m81_group), [m81]);
 }
 
 #[tokio::test]

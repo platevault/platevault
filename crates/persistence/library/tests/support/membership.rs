@@ -98,7 +98,8 @@ pub fn place(
 ) -> (Vec<NewGroup>, [SessionAdd; 1]) {
     let mut new = Vec::new();
     let fits = |group: &&ProjectGroup| {
-        group.rig_id == rig && group.subject_ids.iter().all(|subject| *subject == target)
+        group.rig_id == rig
+            && group.subject_ids.iter().all(|subject| *subject == target)
             && !group.subject_ids.is_empty()
     };
     let group_id = if let Some(group) = groups.iter().find(fits) {
