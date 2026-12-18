@@ -612,8 +612,8 @@ async fn measuring_a_project_draft_leaves_it_unchanged_and_the_sessions_filter_r
         search: None,
         sort: persistence_library::SessionSort::default(),
         group: persistence_library::SessionGroup::default(),
-        offset: 0,
         limit: 50,
+        ..Default::default()
     };
     assert_eq!(review.list_runs(0, 50).await.unwrap().len(), 0, "no run before the first start");
     let cold = catalog.sessions_browse(&browse(Some(Quality::Usable))).await.unwrap();

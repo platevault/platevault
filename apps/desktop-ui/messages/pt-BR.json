@@ -981,6 +981,23 @@
   "sessions_group": "Agrupar",
   "sessions_group_none": "Sem agrupamento",
   "sessions_group_night": "Por noite",
+  "sessions_group_rig": "Por setup",
+  "sessions_group_rig_count": [
+    {
+      "declarations": [
+        "input count",
+        "input rig",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{rig} · {count} sessão",
+        "countPlural=*": "{rig} · {count} sessões"
+      }
+    }
+  ],
   "sessions_group_night_count": [
     {
       "declarations": [
