@@ -119,6 +119,7 @@ pub struct WrittenCopy {
 /// Durable progress of one item.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum ItemPhase {
     /// Reviewed; nothing written or moved.
     Pending,
