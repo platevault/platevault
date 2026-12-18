@@ -31,8 +31,8 @@ use super::project_inputs::{self, NewGroup, SessionAdd};
 use super::projects::{commit_revision, insert_project, load_project, require_project};
 use super::{
     calibration, check_expected_sessions, lineage_successors, listed_sessions, load_assets,
-    load_equipment, load_session_row, load_target, parse_uuid, revision, CaptureView, Catalog,
-    Members, Result, SessionFilter, SourceProbe,
+    load_equipment, load_session_row, load_target, parse_uuid, revision, storage_overview,
+    CaptureView, Catalog, Members, Result, SessionFilter, SourceProbe,
 };
 
 /// Sessions a Project holds (PRJ-FR-19): a session is in no Project until
@@ -256,6 +256,11 @@ pub async fn retain(
             let standing = Standing::read(conn, &listed).await?;
             return review_queue(conn, &standing, listed).await;
         }
+        Some(SessionFilter::Duplicates) => {
+            let held = storage_overview::session_duplicates(conn, &listed).await?;
+            listed.retain(|id| held.contains_key(id));
+            return Ok(listed);
+        }
         Some(filter @ (SessionFilter::NeedsTarget | SessionFilter::NotInAnyProject)) => filter,
         Some(SessionFilter::Trashed) | None => return Ok(listed),
     };
@@ -274,11 +279,13 @@ pub async fn filter_counts(
     let standing = Standing::read(conn, listed).await?;
     let count = |filter| listed.iter().filter(|id| standing.holds(filter, **id)).count() as u64;
     let needs_review = review_queue(conn, &standing, listed.to_vec()).await?.len();
+    let duplicates = storage_overview::session_duplicates(conn, listed).await?.len();
     Ok(SessionFilterCounts {
         needs_target: count(SessionFilter::NeedsTarget),
         needs_review: u64::try_from(needs_review).unwrap_or(u64::MAX),
         not_in_any_project: count(SessionFilter::NotInAnyProject),
         needs_calibration,
+        duplicates: u64::try_from(duplicates).unwrap_or(u64::MAX),
     })
 }
 
@@ -324,7 +331,8 @@ impl Standing {
             }
             SessionFilter::Trashed
             | SessionFilter::NeedsReview
-            | SessionFilter::NeedsCalibration => true,
+            | SessionFilter::NeedsCalibration
+            | SessionFilter::Duplicates => true,
         }
     }
 }

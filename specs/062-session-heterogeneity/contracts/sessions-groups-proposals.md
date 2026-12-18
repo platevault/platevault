@@ -703,6 +703,9 @@ unavailable rather than replaying the traversal against another snapshot.
 - Effect: acceptance of `new_reviewed_cross_target` creates the reviewed association, its target rows, and the first accepted relation in that same transaction. The response returns the created association ID.
 - Effect: any failure creates neither the association nor a relation revision.
 - Idempotency: the shared `commandId` rule applies.
+- `expectedSourceRevisionSetDigest` is the SHA-256 digest of the JSON array of the
+  source panel revision IDs, sorted (`source_revision_set_digest` in
+  `crates/app/projects/src/proposal_accept.rs`).
 
 ### `relation_proposal.reject`
 

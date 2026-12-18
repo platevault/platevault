@@ -226,6 +226,43 @@ else
   fail=1
 fi
 
+# --- frontend-lint also reads the selector job: its if: against selector outcomes ---
+# frontend-lint must still run when select-runner failed or was skipped (merge_group,
+# or a selector timeout), and must not run on a draft, a failed change detection or
+# a run without frontend changes. A selector that was cancelled never runs lint.
+lint_if() {
+  python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml frontend="$1" draft="$2" \
+    changes_result="$3" select_result="$4" | awk -F'\t' '$1 == "frontend-lint" {print $2}'
+}
+lint_case() {
+  local name="$1" want="$2" got
+  shift 2
+  got=$(lint_if "$@")
+  if [ "$got" = "$want" ]; then
+    echo "ok   frontend-lint if: $name"
+  else
+    echo "FAIL: frontend-lint if: $name (want '$want', got '$got')"
+    fail=1
+  fi
+}
+lint_case "selector succeeded" true true false success success
+lint_case "selector failed" true true false success failure
+lint_case "selector skipped" true true false success skipped
+lint_case "selector cancelled" false true false success cancelled
+lint_case "draft" false true true success skipped
+lint_case "change detection failed" false true false failure success
+lint_case "change detection skipped" false true false skipped skipped
+lint_case "no frontend changes" false false false success success
+
+# merge_group never takes the pool: the selector is skipped and lint is pinned to hosted.
+if grep -q "github.event_name != 'merge_group'" .github/workflows/ci.yml \
+  && grep -q "github.event_name == 'merge_group' && 'ubuntu-latest'" .github/workflows/ci.yml; then
+  echo "ok   merge_group skips the selector and pins frontend-lint to ubuntu-latest"
+else
+  echo "FAIL: ci.yml no longer skips select-runner and pins frontend-lint to ubuntu-latest in merge_group"
+  fail=1
+fi
+
 # Every job named in a gate's needs: list must be one the drift check evaluated.
 for job in $INTEGRATION_JOBS $UI_JOBS; do
   if ! python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml rust=true | cut -f1 | grep -qx "$job"; then

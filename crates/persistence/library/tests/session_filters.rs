@@ -445,7 +445,8 @@ async fn not_in_any_project_lists_sessions_no_project_holds() {
             needs_target: 4,
             needs_review: 3,
             not_in_any_project: 4,
-            needs_calibration
+            needs_calibration,
+            duplicates: 0
         },
         "the counts are the filters' list lengths"
     );

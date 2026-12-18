@@ -1126,6 +1126,16 @@ describe("Goals…", { timeout: TEST_MS }, () => {
   })
 })
 
+describe("Sessions box count", { timeout: TEST_MS }, () => {
+  it("shows the count once, with no rows line", async () => {
+    host({})
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    expect(screen.queryByText(m.table_row_count({ count: 1, n: "1" }))).toBeNull()
+    expect(screen.queryByText(/^\d+ rows?$/)).toBeNull()
+  })
+})
+
 describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
   type Inclusion = ProjectInputs_Serialize["desired"]["captures"][number]["inclusion"]
   const capture = (n: number, inclusion: Inclusion) => ({ captureKey: `c${n}`, sessionId: S1, copies: [], inclusion, qualityWhenAdded: "usable" as const })
@@ -1323,7 +1333,7 @@ describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: 
   it("shows an exposure mismatch as a warning on the Project", async () => {
     host({
       ...rig,
-      project_progress: () => ({ projectId: P, revision: 4, goals: [], warnings: [{ kind: "exposure_mismatch", subjectId: "t", rigId: "rig", channel: "Ha", lightExposures: ["300"], darkExposures: ["180", "600"] }] }),
+      project_progress: () => ({ projectId: P, revision: 4, goals: [], warnings: [{ kind: "exposure_mismatch", targetId: "tg", subjectId: "t", rigId: "rig", channel: "Ha", lightExposures: ["300"], darkExposures: ["180", "600"] }] }),
     })
     renderAt(`/projects/${P}`)
     expect(await screen.findByText("Exposure mismatch for NGC 7000 on RedCat, channel Ha: lights 300, darks 180, 600")).toBeInTheDocument()
@@ -1400,5 +1410,46 @@ describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: 
     renderAt(`/projects/${P}`)
     await screen.findByRole("rowheader", { name: "Red+Cat-2" })
     expect(await openSplit()).toHaveValue("RedCat · 3")
+  })
+})
+
+describe("Project sessions and suggestions carry the duplicates badge (LIB-FR-22, LIB-AC-24)", { timeout: TEST_MS }, () => {
+  const S2 = "55555555-5555-5555-5555-555555555555"
+  const KEY = "capture-v1|type=light|night=2026-09-12@x|filter=Ha|exposure_s=300"
+  const suggestion = { sessionId: S2, subjectId: "s1", targetId: "t-ngc7000", rigId: "rig-redcat", basis: { groupingRevision: 3, calibrationGeneration: 2 }, blockers: [] }
+  const read = (args: Record<string, unknown>) => {
+    const id = String(args.sessionId ?? args.id)
+    return { detail: { summary: { session: { id, key: KEY }, duplicates: id === S1 ? { copies: 2, bytes: 104_000_000 } : null }, assets: [], members: [], associations: [] } }
+  }
+
+  it("shows the badge on a held session's row and none on a session without duplicates", async () => {
+    host({ library_session: read, project_inputs: () => ({ ...INPUTS, suggestions: [suggestion] }) })
+    renderAt(`/projects/${P}`)
+    const held = await screen.findByRole("button", { name: "2 copies · 104 MB" })
+    expect(held.closest("table")).not.toBeNull()
+    const suggestions = await screen.findByRole("table", { name: m.project_suggestions_of({ name: "Cygnus HOO" }) })
+    await waitFor(() => expect(within(suggestions).getAllByRole("cell").some((c) => c.textContent === "–")).toBe(true))
+    expect(within(suggestions).queryByRole("button", { name: /copies/ })).toBeNull()
+  })
+
+  it("shows the badge on a suggestion row that has duplicates", async () => {
+    const withCopies = (args: Record<string, unknown>) => {
+      const out = read(args)
+      if (String(args.sessionId ?? args.id) === S2) out.detail.summary.duplicates = { copies: 1, bytes: 52_000_000 }
+      return out
+    }
+    host({ library_session: withCopies, project_inputs: () => ({ ...INPUTS, suggestions: [suggestion] }) })
+    renderAt(`/projects/${P}`)
+    const suggestions = await screen.findByRole("table", { name: m.project_suggestions_of({ name: "Cygnus HOO" }) })
+    expect(await within(suggestions).findByRole("button", { name: "1 copy · 52.0 MB" })).toBeInTheDocument()
+  })
+
+  it("puts no badge on the Project's own row in the Projects list", async () => {
+    host({ library_session: read, project_rows: () => [{ ...summary(), work: null }] })
+    renderAt("/projects")
+    expect(await screen.findByText("Cygnus HOO")).toBeInTheDocument()
+    expect(screen.queryByRole("columnheader", { name: m.sessions_column_duplicates() })).toBeNull()
+    expect(screen.queryByRole("button", { name: /cop(y|ies)/ })).toBeNull()
+    expect(screen.queryByText(/cop(y|ies) ·/)).toBeNull()
   })
 })

@@ -757,6 +757,7 @@ impl Adopted {
                 InputKind::Flat,
                 self.input(),
                 generation,
+                None,
                 &TestRules,
                 DiskProbe,
             )
@@ -850,7 +851,7 @@ async fn confirm_refuses_a_suggested_master_whose_copy_drifted() {
     let session =
         lib.light_session(calibration_frame("LIGHT", Some("Ha"), 300.0, "2026-09-20")).await;
     let seen = lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
-    let PinState::Suggested { target } = &seen.flat else {
+    let PinState::Suggested { target, .. } = &seen.flat else {
         panic!("the master is suggested: {:?}", seen.flat);
     };
     assert_eq!(target.input, lib.input());
@@ -1047,6 +1048,7 @@ async fn a_reassign_planned_before_a_rehash_does_not_pin_an_unreadable_master() 
                     InputKind::Flat,
                     input,
                     seen.generation,
+                    None,
                     &rules,
                     DiskProbe,
                 )
@@ -1158,7 +1160,7 @@ async fn an_unindexed_copy_restored_across_a_reopen_pins_automatically() {
 async fn assert_suggested(lib: &Adopted, session: uuid::Uuid) {
     use platevault_model::PinState;
     let seen = lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
-    let PinState::Suggested { target } = &seen.flat else {
+    let PinState::Suggested { target, .. } = &seen.flat else {
         panic!("the master is suggested: {:?}", seen.flat);
     };
     assert_eq!(target.input, lib.input());

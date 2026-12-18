@@ -223,7 +223,7 @@ fn accept_or_no(
         {
             AnswerState::InPlace
         }
-        (ImportCalibrationChoice::Accept, PinState::Suggested { target })
+        (ImportCalibrationChoice::Accept, PinState::Suggested { target, .. })
             if reviewed == Some(target.input.id()) =>
         {
             AnswerState::Due(AnswerAction::Confirm { kind })
@@ -443,7 +443,7 @@ impl Library {
                 .await
                 .map(drop),
             AnswerAction::Repin { kind, input } => {
-                self.reassign_calibration(session_id, kind, input, generation).await.map(drop)
+                self.reassign_calibration(session_id, kind, input, generation, None).await.map(drop)
             }
         }
     }

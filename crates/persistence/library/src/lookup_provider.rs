@@ -39,8 +39,12 @@ impl Catalog {
         expected: Revision,
         settings: &LookupSettings,
     ) -> Result<Revision> {
-        let saved =
-            write_txn!(self, |conn| write_lookup_settings(conn, expected, settings).await?.1);
+        let saved = audited_write!(
+            self,
+            &crate::settings_audit::LOOKUP_PROVIDER,
+            crate::settings_audit::lookup_snapshot,
+            |conn| write_lookup_settings(conn, expected, settings).await?.1
+        );
         Ok(saved)
     }
 
@@ -109,7 +113,9 @@ async fn write_lookup_settings(
     Ok(((stored, current), next))
 }
 
-async fn read_lookup_settings(conn: &mut SqliteConnection) -> Result<(LookupSettings, Revision)> {
+pub async fn read_lookup_settings(
+    conn: &mut SqliteConnection,
+) -> Result<(LookupSettings, Revision)> {
     let Some(row) = sqlx::query("SELECT settings, revision FROM lookup_provider WHERE id = 1")
         .fetch_optional(&mut *conn)
         .await?
