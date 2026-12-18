@@ -21,7 +21,7 @@ use contracts_core::manifests::{
     ProjectNoteUpdateResult,
 };
 use contracts_core::native::{EntityKind, RevealRequest};
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::commands::lifecycle::AppState;
 use crate::commands::native::reveal_with_audit;
@@ -132,6 +132,7 @@ pub async fn note_update(
 #[specta::specta]
 pub async fn manifest_reveal_in_os(
     state: State<'_, AppState>,
+    app: AppHandle,
     request: ManifestRevealRequest,
 ) -> Result<(), String> {
     tracing::debug!("project.manifest.reveal_in_os path={}", request.path);
@@ -142,7 +143,7 @@ pub async fn manifest_reveal_in_os(
         entity_kind: Some(EntityKind::ProjectManifest),
         entity_id: None,
     };
-    reveal_with_audit(&state, &reveal_request).await.map(|_| ()).map_err(|e| e.message)
+    reveal_with_audit(&app, &state, &reveal_request).await.map(|_| ()).map_err(|e| e.message)
 }
 
 // ── project.manifest.export_copy ─────────────────────────────────────────────

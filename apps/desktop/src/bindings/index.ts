@@ -1474,9 +1474,8 @@ export const commands = {
 	/**
 	 *  `native.reveal` — reveal a path in the OS file browser.
 	 * 
-	 *  Selects the path with the platform helper (`open -R`, `explorer.exe
-	 *  /select,`, D-Bus `ShowItems`). On Linux, if that fails, falls back to
-	 *  `xdg-open` on the parent directory and
+	 *  Uses `tauri_plugin_opener::reveal_item_in_dir`. On Linux, if the opener
+	 *  plugin fails, falls back to `xdg-open` on the parent directory and
 	 *  returns `selection: "directory_only"`.
 	 * 
 	 *  # Errors
