@@ -262,14 +262,43 @@ macro_rules! write_txn {
     }};
 }
 
-/// [`write_txn!`] for a submitted write: a `submission` already recorded
-/// returns its recorded result and writes nothing; a new one is recorded
-/// with the body's result in the same transaction (`submissions`). `None`
-/// writes as [`write_txn!`] does.
-macro_rules! submitted_txn {
-    ($catalog:expr, $submission:expr, |$conn:ident| $body:expr) => {{
+/// [`write_txn!`] that records the save as one settings edit in the same
+/// transaction (FR-130..132): `$snapshot` reads the settings the save can
+/// change, before and after the body; they differing, one `settings_edit`
+/// row is written before the commit, and an early `?` writes nothing. The
+/// value is `(body, row)`; the row is announced by [`audited_write!`].
+macro_rules! audited_txn {
+    ($catalog:expr, $audit:expr, $snapshot:path, |$conn:ident| $body:expr) => {{
+        let audit: &$crate::settings_activity::Audit = $audit;
+        let mut writer = $catalog.writer().await?;
+        let mut txn = writer.begin_with("BEGIN IMMEDIATE").await?;
+        let $conn: &mut SqliteConnection = &mut txn;
+        let before = $snapshot(&mut *$conn).await?;
+        let value = $body;
+        let after = $snapshot(&mut *$conn).await?;
+        let row = $crate::settings_audit::record_audited(&mut *$conn, audit, before, after).await?;
+        txn.commit().await?;
+        drop(writer);
+        (value, row)
+    }};
+}
+
+/// [`audited_txn!`] whose committed row is announced to the catalog's edit
+/// sink; the value is the body's.
+macro_rules! audited_write {
+    ($catalog:expr, $audit:expr, $snapshot:path, |$conn:ident| $body:expr) => {{
+        let (value, row) = audited_txn!($catalog, $audit, $snapshot, |$conn| $body);
+        $catalog.announce_edit(row.as_ref());
+        value
+    }};
+}
+
+/// A submitted write under [`audited_write!`]: a replayed submission writes
+/// nothing, so it records no edit.
+macro_rules! audited_submitted_write {
+    ($catalog:expr, $submission:expr, $audit:expr, $snapshot:path, |$conn:ident| $body:expr) => {{
         let submission: Option<&$crate::submissions::Submission> = $submission;
-        write_txn!($catalog, |$conn| {
+        audited_write!($catalog, $audit, $snapshot, |$conn| {
             match $crate::submissions::replayed(&mut *$conn, submission).await? {
                 Some(recorded) => recorded,
                 None => {
@@ -423,7 +452,10 @@ mod lookup_provider;
 pub use lookup_provider::LOOKUP_PROVIDER_ID;
 // Settings edits, refused and failed saves, recorded for Activity.
 mod settings_activity;
+mod settings_audit;
+pub use settings_activity::EditSink;
 pub use settings_activity::{NamingChange, SettingsAttempt, SettingsOutcome, SETTINGS_SUBJECT};
+pub use settings_audit::SETTINGS_TABLES;
 mod plan_criteria;
 pub use plan_criteria::{LIBRARY_CRITERIA_ID, UPGRADE_FROM};
 mod workflow_settings;
@@ -761,6 +793,9 @@ pub struct Catalog {
     /// first rehash since the catalog opened. Its revision orders matching
     /// against later rehashes ([`calibration::MasterChecksState`]).
     master_checks: std::sync::Mutex<calibration::MasterChecksState>,
+    /// Told of each settings edit an audited save commits, once it has
+    /// committed ([`Catalog::on_settings_edit`]).
+    edit_sink: std::sync::OnceLock<settings_activity::EditSink>,
     /// Test-only call made on the search thread before each stale-root search.
     #[cfg(test)]
     stale_search_hook: Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>,
@@ -865,6 +900,7 @@ impl Catalog {
             readers,
             content_verify: std::sync::Mutex::default(),
             master_checks: std::sync::Mutex::default(),
+            edit_sink: std::sync::OnceLock::new(),
             #[cfg(test)]
             stale_search_hook: Arc::default(),
         })
@@ -974,16 +1010,21 @@ impl Catalog {
         let mut attempt = 1;
         loop {
             let searched = self.search_stale_roots(None, &input.path, &input.identity).await?;
-            let registered = write_txn!(self, |conn| {
-                if let Some(stale) =
-                    recheck_overlap(conn, None, &input.path, &input.identity, &searched).await?
-                {
-                    Err(stale)
-                } else {
-                    insert_location(conn, id, name, input).await?;
-                    Ok(load_location(conn, id).await?)
+            let registered = audited_write!(
+                self,
+                &settings_audit::LOCATIONS,
+                settings_audit::locations_snapshot,
+                |conn| {
+                    if let Some(stale) =
+                        recheck_overlap(conn, None, &input.path, &input.identity, &searched).await?
+                    {
+                        Err(stale)
+                    } else {
+                        insert_location(conn, id, name, input).await?;
+                        Ok(load_location(conn, id).await?)
+                    }
                 }
-            });
+            );
             match registered {
                 Ok(location) => return Ok(location),
                 Err(stale) => search_again(&mut attempt, &stale)?,
@@ -1002,19 +1043,24 @@ impl Catalog {
         name: &str,
     ) -> Result<Location> {
         let name = valid_name(name)?;
-        let location = write_txn!(self, |conn| {
-            let current = load_location(conn, id).await?;
-            require_revision(id, current.decision_revision, expected_revision)?;
-            sqlx::query(
-                "UPDATE locations SET name = ?1, decision_revision = decision_revision + 1 \
+        let location = audited_write!(
+            self,
+            &settings_audit::LOCATIONS,
+            settings_audit::locations_snapshot,
+            |conn| {
+                let current = load_location(conn, id).await?;
+                require_revision(id, current.decision_revision, expected_revision)?;
+                sqlx::query(
+                    "UPDATE locations SET name = ?1, decision_revision = decision_revision + 1 \
                  WHERE id = ?2",
-            )
-            .bind(name)
-            .bind(id.to_string())
-            .execute(&mut *conn)
-            .await?;
-            load_location(conn, id).await?
-        });
+                )
+                .bind(name)
+                .bind(id.to_string())
+                .execute(&mut *conn)
+                .await?;
+                load_location(conn, id).await?
+            }
+        );
         Ok(location)
     }
 
@@ -1033,33 +1079,38 @@ impl Catalog {
     ) -> Result<Location> {
         require_absolute(path)?;
         require_root_identity(identity)?;
-        let location = write_txn!(self, |conn| {
-            let current = load_location(conn, id).await?;
-            require_active(&current, "reselected")?;
-            require_revision(id, current.decision_revision, expected_revision)?;
-            if !same_root(&current.identity, identity) {
-                return Err(scoped(
-                    LibraryError::IdentityConflict(
-                        "chosen folder is not the registered volume and root; review a remap"
-                            .into(),
-                    ),
-                    path.clone(),
-                    Some(id),
-                ));
-            }
-            plan_overlap(conn, Some(id), path, identity, StaleRoots::Compare).await?;
-            issues::end_availability_issue(conn, id, Availability::Available).await?;
-            sqlx::query(
-                "UPDATE locations SET path_key = ?1, availability = 'available', \
+        let location = audited_write!(
+            self,
+            &settings_audit::LOCATIONS,
+            settings_audit::locations_snapshot,
+            |conn| {
+                let current = load_location(conn, id).await?;
+                require_active(&current, "reselected")?;
+                require_revision(id, current.decision_revision, expected_revision)?;
+                if !same_root(&current.identity, identity) {
+                    return Err(scoped(
+                        LibraryError::IdentityConflict(
+                            "chosen folder is not the registered volume and root; review a remap"
+                                .into(),
+                        ),
+                        path.clone(),
+                        Some(id),
+                    ));
+                }
+                plan_overlap(conn, Some(id), path, identity, StaleRoots::Compare).await?;
+                issues::end_availability_issue(conn, id, Availability::Available).await?;
+                sqlx::query(
+                    "UPDATE locations SET path_key = ?1, availability = 'available', \
                  unavailable_reason = NULL, unavailable_at = NULL, \
                  decision_revision = decision_revision + 1 WHERE id = ?2",
-            )
-            .bind(path_key(path))
-            .bind(id.to_string())
-            .execute(&mut *conn)
-            .await?;
-            load_location(conn, id).await?
-        });
+                )
+                .bind(path_key(path))
+                .bind(id.to_string())
+                .execute(&mut *conn)
+                .await?;
+                load_location(conn, id).await?
+            }
+        );
         Ok(location)
     }
 
@@ -2332,19 +2383,26 @@ impl Catalog {
         submission: Option<&crate::Submission>,
     ) -> Result<Equipment> {
         validate_equipment(equipment)?;
-        let saved = submitted_txn!(self, submission, |conn| {
-            let current: Option<i64> =
-                sqlx::query_scalar("SELECT decision_revision FROM equipment WHERE id = ?1")
-                    .bind(equipment.id.to_string())
-                    .fetch_optional(&mut *conn)
-                    .await?;
-            if current.is_none() {
-                rigs::refuse_deleted(conn, equipment.id).await?;
+        let saved = audited_submitted_write!(
+            self,
+            submission,
+            &settings_audit::EQUIPMENT,
+            settings_audit::equipment_snapshot,
+            |conn| {
+                let current: Option<i64> =
+                    sqlx::query_scalar("SELECT decision_revision FROM equipment WHERE id = ?1")
+                        .bind(equipment.id.to_string())
+                        .fetch_optional(&mut *conn)
+                        .await?;
+                if current.is_none() {
+                    rigs::refuse_deleted(conn, equipment.id).await?;
+                }
+                let revision =
+                    next_revision(equipment.id, current, expected_revision, "equipment")?;
+                upsert_equipment(conn, equipment, revision).await?;
+                load_equipment(conn, equipment.id).await?
             }
-            let revision = next_revision(equipment.id, current, expected_revision, "equipment")?;
-            upsert_equipment(conn, equipment, revision).await?;
-            load_equipment(conn, equipment.id).await?
-        });
+        );
         Ok(saved)
     }
 
@@ -2790,28 +2848,33 @@ impl Catalog {
                     &review.proposed_identity,
                 )
                 .await?;
-            let applied = write_txn!(self, |conn| {
-                let current = load_location(conn, location.id).await?;
-                require_active(&current, "remapped")?;
-                require_revision(current.id, current.decision_revision, expected_revision)?;
-                require_reviewed(&load_review(conn, review_id).await?.1)?;
-                let assets = location_assets(conn, location.id).await?;
-                require_same_assets(&review, &assets)?;
-                if let Some(stale) = recheck_overlap(
-                    conn,
-                    Some(location.id),
-                    &review.proposed_root,
-                    &review.proposed_identity,
-                    &searched,
-                )
-                .await?
-                {
-                    Err(stale)
-                } else {
-                    apply_remap_rows(conn, &review, &assets, &new_root).await?;
-                    Ok(load_location(conn, location.id).await?)
+            let applied = audited_write!(
+                self,
+                &settings_audit::LOCATIONS,
+                settings_audit::locations_snapshot,
+                |conn| {
+                    let current = load_location(conn, location.id).await?;
+                    require_active(&current, "remapped")?;
+                    require_revision(current.id, current.decision_revision, expected_revision)?;
+                    require_reviewed(&load_review(conn, review_id).await?.1)?;
+                    let assets = location_assets(conn, location.id).await?;
+                    require_same_assets(&review, &assets)?;
+                    if let Some(stale) = recheck_overlap(
+                        conn,
+                        Some(location.id),
+                        &review.proposed_root,
+                        &review.proposed_identity,
+                        &searched,
+                    )
+                    .await?
+                    {
+                        Err(stale)
+                    } else {
+                        apply_remap_rows(conn, &review, &assets, &new_root).await?;
+                        Ok(load_location(conn, location.id).await?)
+                    }
                 }
-            });
+            );
             match applied {
                 Ok(location) => return Ok(location),
                 Err(stale) => search_again(&mut attempt, &stale)?,
@@ -2925,67 +2988,72 @@ impl Catalog {
         references: &LocationReferences,
     ) -> Result<Location> {
         let read = canonical_references(references);
-        let location = write_txn!(self, |conn| {
-            let (review, state) = load_retire_review(conn, review_id).await?;
-            if review.location_id != location_id {
-                return Err(LibraryError::InvalidInput(format!(
-                    "retire review {review_id} is for location {}",
-                    review.location_id
-                )));
-            }
-            if state != "reviewed" {
-                return Err(LibraryError::InvalidInput(format!(
-                    "retire review {review_id} was already confirmed"
-                )));
-            }
-            let location = load_location(conn, location_id).await?;
-            require_active(&location, "retired again")?;
-            require_revision(location_id, review.expected_revision, expected_revision)?;
-            require_revision(location_id, location.decision_revision, expected_revision)?;
-            if let Some(operation) = running_operation(conn, location_id).await? {
-                let op = load_operation_row(conn, operation).await?;
-                return Err(conflict(op.id, op.revision));
-            }
-            let assets = location_assets(conn, location_id).await?;
-            let current_pin_kinds = pinned_calibration_kinds(conn, &read.assets).await?;
-            let current_blocked = retire_blocks(conn, current_pin_kinds).await?;
-            let mut current_projects = retire_projects(conn, &read.references).await?;
-            current_projects.extend(current_blocked.iter().flat_map(|block| match block {
-                RetireBlock::PinnedCalibration { projects, .. } => projects.clone(),
-            }));
-            current_projects.sort_by_key(|project| project.project_id);
-            current_projects.dedup_by_key(|project| project.project_id);
-            let unchanged = retire_assets(&assets) == review.assets
-                && assets.iter().map(|asset| asset.id).collect::<BTreeSet<_>>() == read.assets
-                && retire_sessions(conn, location_id).await? == review.sessions
-                && current_blocked == review.blocked
-                && current_projects == review.projects
-                && read.references == review.references
-                && read.consulted == review.consulted
-                && location.availability == review.availability;
-            if !unchanged {
-                return Err(conflict(location_id, location.decision_revision));
-            }
-            if !current_blocked.is_empty() {
-                return Err(LibraryError::InvalidInput(retire_block_message(&current_blocked)));
-            }
-            sqlx::query(
-                "UPDATE locations SET lifecycle = 'retired', \
+        let location = audited_write!(
+            self,
+            &settings_audit::LOCATIONS,
+            settings_audit::locations_snapshot,
+            |conn| {
+                let (review, state) = load_retire_review(conn, review_id).await?;
+                if review.location_id != location_id {
+                    return Err(LibraryError::InvalidInput(format!(
+                        "retire review {review_id} is for location {}",
+                        review.location_id
+                    )));
+                }
+                if state != "reviewed" {
+                    return Err(LibraryError::InvalidInput(format!(
+                        "retire review {review_id} was already confirmed"
+                    )));
+                }
+                let location = load_location(conn, location_id).await?;
+                require_active(&location, "retired again")?;
+                require_revision(location_id, review.expected_revision, expected_revision)?;
+                require_revision(location_id, location.decision_revision, expected_revision)?;
+                if let Some(operation) = running_operation(conn, location_id).await? {
+                    let op = load_operation_row(conn, operation).await?;
+                    return Err(conflict(op.id, op.revision));
+                }
+                let assets = location_assets(conn, location_id).await?;
+                let current_pin_kinds = pinned_calibration_kinds(conn, &read.assets).await?;
+                let current_blocked = retire_blocks(conn, current_pin_kinds).await?;
+                let mut current_projects = retire_projects(conn, &read.references).await?;
+                current_projects.extend(current_blocked.iter().flat_map(|block| match block {
+                    RetireBlock::PinnedCalibration { projects, .. } => projects.clone(),
+                }));
+                current_projects.sort_by_key(|project| project.project_id);
+                current_projects.dedup_by_key(|project| project.project_id);
+                let unchanged = retire_assets(&assets) == review.assets
+                    && assets.iter().map(|asset| asset.id).collect::<BTreeSet<_>>() == read.assets
+                    && retire_sessions(conn, location_id).await? == review.sessions
+                    && current_blocked == review.blocked
+                    && current_projects == review.projects
+                    && read.references == review.references
+                    && read.consulted == review.consulted
+                    && location.availability == review.availability;
+                if !unchanged {
+                    return Err(conflict(location_id, location.decision_revision));
+                }
+                if !current_blocked.is_empty() {
+                    return Err(LibraryError::InvalidInput(retire_block_message(&current_blocked)));
+                }
+                sqlx::query(
+                    "UPDATE locations SET lifecycle = 'retired', \
                  decision_revision = decision_revision + 1 WHERE id = ?1",
-            )
-            .bind(location_id.to_string())
-            .execute(&mut *conn)
-            .await?;
-            workflow_settings::clear_default_archive(conn, location_id).await?;
-            sqlx::query(
-                "UPDATE retire_reviews SET state = 'applied', applied_at = ?1 WHERE id = ?2",
-            )
-            .bind(now()?)
-            .bind(review_id.to_string())
-            .execute(&mut *conn)
-            .await?;
-            load_location(conn, location_id).await?
-        });
+                )
+                .bind(location_id.to_string())
+                .execute(&mut *conn)
+                .await?;
+                workflow_settings::clear_default_archive(conn, location_id).await?;
+                sqlx::query(
+                    "UPDATE retire_reviews SET state = 'applied', applied_at = ?1 WHERE id = ?2",
+                )
+                .bind(now()?)
+                .bind(review_id.to_string())
+                .execute(&mut *conn)
+                .await?;
+                load_location(conn, location_id).await?
+            }
+        );
         Ok(location)
     }
 }

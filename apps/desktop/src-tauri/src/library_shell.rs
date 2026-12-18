@@ -608,6 +608,10 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
         desktop_services::channels::Latest::new(devices.subscribe()),
         |_, error| tracing::error!(%error, "import devices event not delivered"),
     ));
+    // Every audited settings save announces its Activity row after its commit,
+    // whichever command or core path made it.
+    let activity_events = ActivityEvents::emitting(app.handle().clone());
+    library.catalog().on_settings_edit(activity_events.sink());
     app.manage(library);
     app.manage(trash);
     app.manage(output_watch);
@@ -616,7 +620,7 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     // Apply's waiting event and Close's Stop (069 PREP-FR-18, 071 STO-FR-08).
     app.manage(ApplyEvents::emitting(app.handle().clone()));
     app.manage(CloseRuns::default());
-    app.manage(ActivityEvents::emitting(app.handle().clone()));
+    app.manage(activity_events);
     // The menu bar and tray; Quit asks first while work runs (D-W157).
     crate::native_shell_surfaces::install(app.handle())?;
     // The launch splash's stages and its dismissal on boot-ready (057).
