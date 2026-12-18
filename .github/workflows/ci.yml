@@ -124,6 +124,10 @@ jobs:
     name: Detect changes (CI)
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The `queue` step lists this workflow's merge_group runs.
+      actions: read
     outputs:
       rust: ${{ steps.decide.outputs.rust }}
       frontend: ${{ steps.decide.outputs.frontend }}
@@ -138,8 +142,28 @@ jobs:
       # contexts still report: skipped jobs count as passing, and the two
       # aggregates (check-gates.sh) expect the heavy jobs only when this is true.
       heavy: ${{ github.event_name != 'pull_request' }}
+      # True only on a push to main whose exact SHA already passed this workflow
+      # in the merge queue AND whose jobs show every workspace-test and Playwright
+      # job green there (scripts/ci/queue-covered.sh): a queue run compares against
+      # merge_group.base_sha and a push against push.before, so a green queue run
+      # can have skipped them. The jobs that seed no cache (the Playwright jobs and
+      # the workspace tests) are then skipped: the queue ran them on the same
+      # tree. Everything else still runs on the push, because the Rust and vitest
+      # jobs fill the caches that queue runs restore, and the aggregates need a
+      # green run of the exact main SHA (scripts/pv-watch-queue.sh). Absent,
+      # failed or unreadable evidence reads as false and runs everything.
+      queue_covered: ${{ steps.queue.outputs.covered || 'false' }}
     steps:
       - uses: actions/checkout@v4
+      - id: queue
+        if: github.event_name == 'push'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: bash scripts/ci/queue-covered.sh
       - uses: dorny/paths-filter@v4
         id: filter
         with:
@@ -278,6 +302,7 @@ jobs:
           bash scripts/ci/test-decide-lanes.sh
           bash scripts/ci/test-check-gates.sh
           bash scripts/ci/test-rust-selection.sh
+          bash scripts/ci/test-queue-covered.sh
           bash scripts/ci/decide-lanes.sh | tee -a "$GITHUB_OUTPUT"
 
       # This job is the only one with no gate, which is what the guard needs: a
@@ -302,7 +327,7 @@ jobs:
   #   changes -+- rust-guards       fmt, grep ratchets, dev-surface guard
   #            +- clippy            both clippy runs
   #            +- release-check     release-only code + context-menu guard
-  #            +- rust-tests (x6)   hash shards, each building its own slice
+  #            +- rust-tests (x3)   hash shards, each building its own slice
   #            +- rust-selection    the whole selection was not empty by accident
   #            +- rust-doctests
   #            +- catalog-xvfb      catalog owner tests under Xvfb
@@ -455,13 +480,13 @@ jobs:
 
   # --- L1 (isolated units) + L2 (real-backend integration) ---
   #
-  # Six hash shards, each building and running its slice. Measured on this PR's
+  # Three hash shards, each building and running its slice. Measured on this PR's
   # first run: compiling every test binary took 13 min cold, and a nextest
   # archive of them was 4.9 GB, so sharing it cost each shard about 5 min to
   # download and extract before it ran a test. Building in the shard instead
   # needs only the shared rust-cache (key ci-rust-tests-v1, filled by main's
   # push run): a warm shard recompiles just the changed crates, a cold one
-  # recompiles everything, in parallel with the other five.
+  # recompiles everything, in parallel with the other two.
   #
   # Scope the run to the changed workspace members plus their
   # reverse-dependency closure (see scripts/ci-affected-crates.sh). Any
@@ -476,7 +501,7 @@ jobs:
   # spread evenly whatever their binary. `count:` round-robins inside each
   # binary and would put every single-test binary in shard 1 (see e2e.yml).
   rust-tests:
-    name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/6)
+    name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/3)
     needs: [changes]
     if: >-
       ${{ !cancelled()
@@ -486,7 +511,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3]
     # Hosted on purpose, not routed to the pool: the volume-identity tests read
     # /dev/disk/by-uuid (crates/platevault-core/src/inventory/identity.rs,
     # LINUX_BY_UUID), which the pool's rootless containers do not have, so every
@@ -504,14 +529,14 @@ jobs:
       # Some tests shell out to node for cross-language contract parity
       # (coverage.yml explains why), so the shards need the JS deps too.
       - uses: ./.github/actions/js-setup
-      - name: Rust tests, shard ${{ matrix.shard }}/6
+      - name: Rust tests, shard ${{ matrix.shard }}/3
         shell: bash
         # CHANGED_FILES is passed via env (never interpolated into the script
         # body) so an attacker-crafted filename cannot inject shell commands.
         env:
           CHANGED_FILES: ${{ needs.changes.outputs.all_files }}
           SHARD: ${{ matrix.shard }}
-          SHARDS: '6'
+          SHARDS: '3'
         run: |
           set -euo pipefail
           args=$(printf '%s' "$CHANGED_FILES" | tr ',' '\n' | bash scripts/ci-affected-crates.sh)
@@ -549,7 +574,7 @@ jobs:
           path: rust-count.txt
           retention-days: 1
 
-  # Whether the whole selection was empty, decided once from the six shard counts.
+  # Whether the whole selection was empty, decided once from the three shard counts.
   # An empty partition is normal; an empty selection is not, except for the
   # documented case: a scoped change whose crate set holds no runnable test, for
   # example an e2e_tests-only change, since all of that crate's tests are #[ignore]d
@@ -583,7 +608,7 @@ jobs:
         shell: bash
         env:
           COUNTS_DIR: counts
-          SHARDS: '6'
+          SHARDS: '3'
         run: bash scripts/ci/check-rust-selection.sh
 
   # nextest does not run doctests; keep them in a dedicated job.
@@ -700,9 +725,10 @@ jobs:
   # the light class, the jobs that name it in `needs`:
   #   select-runner-light  frontend-lint, frontend-typecheck, rust-guards,
   #                        contracts-drift, release-scripts   (min-idle 5)
-  # The heavy class (rust-tests, the six test shards) has no selector and stays on
+  # The heavy class (rust-tests, the three test shards) has no selector and stays on
   # ubuntu-latest: its volume-identity tests need /dev/disk/by-uuid, which the
-  # pool's containers lack (see the comment on rust-tests). A class goes to the org's self-hosted x64 pool (labels below) only when at
+  # pool's containers lack (see the comment on rust-tests). A class goes
+  # to the org's self-hosted x64 pool (labels below) only when at
   # least min-idle runners (the number of jobs in the class) were idle at
   # selection time; otherwise its jobs run on ubuntu-latest, as before. A
   # selected idle runner is not reserved: another run can take it between
@@ -939,7 +965,10 @@ jobs:
   frontend-workspace-tests:
     name: Frontend workspace tests (${{ matrix.shard }}/4)
     needs: changes
-    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy == 'true'
+    if: >-
+      needs.changes.outputs.frontend == 'true'
+      && needs.changes.outputs.heavy == 'true'
+      && needs.changes.outputs.queue_covered != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -1008,6 +1037,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
           EVENT: ${{ github.event_name }}
+          QUEUE_COVERED: ${{ needs.changes.outputs.queue_covered }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}
@@ -1133,7 +1163,10 @@ jobs:
   ui-e2e:
     name: UI mock-mode (Playwright) — shard ${{ matrix.shard }}/3
     needs: changes
-    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy == 'true'
+    if: >-
+      needs.changes.outputs.frontend == 'true'
+      && needs.changes.outputs.heavy == 'true'
+      && needs.changes.outputs.queue_covered != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -1151,7 +1184,10 @@ jobs:
   ui-e2e-desktop-ui:
     name: UI mock-mode (Playwright) — desktop-ui drivers and census
     needs: changes
-    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy == 'true'
+    if: >-
+      needs.changes.outputs.frontend == 'true'
+      && needs.changes.outputs.heavy == 'true'
+      && needs.changes.outputs.queue_covered != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1252,6 +1288,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
           EVENT: ${{ github.event_name }}
+          QUEUE_COVERED: ${{ needs.changes.outputs.queue_covered }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}
