@@ -147,6 +147,12 @@ async fn listed(
     names: &NameTemplate,
 ) -> Result<(ReviewCounts, Vec<ReviewFrame>), LibraryError> {
     let ids: Vec<Uuid> = captures.iter().map(|capture| capture.asset.id).collect();
+    let shown: Vec<Uuid> = captures
+        .iter()
+        .filter(|capture| filter.admits(&capture.quality))
+        .map(|capture| capture.asset.id)
+        .collect();
+    super::Shared::mark_for_review(&review.shared, &shown);
     let states = review.shared.frame_states(&ids).await?;
     let mut counts = ReviewCounts::default();
     let mut frames = Vec::with_capacity(ids.len());

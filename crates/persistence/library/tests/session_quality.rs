@@ -15,7 +15,7 @@ use platevault_model::{
     Asset, ImageFormat, InputBasis, Location, MeasurementMethod, MeasurementOutcome,
     MeasurementRecord, MetricId, MetricValue, Quality, RunState, Units,
 };
-use support::{expected, scan, DiskProbe, Fixture};
+use support::{expected, scan, sha_of, DiskProbe, Fixture};
 use uuid::Uuid;
 
 /// Two Ha frames of night 1 (one session) and one OIII frame of night 2.
@@ -57,6 +57,9 @@ impl World {
         let method = MeasurementMethod::new("platevault.stars", 1);
         let asset = &self.assets[index];
         let ids = [asset.id].into_iter().collect::<Vec<_>>();
+        // The measuring read's digest of the current bytes, as a worker's.
+        let mut read = asset.fingerprint.clone();
+        read.content_sha256 = Some(sha_of(&self.fx.root.join(FRAMES[index])));
         let run = self.catalog.begin_measurement_run(&method, &ids, 0).await.unwrap();
         let record = MeasurementRecord {
             id: Uuid::new_v4(),
@@ -64,11 +67,7 @@ impl World {
             run_id: run.operation_id,
             method: method.clone(),
             dequeue_sequence: 1,
-            basis: InputBasis {
-                fingerprint: asset.fingerprint.clone(),
-                container: ImageFormat::Fits,
-                decoded: None,
-            },
+            basis: InputBasis { fingerprint: read, container: ImageFormat::Fits, decoded: None },
             outcome: MeasurementOutcome::Measured {
                 metrics: vec![MetricValue::measured(MetricId::FwhmMedian, units, fwhm, &method)],
                 stars: Vec::new(),

@@ -1378,7 +1378,7 @@ fn frame_of(
     let effective = &primary.effective;
     let fwhm_arcsec = copies.iter().find_map(|copy| {
         let record = records.remove(&copy.id)?;
-        if measurements::validity(copy, Some(&record), method) != RecordValidity::Valid {
+        if measurements::validity(copy, Some(&record), method, false) != RecordValidity::Valid {
             return None;
         }
         let MeasurementOutcome::Measured { metrics, .. } = record.outcome else { return None };

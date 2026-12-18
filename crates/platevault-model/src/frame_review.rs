@@ -1317,17 +1317,21 @@ pub struct ImportCandidate {
     pub sha256: Option<String>,
 }
 
-/// Whether a stored record applies to the asset's current evidence (R12).
+/// Whether a stored record applies to the asset's current content identity
+/// (R12, PIX-FR-01). Derived on read, never stored.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordValidity {
     /// No record for this asset and method name.
     Absent,
-    /// Not Retired, the method version is current and a completed hash of the
-    /// current bytes (a recorded digest with no rehash pending) equals the
-    /// record's digest.
+    /// Not Retired, the method version is current and the asset's verified
+    /// content identity equals the record's digest.
     Valid,
-    /// The record's basis or method version no longer applies.
+    /// As Valid, but the identity awaits a rehash of the current bytes: Review
+    /// frames opened, or a scan owes one. Never Valid until it completes.
+    Verifying,
+    /// The record's basis or method version no longer applies, or the asset's
+    /// current content identity is unknown or other bytes'.
     Stale,
 }
 
@@ -1406,6 +1410,9 @@ impl FrameState {
         if asset.availability != Availability::Available {
             state.state = FrameStateKind::Unavailable;
             state.reason = Some(availability_reason(asset.availability).to_owned());
+        } else if validity == RecordValidity::Verifying {
+            state.state = FrameStateKind::Pending;
+            state.reason = Some("verifying".to_owned());
         } else if pending {
             state.state = FrameStateKind::Pending;
         }

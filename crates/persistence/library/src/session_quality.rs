@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqliteConnection;
 use uuid::Uuid;
 
-use super::{fingerprint_matches, from_json, json_ids, Result};
+use super::{from_json, json_ids, Result};
 
 /// Logical captures of a session in each recorded quality state. A capture
 /// counts once however many copies it has.
@@ -105,8 +105,7 @@ pub fn quality_counts<'a>(
     counts
 }
 
-/// The measurement columns over these copies' latest measured records that
-/// still match the copy's recorded fingerprint.
+/// The measurement columns over these copies' latest valid measured records.
 pub async fn session_measurements(
     conn: &mut SqliteConnection,
     copies: &[&Asset],
@@ -120,12 +119,14 @@ pub async fn session_measurements(
     .bind(json_ids(&ids)?)
     .fetch_all(&mut *conn)
     .await?;
-    // The newest measured record of each copy whose bytes it measured wins.
+    // The newest measured record of each copy that is valid for its current
+    // content identity wins (the one validity rule, PIX-FR-01).
     let mut latest: HashMap<Uuid, MeasurementRecord> = HashMap::new();
     for text in &rows {
         let record: MeasurementRecord = from_json(text)?;
         let current = by_id.get(&record.asset_id).is_some_and(|asset| {
-            fingerprint_matches(&asset.fingerprint, &record.basis.fingerprint)
+            crate::measurements::validity(asset, Some(&record), &record.method, false)
+                == platevault_model::RecordValidity::Valid
         });
         if current {
             latest.insert(record.asset_id, record);

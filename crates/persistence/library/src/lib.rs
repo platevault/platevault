@@ -328,7 +328,7 @@ mod projects;
 pub use projects::ProgressBasis;
 
 pub use frame_thumbnails::{StoredThumbnail, ThumbnailBasis};
-pub use measurements::{FrameRecordBasis, ImportReviewInput};
+pub use measurements::{validity, FrameRecordBasis, ImportReviewInput};
 mod review_lists;
 pub use review_lists::{CorrectionEntryAsset, ReviewAsset, ReviewBasis, ReviewCapture};
 mod activity_feed;
@@ -2192,14 +2192,9 @@ impl Catalog {
             if !fingerprint_matches(&asset.fingerprint, &hashed) {
                 return Err(conflict(asset.id, asset.decision_revision));
             }
+            observe_content(conn, &asset, Some(&sha256)).await?;
             let mut fingerprint = asset.fingerprint.clone();
             fingerprint.content_sha256 = Some(sha256.clone());
-            sqlx::query("UPDATE assets SET fingerprint = ?1, last_verified_at = ?2 WHERE id = ?3")
-                .bind(to_json(&fingerprint)?)
-                .bind(now()?)
-                .bind(asset_id.to_string())
-                .execute(&mut *conn)
-                .await?;
             DigestEvidence { sha256, fingerprint }
         });
         Ok(evidence)
@@ -2219,24 +2214,91 @@ impl Catalog {
             let asset = load_asset(&mut conn, item.asset_id).await?;
             let location = load_location(&mut conn, asset.location_id).await?;
             let relative = asset.relative_path.relative_path()?;
-            work.push((asset.id, SourceRoot::new(location)?, relative, asset.fingerprint));
+            work.push((asset.id, SourceRoot::new(location)?, relative, asset));
         }
         drop(conn);
-        blocking(move || {
+        let hashed = blocking(move || {
             verify_roots(work.iter().map(|(_, root, _, _)| root), &probe)?;
-            let digests = work
-                .iter()
-                .map(|(id, root, relative, fingerprint)| {
-                    current_digest(root, relative, fingerprint, &probe)
-                        .map(|sha256| (*id, (sha256, fingerprint.clone())))
-                        .map_err(|error| scoped(error, root.source(relative), Some(*id)))
-                })
-                .collect::<Result<HashMap<_, _>>>()?;
+            let mut digests = HashMap::with_capacity(work.len());
+            for (id, root, relative, asset) in &work {
+                match current_digest(root, relative, &asset.fingerprint, &probe) {
+                    Ok(sha256) => {
+                        digests.insert(*id, (sha256, asset.fingerprint.clone()));
+                    }
+                    Err(error) => {
+                        // A root that changed meanwhile explains the error, not the file.
+                        verify_roots(work.iter().map(|(_, root, _, _)| root), &probe)?;
+                        let error = scoped(error, root.source(relative), Some(*id));
+                        return Ok(Err((asset.clone(), error)));
+                    }
+                }
+            }
             verify_roots(work.iter().map(|(_, root, _, _)| root), &probe)?;
-            Ok(digests)
+            Ok(Ok(digests))
         })
-        .await
+        .await?;
+        match hashed {
+            Ok(digests) => Ok(digests),
+            Err((read, error)) => {
+                if error.code() == LibraryErrorCode::IdentityConflict {
+                    // The bytes may have changed: the recorded digest is no
+                    // longer the asset's current content identity (PIX-FR-01).
+                    write_txn!(self, |conn| {
+                        let asset = load_asset(conn, read.id).await?;
+                        if asset.observation_revision == read.observation_revision
+                            && asset.fingerprint.content_sha256 == read.fingerprint.content_sha256
+                        {
+                            observe_content(conn, &asset, None).await?;
+                        }
+                    });
+                }
+                Err(error)
+            }
+        }
     }
+}
+
+/// Record an observation of an asset's current bytes as its one current
+/// content identity (PIX-FR-01): a digest hashed from them replaces it, and
+/// `None`, for bytes that may have changed unhashed, clears it. Measurement
+/// validity is derived from it alone. A replaced digest first links the copies
+/// that shared it as one capture (D16), as a rescan does.
+pub(crate) async fn observe_content(
+    conn: &mut SqliteConnection,
+    asset: &Asset,
+    observed: Option<&str>,
+) -> Result<()> {
+    let previous = asset.fingerprint.content_sha256.as_deref();
+    if previous.is_none() && observed.is_none() {
+        return Ok(());
+    }
+    if let Some(previous) = previous.filter(|previous| Some(*previous) != observed) {
+        sqlx::query(LINK_IDENTICAL_COPIES)
+            .bind(asset.id.to_string())
+            .bind(previous)
+            .bind(asset.location_id.to_string())
+            .execute(&mut *conn)
+            .await?;
+    }
+    let mut fingerprint = asset.fingerprint.clone();
+    fingerprint.content_sha256 = observed.map(str::to_owned);
+    // A digest hashed from the current bytes finishes any rehash owed for them.
+    let (verified_at, pending) = if observed.is_some() {
+        (Some(now()?), false)
+    } else {
+        (asset.last_verified_at.clone(), asset.verification_pending)
+    };
+    sqlx::query(
+        "UPDATE assets SET fingerprint = ?1, last_verified_at = ?2, verification_pending = ?3 \
+         WHERE id = ?4",
+    )
+    .bind(to_json(&fingerprint)?)
+    .bind(verified_at)
+    .bind(i64::from(pending))
+    .bind(asset.id.to_string())
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

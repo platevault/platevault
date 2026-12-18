@@ -82,9 +82,27 @@ struct Shared {
     progress: broadcast::Sender<MeasurementProgress>,
     budget: Arc<Semaphore>,
     workers: usize,
+    /// Frames a Review list showed whose current bytes have not been rehashed
+    /// since: the one validity rule's `unverified` input (PIX-AC-10). Kept in
+    /// memory: each listing marks again, so a restart loses nothing.
+    verifying: StdMutex<HashMap<Uuid, Rehash>>,
     /// Parks a worker between a commit and its next dequeue; tests only.
     #[cfg(test)]
     park: Option<Arc<tests::Park>>,
+}
+
+/// Where a listed frame's Review rehash stands.
+#[derive(Clone, Copy)]
+enum Rehash {
+    Running,
+    /// Listed again while running: rehash once more after.
+    Again,
+    /// Failed without settling; the next listing retries.
+    Failed,
+}
+
+fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The in-memory queue of the catalog's Running run.
@@ -139,6 +157,7 @@ impl FrameReview {
                 progress,
                 budget: Arc::new(Semaphore::new(DECODE_BUDGET_MIB as usize)),
                 workers,
+                verifying: StdMutex::default(),
                 #[cfg(test)]
                 park: None,
             }),
@@ -148,7 +167,8 @@ impl FrameReview {
     }
 
     /// One state per asset in request order, with built-in and imported
-    /// values. A catalog read only: starts no run and reads no source.
+    /// values. Starts no run and reads no source; a frame a Review list
+    /// showed reads verifying until its rehash finishes (`review_list`).
     ///
     /// # Errors
     /// `NotFound` for an unknown asset; `InvalidInput` for an asset listed
@@ -224,7 +244,7 @@ impl FrameReview {
                 "priority asset {outside} is not one of the requested assets"
             )));
         }
-        let records = self.shared.catalog.frame_records(assets, &self.shared.method).await?;
+        let records = self.shared.records(assets).await?;
         if let Some(trashed) =
             records.iter().find(|basis| basis.asset.availability == Availability::Trashed)
         {
@@ -718,8 +738,86 @@ impl Shared {
             .map_or_else(InventoryProbe::default, |active| active.probe.clone())
     }
 
+    /// The catalog's frame records, with each validity derived by the one rule
+    /// (`persistence_library::validity`) given the frames awaiting a rehash
+    /// since a Review list showed them.
+    async fn records(&self, assets: &[Uuid]) -> Result<Vec<FrameRecordBasis>, LibraryError> {
+        let mut records = self.catalog.frame_records(assets, &self.method).await?;
+        let verifying = lock(&self.verifying);
+        for basis in &mut records {
+            basis.validity = persistence_library::validity(
+                &basis.asset,
+                basis.record.as_ref(),
+                &self.method,
+                verifying.contains_key(&basis.asset.id),
+            );
+        }
+        Ok(records)
+    }
+
+    /// Showing frames in a Review list is an observation of them (PIX-AC-10):
+    /// each reads verifying while a background task rehashes its current
+    /// bytes, one frame at a time. A matching rehash keeps the identity and a
+    /// conflict clears it (`Catalog::verify_digest`); both end verifying. Any
+    /// other failure, such as a locked or offline source, keeps the frame
+    /// verifying until a later listing's rehash succeeds. A listing while a
+    /// frame's rehash runs rehashes it once more afterwards.
+    fn mark_for_review(shared: &Arc<Self>, assets: &[Uuid]) {
+        let fresh: Vec<Uuid> = {
+            let mut verifying = lock(&shared.verifying);
+            assets
+                .iter()
+                .copied()
+                .filter(|id| {
+                    let rehash = verifying.entry(*id).or_insert(Rehash::Failed);
+                    match *rehash {
+                        Rehash::Failed => {
+                            *rehash = Rehash::Running;
+                            true
+                        }
+                        Rehash::Running | Rehash::Again => {
+                            *rehash = Rehash::Again;
+                            false
+                        }
+                    }
+                })
+                .collect()
+        };
+        if fresh.is_empty() {
+            return;
+        }
+        let shared = Arc::clone(shared);
+        tokio::spawn(async move {
+            let mut work: VecDeque<Uuid> = fresh.into();
+            while let Some(id) = work.pop_front() {
+                if shared.shutdown.load(Ordering::Acquire) {
+                    break;
+                }
+                let probe = shared.probe().await;
+                let verified = shared.catalog.verify_digest(id, probe).await;
+                let settled = match &verified {
+                    Ok(_) => true,
+                    Err(error) => error.code() == crate::LibraryErrorCode::IdentityConflict,
+                };
+                let mut verifying = lock(&shared.verifying);
+                match verifying.get(&id) {
+                    Some(Rehash::Again) => {
+                        verifying.insert(id, Rehash::Running);
+                        work.push_back(id);
+                    }
+                    _ if settled => {
+                        verifying.remove(&id);
+                    }
+                    _ => {
+                        verifying.insert(id, Rehash::Failed);
+                    }
+                }
+            }
+        });
+    }
+
     async fn frame_states(&self, assets: &[Uuid]) -> Result<Vec<FrameState>, LibraryError> {
-        let records = self.catalog.frame_records(assets, &self.method).await?;
+        let records = self.records(assets).await?;
         let mut imported = self.imported(assets).await?;
         Ok(records
             .iter()
@@ -739,8 +837,7 @@ impl Shared {
     }
 
     async fn record_basis(&self, asset: Uuid) -> Result<FrameRecordBasis, LibraryError> {
-        self.catalog
-            .frame_records(&[asset], &self.method)
+        self.records(&[asset])
             .await?
             .pop()
             .ok_or_else(|| LibraryError::NotFound(format!("asset {asset}")))
@@ -826,7 +923,7 @@ impl Shared {
             return Ok(());
         }
         let settled = match measured {
-            Ok((basis, outcome)) => {
+            Ok((basis, outcome, identity)) => {
                 let record = MeasurementRecord {
                     id: Uuid::new_v4(),
                     asset_id: queued.asset,
@@ -837,8 +934,7 @@ impl Shared {
                     outcome,
                     measured_at: now()?,
                 };
-                let settled = self.catalog.record_measured(run, &record).await?;
-                settled
+                self.catalog.record_measurement_read(run, &record, identity.as_deref()).await?
             }
             Err(error) => {
                 let code = error.code();
@@ -865,7 +961,7 @@ impl Shared {
         self: &Arc<Self>,
         queued: Queued,
         probe: InventoryProbe,
-    ) -> Result<(InputBasis, MeasurementOutcome), LibraryError> {
+    ) -> Result<(InputBasis, MeasurementOutcome, Option<String>), LibraryError> {
         let shared = Arc::clone(self);
         let runtime = Handle::current();
         let read = self
@@ -886,12 +982,15 @@ impl Shared {
                 }
             })
             .await?;
+        // The identity the read began under, so its commit never overwrites a
+        // newer observation.
+        let identity = read.asset.fingerprint.content_sha256.clone();
         let container = format_of(queued.container);
         let (image, budget) = match read.value {
             Ok(admitted) => admitted,
             Err(error) => {
                 let basis = InputBasis { fingerprint: read.fingerprint, container, decoded: None };
-                return Ok((basis, failed_outcome(&error)));
+                return Ok((basis, failed_outcome(&error), identity));
             }
         };
         let decoded = decoded_basis(&image)?;
@@ -904,7 +1003,7 @@ impl Shared {
             measurement
         })
         .await?;
-        Ok((basis, outcome(measurement, &self.method)))
+        Ok((basis, outcome(measurement, &self.method), identity))
     }
 
     /// Mark the run Failed after a catalog write failed and stop its workers.
