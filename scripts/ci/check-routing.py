@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+# Copyright (C) 2024-2026 Sjors Robroek
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Check the runner-routing contract of a workflow file (default .github/workflows/ci.yml).
+
+Prints one problem per line and exits 1 when there is any; prints nothing and exits 0
+when the file is clean. Rules:
+
+* a job that reads `needs.select-runner-*.outputs.runs-on` lists that selector in
+  `needs:`, has the `|| '"..."'` hosted default, and has a status function in its
+  job-level `if:`;
+* a job with a runner selector anywhere upstream has a status function (`!cancelled()`
+  or `always()`) in its job-level `if:`, because Actions skips a job without one when
+  an ancestor failed or was skipped;
+* `integration` and `ui-e2e-gate` never read or need a selector.
+
+The `if:` is read from the job's own `if:` key (via gate-if-eval.job_conditions), not
+from the job text, so a comment that names `!cancelled()` does not count. Comment
+lines are dropped from the rest of the job text for the same reason.
+"""
+import importlib.util
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_spec = importlib.util.spec_from_file_location("gate_if_eval", os.path.join(HERE, "gate-if-eval.py"))
+if _spec is None or _spec.loader is None:
+    raise SystemExit("cannot load gate-if-eval.py")
+_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_mod)
+
+STATUS_FN = re.compile(r"(?<![\w.])(?:!\s*cancelled\(\)|always\(\))")
+
+
+def strip_comment(expr):
+    """Drop a trailing ` # comment` when the text before it has balanced quotes."""
+    for m in re.finditer(r"\s#", expr):
+        if expr[: m.start()].count("'") % 2 == 0 and expr[: m.start()].count('"') % 2 == 0:
+            return expr[: m.start()]
+    return expr
+
+
+def split_jobs(lines):
+    jobs, cur, in_jobs = {}, None, False
+    for line in lines:
+        if re.match(r"^jobs:\s*$", line):
+            in_jobs = True
+            continue
+        if in_jobs and re.match(r"^\S", line):
+            in_jobs = False
+        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line) if in_jobs else None
+        if m:
+            cur = jobs.setdefault(m.group(1), [])
+        elif in_jobs and cur is not None and not line.lstrip().startswith("#"):
+            cur.append(line)
+    return jobs
+
+
+def needs_of(text):
+    inline = re.search(r"^    needs:\s*(.+)$", text, re.M)
+    if inline and inline.group(1).strip():
+        return re.findall(r"[A-Za-z0-9_-]+", strip_comment(inline.group(1)))
+    block = re.search(r"^    needs:\s*\n((?:      - .+\n?)+)", text, re.M)
+    return re.findall(r"- ([A-Za-z0-9_-]+)", block.group(1)) if block else []
+
+
+def check(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except OSError as exc:
+        raise SystemExit("cannot read %s: %s" % (path, exc))
+    jobs = split_jobs(lines)
+    texts = {name: "\n".join(body) for name, body in jobs.items()}
+    conds = {}
+    for job, expr in _mod.job_conditions(path):
+        conds[job] = strip_comment(expr)
+    graph = {name: needs_of(text) for name, text in texts.items()}
+
+    def upstream(name, seen=None):
+        seen = set() if seen is None else seen
+        for dep in graph.get(name, []):
+            if dep not in seen:
+                seen.add(dep)
+                upstream(dep, seen)
+        return seen
+
+    def guarded(name):
+        return bool(STATUS_FN.search(conds.get(name, "")))
+
+    bad = []
+    for name, text in texts.items():
+        for sel in sorted(set(re.findall(r"needs\.(select-runner-\w+)\.outputs\.runs-on", text))):
+            if sel not in graph[name]:
+                bad.append("%s reads %s but does not need it" % (name, sel))
+            if not guarded(name):
+                bad.append("%s reads %s without !cancelled() in its if:" % (name, sel))
+            if not re.search(r"needs\.%s\.outputs\.runs-on \|\| '\"[^\"]+\"'" % sel, text):
+                bad.append("%s has no hosted default for %s" % (name, sel))
+        if name in ("integration", "ui-e2e-gate") and re.search(r"select-runner", text):
+            bad.append("%s needs a selector job" % name)
+        if any(dep.startswith("select-runner-") for dep in upstream(name)) and not guarded(name):
+            bad.append("%s has a runner selector upstream but no !cancelled() in its if:" % name)
+    return sorted(set(bad))
+
+
+def main():
+    path = sys.argv[1] if len(sys.argv) > 1 else ".github/workflows/ci.yml"
+    bad = check(path)
+    print("\n".join(bad))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

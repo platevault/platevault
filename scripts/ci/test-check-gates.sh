@@ -332,68 +332,55 @@ else
 fi
 # Every job that reads a selector output has the selector in needs, runs under
 # !cancelled(), and defaults to a hosted label; no required aggregate needs a selector.
-routing=$(python3 - <<'PY'
-import re, sys
-lines = open(".github/workflows/ci.yml", encoding="utf-8").read().splitlines()
-jobs, cur = {}, None
-in_jobs = False
-for line in lines:
-    if re.match(r"^jobs:\s*$", line):
-        in_jobs = True
-        continue
-    if in_jobs and re.match(r"^\S", line):
-        in_jobs = False
-    m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line) if in_jobs else None
-    if m:
-        cur = jobs.setdefault(m.group(1), [])
-    elif in_jobs and cur is not None:
-        cur.append(line)
-bad = []
-for name, body in jobs.items():
-    text = "\n".join(body)
-    for sel in sorted(set(re.findall(r"needs\.(select-runner-\w+)\.outputs\.runs-on", text))):
-        if not re.search(r"^    needs:.*\b%s\b" % sel, text, re.M):
-            bad.append("%s reads %s but does not need it" % (name, sel))
-        if "!cancelled()" not in text:
-            bad.append("%s reads %s without !cancelled()" % (name, sel))
-        if not re.search(r"needs\.%s\.outputs\.runs-on \|\| '\"[^\"]+\"'" % sel, text):
-            bad.append("%s has no hosted default for %s" % (name, sel))
-    if name in ("integration", "ui-e2e-gate") and re.search(r"select-runner", text):
-        bad.append("%s needs a selector job" % name)
-
-# A failed or skipped selector is an ancestor of every job behind a routed job, and
-# Actions skips a job whose `if:` has no status function when any ancestor did not
-# succeed. So every job that has a selector anywhere upstream must run under
-# !cancelled() (or always(), for the gates, which never need a selector).
-def needs_of(body):
-    text = "\n".join(body)
-    inline = re.search(r"^    needs:\s*(.+)$", text, re.M)
-    if inline and inline.group(1).strip():
-        return re.findall(r"[A-Za-z0-9_-]+", inline.group(1))
-    block = re.search(r"^    needs:\s*\n((?:      - .+\n?)+)", text, re.M)
-    return re.findall(r"- ([A-Za-z0-9_-]+)", block.group(1)) if block else []
-graph = {name: needs_of(body) for name, body in jobs.items()}
-def upstream(name, seen=None):
-    seen = set() if seen is None else seen
-    for dep in graph.get(name, []):
-        if dep not in seen:
-            seen.add(dep)
-            upstream(dep, seen)
-    return seen
-for name, body in jobs.items():
-    text = "\n".join(body)
-    if any(dep.startswith("select-runner-") for dep in upstream(name)) \
-            and "!cancelled()" not in text and "always()" not in text:
-        bad.append("%s has a runner selector upstream but no !cancelled() in its if:" % name)
-print("\n".join(bad))
-PY
-)
+routing=$(python3 scripts/ci/check-routing.py .github/workflows/ci.yml) || true
 if [ -z "$routing" ]; then
   echo "ok   routed jobs need their selector, run under !cancelled() and default to hosted; gates never need a selector"
 else
   printf 'FAIL: %s\n' "$routing"
   fail=1
 fi
+
+# Negative cases: the check reads the job's own `if:`, never its comments. Each mutant
+# is a copy of ci.yml and must be rejected, naming the mutated job.
+scratch=$(mktemp -d)
+trap 'rm -rf "$eval_dir" "$scratch"' EXIT
+routing_mutant() { # name job python-edit-expression (on variable s, the file text)
+  local name="$1" job="$2" edit="$3" out
+  python3 - "$scratch/ci.yml" "$job" "$edit" <<'PY'
+import re, sys
+dst, job, edit = sys.argv[1:4]
+s = open(".github/workflows/ci.yml", encoding="utf-8").read()
+m = re.search(r"^  %s:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)" % re.escape(job), s, re.M | re.S)
+if not m:
+    raise SystemExit("no job %s" % job)
+body = m.group(1)
+new = eval(edit, {"re": re}, {"body": body})
+if new == body:
+    raise SystemExit("mutation changed nothing for %s" % job)
+open(dst, "w", encoding="utf-8").write(s[: m.start(1)] + new + s[m.end(1):])
+PY
+  if out=$(python3 scripts/ci/check-routing.py "$scratch/ci.yml") ; then
+    echo "FAIL: routing check accepted a mutant: $name"
+    fail=1
+  elif grep -q "^$job " <<<"$out"; then
+    echo "ok   routing check rejects: $name"
+  else
+    echo "FAIL: routing check rejected '$name' without naming $job: $out"
+    fail=1
+  fi
+}
+# The guard is removed from the `if:` while the job's comment still says !cancelled().
+routing_mutant "guard removed from rust-selection if:, comment kept" rust-selection \
+  're.sub(r"(?ms)(^    if: >-\n.*?)!cancelled\(\)(?=.*?^    [a-z-]+:)", r"\1true", body, count=1)'
+# Same on a routed job, with a new comment naming the guard above the `if:`.
+routing_mutant "guard replaced by a comment on rust-tests" rust-tests \
+  're.sub(r"(?ms)^(    if: >-\n.*?)!cancelled\(\)", r"    # !cancelled() is not here\n\1true", body, count=1)'
+# A routed job loses its `if:` altogether.
+routing_mutant "if: removed from a routed job" rust-tests \
+  're.sub(r"(?ms)^    if: .*?(?=^    [a-z-]+:)", "", body, count=1)'
+# A routed job loses the hosted default.
+routing_mutant "hosted default removed" rust-tests \
+  're.sub(r"\s*\|\|\s*\x27\"[^\"]+\"\x27", "", body, count=1)'
 
 # Every job named in a gate's needs: list must be one the drift check evaluated.
 for job in $INTEGRATION_JOBS $UI_JOBS; do
