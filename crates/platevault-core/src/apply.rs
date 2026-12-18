@@ -1237,9 +1237,13 @@ fn unresolved_gone(
 /// An original's fingerprint, once it is known to open for reading: one
 /// no-follow handle gives both, so a swap of the path in between can't make
 /// them describe two files. A file the user can't read is refused here, with
-/// the real error, not at the build.
-fn probe_original(path: &Path) -> Result<crate::ObservationFingerprint, crate::LibraryError> {
-    inventory::probe_readable_fingerprint(path)
+/// the real error, not at the build. `recorded` is the volume its basis
+/// recorded the file on.
+fn probe_original(
+    path: &Path,
+    recorded: &crate::VolumeIdentity,
+) -> Result<crate::ObservationFingerprint, crate::LibraryError> {
+    inventory::probe_readable_fingerprint(path, Some(recorded))
 }
 
 /// The copy each included capture places: its first copy on an online
@@ -1280,7 +1284,7 @@ fn choose_copies(
                     reason,
                 });
             };
-            match probe_original(&path) {
+            match probe_original(&path, &copy.fingerprint.identity.volume) {
                 Ok(now) if files::same_file(&now, &copy.fingerprint) => {}
                 Ok(_) => blockers.push(ApplyBlocker::OriginalChanged {
                     path: source.path.clone(),

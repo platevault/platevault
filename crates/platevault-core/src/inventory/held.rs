@@ -10,9 +10,9 @@
 //!   udev UUID are read for the device `fstat` names.
 //! - macOS: `fstat` and `fstatfs` on the descriptor; disk info is asked about
 //!   the device `fstatfs` names and must report its mount point and file
-//!   system. On an SMB share, `smbutil` is asked about the mount by its name
-//!   (fstatfs has no file-ID flag), and its answer counts only when it names
-//!   the server and share `fstatfs` reported.
+//!   system. An SMB share's file-ID policy is the recorded one, taken only
+//!   when `fstatfs` names the recorded share; nothing is asked about the
+//!   mount.
 //! - Windows: `GetFileInformationByHandle` and
 //!   `GetVolumeInformationByHandleW` on the handle.
 //!
@@ -67,20 +67,27 @@ impl HeldFile {
 
     /// The qualified identity of the volume the held file is on: its file
     /// system kind, stable ID and stable-file-ID policy, all read through the
-    /// handle.
+    /// handle. `recorded` is the volume the file was recorded on, where there
+    /// is one: a macOS SMB share, whose handle reports no file-ID policy,
+    /// takes that record's when the handle names the same share.
     ///
     /// # Errors
-    /// `IdentityConflict` when the volume cannot be qualified from the handle.
-    pub fn volume(&self) -> Result<VolumeIdentity, LibraryError> {
+    /// `IdentityConflict` when the volume cannot be qualified from the handle,
+    /// or a macOS SMB share is not the recorded one.
+    pub fn volume(
+        &self,
+        recorded: Option<&VolumeIdentity>,
+    ) -> Result<VolumeIdentity, LibraryError> {
         let volume =
-            self.handle_volume().map_err(|why| identity::unqualified(&self.shown, &why))?;
+            self.handle_volume(recorded).map_err(|why| identity::unqualified(&self.shown, &why))?;
         volume.validate().map_err(|error| identity::scoped(error, &self.shown))?;
         Ok(volume)
     }
 
     #[cfg(target_os = "linux")]
-    fn handle_volume(&self) -> Result<VolumeIdentity, String> {
+    fn handle_volume(&self, recorded: Option<&VolumeIdentity>) -> Result<VolumeIdentity, String> {
         use std::os::unix::fs::MetadataExt;
+        let _ = recorded;
         let stat = rustix::fs::fstatfs(&self.handle).map_err(|error| format!("fstatfs {error}"))?;
         // `f_type` is a 32-bit magic number kept in a signed word.
         #[allow(clippy::cast_sign_loss)]
@@ -89,13 +96,14 @@ impl HeldFile {
     }
 
     #[cfg(target_os = "macos")]
-    fn handle_volume(&self) -> Result<VolumeIdentity, String> {
+    fn handle_volume(&self, recorded: Option<&VolumeIdentity>) -> Result<VolumeIdentity, String> {
         let stat = rustix::fs::fstatfs(&self.handle).map_err(|error| format!("fstatfs {error}"))?;
-        identity::held_mac_volume(&stat)
+        identity::held_mac_volume(&stat, recorded)
     }
 
     #[cfg(windows)]
-    fn handle_volume(&self) -> Result<VolumeIdentity, String> {
+    fn handle_volume(&self, recorded: Option<&VolumeIdentity>) -> Result<VolumeIdentity, String> {
+        let _ = recorded;
         let volume = fs_volume_windows::handle_volume(&self.handle)
             .map_err(|error| format!("volume handle {error}"))?;
         Ok(identity::windows_identity(&volume.filesystem, u64::from(volume.serial)))
@@ -105,7 +113,8 @@ impl HeldFile {
     /// upgrade when one does.
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     #[allow(clippy::unused_self)]
-    fn handle_volume(&self) -> Result<VolumeIdentity, String> {
+    fn handle_volume(&self, recorded: Option<&VolumeIdentity>) -> Result<VolumeIdentity, String> {
+        let _ = recorded;
         Err("no handle-based volume probe exists for this platform".into())
     }
 
@@ -128,20 +137,23 @@ impl HeldFile {
     }
 
     /// The fingerprint of the regular file held: its size and modification
-    /// time from the handle's metadata, its volume and file ID read through
-    /// the handle.
+    /// time from the handle's metadata, its volume (as [`Self::volume`] with
+    /// `recorded`) and file ID read through the handle.
     ///
     /// # Errors
     /// `InvalidInput` for a link, junction or anything but a regular file; as
     /// [`Self::volume`]; the file ID read's error.
-    pub fn fingerprint(&self) -> Result<ObservationFingerprint, LibraryError> {
+    pub fn fingerprint(
+        &self,
+        recorded: Option<&VolumeIdentity>,
+    ) -> Result<ObservationFingerprint, LibraryError> {
         if fs_pathsafe::is_link_or_junction_metadata(&self.meta) || !self.meta.is_file() {
             return Err(identity::scoped(
                 LibraryError::InvalidInput("not a regular file; links are not followed".into()),
                 &self.shown,
             ));
         }
-        let volume = self.volume()?;
+        let volume = self.volume(recorded)?;
         let file_id =
             self.file_id(&volume).map_err(|error| identity::file_id_error(&self.shown, &error))?;
         let modified_ns =

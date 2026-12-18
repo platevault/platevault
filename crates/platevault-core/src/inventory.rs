@@ -248,16 +248,20 @@ thread_local! {
 /// the user can read it. A path swapped after the open changes nothing the
 /// answer is about: the fingerprint and the readability are those of the one
 /// file held. Apply's copy step re-verifies the file against the same
-/// recorded fingerprint (`apply::files::snapshot`).
+/// recorded fingerprint (`apply::files::snapshot`). `recorded` is the volume
+/// the file was recorded on, as [`HeldFile::volume`] takes it.
 ///
 /// # Errors
 /// The open's or read's I/O error (`NotFound` when it is absent), as
 /// [`probe_fingerprint`] for what the handle holds.
-pub fn probe_readable_fingerprint(path: &Path) -> Result<ObservationFingerprint, LibraryError> {
+pub fn probe_readable_fingerprint(
+    path: &Path,
+    recorded: Option<&VolumeIdentity>,
+) -> Result<ObservationFingerprint, LibraryError> {
     let held = HeldFile::open(path)?;
     #[cfg(test)]
     run_after_open_hook();
-    let observed = held.fingerprint()?;
+    let observed = held.fingerprint(recorded)?;
     held.check_readable()?;
     Ok(observed)
 }
@@ -1448,7 +1452,7 @@ mod single_handle_probe {
             fs::rename(&path, &moved).unwrap();
             fs::rename(&replacement, &path).unwrap();
         });
-        let probed = probe_readable_fingerprint(&original).unwrap();
+        let probed = probe_readable_fingerprint(&original, None).unwrap();
 
         assert_eq!(probed.size_bytes, before.size_bytes, "the file held, not the swapped-in one");
         assert_eq!(probed.modified_ns, before.modified_ns);
@@ -1467,7 +1471,7 @@ mod single_handle_probe {
         let path = dir.path().join("Ha_001.fits");
         fs::write(&path, vec![1_u8; 100]).unwrap();
 
-        let from_handle = HeldFile::open(&path).unwrap().volume().unwrap();
+        let from_handle = HeldFile::open(&path).unwrap().volume(None).unwrap();
 
         assert_eq!(from_handle, probe_fingerprint(&path).unwrap().identity.volume);
     }
@@ -1488,8 +1492,8 @@ mod single_handle_probe {
         fs::rename(&path, dir.path().join("moved.fits")).unwrap();
         assert!(fs::symlink_metadata(&path).is_err(), "the name names nothing now");
 
-        assert_eq!(held.volume().unwrap(), before.identity.volume);
-        assert_eq!(held.fingerprint().unwrap().identity, before.identity);
+        assert_eq!(held.volume(None).unwrap(), before.identity.volume);
+        assert_eq!(held.fingerprint(None).unwrap().identity, before.identity);
         held.check_readable().unwrap();
     }
 
@@ -1510,8 +1514,8 @@ mod single_handle_probe {
 
         let held = HeldFile::adopt(Path::new(elsewhere), open, meta);
 
-        assert_eq!(held.volume().unwrap(), before.identity.volume);
-        assert_eq!(held.fingerprint().unwrap().identity, before.identity);
+        assert_eq!(held.volume(None).unwrap(), before.identity.volume);
+        assert_eq!(held.fingerprint(None).unwrap().identity, before.identity);
     }
 
     #[cfg(unix)]
@@ -1530,11 +1534,14 @@ mod single_handle_probe {
             fs::rename(&path, &moved).unwrap();
             std::os::unix::fs::symlink(&target, &path).unwrap();
         });
-        let probed = probe_readable_fingerprint(&original).unwrap();
+        let probed = probe_readable_fingerprint(&original, None).unwrap();
 
         assert_eq!(probed.size_bytes, 100);
         assert_eq!(probed.identity, before.identity);
-        assert!(probe_readable_fingerprint(&original).is_err(), "a link is refused when opened");
+        assert!(
+            probe_readable_fingerprint(&original, None).is_err(),
+            "a link is refused when opened"
+        );
     }
 }
 

@@ -563,7 +563,7 @@ fn held_is_reviewed(source: &EntryEvidence, path: &Path, held: &File) -> HeldChe
                 Ok(entry) => entry,
                 Err(check) => return check,
             };
-            let observed = match entry.fingerprint() {
+            let observed = match entry.fingerprint(Some(&source.fingerprint.identity.volume)) {
                 Ok(observed) => observed,
                 Err(error) => return HeldCheck::Unread(error.to_string()),
             };
@@ -656,7 +656,7 @@ fn held_link_holds(
         Ok(entry) => entry,
         Err(check) => return check,
     };
-    let volume = match entry.volume() {
+    let volume = match entry.volume(Some(&recorded.identity.volume)) {
         Ok(volume) => volume,
         Err(error) => return HeldCheck::Unread(error.to_string()),
     };

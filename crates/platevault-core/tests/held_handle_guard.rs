@@ -36,11 +36,6 @@ const PATHS: &[&str] = &[
     "LibraryError::InvalidInput",
     "LibraryError::SourceUnavailable",
     "identity::held_linux_volume",
-    // The one path-taking call held.rs reaches: on an SMB share it runs
-    // `smbutil statshares -m` on the mount's name, because fstatfs carries
-    // no file-ID flag. Its answer is taken only when it names the server
-    // and share of the held descriptor's `f_mntfromname`
-    // (`identity::smb_file_ids`); any other answer refuses the probe.
     "identity::held_mac_volume",
     "identity::windows_identity",
     "identity::held_file_id",
@@ -391,6 +386,8 @@ fn the_guard_fails_on_each_lookup_a_reviewer_added() {
         "let _ = rustix::fs::openat(&self.handle, \"x\", OFlags::RDONLY, Mode::empty());",
         // Windows: the volume asked about by a path string.
         "let _ = windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(std::ptr::null());",
+        // r8: smbutil asked about the mount by its name.
+        "let _ = std::process::Command::new(\"/usr/bin/smbutil\").arg(\"/Volumes/x\");",
     ] {
         let found = violations(&mutated(mutant));
         assert!(!found.is_empty(), "the guard passed `{mutant}`");
