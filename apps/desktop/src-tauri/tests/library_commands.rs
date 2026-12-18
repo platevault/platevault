@@ -79,6 +79,7 @@ impl Shell {
         Self::over(dir)
     }
 
+    #[allow(clippy::too_many_lines)] // one registration line per command
     fn over(dir: tempfile::TempDir) -> Self {
         // Opened on Tauri's runtime, where the handlers run, so the catalog's
         // connections belong to it.
