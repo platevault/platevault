@@ -99,6 +99,11 @@ describe("diagramGroups", () => {
     expect(bias!.source).toBeNull()
   })
 
+  it("keeps every folder of a relative entry: a filter folder named View is not the View root", () => {
+    const groups = diagramGroups(inputs(), preview([light("c1", "NIGHT_2026-09-18/Lights/View/a.fits")]), new Map([[S1, admission(S1)]]), words)
+    expect(groups[0]!.nights.map((n) => [n.folder, n.lights.map((l) => [l.sessionId, l.frames])])).toEqual([["NIGHT_2026-09-18", [[S1, 1]]]])
+  })
+
   it("reads a session whose pins are not read yet as waiting, never as pinned", () => {
     const groups = diagramGroups(inputs(), preview([light("c3", "/p/NGC 7000 HOO/View/NIGHT_2026-09-20/Lights/OIII/c.fits")]), new Map(), words)
     expect(groups[0]!.nights[0]!.lights[0]!.calibration.map((c) => c.choice.state)).toEqual(["waiting", "waiting", "waiting"])

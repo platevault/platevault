@@ -298,10 +298,11 @@ function CopyToOutputDialog({ projectId, onClose, run }: { projectId: string; on
       if (name.trim() === "") setName(nameText(picked.data))
     }
   }
-  // The suggested name left as it is copies under the source's own native name, which its text may only spell.
+  // The suggested name left as it is copies under the source's own native name, which its text may only spell, even when
+  // that name starts or ends with a space: only an edited name is trimmed and spelled from its text.
   const nameWire = (picked: NativePathWire, text: string) => {
     const own = pathName(picked)
-    return own && text === nameText(picked) ? own : outputName(text, picked) // path-key-ok: typed text against the suggested text
+    return own && text === nameText(picked) ? own : outputName(text.trim(), picked) // path-key-ok: typed text against the suggested text
   }
   const label = m.project_copy_to_output()
   const confirm: Action = {
@@ -313,7 +314,7 @@ function CopyToOutputDialog({ projectId, onClose, run }: { projectId: string; on
       : name.trim() === ""
         ? { action: m.actions_blocked({ action: label }), reason: m.output_refused_name(), blockers: [] }
         : undefined,
-    run: () => (source ? run(source, nameWire(source, name.trim()), name.trim()) : undefined),
+    run: () => (source ? run(source, nameWire(source, name), name.trim()) : undefined),
   }
   return (
     <FormDialog open onOpenChange={(next) => !next && onClose()} title={label} size="md" confirm={confirm}>

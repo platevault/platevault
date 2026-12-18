@@ -13,6 +13,7 @@ use contracts_core::native::RevealSelection;
 use platevault_core::library::Library;
 use platevault_core::{ErrorResponse, FolderListing, FolderRoot, LibraryError, NativePath};
 use tauri::{AppHandle, State};
+#[cfg(not(target_os = "linux"))]
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
@@ -330,27 +331,46 @@ pub async fn activity_export(
             "the export file name must be a plain file name".into(),
         )));
     }
-    let dialog = app
-        .dialog()
-        .file()
-        .set_title("Export activity")
-        .set_file_name(file_name)
-        .add_filter("CSV", &["csv"]);
-    // The panel blocks its caller until it closes, so it never runs on an
-    // async worker.
-    let chosen = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
-        .await
-        .map_err(|error| {
-            fail(None)(LibraryError::SourceUnavailable(format!(
-                "the save dialog was interrupted: {error}"
-            )))
-        })?;
-    let Some(chosen) = chosen else { return Ok(false) };
-    let path = chosen.into_path().map_err(|error| {
-        fail(None)(LibraryError::InvalidInput(format!(
-            "the save dialog returned no file path: {error}"
-        )))
-    })?;
+    #[cfg(target_os = "linux")]
+    let path = gtk_picker::pick(
+        &app,
+        gtk_picker::Request {
+            pick: gtk_picker::Pick::Save(file_name),
+            title: "Export activity",
+            filters: &[("CSV", &["csv"])],
+            start: None,
+        },
+    )
+    .await
+    .map_err(fail(None))?;
+    #[cfg(not(target_os = "linux"))]
+    let path = {
+        let dialog = app
+            .dialog()
+            .file()
+            .set_title("Export activity")
+            .set_file_name(file_name)
+            .add_filter("CSV", &["csv"]);
+        // The panel blocks its caller until it closes, so it never runs on an
+        // async worker.
+        let chosen = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
+            .await
+            .map_err(|error| {
+                fail(None)(LibraryError::SourceUnavailable(format!(
+                    "the save dialog was interrupted: {error}"
+                )))
+            })?;
+        chosen
+            .map(|chosen| {
+                chosen.into_path().map_err(|error| {
+                    fail(None)(LibraryError::InvalidInput(format!(
+                        "the save dialog returned no file path: {error}"
+                    )))
+                })
+            })
+            .transpose()?
+    };
+    let Some(path) = path else { return Ok(false) };
     tokio::fs::write(&path, csv).await.map_err(|error| {
         fail(None)(LibraryError::SourceUnavailable(format!(
             "the export could not be written: {error}"
@@ -367,11 +387,28 @@ pub async fn activity_export(
 #[tauri::command]
 #[specta::specta]
 pub async fn library_pick_folder(app: AppHandle) -> Result<Option<NativePath>, ErrorResponse> {
-    let dialog = app.dialog().file();
-    // The panel blocks its caller until it closes, so it never runs on an
-    // async worker.
-    let chosen = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_folder()).await;
-    native(chosen)
+    #[cfg(target_os = "linux")]
+    return picked(
+        gtk_picker::pick(
+            &app,
+            gtk_picker::Request {
+                pick: gtk_picker::Pick::Folder,
+                title: "Select Folder",
+                filters: &[],
+                start: None,
+            },
+        )
+        .await,
+    );
+    #[cfg(not(target_os = "linux"))]
+    {
+        let dialog = app.dialog().file();
+        // The panel blocks its caller until it closes, so it never runs on an
+        // async worker.
+        let chosen =
+            tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_folder()).await;
+        native(chosen)
+    }
 }
 
 /// Pick a file.
@@ -382,9 +419,26 @@ pub async fn library_pick_folder(app: AppHandle) -> Result<Option<NativePath>, E
 #[tauri::command]
 #[specta::specta]
 pub async fn library_pick_file(app: AppHandle) -> Result<Option<NativePath>, ErrorResponse> {
-    let dialog = app.dialog().file();
-    let chosen = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file()).await;
-    native(chosen)
+    #[cfg(target_os = "linux")]
+    return picked(
+        gtk_picker::pick(
+            &app,
+            gtk_picker::Request {
+                pick: gtk_picker::Pick::File,
+                title: "Open File",
+                filters: &[],
+                start: None,
+            },
+        )
+        .await,
+    );
+    #[cfg(not(target_os = "linux"))]
+    {
+        let dialog = app.dialog().file();
+        let chosen =
+            tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file()).await;
+        native(chosen)
+    }
 }
 
 /// File filters of the Copy to Output picker (RES-AC-25): the first is the one
@@ -430,15 +484,33 @@ pub async fn library_pick_file_in(
 ) -> Result<Option<NativePath>, ErrorResponse> {
     let start =
         library.project_processing_folder(project_id).await.map_err(fail(Some(project_id)))?;
-    let mut dialog = app.dialog().file();
-    for &(name, extensions) in output_picker_filters(cfg!(target_os = "macos")) {
-        dialog = dialog.add_filter(name, extensions);
+    let start = start.filter(|start| start.is_dir());
+    #[cfg(target_os = "linux")]
+    return picked(
+        gtk_picker::pick(
+            &app,
+            gtk_picker::Request {
+                pick: gtk_picker::Pick::File,
+                title: "Open File",
+                filters: output_picker_filters(false),
+                start,
+            },
+        )
+        .await,
+    );
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut dialog = app.dialog().file();
+        for &(name, extensions) in output_picker_filters(cfg!(target_os = "macos")) {
+            dialog = dialog.add_filter(name, extensions);
+        }
+        if let Some(start) = start {
+            dialog = dialog.set_directory(start);
+        }
+        let chosen =
+            tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file()).await;
+        native(chosen)
     }
-    if let Some(start) = start.filter(|start| start.is_dir()) {
-        dialog = dialog.set_directory(start);
-    }
-    let chosen = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file()).await;
-    native(chosen)
 }
 
 /// Show `path` in the file manager with it selected (`target`) or, on Linux
@@ -493,6 +565,111 @@ pub(crate) fn reveal(
     })
 }
 
+/// A Linux picker's answer as a library path.
+#[cfg(target_os = "linux")]
+fn picked(
+    chosen: Result<Option<std::path::PathBuf>, LibraryError>,
+) -> Result<Option<NativePath>, ErrorResponse> {
+    chosen.map(|chosen| chosen.map(|path| NativePath::from_path(&path))).map_err(fail(None))
+}
+
+/// The Linux pickers, through gtk-rs (the gtk tao already links) rather than
+/// the dialog plugin: its rfd 0.16.0 GTK backend reads the chosen name with
+/// `CStr::to_str` (`gtk3/file_dialog/dialog_ffi.rs`, `get_result`), so a
+/// folder or file whose name is not UTF-8 came back as a cancel. gtk-rs hands
+/// the name back as its native bytes. Same native chooser and default titles
+/// as rfd's.
+#[cfg(target_os = "linux")]
+mod gtk_picker {
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    use gtk::prelude::*;
+    use gtk::{gio, FileChooserAction, FileChooserNative, FileFilter, ResponseType};
+    use platevault_core::LibraryError;
+    use tokio::sync::oneshot;
+
+    type Answer = Result<Option<PathBuf>, LibraryError>;
+
+    pub(super) enum Pick {
+        Folder,
+        File,
+        /// Save under this suggested file name.
+        Save(String),
+    }
+
+    pub(super) struct Request {
+        pub pick: Pick,
+        pub title: &'static str,
+        pub filters: &'static [(&'static str, &'static [&'static str])],
+        pub start: Option<PathBuf>,
+    }
+
+    /// Show the picker on the GTK main thread; the chosen path, or `None`
+    /// only when the user canceled.
+    pub(super) async fn pick(app: &tauri::AppHandle, request: Request) -> Answer {
+        let (sender, answer) = oneshot::channel();
+        app.run_on_main_thread(move || show(request, sender)).map_err(|error| {
+            LibraryError::SourceUnavailable(format!("the picker could not open: {error}"))
+        })?;
+        answer
+            .await
+            .map_err(|_| LibraryError::SourceUnavailable("the picker was interrupted".into()))?
+    }
+
+    fn show(request: Request, sender: oneshot::Sender<Answer>) {
+        let action = match request.pick {
+            Pick::Folder => FileChooserAction::SelectFolder,
+            Pick::File => FileChooserAction::Open,
+            Pick::Save(_) => FileChooserAction::Save,
+        };
+        let dialog =
+            FileChooserNative::new(Some(request.title), None::<&gtk::Window>, action, None, None);
+        dialog.set_modal(true);
+        for &(name, extensions) in request.filters {
+            let filter = FileFilter::new();
+            filter.set_name(Some(name));
+            for &extension in extensions {
+                filter.add_pattern(&if extension == "*" {
+                    "*".into()
+                } else {
+                    format!("*.{extension}")
+                });
+            }
+            dialog.add_filter(filter);
+        }
+        if let Some(start) = &request.start {
+            dialog.set_current_folder(start);
+        }
+        if let Pick::Save(name) = &request.pick {
+            dialog.set_current_name(name);
+            dialog.set_do_overwrite_confirmation(true);
+        }
+        // The dialog must stay referenced while shown; the answer drops it.
+        let held = Rc::new(RefCell::new(Some((dialog.clone(), sender))));
+        dialog.connect_response(move |dialog, response| {
+            if let Some((_, sender)) = held.borrow_mut().take() {
+                let _ = sender.send(chosen(response, dialog.file()));
+            }
+        });
+        dialog.show();
+    }
+
+    /// The picker's answer: the chosen file's native path on Accept, `None`
+    /// for any other response. An Accept with no local path is an error,
+    /// never a cancel.
+    pub(super) fn chosen(response: ResponseType, file: Option<gio::File>) -> Answer {
+        if response != ResponseType::Accept {
+            return Ok(None);
+        }
+        file.and_then(|file| file.path())
+            .map(Some)
+            .ok_or_else(|| LibraryError::InvalidInput("the picker answered no local path".into()))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 fn native(chosen: tauri::Result<Option<FilePath>>) -> Result<Option<NativePath>, ErrorResponse> {
     let chosen = chosen.map_err(|error| {
         fail(None)(LibraryError::SourceUnavailable(format!("the picker was interrupted: {error}")))
@@ -528,6 +705,45 @@ mod tests {
     #[test]
     fn output_picker_keeps_both_filters_off_macos() {
         assert_eq!(super::output_picker_filters(false), &super::OUTPUT_PICKER_FILTERS[..]);
+    }
+
+    /// Review of PR 2396 round 9: a chosen folder or file whose name is not
+    /// UTF-8 comes back as its native bytes, never as a cancel, and stays
+    /// apart from the literal text `\xFE`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_chosen_name_that_is_not_utf8_is_picked_never_canceled() {
+        use std::os::unix::ffi::OsStrExt;
+
+        use gtk::{gio, ResponseType};
+
+        let raw = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/Lights \xfe"));
+        let literal = Path::new("/tmp/Lights \\xFE");
+        let pick = |path: &Path| {
+            super::gtk_picker::chosen(ResponseType::Accept, Some(gio::File::for_path(path)))
+                .unwrap()
+        };
+        assert_eq!(pick(raw).as_deref(), Some(raw));
+        assert_eq!(pick(literal).as_deref(), Some(literal));
+        assert_eq!(
+            super::picked(Ok(pick(raw))).unwrap(),
+            Some(NativePath::UnixBytes(b"/tmp/Lights \xfe".to_vec()))
+        );
+    }
+
+    /// Only a cancel reads as a cancel: an accepted answer with no local path
+    /// is refused.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_canceled_picker_answers_nothing() {
+        use gtk::{gio, ResponseType};
+
+        let file = || Some(gio::File::for_path("/tmp/Lights"));
+        for response in [ResponseType::Cancel, ResponseType::DeleteEvent, ResponseType::None] {
+            assert_eq!(super::gtk_picker::chosen(response, file()).unwrap(), None);
+        }
+        let error = super::gtk_picker::chosen(ResponseType::Accept, None).unwrap_err();
+        assert_eq!(error.code(), LibraryErrorCode::InvalidInput);
     }
 
     use std::path::Path;

@@ -61,7 +61,7 @@ fn failed(path: &Path, error: &io::Error) -> ItemReason {
 /// diagnostic. What its producer wrote, which may hold an OS error's text
 /// or a path the response doesn't name, goes to the log only, as a
 /// `LibraryError`'s `Display` never crosses IPC either.
-pub fn reported(path: &Path, reason: &ItemReason) -> ItemReason {
+pub fn reported(path: &NativePath, reason: &ItemReason) -> ItemReason {
     tracing::warn!(
         path = %path.display(),
         code = ?reason.code,
@@ -350,11 +350,11 @@ pub fn verify_built(
     building: &Path,
     entries: &[ManifestEntry],
     snapshots: &BTreeMap<Uuid, EntryEvidence>,
-) -> Vec<(PathBuf, ItemReason)> {
+) -> Vec<(NativePath, ItemReason)> {
     let mut failures = Vec::new();
     for snapshot in snapshots.values() {
         if let Err(drift) = verify_source(snapshot) {
-            failures.push((PathBuf::from(snapshot.path.display()), drift));
+            failures.push((snapshot.path.clone(), drift));
         }
     }
     for entry in entries {
@@ -375,7 +375,7 @@ pub fn verify_built(
                 }),
         };
         if let Some(failure) = failure {
-            failures.push((relative, failure));
+            failures.push((entry.path.clone(), failure));
         }
     }
     failures
@@ -1548,7 +1548,7 @@ mod tests {
         let produced = failed(Path::new("/SENTINEL/View (building)/Light_001.fits"), &error);
         assert!(!produced.detail.contains("os error"), "{produced:?}");
         let raw = reason(ReasonCode::SourceUnavailable, format!("/SENTINEL: {error}"));
-        let reported = reported(Path::new("Light_001.fits"), &raw);
+        let reported = reported(&NativePath::from_path(Path::new("Light_001.fits")), &raw);
         assert_eq!(reported.code, ReasonCode::SourceUnavailable);
         assert!(!reported.detail.contains("SENTINEL") && !reported.detail.contains("os error"));
     }
@@ -1726,6 +1726,31 @@ mod tests {
         );
         let pin = snapshot(&root, &path, &basis, sha256.as_deref(), true);
         assert!(pin.is_ok(), "a pin's recorded bytes hold it: {pin:?}");
+    }
+
+    /// Review of PR 2396 round 9: an original that changed before the swap
+    /// is reported by its exact native path, never its display text, so a
+    /// name holding byte `FE` is not read as one holding U+FFFD.
+    #[cfg(unix)]
+    #[test]
+    fn a_changed_original_is_reported_by_its_native_path() {
+        use std::os::unix::ffi::OsStrExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Lights");
+        fs::create_dir(&root).unwrap();
+        let mut name = b"Light_".to_vec();
+        name.push(0xfe);
+        name.extend_from_slice(b".fits");
+        let path = root.join(std::ffi::OsStr::from_bytes(&name));
+        fs::write(&path, b"the chosen bytes").unwrap();
+        let evidence = observe_source(&root, &path).unwrap();
+        fs::write(&path, b"other bytes, a longer file").unwrap();
+
+        let snapshots = BTreeMap::from([(Uuid::nil(), evidence)]);
+        let failures = verify_built(&temp.path().join("View (building)"), &[], &snapshots);
+
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].0, NativePath::from_path(&path));
     }
 
     /// Paths as the sheet sends the ticked ones back: the wire's `display` is

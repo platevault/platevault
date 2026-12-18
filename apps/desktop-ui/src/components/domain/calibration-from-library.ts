@@ -14,7 +14,7 @@ import { calibrationSourceLink } from "./calibration-choices"
 import type { DiagramCalibration, DiagramGroup, DiagramNight } from "./calibration-diagram"
 import type { CalibrationSource, MatchCriterion, MatchCriterionName, MatchEvidence, PinHealth, PinKind } from "./calibration-model"
 import { pathText } from "@/lib/path-text"
-import { componentsKey, pathComponents, samePath, textWire } from "@/lib/native-path"
+import { componentsKey, pathComponents } from "@/lib/native-path"
 
 /** The kinds in the order a light set reads them. */
 const ORDER: readonly PinKind[] = ["flat", "dark", "bias"]
@@ -48,10 +48,9 @@ export interface DiagramWords {
  * Project's group and panel keywords are, or empty when the View has none.
  */
 function folders(entry: ViewPlanEntry): { place: string | null; night: string | null; nightKey: string | null } {
-  // Split and key on the native payload; `pathText` only words the night folder.
-  const parts = pathComponents(entry.path)
-  const view = parts.findLastIndex((p) => samePath(p, textWire(p.encoding, "View")))
-  const below = view >= 0 ? parts.slice(view + 1) : parts
+  // Split and key on the native payload; `pathText` only words the night folder. The path is already relative to `View/`
+  // (`ViewPlanEntry`), so every component is a real folder: a filter or group named `View` is one of them.
+  const below = pathComponents(entry.path)
   const at = below.findIndex((p) => pathText(p).startsWith("NIGHT_"))
   if (at < 0) return { place: null, night: null, nightKey: null }
   return { place: below.slice(0, at + 1).map(componentsKey).join("/"), night: pathText(below[at]!), nightKey: componentsKey(below[at]!) }

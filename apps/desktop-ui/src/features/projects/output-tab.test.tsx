@@ -14,6 +14,7 @@ import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
 import { m } from "@/lib/i18n"
+import { nativeWire } from "@/lib/native-path"
 import { formatBytes } from "@/lib/format"
 import { createShellRouter } from "@/routes"
 import { resetApplyRuns } from "./apply-run"
@@ -392,6 +393,23 @@ describe("Output listing (RES-AC-01, 02, 11, 23, 27)", { timeout: TEST_MS }, () 
     expect(sent("project_copy_to_output")[1]!.args).toEqual({ projectId: P, source, name: path("masterLight-v2.xisf") })
     expect(screen.getAllByRole("rowheader", { name: "masterLight.xisf" })).toHaveLength(1)
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  })
+
+  it("copies under the picked file's own native name when its suggestion starts with a space and is left as it is", async () => {
+    const user = userEvent.setup()
+    const own = [0x20, ...new TextEncoder().encode("M31"), 0xfe, ...new TextEncoder().encode(".fits")]
+    const source = nativeWire("unix-bytes", [...new TextEncoder().encode("/p/Processing/"), ...own])
+    const rows = [file("masterLight.xisf")]
+    const { sent } = host({ library_pick_file_in: () => source, project_copy_to_output: (args) => file("copied", { path: args.name as NativePathWire, origin: "copied" }) }, rows)
+    renderOutput()
+    await user.click(await screen.findByRole("button", { name: `${m.project_copy_to_output()}…` }))
+    const dialog = await screen.findByRole("dialog")
+    await user.click(within(dialog).getByRole("button", { name: `${m.verb_choose()}…` }))
+    const nameField = within(dialog).getByLabelText(m.output_name_in_output()) as HTMLInputElement
+    await waitFor(() => expect(nameField.value).not.toBe(""))
+    await user.click(within(dialog).getByRole("button", { name: m.project_copy_to_output() }))
+    await waitFor(() => expect(sent("project_copy_to_output")).toHaveLength(1))
+    expect((sent("project_copy_to_output")[0]!.args.name as NativePathWire).payload).toEqual(own)
   })
 })
 

@@ -42,7 +42,7 @@ import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeT
 import { applyPreviewQuery, inputsQuery, missingInputs, type ProjectHeader, projectWrite } from "./queries"
 import { PreviousTable } from "./previous-panel"
 import { footprintText, modeText, pathText } from "./words"
-import { componentsKey, pathComponents, pathKey, samePath, textWire } from "@/lib/native-path"
+import { componentsKey, pathComponents, pathKey } from "@/lib/native-path"
 
 /** The sheet's two reads differ in what Apply would do. */
 function sameBasis(a: ApplyPreview_Serialize, b: ApplyPreview_Serialize): boolean {
@@ -441,7 +441,7 @@ function SheetBody({
         </Section>
       ) : null}
       <Section title={m.view_new_view()}>
-        <ViewFolderTree tree={folderTree(preview.entries, preview)} mode={preview.mode === "symlinks" ? "symlink" : "copy"} label={m.view_tree_of({ name: header.name })} />
+        <ViewFolderTree tree={folderTree(preview.entries)} mode={preview.mode === "symlinks" ? "symlink" : "copy"} label={m.view_tree_of({ name: header.name })} />
       </Section>
     </>
   )
@@ -558,22 +558,11 @@ function spaceItems(m: Messages, preview: ApplyPreview_Serialize) {
   ]
 }
 
-/**
- * The entry's components under `View/`, split on the native payload: an absolute entry path is cut at the Project folder's `View/`.
- * Never split display text: on Unix it spells `\` and invalid bytes as escapes, so a split there cuts names apart.
- */
-function relativeParts(entry: ViewPlanEntry, preview: ApplyPreview_Serialize): NativePathWire[] {
-  const parts = pathComponents(entry.path)
-  const root = preview.projectFolder ? pathComponents(preview.projectFolder).map(componentsKey) : []
-  const inside = root.length > 0 && root.every((key, i) => parts[i] !== undefined && componentsKey(parts[i]!) === key) ? parts.slice(root.length) : parts
-  return inside[0] !== undefined && samePath(inside[0], textWire(inside[0].encoding, "View")) ? inside.slice(1) : inside
-}
-
-/** The new View as folders, each counting the entries directly inside and their bytes (links count 0 B). A folder's `path` is its components' lossless key. */
-export function folderTree(entries: readonly ViewPlanEntry[], preview: ApplyPreview_Serialize): ViewFolderNode {
+/** The new View as folders, each counting the entries directly inside and their bytes (links count 0 B). A folder's `path` is its components' lossless key. Each entry's path is already relative to `View/` (`ViewPlanEntry`), so every component is a real folder or file name. */
+export function folderTree(entries: readonly ViewPlanEntry[]): ViewFolderNode {
   const root: ViewFolderNode = { name: "View", path: "", entries: 0, bytes: 0, children: [] }
   for (const entry of entries) {
-    const parts = relativeParts(entry, preview)
+    const parts = pathComponents(entry.path)
     let node = root
     for (const part of parts.slice(0, -1)) {
       const key = componentsKey(part)

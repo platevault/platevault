@@ -19,16 +19,16 @@ const ROOT = "/p/NGC 7000 HOO"
 const HEADER: ProjectSummary = { id: PROJECT, name: "NGC 7000 HOO", lifecycle: "open", revision: 4, subjects: ["NGC 7000"], rigCount: 1, goalCount: 0 }
 const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
 const entry = (relative: string, kind: "symlink" | "copy" = "symlink"): ViewPlanEntry =>
-  ({ path: path(`${ROOT}/View/${relative}`), source: { source: "light", captureKey: relative, assetId: relative }, placement: { kind }, sizeBytes: 10 }) as unknown as ViewPlanEntry
+  ({ path: path(relative), source: { source: "light", captureKey: relative, assetId: relative }, placement: { kind }, sizeBytes: 10 }) as unknown as ViewPlanEntry
 
-/** Renders the sheet for a preview made of `relative` paths; returns the tree's visible folder paths. */
-async function shown(relative: string[], kind: "symlink" | "copy" = "symlink"): Promise<string[]> {
+/** Renders the sheet for a preview made of `relative` paths (`ViewPlanEntry.path` is relative to `View/`, as the planner sends it); returns the tree's visible folder paths. */
+async function shown(relative: string[], kind: "symlink" | "copy" = "symlink", root = ROOT): Promise<string[]> {
   const sheet = {
     projectId: PROJECT,
     desiredRevision: 4,
     appliedGeneration: 1,
     basisDigest: "digest-a",
-    projectFolder: path(ROOT),
+    projectFolder: path(root),
     mode: kind === "symlink" ? "symlinks" : "copies",
     entries: relative.map((r) => entry(r, kind)),
     footprint: { frames: relative.length, bytes: 0, cloned: 0 },
@@ -130,16 +130,22 @@ describe("Apply sheet folder tree", () => {
     expect(folders).toEqual(expect.arrayContaining(["Bias", "Darks"]))
     expect(item("Bias")).toHaveTextContent(m.wrapup_copies({ count: 1 }))
   })
+
+  it("keeps every real folder of a relative entry, whatever the Project folder is named", async () => {
+    const folders = await shown(["Darks/GAIN_100_300s/cal-70.fits", "View/l1.fits"], "symlink", "/Darks")
+    expect(folders.filter((p) => p && !p.includes("/"))).toEqual(["Darks", "View"])
+    expect(folders).toContain("Darks/GAIN_100_300s")
+    expect(item("View")).toHaveTextContent(m.view_tree_links({ count: 1 }))
+  })
 })
 
 describe("folderTree splits native components", () => {
   const bytes = (text: string) => [...new TextEncoder().encode(text)]
   const rawEntry = (payload: number[]): ViewPlanEntry =>
     ({ path: nativeWire("unix-bytes", payload), source: { source: "light", captureKey: payload.join(","), assetId: "a" }, placement: { kind: "copy" }, sizeBytes: 10 }) as unknown as ViewPlanEntry
-  const preview = { projectFolder: nativeWire("unix-bytes", bytes("/p")) } as unknown as ApplyPreview_Serialize
 
   it("keeps a byte FE folder and a literal `\\xFE` folder apart, one entry each", () => {
-    const tree = folderTree([rawEntry([...bytes("/p/View/"), 0xfe, ...bytes("/light.fits")]), rawEntry(bytes("/p/View/\\xFE/light.fits"))], preview)
+    const tree = folderTree([rawEntry([0xfe, ...bytes("/light.fits")]), rawEntry(bytes("\\xFE/light.fits"))])
     expect(tree.children.map((c) => [c.name, c.entries])).toEqual([
       ["\\xFE", 1],
       ["\\\\xFE", 1],
@@ -158,7 +164,7 @@ describe("folderTree splits native components", () => {
         if (name.length === 1 && name[0] === 0x2e) continue
         names.set(name.join(","), name)
       }
-      const tree = folderTree([...names.values()].map((name) => rawEntry([...bytes("/p/View/"), ...name, ...bytes("/f.fits")])), preview)
+      const tree = folderTree([...names.values()].map((name) => rawEntry([...name, ...bytes("/f.fits")])))
       expect(tree.children).toHaveLength(names.size)
       expect(new Set(tree.children.map((c) => c.name)).size).toBe(names.size)
       expect(tree.children.every((c) => c.entries === 1)).toBe(true)
