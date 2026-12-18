@@ -287,6 +287,23 @@ eval_case "folded guard with the changes result and a group" true false guarded-
 eval_case "!cancelled() that is not leading is left out" "" "" cancelled-not-leading
 eval_case "!cancelled() under || is left out" "" "" cancelled-or
 
+# rust-selection sits behind rust-tests, which sits behind select-runner-heavy. It runs
+# when the shards passed (whatever the selector did, see the upstream check below) and
+# does not run when a shard failed or was skipped.
+selection_case() { # name want result.rust-tests value
+  local name="$1" want="$2" shard="$3" got
+  got=$(python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml rust=true "result.rust-tests=$shard" | awk -F'\t' '$1 == "rust-selection" {print $2}')
+  if [ "$got" = "$want" ]; then
+    echo "ok   rust-selection if: $name"
+  else
+    echo "FAIL: rust-selection if: $name (want '$want' got '$got')"
+    fail=1
+  fi
+}
+selection_case "shards passed" true success
+selection_case "a shard failed" false failure
+selection_case "the shards were skipped" false skipped
+
 # Routing applies to every event: no `merge_group` literal pins a runner and no
 # selector is skipped on merge_group.
 if grep -vE '^\s*cancel-in-progress:' .github/workflows/ci.yml \
@@ -326,6 +343,31 @@ for name, body in jobs.items():
             bad.append("%s has no hosted default for %s" % (name, sel))
     if name in ("integration", "ui-e2e-gate") and re.search(r"select-runner", text):
         bad.append("%s needs a selector job" % name)
+
+# A failed or skipped selector is an ancestor of every job behind a routed job, and
+# Actions skips a job whose `if:` has no status function when any ancestor did not
+# succeed. So every job that has a selector anywhere upstream must run under
+# !cancelled() (or always(), for the gates, which never need a selector).
+def needs_of(body):
+    text = "\n".join(body)
+    inline = re.search(r"^    needs:\s*(.+)$", text, re.M)
+    if inline and inline.group(1).strip():
+        return re.findall(r"[A-Za-z0-9_-]+", inline.group(1))
+    block = re.search(r"^    needs:\s*\n((?:      - .+\n?)+)", text, re.M)
+    return re.findall(r"- ([A-Za-z0-9_-]+)", block.group(1)) if block else []
+graph = {name: needs_of(body) for name, body in jobs.items()}
+def upstream(name, seen=None):
+    seen = set() if seen is None else seen
+    for dep in graph.get(name, []):
+        if dep not in seen:
+            seen.add(dep)
+            upstream(dep, seen)
+    return seen
+for name, body in jobs.items():
+    text = "\n".join(body)
+    if any(dep.startswith("select-runner-") for dep in upstream(name)) \
+            and "!cancelled()" not in text and "always()" not in text:
+        bad.append("%s has a runner selector upstream but no !cancelled() in its if:" % name)
 print("\n".join(bad))
 PY
 )

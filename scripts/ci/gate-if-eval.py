@@ -8,7 +8,9 @@ The aggregates in ci.yml decide which jobs a change needs from the lane outputs 
 evaluates the second against the same outputs so test-check-gates.sh can prove
 the two agree.
 
-Usage: gate-if-eval.py ci.yml rust=true frontend=false scripts=false spec_contracts=false all_files=... [draft=true] [changes_result=success]
+Usage: gate-if-eval.py ci.yml rust=true frontend=false scripts=false spec_contracts=false all_files=... [draft=true] [changes_result=success] [result.<job>=<result> ...]
+A `needs.<job>.result` read (any job but `changes`) takes the value of `result.<job>`,
+and `success` when that argument is absent. This lets a test model a failed shard.
 Prints `job<TAB>true|false` for every job whose `if:` reads only `needs.changes.outputs`,
 `needs.changes.result` and the draft flag. A job with no `if:`, or one using anything
 else, is left out.
@@ -79,6 +81,7 @@ def evaluate(expr, outputs):
     # Inputs besides the lane outputs: the draft flag and the `changes` result.
     py = re.sub(r"!github\.event\.pull_request\.draft", "(o['draft'] != 'true')", py)
     py = re.sub(r"needs\.changes\.result", "o['changes_result']", py)
+    py = re.sub(r"needs\.([\w-]+)\.result", lambda m: "o.get('result.%s', 'success')" % m.group(1), py)
     if re.search(r"github\.|needs\.(?!changes\.outputs\.)|always\(|success\(|failure\(|cancelled\(", py):
         return None
     py = re.sub(r"contains\(\s*needs\.changes\.outputs\.(\w+)\s*,\s*('[^']*')\s*\)",
@@ -86,7 +89,7 @@ def evaluate(expr, outputs):
     py = re.sub(r"needs\.changes\.outputs\.(\w+)", lambda m: "o[%r]" % m.group(1), py)
     py = py.replace("&&", " and ").replace("||", " or ")
     py = re.sub(r"(?<![=!<>])!(?!=)", " not ", py)
-    if re.search(r"[A-Za-z_]+\(", py.replace("o[", "").replace(".lower()", "")):
+    if re.search(r"[A-Za-z_]+\(", py.replace("o[", "").replace("o.get(", "").replace(".lower()", "")):
         raise ValueError("unsupported expression: %s" % expr)
     return bool(eval(py, {"__builtins__": {}}, {"o": outputs}))
 

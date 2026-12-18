@@ -554,7 +554,17 @@ jobs:
   rust-selection:
     name: Rust test selection
     needs: [changes, rust-tests]
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
+    # rust-tests sits behind select-runner-heavy, so a failed or skipped selector
+    # is an ancestor of this job and an implicit success() would skip it even when
+    # every shard passed (the integration gate then fails). !cancelled() replaces
+    # that check; the shard result is tested explicitly, so a failed shard still
+    # skips the count check and fails the gate through rust-tests itself.
+    if: >-
+      ${{ !cancelled()
+      && needs.changes.result == 'success'
+      && needs.rust-tests.result == 'success'
+      && needs.changes.outputs.rust == 'true'
+      && needs.changes.outputs.heavy == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
