@@ -664,11 +664,42 @@ jobs:
   # Frontend lint gates. Linux-only: Biome, ESLint, stylelint and the token/i18n
   # scripts read `.ts`/`.tsx`/`.css`, all pinned to `eol=lf` in .gitattributes,
   # so no rule can reach a per-OS difference.
+  # gh-runner-pool: the org's self-hosted x64 runner (the nightwatch-ci host)
+  # takes this one light job when it was idle at selection time, which frees a
+  # GitHub-hosted slot. Otherwise the job runs on ubuntu-latest as before. The
+  # choice is best-effort: another run can take the runner between selection
+  # and dispatch, and this job then waits for it. The host runs one job per org
+  # and two across all orgs, so this workflow sends it only this job. Fork pull
+  # requests and Dependabot always get ubuntu-latest, with no API call and no
+  # key. The select step never fails the job (continue-on-error), and
+  # `frontend-lint` reads an empty output as ubuntu-latest. Its own `if:` stays
+  # unchanged because gate-if-eval.py reads it.
+  select-runner:
+    name: Select runner
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on }}
+    steps:
+      - id: select
+        continue-on-error: true
+        # v3.0.0
+        uses: meabed/select-runner@3ca913ac6067da12e02b01cf4b522178f258bf29
+        with:
+          # gh-runner-pool-select App (Self-hosted runners: read)
+          app-client-id: Iv23liL0O77mmlrJuQgw
+          app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+          labels: self-hosted, linux, x64, pool-x86
+          fallback: ubuntu-latest
+
   frontend-lint:
     name: Frontend lint
-    needs: changes
+    needs: [changes, select-runner]
     if: needs.changes.outputs.frontend == 'true'
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ fromJSON(needs.select-runner.outputs.runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
