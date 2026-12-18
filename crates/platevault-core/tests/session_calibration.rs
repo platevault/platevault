@@ -895,11 +895,11 @@ async fn removing_a_pin_leaves_the_kind_unassigned_and_the_history_keeps_each_pi
 }
 
 /// J11 S6 upgrade: a catalog whose calibration history has no actor column
-/// (PR #2354 at 330d9a752, stepped to version 38) opens at the current
+/// (PR #2354 at 330d9a752, stepped to version 39) opens at the current
 /// version. Each saved row keeps its sequence and pins and reads as "legacy";
 /// the next removal is recorded once, as the user's.
 #[tokio::test]
-async fn a_version_38_history_gains_the_actor_and_keeps_each_saved_row() {
+async fn a_version_39_history_gains_the_actor_and_keeps_each_saved_row() {
     use sqlx::Connection as _;
     let world = world(false).await;
     let mut calibration = calibration();
@@ -934,7 +934,7 @@ async fn a_version_38_history_gains_the_actor_and_keeps_each_saved_row() {
              (session_id, kind, before_pin, after_pin, recorded_at) \
              VALUES (NEW.session_id, NEW.kind, OLD.pin, NEW.pin, NEW.decided_at); \
          END; \
-         UPDATE catalog_meta SET value = 38 WHERE key = 'schema_version';",
+         UPDATE catalog_meta SET value = 39 WHERE key = 'schema_version';",
     )
     .execute(&mut conn)
     .await
