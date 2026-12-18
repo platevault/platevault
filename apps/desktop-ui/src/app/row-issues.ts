@@ -41,7 +41,7 @@ export function useRowIssues(): RowIssues {
   // The menu item can't hold a refusal, so a failed dismissal says why in a toast; the issue stays as it was.
   const settle = async (pending: Promise<ActionResult<null>>) => {
     const result = await pending
-    if (result.ok) await client.invalidateQueries({ queryKey: libraryKey("libraryIssues") })
+    if (result.ok) await Promise.all([client.invalidateQueries({ queryKey: libraryKey("libraryIssues") }), client.invalidateQueries({ queryKey: libraryKey("librarySessionsBrowse") })])
     else toast({ message: failureMessage(m, result.failure) })
   }
   return {
