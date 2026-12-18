@@ -965,6 +965,7 @@ export function DataTable<T>({
   const table = (
     <Table
       ref={tableRef}
+      data-datatable=""
       className={cn(fillsBox && "h-full")}
       aria-rowcount={rowsShown ? lines.list.length + 1 : undefined}
       onContextMenu={menuEnabled ? onContextMenu : undefined}

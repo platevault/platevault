@@ -44,7 +44,7 @@ import { GoalsDialog } from "./goals-dialog"
 import { type FrameChoice, HeldCaptures, overrides, type SetFrameChoices, trashedCaptureKeys } from "./held-captures"
 import { HeldStatusCell } from "./held-status-cell"
 import { SessionPicker } from "./session-picker"
-import { framingFootprint } from "./session-picker-model"
+import type { PickerAdd } from "./session-picker"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
 import { defaultGroupName } from "./group-name"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
@@ -92,7 +92,6 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
     // One subject is unambiguous without the record.
     return header.subjects.length === 1 ? header.subjects[0]! : m.project_unknown_subject()
   }
-  const targetOf = (subjectId: string): string | null => (record.state === "ready" ? (record.project.subjects.find((s) => s.id === subjectId)?.targetId ?? null) : null)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const writes = useWrites(header.id, desired?.revision ?? 0)
   const details = useQueries({ queries: members.map((s) => libraryQuery("librarySession", s.sessionId)) })
@@ -146,13 +145,8 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
         record.state === "ready" ? <GoalsDialog project={record.project} panels={desired.groups.filter((g) => g.panel).map((g) => ({ id: g.id, name: g.name }))} onClose={() => setDialog(null)} /> : null
       ) : dialog?.kind === "picker" ? (
         <SessionPicker
+          projectId={header.id}
           projectName={header.name}
-          suggestions={inputs.suggestions}
-          targetOf={targetOf}
-          subjectName={subjectName}
-          rigName={rigName}
-          sessionName={sessionName}
-          framings={groups.map((g) => framingFootprint(g.framing)).filter((f) => f !== null)}
           unavailable={locked ? m.project_closed() : missingInputs(m, header)}
           add={writes.addSessions}
           onClose={() => setDialog(null)}
@@ -173,7 +167,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
 interface Writes {
   removeSessions: (sessions: string[]) => Promise<ActionResult<unknown>>
   moveSessions: (sessions: string[], groupId: string) => Promise<ActionResult<unknown>>
-  addSessions: (suggestions: ProjectSuggestion[]) => Promise<ActionResult<unknown>>
+  addSessions: (rows: PickerAdd[]) => Promise<ActionResult<unknown>>
   /** True while an add call has not settled, so a second click cannot send the same revision twice. */
   adding: boolean
   createGroup: (rigId: string, name: string, sessions: string[]) => Promise<ActionResult<unknown>>
@@ -201,10 +195,10 @@ function useWrites(projectId: string, revision: number): Writes {
     adding,
     removeSessions: (sessions) => write(() => library.projectRemoveSessions(projectId, revision, sessions)),
     moveSessions: (sessions, groupId) => write(() => library.projectMoveSessions(projectId, revision, sessions, groupId)),
-    // Each suggestion carries the admission basis and the Target the user saw; the library refuses one that moved since.
-    addSessions: (suggestions) => {
+    // Each row carries the admission basis and the Target the user saw; the library refuses one that moved since.
+    addSessions: (rows) => {
       setAdding(true)
-      return write(() => library.projectAddSessions(projectId, revision, suggestions.map((s) => ({ sessionId: s.sessionId, expected: s.basis, targetId: s.targetId })), null)).finally(() => setAdding(false))
+      return write(() => library.projectAddSessions(projectId, revision, rows.map((s) => ({ sessionId: s.sessionId, expected: s.basis, targetId: s.targetId })), null)).finally(() => setAdding(false))
     },
     createGroup: (rigId, name, sessions) => write(() => library.projectCreateGroup(projectId, revision, rigId, name, sessions)),
     splitGroup: (groupId, sessions, name) => write(() => library.projectSplitGroup(projectId, revision, groupId, sessions, name)),

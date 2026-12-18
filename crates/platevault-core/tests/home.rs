@@ -63,11 +63,18 @@ async fn row_of(library: &Library, query: &ProjectQuery, id: Uuid) -> ProjectRow
     rows.into_iter().find(|row| row.project.id == id).unwrap_or_else(|| panic!("no row for {id}"))
 }
 
-/// Each key's first position in `json`, which must increase.
+/// Each key's first position in `json` as an object or array member, which
+/// must increase. A count of the same name (`"unreviewed":3`) is not one.
 fn in_order(json: &str, keys: &[&str]) {
     let positions: Vec<usize> = keys
         .iter()
-        .map(|key| json.find(&format!("\"{key}\"")).unwrap_or_else(|| panic!("no {key}")))
+        .map(|key| {
+            ["{", "["]
+                .iter()
+                .filter_map(|open| json.find(&format!("\"{key}\":{open}")))
+                .min()
+                .unwrap_or_else(|| panic!("no {key}"))
+        })
         .collect();
     assert!(positions.is_sorted(), "{keys:?} out of order at {positions:?}");
 }

@@ -268,7 +268,11 @@ impl Indexed {
         let query = SessionQuery { include_superseded: true, ..SessionQuery::default() };
         let mut sessions = Vec::new();
         for summary in catalog.list_sessions(&query).await.unwrap() {
-            sessions.push(catalog.session(summary.session.id).await.unwrap());
+            // The medians are read from the measurement records, not stored on the session.
+            let mut detail =
+                serde_json::to_value(catalog.session(summary.session.id).await.unwrap()).unwrap();
+            detail["summary"].as_object_mut().unwrap().remove("measurements");
+            sessions.push(detail);
         }
         serde_json::json!({ "assets": assets, "sessions": sessions })
     }
