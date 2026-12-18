@@ -7,7 +7,7 @@ Prints one problem per line and exits 1 when there is any; prints nothing and ex
 when the file is clean. Rules:
 
 * a job that reads `needs.select-runner-*.outputs.runs-on` lists that selector in
-  `needs:`, has the `|| '"..."'` hosted default, and has a status function in its
+  `needs:`, has the `|| '"ubuntu-latest"'` default in its `runs-on:`, and has a status function in its
   job-level `if:`;
 * a job with a runner selector anywhere upstream has a status function (`!cancelled()`
   or `always()`) in its job-level `if:`, because Actions skips a job without one when
@@ -30,6 +30,7 @@ if _spec is None or _spec.loader is None:
 _mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_mod)
 
+HOSTED_DEFAULT = "ubuntu-latest"
 STATUS_FN = re.compile(r"(?<![\w.])(?:!\s*cancelled\(\)|always\(\))")
 
 
@@ -96,8 +97,11 @@ def check(path):
                 bad.append("%s reads %s but does not need it" % (name, sel))
             if not guarded(name):
                 bad.append("%s reads %s without !cancelled() in its if:" % (name, sel))
-            if not re.search(r"needs\.%s\.outputs\.runs-on \|\| '\"[^\"]+\"'" % sel, text):
-                bad.append("%s has no hosted default for %s" % (name, sel))
+            runs_on = re.search(r"^    runs-on:[ \t]*(.+)$", text, re.M)
+            default = re.search(r"needs\.%s\.outputs\.runs-on \|\| '\"([^\"]+)\"'" % sel,
+                                runs_on.group(1) if runs_on else "")
+            if not default or default.group(1) != HOSTED_DEFAULT:
+                bad.append("%s runs-on has no %s default for %s" % (name, HOSTED_DEFAULT, sel))
         if name in ("integration", "ui-e2e-gate") and re.search(r"select-runner", text):
             bad.append("%s needs a selector job" % name)
         if any(dep.startswith("select-runner-") for dep in upstream(name)) and not guarded(name):
