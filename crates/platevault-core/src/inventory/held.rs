@@ -10,13 +10,15 @@
 //!   udev UUID are read for the device `fstat` names.
 //! - macOS: `fstat` and `fstatfs` on the descriptor; disk info is asked about
 //!   the device `fstatfs` names and must report its mount point and file
-//!   system.
+//!   system. On an SMB share, `smbutil` is asked about the mount by its name
+//!   (fstatfs has no file-ID flag), and its answer counts only when it names
+//!   the server and share `fstatfs` reported.
 //! - Windows: `GetFileInformationByHandle` and
 //!   `GetVolumeInformationByHandleW` on the handle.
 //!
 //! The name the entry was opened by is kept only to name it in errors; after
 //! [`HeldFile::open`] nothing here looks a path up. `tests/held_handle_guard.rs`
-//! fails the build when this file calls a path-based metadata or volume API.
+//! fails the build when this file reaches anything outside its allowlist.
 
 use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};

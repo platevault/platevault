@@ -638,9 +638,11 @@ fn mac_text(field: &[std::ffi::c_char]) -> Vec<u8> {
 
 /// The volume of the file `stat` (`fstatfs` on its own descriptor) was read
 /// for. Disk info is asked about the device the statistics name, and must
-/// report the mount point they name, and the file system they name; no path
-/// is looked up, so the answer is about the file held, whatever its name
-/// names by now.
+/// report the mount point they name, and the file system they name. No entry
+/// path is looked up; on an SMB share smbutil is asked about the mount's
+/// name, and its answer is taken only for the share the statistics name
+/// ([`smb_file_ids`]), so the answer is about the file held, whatever its
+/// name names by now.
 ///
 /// # Errors
 /// Why the volume is unqualified.
@@ -682,13 +684,18 @@ fn mac_volume(
     }
 
     if stat.f_flags & MNT_LOCAL == 0 {
+        // smbutil is asked about the mount by its name, but its answer is
+        // taken only for the share the statistics name (`smb_file_ids`):
+        // fstatfs carries no file-ID flag, so the server's capability comes
+        // only from smbutil, bound to the held mount's server and share.
         let smb_server_file_ids = || {
             let mut statshares = Command::new("/usr/bin/smbutil");
             statshares.args(["statshares", "-m"]).arg(mount_point);
-            run_bounded(statshares, TIMEOUT)
-                .is_ok_and(|listing| smb_file_ids(&String::from_utf8_lossy(&listing)))
+            run_bounded(statshares, TIMEOUT).map_or(Ok(false), |listing| {
+                smb_file_ids(&String::from_utf8_lossy(&listing), &source)
+            })
         };
-        let volume = mac_share(&fstype, &source, smb_server_file_ids)
+        let volume = mac_share(&fstype, &source, smb_server_file_ids)?
             .ok_or_else(|| format!("the {fstype} network volume has no remount-stable identity"))?;
         return Ok(Probed { volume, kind: VolumeKind::Network });
     }
@@ -742,36 +749,97 @@ fn mac_volume(
 /// A share macOS mounted, identified by the server and share it came from.
 /// NFS and AFP keep server file IDs; an SMB server qualifies its folders only
 /// when it reports file IDs, and `WebDAV` never does. Path case is unknown.
+///
+/// # Errors
+/// Why the SMB server's answer can't be taken for this share.
 #[cfg(any(target_os = "macos", test))]
 fn mac_share(
     fstype: &str,
     source: &str,
-    smb_server_file_ids: impl FnOnce() -> bool,
-) -> Option<VolumeIdentity> {
+    smb_server_file_ids: impl FnOnce() -> Result<bool, String>,
+) -> Result<Option<VolumeIdentity>, String> {
     let (scheme, file_ids_stable) = match fstype {
-        "smbfs" => ("smb", smb_server_file_ids()),
+        "smbfs" => ("smb", smb_server_file_ids()?),
         "afpfs" => ("afp", true),
         "nfs" => ("nfs", true),
         "webdav" => ("webdav", false),
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some(VolumeIdentity {
-        stable_id: Some(share_address(scheme, source)?),
+    let Some(stable_id) = share_address(scheme, source) else { return Ok(None) };
+    Ok(Some(VolumeIdentity {
+        stable_id: Some(stable_id),
         filesystem: fstype.to_owned(),
         file_ids_stable,
         case: PathSensitivity::Unknown,
         normalization: PathSensitivity::Unknown,
-    })
+    }))
 }
 
-/// Whether `smbutil statshares` reports that the server keeps file IDs.
+/// Whether `smbutil statshares -m` reports that the server keeps file IDs,
+/// taken only when the listing is about the share `source` (the mount's
+/// `f_mntfromname`) names: one share, whose `SERVER_NAME` and name give the
+/// same address, compared without user, case or percent-escapes.
+///
+/// # Errors
+/// The listing names another share, or none.
 #[cfg(any(target_os = "macos", test))]
-fn smb_file_ids(listing: &str) -> bool {
-    listing.lines().any(|line| {
-        let mut words = line.split_whitespace().skip_while(|word| *word != "FILE_IDS_SUPPORTED");
-        words.next().is_some()
-            && words.next().is_some_and(|value| value.eq_ignore_ascii_case("true"))
-    })
+fn smb_file_ids(listing: &str, source: &str) -> Result<bool, String> {
+    let mut shares = Vec::new();
+    let (mut server, mut file_ids) = (None, false);
+    for line in listing.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('=') || trimmed.starts_with("SHARE ") {
+            continue;
+        }
+        if !line.starts_with(char::is_whitespace) {
+            shares.push(trimmed.to_owned());
+            continue;
+        }
+        let mut words = trimmed.split_whitespace();
+        match words.next() {
+            Some("SERVER_NAME") => server = Some(words.collect::<Vec<_>>().join(" ")),
+            Some("FILE_IDS_SUPPORTED") => {
+                file_ids = words.next().is_some_and(|value| value.eq_ignore_ascii_case("true"));
+            }
+            _ => {}
+        }
+    }
+    let [share] = shares.as_slice() else {
+        return Err(format!("smbutil lists {} shares for the mount", shares.len()));
+    };
+    let server = server.ok_or("smbutil names no server for the mount")?;
+    let listed =
+        share_address("smb", &format!("//{}/{}", percent_decoded(&server), percent_decoded(share)));
+    let held = share_address("smb", &percent_decoded(source));
+    if listed.is_none() || listed != held {
+        return Err(format!(
+            "smbutil describes {}, the held mount is {}",
+            listed.as_deref().unwrap_or("?"),
+            held.as_deref().unwrap_or("?")
+        ));
+    }
+    Ok(file_ids)
+}
+
+/// `text` with its `%XX` escapes decoded; an invalid escape stays as it is.
+#[cfg(any(target_os = "macos", test))]
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes.get(i + 1..i + 3).and_then(|pair| std::str::from_utf8(pair).ok());
+        if let Some(byte) =
+            hex.filter(|_| bytes[i] == b'%').and_then(|pair| u8::from_str_radix(pair, 16).ok())
+        {
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// An external, ejectable or removable-media disk reads removable. A mounted
@@ -1433,33 +1501,56 @@ mod tests {
 
     #[test]
     fn mounted_shares_are_identified_by_server_and_share_without_the_user() {
-        let smb = mac_share("smbfs", "//Astro@NAS.local/Captures", || true).unwrap();
+        let share =
+            |fstype: &str, source: &str, ids: bool| mac_share(fstype, source, || Ok(ids)).unwrap();
+        let smb = share("smbfs", "//Astro@NAS.local/Captures", true).unwrap();
         assert_eq!(smb.stable_id.as_deref(), Some("smb://nas.local/captures"));
         assert!(smb.file_ids_stable);
         assert_eq!(smb.case, PathSensitivity::Unknown);
-        let other_user = mac_share("smbfs", "//guest;WORK@nas.local/CAPTURES/", || true).unwrap();
+        let other_user = share("smbfs", "//guest;WORK@nas.local/CAPTURES/", true).unwrap();
         assert_eq!(
             other_user.stable_id, smb.stable_id,
             "a remount as another user is the same share"
         );
-        assert!(!mac_share("smbfs", "//nas/Captures", || false).unwrap().file_ids_stable);
-        let nfs = mac_share("nfs", "NAS:/export/Astro", || unreachable!()).unwrap();
+        assert!(!share("smbfs", "//nas/Captures", false).unwrap().file_ids_stable);
+        let nfs = mac_share("nfs", "NAS:/export/Astro", || unreachable!()).unwrap().unwrap();
         assert_eq!(nfs.stable_id.as_deref(), Some("nfs://nas/export/Astro"));
         assert!(nfs.file_ids_stable);
-        let dav = mac_share("webdav", "https://user@nas.local/dav/", || unreachable!()).unwrap();
+        let dav =
+            mac_share("webdav", "https://user@nas.local/dav/", || unreachable!()).unwrap().unwrap();
         assert_eq!(dav.stable_id.as_deref(), Some("webdav://nas.local/dav"));
         assert!(!dav.file_ids_stable, "WebDAV folder IDs are made per mount");
-        assert!(mac_share("autofs", "map auto_home", || true).is_none());
+        assert!(share("autofs", "map auto_home", true).is_none());
+        assert!(
+            mac_share("smbfs", "//nas/x", || Err("another share".into())).is_err(),
+            "an SMB answer that is not this share's refuses the probe"
+        );
         assert_eq!(share_address("smb", "//@/x"), None);
     }
 
+    const STATSHARES: &str = "==========\nSHARE   ATTRIBUTE TYPE   VALUE\n==========\n\
+                              My Captures\n  SERVER_NAME   NAS.local\n  \
+                              FILE_IDS_SUPPORTED   TRUE\n";
+
     #[test]
     fn smb_servers_qualify_folders_only_when_they_report_file_ids() {
-        let listing = "==========\nSHARE   ATTRIBUTE TYPE   VALUE\n==========\nCaptures\n  \
-                       SERVER_NAME   nas.local\n  FILE_IDS_SUPPORTED   TRUE\n";
-        assert!(smb_file_ids(listing));
-        assert!(!smb_file_ids(&listing.replace("TRUE", "FALSE")));
-        assert!(!smb_file_ids("Captures\n  SERVER_NAME nas.local\n"));
+        let source = "//astro@nas.local/my%20captures";
+        assert_eq!(smb_file_ids(STATSHARES, source), Ok(true));
+        assert_eq!(smb_file_ids(&STATSHARES.replace("TRUE", "FALSE"), source), Ok(false));
+        assert_eq!(smb_file_ids("My Captures\n  SERVER_NAME nas.local\n", source), Ok(false));
+    }
+
+    #[test]
+    fn an_smb_answer_about_another_share_is_refused() {
+        // The mount name now holds another server's share, or another share.
+        for held in ["//astro@other.local/My%20Captures", "//astro@nas.local/Darks"] {
+            let refused = smb_file_ids(STATSHARES, held).unwrap_err();
+            assert!(refused.contains("smbutil describes smb://nas.local/my captures"), "{refused}");
+        }
+        assert!(smb_file_ids("  SERVER_NAME nas.local\n", "//nas.local/x").is_err(), "no share");
+        let two = format!("{STATSHARES}Darks\n  SERVER_NAME nas.local\n");
+        assert!(smb_file_ids(&two, "//nas.local/My%20Captures").is_err(), "two shares");
+        assert_eq!(percent_decoded("a%20b%zz%4"), "a b%zz%4");
     }
 
     #[test]
