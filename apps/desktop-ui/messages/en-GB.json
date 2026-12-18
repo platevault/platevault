@@ -1901,7 +1901,7 @@
   "activity_export": "Export",
   "activity_previous": "Previous",
   "activity_next": "Next",
-  "activity_page_range": "{from}–{to} of {total}",
+  "activity_page_range": "{from}-{to} of {total}",
   "activity_entity": "Entity",
   "activity_actor": "Actor",
   "activity_actor_user": "User",
