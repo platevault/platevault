@@ -66,6 +66,24 @@ export const trashedFramesQuery = (sessionId: string) =>
     getNextPageParam: (page) => page.next,
   })
 export const sessionQuery = (sessionId: string) => libraryQuery("librarySession", sessionId)
+/** The adopted masters the Calibration page lists, every kind (`?master=` opens one); hidden masters stay out. */
+export const mastersPageQuery = (offset: number) => libraryQuery("calibrationListInputs", null, "master", null, false, offset, SESSION_PAGE)
+
+/** Every row of a paged read: pages of `SESSION_PAGE` until one comes back short. */
+export async function readAllPages<T>(page: (offset: number) => Promise<T[]>): Promise<T[]> {
+  const all: T[] = []
+  for (;;) {
+    const rows = await page(all.length)
+    all.push(...rows)
+    if (rows.length < SESSION_PAGE) return all
+  }
+}
+
+/** Every adopted master, all pages; under `calibrationListInputs`, so a library write refreshes it. */
+export const allMastersQuery = (client: QueryClient) => ({
+  queryKey: ["library", "calibrationListInputs", "all-master-pages"] as const,
+  queryFn: () => readAllPages((offset) => client.fetchQuery({ ...mastersPageQuery(offset), staleTime: 0 })),
+})
 /** A session's Duplicates review: its verified duplicate groups, each with every copy (LIB-FR-22). */
 export const sessionDuplicatesQuery = (sessionId: string) => libraryQuery("librarySessionDuplicates", sessionId)
 export const admissionQuery = (sessionId: string) => libraryQuery("pixSessionIntake", sessionId)
@@ -99,6 +117,7 @@ const LIBRARY_READS: readonly LibraryCommand[] = [
   "libraryNewCaptures",
   "libraryListOperations",
   "calibrationNeeds",
+  "calibrationListInputs",
   // A session's Calibration box: what matching offers each kind, and the inputs ranked above a pin.
   "calibrationCandidates",
   "calibrationBetterMatches",
