@@ -16,7 +16,8 @@ use contracts_core::native::RevealSelection;
 use platevault_core::handoff::{detect_applications, ViewLaunch, ViewLauncher};
 use platevault_core::library::Library;
 use platevault_core::{
-    DetectedApplication, NativePath, Profile, ProfileCheck, ProfileInput, Revision,
+    ApplyStatus, DetectedApplication, NativePath, Profile, ProfileCheck, ProfileInput, Revision,
+    ViewStatus,
 };
 use tauri::AppHandle;
 use tauri::State;
@@ -147,6 +148,35 @@ impl ViewLauncher for ProcessLauncher {
 #[specta::specta]
 pub async fn project_view_open(library: State<'_, Arc<Library>>, project_id: Uuid) -> Reply<()> {
     library.open_view(project_id, &ProcessLauncher).await.map_err(fail(Some(project_id)))
+}
+
+/// Whether the Project's applied View is verified, or unverified after a
+/// refused Open until its bytes return or a new Apply replaces it
+/// (PREP-FR-10).
+///
+/// # Errors
+/// `NotFound` without an applied View.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_view_status(
+    library: State<'_, Arc<Library>>,
+    project_id: Uuid,
+) -> Reply<ViewStatus> {
+    library.view_status(project_id).await.map_err(fail(Some(project_id)))
+}
+
+/// The Project's latest Apply, read without its operation id so Apply details
+/// survives Close and a reload; `None` when it was never applied (PREP-FR-10).
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be read.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_apply_latest(
+    library: State<'_, Arc<Library>>,
+    project_id: Uuid,
+) -> Reply<Option<ApplyStatus>> {
+    library.latest_apply_status(project_id).await.map_err(fail(Some(project_id)))
 }
 
 /// Show the Project's `View/` in the file manager (PREP-FR-10).
