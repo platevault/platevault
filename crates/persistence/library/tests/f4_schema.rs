@@ -27,10 +27,12 @@ mod support;
 
 use std::path::Path;
 
-use persistence_library::{Catalog, InputQuery, SessionBrowseQuery, SessionFilter, SessionQuery};
+use persistence_library::{
+    ApplyRecord, Catalog, InputQuery, SessionBrowseQuery, SessionFilter, SessionQuery,
+};
 use platevault_model::{
     AdmissionBasis, AdmissionBlocker, ApplyPhase, AssociationState, Availability, EvidenceItem,
-    ExpectedAsset, InputKind, LocationRole, PinHealth, PinState, ProjectLifecycle,
+    ExpectedAsset, InputKind, LocationRole, NativePath, PinHealth, PinState, ProjectLifecycle,
     ProjectOperationKind, Quality, SessionReadiness,
 };
 use project_state_support::{ha_frames, world, World};
@@ -44,7 +46,7 @@ const SHA: &str = "a3f1c2d4e5b6a7980123456789abcdef0123456789abcdef0123456789abc
 const OPTICS: &str =
     r#"{"cameraId":null,"telescopeId":null,"focalLengthMm":"250","reducerId":null}"#;
 
-const F4_TABLES: [&str; 23] = [
+const F4_TABLES: [&str; 24] = [
     "apply_foreign_items",
     "apply_kept_moves",
     "apply_operations",
@@ -65,6 +67,7 @@ const F4_TABLES: [&str; 23] = [
     "session_cameras",
     "session_reviews",
     "session_rig_versions",
+    "view_drift",
     "view_manifest_entries",
     "view_manifests",
     "view_previous_items",
@@ -341,8 +344,8 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(version, 37);
-    assert_eq!(persistence_library::SCHEMA_VERSION, 37);
+    assert_eq!(version, 38);
+    assert_eq!(persistence_library::SCHEMA_VERSION, 38);
     let tables: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             .fetch_all(&mut conn)
@@ -1101,6 +1104,8 @@ async fn an_upgraded_version_32_suggestion_without_a_footprint_never_admits() {
          ALTER TABLE cameras DROP COLUMN sensor_height_px; \
          ALTER TABLE project_subjects DROP COLUMN deadline; \
          ALTER TABLE goal_templates DROP COLUMN deadline; \
+         ALTER TABLE adoption_reviews DROP COLUMN spent_at; \
+         DROP TABLE own_copy_trash_attempts; \
          UPDATE catalog_meta SET value = 32 WHERE key = 'schema_version'",
     )
     .execute(&mut f4.conn)
@@ -1466,6 +1471,51 @@ async fn an_apply_journal_stops_with_a_known_code_that_agrees_with_its_outcome()
     )
     .await;
     ok(&mut f4.conn, settle, &[&apply, "failed", r#"{"code":"view_unreadable","count":2}"#]).await;
+}
+
+/// PREP-FR-18 (astro_plan-b5497): the wait names the application Windows
+/// Restart Manager found holding the View, and a wait recorded before the
+/// holder was stored, a bare `NativePath`, reads as naming none.
+#[tokio::test]
+async fn the_recorded_wait_names_its_holder_and_an_older_wait_names_none() {
+    let mut f4 = F4::new().await;
+    let apply = f4.reserve("apply").await.unwrap();
+    f4.building(&apply, "1", "copies").await.unwrap();
+    ok(
+        &mut f4.conn,
+        "INSERT INTO apply_operations (operation_id, project_id, generation, phase, expected, \
+         updated_at) VALUES (?1, ?2, 1, 'reserved', '{}', ?3)",
+        &[&apply, &f4.project, AT],
+    )
+    .await;
+    ok(
+        &mut f4.conn,
+        "UPDATE apply_operations SET phase = 'build_verified' WHERE operation_id = ?1",
+        &[&apply],
+    )
+    .await;
+    let operation: Uuid = apply.parse().unwrap();
+    let held = NativePath::from_path(Path::new("/p/NGC 7000/View"));
+    let catalog = &f4.world.catalog;
+    let wait = catalog.record_apply_wait(operation, &held, Some("PixInsight")).await.unwrap();
+    assert_eq!(wait.holder.as_deref(), Some("PixInsight"));
+    let ApplyRecord::Unsettled(progress) = catalog.apply_record(operation).await.unwrap() else {
+        panic!("unsettled")
+    };
+    assert_eq!(progress.waiting, Some(wait), "the status read names the holder");
+
+    let bare = serde_json::to_string(&held).unwrap();
+    ok(
+        &mut f4.conn,
+        "UPDATE apply_operations SET waiting_held = ?2 WHERE operation_id = ?1",
+        &[&apply, &bare],
+    )
+    .await;
+    let ApplyRecord::Unsettled(progress) = catalog.apply_record(operation).await.unwrap() else {
+        panic!("unsettled")
+    };
+    let waiting = progress.waiting.unwrap();
+    assert_eq!((waiting.held, waiting.holder), (held, None));
 }
 
 /// PREP-FR-03/04: a Symlinks View places links and, for a corrected frame,

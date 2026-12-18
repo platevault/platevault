@@ -50,6 +50,8 @@ pub use planning::*;
 mod plan_criteria;
 pub use plan_criteria::*;
 mod calibration;
+#[cfg(feature = "wire")]
+pub mod plan_criteria_ts;
 pub use calibration::*;
 mod calibration_process;
 pub use calibration_process::*;
@@ -226,6 +228,12 @@ pub enum LibraryError {
     /// the English diagnostic.
     #[error("filesystem identity conflict: {detail}")]
     ViewDrift { drift: Box<ViewDrift>, detail: String },
+    /// Adoption met `PlateVault`'s own unregistered copy at the destination: a
+    /// verified copy an earlier adoption left there (CAL-FR-07, CAL-AC-08). The
+    /// response's identity names that adoption operation and its scope the
+    /// copy; the client offers a reviewed Move to Trash for it.
+    #[error("PlateVault's own copy is at the destination: {detail}")]
+    OwnCopy { operation_id: Uuid, detail: String },
     #[error("access denied: {0}")]
     AccessDenied(String),
     #[error("source unavailable: {0}")]
@@ -320,6 +328,9 @@ pub enum LibraryErrorCode {
     /// The Project's profile isn't evidenced read-only, so Symlinks is
     /// refused and Copies offered.
     InputWriteRisk,
+    /// Adoption met `PlateVault`'s own unregistered copy at the destination; a
+    /// reviewed Move to Trash for that copy is offered.
+    OwnCopy,
 }
 
 impl LibraryErrorCode {
@@ -345,6 +356,7 @@ impl LibraryErrorCode {
             Self::CorrectionFormatUnpatchable => "correction_format_unpatchable",
             Self::SessionNotReady => "session_not_ready",
             Self::InputWriteRisk => "input_write_risk",
+            Self::OwnCopy => "own_copy",
         }
     }
 
@@ -367,7 +379,8 @@ impl LibraryErrorCode {
             | Self::CorrectionUnpatchable
             | Self::CorrectionFormatUnpatchable
             | Self::SessionNotReady
-            | Self::InputWriteRisk => RetryAction::Review,
+            | Self::InputWriteRisk
+            | Self::OwnCopy => RetryAction::Review,
             Self::UnsupportedFormat | Self::Canceled => RetryAction::None,
         }
     }
@@ -598,6 +611,7 @@ impl LibraryError {
             | Self::ApprovalRefused { .. }
             | Self::WindowConflict { .. }
             | Self::StalePrefill { .. }
+            | Self::OwnCopy { .. }
             | Self::CorrectionUndeliverable { .. }) => error,
             error => {
                 Self::Context { error: Box::new(error), scope: None, identity: Some(identity) }
@@ -622,6 +636,7 @@ impl LibraryError {
                 LibraryErrorCode::IdentityConflict
             }
             Self::AccessDenied(_) => LibraryErrorCode::AccessDenied,
+            Self::OwnCopy { .. } => LibraryErrorCode::OwnCopy,
             Self::SourceUnavailable(_) => LibraryErrorCode::SourceUnavailable,
             Self::UnsupportedFormat(_) => LibraryErrorCode::UnsupportedFormat,
             Self::MetadataUnreadable(_) => LibraryErrorCode::MetadataUnreadable,
@@ -695,6 +710,7 @@ impl LibraryError {
                 response.master_refusal = Some(Box::new(refusal.clone()));
             }
             Self::ViewDrift { drift, .. } => response.drift = Some(drift.clone()),
+            Self::OwnCopy { operation_id, .. } => response.identity = Some(*operation_id),
             _ => {}
         }
         response
@@ -1607,8 +1623,9 @@ pub struct ScanProgress {
     #[serde(default)]
     pub duplicates_verified: u64,
     /// Decided frames, and copies carrying a decided copy's digest, this scan
-    /// set out to rehash (D19). A scan resuming an interrupted rehash counts
-    /// only the remaining files (LIB-FR-19).
+    /// set out to rehash (D19), less those it ends Trashed or Missing
+    /// (LIB-FR-18). A scan resuming an interrupted rehash counts only the
+    /// remaining files (LIB-FR-19).
     #[serde(default)]
     pub rehash_total: u64,
     /// Of those, the rehashes this scan completed so far.

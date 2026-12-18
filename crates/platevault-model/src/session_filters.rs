@@ -24,6 +24,8 @@ pub struct SessionFilterCounts {
     /// Sessions whose calibration is not settled, or whose pinned file
     /// changed or went missing (LIB-FR-17, LIB-FR-24).
     pub needs_calibration: u64,
+    /// Sessions with a verified extra copy of one of their files (LIB-FR-22).
+    pub duplicates: u64,
 }
 
 /// The session's rig that Add to Project adds because the Project lacks it.

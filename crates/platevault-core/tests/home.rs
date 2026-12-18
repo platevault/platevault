@@ -145,7 +145,8 @@ async fn top_line_counts_match_session_filters() {
             needs_target: 3,
             needs_review,
             not_in_any_project: 4,
-            needs_calibration
+            needs_calibration,
+            duplicates: 0
         }
     );
     let home = dashboard(&indexed.library).await;
