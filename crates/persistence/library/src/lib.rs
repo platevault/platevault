@@ -151,14 +151,18 @@ const SCHEMA: &str = schema_modules![
 /// optional deadline and a goal template's deadline rule
 /// (`project_subjects.deadline`, `goal_templates.deadline`, PRJ-FR-23); a
 /// version 36 catalog is upgraded to it (`projects::upgrade_from_36`), with
-/// no deadline anywhere. Every schema
+/// no deadline anywhere. Version 38 records when an adoption review is spent
+/// (`adoption_reviews.spent_at`, CAL-AC-09) and each Move to Trash of an
+/// adoption's own leftover copy (`own_copy_trash_attempts`); a version 37
+/// catalog is upgraded to it (`calibration::upgrade_from_37`), spending each
+/// open review an earlier source-drift failure left. Every schema
 /// change takes the next version, and an older catalog is upgraded one
 /// version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 37;
+pub const SCHEMA_VERSION: i64 = 38;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -273,8 +277,8 @@ use calibration::pinned_calibration_kinds;
 
 pub use calibration::{
     CalibrationInputDetail, CalibrationInputSummary, CalibrationPreview, DraftInput, DraftKind,
-    DraftLight, HeldLight, InputCopy, InputGroup, InputMember, InputQuery, OfferRead,
-    ProjectDarkBasis, Receiver, Receiving, StoredMaster,
+    DraftLight, HeldLight, InputCopy, InputGroup, InputMember, InputQuery, OfferRead, OwnCopyBasis,
+    OwnCopyTrashAttempt, ProjectDarkBasis, Receiver, Receiving, StoredMaster,
 };
 #[cfg(all(test, unix))]
 extern crate self as persistence_library;
@@ -308,7 +312,7 @@ pub use sessions_browse::{
 };
 mod storage;
 mod storage_overview;
-pub use storage_overview::{ArchiveOwner, DuplicateCopy, VerifiedTransfer};
+pub use storage_overview::{ArchiveOwner, DuplicateCopy, SessionDuplicates, VerifiedTransfer};
 mod location_inventory;
 pub use location_inventory::LocationFootprint;
 pub mod footprint;
@@ -491,6 +495,9 @@ pub enum SessionFilter {
     /// The calibration queue: sessions with a kind neither pinned nor No,
     /// Ready or not, and sessions whose pinned file changed or went missing.
     NeedsCalibration,
+    /// Sessions with a live frame whose SHA-256 more than one live copy in
+    /// registered locations holds (LIB-FR-22); see [`SessionSummary::duplicates`].
+    Duplicates,
 }
 
 /// A page of Sessions: light sessions of Captures locations (LIB-FR-16), newest
@@ -525,6 +532,11 @@ pub struct SessionSummary {
     /// The confirmed rig as named now; `None` is No rig (EQB-FR-05).
     #[serde(default)]
     pub rig: Option<SessionRig>,
+    /// Copies of the session's live frames beyond one per content, and their
+    /// bytes (LIB-FR-22); `None` when there are none, and under the Trashed
+    /// filter, whose frames never count.
+    #[serde(default)]
+    pub duplicates: Option<SessionDuplicates>,
     /// Captures in each recorded quality state (VSEL-FR-05).
     #[serde(default)]
     pub quality_counts: QualityCounts,
@@ -1703,7 +1715,8 @@ impl Members {
                 SessionFilter::NeedsTarget
                 | SessionFilter::NeedsReview
                 | SessionFilter::NotInAnyProject
-                | SessionFilter::NeedsCalibration,
+                | SessionFilter::NeedsCalibration
+                | SessionFilter::Duplicates,
             ) => Self::Live,
             Some(SessionFilter::Trashed) => Self::Trashed,
         }
@@ -3117,6 +3130,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         34 => session_edit::upgrade_from_34(conn).await?,
         35 => rigs::cameras::upgrade_from_35(conn).await?,
         36 => projects::upgrade_from_36(conn).await?,
+        37 => calibration::upgrade_from_37(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
@@ -5313,8 +5327,10 @@ where
     let lineage = session_lineage(&mut tx, id).await?;
     let successors = successors_of(&mut tx, &row).await?;
     let rig = sessions_browse::session_rig(&mut tx, id).await?;
+    let duplicates = storage_overview::session_duplicates(&mut tx, &[id]).await?.remove(&id);
     let mut summary = view.summary(row, &assets, successors, Members::Live);
     summary.rig = rig;
+    summary.duplicates = duplicates;
     let full = view.full_copies();
     view.fill_quality(&mut tx, &mut summary, &assets, Members::Live, &full).await?;
     tx.commit().await?;
@@ -6155,6 +6171,10 @@ async fn summarize_rows(
     }
     let sessions: Vec<Uuid> = rows.iter().map(|row| row.session.id).collect();
     let view = CaptureView::read(conn, &sessions, &all).await?;
+    let mut duplicates = match members {
+        Members::Live => storage_overview::session_duplicates(conn, &sessions).await?,
+        Members::Trashed => HashMap::new(),
+    };
     let mut summaries = Vec::with_capacity(rows.len());
     // Quality and measurements read the copies' decisions and fingerprints.
     let full: HashMap<Uuid, Asset> = load_copies::<Asset>(conn, &view.copy_ids())
@@ -6166,6 +6186,7 @@ async fn summarize_rows(
         let successors = successors_of(conn, &row).await?;
         let mut summary = view.summary(row, &all[span.clone()], successors, members);
         summary.rig = sessions_browse::session_rig(conn, summary.session.id).await?;
+        summary.duplicates = duplicates.remove(&summary.session.id);
         view.fill_quality(conn, &mut summary, &all[span], members, &full).await?;
         summaries.push(summary);
     }
@@ -7510,6 +7531,7 @@ impl<T: CaptureCopy> CaptureView<T> {
             location_ids: location_ids.into_iter().collect(),
             session: row.session,
             rig: None,
+            duplicates: None,
             quality_counts: QualityCounts::default(),
             measurements: SessionMeasurements::default(),
         }

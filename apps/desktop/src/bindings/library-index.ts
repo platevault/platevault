@@ -91,7 +91,12 @@ export const commands = {
  *  The calibration queue: sessions with a kind neither pinned nor No,
  *  Ready or not, and sessions whose pinned file changed or went missing.
  */
-"needs_calibration" | null, offset: number, limit: number) => typedError<SessionSummary[], ErrorResponse>(__TAURI_INVOKE("library_list_sessions", { locationId, includeSuperseded, filter, offset, limit })),
+"needs_calibration" | 
+/**
+ *  Sessions with a live frame whose SHA-256 more than one live copy in
+ *  registered locations holds (LIB-FR-22); see [`SessionSummary::duplicates`].
+ */
+"duplicates" | null, offset: number, limit: number) => typedError<SessionSummary[], ErrorResponse>(__TAURI_INVOKE("library_list_sessions", { locationId, includeSuperseded, filter, offset, limit })),
 	/**
 	 *  The Sessions "Trashed" filter's frames, newest trash first: each kept record
 	 *  with its last-observed metadata and the operation that trashed it (LIB-FR-18).
@@ -1391,10 +1396,33 @@ export const commands = {
 	 *  master, or `failed` with the phase and error and no master.
 	 * 
 	 *  # Errors
-	 *  `Conflict` for a stale or adopted review; `IdentityConflict` for an
-	 *  occupied destination that is not the recorded installed copy.
+	 *  `Conflict` for a stale or adopted review, or one whose operation failed
+	 *  because the source changed (spent: review the current bytes again, naming
+	 *  the leftover copy as its scope); `OwnCopy` for `PlateVault`'s own unregistered
+	 *  copy at the destination (its identity names the adoption operation that
+	 *  left it); `IdentityConflict` for any other occupant of the destination.
 	 */
 	calibrationAdopt: (reviewId: string, expectedRevision: number) => typedError<AdoptionOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_adopt", { reviewId, expectedRevision })),
+	/**
+	 *  The review of moving `PlateVault`'s own unregistered copy at an adoption
+	 *  destination to the OS Trash (CAL-FR-07, STO-FR-04/05), for the adoption
+	 *  operation an `own_copy` refusal names. Moves nothing.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown operation; `InvalidInput` when it left no
+	 *  unregistered copy; `IdentityConflict` when the file at the destination is
+	 *  no longer that copy.
+	 */
+	calibrationReviewOwnCopyTrash: (operationId: string) => typedError<OwnCopyTrashReview, ErrorResponse>(__TAURI_INVOKE("calibration_review_own_copy_trash", { operationId })),
+	/**
+	 *  Move the reviewed own copy to the OS Trash, re-verified first. Adoption is
+	 *  reviewed again afterwards; the copy is never reused or registered.
+	 * 
+	 *  # Errors
+	 *  `Conflict` when the review moved since; the errors of
+	 *  `calibration_review_own_copy_trash`.
+	 */
+	calibrationTrashOwnCopy: (operationId: string, digest: string) => typedError<OwnCopyTrashReport, ErrorResponse>(__TAURI_INVOKE("calibration_trash_own_copy", { operationId, digest })),
 	/**
 	 *  Durable adoption operations, including `interrupted` ones after restart.
 	 * 
@@ -3190,6 +3218,12 @@ export type ApplyPreview_Deserialize = {
 	 *  field, worked out as Apply reports them. Absent when there are none.
 	 */
 	corrected?: CorrectedValue_Deserialize[],
+	/**
+	 *  Each held, included capture the build can't place, so Apply refuses
+	 *  and nothing is dropped silently (VSEL-FR-09, VSEL-FR-15). Absent when
+	 *  there are none.
+	 */
+	unresolved?: UnresolvedInput[],
 };
 
 /**  The Apply sheet's backend part, read-only. */
@@ -3250,6 +3284,12 @@ export type ApplyPreview_Serialize = {
 	 *  field, worked out as Apply reports them. Absent when there are none.
 	 */
 	corrected?: CorrectedValue_Serialize[],
+	/**
+	 *  Each held, included capture the build can't place, so Apply refuses
+	 *  and nothing is dropped silently (VSEL-FR-09, VSEL-FR-15). Absent when
+	 *  there are none.
+	 */
+	unresolved?: UnresolvedInput[],
 };
 
 /**  Where an unsettled Apply stands, as its journal records it. */
@@ -7780,7 +7820,12 @@ export type LibraryErrorCode = "invalid_input" | "not_found" | "conflict" | "ide
  *  The Project's profile isn't evidenced read-only, so Symlinks is
  *  refused and Copies offered.
  */
-"input_write_risk";
+"input_write_risk" | 
+/**
+ *  Adoption met `PlateVault`'s own unregistered copy at the destination; a
+ *  reviewed Move to Trash for that copy is offered.
+ */
+"own_copy";
 
 /**  The library's stored criteria at their revision. */
 export type LibraryPlanCriteria = {
@@ -8721,6 +8766,43 @@ export type OutputState =
 "settling" | "settled" | 
 /**  Its folder couldn't be read: unknown, never removed. */
 "unreadable";
+
+/**
+ *  How one Move to Trash of the own copy ended; each attempt records one
+ *  (`Catalog::own_copy_trash_attempts`).
+ */
+export type OwnCopyTrashOutcome = 
+/**  The copy is in the OS Trash; adoption can be reviewed again. */
+{ outcome: "moved" } | 
+/**
+ *  Nothing was moved: a check refused it, or the OS Trash did; the copy
+ *  stayed in place.
+ */
+{ outcome: "refused"; reason: ItemReason } | 
+/**  The move cannot be proven from the copy's path, or was interrupted. */
+{ outcome: "failed"; reason: ItemReason };
+
+export type OwnCopyTrashReport = {
+	path: NativePathWire,
+	result: OwnCopyTrashOutcome,
+};
+
+/**
+ *  The review of moving `PlateVault`'s own unregistered copy at an adoption
+ *  destination to the OS Trash (CAL-FR-07, STO-FR-04/05). It moves nothing;
+ *  confirming echoes `digest`.
+ */
+export type OwnCopyTrashReview = {
+	/**  The adoption operation that left the copy. */
+	operationId: string,
+	/**  Absolute path of the copy. */
+	path: NativePathWire,
+	sizeBytes: number,
+	/**  The digest the copy holds, which the adoption's review recorded. */
+	sha256: string,
+	support: TrashSupport,
+	digest: string,
+};
 
 /**  A mosaic panel group, by its framing, with its own goals' gaps. */
 export type PanelGaps = {
@@ -11668,6 +11750,15 @@ export type SessionDetail_Serialize = {
 	lineage: SessionLineage[],
 };
 
+/**
+ *  A session's extra copies (LIB-FR-22): every copy of its frames beyond one,
+ *  and their bytes. Read on the Sessions rows; nothing here moves a file.
+ */
+export type SessionDuplicates = {
+	copies: number,
+	bytes: number,
+};
+
 /**  Every facet count; each leaves out only its own narrowing (EQB-FR-04). */
 export type SessionFacets = {
 	status: StatusCounts,
@@ -11706,7 +11797,12 @@ export type SessionFilter =
  *  The calibration queue: sessions with a kind neither pinned nor No,
  *  Ready or not, and sessions whose pinned file changed or went missing.
  */
-"needs_calibration";
+"needs_calibration" | 
+/**
+ *  Sessions with a live frame whose SHA-256 more than one live copy in
+ *  registered locations holds (LIB-FR-22); see [`SessionSummary::duplicates`].
+ */
+"duplicates";
 
 /**
  *  The lengths of the "Needs a Target", "Needs review", "Not in any Project"
@@ -11725,6 +11821,8 @@ export type SessionFilterCounts = {
 	 *  changed or went missing (LIB-FR-17, LIB-FR-24).
 	 */
 	needsCalibration: number,
+	/**  Sessions with a verified extra copy of one of their files (LIB-FR-22). */
+	duplicates: number,
 };
 
 /**  A session's deep-classify result, in the session's asset order. */
@@ -11899,6 +11997,12 @@ export type SessionSummary = {
 	successors: string[],
 	/**  The confirmed rig as named now; `None` is No rig (EQB-FR-05). */
 	rig?: SessionRig | null,
+	/**
+	 *  Copies of the session's live frames beyond one per content, and their
+	 *  bytes (LIB-FR-22); `None` when there are none, and under the Trashed
+	 *  filter, whose frames never count.
+	 */
+	duplicates?: SessionDuplicates | null,
 	/**  Captures in each recorded quality state (VSEL-FR-05). */
 	qualityCounts?: QualityCounts,
 	/**
@@ -12157,7 +12261,7 @@ export type StartupStage =
 /**  The interface has loaded and is drawing its first page. */
 "starting_interface";
 
-/**  The Status facet's six options' counts. */
+/**  The Status facet's options' counts. */
 export type StatusCounts = {
 	all: number,
 	needsTarget: number,
@@ -12165,6 +12269,8 @@ export type StatusCounts = {
 	notInAnyProject: number,
 	needsCalibration: number,
 	trashed: number,
+	/**  LIB-FR-22. */
+	duplicates: number,
 };
 
 /**  One step's state, when it last read Done, and why it is not Done. */
@@ -13344,6 +13450,30 @@ export type UnmetGoal = {
 	progress: GoalProgress,
 	stillNeeded: GoalShortfall,
 };
+
+/**
+ *  A held, included capture the build can't place, with the last path of its
+ *  copy (VSEL-FR-09, VSEL-FR-15).
+ */
+export type UnresolvedInput = {
+	sessionId: string,
+	captureKey: string,
+	path: NativePathWire,
+	reason: UnresolvedReason,
+};
+
+/**  Why a held, included capture can't be placed (VSEL-FR-09, VSEL-FR-15). */
+export type UnresolvedReason = 
+/**  Its copy is on a location that is offline now. */
+"offline" | 
+/**  Its copy is gone from its location. */
+"missing" | 
+/**  Its copy is there but can't be read. */
+"unreadable" | 
+/**  Every copy of it is retired. */
+"retired" | 
+/**  Every copy of it is in the Trash. */
+"trashed";
 
 /**  A candidate session of an open Project with Unreviewed frames in it. */
 export type UnreviewedSession = {

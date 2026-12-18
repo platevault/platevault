@@ -384,8 +384,8 @@ pub fn file_id(
 
 /// [`file_id`] of the entry `held` keeps open: the inode from `meta`, which
 /// the caller read through `held`, and the kernel file handle read through
-/// `held` itself, never by a path.
-#[cfg(target_os = "linux")]
+/// `held` itself, never by a path (macOS and the other Unixes encode none).
+#[cfg(unix)]
 pub fn held_file_id(
     held: &std::fs::File,
     meta: &Metadata,
@@ -401,6 +401,26 @@ pub fn held_file_id(
     }
     let handle = fs_file_handle_linux::of_file(held)?;
     Ok(Some(FileIdentity::unix_file_id(meta.ino(), handle.as_deref())))
+}
+
+/// [`file_id`] of the entry `held` keeps open on Windows: the file index of
+/// the handle itself, after checking its volume serial against the qualified
+/// volume and its length against `meta`, read through `held`.
+#[cfg(windows)]
+pub fn held_file_id(
+    held: &std::fs::File,
+    meta: &Metadata,
+    volume: &VolumeIdentity,
+) -> std::io::Result<Option<String>> {
+    if !volume.file_ids_stable {
+        return Ok(None);
+    }
+    let info = windows_handle::held_information(held)?;
+    if Some(windows_handle::serial(&info)) != volume.stable_id {
+        return Err(std::io::Error::other("entry is not on the qualified volume"));
+    }
+    unchanged_length(meta, info.file_size())?;
+    Ok(Some(format!("{:016X}", info.file_index())))
 }
 
 /// The error kind of a file-ID read whose entry changed between its metadata
@@ -466,7 +486,7 @@ pub(super) fn scoped(error: LibraryError, path: &Path) -> LibraryError {
     }
 }
 
-fn unqualified(root: &Path, why: &str) -> LibraryError {
+pub(super) fn unqualified(root: &Path, why: &str) -> LibraryError {
     scoped(LibraryError::IdentityConflict(format!("volume identity is unqualified: {why}")), root)
 }
 
@@ -599,63 +619,146 @@ const MNT_LOCAL: u32 = 0x0000_1000;
 
 #[cfg(target_os = "macos")]
 fn probe_volume(root: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
-    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use std::process::Command;
-
-    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-    fn text(field: &[std::ffi::c_char]) -> Vec<u8> {
-        field.iter().map(|byte| byte.to_ne_bytes()[0]).take_while(|byte| *byte != 0).collect()
-    }
-
     let stat =
         rustix::fs::statfs(root).map_err(|error| unqualified(root, &format!("statfs {error}")))?;
-    let fstype = String::from_utf8_lossy(&text(&stat.f_fstypename)).to_ascii_lowercase();
-    let source = String::from_utf8_lossy(&text(&stat.f_mntfromname)).into_owned();
-    let mount_point = text(&stat.f_mntonname);
-    let mount_point = Path::new(std::ffi::OsStr::from_bytes(&mount_point));
-    let mounted = fs::symlink_metadata(mount_point)
-        .map_err(|error| unqualified(root, &format!("mount point {error}")))?;
-    if mounted.dev() != meta.dev() {
-        return Err(unqualified(root, "the mount does not hold the root's volume"));
-    }
-
-    if stat.f_flags & MNT_LOCAL == 0 {
+    let holds_root = |mount: &Path| {
+        fs::symlink_metadata(mount)
+            .map(|mounted| mounted.dev() == meta.dev())
+            .map_err(|error| format!("mount point {error}"))
+    };
+    // smbutil is asked about the mount point; a held file never asks it
+    // (`held_mac_share`).
+    let share = |fstype: &str, source: &str, mount_point: &Path| {
         let smb_server_file_ids = || {
             let mut statshares = Command::new("/usr/bin/smbutil");
             statshares.args(["statshares", "-m"]).arg(mount_point);
-            run_bounded(statshares, TIMEOUT)
+            run_bounded(statshares, MAC_TIMEOUT)
                 .is_ok_and(|listing| smb_file_ids(&String::from_utf8_lossy(&listing)))
         };
-        let volume = mac_share(&fstype, &source, smb_server_file_ids).ok_or_else(|| {
-            unqualified(
-                root,
-                &format!("the {fstype} network volume has no remount-stable identity"),
-            )
-        })?;
+        mac_share(fstype, source, smb_server_file_ids)
+            .ok_or_else(|| format!("the {fstype} network volume has no remount-stable identity"))
+    };
+    mac_volume(&stat, holds_root, share).map_err(|why| unqualified(root, &why))
+}
+
+/// How long a macOS volume query may run.
+#[cfg(target_os = "macos")]
+const MAC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The NUL-terminated text of a `statfs` name field.
+#[cfg(target_os = "macos")]
+fn mac_text(field: &[std::ffi::c_char]) -> Vec<u8> {
+    field.iter().map(|byte| byte.to_ne_bytes()[0]).take_while(|byte| *byte != 0).collect()
+}
+
+/// The volume of the file `stat` (`fstatfs` on its own descriptor) was read
+/// for. Disk info is asked about the device the statistics name, and must
+/// report the mount point they name, and the file system they name. No entry
+/// or mount path is looked up: a network mount is answered from the
+/// statistics alone and `recorded`, the identity the file was recorded on
+/// ([`held_mac_share`]), so the answer is about the file held, whatever its
+/// name names by now.
+///
+/// # Errors
+/// Why the volume is unqualified, or is not the recorded share.
+#[cfg(target_os = "macos")]
+pub(super) fn held_mac_volume(
+    stat: &rustix::fs::StatFs,
+    recorded: Option<&VolumeIdentity>,
+) -> Result<VolumeIdentity, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let own = mac_text(&stat.f_mntonname);
+    let tied = |mount: &Path| Ok(mount.as_os_str().as_bytes() == own.as_slice());
+    let share = |fstype: &str, source: &str, _: &Path| held_mac_share(fstype, source, recorded);
+    let probed = mac_volume(stat, tied, share)?;
+    let fstype = String::from_utf8_lossy(&mac_text(&stat.f_fstypename)).to_ascii_lowercase();
+    if probed.volume.filesystem != fstype {
+        return Err(format!(
+            "disk info names a {} volume, the held file is on {fstype}",
+            probed.volume.filesystem
+        ));
+    }
+    Ok(probed.volume)
+}
+
+/// The share a held file's statistics name (`fstype`, and `source`, the
+/// `f_mntfromname`), with its file-ID policy. Nothing is asked about the
+/// mount: a non-SMB share answers as a scan does. `fstatfs` carries no
+/// file-ID flag, so an SMB share takes the policy `recorded` holds, only when
+/// `recorded` is this very share (file system and address, normalized as
+/// [`share_address`] does); with no record it keeps no stable file IDs. The
+/// recorded identity has no `f_fsid`, so the address is what is compared.
+///
+/// # Errors
+/// The mount has no remount-stable identity, or the SMB share is not the
+/// recorded one: a remount never lends another share's answer.
+#[cfg(any(target_os = "macos", test))]
+fn held_mac_share(
+    fstype: &str,
+    source: &str,
+    recorded: Option<&VolumeIdentity>,
+) -> Result<VolumeIdentity, String> {
+    let observed = mac_share(fstype, source, || false)
+        .ok_or_else(|| format!("the {fstype} network volume has no remount-stable identity"))?;
+    if fstype != "smbfs" {
+        return Ok(observed);
+    }
+    let Some(recorded) = recorded else { return Ok(observed) };
+    if recorded.filesystem != observed.filesystem || recorded.stable_id != observed.stable_id {
+        return Err(format!(
+            "the held file is on {}, not the recorded share {}",
+            observed.stable_id.as_deref().unwrap_or("?"),
+            recorded.stable_id.as_deref().unwrap_or("?"),
+        ));
+    }
+    Ok(VolumeIdentity { file_ids_stable: recorded.file_ids_stable, ..observed })
+}
+
+/// [`probe_volume`] from `stat`, the file system statistics of the entry.
+/// `tied` answers whether a mount point (the one the statistics name, then
+/// the one disk info reports) is the entry's own mount: a root compares its
+/// device with the mount point's, a held file the name `fstatfs` reported.
+/// `share` answers a network mount from its file system, its source and its
+/// mount point.
+#[cfg(target_os = "macos")]
+fn mac_volume(
+    stat: &rustix::fs::StatFs,
+    tied: impl Fn(&Path) -> Result<bool, String>,
+    share: impl FnOnce(&str, &str, &Path) -> Result<VolumeIdentity, String>,
+) -> Result<Probed, String> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Command;
+
+    let fstype = String::from_utf8_lossy(&mac_text(&stat.f_fstypename)).to_ascii_lowercase();
+    let source = String::from_utf8_lossy(&mac_text(&stat.f_mntfromname)).into_owned();
+    let mount_point = mac_text(&stat.f_mntonname);
+    let mount_point = Path::new(std::ffi::OsStr::from_bytes(&mount_point));
+    if !tied(mount_point)? {
+        return Err("the mount does not hold the root's volume".into());
+    }
+
+    if stat.f_flags & MNT_LOCAL == 0 {
+        let volume = share(&fstype, &source, mount_point)?;
         return Ok(Probed { volume, kind: VolumeKind::Network });
     }
     if !source.starts_with("/dev/") {
-        return Err(unqualified(root, "the volume is not backed by a local disk device"));
+        return Err("the volume is not backed by a local disk device".into());
     }
 
     let mut diskutil = Command::new("/usr/sbin/diskutil");
     diskutil.args(["info", "-plist"]).arg(&source);
-    let plist = run_bounded(diskutil, TIMEOUT)
-        .map_err(|why| unqualified(root, &format!("diskutil {why}")))?;
+    let plist = run_bounded(diskutil, MAC_TIMEOUT).map_err(|why| format!("diskutil {why}"))?;
     let info = plist_values(&String::from_utf8_lossy(&plist));
     let field =
         |name: &str| info.get(name).map(|value| value.trim()).filter(|value| !value.is_empty());
 
     // The answer must describe the volume the root lives on, not merely a
     // volume that once had this device node.
-    let mount =
-        field("MountPoint").ok_or_else(|| unqualified(root, "disk info names no mount point"))?;
-    let mounted = fs::symlink_metadata(mount)
-        .map_err(|error| unqualified(root, &format!("mount point {error}")))?;
-    if mounted.dev() != meta.dev() {
-        return Err(unqualified(root, "disk info does not describe the root's volume"));
+    let mount = field("MountPoint").ok_or("disk info names no mount point")?;
+    if !tied(Path::new(mount))? {
+        return Err("disk info does not describe the root's volume".into());
     }
 
     let filesystem = field("FilesystemType").map(str::to_ascii_lowercase).unwrap_or_default();
@@ -818,20 +921,31 @@ fn linux_probe(root: &Path, meta: &Metadata) -> Result<(Probed, bool), LibraryEr
     use std::os::unix::fs::MetadataExt;
 
     let device = meta.dev();
+    let (volume, share) = linux_volume(device).map_err(|why| unqualified(root, &why))?;
+    if share {
+        return Ok((Probed { volume, kind: VolumeKind::Network }, false));
+    }
+    let (kind, complete) = linux_block_kind(Path::new("/sys"), &linux_device_name(device));
+    Ok((Probed { volume, kind }, complete))
+}
+
+/// The volume of the device `device` (`st_dev`), and whether it is a share:
+/// its mount table entry and its udev UUID, both keyed by the device number.
+#[cfg(target_os = "linux")]
+fn linux_volume(device: u64) -> Result<(VolumeIdentity, bool), String> {
     let wanted = linux_device_name(device);
-    let mountinfo = fs::read_to_string("/proc/self/mountinfo")
-        .map_err(|error| unqualified(root, &format!("mountinfo {error}")))?;
+    let mountinfo =
+        fs::read_to_string("/proc/self/mountinfo").map_err(|error| format!("mountinfo {error}"))?;
     let mount = mountinfo
         .lines()
         .find_map(|line| mount_entry(line, &wanted))
-        .ok_or_else(|| unqualified(root, "no mount entry describes the root's device"))?;
+        .ok_or("no mount entry describes the root's device")?;
     if let Some(volume) = linux_share(&mount) {
-        return Ok((Probed { volume, kind: VolumeKind::Network }, false));
+        return Ok((volume, true));
     }
     let filesystem = mount.filesystem;
 
-    let stable_id = host_uuid_of(device)
-        .map_err(|error| unqualified(root, &format!("{LINUX_BY_UUID} {error}")))?;
+    let stable_id = host_uuid_of(device).map_err(|error| format!("{LINUX_BY_UUID} {error}"))?;
 
     let (file_ids_stable, case, normalization) = match filesystem.as_str() {
         "ext2" | "ext3" | "ext4" | "xfs" | "btrfs" | "f2fs" => {
@@ -840,14 +954,35 @@ fn linux_probe(root: &Path, meta: &Metadata) -> Result<(Probed, bool), LibraryEr
         "vfat" | "exfat" => (false, PathSensitivity::Insensitive, PathSensitivity::Unknown),
         _ => (false, PathSensitivity::Unknown, PathSensitivity::Unknown),
     };
-    let (kind, complete) = linux_block_kind(Path::new("/sys"), &wanted);
-    Ok((
-        Probed {
-            volume: VolumeIdentity { filesystem, stable_id, file_ids_stable, case, normalization },
-            kind,
-        },
-        complete,
-    ))
+    Ok((VolumeIdentity { filesystem, stable_id, file_ids_stable, case, normalization }, false))
+}
+
+/// The volume of the file whose own metadata names `device` and whose
+/// `fstatfs` names the file system `magic` (`f_type`): the mount table entry
+/// of that device must name a file system of that kind, so a table entry
+/// that no longer describes the held file is refused.
+///
+/// # Errors
+/// Why the volume is unqualified.
+#[cfg(target_os = "linux")]
+pub(super) fn held_linux_volume(device: u64, magic: u64) -> Result<VolumeIdentity, String> {
+    let (volume, _) = linux_volume(device)?;
+    let expected: Option<u64> = match volume.filesystem.as_str() {
+        "ext2" | "ext3" | "ext4" => Some(0xEF53),
+        "xfs" => Some(0x5846_5342),
+        "btrfs" => Some(0x9123_683E),
+        "f2fs" => Some(0xF2F5_2010),
+        "vfat" => Some(0x4D44),
+        "exfat" => Some(0x2011_BAB0),
+        _ => None,
+    };
+    if expected.is_some_and(|expected| expected != magic) {
+        return Err(format!(
+            "the mount table names {} for the held file's device, its handle another file system",
+            volume.filesystem
+        ));
+    }
+    Ok(volume)
 }
 
 #[cfg(target_os = "linux")]
@@ -1161,15 +1296,24 @@ fn probe_volume(root: &Path, _meta: &Metadata) -> Result<Probed, LibraryError> {
     // The volume root's answer must describe the volume the entry itself is
     // on: the no-follow handle's serial has to agree with it. A mapped network
     // drive reports the serial its server gives the share.
-    let info = windows_handle::information(root)
+    let entry_serial = windows_handle::information(root)
+        .map(|info| info.volume_serial_number())
         .map_err(|error| unqualified(root, &format!("volume handle {error}")))?;
-    if u64::from(volume.serial) != info.volume_serial_number() {
+    if u64::from(volume.serial) != entry_serial {
         return Err(unqualified(
             root,
             &format!("the volume at {} does not hold the entry", volume.root.display()),
         ));
     }
-    let filesystem = volume.filesystem.trim().to_ascii_lowercase();
+    Ok(Probed { volume: windows_identity(&volume.filesystem, entry_serial), kind })
+}
+
+/// The volume identity of a Windows volume from its file system name and
+/// serial. A root reads both from its volume's mount point; a held entry
+/// reads both through its own handle (`GetVolumeInformationByHandleW`).
+#[cfg(windows)]
+pub(super) fn windows_identity(filesystem: &str, serial: u64) -> VolumeIdentity {
+    let filesystem = filesystem.trim().to_ascii_lowercase();
 
     // Windows stores names without Unicode normalization and compares case
     // insensitively on these filesystems. Only NTFS file reference numbers
@@ -1181,16 +1325,13 @@ fn probe_volume(root: &Path, _meta: &Metadata) -> Result<Probed, LibraryError> {
         }
         _ => (PathSensitivity::Unknown, PathSensitivity::Unknown),
     };
-    Ok(Probed {
-        volume: VolumeIdentity {
-            file_ids_stable: filesystem == "ntfs",
-            filesystem,
-            stable_id: Some(windows_handle::serial(&info)),
-            case,
-            normalization,
-        },
-        kind,
-    })
+    VolumeIdentity {
+        file_ids_stable: filesystem == "ntfs",
+        filesystem,
+        stable_id: Some(format!("{serial:08X}")),
+        case,
+        normalization,
+    }
 }
 
 /// No-follow handle queries through the safe `winapi-util` wrapper.
@@ -1212,6 +1353,21 @@ mod windows_handle {
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         let info = winapi_util::file::information(&handle)?;
+        if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "entry is a reparse point; links and junctions are not followed",
+            ));
+        }
+        Ok(info)
+    }
+
+    /// `GetFileInformationByHandle` through a handle already open on the
+    /// entry itself, refusing a reparse point.
+    pub(super) fn held_information(
+        handle: &std::fs::File,
+    ) -> std::io::Result<winapi_util::file::Information> {
+        let info = winapi_util::file::information(handle)?;
         if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -1355,6 +1511,56 @@ mod tests {
         assert!(smb_file_ids(listing));
         assert!(!smb_file_ids(&listing.replace("TRUE", "FALSE")));
         assert!(!smb_file_ids("Captures\n  SERVER_NAME nas.local\n"));
+    }
+
+    /// What a scan recorded for `source`, as `probe_volume` records it.
+    fn scanned(source: &str, ids: bool) -> VolumeIdentity {
+        mac_share("smbfs", source, || ids).unwrap()
+    }
+
+    #[test]
+    fn a_held_smb_file_carries_the_recorded_file_id_answer_for_its_own_share() {
+        for ids in [true, false] {
+            let recorded = scanned("//astro@NAS.local/Captures", ids);
+            // The held fd's f_mntfromname, remounted as another user.
+            let held = held_mac_share("smbfs", "//guest;WORK@nas.local/CAPTURES/", Some(&recorded))
+                .unwrap();
+            assert_eq!(held, recorded, "apply reads what the scan recorded");
+        }
+        // No record: nothing is asked, so no stable file IDs.
+        let unrecorded = held_mac_share("smbfs", "//nas.local/Captures", None).unwrap();
+        assert!(!unrecorded.file_ids_stable);
+    }
+
+    #[test]
+    fn a_held_smb_file_on_another_share_is_refused() {
+        let recorded = scanned("//astro@nas.local/Captures", true);
+        for other in ["//astro@nas.local/Darks", "//astro@other.local/Captures"] {
+            let refused = held_mac_share("smbfs", other, Some(&recorded)).unwrap_err();
+            assert!(
+                refused.contains("not the recorded share smb://nas.local/captures"),
+                "{refused}"
+            );
+        }
+        // A recorded NFS volume never lends its answer to an SMB mount.
+        let nfs = mac_share("nfs", "nas.local:/Captures", || unreachable!()).unwrap();
+        assert!(held_mac_share("smbfs", "//nas.local/Captures", Some(&nfs)).is_err());
+    }
+
+    #[test]
+    fn a_held_file_on_a_non_smb_share_answers_as_a_scan_does() {
+        let unrelated = scanned("//nas.local/Captures", true);
+        for (fstype, source) in [
+            ("nfs", "NAS:/export/Astro"),
+            ("afpfs", "//nas.local/Astro"),
+            ("webdav", "https://nas.local/dav/"),
+        ] {
+            let scan = mac_share(fstype, source, || unreachable!()).unwrap();
+            for recorded in [None, Some(&unrelated), Some(&scan)] {
+                assert_eq!(held_mac_share(fstype, source, recorded).unwrap(), scan, "{fstype}");
+            }
+        }
+        assert!(held_mac_share("autofs", "map auto_home", None).is_err());
     }
 
     #[test]
