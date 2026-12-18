@@ -387,7 +387,7 @@ fn changed_paths(old: &MatchingSettings, new: &MatchingSettings) -> Vec<&'static
 
 /// An RFC 9562 `UUIDv7`: 48-bit Unix milliseconds, then random bits (the
 /// workspace `uuid` has no `v7` feature).
-fn uuid_v7() -> String {
+pub(crate) fn uuid_v7() -> String {
     let millis = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
     let millis = u64::try_from(millis).unwrap_or(0).to_be_bytes();
     let mut b = *uuid::Uuid::new_v4().as_bytes();
@@ -397,14 +397,14 @@ fn uuid_v7() -> String {
     uuid::Uuid::from_bytes(b).hyphenated().to_string()
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned())
 }
 
 /// A spec `Digest`: `sha256:` and 64 lowercase hex characters (71 bytes).
-fn digest(value: &serde_json::Value) -> String {
+pub(crate) fn digest(value: &serde_json::Value) -> String {
     format!("sha256:{:x}", Sha256::digest(value.to_string().as_bytes()))
 }
 
@@ -435,7 +435,7 @@ fn refused(error: ContractError, codes: Vec<String>) -> Failure {
 }
 
 /// The wire name of an error code, such as `concurrency.stale_revision`.
-fn code_name(code: ErrorCode) -> String {
+pub(crate) fn code_name(code: ErrorCode) -> String {
     serde_json::to_value(code).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
 }
 
@@ -628,7 +628,9 @@ fn stored_values(s: &MatchingSettings) -> [i64; 13] {
     ]
 }
 
-fn stale(expected: u64, actual: u64) -> Result<ContractError, ContractError> {
+/// `concurrency.stale_revision` for the matching settings, with
+/// [`SETTINGS_ENTITY_ID`].
+pub(crate) fn stale(expected: u64, actual: u64) -> Result<ContractError, ContractError> {
     let entity_id = CanonicalId::try_new(SETTINGS_ENTITY_ID)
         .map_err(|e| ContractError::internal(e.reason_code))?;
     Ok(blocking(ErrorCode::ConcurrencyStaleRevision, "settings revision changed").with_details(
