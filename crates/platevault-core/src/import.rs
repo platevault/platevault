@@ -1264,8 +1264,8 @@ impl Library {
     /// `settle_interval` apart, and reviewed only when both observations agree.
     /// The pass counts the files it may hash before it hashes any, and
     /// tags each digest it reads with availability epoch `epoch`; a file
-    /// whose evidence was read under another epoch is read again, whatever
-    /// its stats (STO-IMP-FR-06).
+    /// whose evidence was read under another epoch is read again unless its
+    /// stats and its change time are as read (STO-IMP-FR-06, plan task 5).
     ///
     /// A file read that fails may be the source going away: the source at
     /// `path` is looked at then and there, so a loss it finds is recorded and
@@ -1365,7 +1365,7 @@ impl Library {
         record: &mut ImportItemRecord,
         pass: &mut HashPass<'_>,
     ) -> Result<(), LibraryError> {
-        let Some(observed) = probe(record).await? else {
+        let Some((observed, _)) = probe(record).await? else {
             pass.failed = true;
             return Ok(());
         };
@@ -1389,6 +1389,8 @@ impl Library {
         record: &mut ImportItemRecord,
         pass: &mut HashPass<'_>,
     ) -> Result<(), LibraryError> {
+        let stamped = record.item.source_path.to_path_buf()?;
+        let before = blocking(move || Ok(change_time(&stamped))).await?;
         let evidence = match self.review_storage_entry(record.item.source_path.clone()).await {
             Ok(evidence) => evidence,
             Err(error) => {
@@ -1416,12 +1418,15 @@ impl Library {
         let path = record.item.source_path.to_path_buf()?;
         let header = blocking(move || {
             let header = read_header(&path);
-            Ok((header, inventory::probe_fingerprint(&path)))
+            let after = inventory::probe_fingerprint(&path);
+            Ok((header, after, change_time(&path)))
         })
         .await?;
-        let (header, after) = header;
+        let (header, after, changed) = header;
         match after {
-            Ok(after) if same_observation(&after, &evidence.fingerprint) => {}
+            // A write while it was read moves the change time even when it
+            // keeps the size and mtime: the file settles again (R16).
+            Ok(after) if same_observation(&after, &evidence.fingerprint) && changed == before => {}
             Ok(after) => {
                 record.observation =
                     Some(SettleObservation { fingerprint: after, checked_at_ms: now_ms() });
@@ -1448,6 +1453,10 @@ impl Library {
         record.evidence = Some(evidence);
         record.metadata = Some(metadata);
         record.read_epoch = Some(pass.epoch);
+        record.change_ns = record
+            .evidence
+            .as_ref()
+            .and_then(|evidence| kept_change_time(&evidence.fingerprint, before));
         if let Some((digest, camera)) = pass.returning.remove(&record.item.seq) {
             if digest == record.item.sha256 {
                 record.item.camera_choice = camera;
@@ -1772,6 +1781,9 @@ impl Library {
 
     async fn interrupt(self: &Arc<Self>, id: Uuid) -> Result<ImportOperation, LibraryError> {
         let record = self.catalog().import_record(id).await?;
+        // The run found the source or a destination offline: record what the
+        // source looks like now, so a loss it saw reaches every preview (R3').
+        self.source_epoch(&record.source_path).await?;
         let roots = self.roots(&record).await?;
         self.index_landed(id, &roots).await?;
         let record = self.catalog().set_import_state(id, ImportState::Interrupted).await?;
@@ -2261,7 +2273,10 @@ impl Library {
             }
             seen.against(&record.source_identity)
         } else {
-            look(&record.source_path).await?.against(&record.source_identity)
+            // A started import's look is recorded too: a loss it sees stops
+            // the digests every preview of the folder read before it (R3').
+            // Its own items keep what Start recorded; execution re-verifies.
+            self.observe(&record.source_path).await?.1.against(&record.source_identity)
         };
         let locations = self.active_locations().await?;
         let margins = self.import_margins(&record).await?;
@@ -2441,21 +2456,30 @@ fn now_ms() -> i64 {
 
 /// The first check of a pass reading under availability epoch `epoch`: keep
 /// a file on evidence its stats still match only when that evidence was read
-/// under `epoch` (STO-IMP-FR-06).
+/// under `epoch` (STO-IMP-FR-06), or, where the volume keeps a change time,
+/// when that time has not moved since the read: a finished digest then
+/// stands across an unmount and return (plan task 5, LIB-FR-19, LIB-AC-20)
+/// and is confirmed under `epoch`. A change time that moved reads the file
+/// again, whatever its size and mtime say (STO-AC-15).
 async fn first_check(
     record: &mut ImportItemRecord,
     check: &ImportCheck,
     epoch: u64,
     returning: &mut HashMap<u32, (Option<String>, Option<Uuid>)>,
 ) -> Result<FirstCheck, LibraryError> {
-    let Some(observed) = probe(record).await? else { return Ok(FirstCheck::Failed) };
+    let Some((observed, changed)) = probe(record).await? else { return Ok(FirstCheck::Failed) };
     record.item.size_bytes = observed.size_bytes;
     let proven = record
         .evidence
         .as_ref()
         .is_some_and(|evidence| same_observation(&evidence.fingerprint, &observed));
     let current = record.read_epoch == Some(epoch);
-    if proven && record.metadata.is_some() && current {
+    let unchanged = match (record.change_ns, kept_change_time(&observed, changed)) {
+        (Some(read), Some(now)) => read == now,
+        _ => current,
+    };
+    if proven && record.metadata.is_some() && unchanged {
+        record.read_epoch = Some(epoch);
         record.item.block = None;
         return Ok(FirstCheck::Skip);
     }
@@ -2611,6 +2635,7 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
         written: None,
         indexed_asset: None,
         read_epoch: None,
+        change_ns: None,
     }
 }
 
@@ -2619,6 +2644,7 @@ fn forget_evidence(record: &mut ImportItemRecord) {
     record.evidence = None;
     record.metadata = None;
     record.read_epoch = None;
+    record.change_ns = None;
     record.item.sha256 = None;
     record.item.image_type = None;
     record.item.classification = None;
@@ -2645,22 +2671,51 @@ fn intake_failure(record: &mut ImportItemRecord, error: &LibraryError) {
     });
 }
 
-/// Observe a listed file; a failure is recorded on the item.
+/// Observe a listed file, with its change time; a failure is recorded on the
+/// item.
 async fn probe(
     record: &mut ImportItemRecord,
-) -> Result<Option<ObservationFingerprint>, LibraryError> {
+) -> Result<Option<(ObservationFingerprint, Option<i64>)>, LibraryError> {
     let path = record.item.source_path.to_path_buf()?;
-    let probed = blocking(move || Ok(inventory::probe_fingerprint(&path))).await?;
+    let probed =
+        blocking(move || Ok((inventory::probe_fingerprint(&path), change_time(&path)))).await?;
     match probed {
-        Ok(observed) => {
+        (Ok(observed), changed) => {
             record.item.block = None;
-            Ok(Some(observed))
+            Ok(Some((observed, changed)))
         }
-        Err(error) => {
+        (Err(error), _) => {
             intake_failure(record, &error);
             Ok(None)
         }
     }
+}
+
+/// The change time of the entry at `path`, in nanoseconds since the epoch: a
+/// write or a metadata change moves it, and no call sets it back, so a write
+/// that keeps the size and mtime still shows (STO-AC-15).
+#[cfg(unix)]
+fn change_time(path: &Path) -> Option<i64> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(path).ok()?;
+    meta.ctime().checked_mul(1_000_000_000)?.checked_add(meta.ctime_nsec())
+}
+
+/// shortcut: std exposes no change time off Unix, so a digest there is read
+/// again after a loss (R15); read `ChangeTime` through
+/// `GetFileInformationByHandleEx` to reuse it on Windows too.
+#[cfg(not(unix))]
+fn change_time(_path: &Path) -> Option<i64> {
+    None
+}
+
+/// `changed` where the file's volume keeps its change time across a remount:
+/// a volume whose file IDs are stable (ext4, xfs, btrfs, APFS, NFS, SMB with
+/// server file IDs). FAT, exFAT and `WebDAV` keep none worth trusting (FAT
+/// reports the creation time), so there a digest read before a loss is read
+/// again (R15).
+fn kept_change_time(fingerprint: &ObservationFingerprint, changed: Option<i64>) -> Option<i64> {
+    changed.filter(|_| fingerprint.identity.volume.file_ids_stable)
 }
 
 fn preview_item(

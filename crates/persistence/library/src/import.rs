@@ -70,6 +70,8 @@ struct StoredDetail {
     indexed_asset: Option<Uuid>,
     #[serde(default)]
     read_epoch: Option<u64>,
+    #[serde(default)]
+    change_ns: Option<i64>,
 }
 
 impl Catalog {
@@ -919,6 +921,7 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         written: record.written.clone(),
         indexed_asset: record.indexed_asset,
         read_epoch: record.read_epoch,
+        change_ns: record.change_ns,
     }
 }
 
@@ -1133,6 +1136,7 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
         written: detail.written,
         indexed_asset: detail.indexed_asset,
         read_epoch: detail.read_epoch,
+        change_ns: detail.change_ns,
     })
 }
 

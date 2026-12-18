@@ -579,12 +579,20 @@ pub struct ImportItemRecord {
     /// bytes is another asset.
     #[serde(default)]
     pub indexed_asset: Option<Uuid>,
-    /// The availability epoch of the source this evidence was read under
-    /// (STO-IMP-FR-06, [`SourceEpoch`]). The evidence stands only while that
-    /// epoch is current and the source is there; matching stats never stand
-    /// in for a read after the epoch moved.
+    /// The availability epoch of the source this evidence was read or last
+    /// confirmed under (STO-IMP-FR-06, [`SourceEpoch`]). The evidence stands
+    /// while that epoch is current and the source is there. After the epoch
+    /// moved, matching stats stand in for a read only with an unmoved
+    /// [`Self::change_ns`]; a Check again then confirms it in the new epoch.
     #[serde(default)]
     pub read_epoch: Option<u64>,
+    /// The file's change time when this evidence was read, in nanoseconds,
+    /// where its volume keeps one across a remount (STO-IMP-FR-06, plan
+    /// task 5): equal, with the stats, it shows a finished digest still
+    /// stands after the source went away and came back. `None` where the
+    /// volume keeps none; such a digest is read again after a loss.
+    #[serde(default)]
+    pub change_ns: Option<i64>,
 }
 
 /// How often the folder at an import source path was seen to change
@@ -611,13 +619,18 @@ pub struct ImportItemRecord {
 /// - **Probe window.** A pass reads files between a confirmed look at its
 ///   start and one at its end. Each digest is tagged with the epoch at the
 ///   start; a pass whose end epoch differs reads again.
-/// - **Invariant.** A digest stands only while its tag is the current epoch
+/// - **Invariant.** A digest is shown only while its tag is the current epoch
 ///   and the folder was there at the last look. The catalog write that keeps
 ///   it compares the epoch in the same transaction (the CAS), so a loss
 ///   recorded at any time before that write refuses it.
+/// - **Reuse.** Check again confirms a finished digest in the current epoch
+///   without reading the file when its stats and its change time are as
+///   read (plan task 5, LIB-FR-19), and reads it otherwise. Where the volume
+///   keeps no change time, a digest read under another epoch is read again.
 /// - **Limit.** A loss and return that both fall between two looks, with the
-///   folder's identity unchanged, is not seen: no look can tell it apart
-///   from no loss, and matching stats keep the digest.
+///   folder's identity unchanged, is not seen; where the volume keeps no
+///   change time, a write keeping size and mtime is then not seen either,
+///   and execution re-verifies (STO-AC-15).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceEpoch {

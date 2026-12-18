@@ -893,11 +893,23 @@ async fn network_source_unmount_resumes() {
 
 #[cfg(unix)]
 static HASHED_BEFORE_DROP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(unix)]
+static HASHED_BEFORE_IDENTICAL_DROP: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
 
 /// Drop the share after the second file of the pass was hashed.
 #[cfg(unix)]
 fn drop_share_after_second_hash(root: &Path) {
     if HASHED_BEFORE_DROP.fetch_add(1, Ordering::AcqRel) + 1 == 2 {
+        fs::rename(root, root.with_file_name("card (unmounted)")).unwrap();
+    }
+}
+
+/// As [`drop_share_after_second_hash`], for the test that returns the share
+/// unchanged (each test counts its own pass).
+#[cfg(unix)]
+fn drop_identical_share_after_second_hash(root: &Path) {
+    if HASHED_BEFORE_IDENTICAL_DROP.fetch_add(1, Ordering::AcqRel) + 1 == 2 {
         fs::rename(root, root.with_file_name("card (unmounted)")).unwrap();
     }
 }
@@ -916,13 +928,31 @@ fn rewrite_keeping_size_and_mtime(path: &Path) {
     assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), modified);
 }
 
-/// STO-IMP-FR-06: hashing a source reports each file as it is kept, and a
-/// share dropped mid-hash resumes after the remount: the cut-off file
-/// finishes, and every file kept before the drop gets its digest only from
-/// bytes read after the remount, even when its identity, size and mtime match.
+/// STO-IMP-FR-06, plan task 5: hashing a source reports each file as it is
+/// kept, and a share dropped mid-hash resumes after the remount without
+/// rehashing finished files: the cut-off file is read, and a finished file is
+/// read again only when its change time moved (here: rewritten while away,
+/// size and mtime kept).
 #[cfg(unix)]
 #[tokio::test]
-async fn network_source_unmount_mid_hash_resumes_and_rereads_kept_files() {
+async fn network_source_unmount_mid_hash_resumes_and_rereads_only_changed_files() {
+    let reread = unmount_mid_hash(drop_share_after_second_hash, true).await;
+    assert_eq!(reread, ["light_001.fits", "light_003.fits"], "the changed and the cut-off file");
+}
+
+/// The same, with the share back unchanged: only the cut-off file is read.
+#[cfg(unix)]
+#[tokio::test]
+async fn network_source_unmount_mid_hash_resumes_without_rehashing_finished_files() {
+    let reread = unmount_mid_hash(drop_identical_share_after_second_hash, false).await;
+    assert_eq!(reread, ["light_003.fits"], "only the cut-off file");
+}
+
+/// Preview three files, the share dropping after the second is hashed; return
+/// with the first rewritten (size and mtime kept) when `rewrite`; Check
+/// again. Returns the files that Check again read, in order.
+#[cfg(unix)]
+async fn unmount_mid_hash(drop: fn(&Path), rewrite: bool) -> Vec<String> {
     let fixture = Fixture::new().await;
     let card = fixture.card.clone();
     for (name, start) in [
@@ -934,7 +964,7 @@ async fn network_source_unmount_mid_hash_resumes_and_rereads_kept_files() {
     }
     let unmounted = card.with_file_name("card (unmounted)");
     let mut hashing = fixture.library.subscribe_import_hashing();
-    let dropping = ImportCheck { after_hash: Some(drop_share_after_second_hash), ..CHECK };
+    let dropping = ImportCheck { after_hash: Some(drop), ..CHECK };
 
     let preview = fixture
         .library
@@ -961,21 +991,26 @@ async fn network_source_unmount_mid_hash_resumes_and_rereads_kept_files() {
     assert!(offline.is_err(), "a dropped source is not rechecked: {offline:?}");
     assert!(std::iter::from_fn(|| hashing.try_recv().ok()).next().is_none());
 
-    rewrite_keeping_size_and_mtime(&unmounted.join("light_001.fits"));
+    if rewrite {
+        rewrite_keeping_size_and_mtime(&unmounted.join("light_001.fits"));
+    }
     fs::rename(&unmounted, &card).unwrap();
     let resumed =
         fixture.library.recheck_import(preview.id, preview.revision, CHECK).await.unwrap();
 
     let reread: Vec<_> = std::iter::from_fn(|| hashing.try_recv().ok()).collect();
+    let count = u32::try_from(reread.len()).unwrap();
     assert_eq!(
         reread.iter().map(|progress| (progress.hashed, progress.total)).collect::<Vec<_>>(),
-        [(1, 3), (2, 3), (3, 3)],
-        "every file is read after the remount: {reread:?}"
+        (1..=count).map(|hashed| (hashed, count)).collect::<Vec<_>>(),
+        "each file read after the remount is reported against the pass: {reread:?}"
     );
-    assert_eq!(reread[2].hashed_bytes, total_bytes);
     let first = item(&resumed, "light_001.fits");
-    assert_ne!(first.sha256.as_deref(), Some(old_first.as_str()), "no stale digest is kept");
-    assert_eq!(first.sha256.as_deref(), Some(digest(&card.join("light_001.fits")).as_str()));
+    assert_eq!(
+        first.sha256.as_deref() == Some(old_first.as_str()),
+        !rewrite,
+        "the finished digest is kept exactly when the file is unchanged: {first:?}"
+    );
     for relative in ["light_001.fits", "light_002.fits", "light_003.fits"] {
         let held = item(&resumed, relative);
         assert_eq!(
@@ -985,6 +1020,12 @@ async fn network_source_unmount_mid_hash_resumes_and_rereads_kept_files() {
         );
         assert!(held.block.is_none(), "{relative}: {held:?}");
     }
+    reread
+        .iter()
+        .map(|progress| {
+            progress.path.to_path_buf().unwrap().file_name().unwrap().to_string_lossy().into()
+        })
+        .collect()
 }
 
 /// Where a loss of the source falls against the preview (pass 1) and the
@@ -1079,9 +1120,12 @@ fn assert_fixed_total(events: &[ImportHashProgress], total: u32, cell: &str) {
 const MATRIX_FILES: [&str; 3] = ["light_001.fits", "light_002.fits", "light_003.fits"];
 
 /// STO-IMP-FR-06, one cell of the loss x change matrix: any loss of the source
-/// that `PlateVault` sees, at any point, holds every kept digest until a read
-/// after the remount gives it again, and nothing kept before the loss can be
-/// started on. With no loss seen, matching stats keep a digest (the control).
+/// that `PlateVault` sees, at any point, holds every kept digest until a
+/// Check again after the remount confirms or reads it again, and nothing kept
+/// before the loss can be started on. That Check again reads exactly the files
+/// that changed (their change time moved: a stat-keeping rewrite included,
+/// loss or not) and those never finished; an unchanged finished file is not
+/// rehashed (plan task 5, LIB-AC-20).
 #[cfg(unix)]
 async fn loss_cell(loss: Loss, change: Change) {
     let cell = format!("{loss:?} x {change:?}");
@@ -1121,31 +1165,18 @@ async fn loss_cell(loss: Loss, change: Change) {
     let _ = progress_of(&mut hashing);
     let resumed =
         fixture.library.recheck_import(preview.id, current.revision, CHECK).await.unwrap();
-    assert_second_pass(&progress_of(&mut hashing), &card, gone, change, &cell);
-    assert_provenance(&resumed, &before, &card, gone, change, &cell);
+    assert_second_pass(&progress_of(&mut hashing), &card, loss, change, &cell);
+    assert_provenance(&resumed, &card, &cell);
 }
 
-/// Each digest is the file's bytes now, except a stat-keeping rewrite with no
-/// loss seen, which keeps the digest it had (the control).
+/// Each digest is the file's bytes now: a stat-keeping rewrite moves the
+/// change time, so it is read again whether or not a loss was seen.
 #[cfg(unix)]
-fn assert_provenance(
-    resumed: &ImportOperation,
-    before: &[Option<String>],
-    card: &Path,
-    gone: bool,
-    change: Change,
-    cell: &str,
-) {
-    for (name, digest_before) in MATRIX_FILES.iter().zip(before) {
+fn assert_provenance(resumed: &ImportOperation, card: &Path, cell: &str) {
+    for name in MATRIX_FILES {
         let now = item(resumed, name);
         let bytes = support::digest(&card.join(name));
-        if !gone && change == Change::RewriteKeepingStat && *name == "light_001.fits" {
-            // No loss was seen, so matching stats keep the digest.
-            assert_eq!(now.sha256.as_ref(), digest_before.as_ref(), "{cell} {name}");
-            assert_ne!(now.sha256.as_deref(), Some(bytes.as_str()), "{cell} {name}");
-        } else {
-            assert_eq!(now.sha256.as_deref(), Some(bytes.as_str()), "{cell} {name}: {now:?}");
-        }
+        assert_eq!(now.sha256.as_deref(), Some(bytes.as_str()), "{cell} {name}: {now:?}");
         assert!(now.block.is_none(), "{cell} {name}: {now:?}");
     }
 }
@@ -1218,31 +1249,31 @@ fn change_files(root: &Path, change: Change) {
     }
 }
 
-/// After a seen loss every file is read again; with none, only the grown ones.
+/// Check again after the remount reads the changed files and the one the
+/// mid-pass drop cut off, and no other (R13, R14).
 #[cfg(unix)]
 fn assert_second_pass(
     events: &[ImportHashProgress],
     card: &Path,
-    gone: bool,
+    loss: Loss,
     change: Change,
     cell: &str,
 ) {
-    let reads = match (gone, change) {
-        (true, _) => 3,
-        (false, Change::Grow) => 2,
-        (false, _) => 0,
+    let changed: &[&str] = match change {
+        Change::Unchanged => &[],
+        Change::RewriteKeepingStat => &["light_001.fits"],
+        Change::Grow => &["light_001.fits", "light_002.fits"],
     };
-    assert_eq!(events.len(), reads, "{cell}: {events:?}");
-    assert_fixed_total(events, u32::try_from(reads).unwrap(), cell);
+    let cut_off: &[&str] = if loss == Loss::MidPass { &["light_003.fits"] } else { &[] };
+    let expected: BTreeSet<NativePath> =
+        changed.iter().chain(cut_off).map(|name| native(&card.join(name))).collect();
+    assert_eq!(events.len(), expected.len(), "{cell}: {events:?}");
+    assert_fixed_total(events, u32::try_from(expected.len()).unwrap(), cell);
     if let Some(last) = events.last() {
         assert_eq!(last.hashed_bytes, last.total_bytes, "{cell}: {events:?}");
     }
-    if gone {
-        let read: BTreeSet<NativePath> = events.iter().map(|event| event.path.clone()).collect();
-        let all: BTreeSet<NativePath> =
-            MATRIX_FILES.iter().map(|name| native(&card.join(name))).collect();
-        assert_eq!(read, all, "{cell}: every file is read after the remount");
-    }
+    let read: BTreeSet<NativePath> = events.iter().map(|event| event.path.clone()).collect();
+    assert_eq!(read, expected, "{cell}: exactly the changed and cut-off files are read");
 }
 
 macro_rules! loss_matrix {

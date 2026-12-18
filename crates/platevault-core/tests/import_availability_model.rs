@@ -1,41 +1,50 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! STO-IMP-FR-06, review r5 of #2407: a reference model of source
-//! availability and digest validity, written from the spec text alone (no
-//! code), checked against the library on every event sequence up to a depth.
+//! STO-IMP-FR-06, reviews r5 and r6 of #2407: a reference model of source
+//! availability and digest validity, written from the spec and the accepted
+//! plan alone (no code), checked against the library on every event sequence
+//! up to a depth. Two previews of one folder (A through `share/card`, B
+//! through a linked parent) and a started import I of it are open at once.
 //!
-//! The model's rules, with their spec lines (R and I numbers are the model's):
+//! The model's rules, with their spec lines (numbers are the model's; the
+//! full model with its spec-silent list is the r7 report of #2407):
 //!
-//! - R1 One folder, one history: every spelling of the folder shares its
-//!   generation. Spec silent on spellings; conservative.
+//! - R1 One folder, one history: every spelling and every preview or import
+//!   of the folder shares its generation. Spec silent; conservative.
 //! - R2 A disconnect or reconnect nothing looks at changes nothing
 //!   (071:118 STO-IMP-FR-01, 064:108 LIB-FR-19: `PlateVault` mounts nothing).
-//! - R3/R4 A look that finds no folder through any spelling is a loss: the
-//!   generation moves (071:80 STO-IMP-AC-09, 071:123 STO-IMP-FR-06, 064:108
-//!   LIB-FR-19). The generation itself and the alias case are spec silent.
-//! - R6 The root going missing during a listing or a read is a loss
-//!   (071:123, 064:54 LIB-AC-20).
-//! - R8 A preview shows Offline exactly when its look found no folder, and a
-//!   digest only while it is valid (064:97 LIB-FR-08, 071:120 STO-IMP-FR-03).
-//! - R9/§3 A digest is valid while the generation it was read in is current
-//!   and the last look found the folder (spec silent on the stamp; a digest
-//!   read before an observed loss is stale, the conservative answer).
-//! - §6 A loss and return that no look sees cannot be told apart from no
-//!   loss: the spec asks for no detection (only execution re-verifies,
-//!   071:121 STO-IMP-FR-04), and rereading on every Check again would break
-//!   "keeps completed hashes" (064:108 LIB-FR-19, cited by 071:123).
-//!
-//! The full model with its spec-silent list is in the r6 report of #2407.
+//! - R3' Every look records, whichever operation takes it: reading a preview,
+//!   Check again, the saved-source list, a started import's view or run. A
+//!   look that finds no folder is a loss: the generation moves (071:80
+//!   STO-IMP-AC-09, 071:87 STO-IMP-AC-15, 071:123 STO-IMP-FR-06). A started
+//!   import's look reaching other previews is spec silent (S13).
+//! - R3'' A started import's own items keep what Start recorded (071:120
+//!   STO-IMP-FR-03, 071:121 STO-IMP-FR-04).
+//! - R6 The root going missing during a listing is a loss (071:123, 064:54).
+//! - R8' Reading a preview computes no digest: it shows one only while the
+//!   generation it was confirmed in is current and this look found the
+//!   folder, else Not hashed (064:97 LIB-FR-08, 071:120; spec silent, S3).
+//! - R13 Check again reuses a finished digest, without reading the file, when
+//!   its stats and its change time are as they were read, across an observed
+//!   unmount too (plan:285, 064:108 LIB-FR-19, 064:54 LIB-AC-20), and
+//!   confirms it in the current generation for that preview only (R17).
+//! - R14 A file whose change time moved is read again, loss or not; size and
+//!   mtime alone never prove it unchanged (071:43 STO-AC-15, 064:48
+//!   LIB-AC-14). The change time as the indicator is spec silent (S11).
+//! - R15 (not exercised here: this volume keeps a change time) without one,
+//!   a digest read before a loss is read again (S12).
 #![cfg(unix)]
 
 mod support;
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+use platevault_core::custody::trash::{HeldEntry, MoveRefused, OsTrash};
 use platevault_core::import::ImportCheck;
 use platevault_core::library::Library;
 use platevault_core::*;
@@ -46,13 +55,33 @@ const FILE: &str = "light_001.fits";
 const CHECK: ImportCheck = ImportCheck {
     settle_interval: Duration::from_millis(5),
     between_checks: None,
-    after_hash: None,
+    after_hash: Some(count_read),
     before_listing: None,
 };
 
 /// Check again with the share dropped (and the file rewritten, size and
 /// mtime kept) between its first look and the listing of the root.
 const LOSING_ROOT: ImportCheck = ImportCheck { before_listing: Some(drop_root), ..CHECK };
+
+/// Files read, per sequence folder (`seq-…`, the path component every root
+/// of a sequence carries, whatever spelling or canonical form it is read
+/// through).
+static READS: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(Mutex::default);
+
+fn sequence_of(root: &Path) -> String {
+    root.components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .find(|part| part.starts_with("seq-"))
+        .expect("a sequence root")
+}
+
+fn count_read(root: &Path) {
+    *READS.lock().unwrap().entry(sequence_of(root)).or_default() += 1;
+}
+
+fn reads(sequence: &str) -> usize {
+    READS.lock().unwrap().get(sequence).copied().unwrap_or(0)
+}
 
 fn unmounted_of(card: &Path) -> PathBuf {
     card.with_file_name("card (unmounted)")
@@ -74,42 +103,51 @@ fn rewrite_keeping_size_and_mtime(path: &Path) {
     file.set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
 }
 
-// ── Reference model (spec only) ─────────────────────────────────────────────
+// ── Reference model (spec and plan only) ────────────────────────────────────
 
 /// How a preview spells the one source folder `share/card`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Spelling {
-    /// `share/card`.
+    /// `share/card`: preview A, the saved source and import I.
     Real,
-    /// `link-to-share/card`, through a link to the share's parent.
+    /// `link-to-share/card`, through a link to the share's parent: preview B.
     Linked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {
     /// The share drops and the file is rewritten, size and mtime kept: only
-    /// a read of the bytes can tell (R2).
+    /// the bytes or the change time can tell.
     Disconnect,
+    /// The share drops; the bytes stay as they are.
+    Unmount,
+    /// The file is rewritten in place, size and mtime kept; no loss.
+    WriteInPlace,
     Reconnect,
     /// The link spelling stops resolving; the share stays.
     AliasLoss,
     AliasGain,
     /// Read the preview made through this spelling.
     Preview(Spelling),
-    /// Check again on that preview: look, list, hash what is not valid.
+    /// Check again on that preview: look, list, reuse or read each file.
     Probe(Spelling),
-    /// Check again through `Real`; the root goes missing before the listing.
+    /// Check again through `Real`; the root goes missing (the file rewritten)
+    /// before the listing.
     RootLostInListing,
     /// List the saved sources (`share/card` is saved).
     SourceList,
+    /// Read the started import I.
+    ImportView,
+    /// Run I while the share is away (replays only): it interrupts.
+    Run,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum File {
     /// The digest of this version of the file's bytes.
     Digest(u32),
-    /// Held: read again before Start.
-    Held,
+    /// Not hashed: Check again reads it (or confirms it) before Start.
+    NotHashed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,13 +157,34 @@ enum Outcome {
         available: bool,
         file: File,
     },
-    Checked(File),
-    Unavailable,
+    /// Check again: the digest shown, and whether the file was read.
+    Checked {
+        file: File,
+        read: bool,
+    },
+    /// Check again found no folder.
+    Offline,
     /// Any other error: the model has none.
     Failed,
     Listed {
         available: bool,
     },
+    /// I's view: availability, and its file as Start recorded it.
+    ImportShown {
+        available: bool,
+        file: File,
+    },
+    Ran {
+        available: bool,
+    },
+}
+
+/// A preview's digest: the version read and the generation it was read or
+/// last confirmed in.
+#[derive(Clone, Copy, Debug)]
+struct Digest {
+    version: u32,
+    generation: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -133,13 +192,12 @@ struct Model {
     mounted: bool,
     linked: bool,
     version: u32,
-    /// The folder's generation: moves on every observed loss (R3, R4, R6).
+    /// The folder's generation: moves on every observed loss (R3', R6).
     generation: u64,
-    /// The last look, through any spelling, found the folder (R8).
+    /// The last look, through any spelling, found the folder (R8').
     last_present: bool,
-    /// Per preview (`Real`, `Linked`): the version hashed and the generation
-    /// it was read in.
-    digests: [(u32, u64); 2],
+    /// Per preview (A `Real`, B `Linked`), R17.
+    digests: [Digest; 2],
 }
 
 impl Model {
@@ -150,7 +208,7 @@ impl Model {
             version: 0,
             generation: 0,
             last_present: true,
-            digests: [(0, 0); 2],
+            digests: [Digest { version: 0, generation: 0 }; 2],
         }
     }
 
@@ -158,7 +216,7 @@ impl Model {
         self.mounted && (spelling == Spelling::Real || self.linked)
     }
 
-    /// R3/R4: a look through `spelling`.
+    /// R3': a look through `spelling`, by any operation.
     fn look(&mut self, spelling: Spelling) -> bool {
         let present = self.resolves(spelling);
         if !present {
@@ -168,24 +226,31 @@ impl Model {
         present
     }
 
-    /// §3.
-    fn valid(&self, digest: (u32, u64)) -> bool {
-        self.last_present && digest.1 == self.generation
-    }
-
-    fn enabled(&self) -> Vec<Event> {
-        let mut events = vec![
-            if self.mounted { Event::Disconnect } else { Event::Reconnect },
-            if self.linked { Event::AliasLoss } else { Event::AliasGain },
-        ];
-        for spelling in [Spelling::Real, Spelling::Linked] {
-            events.push(Event::Preview(spelling));
-            events.push(Event::Probe(spelling));
+    /// The generator's alphabet. Reading B and the saved-source list stay out
+    /// of it (they are replayed below and ran at depth 5 in r6), so depth 5
+    /// fits a run; neither changed in r7. A look event right after the same
+    /// look event sees the same world and is left out.
+    fn enabled(&self, last: Option<Event>) -> Vec<Event> {
+        let mut events = Vec::new();
+        if self.mounted {
+            events.extend([Event::Disconnect, Event::Unmount, Event::WriteInPlace]);
+        } else {
+            events.push(Event::Reconnect);
         }
+        events.push(if self.linked { Event::AliasLoss } else { Event::AliasGain });
+        events.extend([
+            Event::Preview(Spelling::Real),
+            Event::Probe(Spelling::Real),
+            Event::Probe(Spelling::Linked),
+        ]);
         if self.mounted {
             events.push(Event::RootLostInListing);
         }
-        events.push(Event::SourceList);
+        events.push(Event::ImportView);
+        events.retain(|&event| {
+            Some(event) != last
+                || !matches!(event, Event::Preview(_) | Event::Probe(_) | Event::ImportView)
+        });
         events
     }
 
@@ -193,6 +258,14 @@ impl Model {
         match event {
             Event::Disconnect => {
                 self.mounted = false;
+                self.version += 1;
+                Outcome::Nothing
+            }
+            Event::Unmount => {
+                self.mounted = false;
+                Outcome::Nothing
+            }
+            Event::WriteInPlace => {
                 self.version += 1;
                 Outcome::Nothing
             }
@@ -211,18 +284,20 @@ impl Model {
             Event::Preview(spelling) => {
                 let available = self.look(spelling);
                 let digest = self.digests[spelling as usize];
-                let file = if self.valid(digest) { File::Digest(digest.0) } else { File::Held };
+                let shown = self.last_present && digest.generation == self.generation;
+                let file = if shown { File::Digest(digest.version) } else { File::NotHashed };
                 Outcome::Preview { available, file }
             }
             Event::Probe(spelling) => {
                 if !self.look(spelling) {
-                    return Outcome::Unavailable;
+                    return Outcome::Offline;
                 }
-                let index = spelling as usize;
-                if !self.valid(self.digests[index]) {
-                    self.digests[index] = (self.version, self.generation);
-                }
-                Outcome::Checked(File::Digest(self.digests[index].0))
+                let digest = &mut self.digests[spelling as usize];
+                // R13/R14: the change time tells a changed file from an
+                // unchanged one; this volume keeps it.
+                let read = digest.version != self.version;
+                *digest = Digest { version: self.version, generation: self.generation };
+                Outcome::Checked { file: File::Digest(digest.version), read }
             }
             Event::RootLostInListing => {
                 self.look(Spelling::Real);
@@ -230,9 +305,14 @@ impl Model {
                 self.version += 1;
                 // R6: the failed listing is a look that found no folder.
                 self.look(Spelling::Real);
-                Outcome::Unavailable
+                Outcome::Offline
             }
             Event::SourceList => Outcome::Listed { available: self.look(Spelling::Real) },
+            // R3'': I keeps the digest Start recorded.
+            Event::ImportView => {
+                Outcome::ImportShown { available: self.look(Spelling::Real), file: File::Digest(0) }
+            }
+            Event::Run => Outcome::Ran { available: self.look(Spelling::Real) },
         }
     }
 }
@@ -248,7 +328,7 @@ fn sequences(depth: usize) -> Vec<Vec<Event>> {
     for _ in 0..depth {
         let mut next = Vec::new();
         for (events, state) in done {
-            for event in state.enabled() {
+            for event in state.enabled(events.last().copied()) {
                 let mut longer: Vec<Event> = events.clone();
                 longer.push(event);
                 let mut after = state.clone();
@@ -263,6 +343,22 @@ fn sequences(depth: usize) -> Vec<Vec<Event>> {
 
 // ── The library under the same events ───────────────────────────────────────
 
+/// The Trash an interrupted Copy is given; it never uses it.
+struct NoTrash;
+
+impl OsTrash for NoTrash {
+    fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
+        TrashSupport::Supported
+    }
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
+        Err(format!("{} isn't trashed by a Copy", entry.display()).into())
+    }
+}
+
 /// One library with its locations, shared by the sequences a worker runs one
 /// after another: each sequence gets its own share folder (a new folder
 /// identity) and drops its saved source when it ends.
@@ -270,7 +366,6 @@ struct Bench {
     temp: tempfile::TempDir,
     library: Arc<Library>,
     raw: sqlx::SqliteConnection,
-    next: usize,
 }
 
 impl Bench {
@@ -291,7 +386,7 @@ impl Bench {
         }
         let url = format!("sqlite://{}", catalog.display());
         let raw = sqlx::SqliteConnection::connect(&url).await.unwrap();
-        Self { temp, library, raw, next: 0 }
+        Self { temp, library, raw }
     }
 
     async fn run(&mut self, events: &[Event]) -> Vec<Outcome> {
@@ -308,11 +403,15 @@ impl Bench {
 struct World {
     library: Arc<Library>,
     catalog: PathBuf,
+    sequence: String,
     card: PathBuf,
     share: PathBuf,
     link: PathBuf,
     digests: Vec<String>,
+    /// Previews A (`Real`) and B (`Linked`).
     previews: [Uuid; 2],
+    /// The started import I, through `Real`.
+    import: Uuid,
 }
 
 fn root_error(error: &LibraryError) -> &LibraryError {
@@ -325,8 +424,8 @@ fn root_error(error: &LibraryError) -> &LibraryError {
 impl World {
     async fn new(bench: &mut Bench) -> Self {
         let library = Arc::clone(&bench.library);
-        let base = bench.temp.path().join(format!("seq-{}", bench.next));
-        bench.next += 1;
+        let sequence = format!("seq-{}", Uuid::new_v4());
+        let base = bench.temp.path().join(&sequence);
         let share = base.join("share");
         let card = share.join("card");
         fs::create_dir_all(&card).unwrap();
@@ -345,24 +444,25 @@ impl World {
         let link = base.join("link-to-share");
         std::os::unix::fs::symlink(&share, &link).unwrap();
         let digests = vec![support::digest(&card.join(FILE))];
-        let mut previews = [Uuid::nil(); 2];
-        for spelling in [Spelling::Real, Spelling::Linked] {
-            let path = match spelling {
-                Spelling::Real => card.clone(),
-                Spelling::Linked => link.join("card"),
-            };
-            let made = library
-                .preview_import(
-                    ImportSourceSpec::Folder { path: NativePath::from_path(&path) },
-                    CHECK,
-                )
-                .await
-                .unwrap();
-            previews[spelling as usize] = made.id;
-        }
+        let preview = |path: PathBuf| {
+            let library = Arc::clone(&library);
+            async move {
+                library
+                    .preview_import(
+                        ImportSourceSpec::Folder { path: NativePath::from_path(&path) },
+                        CHECK,
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        let previews = [preview(card.clone()).await.id, preview(link.join("card")).await.id];
+        let made = preview(card.clone()).await;
+        let import =
+            library.start_import(made.id, made.revision, ImportMode::Copy).await.unwrap().id;
         library.save_import_source("card".into(), NativePath::from_path(&card)).await.unwrap();
         let catalog = bench.temp.path().join("catalog.sqlite");
-        Self { library, catalog, card, share, link, digests, previews }
+        Self { library, catalog, sequence, card, share, link, digests, previews, import }
     }
 
     fn file(&self, operation: &ImportOperation) -> File {
@@ -372,7 +472,7 @@ impl World {
             .find(|item| item.relative_path == NativePath::from_path(Path::new(FILE)))
             .expect("the file is in the preview");
         if file.block == Some(ImportBlock::SourceMissing) {
-            return File::Held;
+            return File::NotHashed;
         }
         let digest = file.sha256.as_deref().expect("a shown file has a digest");
         let version =
@@ -380,20 +480,20 @@ impl World {
         File::Digest(u32::try_from(version).unwrap())
     }
 
-    fn checked(&self, result: Result<ImportOperation, LibraryError>) -> Outcome {
-        match result {
-            Ok(operation) => Outcome::Checked(self.file(&operation)),
-            Err(error) if matches!(root_error(&error), LibraryError::SourceUnavailable(_)) => {
-                Outcome::Unavailable
-            }
-            Err(_) => Outcome::Failed,
-        }
-    }
-
     async fn recheck(&self, spelling: Spelling, check: ImportCheck) -> Outcome {
         let id = self.previews[spelling as usize];
         let revision = self.library.catalog().import_record(id).await.unwrap().revision;
-        self.checked(self.library.recheck_import(id, revision, check).await)
+        let before = reads(&self.sequence);
+        match self.library.recheck_import(id, revision, check).await {
+            Ok(operation) => Outcome::Checked {
+                file: self.file(&operation),
+                read: reads(&self.sequence) > before,
+            },
+            Err(error) if matches!(root_error(&error), LibraryError::SourceUnavailable(_)) => {
+                Outcome::Offline
+            }
+            Err(_) => Outcome::Failed,
+        }
     }
 
     async fn apply(&mut self, event: Event) -> Outcome {
@@ -402,6 +502,15 @@ impl World {
                 fs::rename(&self.card, unmounted_of(&self.card)).unwrap();
                 rewrite_keeping_size_and_mtime(&unmounted_of(&self.card).join(FILE));
                 self.digests.push(support::digest(&unmounted_of(&self.card).join(FILE)));
+                Outcome::Nothing
+            }
+            Event::Unmount => {
+                fs::rename(&self.card, unmounted_of(&self.card)).unwrap();
+                Outcome::Nothing
+            }
+            Event::WriteInPlace => {
+                rewrite_keeping_size_and_mtime(&self.card.join(FILE));
+                self.digests.push(support::digest(&self.card.join(FILE)));
                 Outcome::Nothing
             }
             Event::Reconnect => {
@@ -433,6 +542,18 @@ impl World {
             Event::SourceList => {
                 let sources = self.library.import_sources().await.unwrap();
                 Outcome::Listed { available: sources[0].availability == Availability::Available }
+            }
+            Event::ImportView => {
+                let shown = self.library.import_operation(self.import).await.unwrap();
+                Outcome::ImportShown {
+                    available: shown.source_availability == Availability::Available,
+                    file: self.file(&shown),
+                }
+            }
+            Event::Run => {
+                let ran = self.library.run_import(self.import, Arc::new(NoTrash)).await.unwrap();
+                assert_eq!(ran.state, ImportState::Interrupted, "the share is away");
+                Outcome::Ran { available: ran.source_availability == Availability::Available }
             }
         }
     }
@@ -484,13 +605,13 @@ async fn check_depth(depth: usize) {
     assert!(differ.is_empty(), "{} sequences differ from the spec model", differ.len());
 }
 
-/// Every sequence of three events (472) matches the spec model.
+/// Every sequence of three events matches the spec model.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn every_sequence_of_three_events_matches_the_spec_model() {
     check_depth(3).await;
 }
 
-/// Every sequence of five events (26,624; about 36 minutes on a loaded host).
+/// Every sequence of five events (long on a loaded host).
 /// `cargo test -p platevault_core --test import_availability_model -- --ignored`
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "long: the exhaustive depth-5 run"]
@@ -498,7 +619,7 @@ async fn every_sequence_of_five_events_matches_the_spec_model() {
     check_depth(5).await;
 }
 
-// ── Review r5 of #2407, replayed ─────────────────────────────────────────────
+// ── Reviews r5 and r6 of #2407, replayed ────────────────────────────────────
 
 async fn replay(events: &[Event]) -> Vec<Outcome> {
     let expected = model(events);
@@ -506,7 +627,15 @@ async fn replay(events: &[Event]) -> Vec<Outcome> {
     expected
 }
 
-/// Finding 1: a second disconnect seen only through the linked spelling,
+const fn read(version: u32) -> Outcome {
+    Outcome::Checked { file: File::Digest(version), read: true }
+}
+
+const fn reused(version: u32) -> Outcome {
+    Outcome::Checked { file: File::Digest(version), read: false }
+}
+
+/// r5 finding 1: a second disconnect seen only through the linked spelling,
 /// with only the real spelling rechecked after each reconnect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn r5_probe_second_disconnect_through_the_same_alias_rereads() {
@@ -523,17 +652,114 @@ async fn r5_probe_second_disconnect_through_the_same_alias_rereads() {
         Probe(Real),
     ])
     .await;
-    assert_eq!(shown[3], Outcome::Checked(File::Digest(1)));
-    assert_eq!(shown[7], Outcome::Checked(File::Digest(2)), "the second rewrite is read");
+    assert_eq!(shown[3], read(1));
+    assert_eq!(shown[7], read(2), "the second rewrite is read");
 }
 
-/// Finding 3: the root goes missing between the look and the listing.
+/// r6 report limit: finding 1's shortest sequence, 7 events, past depth 5.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r5_probe_alias_loss_then_two_spellings_reread() {
+    use Event::*;
+    use Spelling::*;
+    let shown = replay(&[
+        AliasLoss,
+        Preview(Linked),
+        Probe(Real),
+        Disconnect,
+        Probe(Linked),
+        Reconnect,
+        Probe(Real),
+    ])
+    .await;
+    assert_eq!(shown[6], read(1));
+}
+
+/// r5 finding 3: the root goes missing between the look and the listing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn r5_probe_root_lost_during_listing_is_a_loss() {
     use Event::*;
     let shown = replay(&[RootLostInListing, Reconnect, Probe(Spelling::Real)]).await;
-    assert_eq!(shown[0], Outcome::Unavailable);
-    assert_eq!(shown[2], Outcome::Checked(File::Digest(1)));
+    assert_eq!(shown[0], Outcome::Offline);
+    assert_eq!(shown[2], read(1));
+}
+
+/// r6 finding 1: a started import's view that finds the folder gone records
+/// the loss for preview B, without touching its own items. B then holds its
+/// digest, and its Check again reads the rewritten bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r6_probe_import_view_offline_invalidates_another_preview() {
+    use Event::*;
+    use Spelling::*;
+    let shown =
+        replay(&[Disconnect, ImportView, Reconnect, Preview(Linked), Probe(Linked), ImportView])
+            .await;
+    assert_eq!(shown[1], Outcome::ImportShown { available: false, file: File::Digest(0) });
+    assert_eq!(shown[3], Outcome::Preview { available: true, file: File::NotHashed });
+    assert_eq!(shown[4], read(1));
+    assert_eq!(shown[5], Outcome::ImportShown { available: true, file: File::Digest(0) });
+}
+
+/// R3': a run that finds the share away interrupts and records the loss.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r6_probe_interrupted_run_records_the_loss() {
+    use Event::*;
+    use Spelling::*;
+    let shown = replay(&[Unmount, Run, Reconnect, Preview(Linked), Probe(Linked)]).await;
+    assert_eq!(shown[1], Outcome::Ran { available: false });
+    assert_eq!(shown[3], Outcome::Preview { available: true, file: File::NotHashed });
+    assert_eq!(shown[4], reused(0), "unchanged: confirmed without a read");
+}
+
+/// r6 finding 2 (plan:285): an unchanged finished file is not read again
+/// after an observed unmount and an identical return; a file rewritten while
+/// away (size and mtime kept) is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r6_probe_unchanged_file_is_reused_and_changed_file_reread_after_remount() {
+    use Event::*;
+    use Spelling::*;
+    let same =
+        replay(&[Unmount, Probe(Real), Reconnect, Preview(Real), Probe(Real), Preview(Real)]).await;
+    assert_eq!(same[1], Outcome::Offline);
+    assert_eq!(same[3], Outcome::Preview { available: true, file: File::NotHashed });
+    assert_eq!(same[4], reused(0));
+    assert_eq!(same[5], Outcome::Preview { available: true, file: File::Digest(0) });
+    let changed = replay(&[Disconnect, Probe(Real), Reconnect, Probe(Real)]).await;
+    assert_eq!(changed[3], read(1));
+}
+
+/// R14: a write in place with size and mtime kept and no loss is read on
+/// the next Check again; reading the preview before it still shows the
+/// digest of the last check (S10: reading a preview reads no file).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r6_probe_write_in_place_is_read_on_check_again() {
+    use Event::*;
+    use Spelling::*;
+    let shown = replay(&[WriteInPlace, Preview(Real), Probe(Real), Probe(Linked)]).await;
+    assert_eq!(shown[1], Outcome::Preview { available: true, file: File::Digest(0) });
+    assert_eq!(shown[2], read(1));
+    assert_eq!(shown[3], read(1), "B reads its own digest (R17)");
+}
+
+/// The saved-source list and B's view, outside the generator, still look.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r6_probe_saved_source_list_and_linked_view_record_a_loss() {
+    use Event::*;
+    use Spelling::*;
+    let shown = replay(&[
+        Unmount,
+        SourceList,
+        Reconnect,
+        Preview(Real),
+        AliasLoss,
+        Preview(Linked),
+        AliasGain,
+        Preview(Real),
+        Probe(Real),
+    ])
+    .await;
+    assert_eq!(shown[1], Outcome::Listed { available: false });
+    assert_eq!(shown[3], Outcome::Preview { available: true, file: File::NotHashed });
+    assert_eq!(shown[8], reused(0));
 }
 
 /// Another writer holding the catalog: every catalog write waits.
@@ -553,7 +779,7 @@ impl Busy {
     }
 }
 
-/// Finding 2: reading the preview looks at the share while it is gone, and
+/// r5 finding 2: reading the preview looks at the share while it is gone, and
 /// the rewritten share returns before that look is recorded. Whatever the
 /// view then says, the loss it saw is recorded: the next Check again reads
 /// the bytes there now.
@@ -572,11 +798,11 @@ async fn r5_probe_preview_that_saw_the_share_gone_records_the_loss() {
     let shown = view.await.unwrap().unwrap();
     let file = world.file(&shown);
     if shown.source_availability != Availability::Available {
-        assert_eq!(file, File::Held, "an Offline view holds the digest");
+        assert_eq!(file, File::NotHashed, "an Offline view holds the digest");
     }
     assert_eq!(
         world.recheck(Spelling::Real, CHECK).await,
-        Outcome::Checked(File::Digest(1)),
+        read(1),
         "the loss the view saw is recorded"
     );
 }

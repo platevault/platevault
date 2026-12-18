@@ -99,8 +99,9 @@ struct ModelSource {
 
 impl ModelSource {
     /// A look at the folder: the epoch moves when it is gone or back since
-    /// the last look. A loss nothing looks at moves nothing, so a rewrite
-    /// during it keeps the digest: matching stats are all there is to see.
+    /// the last look. A loss nothing looks at moves nothing, so reading a
+    /// preview keeps showing its digest; a Check again tells a rewrite by the
+    /// change time (this volume keeps one), whatever the epoch (r7 R13, R14).
     fn observe(&mut self) {
         let there = !self.unmounted;
         match self.seen {
@@ -171,9 +172,9 @@ impl ModelSource {
                 }
                 let index = preview as usize;
                 let mut existing = self.previews[index].expect("generated on a preview");
-                if !self.admits(existing.digest.1) {
-                    existing.digest = (self.version, self.epoch);
-                }
+                // r7 R13/R14: the bytes unchanged (by the change time) are
+                // confirmed in this epoch; changed ones are read again.
+                existing.digest = (self.version, self.epoch);
                 existing.revision += 1;
                 self.previews[index] = Some(existing);
                 self.shown(existing)
@@ -185,7 +186,8 @@ impl ModelSource {
                     Some(Seen::Unavailable)
                 } else {
                     match existing {
-                        Some(mut kept) if self.admits(kept.digest.1) => {
+                        Some(mut kept) if kept.digest.0 == self.version => {
+                            kept.digest.1 = self.epoch;
                             kept.revision += 1;
                             self.previews[0] = Some(kept);
                             Some(Seen::Digest(kept.digest.0))
@@ -640,8 +642,9 @@ async fn r3_probe_sibling_preview_rereads_after_a_loss_seen_by_another() {
     assert_eq!(run(&steps).await, expected);
 }
 
-/// The model's control: a loss nothing looked at moves no epoch, so matching
-/// stats keep the digest, on the library as in the model.
+/// The model's control: a loss nothing looked at moves no epoch, so reading
+/// the preview keeps showing the digest (it reads no file), on the library as
+/// in the model. Check again would read the rewrite (r7 R14).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unseen_loss_keeps_the_digest_as_the_model_says() {
     use Op::*;
