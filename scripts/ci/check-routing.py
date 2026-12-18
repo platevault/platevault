@@ -58,7 +58,7 @@ def split_jobs(lines):
 
 
 def needs_of(text):
-    inline = re.search(r"^    needs:\s*(.+)$", text, re.M)
+    inline = re.search(r"^    needs:[ \t]*(.+)$", text, re.M)
     if inline and inline.group(1).strip():
         return re.findall(r"[A-Za-z0-9_-]+", strip_comment(inline.group(1)))
     block = re.search(r"^    needs:\s*\n((?:      - .+\n?)+)", text, re.M)

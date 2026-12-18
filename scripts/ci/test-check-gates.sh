@@ -358,6 +358,10 @@ routing_mutant "guard removed from rust-selection if:, comment kept" rust-select
 # Same on a routed job, with a new comment naming the guard above the `if:`.
 routing_mutant "guard replaced by a comment on rust-tests" rust-tests \
   're.sub(r"(?ms)^(    if: >-\n.*?)!cancelled\(\)", r"    # !cancelled() is not here\n\1true", body, count=1)'
+# A required aggregate with a block-list `needs:` loses `if: always()`: its selector
+# ancestor is several entries deep in the list.
+routing_mutant "always() removed from the integration gate" integration \
+  're.sub(r"(?m)^    if: always\(\)\n", "", body, count=1)'
 # A routed job loses its `if:` altogether.
 routing_mutant "if: removed from a routed job" rust-tests \
   're.sub(r"(?ms)^    if: .*?(?=^    [a-z-]+:)", "", body, count=1)'
