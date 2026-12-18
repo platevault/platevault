@@ -10108,6 +10108,13 @@ export type ProjectGroup = {
 	/**  `None` reads "Framing unknown". */
 	framing: FramingEvidence | null,
 	position: number,
+	/**
+	 *  The Targets of the sessions the group holds, read from its members
+	 *  (PRJ-FR-31, VSEL-AC-17): a framing group belongs to the subject whose
+	 *  sessions anchored it. Empty for a group that holds none, which no
+	 *  new session joins.
+	 */
+	subjectIds: string[],
 };
 
 /**
