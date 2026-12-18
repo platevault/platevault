@@ -777,6 +777,47 @@ pub struct AdoptionOperation {
     pub master: Option<AdoptedMaster>,
 }
 
+/// The review of moving `PlateVault`'s own unregistered copy at an adoption
+/// destination to the OS Trash (CAL-FR-07, STO-FR-04/05). It moves nothing;
+/// confirming echoes `digest`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct OwnCopyTrashReview {
+    /// The adoption operation that left the copy.
+    pub operation_id: Uuid,
+    /// Absolute path of the copy.
+    pub path: NativePath,
+    pub size_bytes: u64,
+    /// The digest the copy holds, which the adoption's review recorded.
+    pub sha256: String,
+    pub support: crate::TrashSupport,
+    pub digest: String,
+}
+
+/// How one Move to Trash of the own copy ended; each attempt records one
+/// (`Catalog::own_copy_trash_attempts`).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum OwnCopyTrashOutcome {
+    /// The copy is in the OS Trash; adoption can be reviewed again.
+    Moved,
+    /// Nothing was moved: a check refused it, or the OS Trash did; the copy
+    /// stayed in place.
+    Refused { reason: crate::ItemReason },
+    /// The move cannot be proven from the copy's path, or was interrupted.
+    Failed { reason: crate::ItemReason },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct OwnCopyTrashReport {
+    pub path: NativePath,
+    pub result: OwnCopyTrashOutcome,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]

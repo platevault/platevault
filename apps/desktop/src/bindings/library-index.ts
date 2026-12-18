@@ -114,6 +114,15 @@ export const commands = {
 	 */
 	librarySession: (sessionId: string) => typedError<LibrarySession_Serialize, ErrorResponse>(__TAURI_INVOKE("library_session", { sessionId })),
 	/**
+	 *  A session's Duplicates review (LIB-FR-22, J38 S11): one group per SHA-256
+	 *  its live frames share with another live copy in a registered location,
+	 *  each with every copy's location. Read-only: no kept copy, no removal.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown session.
+	 */
+	librarySessionDuplicates: (sessionId: string) => typedError<DuplicateCandidate[], ErrorResponse>(__TAURI_INVOKE("library_session_duplicates", { sessionId })),
+	/**
 	 *  Set a session's name and notes (LIB-FR-28): a blank value clears it, and the
 	 *  name then reads as the derived label. Works whichever Project holds the
 	 *  session, a Closed or Archived one included; only a Trashed session is
@@ -1396,10 +1405,33 @@ export const commands = {
 	 *  master, or `failed` with the phase and error and no master.
 	 * 
 	 *  # Errors
-	 *  `Conflict` for a stale or adopted review; `IdentityConflict` for an
-	 *  occupied destination that is not the recorded installed copy.
+	 *  `Conflict` for a stale or adopted review, or one whose operation failed
+	 *  because the source changed (spent: review the current bytes again, naming
+	 *  the leftover copy as its scope); `OwnCopy` for `PlateVault`'s own unregistered
+	 *  copy at the destination (its identity names the adoption operation that
+	 *  left it); `IdentityConflict` for any other occupant of the destination.
 	 */
 	calibrationAdopt: (reviewId: string, expectedRevision: number) => typedError<AdoptionOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_adopt", { reviewId, expectedRevision })),
+	/**
+	 *  The review of moving `PlateVault`'s own unregistered copy at an adoption
+	 *  destination to the OS Trash (CAL-FR-07, STO-FR-04/05), for the adoption
+	 *  operation an `own_copy` refusal names. Moves nothing.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown operation; `InvalidInput` when it left no
+	 *  unregistered copy; `IdentityConflict` when the file at the destination is
+	 *  no longer that copy.
+	 */
+	calibrationReviewOwnCopyTrash: (operationId: string) => typedError<OwnCopyTrashReview, ErrorResponse>(__TAURI_INVOKE("calibration_review_own_copy_trash", { operationId })),
+	/**
+	 *  Move the reviewed own copy to the OS Trash, re-verified first. Adoption is
+	 *  reviewed again afterwards; the copy is never reused or registered.
+	 * 
+	 *  # Errors
+	 *  `Conflict` when the review moved since; the errors of
+	 *  `calibration_review_own_copy_trash`.
+	 */
+	calibrationTrashOwnCopy: (operationId: string, digest: string) => typedError<OwnCopyTrashReport, ErrorResponse>(__TAURI_INVOKE("calibration_trash_own_copy", { operationId, digest })),
 	/**
 	 *  Durable adoption operations, including `interrupted` ones after restart.
 	 * 
@@ -1432,9 +1464,11 @@ export const commands = {
 	 *  `NotFound` for an unknown session; `Conflict` (with successors for a
 	 *  superseded session) for another generation than `expected_generation`;
 	 *  `InvalidInput` for an input of another kind or one a hard check refuses;
-	 *  `SourceUnavailable` when a frame to hash can't be read.
+	 *  `SourceUnavailable` when a frame to hash can't be read; `Conflict` when
+	 *  the input's cautions are no longer `cautions`, the ones the user reviewed,
+	 *  so the old pin stays.
 	 */
-	calibrationReassign: (sessionId: string, kind: InputKind, input: InputRef, expectedGeneration: number) => typedError<SessionCalibration_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_reassign", { sessionId, kind, input, expectedGeneration })),
+	calibrationReassign: (sessionId: string, kind: InputKind, input: InputRef, expectedGeneration: number, cautions: MatchCaution[]) => typedError<SessionCalibration_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_reassign", { sessionId, kind, input, expectedGeneration, cautions })),
 	/**
 	 *  Confirm the session's `kind` suggestion at the calibration generation the
 	 *  user saw: it is pinned as the user confirmed it.
@@ -1478,6 +1512,16 @@ export const commands = {
 	 *  `PersistenceFailure` for an unreadable or corrupt catalog.
 	 */
 	calibrationBetterMatches: () => typedError<BetterMatch_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_better_matches")),
+	/**
+	 *  Every input matching offers one kind of a light session, best first, with
+	 *  its evaluation and cautions (CAL-FR-05): what Reassign offers, the top one
+	 *  included. Read-only; no pin changes.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown session; `InvalidInput` for one that is not a
+	 *  light session; `PersistenceFailure` for an unreadable catalog.
+	 */
+	calibrationCandidates: (sessionId: string, kind: InputKind) => typedError<MatchOffer_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_candidates", { sessionId, kind })),
 	/**
 	 *  Restore a hidden master: sessions still waiting are matched again; no pin
 	 *  or No choice changes.
@@ -1567,6 +1611,22 @@ export const commands = {
 	 *  catalog. A frame that cannot be measured is a row, not an error.
 	 */
 	suggestFrameType: (sessionId: string) => typedError<SessionFrameSuggestions, ErrorResponse>(__TAURI_INVOKE("suggest_frame_type", { sessionId })),
+	/**
+	 *  Record the frame types the user accepted for frames of `session_id` (spec
+	 *  053 FR-007, FR-009, FR-010): each chosen frame gets the type it is
+	 *  suggested as, re-measured now, with source `heuristic_suggestion` and the
+	 *  suggestion's confidence. A frame that already records a type is replaced
+	 *  only for a choice with `replaceRecorded`. The type regroups the frames like
+	 *  a metadata correction; the files are not written, and every choice is
+	 *  applied or none.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown session; `InvalidInput` for no choices, a frame
+	 *  outside the session, a type the measurement does not propose, a recorded
+	 *  type replaced without `replaceRecorded`, or a regroup that replaces a
+	 *  session an open Project holds; `Conflict` for stale `expected`.
+	 */
+	applyFrameTypeSuggestion: (sessionId: string, expected: ExpectedAsset_Deserialize[], choices: FrameTypeChoice[]) => typedError<ConfirmedCorrection_Serialize, ErrorResponse>(__TAURI_INVOKE("apply_frame_type_suggestion", { sessionId, expected, choices })),
 	/**
 	 *  Every handoff profile by name.
 	 * 
@@ -2702,6 +2762,8 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
 "refusal" | 
 /**  A save that did not commit. */
 "failed_save" | 
+/**  A confirmed metadata correction that regrouped sessions (LIB-FR-12). */
+"regroup" | 
 /**
  *  The kept-View links of one Closed or Archived Project that an archive
  *  repointed to its verified copies (STO-FR-06).
@@ -2709,6 +2771,25 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
 "view_repoint" | 
 /**  A settings save that committed a changed value. */
 "settings_edit";
+
+/**
+ *  The sessions a confirmed regroup replaced, the sessions that stand in for
+ *  them, and the frames whose capture key or framing moved them (LIB-FR-12).
+ */
+export type ActivityLineage = {
+	predecessors: string[],
+	successors: string[],
+	movedAssets: string[],
+	/**  The moved frames grouped by the session they left and the one they joined. */
+	moves?: ActivityMove[],
+};
+
+/**  Frames that one regroup moved from one session to another. */
+export type ActivityMove = {
+	from: string,
+	to: string,
+	assets: string[],
+};
 
 export type ActivityOperation = {
 	id: string,
@@ -2722,6 +2803,7 @@ export type ActivityOperation = {
 	action: string | null,
 	subject: ActivitySubject | null,
 	retry: ActivityRetry | null,
+	lineage: ActivityLineage | null,
 	change: ActivityChange | null,
 	actor: ActivityActor | null,
 };
@@ -3193,6 +3275,12 @@ export type ApplyPreview_Deserialize = {
 	 *  field, worked out as Apply reports them. Absent when there are none.
 	 */
 	corrected?: CorrectedValue_Deserialize[],
+	/**
+	 *  Each held, included capture the build can't place, so Apply refuses
+	 *  and nothing is dropped silently (VSEL-FR-09, VSEL-FR-15). Absent when
+	 *  there are none.
+	 */
+	unresolved?: UnresolvedInput[],
 };
 
 /**  The Apply sheet's backend part, read-only. */
@@ -3253,6 +3341,12 @@ export type ApplyPreview_Serialize = {
 	 *  field, worked out as Apply reports them. Absent when there are none.
 	 */
 	corrected?: CorrectedValue_Serialize[],
+	/**
+	 *  Each held, included capture the build can't place, so Apply refuses
+	 *  and nothing is dropped silently (VSEL-FR-09, VSEL-FR-15). Absent when
+	 *  there are none.
+	 */
+	unresolved?: UnresolvedInput[],
 };
 
 /**  Where an unsettled Apply stands, as its journal records it. */
@@ -5343,6 +5437,27 @@ export type DisplayName = {
 export type Drift = "matches" | "differs" | "unknown";
 
 /**
+ *  Live copies sharing one SHA-256 (D16). A candidate is shown only: it
+ *  carries no approval and no operation.
+ */
+export type DuplicateCandidate = {
+	sha256: string,
+	sizeBytes: number,
+	copies: DuplicateCopy[],
+};
+
+/**  One live physical copy that shares its SHA-256 with another live copy. */
+export type DuplicateCopy = {
+	sha256: string,
+	assetId: string,
+	locationId: string,
+	/**  The copy's path below its location's root. */
+	relativePath: NativePathWire,
+	sizeBytes: number,
+	availability: Availability,
+};
+
+/**
  *  Duplicate…: the new Project's name and what the user kept ticked
  *  (PRJ-FR-30). Subjects and rigs always come along; sessions bring their
  *  groups and overrides; nothing links back to the original.
@@ -5972,7 +6087,13 @@ disagreesWithImagetyp: boolean } |
 /**  One frame of a session with its recorded `IMAGETYP` and its suggestion. */
 export type FrameSuggestionRow = {
 	assetId: string,
+	/**  The header's `IMAGETYP`, as the file records it. */
 	imagetyp: RecordedImageType,
+	/**
+	 *  The type the catalog records now, a correction overlaid on the header:
+	 *  what an Accept replaces.
+	 */
+	recorded: RecordedImageType,
 	suggestion: FrameSuggestion,
 };
 
@@ -6010,6 +6131,15 @@ export type FrameThumbnail_Serialize = {
 	fingerprint: ObservationFingerprint_Serialize,
 	image: PreviewTile,
 	decodedAt: string,
+};
+
+/**  The user's explicit accept of one frame's suggested type (FR-007). */
+export type FrameTypeChoice = {
+	assetId: string,
+	/**  One of the types the frame's suggestion proposes. */
+	frameType: SuggestedFrameType,
+	/**  The user knowingly replaces the type the frame already records (FR-007). */
+	replaceRecorded: boolean,
 };
 
 /**
@@ -7783,7 +7913,12 @@ export type LibraryErrorCode = "invalid_input" | "not_found" | "conflict" | "ide
  *  The Project's profile isn't evidenced read-only, so Symlinks is
  *  refused and Copies offered.
  */
-"input_write_risk";
+"input_write_risk" | 
+/**
+ *  Adoption met `PlateVault`'s own unregistered copy at the destination; a
+ *  reviewed Move to Trash for that copy is offered.
+ */
+"own_copy";
 
 /**  The library's stored criteria at their revision. */
 export type LibraryPlanCriteria = {
@@ -8725,6 +8860,43 @@ export type OutputState =
 /**  Its folder couldn't be read: unknown, never removed. */
 "unreadable";
 
+/**
+ *  How one Move to Trash of the own copy ended; each attempt records one
+ *  (`Catalog::own_copy_trash_attempts`).
+ */
+export type OwnCopyTrashOutcome = 
+/**  The copy is in the OS Trash; adoption can be reviewed again. */
+{ outcome: "moved" } | 
+/**
+ *  Nothing was moved: a check refused it, or the OS Trash did; the copy
+ *  stayed in place.
+ */
+{ outcome: "refused"; reason: ItemReason } | 
+/**  The move cannot be proven from the copy's path, or was interrupted. */
+{ outcome: "failed"; reason: ItemReason };
+
+export type OwnCopyTrashReport = {
+	path: NativePathWire,
+	result: OwnCopyTrashOutcome,
+};
+
+/**
+ *  The review of moving `PlateVault`'s own unregistered copy at an adoption
+ *  destination to the OS Trash (CAL-FR-07, STO-FR-04/05). It moves nothing;
+ *  confirming echoes `digest`.
+ */
+export type OwnCopyTrashReview = {
+	/**  The adoption operation that left the copy. */
+	operationId: string,
+	/**  Absolute path of the copy. */
+	path: NativePathWire,
+	sizeBytes: number,
+	/**  The digest the copy holds, which the adoption's review recorded. */
+	sha256: string,
+	support: TrashSupport,
+	digest: string,
+};
+
 /**  A mosaic panel group, by its framing, with its own goals' gaps. */
 export type PanelGaps = {
 	groupId: string,
@@ -8967,26 +9139,36 @@ export type PinState = PinState_Serialize | PinState_Deserialize;
 /**  One kind's calibration state on a session. */
 export type PinState_Deserialize = 
 /**  Not found, or waiting for calibration to arrive. */
-({ state: "unresolved" }) & { origin?: never; target?: never } | 
+({ state: "unresolved" }) & { cautions?: never; origin?: never; target?: never } | 
 /**
  *  Outside the window, warned or unknown: shown with its evidence until
  *  the user confirms it. Never settled.
  */
-({ state: "suggested"; target: PinTarget_Deserialize }) & { origin?: never } | { state: "pinned"; target: PinTarget_Deserialize; origin: PinOrigin } | 
+({ state: "suggested"; target: PinTarget_Deserialize; 
+/**
+ *  Why matching did not pin it, as offered (CAL-AC-26). Empty on a
+ *  suggestion recorded before cautions were kept.
+ */
+cautions?: MatchCaution[] }) & { origin?: never } | ({ state: "pinned"; target: PinTarget_Deserialize; origin: PinOrigin }) & { cautions?: never } | 
 /**  No darks, No flats or No bias. */
-({ state: "declined"; origin: DeclineOrigin }) & { target?: never };
+({ state: "declined"; origin: DeclineOrigin }) & { cautions?: never; target?: never };
 
 /**  One kind's calibration state on a session. */
 export type PinState_Serialize = 
 /**  Not found, or waiting for calibration to arrive. */
-({ state: "unresolved" }) & { origin?: never; target?: never } | 
+({ state: "unresolved" }) & { cautions?: never; origin?: never; target?: never } | 
 /**
  *  Outside the window, warned or unknown: shown with its evidence until
  *  the user confirms it. Never settled.
  */
-({ state: "suggested"; target: PinTarget_Serialize }) & { origin?: never } | { state: "pinned"; target: PinTarget_Serialize; origin: PinOrigin } | 
+({ state: "suggested"; target: PinTarget_Serialize; 
+/**
+ *  Why matching did not pin it, as offered (CAL-AC-26). Empty on a
+ *  suggestion recorded before cautions were kept.
+ */
+cautions: MatchCaution[] }) & { origin?: never } | ({ state: "pinned"; target: PinTarget_Serialize; origin: PinOrigin }) & { cautions?: never } | 
 /**  No darks, No flats or No bias. */
-({ state: "declined"; origin: DeclineOrigin }) & { target?: never };
+({ state: "declined"; origin: DeclineOrigin }) & { cautions?: never; target?: never };
 
 /**
  *  What a pin or a suggestion names: a raw set or a master version, the
@@ -10492,9 +10674,10 @@ export type RecordedAssociation = {
 };
 
 /**
- *  The `IMAGETYP` a frame's header records, as the shared normalization table
- *  reads it: what the user would call unknown, unmapped or labeled (FR-001).
- *  A catalog correction never changes it.
+ *  The `IMAGETYP` a frame records, as the shared normalization table reads
+ *  it: what the user would call unknown, unmapped or labeled (FR-001). On
+ *  `FrameSuggestionRow::imagetyp` it is the header's, which a catalog
+ *  correction never changes.
  */
 export type RecordedImageType = { kind: "absent" } | { kind: "blank" } | 
 /**  A normalized type: `light`, `dark`, `bias` or `flat`. */
@@ -13344,6 +13527,30 @@ export type UnmetGoal = {
 	progress: GoalProgress,
 	stillNeeded: GoalShortfall,
 };
+
+/**
+ *  A held, included capture the build can't place, with the last path of its
+ *  copy (VSEL-FR-09, VSEL-FR-15).
+ */
+export type UnresolvedInput = {
+	sessionId: string,
+	captureKey: string,
+	path: NativePathWire,
+	reason: UnresolvedReason,
+};
+
+/**  Why a held, included capture can't be placed (VSEL-FR-09, VSEL-FR-15). */
+export type UnresolvedReason = 
+/**  Its copy is on a location that is offline now. */
+"offline" | 
+/**  Its copy is gone from its location. */
+"missing" | 
+/**  Its copy is there but can't be read. */
+"unreadable" | 
+/**  Every copy of it is retired. */
+"retired" | 
+/**  Every copy of it is in the Trash. */
+"trashed";
 
 /**  A candidate session of an open Project with Unreviewed frames in it. */
 export type UnreviewedSession = {

@@ -7,4 +7,6 @@ pub mod matching_settings;
 pub mod mosaics;
 pub mod panels;
 pub mod project_membership;
+pub mod proposal_reads;
+pub mod proposal_writes;
 pub mod proposals;

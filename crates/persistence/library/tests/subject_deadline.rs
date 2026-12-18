@@ -182,6 +182,9 @@ async fn an_upgrade_from_version_36_keeps_every_row_and_value() {
          updated_at TEXT NOT NULL) STRICT; \
          CREATE TABLE night_plan_targets (night TEXT NOT NULL, target_id TEXT NOT NULL, \
          position INTEGER NOT NULL, PRIMARY KEY (night, target_id)) STRICT; \
+         ALTER TABLE corrections DROP COLUMN confidence; \
+         ALTER TABLE corrections DROP COLUMN source; \
+         ALTER TABLE adoption_reviews DROP COLUMN spent_at; \
          UPDATE catalog_meta SET value = 36 WHERE key = 'schema_version'",
     )
     .execute(&mut conn)

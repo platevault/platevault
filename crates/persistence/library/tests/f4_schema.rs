@@ -478,7 +478,7 @@ async fn pin_scanned_flat(f4: &F4) -> (platevault_model::Location, std::path::Pa
     let generation =
         catalog.session_calibration(session, DiskProbe).await.unwrap().calibration.generation;
     catalog
-        .reassign_calibration(session, InputKind::Flat, input, generation, &rules, DiskProbe)
+        .reassign_calibration(session, InputKind::Flat, input, generation, None, &rules, DiskProbe)
         .await
         .unwrap();
     (flats, root)
@@ -887,6 +887,7 @@ async fn a_restored_pin_read_from_another_drive_keeps_no_digest() {
             InputKind::Flat,
             input,
             generation,
+            None,
             &rules,
             recorded_drive.clone(),
         )
@@ -1109,6 +1110,10 @@ async fn an_upgraded_version_32_suggestion_without_a_footprint_never_admits() {
          updated_at TEXT NOT NULL) STRICT; \
          CREATE TABLE night_plan_targets (night TEXT NOT NULL, target_id TEXT NOT NULL, \
          position INTEGER NOT NULL, PRIMARY KEY (night, target_id)) STRICT; \
+         ALTER TABLE corrections DROP COLUMN confidence; \
+         ALTER TABLE corrections DROP COLUMN source; \
+         ALTER TABLE adoption_reviews DROP COLUMN spent_at; \
+         DROP TABLE own_copy_trash_attempts; \
          UPDATE catalog_meta SET value = 32 WHERE key = 'schema_version'",
     )
     .execute(&mut f4.conn)

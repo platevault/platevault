@@ -1,6 +1,6 @@
 -- Copyright (C) 2024-2026 Sjors Robroek
 -- SPDX-License-Identifier: AGPL-3.0-only
--- A version 37 catalog, as main created it at 4efbbe3ad: the schema modules of
+-- A version 37 catalog, as main created it at b9454b202: the schema modules of
 -- crates/persistence/library/src/lib.rs at that commit, joined in SCHEMA order.
 -- Generated, never edited: tests/support upgrades from it.
 
@@ -41,10 +41,10 @@ CREATE TABLE IF NOT EXISTS locations (
     -- location's share is unmounted it reads Offline, never Missing (LIB-FR-19).
     volume_kind TEXT NOT NULL CHECK (volume_kind IN ('local', 'removable', 'network')),
     -- When the location's unfinished rehash of decided assets (D19) began; NULL
-    -- once a scan reached its end over the whole location, or over a subtree
-    -- with no asset left pending. Until then every scan resumes that rehash,
-    -- even with no asset left pending: what it completed since then is kept and
-    -- only the remaining files are hashed (LIB-FR-19).
+    -- once a scan of the whole location reached its end. A scan that finds an
+    -- asset still verification pending under an unfinished run resumes that
+    -- rehash: what it completed since then is kept and only the remaining files
+    -- are hashed (LIB-FR-19).
     rehash_started_at TEXT,
     created_at TEXT NOT NULL
 ) STRICT;
@@ -1369,9 +1369,7 @@ INSERT OR IGNORE INTO import_transfers (storage_op_id, op_id)
 -- after, as JSON text). A save that left the value as it was has no row.
 -- A catalog made before `settings_edit` existed is rebuilt on open
 -- (`activity_records_upgrade`), keeping its rows and carrying in each edit an
--- older `settings_edits` table held. A table made before `actor` existed is
--- rebuilt the same way, each row recorded as the user's: every writer was a
--- command the user ran.
+-- older `settings_edits` table held.
 
 CREATE TABLE IF NOT EXISTS activity_records (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1387,8 +1385,6 @@ CREATE TABLE IF NOT EXISTS activity_records (
     recorded_at TEXT NOT NULL,
     before_value TEXT,
     after_value TEXT,
-    -- Who performed it (FR-133).
-    actor TEXT NOT NULL CHECK (actor IN ('user', 'system')),
     CHECK ((retry_command IS NULL) = (retry_payload IS NULL)),
     CHECK ((kind = 'settings_edit') = (before_value IS NOT NULL AND after_value IS NOT NULL)),
     CHECK ((before_value IS NULL) = (after_value IS NULL)),
@@ -2042,20 +2038,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS view_manifests_one_installed
 CREATE UNIQUE INDEX IF NOT EXISTS view_manifests_one_previous
     ON view_manifests (project_id) WHERE state = 'previous';
 
--- What Open found changed in a generation's View since Apply (`ViewDrift`
--- JSON), until a later Open finds the bytes back and deletes it (PREP-FR-10).
--- A new Apply installs a new generation, which has no row, and a removed
--- generation takes its row with it.
-CREATE TABLE IF NOT EXISTS view_drift (
-    project_id TEXT NOT NULL,
-    generation INTEGER NOT NULL,
-    drift TEXT NOT NULL,
-    recorded_at TEXT NOT NULL,
-    PRIMARY KEY (project_id, generation),
-    FOREIGN KEY (project_id, generation)
-        REFERENCES view_manifests (project_id, generation) ON DELETE CASCADE
-) STRICT;
-
 CREATE TRIGGER IF NOT EXISTS view_manifests_built_by_apply
 BEFORE INSERT ON view_manifests
 WHEN NEW.state <> 'building' OR NOT EXISTS (
@@ -2201,10 +2183,8 @@ BEGIN SELECT RAISE(ABORT, 'a Closed Project is locked'); END;
 -- the `ApplyStop` JSON of a Failed or Canceled Apply, one of its codes with
 -- its count, and is `canceled` exactly when the outcome is. While Apply
 -- waits for a tool to release a file in View (PREP-FR-18), still
--- `build_verified`, `waiting_held` is the JSON of the folder a tool holds
--- (`held`, a `NativePath`) and the application holding it (`holder`, or null;
--- a bare `NativePath` from before it was recorded names none) and
--- `waiting_since` when the wait began; the write that moves
+-- `build_verified`, `waiting_held` is the `NativePath` JSON of the folder a
+-- tool holds and `waiting_since` when the wait began; the write that moves
 -- the phase on clears both. `report` is the `ApplyReport` JSON it settled
 -- with, written by the same write that settles it.
 CREATE TABLE IF NOT EXISTS apply_operations (
@@ -2609,17 +2589,9 @@ CREATE INDEX IF NOT EXISTS archive_moves_project_operation
 CREATE INDEX IF NOT EXISTS archive_moves_in_flight
     ON archive_moves (from_location_id) WHERE repointed_at IS NOT NULL AND outcome IS NULL;
 
--- A move settles once, except that a retry (STO-FR-08) reopens a blocked or
--- source-retained one: its outcome and reason clear and nothing else changes
--- (`Catalog::reopen_archive_move`). Recreated on every open, so an existing
--- catalog takes the retry rule without a schema version.
-DROP TRIGGER IF EXISTS archive_moves_settle_once;
-CREATE TRIGGER archive_moves_settle_once
+CREATE TRIGGER IF NOT EXISTS archive_moves_settle_once
 BEFORE UPDATE ON archive_moves
-WHEN (OLD.outcome IS NOT NULL AND NOT (
-        OLD.outcome IN ('blocked', 'source_retained')
-        AND NEW.outcome IS NULL AND NEW.reason IS NULL
-    ))
+WHEN OLD.outcome IS NOT NULL
     OR NEW.storage_operation_id IS NOT OLD.storage_operation_id OR NEW.seq IS NOT OLD.seq
     OR NEW.asset_id IS NOT OLD.asset_id OR NEW.to_path IS NOT OLD.to_path
     OR (OLD.repointed_at IS NOT NULL AND NEW.repointed_at IS NOT OLD.repointed_at)
@@ -2637,20 +2609,6 @@ CREATE TABLE IF NOT EXISTS archive_move_settlements (
     refused TEXT CHECK (refused IN ('file', 'unverified_copy', 'view_link', 'archive_folder')),
     settled_at TEXT NOT NULL,
     PRIMARY KEY (storage_operation_id, seq),
-    FOREIGN KEY (storage_operation_id, seq) REFERENCES archive_moves (storage_operation_id, seq)
-) STRICT;
-
--- The kept-View link a move was refused at (`ArchiveRefused::ViewLink`): the
--- link a final no-follow check found changed since its repoint, so progress
--- shows that reference as blocked, not as the completed repoint it once was.
--- Written with the move's settlement and removed when a retry reopens it.
-CREATE TABLE IF NOT EXISTS archive_move_refused_links (
-    storage_operation_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    project_id TEXT NOT NULL,
-    generation INTEGER NOT NULL,
-    entry_seq INTEGER NOT NULL,
-    PRIMARY KEY (storage_operation_id, seq, project_id, generation, entry_seq),
     FOREIGN KEY (storage_operation_id, seq) REFERENCES archive_moves (storage_operation_id, seq)
 ) STRICT;
 
