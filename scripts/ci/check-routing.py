@@ -12,6 +12,8 @@ when the file is clean. Rules:
 * a job with a runner selector anywhere upstream has a status function (`!cancelled()`
   or `always()`) in its job-level `if:`, because Actions skips a job without one when
   an ancestor failed or was skipped;
+* each selector's `if:` runs it on every event the routing contract names (merge queue
+  included);
 * `integration` and `ui-e2e-gate` never read or need a selector.
 
 The `if:` is read from the job's own `if:` key (via gate-if-eval.job_conditions), not
@@ -36,7 +38,7 @@ STATUS_FN = re.compile(r"(?<![\w.])(?:!\s*cancelled\(\)|always\(\))")
 
 def strip_comment(expr):
     """Drop a trailing ` # comment` when the text before it has balanced quotes."""
-    for m in re.finditer(r"\s#", expr):
+    for m in re.finditer(r"(?:^|\s)#", expr):
         if expr[: m.start()].count("'") % 2 == 0 and expr[: m.start()].count('"') % 2 == 0:
             return expr[: m.start()]
     return expr
@@ -58,12 +60,56 @@ def split_jobs(lines):
     return jobs
 
 
+def job_key(text, key):
+    """Return the value of a job-level key as one string, comments removed.
+
+    Handles an inline value, a folded or literal block scalar and a block list.
+    Returns None when the job has no such key.
+    """
+    lines = text.split("\n")
+    for idx, line in enumerate(lines):
+        m = re.match(r"^    %s:[ \t]*(.*)$" % re.escape(key), line)
+        if not m:
+            continue
+        inline = strip_comment(m.group(1)).strip()
+        if inline and inline not in (">-", ">", "|", "|-"):
+            return inline
+        parts = []
+        for nxt in lines[idx + 1:]:
+            if nxt.strip() and not nxt.startswith("      "):
+                break
+            part = strip_comment(nxt.strip()).strip()
+            if part:
+                parts.append(part)
+        return " ".join(parts)
+    return None
+
+
 def needs_of(text):
-    inline = re.search(r"^    needs:[ \t]*(.+)$", text, re.M)
-    if inline and inline.group(1).strip():
-        return re.findall(r"[A-Za-z0-9_-]+", strip_comment(inline.group(1)))
-    block = re.search(r"^    needs:\s*\n((?:      - .+\n?)+)", text, re.M)
-    return re.findall(r"- ([A-Za-z0-9_-]+)", block.group(1)) if block else []
+    value = job_key(text, "needs")
+    return re.findall(r"[A-Za-z0-9_-]+", value) if value else []
+
+
+# What each selector's `if:` must evaluate to per event (a non-draft pull request).
+# Routing applies on every event, the merge queue included; the heavy shards do not
+# run on pull requests at all, so their selector has nothing to select there.
+SELECTOR_EVENTS = {
+    "select-runner-light": {"pull_request": True, "push": True, "merge_group": True},
+    "select-runner-heavy": {"pull_request": False, "push": True, "merge_group": True},
+}
+
+
+def eval_selector_if(expr, event):
+    py = expr.strip()
+    if py.startswith("${{") and py.endswith("}}"):
+        py = py[3:-2].strip()
+    py = py.replace("!github.event.pull_request.draft", "True")
+    py = re.sub(r"github\.event_name", repr(event), py)
+    py = py.replace("&&", " and ").replace("||", " or ")
+    py = re.sub(r"(?<![=!<>])!(?!=)", " not ", py)
+    if re.search(r"[A-Za-z_][\w.]*", re.sub(r"'[^']*'|\band\b|\bor\b|\bnot\b|\bTrue\b", "", py)):
+        raise ValueError("unsupported expression: %s" % expr)
+    return bool(eval(py, {"__builtins__": {}}, {}))  # noqa: S307 - input is the repo's own workflow
 
 
 def check(path):
@@ -97,15 +143,26 @@ def check(path):
                 bad.append("%s reads %s but does not need it" % (name, sel))
             if not guarded(name):
                 bad.append("%s reads %s without !cancelled() in its if:" % (name, sel))
-            runs_on = re.search(r"^    runs-on:[ \t]*(.+)$", text, re.M)
             default = re.search(r"needs\.%s\.outputs\.runs-on \|\| '\"([^\"]+)\"'" % sel,
-                                runs_on.group(1) if runs_on else "")
+                                job_key(text, "runs-on") or "")
             if not default or default.group(1) != HOSTED_DEFAULT:
                 bad.append("%s runs-on has no %s default for %s" % (name, HOSTED_DEFAULT, sel))
         if name in ("integration", "ui-e2e-gate") and re.search(r"select-runner", text):
             bad.append("%s needs a selector job" % name)
         if any(dep.startswith("select-runner-") for dep in upstream(name)) and not guarded(name):
             bad.append("%s has a runner selector upstream but no !cancelled() in its if:" % name)
+    for sel, want in SELECTOR_EVENTS.items():
+        if sel not in texts:
+            continue
+        for event, expect in want.items():
+            expr = conds.get(sel)
+            try:
+                got = True if expr is None else eval_selector_if(expr, event)
+            except (ValueError, SyntaxError) as exc:
+                bad.append("%s: %s" % (sel, exc))
+                break
+            if got != expect:
+                bad.append("%s if: is %s on %s, want %s" % (sel, got, event, expect))
     return sorted(set(bad))
 
 
