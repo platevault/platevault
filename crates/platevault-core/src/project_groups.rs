@@ -29,7 +29,7 @@ use crate::grouping::framing_offset;
 use crate::layout::{folder_token, group_folder, name_key};
 use crate::{
     AdmissionBasis, FramingEvidence, FramingMargins, GroupKeywords, GroupName, GroupOrigin,
-    LibraryError, OpticsSignature, ProjectDesired, ProjectGroup, SessionPlacement,
+    LibraryError, OpticsSignature, ProjectDesired, ProjectGroup, Revision, SessionPlacement,
 };
 use targeting::matching::PANEL_OVERLAP_TOLERANCE_PERCENT;
 
@@ -47,6 +47,8 @@ pub struct SessionToPlace {
     pub framing: Option<FramingEvidence>,
     /// The basis the user reviewed, carried to the add.
     pub expected: Option<AdmissionBasis>,
+    /// The decision revision the user saw, carried to the add.
+    pub decision_revision: Option<Revision>,
     /// The Target the user saw the session on, carried to the add.
     pub target_id: Uuid,
 }
@@ -142,6 +144,7 @@ pub fn place_sessions(
             group_id,
             placement,
             expected: session.expected,
+            decision_revision: session.decision_revision,
             target_id: session.target_id,
         });
     }

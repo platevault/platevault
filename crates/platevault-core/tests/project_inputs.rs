@@ -47,7 +47,12 @@ async fn add_to(
     let mut adds = Vec::new();
     for id in sessions {
         let target_id = world.library.catalog().session_current_target(*id).await.unwrap().unwrap();
-        adds.push(SessionToAdd { session_id: *id, expected: None, target_id });
+        adds.push(SessionToAdd {
+            session_id: *id,
+            expected: None,
+            decision_revision: None,
+            target_id,
+        });
     }
     world.library.add_project_sessions(project, revision, &adds, None).await
 }
@@ -328,6 +333,7 @@ async fn a_stale_basis_or_revision_is_a_conflict() {
     let adds = [SessionToAdd {
         session_id: session.id,
         expected: Some(stale),
+        decision_revision: None,
         target_id: world
             .library
             .catalog()
@@ -342,6 +348,7 @@ async fn a_stale_basis_or_revision_is_a_conflict() {
     let adds = [SessionToAdd {
         session_id: session.id,
         expected: None,
+        decision_revision: None,
         target_id: world
             .library
             .catalog()
@@ -454,6 +461,7 @@ fn to_place(
         optics,
         framing,
         expected: None,
+        decision_revision: None,
         target_id: Uuid::nil(),
     }
 }

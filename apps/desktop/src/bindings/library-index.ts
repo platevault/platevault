@@ -12121,11 +12121,14 @@ export type SessionSummary = {
 /**
  *  One session to add, at the admission basis the user saw (`None` takes
  *  the current one), on the Target the user saw it on: the add refuses it
- *  with `StalePrefill` when the session's current Target is another.
+ *  with `StalePrefill` when the session's current Target is another. When
+ *  `decision_revision` is given, the add refuses the whole batch with
+ *  `Conflict` if a decision has changed the session since (PRJ-FR-08).
  */
 export type SessionToAdd = {
 	sessionId: string,
 	expected?: AdmissionBasis | null,
+	decisionRevision?: number | null,
 	targetId: string,
 };
 

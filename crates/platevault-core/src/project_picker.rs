@@ -97,6 +97,7 @@ fn row(
             optics,
             framing,
             expected: None,
+            decision_revision: None,
             target_id: candidate.target_id,
         }],
         margins,

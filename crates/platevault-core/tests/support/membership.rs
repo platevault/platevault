@@ -55,6 +55,7 @@ pub async fn hold(library: &Library, project: Uuid, session: Uuid) -> ProjectDes
     let adds = [SessionToAdd {
         session_id: session,
         expected: None,
+        decision_revision: None,
         target_id: library.catalog().session_current_target(session).await.unwrap().unwrap(),
     }];
     library.add_project_sessions(project, revision, &adds, None).await.unwrap()

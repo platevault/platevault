@@ -137,6 +137,7 @@ async fn other_project(world: &World, name: &str, light: &str) -> World {
     let adds = [SessionToAdd {
         session_id: session,
         expected: None,
+        decision_revision: None,
         target_id: catalog.session_current_target(session).await.unwrap().unwrap(),
     }];
     world.library.add_project_sessions(other.id, expected, &adds, None).await.unwrap();
@@ -243,6 +244,7 @@ async fn rejected_frames_in_an_open_view_are_refused_and_a_closed_kept_view_is_o
     let adds = [SessionToAdd {
         session_id: oiii.id,
         expected: None,
+        decision_revision: None,
         target_id: world.catalog().session_current_target(oiii.id).await.unwrap().unwrap(),
     }];
     world.library.add_project_sessions(world.project, expected, &adds, None).await.unwrap();

@@ -68,12 +68,17 @@ pub struct NewGroup {
 /// (`target_id`). The add re-reads the session's current Target in its
 /// transaction and refuses another with `StalePrefill`: a Target edit
 /// (D-W124) need not change the basis, so `expected` cannot catch it.
+/// `decision_revision` is the session's decision revision the user saw (`None`
+/// checks none): a decision since the preview (a Target confirmation, say)
+/// refuses the whole add with `Conflict`, because the basis does not move
+/// with decisions (PRJ-FR-08).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionAdd {
     pub session_id: Uuid,
     pub group_id: Uuid,
     pub placement: SessionPlacement,
     pub expected: Option<AdmissionBasis>,
+    pub decision_revision: Option<Revision>,
     pub target_id: Uuid,
 }
 
@@ -102,7 +107,8 @@ impl Catalog {
     ///
     /// # Errors
     /// `Conflict` for a stale Project revision, a superseded session (with
-    /// its successors) or a basis other than `expected`; `StalePrefill` for
+    /// its successors), a session whose decision revision is not the add's
+    /// `decision_revision` or a basis other than `expected`; `StalePrefill` for
     /// a session whose current Target is not its add's `target_id`, which
     /// refuses the whole batch; `NotFound` for an
     /// unknown Project, group or session; `InvalidInput` for a Project that
@@ -919,6 +925,7 @@ pub async fn add_members(
     for group in groups {
         insert_group(conn, project, group).await?;
     }
+    session_filters::require_current_decisions(conn, adds).await?;
     for add in adds {
         add_session(conn, project, add).await?;
     }

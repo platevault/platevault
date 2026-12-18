@@ -958,3 +958,100 @@ async fn add_sessions_refuses_a_suggestion_whose_target_changed() {
     assert_eq!(dump(&world.fx.db, &PROJECT_TABLES).await, before, "nothing is written");
     world.catalog.close().await.unwrap();
 }
+
+/// The `RedCat` Ha, `Esprit` Ha and `RedCat` L sessions, Ready and settled,
+/// picked for one add at the decision revision each had when the picker read
+/// it: Ha and L share a group, the `Esprit` session gets its own.
+async fn picked(
+    world: &World,
+) -> (Vec<persistence_library::NewGroup>, Vec<persistence_library::SessionAdd>) {
+    let (ha, es_ha, l) = (world.id(RC_HA).await, world.id(ES_HA).await, world.id(RC_L).await);
+    for session in [ha, es_ha, l] {
+        admit(&world.catalog, session, Quality::Usable).await;
+    }
+    let ngc = world.ngc7000.candidate.id;
+    let (mut groups, [ha_add]) = place(&[], ha, world.redcat.id, ngc, None);
+    let (mut esprit_groups, [es_add]) = place(&[], es_ha, world.esprit.id, ngc, None);
+    esprit_groups[0].name = platevault_model::GroupName::new("Rig 2").unwrap();
+    groups.append(&mut esprit_groups);
+    let (_, [mut l_add]) = place(&[], l, world.redcat.id, world.m81.candidate.id, None);
+    l_add.group_id = ha_add.group_id;
+    let mut adds = vec![ha_add, es_add, l_add];
+    for add in &mut adds {
+        let seen = world.catalog.session(add.session_id).await.unwrap().summary.session;
+        add.decision_revision = Some(seen.decision_revision);
+    }
+    (groups, adds)
+}
+
+/// PRJ-FR-08: every picked session still at the decision revision the picker
+/// read joins, in one Project revision.
+#[tokio::test]
+async fn add_sessions_adds_every_picked_session_when_none_has_changed() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let project = world.project("NGC 7000", &[&world.ngc7000], &[world.redcat.id]).await;
+    let (groups, adds) = picked(&world).await;
+
+    let desired = catalog.add_project_sessions(project.id, 1, &groups, &adds).await.unwrap();
+
+    assert_eq!(desired.revision, 2, "all three in one revision");
+    let held: BTreeSet<Uuid> = desired.sessions.iter().map(|m| m.session_id).collect();
+    assert_eq!(held, adds.iter().map(|add| add.session_id).collect::<BTreeSet<_>>());
+    world.catalog.close().await.unwrap();
+}
+
+/// PRJ-FR-08: a decision made after the preview (a Target confirmation here;
+/// the Project revision, grouping revision and calibration basis stay as they
+/// were) refuses the whole add with a conflict naming that session, and none
+/// of the three joins.
+#[tokio::test]
+async fn add_sessions_refuses_all_when_one_decision_changed_since_the_preview() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let project = world.project("NGC 7000", &[&world.ngc7000], &[world.redcat.id]).await;
+    let (groups, adds) = picked(&world).await;
+    let stale = adds[2].clone();
+    let seen = stale.decision_revision.unwrap();
+    world.confirm(RC_L, Some(world.m81.candidate.id), None).await;
+    let now = catalog.session(stale.session_id).await.unwrap().summary.session;
+    assert_eq!(now.decision_revision, seen + 1, "the decision moved");
+    let before = dump(&world.fx.db, &PROJECT_TABLES).await;
+
+    let error = catalog.add_project_sessions(project.id, 1, &groups, &adds).await.unwrap_err();
+
+    assert!(
+        matches!(&error, LibraryError::Conflict { id, current, .. }
+            if *id == stale.session_id && *current == now.decision_revision),
+        "{error:?}"
+    );
+    assert_eq!(dump(&world.fx.db, &PROJECT_TABLES).await, before, "none of the three joins");
+    assert_eq!(catalog.project(project.id).await.unwrap().revision, 1);
+    world.catalog.close().await.unwrap();
+}
+
+/// PRJ-FR-08: a picked session that is gone by the write refuses the whole
+/// add and none of the others joins.
+#[tokio::test]
+async fn add_sessions_refuses_all_when_a_picked_session_is_gone() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let project = world.project("NGC 7000", &[&world.ngc7000], &[world.redcat.id]).await;
+    let (groups, adds) = picked(&world).await;
+    let before = dump(&world.fx.db, &PROJECT_TABLES).await;
+    let mut conn = raw(&world.fx.db).await;
+    sqlx::query("PRAGMA foreign_keys = OFF").execute(&mut conn).await.unwrap();
+    let gone = sqlx::query("DELETE FROM sessions WHERE id = ?1")
+        .bind(adds[1].session_id.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(gone.rows_affected(), 1);
+    conn.close().await.unwrap();
+
+    let error = catalog.add_project_sessions(project.id, 1, &groups, &adds).await.unwrap_err();
+
+    assert_eq!(kind(&error), "not_found", "{error:?}");
+    assert_eq!(dump(&world.fx.db, &PROJECT_TABLES).await, before, "none of the three joins");
+    world.catalog.close().await.unwrap();
+}

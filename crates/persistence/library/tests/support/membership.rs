@@ -115,6 +115,7 @@ pub fn place(
         group_id,
         placement: SessionPlacement::FramingUnknown,
         expected,
+        decision_revision: None,
         target_id: target,
     };
     (new, [add])
