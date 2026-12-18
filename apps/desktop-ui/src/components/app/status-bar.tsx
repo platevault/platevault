@@ -46,6 +46,8 @@ type DataAttributes = { [key: `data-${string}`]: string | number | boolean | und
 export interface StatusBarProps {
   /** The landmark's name: "Status bar". */
   label: string
+  /** Only the app shell's footer is the page's contentinfo landmark; any other bar is a plain group, so a page with several bars has one landmark. */
+  landmark?: boolean
   /** Leading items: locations, the selection. */
   start?: ReactNode
   /** Centred: running work. */
@@ -56,16 +58,29 @@ export interface StatusBarProps {
   announcement?: string
 }
 
-export function StatusBar({ label, start, middle, end, announcement = "" }: StatusBarProps) {
-  return (
-    <footer data-chrome aria-label={label} className="relative flex h-6 shrink-0 items-center gap-2 border-t border-separator bg-chrome px-2 text-xs text-muted-foreground" data-status-bar="">
+export function StatusBar({ label, landmark = false, start, middle, end, announcement = "" }: StatusBarProps) {
+  const className = "relative flex h-6 shrink-0 items-center gap-2 border-t border-separator bg-chrome px-2 text-xs text-muted-foreground"
+  const content = (
+    <>
       {start}
       <div className="flex min-w-0 flex-1 justify-center">{middle}</div>
       {end}
       <span role="status" className="sr-only" data-status-announcer="">
         {announcement}
       </span>
-    </footer>
+    </>
+  )
+  if (landmark) {
+    return (
+      <footer role="contentinfo" data-chrome aria-label={label} className={className} data-status-bar="">
+        {content}
+      </footer>
+    )
+  }
+  return (
+    <div role="group" data-chrome aria-label={label} className={className} data-status-bar="">
+      {content}
+    </div>
   )
 }
 

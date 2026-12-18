@@ -36,7 +36,7 @@ import { formatDate } from "@/lib/format"
 import { failureMessage } from "@/components/app/run-result"
 import { readError } from "./parts"
 import { devicesQuery, sourcesQuery } from "./queries"
-import { deviceKind, deviceNote } from "./words"
+import { deviceKind, deviceNote, folderName } from "./words"
 
 /** The source the user picked, with what names it on screen. Whether it is online is read from the current sources, never kept from the pick. */
 export interface ChosenSource {
@@ -184,11 +184,6 @@ function ChooseFolder({ chosen, onChoose, editable }: { chosen: ChosenSource | n
       ) : null}
     </>
   )
-}
-
-/** The last segment of a picked folder: the name it suggests. */
-function folderName(path: NativePathWire): string {
-  return path.display.split(/[\\/]/).filter(Boolean).at(-1) ?? path.display
 }
 
 function LibraryFolder() {

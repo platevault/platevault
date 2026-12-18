@@ -1,0 +1,165 @@
+name: Platform tests (Windows + macOS)
+
+# The Windows and macOS legs of the Layer-1 suite. ci.yml runs Linux only on
+# pull requests, in the merge queue and on main (owner ruling 2026-12-17): the
+# queue was waiting on a 33 min Windows leg and a 61 min macOS leg. These run
+# before a release instead, so no version ships untested on those platforms.
+#
+# release-candidate.yml calls this workflow for every release candidate, and its
+# `release/rc` verdict is red when either platform fails, which blocks the
+# release (docs/release/release-candidates.md). A manual dispatch runs it on any
+# ref, for a platform-specific change that should not wait for a candidate.
+#
+# Both legs run the whole workspace: there is no path scoping before a release.
+# Linux-only gates (fmt, clippy, doctests, drift, the ratchets, the frontend
+# suite) are OS-agnostic and stay in ci.yml.
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+env:
+  CARGO_INCREMENTAL: 0
+  # Same debuginfo policy as ci.yml (issue #1250).
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  unit-integration:
+    name: Unit + integration (L1+L2) — ${{ matrix.os }}
+    strategy:
+      fail-fast: false # report each platform distinctly (FR-011)
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    # macos-latest took 61 min on a cold cache.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.99.0
+
+      # cache-on-failure is left at its default (false): a cancelled or killed
+      # job can leave a torn/partial target/ dir, and saving that on
+      # failure/cancellation poisons the cache for every later run that restores
+      # it. On Windows this previously manifested as a permanently-cached,
+      # half-linked `commands-*.exe` failing every run with
+      # STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139) until the cache key was bumped.
+      # If this key is ever bumped again to escape a similarly poisoned cache,
+      # also purge the stale `v0-rust-rust-windows-latest-*` entries via
+      # `gh cache list` / `gh cache delete`.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "rust-${{ matrix.os }}-v2"
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.17.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      # On Windows, `just` and `nextest` are installed by the pwsh step below,
+      # and install-action is not used at all. The windows-2025-vs2026 image
+      # (windows-latest from 2026-12) ships no `unzip`, and install-action
+      # starts Bash for every tool (action.yml runs main.sh), which fails there
+      # with a misleading "bash startup failure" error.
+      # shortcut: pinned just and nextest versions, bump by hand; drop this
+      # step once taiki-e/install-action#2079 lands or the image regains unzip.
+      - name: Install just and nextest (Windows, no Bash)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          JUST_VERSION: 1.59.0
+          # From casey/just SHA256SUMS for 1.59.0; matches install-action's manifest.
+          JUST_SHA256: 9c5463e2d0974e31bee71346aa5cbf19167de1585a4abc1bae7b3b04604ea9c0
+          NEXTEST_VERSION: 0.9.152
+          # From the release's cargo-nextest-0.9.152-x86_64-pc-windows-msvc.sha256.
+          NEXTEST_SHA256: cc6bf4b6a7ac18e462cd6c9bae67e26921b888249c2988c6acabf3df387ed9d6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "just-$env:JUST_VERSION-x86_64-pc-windows-msvc.zip"
+          $zip = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest -Uri "https://github.com/casey/just/releases/download/$env:JUST_VERSION/$name" -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($hash -ne $env:JUST_SHA256) { throw "just checksum mismatch: got $hash, want $env:JUST_SHA256" }
+          $dir = Join-Path $env:RUNNER_TEMP 'just-bin'
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+          & (Join-Path $dir 'just.exe') --version
+
+          $name = "cargo-nextest-$env:NEXTEST_VERSION-x86_64-pc-windows-msvc.zip"
+          $zip = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest -Uri "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$env:NEXTEST_VERSION/$name" -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($hash -ne $env:NEXTEST_SHA256) { throw "nextest checksum mismatch: got $hash, want $env:NEXTEST_SHA256" }
+          $dir = Join-Path $env:RUNNER_TEMP 'nextest-bin'
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+          & (Join-Path $dir 'cargo-nextest.exe') nextest --version
+
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        if: runner.os != 'Windows'
+        with:
+          tool: just,nextest
+
+      # Some Rust tests shell out to node for cross-language contract parity
+      # (coverage.yml explains why), so the JS deps are needed here too.
+      - name: Install JS deps
+        run: pnpm install --frozen-lockfile
+
+      # Clippy is Linux-only in ci.yml, so Windows would lose its only
+      # all-targets compile check of non-test code ([[bin]]s, examples): nextest
+      # only builds through the cfg(test) harness. This repo has real history of
+      # Windows-only bin-vs-test-binary divergence (tauri-build manifest embed
+      # regression -> 0xc0000139). macOS stays descoped (no comparable history).
+      - name: Windows workspace check (all targets)
+        if: runner.os == 'Windows'
+        run: cargo check --workspace --all-targets
+
+      # The workspace check above builds default features only. The MCP bridge
+      # (`dev-tools`) and tauri-plugin-webdriver (`e2e`) both call WebView2 COM
+      # through their own webview2-com/windows versions. The tauri 2.12 bump
+      # (#1793) moved tauri to webview2-com 0.39 and broke both on Windows while
+      # every PR check stayed green.
+      - name: Windows desktop_shell check (e2e + dev-tools features)
+        if: runner.os == 'Windows'
+        run: cargo check -p desktop_shell --features e2e,dev-tools
+
+      # nextest --profile ci: fail-fast off (report every failing leg), JUnit
+      # output, and retries=2 scoped to the real-SQLite integration binaries
+      # only (see .config/nextest.toml). Unit tests are not retried.
+      - name: Rust tests (L1+L2 — real SQLite, real migrations)
+        run: cargo nextest run --workspace --profile ci
+
+  # The release publishing scripts on the runner OSes the release matrix uses,
+  # keyless: real Windows paths with spaces and CRLF checkouts, and macOS's
+  # runner. Linux runs in ci.yml. It reads no secret and writes no release.
+  release-scripts:
+    name: Release scripts (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Release publishing tests
+        run: node scripts/release/release-publish.test.mjs
+      - name: Updater signature verifier tests
+        run: node scripts/release/verify-updater-signatures.test.mjs
+      # Stubbed codesign and hdiutil; needs bash and openssl, so not Windows.
+      - name: macOS signature checker tests
+        if: runner.os != 'Windows'
+        run: node scripts/release/macos-check-app-signature.test.mjs

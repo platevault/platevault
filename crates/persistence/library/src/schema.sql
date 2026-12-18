@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS catalog_meta (
     value INTEGER NOT NULL
 ) STRICT;
 
-INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('schema_version', 34);
+INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('schema_version', 39);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('grouping_revision', 0);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('scan_sequence', 0);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('target_generation', 0);
@@ -35,10 +35,10 @@ CREATE TABLE IF NOT EXISTS locations (
     -- location's share is unmounted it reads Offline, never Missing (LIB-FR-19).
     volume_kind TEXT NOT NULL CHECK (volume_kind IN ('local', 'removable', 'network')),
     -- When the location's unfinished rehash of decided assets (D19) began; NULL
-    -- once a scan of the whole location reached its end. A scan that finds an
-    -- asset still verification pending under an unfinished run resumes that
-    -- rehash: what it completed since then is kept and only the remaining files
-    -- are hashed (LIB-FR-19).
+    -- once a scan reached its end over the whole location, or over a subtree
+    -- with no asset left pending. Until then every scan resumes that rehash,
+    -- even with no asset left pending: what it completed since then is kept and
+    -- only the remaining files are hashed (LIB-FR-19).
     rehash_started_at TEXT,
     created_at TEXT NOT NULL
 ) STRICT;
@@ -105,7 +105,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- without pointing and for other frame types.
     framing TEXT CHECK (framing IS NULL OR json_valid(framing)),
     superseded_by INTEGER REFERENCES session_lineage (id),
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    -- The user's name and notes (LIB-FR-28); a NULL name reads as the derived
+    -- label and NULL notes as none. A regroup carries both to the successor
+    -- holding the first frame.
+    name TEXT CHECK (name IS NULL OR length(trim(name)) > 0),
+    notes TEXT
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS sessions_current_key ON sessions (capture_key) WHERE superseded_by IS NULL;
@@ -200,6 +205,11 @@ CREATE TABLE IF NOT EXISTS observations (
 ) STRICT;
 
 -- Manual catalog corrections; the latest row per (asset, field) is effective.
+-- `source` says who decided the value (spec 053 FR-010): the user's own edit,
+-- or the user's explicit accept of a measured frame-type suggestion.
+-- `confidence` is the suggestion's persisted confidence in [0, 1], set exactly
+-- for a heuristic_suggestion. Both come last, as version 38 added them, so an
+-- upgraded table has the same columns.
 CREATE TABLE IF NOT EXISTS corrections (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     correction_id TEXT NOT NULL,
@@ -208,7 +218,13 @@ CREATE TABLE IF NOT EXISTS corrections (
     value TEXT NOT NULL,
     decision_revision INTEGER NOT NULL,
     observation_basis TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'manual_override'
+        CHECK (source IN ('manual_override', 'heuristic_suggestion')),
+    confidence REAL CHECK (
+        (confidence IS NULL) = (source <> 'heuristic_suggestion')
+        AND (confidence IS NULL OR (confidence >= 0 AND confidence <= 1))
+    )
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS corrections_asset ON corrections (asset_id, field, id);

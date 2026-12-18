@@ -20,11 +20,12 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Eye, FolderPlus, LayoutGrid, Pencil, Plus, Scissors, Trash2 } from "lucide-react"
-import { Fragment, type ReactNode, useState } from "react"
-import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion } from "@/api/ipc"
+import { Fragment, type ReactNode, useRef, useState } from "react"
+import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type SessionSummary } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
+import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { DataTable } from "@/components/app/data-table"
@@ -33,7 +34,7 @@ import { ActionError, Notice, TableSkeleton } from "@/components/app/feedback"
 import { SelectField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { reversible } from "@/components/app/reversible"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { failureOf } from "@/api/ipc"
 import { formatCount, formatDateTime, formatHours, numberText } from "@/lib/format"
@@ -41,8 +42,10 @@ import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, invalidateProjectReads, isLocked, missingInputs, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
 import { GoalsDialog } from "./goals-dialog"
+import { type FrameChoice, HeldCaptures, overrides, type SetFrameChoices, trashedCaptureKeys } from "./held-captures"
+import { HeldStatusCell } from "./held-status-cell"
 import { SessionPicker } from "./session-picker"
-import { framingFootprint } from "./session-picker-model"
+import type { PickerAdd } from "./session-picker"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
 import { defaultGroupName } from "./group-name"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
@@ -63,7 +66,7 @@ export function SessionsTab({ header, chrome }: ProjectTabProps) {
   let fallback: DetailSection | null = null
   if (inputs.error) {
     const failure = failureOf(inputs.error)
-    fallback = { id: "sessions-error", title: m.project_tab_sessions(), content: <ActionError message={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void inputs.refetch()} /> }
+    fallback = { id: "sessions-error", title: m.project_tab_sessions(), content: <ActionError message={failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void inputs.refetch()} /> }
   } else if (!inputs.data) fallback = { id: "sessions-loading", title: m.project_tab_sessions(), content: <TableSkeleton rows={4} columns={4} label={m.common_loading()} /> }
   // One body in every state, so the header (and a menu open in it) stays mounted while the inputs load.
   return <SessionsBody header={header} chrome={chrome} inputs={fallback ? undefined : inputs.data} fallback={fallback} />
@@ -81,6 +84,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
   const { rigName, rigKnown } = useRigNames([...(record.state === "ready" ? record.project.rigIds : []), ...groups.map((g) => g.rigId), ...suggestions.map((s) => s.rigId)])
   const sessions = useSessionSummaries([...members.map((s) => s.sessionId), ...suggestions.map((s) => s.sessionId)])
   const sessionName = (id: string) => labelOf(m, sessions, id)
+  const sessionSummary = (id: string) => sessions.get(id)
   const groupName = (id: string) => groups.find((g) => g.id === id)?.name ?? m.project_group_missing()
   const subjectName = (subjectId: string): string => {
     if (record.state === "ready") {
@@ -90,7 +94,6 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
     // One subject is unambiguous without the record.
     return header.subjects.length === 1 ? header.subjects[0]! : m.project_unknown_subject()
   }
-  const targetOf = (subjectId: string): string | null => (record.state === "ready" ? (record.project.subjects.find((s) => s.id === subjectId)?.targetId ?? null) : null)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const writes = useWrites(header.id, desired?.revision ?? 0)
   const details = useQueries({ queries: members.map((s) => libraryQuery("librarySession", s.sessionId)) })
@@ -119,19 +122,19 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
   ) : (
     (progress.data?.warnings ?? []).map((w) => (
       <Notice
-        key={`${w.subjectId}/${w.rigId}/${w.channel ?? ""}`}
+        key={`${w.targetId}/${w.rigId}/${w.channel ?? ""}`}
         tone="warning"
-        title={m.project_warning_exposure_mismatch({ subject: subjectName(w.subjectId), rig: rigName(w.rigId), channel: w.channel ?? "–", lights: w.lightExposures.join(", "), darks: w.darkExposures.join(", ") })}
+        title={m.project_warning_exposure_mismatch({ subject: w.subjectId === null ? m.project_unknown_subject() : subjectName(w.subjectId), rig: rigName(w.rigId), channel: w.channel ?? "–", lights: w.lightExposures.join(", "), darks: w.darkExposures.join(", ") })}
       />
     ))
   )
-  const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, rigKnown, sessionName, groupName, writes, open: setDialog, liveQuality }
+  const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, rigKnown, sessionName, sessionSummary, groupName, writes, open: setDialog, liveQuality }
 
   const sections: DetailSection[] = [
+    goalsSection(ctx, progress.data?.goals ?? [], subjectName, progressNotes, Boolean(progress.error)),
     groupsSection(ctx, inputs),
     heldSection(ctx),
     suggestionsSection(ctx, inputs.suggestions, subjectName),
-    goalsSection(ctx, progress.data?.goals ?? [], subjectName, progressNotes, Boolean(progress.error)),
     subjectsSection(ctx),
   ]
   if (record.state === "ready" && record.project.notes?.trim()) sections.unshift({ id: "notes", title: m.newproject_notes(), content: record.project.notes })
@@ -144,17 +147,14 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
         record.state === "ready" ? <GoalsDialog project={record.project} panels={desired.groups.filter((g) => g.panel).map((g) => ({ id: g.id, name: g.name }))} onClose={() => setDialog(null)} /> : null
       ) : dialog?.kind === "picker" ? (
         <SessionPicker
+          projectId={header.id}
           projectName={header.name}
-          suggestions={inputs.suggestions}
-          targetOf={targetOf}
-          subjectName={subjectName}
-          rigName={rigName}
-          sessionName={sessionName}
-          framings={groups.map((g) => framingFootprint(g.framing)).filter((f) => f !== null)}
           unavailable={locked ? m.project_closed() : missingInputs(m, header)}
           add={writes.addSessions}
           onClose={() => setDialog(null)}
         />
+      ) : dialog?.kind === "frames" ? (
+        <FramesDialog ctx={ctx} sessionId={dialog.sessionId} staged={dialog.staged} onClose={() => setDialog(null)} />
       ) : dialog ? (
         <SessionsDialog ctx={ctx} dialog={dialog} onClose={() => setDialog(null)} />
       ) : null}
@@ -169,7 +169,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
 interface Writes {
   removeSessions: (sessions: string[]) => Promise<ActionResult<unknown>>
   moveSessions: (sessions: string[], groupId: string) => Promise<ActionResult<unknown>>
-  addSessions: (suggestions: ProjectSuggestion[]) => Promise<ActionResult<unknown>>
+  addSessions: (rows: PickerAdd[]) => Promise<ActionResult<unknown>>
   /** True while an add call has not settled, so a second click cannot send the same revision twice. */
   adding: boolean
   createGroup: (rigId: string, name: string, sessions: string[]) => Promise<ActionResult<unknown>>
@@ -181,35 +181,56 @@ interface Writes {
    */
   setPanel: (groupId: string, panel: boolean, atRevision?: number, name?: string) => Promise<ActionResult<ProjectDesired_Serialize>>
   removeGroup: (groupId: string) => Promise<ActionResult<unknown>>
-  setFrames: (captureKeys: string[], choice: "exclude" | "include" | "follow_library") => Promise<ActionResult<unknown>>
+  setFrameChoices: SetFrameChoices
   /** Re-read every Project read, after a write whose answer did not come back. */
   reread: () => Promise<void>
 }
 
 function useWrites(projectId: string, revision: number): Writes {
   const client = useQueryClient()
+  // The last revision a frames write returned, so a Retry after a partly saved Confirm names it before the re-read lands.
+  const latest = useRef({ read: revision, written: revision })
+  if (latest.current.read !== revision) latest.current = { read: revision, written: Math.max(revision, latest.current.written) }
   const write = <T,>(call: () => Promise<ActionResult<T>>) => projectWrite(client, call)
   const [adding, setAdding] = useState(false)
   return {
     adding,
     removeSessions: (sessions) => write(() => library.projectRemoveSessions(projectId, revision, sessions)),
     moveSessions: (sessions, groupId) => write(() => library.projectMoveSessions(projectId, revision, sessions, groupId)),
-    // Each suggestion carries the admission basis and the Target the user saw; the library refuses one that moved since.
-    addSessions: (suggestions) => {
+    // Each row carries the admission basis and the Target the user saw; the library refuses one that moved since.
+    addSessions: (rows) => {
       setAdding(true)
-      return write(() => library.projectAddSessions(projectId, revision, suggestions.map((s) => ({ sessionId: s.sessionId, expected: s.basis, targetId: s.targetId })), null)).finally(() => setAdding(false))
+      return write(() => library.projectAddSessions(projectId, revision, rows.map((s) => ({ sessionId: s.sessionId, expected: s.basis, targetId: s.targetId })), null)).finally(() => setAdding(false))
     },
     createGroup: (rigId, name, sessions) => write(() => library.projectCreateGroup(projectId, revision, rigId, name, sessions)),
     splitGroup: (groupId, sessions, name) => write(() => library.projectSplitGroup(projectId, revision, groupId, sessions, name)),
     renameGroup: (groupId, name) => write(() => library.projectRenameGroup(projectId, revision, groupId, name)),
     setPanel: (groupId, panel, atRevision, name) => write(() => library.projectSetGroupPanel(projectId, atRevision ?? revision, groupId, panel, name ?? null)),
     removeGroup: (groupId) => write(() => library.projectRemoveGroup(projectId, revision, groupId)),
-    setFrames: (captureKeys, choice) => write(() => library.projectSetFrames(projectId, revision, captureKeys, choice)),
+    // Each write moves the revision on, so the next batch names the one the last write returned.
+    // A failure after a saved batch still refreshes the reads, and each saved batch is reported, so it is never sent again.
+    setFrameChoices: (batches, onSaved) =>
+      write(async () => {
+        let result: ActionResult<unknown> = { ok: true, data: null }
+        let savedAny = false
+        for (const { captureKeys, choice } of batches) {
+          const reply = await library.projectSetFrames(projectId, latest.current.written, captureKeys, choice)
+          if (!reply.ok) {
+            if (savedAny) await invalidateProjectReads(client)
+            return reply
+          }
+          latest.current.written = reply.data.revision
+          savedAny = true
+          onSaved(captureKeys, choice)
+          result = reply
+        }
+        return result
+      }),
     reread: () => invalidateProjectReads(client),
   }
 }
 
-type Dialog = { kind: "rename"; group: ProjectGroup } | { kind: "new-group"; sessions: string[] } | { kind: "split"; group: ProjectGroup; sessions: string[] } | { kind: "subjects" } | { kind: "goals" } | { kind: "picker" }
+type Dialog = { kind: "rename"; group: ProjectGroup } | { kind: "new-group"; sessions: string[] } | { kind: "split"; group: ProjectGroup; sessions: string[] } | { kind: "subjects" } | { kind: "goals" } | { kind: "picker" } | { kind: "frames"; sessionId: string; staged?: ReadonlyMap<string, FrameChoice> }
 
 interface SectionContext {
   m: Messages
@@ -223,6 +244,8 @@ interface SectionContext {
   /** Whether the rig's saved name has been read: only then may it go into a group name. */
   rigKnown: (rigId: string) => boolean
   sessionName: (sessionId: string) => string
+  /** The session's Library summary, or undefined while it is unread. */
+  sessionSummary: (sessionId: string) => SessionSummary | undefined
   groupName: (groupId: string) => string
   writes: Writes
   open: (dialog: Dialog) => void
@@ -295,6 +318,8 @@ interface HeldRow {
   member: ProjectSessionMember
   label: string
   captures: ProjectCapture_Serialize[]
+  /** Every held light, the Trashed ones included: the frames dialog lists them marked. */
+  all: ProjectCapture_Serialize[]
   count: FrameCount
   /** The session's held copies that went to the OS Trash; never part of the live counts. */
   trashed: HeldFrame[]
@@ -304,11 +329,14 @@ interface HeldRow {
 
 function heldRows(ctx: SectionContext): HeldRow[] {
   return ctx.desired.sessions.map((member) => {
-    const captures = ctx.desired.captures.filter((c) => c.sessionId === member.sessionId)
+    const all = ctx.desired.captures.filter((c) => c.sessionId === member.sessionId)
+    const gone = trashedCaptureKeys(all, ctx.heldFrames)
+    // A light whose copies are all Trashed stays listed but is in no count (VSEL-AC-25).
+    const captures = all.filter((c) => !gone.has(c.captureKey))
     const live = ctx.liveQuality(member.sessionId)
-    const assets = new Set(captures.flatMap((c) => c.copies.map((copy) => copy.assetId)))
+    const assets = new Set(all.flatMap((c) => c.copies.map((copy) => copy.assetId)))
     const trashed = ctx.heldFrames.filter((h) => h.state === "trashed" && assets.has(h.assetId))
-    return { member, label: ctx.sessionName(member.sessionId), captures, trashed, count: frameCount(captures, live), decisions: captures.map((c) => frameDecision(c, live?.(c))) }
+    return { member, label: ctx.sessionName(member.sessionId), captures, all, trashed, count: frameCount(captures, live), decisions: captures.map((c) => frameDecision(c, live?.(c))) }
   })
 }
 
@@ -351,6 +379,8 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
       sortValue: (r) => r.count.included,
       align: "right",
     },
+    { id: "duplicates", header: m.sessions_column_duplicates(), align: "right", sortValue: (r) => ctx.sessionSummary(r.member.sessionId)?.duplicates?.copies ?? null, cell: (r) => { const s = ctx.sessionSummary(r.member.sessionId); return s ? <DuplicatesBadge summary={s} /> : "–" } },
+    { id: "status", header: m.dialog_col_status(), static: true, cell: (r) => <HeldStatusCell member={r.member} captures={r.captures} /> },
     { id: "added", header: m.project_pending_added(), cell: (r) => formatDateTime(r.member.addedAt), sortValue: (r) => r.member.addedAt },
   ]
   const remove = (ids: string[]): Action => ({
@@ -400,17 +430,20 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
   }
   const rowActions = (r: HeldRow): MenuItem[] => {
     const unusable = r.captures.filter((_, i) => r.decisions[i] === "unusable").map((c) => c.captureKey)
-    const userExcluded = r.captures.filter((_, i) => r.decisions[i] === "user").map((c) => c.captureKey)
-    const all = r.captures.map((c) => c.captureKey)
+    const overridden = r.captures.filter((c) => overrides(c.inclusion)).map((c) => c.captureKey)
+    const included = r.captures.filter((_, i) => r.decisions[i] !== "user").map((c) => c.captureKey)
+    // Each shortcut opens Frames with its choice staged: nothing is saved before Confirm.
+    const stage = (keys: string[], choice: FrameChoice) => () => ctx.open({ kind: "frames", sessionId: r.member.sessionId, staged: new Map(keys.map((k) => [k, choice])) })
     return [
       { id: "open", label: m.project_open_session(), icon: Eye, run: () => open(r) },
+      { id: "frames", label: `${m.project_frames_open()}…`, opensDialog: true, run: () => ctx.open({ kind: "frames", sessionId: r.member.sessionId }) },
       ...(ctx.locked
         ? []
         : [
             { separator: true as const },
-            ...(unusable.length > 0 ? [{ id: "include-unusable", label: m.project_use_unusable(), run: () => ctx.writes.setFrames(unusable, "include") }] : []),
-            ...(userExcluded.length > 0 ? [{ id: "follow-library", label: m.project_follow_library(), run: () => ctx.writes.setFrames(userExcluded, "follow_library") }] : []),
-            { id: "exclude", label: m.project_leave_out_frames(), run: () => ctx.writes.setFrames(all, "exclude") },
+            ...(unusable.length > 0 ? [{ id: "include-unusable", label: m.project_use_unusable(), opensDialog: true, run: stage(unusable, "include") }] : []),
+            ...(overridden.length > 0 ? [{ id: "follow-library", label: m.project_follow_library(), opensDialog: true, run: stage(overridden, "follow_library") }] : []),
+            ...(included.length > 0 ? [{ id: "exclude", label: m.project_leave_out_frames(), opensDialog: true, run: stage(included, "exclude") }] : []),
             remove([r.member.sessionId]),
           ]),
     ]
@@ -428,6 +461,7 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
       batchActions={batchActions}
       groups={{ key: (r) => r.member.groupId, label: (key, inGroup) => `${ctx.groupName(key)} · ${m.project_sessions_count({ count: inGroup.length })}` }}
       scroll="none"
+      rowCount={false}
       empty={m.project_no_sessions()}
     />
   )
@@ -470,6 +504,7 @@ function suggestionsSection(ctx: SectionContext, suggestions: ProjectSuggestion[
     { id: "session", header: m.project_col_session(), cell: (s) => ctx.sessionName(s.sessionId), sortValue: (s) => ctx.sessionName(s.sessionId), rowHeader: true, truncate: true },
     { id: "subject", header: m.project_col_subject(), cell: (s) => subjectName(s.subjectId), sortValue: (s) => subjectName(s.subjectId), truncate: true },
     { id: "rig", header: m.project_col_rig(), cell: (s) => ctx.rigName(s.rigId), sortValue: (s) => ctx.rigName(s.rigId), truncate: true },
+    { id: "duplicates", header: m.sessions_column_duplicates(), align: "right", sortValue: (s) => ctx.sessionSummary(s.sessionId)?.duplicates?.copies ?? null, cell: (s) => { const summary = ctx.sessionSummary(s.sessionId); return summary ? <DuplicatesBadge summary={summary} /> : "–" } },
     { id: "status", header: m.dialog_col_status(), cell: (s) => admissionText(m, s), sortValue: (s) => s.blockers.length, truncate: true },
   ]
   const rowActions = (s: ProjectSuggestion): MenuItem[] => {
@@ -593,7 +628,12 @@ function subjectsSection(ctx: SectionContext): DetailSection {
 // Dialogs: rename, split, new group
 // ---------------------------------------------------------------------------
 
-function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" | "goals" | "picker" }>; onClose: () => void }) {
+function FramesDialog({ ctx, sessionId, staged, onClose }: { ctx: SectionContext; sessionId: string; staged: ReadonlyMap<string, FrameChoice> | undefined; onClose: () => void }) {
+  const row = heldRows(ctx).find((r) => r.member.sessionId === sessionId)
+  return row ? <HeldCaptures projectName={ctx.header.name} sessionId={sessionId} sessionLabel={row.label} captures={row.all} heldFrames={ctx.heldFrames} live={ctx.liveQuality(sessionId)} locked={ctx.locked} setFrames={ctx.writes.setFrameChoices} initial={staged} onClose={onClose} /> : null
+}
+
+function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" | "goals" | "picker" | "frames" }>; onClose: () => void }) {
   const { m } = ctx
   const rigsOfSelection = dialog.kind === "new-group" ? [...new Set(ctx.desired.sessions.filter((s) => dialog.sessions.includes(s.sessionId)).map((s) => ctx.desired.groups.find((g) => g.id === s.groupId)?.rigId ?? ""))] : []
   const [rigId, setRigId] = useState(rigsOfSelection[0] ?? "")

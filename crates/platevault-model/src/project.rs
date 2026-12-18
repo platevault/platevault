@@ -15,7 +15,9 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
-use crate::{LibraryError, ProjectLifecycle, Revision};
+use crate::{
+    DeadlineProgress, DeadlineRule, LibraryError, ProjectLifecycle, Revision, SubjectDeadline,
+};
 
 /// Exposure in whole microseconds. Each frame is rounded once and totals are
 /// integer sums, so whether a goal is met never depends on floating-point
@@ -439,6 +441,9 @@ pub struct GoalTemplateInput {
     pub id: Option<Uuid>,
     pub name: String,
     pub goals: Vec<GoalSpec>,
+    /// The deadline applying the template sets on the subject (PRJ-FR-23).
+    #[serde(default)]
+    pub deadline: Option<DeadlineRule>,
 }
 
 impl GoalTemplateInput {
@@ -498,6 +503,8 @@ pub struct ProjectSubject {
     pub target_id: Uuid,
     pub designation: String,
     pub name: Option<String>,
+    /// Its optional "Finish by" night or season window (PRJ-FR-23).
+    pub deadline: Option<SubjectDeadline>,
 }
 
 /// A stored goal; its id stays across edits while its subject, panel group,
@@ -538,6 +545,10 @@ pub struct Project {
     pub rig_ids: Vec<Uuid>,
     /// In order.
     pub goals: Vec<ProjectGoal>,
+    /// The planning criteria this Project plans under, with each field's
+    /// source: its overrides over the library default (D-W175).
+    #[cfg_attr(feature = "wire", specta(type = crate::plan_criteria_ts::Effective))]
+    pub plan_criteria: crate::EffectivePlanCriteria,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -552,6 +563,15 @@ pub struct ProjectSummary {
     pub subjects: Vec<String>,
     pub rig_count: u64,
     pub goal_count: u64,
+}
+
+/// A Project that holds a session, of any lifecycle.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct HoldingProject {
+    pub id: Uuid,
+    pub name: String,
 }
 
 /// A derived candidate session: its confirmed Target is the subject's Target and
@@ -582,6 +602,9 @@ pub struct GoalTemplate {
     pub builtin: bool,
     pub revision: Revision,
     pub goals: Vec<GoalSpec>,
+    /// The deadline applying it sets on the subject; `None` leaves the
+    /// subject's own (PRJ-FR-23).
+    pub deadline: Option<DeadlineRule>,
 }
 
 // ---------------------------------------------------------------------------
@@ -656,12 +679,16 @@ pub struct GoalProgress {
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum ProjectWarning {
-    /// The Project's light sessions on the subject on `rig_id` in `channel`
-    /// find darks that differ from them only in exposure: every dark not
-    /// incompatible on another criterion has another exposure. Exposures are
-    /// canonical decimal seconds, ascending.
+    /// The Project's light sessions joined on `target_id` on `rig_id` in
+    /// `channel` find darks that differ from them only in exposure: every
+    /// dark not incompatible on another criterion has another exposure.
+    /// `subject_id` is that Target's subject, `None` once it is no longer a
+    /// subject: a held session keeps counting after its subject or rig is
+    /// removed or re-pointed (PRJ-FR-02). Exposures are canonical decimal
+    /// seconds, ascending.
     ExposureMismatch {
-        subject_id: Uuid,
+        target_id: Uuid,
+        subject_id: Option<Uuid>,
         rig_id: Uuid,
         channel: Option<String>,
         light_exposures: Vec<String>,
@@ -678,6 +705,19 @@ pub struct ProjectProgress {
     pub revision: Revision,
     pub goals: Vec<GoalProgress>,
     pub warnings: Vec<ProjectWarning>,
+    /// Each subject with a deadline, in subject order, seen from tonight at
+    /// the default site (PRJ-FR-23).
+    pub deadlines: Vec<SubjectDeadlineProgress>,
+}
+
+/// One subject's deadline seen from tonight.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct SubjectDeadlineProgress {
+    pub subject_id: Uuid,
+    #[serde(flatten)]
+    pub progress: DeadlineProgress,
 }
 
 const HOUR: u64 = 3600;
@@ -712,6 +752,7 @@ pub fn builtin_goal_templates() -> Vec<GoalTemplate> {
         builtin: true,
         revision: 1,
         goals,
+        deadline: None,
     };
     vec![
         template(

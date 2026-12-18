@@ -1,0 +1,56 @@
+name: Rust setup
+description: >-
+  Linux Rust job setup shared by the parallel jobs in ci.yml: Tauri system libs,
+  the pinned toolchain, a per-job rust-cache and optional prebuilt tools.
+  Requires `actions/checkout` first (the system-libs script lives in the repo).
+
+inputs:
+  shared-key:
+    description: "rust-cache key. One per job, because parallel jobs saving into one key race and the first to finish wins."
+    required: true
+  system-deps:
+    description: "'true' installs the Tauri webkit/GTK libs the desktop_shell crate links."
+    default: 'false'
+  xvfb:
+    description: "'true' also installs xvfb (needs system-deps)."
+    default: 'false'
+  components:
+    description: rustup components, comma separated.
+    default: ''
+  tools:
+    description: Comma separated taiki-e/install-action tools (for example just,nextest). Empty installs none.
+    default: ''
+  cache:
+    description: "'false' skips rust-cache, for jobs that compile nothing."
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Install Tauri Linux system deps
+      if: inputs.system-deps == 'true'
+      shell: bash
+      env:
+        XVFB: ${{ inputs.xvfb == 'true' && 'xvfb' || '' }}
+      run: >-
+        bash scripts/install-tauri-linux-deps.sh
+        libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev $XVFB
+
+    - uses: dtolnay/rust-toolchain@1.99.0
+      with:
+        components: ${{ inputs.components }}
+
+    # cache-on-failure stays at its default (false): a cancelled or killed job
+    # can leave a torn target/ dir, and saving it poisons the cache for every
+    # run that restores it (see the Windows 0xc0000139 history in
+    # platform-tests.yml). If a key is bumped to escape a poisoned cache, purge
+    # the stale entries with `gh cache delete` too.
+    - uses: Swatinem/rust-cache@v2
+      if: inputs.cache == 'true'
+      with:
+        shared-key: ${{ inputs.shared-key }}
+
+    - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      if: inputs.tools != ''
+      with:
+        tool: ${{ inputs.tools }}

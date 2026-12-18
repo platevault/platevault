@@ -189,7 +189,7 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     expect(focused).toHaveAttribute("role", "menuitem")
     release(INPUTS)
     await waitFor(() => expect(screen.queryByLabelText(m.common_loading())).toBeNull())
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await screen.findByText(m.project_groups())
     expect(menu.isConnected).toBe(true)
     expect(screen.getByRole("menu")).toBe(menu)
     expect(document.activeElement).toBe(focused)
@@ -249,14 +249,19 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     const user = userEvent.setup()
     atStep("trash")
     const unticked: TrashReview = { ...trashReview, groups: trashReview.groups.map((g) => ({ ...g, preselected: false })) }
-    const { sent } = host({ project_trash_review: () => unticked, project_wrap_up_trash: () => ({ moved: [], refused: [] }) })
+    let releaseWrite: () => void = () => {}
+    const heldWrite = new Promise<void>((resolve) => (releaseWrite = resolve))
+    const { sent } = host({ project_trash_review: () => unticked, project_wrap_up_trash: () => heldWrite.then(() => ({ moved: [], refused: [] })) })
     renderAt(`/projects/${P}`)
     const dialog = await openItem(user)
     expect(await within(dialog).findByText(m.wrapup_files_to_trash({ count: "0" }))).toBeInTheDocument()
-    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    const proceed = within(dialog).getByRole("button", { name: m.stepflow_proceed() })
+    await user.click(proceed)
     await waitFor(() => expect(sent("project_wrap_up_trash")).toHaveLength(1))
     expect(sent("project_wrap_up_trash")[0]!.args.request).toEqual({ projectId: P, digest: "t", ticked: [] })
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await waitFor(() => expect(proceed).toHaveAttribute("aria-busy", "true"))
+    releaseWrite()
+    await waitFor(() => expect(proceed).not.toHaveAttribute("aria-busy"))
     expect(screen.queryByText(m.wrapup_trash_done({ moved: 0, refused: 0 }))).toBeNull()
   })
 
@@ -271,13 +276,36 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     const dialog = await openItem(user)
     expect(await within(dialog).findByRole("combobox", { name: m.wrapup_destination() })).toHaveTextContent(m.wrapup_destination_default({ name: "Archive/Long-term" }))
     expect(within(dialog).getByRole("combobox", { name: m.wrapup_originals() })).toHaveTextContent(m.common_move_to_trash())
+    expect(within(dialog).getByRole("combobox", { name: m.wrapup_originals() })).not.toBeDisabled()
     expect(within(dialog).getAllByRole("combobox")).toHaveLength(2)
     expect(await within(dialog).findByText(m.wrapup_files_to_archive({ count: "1" }))).toBeInTheDocument()
     const confirm = within(dialog).getByRole("button", { name: m.projects_wrap_up_archive_and_close() })
     await waitFor(() => expect(confirm).not.toHaveAttribute("aria-disabled", "true"))
     await user.click(confirm)
     await waitFor(() => expect(sent("project_close")).toHaveLength(1))
-    expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: { destination: "loc-b", sessions: [S1], digest: "d" } })
+    expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: { destination: "loc-b", sessions: [S1], digest: "d", originals: "trash" } })
+  })
+
+  it("archives keeping the originals when Keep originals is picked (STO-FR-06, D-W174)", async () => {
+    const user = userEvent.setup()
+    atStep("archive")
+    const { sent } = host({
+      archive_destinations: () => [dest("loc-b", "Archive/Long-term", true)],
+      project_wrap_up_archive_review: ({ destination }) => review(String(destination)),
+    })
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
+    await within(dialog).findByText(m.wrapup_files_to_archive({ count: "1" }))
+    await user.click(within(dialog).getByRole("combobox", { name: m.wrapup_originals() }))
+    const options = (await screen.findAllByRole("option")).map((o) => o.textContent)
+    expect(options).toEqual([m.common_move_to_trash(), m.wrapup_keep_originals()])
+    await user.click(screen.getByRole("option", { name: m.wrapup_keep_originals() }))
+    expect(within(dialog).getByRole("combobox", { name: m.wrapup_originals() })).toHaveTextContent(m.wrapup_keep_originals())
+    const confirm = within(dialog).getByRole("button", { name: m.projects_wrap_up_archive_and_close() })
+    await waitFor(() => expect(confirm).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(confirm)
+    await waitFor(() => expect(sent("project_close")).toHaveLength(1))
+    expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: { destination: "loc-b", sessions: [S1], digest: "d", originals: "keep" } })
   })
 
   it("changes nothing on Escape or Cancel", async () => {
@@ -413,6 +441,29 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
     expect(screen.getByText(m.project_reason_write_failed())).toBeInTheDocument()
     expect(screen.getByText("/A/r1.fit")).toBeInTheDocument()
     expect(screen.getByRole("table", { name: m.wrapup_moved_to_trash({ count: 1 }) })).toBeInTheDocument()
+  })
+})
+
+describe("Reopen on a locked Project (J12 S1)", { timeout: TEST_MS }, () => {
+  it.each(["closed", "archived"] as const)("names why Reopen is refused on a %s Project, in state-neutral words", async (lifecycle) => {
+    const user = userEvent.setup()
+    const refused: WrapUpStatus["transitions"] = [
+      { from: lifecycle, to: "open", trigger: "reopen", refusal: { kind: "reopen_off" } },
+      { from: lifecycle, to: "archived", trigger: null, refusal: { kind: "forbidden" } },
+    ]
+    host({
+      project_list: () => [{ ...summary, lifecycle }],
+      project_wrap_up_status: () => ({ ...status, lifecycle, current: null, transitions: refused }),
+    })
+    renderAt(`/projects/${P}`)
+    await user.click(await screen.findByRole("button", { name: m.project_noun() }))
+    const item = await screen.findByRole("menuitem", { name: m.wrapup_reopen() })
+    expect(item).toHaveAttribute("aria-disabled", "true")
+    expect(item).toHaveAccessibleDescription(m.wrapup_reopen_off())
+    // The same words fit both states: neither names "closed".
+    expect(m.wrapup_reopen_off()).not.toMatch(/closed|fechado/i)
+    // A forbidden move is never offered.
+    expect(screen.queryByRole("menuitem", { name: m.wrapup_action() })).toBeNull()
   })
 })
 

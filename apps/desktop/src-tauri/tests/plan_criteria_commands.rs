@@ -38,6 +38,8 @@ impl Shell {
                 desktop_shell::commands::plan_criteria::planning_reset_library_criteria,
                 desktop_shell::commands::plan_criteria::project_plan_criteria,
                 desktop_shell::commands::plan_criteria::project_save_plan_criteria,
+                desktop_shell::commands::project_goals::project_get,
+                desktop_shell::commands::targets_list::planning_target_rows,
             ])
             .build(mock_context(noop_assets()))
             .expect("build mock app");
@@ -472,4 +474,70 @@ fn a_stale_override_save_names_the_revision_and_an_empty_moon_clears() {
     assert_eq!(back["revision"], json!(2), "{back}");
     assert_eq!(back["override"]["moon"], json!({}), "`moon: {{}}` clears the OIII curve");
     assert_eq!(back["effective"]["sources"]["moon"]["OIII"], json!("library"));
+}
+
+/// `project_get` carries the Project's effective criteria with each field's
+/// source, and the Targets read plans under them: without caller criteria the
+/// Project's, with them the caller's, stored nowhere, each changed field with
+/// source `request`.
+#[test]
+fn project_get_and_target_rows_carry_the_effective_criteria() {
+    let shell = Shell::new();
+    let project = shell.open_project();
+    let read = shell.call("project_get", &json!({ "projectId": project }));
+    let criteria = &read["planCriteria"];
+    assert_eq!(criteria["values"]["minAltitudeDeg"], json!(30.0), "{read}");
+    assert_eq!(criteria["sources"]["minAltitudeDeg"], json!("library"));
+    assert_eq!(criteria["projectId"], json!(project));
+    assert_eq!(criteria["overrideRevision"], json!(0));
+
+    let set = json!({
+        "minAltitudeDeg": 45.0, "darkness": null, "moon": {}, "minDurationMinutes": null,
+    });
+    shell.call(
+        "project_save_plan_criteria",
+        &json!({ "projectId": project, "override": set, "expectedRevision": 0 }),
+    );
+    let read = shell.call("project_get", &json!({ "projectId": project }));
+    let criteria = &read["planCriteria"];
+    assert_eq!(criteria["values"]["minAltitudeDeg"], json!(45.0), "{read}");
+    assert_eq!(criteria["sources"]["minAltitudeDeg"], json!("project"));
+    assert_eq!(criteria["sources"]["darkness"], json!("library"));
+    assert_eq!(criteria["overrideRevision"], json!(1));
+
+    // No caller criteria: the Project's effective values, with no site too.
+    let page = shell.call("planning_target_rows", &json!({ "query": { "projectId": project } }));
+    assert_eq!(page["criteria"], read["planCriteria"], "{page}");
+    assert_eq!(page["basis"], Value::Null, "no site, no basis, and no basis criteria");
+
+    // Caller criteria replace the values for this read and store nothing.
+    let mut request = read["planCriteria"]["values"].clone();
+    request["minAltitudeDeg"] = json!(20.0);
+    request["darkness"] = json!("civil");
+    let page = shell.call(
+        "planning_target_rows",
+        &json!({ "query": { "projectId": project, "criteria": request } }),
+    );
+    let sources = &page["criteria"]["sources"];
+    assert_eq!(page["criteria"]["values"]["minAltitudeDeg"], json!(20.0), "{page}");
+    assert_eq!(sources["minAltitudeDeg"], json!("request"));
+    assert_eq!(sources["darkness"], json!("request"));
+    assert_eq!(sources["minDurationMinutes"], json!("library"));
+    assert_eq!(shell.call("project_get", &json!({ "projectId": project })), read, "nothing stored");
+    let stored = shell.call("project_plan_criteria", &json!({ "projectId": project }));
+    assert_eq!(stored["override"], set);
+
+    // An equal value keeps its source; an invalid one is refused naming the field.
+    let same = read["planCriteria"]["values"].clone();
+    let page = shell.call(
+        "planning_target_rows",
+        &json!({ "query": { "projectId": project, "criteria": same } }),
+    );
+    assert_eq!(page["criteria"]["sources"]["minAltitudeDeg"], json!("project"), "{page}");
+    let mut invalid = request;
+    invalid["minAltitudeDeg"] = json!(95.0);
+    let refused = shell
+        .invoke("planning_target_rows", &json!({ "query": { "criteria": invalid } }))
+        .expect_err("an invalid value is refused");
+    assert_eq!(refused["field"], json!("criteria.minAltitudeDeg"), "{refused}");
 }

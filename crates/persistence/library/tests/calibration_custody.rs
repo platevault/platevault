@@ -93,19 +93,17 @@ async fn asset_at(catalog: &Catalog, location: &Location, name: &str) -> Asset {
 /// Adopt the Siril master flat into `masters/` of the Calibration location.
 async fn adopt(lib: &Lib) -> AdoptedMaster {
     let source = asset_at(&lib.catalog, &lib.results, SOURCE).await;
-    let review = lib
-        .catalog
-        .review_adoption(
-            &AdoptionSource::Asset { asset_id: source.id, expected: expected(&source) },
-            &AdoptionDestination {
-                location_id: lib.calibration.id,
-                relative_path: NativePath::from_path(Path::new(DESTINATION)),
-            },
-            &rules(),
-            DiskProbe,
-        )
-        .await
-        .unwrap();
+    let review = Box::pin(lib.catalog.review_adoption(
+        &AdoptionSource::Asset { asset_id: source.id, expected: expected(&source) },
+        &AdoptionDestination {
+            location_id: lib.calibration.id,
+            relative_path: NativePath::from_path(Path::new(DESTINATION)),
+        },
+        &rules(),
+        DiskProbe,
+    ))
+    .await
+    .unwrap();
     let operation =
         Box::pin(lib.catalog.adopt_master(review.id, review.revision, DiskProbe)).await.unwrap();
     operation.master.expect("the adoption completed")
@@ -327,7 +325,8 @@ async fn pin(lib: &Lib, session: Uuid, kind: InputKind, input: InputRef) -> u64 
     let generation =
         catalog.session_calibration(session, DiskProbe).await.unwrap().calibration.generation;
     let rules = rules();
-    let pinned = catalog.reassign_calibration(session, kind, input, generation, &rules, DiskProbe);
+    let pinned =
+        catalog.reassign_calibration(session, kind, input, generation, None, &rules, DiskProbe);
     pinned.await.unwrap().generation
 }
 
@@ -425,6 +424,32 @@ async fn references_name_sessions_whose_pins_bind_the_files() {
     assert_eq!(kind(&stale), "conflict", "the pins changed since the review: {stale}");
 }
 
+/// A pinned master whose drive goes offline before any scan indexed its copy
+/// reads offline from the location itself, not Pinned.
+#[tokio::test]
+async fn a_pinned_master_on_an_offline_drive_before_its_first_scan_is_offline() {
+    let lib = library().await;
+    let catalog = &lib.catalog;
+    let master = adopt(&lib).await;
+    let light = light_session(&lib).await;
+    let flat = InputRef::Master { master_id: master.id, revision: master.revision };
+    let rows = catalog.calibration_inputs(&InputQuery::default(), &rules()).await.unwrap();
+    assert!(
+        rows.iter().any(|row| row.input.input() == Some(flat)),
+        "the unindexed master is an input"
+    );
+    pin(&lib, light, InputKind::Flat, flat).await;
+    let before = catalog.session_admission(light).await.unwrap();
+    assert!(before.offline.is_empty(), "an online pin is not offline");
+    catalog
+        .mark_location_unavailable(lib.calibration.id, Availability::Offline, "unplugged")
+        .await
+        .unwrap();
+    let admission = catalog.session_admission(light).await.unwrap();
+    assert!(matches!(admission.calibration.flat, platevault_model::PinState::Pinned { .. }));
+    assert_eq!(admission.offline, vec![InputKind::Flat]);
+}
+
 async fn assert_location_pin_refused(world: &Lib, location: &Location, session: Uuid, file: Uuid) {
     let catalog = &world.catalog;
     let generation =
@@ -435,6 +460,7 @@ async fn assert_location_pin_refused(world: &Lib, location: &Location, session: 
             InputKind::Dark,
             input_holding(world, file).await,
             generation,
+            None,
             &rules(),
             DiskProbe,
         )
@@ -488,6 +514,7 @@ async fn retire_review_lists_projects_holding_pinned_sessions_at_all_lifecycles(
             InputKind::Dark,
             input_holding(&world, dark).await,
             generation,
+            None,
             &rules(),
             DiskProbe,
         )
@@ -544,6 +571,7 @@ async fn assert_pin_change_after_review_conflicts() {
             InputKind::Dark,
             input_holding(&lib, dark).await,
             generation,
+            None,
             &rules(),
             DiskProbe,
         )
@@ -592,6 +620,7 @@ async fn retirement_block_reports_capture_key_not_session_display_name() {
             InputKind::Dark,
             input_holding(&lib, file).await,
             generation,
+            None,
             &rules(),
             DiskProbe,
         )
@@ -796,6 +825,10 @@ async fn hiding_a_master_keeps_its_file_releases_sessions_and_restore_matches_ag
 
     let again = catalog.hide_master(master.id).await.unwrap_err();
     assert_eq!(kind(&again), "invalid_input", "{again}");
+    let refusal = again.response(None, None).master_refusal.expect("a master refusal");
+    assert_eq!(refusal.reason, platevault_model::MasterRefusalReason::AlreadyHidden);
+    assert_eq!(refusal.master, master.id);
+    assert_eq!(again.response(None, None).identity, Some(master.id));
     let unknown = catalog.hide_master(Uuid::new_v4()).await.unwrap_err();
     assert_eq!(kind(&unknown), "not_found", "{unknown}");
 

@@ -74,6 +74,12 @@ const LIBRARY_FAILURE: Record<LibraryErrorCode, (m: Messages) => string> = {
   correction_format_unpatchable: (m) => m.action_failure_correction_format_unpatchable(),
   session_not_ready: (m) => m.action_failure_session_not_ready(),
   input_write_risk: (m) => m.action_failure_input_write_risk(),
+  own_copy: (m) => m.action_failure_own_copy(),
+}
+
+/** A recorded reason in the reader's language when it is a library error code (an Activity refusal's `reasons`); null for any other text. */
+export function libraryCodeMessage(m: Messages, reason: string): string | null {
+  return Object.hasOwn(LIBRARY_FAILURE, reason) ? LIBRARY_FAILURE[reason as LibraryErrorCode](m) : null
 }
 
 const recorded = new WeakSet<object>()
@@ -92,4 +98,13 @@ export function failureMessage(m: Messages, failure: RunFailure): string {
   const code = String(failure.error.code)
   const resolve = Object.hasOwn(LIBRARY_FAILURE, code) ? LIBRARY_FAILURE[code as LibraryErrorCode] : undefined
   return resolve ? resolve(m) : m.action_failure_unknown()
+}
+
+/**
+ * The failure of a read: like `failureMessage`, except that `persistence_failure` says the library could
+ * not be read. A read saves nothing, so "couldn't save" would send the reader to retry an action that never ran.
+ */
+export function readFailureMessage(m: Messages, failure: RunFailure): string {
+  if (failure.source === "library" && failure.error.code === "persistence_failure") return m.action_failure_read_persistence_failure()
+  return failureMessage(m, failure)
 }

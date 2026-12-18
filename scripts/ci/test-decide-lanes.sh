@@ -58,6 +58,33 @@ check frontend 'ALL FRONTEND' 'rust=false frontend=true frontend_full=false docs
 # main's own catch-all, kept: changes but no filter answered at all.
 check all-but-nothing 'ALL' "$both"
 
+# Input validation: every raw filter boolean must be exactly true or false.
+# Explicit false stays valid (a docs-only change sets most of them false).
+vcheck() { # name want(pass|fail) "VAR=value ..." (VAR=unset removes it)
+  local name=$1 want=$2 pair v rc=0
+  (
+    for v in "${inputs[@]}"; do export "$v=false"; done
+    for pair in $3; do
+      if [ "${pair#*=}" = unset ]; then unset "${pair%%=*}"; else export "${pair%%=*}=${pair#*=}"; fi
+    done
+    validate_inputs 2>/dev/null
+  ) || rc=1
+  if { [ "$want" = pass ] && [ $rc = 0 ]; } || { [ "$want" = fail ] && [ $rc = 1 ]; }; then
+    echo "ok   $name"
+  else
+    echo "FAIL $name: want $want"; fail=1
+  fi
+}
+if [ "$mode" != --against-main ]; then
+  vcheck validate-all-false-passes pass ""
+  vcheck validate-docs-only-passes pass "ALL=true DOCS=true"
+  for v in "${inputs[@]}"; do
+    vcheck "validate-$v-empty-fails" fail "$v="
+    vcheck "validate-$v-missing-fails" fail "$v=unset"
+    vcheck "validate-$v-garbage-fails" fail "$v=yes"
+  done
+fi
+
 # The `unclassified` '!' list in ci.yml must equal the union of the patterns of
 # every other filter in that step (except `all`), or a newly listed path would
 # count as unknown, or an unlisted one as known. The parser reads only

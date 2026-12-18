@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { LibraryFailure } from "@/api/ipc"
+import { libraryFailure } from "@/app/catalogue/fixtures/results"
 import { m } from "@/lib/i18n"
-import { failureMessage, recordFailure } from "./run-result"
+import { failureMessage, readFailureMessage, recordFailure, type RunFailure } from "./run-result"
 
 const failureWith = (code: string): LibraryFailure =>
   ({
@@ -10,7 +11,27 @@ const failureWith = (code: string): LibraryFailure =>
     error: { code, retry: "none", successors: [] },
   }) as unknown as LibraryFailure
 
+function failed(code: Parameters<typeof libraryFailure>[0]): RunFailure {
+  const result = libraryFailure(code, "retry")
+  if (result.ok) throw new Error("fixture must fail")
+  return result.failure
+}
+
 afterEach(() => vi.restoreAllMocks())
+
+describe("readFailureMessage", () => {
+  it("words a failed read as a read problem, not a save problem", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const failure = failed("persistence_failure")
+    expect(readFailureMessage(m, failure)).toBe("PlateVault couldn't read this from the library.")
+    expect(failureMessage(m, failure)).toBe("PlateVault couldn't save the change.")
+  })
+
+  it("words every other code as failureMessage does", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    expect(readFailureMessage(m, failed("not_found"))).toBe("The record is no longer in the library.")
+  })
+})
 
 describe("failureMessage", () => {
   it("falls back to the generic message for an unknown code, and logs it", () => {

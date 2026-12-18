@@ -19,7 +19,7 @@
  *   write into them; offline, "Map unavailable" replaces the map.
  * - Planning criteria: the values Home's Tonight and calendar use, the same
  *   ones setup's Index step asks for, with no defaults. Set criteria… saves
- *   them over the revision read (`planning_save_home_criteria`).
+ *   them over the revision read (`planning_save_library_criteria`).
  *
  * A refusal keeps the dialog open with the user's values; a stale revision
  * reads the sites or criteria again first.
@@ -27,7 +27,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Plus, SlidersHorizontal } from "lucide-react"
 import { useState } from "react"
-import { library, type ObservingSite, type PlanCriteria, type PlanningSites, type SiteInput } from "@/api/ipc"
+import { library, type ObservingSite, type PlanCriteriaValues, type PlanningSites, type SiteInput } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Column, MenuItem } from "@/components/app/contracts"
@@ -35,6 +35,7 @@ import { KeyValueList } from "@/components/app/data"
 import { NumberField, TextField } from "@/components/app/fields"
 import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
+import { TipText } from "@/components/app/tips"
 import { SiteLocationField } from "@/components/app/pickers"
 import { StatusBadge } from "@/components/app/status"
 import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
@@ -90,19 +91,12 @@ function makeDefaultSummary(m: Messages, data: PlanningSites, site: ObservingSit
   return from ? m.settings_joined({ first: named, second: m.site_reminders_change({ from: from.name, to: site.name }) }) : named
 }
 
-function criteriaItems(m: Messages, criteria: PlanCriteria) {
-  const moon =
-    criteria.moon.kind === "min_separation"
-      ? m.settings_joined({ first: m.criteria_moon_min_separation(), second: m.site_degrees_value({ degrees: numberText(criteria.moon.minSeparationDeg ?? 0) }) })
-      : criteria.moon.kind === "below_horizon"
-        ? m.criteria_moon_below_horizon()
-        : m.criteria_moon_none()
+function criteriaItems(m: Messages, criteria: PlanCriteriaValues) {
   const darkness = { civil: m.criteria_darkness_civil(), nautical: m.criteria_darkness_nautical(), astronomical: m.criteria_darkness_astronomical() }[criteria.darkness]
   return [
-    { label: m.criteria_min_altitude(), value: criteria.minAltitudeDeg === null ? "–" : m.site_degrees_value({ degrees: numberText(criteria.minAltitudeDeg) }) },
-    { label: m.criteria_darkness(), value: darkness },
-    { label: m.criteria_moon(), value: moon },
-    { label: m.criteria_min_duration(), value: m.settings_value_minutes({ value: numberText(criteria.minDurationMinutes) }) },
+    { label: m.criteria_min_altitude(), value: <TipText text={criteria.minAltitudeDeg === null ? "–" : m.site_degrees_value({ degrees: numberText(criteria.minAltitudeDeg) })} label={m.criteria_min_altitude()} tip={m.criteria_min_altitude_tip()} /> },
+    { label: m.criteria_darkness(), value: <TipText text={darkness} label={m.criteria_darkness()} tip={m.criteria_darkness_tip()} /> },
+    { label: m.criteria_min_duration(), value: <TipText text={m.settings_value_minutes({ value: numberText(criteria.minDurationMinutes) })} label={m.criteria_min_duration()} tip={m.criteria_min_duration_tip()} /> },
   ]
 }
 
@@ -154,7 +148,7 @@ export function SitesPage() {
         actions={criteria.data ? <ActionButton action={{ id: "set-criteria", label: m.home_set_criteria(), icon: SlidersHorizontal, opensDialog: true, run: () => setSettingCriteria(true) }} /> : undefined}
       >
         <Read query={criteria} label={m.home_criteria_title()}>
-          {(record) => (record.criteria ? <KeyValueList items={criteriaItems(m, record.criteria)} /> : m.status_not_set())}
+          {(record) => <KeyValueList items={criteriaItems(m, record.criteria)} />}
         </Read>
       </Section>
       <ReminderSettings editing={settingLead} onEditing={setSettingLead} />
@@ -164,7 +158,7 @@ export function SitesPage() {
           record={criteria.data}
           open={settingCriteria}
           onOpenChange={setSettingCriteria}
-          save={(next, expectedRevision) => settingsWrite(client, () => library.planningSaveHomeCriteria(next, expectedRevision))}
+          save={(next, expectedRevision) => settingsWrite(client, () => library.planningSaveLibraryCriteria(next, expectedRevision))}
         />
       ) : null}
     </SettingsPage>

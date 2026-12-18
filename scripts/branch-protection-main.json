@@ -1,14 +1,15 @@
 {
   "required_status_checks": {
     "strict": false,
-    "contexts": [
-      "Detect changes (CI)",
-      "Unit + integration (L1+L2) — ubuntu-latest",
-      "Unit + integration (L1+L2) — windows-latest",
-      "UI mock-mode (Playwright)",
-      "Real-UI smoke (L3) — ubuntu-latest",
-      "Supply chain (cargo-deny)",
-      "Release Gate"
+    "contexts": [],
+    "checks": [
+      { "context": "Detect changes (CI)", "app_id": 15368 },
+      { "context": "Unit + integration (L1+L2) — ubuntu-latest", "app_id": 15368 },
+      { "context": "UI mock-mode (Playwright)", "app_id": 15368 },
+      { "context": "Real-UI smoke (L3) — ubuntu-latest", "app_id": -1 },
+      { "context": "Supply chain (cargo-deny)", "app_id": 15368 },
+      { "context": "Release Gate", "app_id": 15368 },
+      { "context": "license/cla", "app_id": 128106 }
     ]
   },
   "enforce_admins": false,

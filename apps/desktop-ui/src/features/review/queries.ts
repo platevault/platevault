@@ -17,8 +17,9 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
-import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, type MeasurementRun, type NameTemplate, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize } from "@/api/ipc"
+import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, type MeasurementRun, type NameTemplate, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize, type ThumbnailEntry_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
+import { afterUndo } from "@/components/app/reversible"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 import { bucketOf, countsOf, labelAfterMark } from "./model"
 import { nameTemplate } from "./name-presets"
@@ -114,13 +115,35 @@ export function useSessionReview(sessionId: string) {
   return useQuery(sessionReviewQuery(sessionId, nameTemplate(namePreset)))
 }
 
-/** One thumbnail state per frame; read only while a thumbnail view shows. */
-export function useThumbnails(assetIds: readonly string[], enabled: boolean) {
-  return useQuery({
-    ...libraryQuery("pixThumbnails", [...assetIds]),
+/**
+ * One thumbnail state per frame under the view's display stretch; read only while a thumbnail view shows.
+ * Strong deepens each frame's own Auto result, so it reads Auto first, then each ready frame under its own
+ * Strong; a frame shows its Auto thumbnail until its Strong one lands. No measurement starts.
+ */
+export function useThumbnails(assetIds: readonly string[], stretch: Stretch, enabled: boolean) {
+  const strong = stretch === "strong"
+  const refetchInterval = (query: { state: { data: ThumbnailEntry_Serialize[] | undefined } }) => (query.state.data?.some((entry) => entry.state === "pending") ? THUMBNAIL_POLL_MS : false)
+  const base = useQuery({
+    ...libraryQuery("pixThumbnails", [...assetIds], wireStretch(strong ? "auto" : stretch, null)),
     enabled: enabled && assetIds.length > 0,
-    refetchInterval: (query) => (query.state.data?.some((entry) => entry.state === "pending") ? THUMBNAIL_POLL_MS : false),
+    refetchInterval,
   })
+  const autoReady = strong ? (base.data ?? []).filter((entry): entry is Extract<ThumbnailEntry_Serialize, { state: "ready" }> => entry.state === "ready") : []
+  const perFrame = useQueries({
+    queries: autoReady.map((entry) => ({
+      ...libraryQuery("pixThumbnails", [entry.assetId], wireStretch("strong", entry.thumbnail.image.appliedStretch)),
+      enabled,
+      refetchInterval,
+    })),
+  })
+  const stamp = perFrame.map((q) => q.dataUpdatedAt).join(",")
+  const data = useMemo(() => {
+    if (!strong || !base.data) return base.data
+    const strongBy = new Map<string, ThumbnailEntry_Serialize>()
+    for (const q of perFrame) for (const entry of q.data ?? []) strongBy.set(entry.assetId, entry)
+    return base.data.map((entry) => strongBy.get(entry.assetId) ?? entry)
+  }, [strong, base.data, stamp])
+  return { data }
 }
 
 function expected(asset: Asset_Serialize): ExpectedAsset_Deserialize {
@@ -133,12 +156,25 @@ export function withMarked(list: SessionReviewList_Serialize, asset: Asset_Seria
   return { ...list, frames, counts: countsOf(frames) }
 }
 
+/** One written mark, for its Undo: the frame went from `was` to `set` and the library answered at `revision`. */
+export interface Restore {
+  assetId: string
+  was: Quality
+  revision: number
+}
+
 /** One mark queue per session, shared by every Name preset's list. */
 const queues = new Map<string, Promise<unknown>>()
 
 /** What a mark did: how many frames it marked before it finished or was refused. */
 export interface MarkOutcome {
   marked: number
+  /** Every mark that was written: the quality the frame held when its write ran, and the revision the library answered. */
+  written: Restore[]
+  /** The frame the library refused, when it refused one. */
+  failed?: ReviewFrame_Serialize
+  /** On a refusal: the frames the library holds marked, read again after the refusal. */
+  saved?: number
   result: ActionResult<number>
 }
 
@@ -176,24 +212,60 @@ export function useReviewWrites(sessionId: string) {
     }
     async function markNow(frames: readonly ReviewFrame_Serialize[], quality: Quality, onlyUnreviewed: boolean): Promise<MarkOutcome> {
       let marked = 0
+      const written: Restore[] = []
       for (const frame of frames) {
         // Read when this frame's turn comes: a frame marked since the caller chose its list keeps its mark.
         if (onlyUnreviewed && !stillUnreviewed(frame)) continue
-        const result = await library.pixSessionReviewMark(sessionId, { asset: expected(latest(frame)), quality })
+        const before = latest(frame)
+        const result = await library.pixSessionReviewMark(sessionId, { asset: expected(before), quality })
         if (!result.ok) {
           // A refusal (often a stale revision) waits for the re-read, so the next mark names what the library holds now.
           await refresh()
-          return { marked, result }
+          const list = lists().find(([, l]) => l)?.[1]
+          return { marked, written, failed: frame, saved: list?.frames.filter((f) => f.label !== "unreviewed").length, result }
         }
         // A re-read still in flight began before this mark: drop it, so it cannot put back the revision this mark replaced.
         await client.cancelQueries({ queryKey: listsKey })
         client.setQueriesData<SessionReviewList_Serialize>({ queryKey: listsKey }, (list) => (list ? withMarked(list, result.data.asset) : list))
         marked += 1
+        written.push({ assetId: frame.asset.id, was: before.quality, revision: result.data.asset.decisionRevision })
       }
       void refresh()
-      return { marked, result: { ok: true, data: marked } }
+      return { marked, written, result: { ok: true, data: marked } }
+    }
+    /**
+     * Puts each frame back to the quality it had before a mark (Undo, 063 FR-029). A frame another write has touched since
+     * (its revision is no longer the one the mark returned) keeps that change. A refused write skips its frame and the rest
+     * still go back; a lost write stops and re-reads the list first (afterUndo).
+     */
+    async function restoreNow(changes: readonly Restore[]): Promise<ActionResult<number>> {
+      let restored = 0
+      let refused: ActionResult<number> | undefined
+      for (const { assetId, was, revision } of changes) {
+        const current = held({ asset: { id: assetId } } as ReviewFrame_Serialize)
+        if (!current || current.asset.decisionRevision !== revision) continue
+        const result = await library.pixSessionReviewMark(sessionId, { asset: expected(current.asset), quality: was })
+        if (!result.ok) {
+          // A lost reply may have committed: stop and re-read, never replay it. A refusal is this frame's alone; the others still go back.
+          if (result.failure.source === "ipc") return afterUndo(result, refresh)
+          refused ??= result
+          continue
+        }
+        await client.cancelQueries({ queryKey: listsKey })
+        client.setQueriesData<SessionReviewList_Serialize>({ queryKey: listsKey }, (list) => (list ? withMarked(list, result.data.asset) : list))
+        restored += 1
+      }
+      if (refused) return afterUndo(refused, refresh)
+      void refresh()
+      return { ok: true, data: restored }
     }
     return {
+      /** The frames of a mark back to their prior quality, queued behind earlier marks. */
+      restore(changes: readonly Restore[]): Promise<ActionResult<number>> {
+        const run = (queues.get(sessionId) ?? Promise.resolve()).then(() => restoreNow(changes))
+        queues.set(sessionId, run.catch(() => undefined))
+        return run
+      },
       /**
        * One mark per frame, in order; stops at the first refusal. With `onlyUnreviewed`, a frame the list no longer holds
        * Unreviewed when its turn comes is left alone, and `marked` counts the frames actually marked.
@@ -260,6 +332,8 @@ export interface FramePixels {
   preview: FramePreview_Serialize | null
   /** The level-0 detail tiles the zoom or the corner inspector asked for: `image` falls back to the overview where one is missing. */
   detail: DetailTiles
+  /** Reads again whichever of the open and overview reads failed. */
+  retry: () => void
 }
 
 export interface DetailTiles {
@@ -317,5 +391,8 @@ export function useFramePixels(asset: Asset_Serialize | null, stretch: Stretch, 
       for (const q of failedTiles) void q.refetch()
     },
   }
-  return { image, loading: asset !== null && failed === null && image === null, error: failed, preview, detail: detailTiles }
+  const retry = () => {
+    for (const q of [open, auto, overview]) if (q.isError) void q.refetch()
+  }
+  return { image, loading: asset !== null && failed === null && image === null, error: failed, preview, detail: detailTiles, retry }
 }

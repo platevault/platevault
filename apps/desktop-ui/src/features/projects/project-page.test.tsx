@@ -23,6 +23,7 @@ import { ProjectPage } from "./project-page"
 import { ProjectsPage } from "./projects-page"
 import { pathText } from "./words"
 import { openWrapUp } from "./wrap-up.test-utils"
+import { EFFECTIVE } from "@/test/plan-criteria"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
@@ -280,6 +281,38 @@ describe("Apply", { timeout: TEST_MS }, () => {
     expect(sent("project_apply_status")[0]!.args).toEqual({ operationId: OP })
   })
 
+  it("names the running Apply's phase from its durable status", async () => {
+    const user = userEvent.setup()
+    host({ project_apply: () => running({ phase: "new_installed" }), project_apply_status: () => running({ phase: "new_installed" }) })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    await enabled(m.project_apply())
+    await user.click(screen.getByRole("button", { name: m.project_apply() }))
+    expect(await screen.findByText(m.view_apply_phase_new_installed())).toBeInTheDocument()
+  })
+
+  it("names the foreign-transfer phase neutrally, never as files moved", async () => {
+    const user = userEvent.setup()
+    host({ project_apply: () => running({ phase: "foreign_transferred" }), project_apply_status: () => running({ phase: "foreign_transferred" }) })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    await enabled(m.project_apply())
+    await user.click(screen.getByRole("button", { name: m.project_apply() }))
+    expect(await screen.findByText("File transfer check complete")).toBeInTheDocument()
+    expect(m.view_apply_phase_foreign_transferred()).not.toMatch(/moved/i)
+  })
+
+  it.each([
+    ["every entry cloned", { frames: 18, bytes: 3_400_000_000, cloned: 18 }, ` ${m.view_footprint_cloned()}`],
+    ["some entries cloned", { frames: 18, bytes: 3_400_000_000, cloned: 5 }, ` ${m.view_footprint_some_cloned({ count: 5, n: "5" })}`],
+  ])("reads the settled footprint with clone outcome when %s", async (_case, footprint, suffix) => {
+    const user = userEvent.setup()
+    host({ project_apply: () => running(), project_apply_status: () => settled({ footprint }) })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    await enabled(m.project_apply())
+    await user.click(screen.getByRole("button", { name: m.project_apply() }))
+    const value = await screen.findByText(new RegExp(`${m.view_footprint_copied({ count: 18, n: "18" })}.*${suffix.trim().replace(/[()]/g, "\\$&")}$`), undefined, POLLED)
+    expect(value).toBeInTheDocument()
+  })
+
   it("lists a missing pin among the blockers and keeps Apply unavailable", async () => {
     host({ project_apply_preview: () => preview({ blockers: [{ blocker: "pin_drift", sessionId: S1, kind: "dark", path: null, health: "missing" }] }) })
     renderAt(`/projects/${P}?stage=view&apply=open`)
@@ -371,7 +404,7 @@ describe("Apply", { timeout: TEST_MS }, () => {
   })
 
   it("shows an Apply that broke off on an error with its error, never as closed during Apply", async () => {
-    const error = { code: "identity_conflict" as const, identity: P, scope: null, retry: "none" as const, currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, refused: [] }
+    const error = { code: "identity_conflict" as const, identity: P, scope: null, retry: "none" as const, currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
     host({ project_apply: () => running(), project_apply_status: (): ApplyStatus_Serialize => ({ state: "stopped", progress: progress({ phase: "old_moved" }), error }) })
     const { client } = renderAt(`/projects/${P}?stage=view`)
     await screen.findByText(m.project_view_settings())
@@ -395,13 +428,13 @@ describe("Apply", { timeout: TEST_MS }, () => {
     const { client } = renderAt(`/projects/${P}?stage=view`)
     await screen.findByText(m.project_view_settings())
     act(() => startApply(client, { projectId: P, desiredRevision: 4, basisDigest: "digest-a", ticked: [] }))
-    expect(await screen.findByText(`${m.view_apply_status_unread()} ${m.action_failure_persistence_failure()}`, undefined, POLLED)).toBeInTheDocument()
+    expect(await screen.findByText(`${m.view_apply_status_unread()} PlateVault couldn't read this from the library.`, undefined, POLLED)).toBeInTheDocument()
     expect(screen.getByText(m.view_apply_running())).toBeInTheDocument()
     expect(screen.getByRole("button", { name: m.verb_cancel() })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: new RegExp(m.view_apply_review_again()) })).toBeNull()
     // The next read goes ahead; a successful one clears the failure.
     await waitFor(() => expect(sent("project_apply_status")).toHaveLength(2), POLLED)
-    await waitFor(() => expect(screen.queryByText(`${m.view_apply_status_unread()} ${m.action_failure_persistence_failure()}`)).toBeNull())
+    await waitFor(() => expect(screen.queryByText(`${m.view_apply_status_unread()} PlateVault couldn't read this from the library.`)).toBeNull())
     expect(await screen.findByText(m.view_apply_applied(), undefined, POLLED)).toBeInTheDocument()
   })
 
@@ -411,11 +444,11 @@ describe("Apply", { timeout: TEST_MS }, () => {
     const since = "2026-10-31T09:01:00Z"
     let canceled = false
     const { sent } = host({
-      project_apply: () => running({ phase: "build_verified", waiting: { held: view, since } }),
-      project_apply_status: () => (canceled ? settled({ outcome: "canceled", stop: { code: "canceled" } }) : running({ phase: "build_verified", waiting: { held: view, since } }, false)),
+      project_apply: () => running({ phase: "build_verified", waiting: { held: view, holder: null, since } }),
+      project_apply_status: () => (canceled ? settled({ outcome: "canceled", stop: { code: "canceled" } }) : running({ phase: "build_verified", waiting: { held: view, holder: null, since } }, false)),
       project_apply_cancel: () => {
         canceled = true
-        return running({ phase: "build_verified", waiting: { held: view, since } }, true)
+        return running({ phase: "build_verified", waiting: { held: view, holder: null, since } }, true)
       },
     })
     const { client } = renderAt(`/projects/${P}?stage=view`)
@@ -444,6 +477,8 @@ describe("Apply", { timeout: TEST_MS }, () => {
     const before = sent("project_inputs").length
     act(() => startApply(client, { projectId: P, desiredRevision: 4, basisDigest: "stale", ticked: [] }))
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(screen.getByText("Apply didn't start")).toBeInTheDocument()
+    expect(screen.queryByText(/Apply blocked/)).toBeNull()
     expect(screen.getAllByRole("button", { name: new RegExp(m.view_apply_review_again()) })).toHaveLength(1)
     expect(screen.queryByText(m.view_apply_applied())).toBeNull()
     await waitFor(() => expect(sent("project_inputs").length).toBeGreaterThan(before))
@@ -474,10 +509,13 @@ const archiveProgress: ArchiveProgress = {
   projectId: P,
   settled: false,
   moves: [
-    { seq: 1, sessionId: S1, file: { assetId: "asset", from: path("light.fit"), to: path("archive/light.fit"), sizeBytes: 1 }, repointed: false, outcome: "archived", reason: null },
-    { seq: 2, sessionId: S1, file: { assetId: "asset-2", from: path("light-2.fit"), to: path("archive/light-2.fit"), sizeBytes: 1 }, repointed: false, outcome: null, reason: null },
+    { seq: 1, sessionId: S1, file: { assetId: "asset", from: path("light.fit"), to: path("archive/light.fit"), sizeBytes: 1 }, repointed: false, outcome: "archived", reason: null, phase: "settled", itemRevision: 5, destinationVerified: true, references: [], retryable: false },
+    { seq: 2, sessionId: S1, file: { assetId: "asset-2", from: path("light-2.fit"), to: path("archive/light-2.fit"), sizeBytes: 1 }, repointed: false, outcome: null, reason: null, phase: "writing", itemRevision: 2, destinationVerified: false, references: [], retryable: false },
   ],
   repointedLinks: [],
+  expectedReclaimBytes: 2,
+  trashedBytes: 1,
+  observedReclaimBytes: null,
 }
 
 describe("Wrap up", { timeout: TEST_MS }, () => {
@@ -639,7 +677,7 @@ describe("A locked Project's Edit…", { timeout: TEST_MS }, () => {
 })
 
 describe("Edit…", { timeout: TEST_MS }, () => {
-  const record: Project = { id: P, name: "Cygnus HOO", notes: null, lifecycle: "open", closedAt: null, revision: 7, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [] }
+  const record: Project = { id: P, name: "Cygnus HOO", notes: null, lifecycle: "open", closedAt: null, revision: 7, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [], planCriteria: EFFECTIVE }
 
   async function openEdit(user: ReturnType<typeof userEvent.setup>, sent: (command: string) => unknown[]) {
     const { client } = renderAt(`/projects/${P}`)
@@ -690,7 +728,7 @@ describe("Edit…", { timeout: TEST_MS }, () => {
 describe("Subjects and rigs…", { timeout: TEST_MS }, () => {
   const rig = (id: string, name: string) => ({ id, name, camera: null, telescope: null, focalLengthMm: null, pixelSizeUm: null, sensorWidthPx: null, sensorHeightPx: null, colorKind: null, decisionRevision: 1, state: "confirmed", provenance: { source: "user" } })
   const RIGS = [rig("rig-redcat", "RedCat"), rig("rig-esprit", "Esprit")]
-  const subject = (id: string, targetId: string, designation: string) => ({ id, targetId, designation, name: null })
+  const subject = (id: string, targetId: string, designation: string) => ({ id, targetId, designation, name: null, deadline: null })
   const record: Project = {
     id: P,
     name: "Cygnus HOO",
@@ -702,6 +740,7 @@ describe("Subjects and rigs…", { timeout: TEST_MS }, () => {
     updatedAt: "2026-10-01T00:00:00Z",
     subjects: [subject("s1", "t-ngc7000", "NGC 7000"), subject("s2", "t-ic1396", "IC 1396")],
     rigIds: ["rig-redcat", "rig-esprit"],
+    planCriteria: EFFECTIVE,
     goals: [],
   }
   const answers = (over: Record<string, Answer> = {}) => ({
@@ -812,8 +851,9 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     revision: 4,
     createdAt: "2026-10-01T00:00:00Z",
     updatedAt: "2026-10-01T00:00:00Z",
-    subjects: [{ id: "s1", targetId: "t-ngc7000", designation: "NGC 7000", name: null }],
+    subjects: [{ id: "s1", targetId: "t-ngc7000", designation: "NGC 7000", name: null, deadline: null }],
     rigIds: ["rig-redcat"],
+    planCriteria: EFFECTIVE,
     goals: [{ id: "g1", subjectId: "s1", kind: "integration", channel: "Ha", goalSeconds: 36_000 }],
   }
   const HOO = { id: "hoo", name: "HOO", builtin: true, revision: 1, goals: [{ kind: "integration", channel: "Ha", goalSeconds: 36_000 }, { kind: "integration", channel: "OIII", goalSeconds: 36_000 }] }
@@ -1086,6 +1126,16 @@ describe("Goals…", { timeout: TEST_MS }, () => {
   })
 })
 
+describe("Sessions box count", { timeout: TEST_MS }, () => {
+  it("shows the count once, with no rows line", async () => {
+    host({})
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    expect(screen.queryByText(m.table_row_count({ count: 1, n: "1" }))).toBeNull()
+    expect(screen.queryByText(/^\d+ rows?$/)).toBeNull()
+  })
+})
+
 describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
   type Inclusion = ProjectInputs_Serialize["desired"]["captures"][number]["inclusion"]
   const capture = (n: number, inclusion: Inclusion) => ({ captureKey: `c${n}`, sessionId: S1, copies: [], inclusion, qualityWhenAdded: "usable" as const })
@@ -1146,7 +1196,7 @@ describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
     renderAt(`/projects/${P}`)
     await screen.findByText("1 / 2")
     fireEvent.contextMenu(screen.getByText("1 / 2"))
-    expect(await screen.findByRole("menuitem", { name: m.project_use_unusable() })).toBeInTheDocument()
+    expect(await screen.findByRole("menuitem", { name: `${m.project_use_unusable()}…` })).toBeInTheDocument()
   })
 
   it("does not count a pending recheck of an Unusable mark as Unusable", async () => {
@@ -1283,7 +1333,7 @@ describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: 
   it("shows an exposure mismatch as a warning on the Project", async () => {
     host({
       ...rig,
-      project_progress: () => ({ projectId: P, revision: 4, goals: [], warnings: [{ kind: "exposure_mismatch", subjectId: "t", rigId: "rig", channel: "Ha", lightExposures: ["300"], darkExposures: ["180", "600"] }] }),
+      project_progress: () => ({ projectId: P, revision: 4, goals: [], warnings: [{ kind: "exposure_mismatch", targetId: "tg", subjectId: "t", rigId: "rig", channel: "Ha", lightExposures: ["300"], darkExposures: ["180", "600"] }] }),
     })
     renderAt(`/projects/${P}`)
     expect(await screen.findByText("Exposure mismatch for NGC 7000 on RedCat, channel Ha: lights 300, darks 180, 600")).toBeInTheDocument()
@@ -1360,5 +1410,46 @@ describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: 
     renderAt(`/projects/${P}`)
     await screen.findByRole("rowheader", { name: "Red+Cat-2" })
     expect(await openSplit()).toHaveValue("RedCat · 3")
+  })
+})
+
+describe("Project sessions and suggestions carry the duplicates badge (LIB-FR-22, LIB-AC-24)", { timeout: TEST_MS }, () => {
+  const S2 = "55555555-5555-5555-5555-555555555555"
+  const KEY = "capture-v1|type=light|night=2026-09-12@x|filter=Ha|exposure_s=300"
+  const suggestion = { sessionId: S2, subjectId: "s1", targetId: "t-ngc7000", rigId: "rig-redcat", basis: { groupingRevision: 3, calibrationGeneration: 2 }, blockers: [] }
+  const read = (args: Record<string, unknown>) => {
+    const id = String(args.sessionId ?? args.id)
+    return { detail: { summary: { session: { id, key: KEY }, duplicates: id === S1 ? { copies: 2, bytes: 104_000_000 } : null }, assets: [], members: [], associations: [] } }
+  }
+
+  it("shows the badge on a held session's row and none on a session without duplicates", async () => {
+    host({ library_session: read, project_inputs: () => ({ ...INPUTS, suggestions: [suggestion] }) })
+    renderAt(`/projects/${P}`)
+    const held = await screen.findByRole("button", { name: "2 copies · 104 MB" })
+    expect(held.closest("table")).not.toBeNull()
+    const suggestions = await screen.findByRole("table", { name: m.project_suggestions_of({ name: "Cygnus HOO" }) })
+    await waitFor(() => expect(within(suggestions).getAllByRole("cell").some((c) => c.textContent === "–")).toBe(true))
+    expect(within(suggestions).queryByRole("button", { name: /copies/ })).toBeNull()
+  })
+
+  it("shows the badge on a suggestion row that has duplicates", async () => {
+    const withCopies = (args: Record<string, unknown>) => {
+      const out = read(args)
+      if (String(args.sessionId ?? args.id) === S2) out.detail.summary.duplicates = { copies: 1, bytes: 52_000_000 }
+      return out
+    }
+    host({ library_session: withCopies, project_inputs: () => ({ ...INPUTS, suggestions: [suggestion] }) })
+    renderAt(`/projects/${P}`)
+    const suggestions = await screen.findByRole("table", { name: m.project_suggestions_of({ name: "Cygnus HOO" }) })
+    expect(await within(suggestions).findByRole("button", { name: "1 copy · 52.0 MB" })).toBeInTheDocument()
+  })
+
+  it("puts no badge on the Project's own row in the Projects list", async () => {
+    host({ library_session: read, project_rows: () => [{ ...summary(), work: null }] })
+    renderAt("/projects")
+    expect(await screen.findByText("Cygnus HOO")).toBeInTheDocument()
+    expect(screen.queryByRole("columnheader", { name: m.sessions_column_duplicates() })).toBeNull()
+    expect(screen.queryByRole("button", { name: /cop(y|ies)/ })).toBeNull()
+    expect(screen.queryByText(/cop(y|ies) ·/)).toBeNull()
   })
 })

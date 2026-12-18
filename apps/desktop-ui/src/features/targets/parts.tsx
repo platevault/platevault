@@ -4,14 +4,14 @@
  * compute, and one window as the library computed it.
  */
 import type { QueryClient } from "@tanstack/react-query"
-import { Star } from "lucide-react"
-import { failureOf, library, type ObservingWindow_Serialize, type PlanningUnknownReason, type Recommendation } from "@/api/ipc"
+import { CalendarClock, Star } from "lucide-react"
+import { type ActionResult, failureOf, library, type ObservingWindow_Serialize, type PlanRecord_Serialize, type PlanningUnknownReason, type Recommendation } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { Action } from "@/components/app/contracts"
-import { Notice, UnknownValue } from "@/components/app/feedback"
+import { UnknownValue } from "@/components/app/feedback"
 import { reversible } from "@/components/app/reversible"
 import { GradePill } from "@/components/domain/grade-badges"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import { siteTimeRange } from "@/components/domain/sky-lines"
 import { formatHours } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -43,18 +43,36 @@ export function favouriteAction(m: Messages, client: QueryClient, targetId: stri
 /** A failed read's message in the reader's language. */
 export function readFailure(m: Messages, error: unknown): string {
   const failure = failureOf(error)
-  return failure ? failureMessage(m, failure) : m.action_failure_unreachable()
+  return failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()
 }
 
-/** A part whose library read or write does not exist yet; the caller's comment names the bead that adds it. */
-export function Unavailable({ what }: { what: string }) {
-  const m = useMessages()
-  return <Notice tone="info" title={m.home_unavailable({ what })} />
-}
-
-/** The `unavailable` of an action whose library command does not exist yet. */
-export function notYet(m: Messages, label: string): Action["unavailable"] {
-  return { action: m.actions_blocked({ action: label }), reason: m.home_unavailable({ what: label }), blockers: [] }
+/**
+ * Add to Plan / Remove from Plan (PLAN-AC-09, PLAN-FR-03): one Target in or out of the page's night plan,
+ * written at the revision `plan` was read at. Unavailable while that read is outstanding or failed.
+ */
+export function planAction(m: Messages, client: QueryClient, targetId: string, night: string | null, plan: { data?: PlanRecord_Serialize; error: unknown }, saveFirst?: () => Promise<ActionResult<string>>): Action {
+  const record = plan.data
+  const planned = record?.targets.includes(targetId) ?? false
+  const label = planned ? m.targets_remove_from_plan() : m.targets_add_to_plan()
+  const reason = plan.error ? readFailure(m, plan.error) : m.home_reading()
+  // Kept across runs of this action: Retry after a failed plan write reuses the saved id and does not save again.
+  let savedId: string | null = null
+  return {
+    id: planned ? "plan-remove" : "plan",
+    label,
+    icon: CalendarClock,
+    run: () =>
+      targetsWrite(client, async () => {
+        // The plan write needs a saved Target: an unsaved catalogue row is saved first, and its saved id is planned.
+        if (saveFirst && !planned && savedId === null) {
+          const saved = await saveFirst()
+          if (!saved.ok) return saved
+          savedId = saved.data
+        }
+        return library.planningSetPlanned(savedId ?? targetId, night ?? "", !planned, record?.revision ?? 0)
+      }),
+    unavailable: record && night ? undefined : { action: m.actions_blocked({ action: label }), reason, blockers: [] },
+  }
 }
 
 /** A planning value the library left out, with its reason as visible text. */

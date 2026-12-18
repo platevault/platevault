@@ -375,6 +375,61 @@ impl EffectivePlanCriteria {
     }
 }
 
+/// What a reminder subscription keeps: the criteria the user confirmed at
+/// activation (PLAN-FR-06). A legacy subscription kept one fixed Moon
+/// criterion and no provenance; a new one keeps the reviewed curves with
+/// their sources and revisions. Neither shape is rewritten into the other.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ReminderCriteria {
+    /// Activated before D-W175: one Moon separation every night.
+    FixedMoon { criteria: PlanCriteria },
+    /// Activated under D-W175: one curve per band, with the sources and
+    /// revisions the user reviewed.
+    MoonCurves {
+        #[cfg_attr(feature = "wire", specta(type = crate::plan_criteria_ts::Effective))]
+        criteria: EffectivePlanCriteria,
+    },
+}
+
+impl ReminderCriteria {
+    /// # Errors
+    /// `InvalidInput` naming the invalid field.
+    pub fn validate(&self) -> Result<(), LibraryError> {
+        match self {
+            Self::FixedMoon { criteria } => criteria.validate(),
+            Self::MoonCurves { criteria } => criteria.values.validate(),
+        }
+    }
+
+    /// The JSON a subscription row stores: a legacy value is the flat
+    /// criteria byte for byte, a new one is tagged.
+    ///
+    /// # Errors
+    /// A serialization failure.
+    pub fn to_stored(&self) -> Result<String, serde_json::Error> {
+        match self {
+            Self::FixedMoon { criteria } => serde_json::to_string(criteria),
+            Self::MoonCurves { .. } => serde_json::to_string(self),
+        }
+    }
+
+    /// Read a stored value: an object with `kind: "moon_curves"` is the
+    /// curves shape, any other object is the legacy flat criteria.
+    ///
+    /// # Errors
+    /// A decoding failure for either shape.
+    pub fn from_stored(text: &str) -> Result<Self, serde_json::Error> {
+        let value: serde_json::Value = serde_json::from_str(text)?;
+        if value.get("kind").and_then(serde_json::Value::as_str) == Some("moon_curves") {
+            serde_json::from_value(value)
+        } else {
+            Ok(Self::FixedMoon { criteria: serde_json::from_value(value)? })
+        }
+    }
+}
+
 /// A Project's stored override and the criteria it plans under.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

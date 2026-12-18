@@ -27,6 +27,7 @@ import { ActionError, type PageNotice, TableSkeleton } from "@/components/app/fe
 import { NumberField } from "@/components/app/fields"
 import { blockedByErrors, type FieldErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
+import { TipText } from "@/components/app/tips"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import { numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -106,7 +107,7 @@ function LowSpaceSection() {
   return (
     <Section title={m.status_low_space()} actions={edit}>
       <Read query={workflow} label={m.status_low_space()}>
-        {(data) => <KeyValueList items={[{ label: m.settings_low_space_below(), value: m.settings_value_percent({ value: numberText(data.settings.storage.lowSpacePercent) }) }]} />}
+        {(data) => <KeyValueList items={[{ label: m.settings_low_space_below(), value: <TipText text={m.settings_value_percent({ value: numberText(data.settings.storage.lowSpacePercent) })} label={m.settings_low_space_below()} tip={m.settings_low_space_tip()} /> }]} />}
       </Read>
       {record ? <LowSpaceDialog record={record} open={editing} onOpenChange={setEditing} /> : null}
     </Section>
@@ -143,6 +144,7 @@ function LowSpaceDialog({ record, open, onOpenChange }: { record: WorkflowSettin
     >
       <NumberField
         label={m.settings_low_space_below()}
+        tip={m.settings_low_space_tip()}
         unit={m.settings_unit_percent()}
         min={LOW_SPACE.min}
         max={LOW_SPACE.max}

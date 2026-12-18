@@ -1,77 +1,31 @@
 /**
- * The picker's rows, order, filters and selection (066 VSEL-FR-03 to 06, J21
- * S3-S8), from Library session reads alone.
+ * The picker's rows, filters and selection (066 VSEL-FR-03 to 06, J21
+ * S3-S8), from the Library's picker read and session reads.
  */
 import { describe, expect, it } from "vitest"
-import { asset, REDCAT, row } from "./session-picker-fixture"
-import { captureInstant, equipmentField, filterRows, geometryOrder, hiddenSelected, MISSING_OBJECT, overlapShare, selectMatching, separationDeg } from "./session-picker-model"
+import { asset, HEADER_FOV, row } from "./session-picker-fixture"
+import { captureInstant, filterRows, hiddenSelected, MISSING_OBJECT, selectMatching } from "./session-picker-model"
 
 describe("geometry evidence (VSEL-FR-04)", () => {
-  it("computes the field from confirmed equipment with its inputs", () => {
-    const f = equipmentField(REDCAT, 6248, 4176, 1)
-    if (f?.kind !== "equipment") throw new Error("no equipment field")
-    expect(f.pixelScaleArcsec).toBeCloseTo(3.102, 2)
-    expect(f.widthDeg).toBeCloseTo(5.38, 1)
-  })
-
-  it("gives no field for equipment that is not confirmed, or without binning", () => {
-    expect(equipmentField({ ...REDCAT, state: "suggested" }, 6248, 4176, 1)).toBeNull()
-    expect(equipmentField(REDCAT, 6248, 4176, null)).toBeNull()
-  })
-
-  it("draws a footprint only with a pointing, a sky angle and a field", () => {
-    expect(row({ id: "a", equipment: REDCAT }).footprint).not.toBeNull()
+  it("draws a footprint only with a pointing, a sky angle and the read's field", () => {
+    expect(row({ id: "a", read: { fov: HEADER_FOV } }).footprint).not.toBeNull()
     expect(row({ id: "b" }).footprint).toBeNull()
-    expect(row({ id: "c", equipment: REDCAT, framing: { raDeg: 314.8, decDeg: 44.6, skyAngleDeg: null } }).footprint).toBeNull()
+    expect(row({ id: "c", read: { fov: HEADER_FOV }, framing: { raDeg: 314.8, decDeg: 44.6, skyAngleDeg: null } }).footprint).toBeNull()
   })
 
-  it("keeps an unknown position null and never reads OBJECT as one", () => {
+  it("takes separation, overlap, provenance and the joined group from the read", () => {
+    const r = row({ id: "a", read: { fov: { ...HEADER_FOV!, provenance: "equipment" }, separationDeg: 0.42, overlapPercent: 87.5, joins: { groupId: null, name: "Esprit · Framing 1", framingUnknown: true }, addsRig: true } })
+    expect([r.distanceDeg, r.overlapPercent, r.field?.kind]).toEqual([0.42, 87.5, "equipment"])
+    expect(r.joins).toEqual({ groupId: null, name: "Esprit · Framing 1", framingUnknown: true })
+    expect(r.addsRig).toBe(true)
+  })
+
+  it("keeps an unknown position null, never 0, and never reads OBJECT as one", () => {
     const r = row({ id: "x", framing: null })
     expect(r.pointing).toBeNull()
     expect(r.distanceDeg).toBeNull()
+    expect(r.overlapPercent).toBeNull()
     expect(r.object).toBe("NGC 7000")
-  })
-
-  it("sorts footprints first, then pointings, then Position unknown, nearest first", () => {
-    const rows = [
-      row({ id: "unknown", framing: null }),
-      row({ id: "far-pointing", framing: { raDeg: 316, decDeg: 45 } }),
-      row({ id: "near-pointing", framing: { raDeg: 314.76, decDeg: 44.5 } }),
-      row({ id: "footprint", equipment: REDCAT }),
-    ]
-    expect(geometryOrder(rows).map((r) => r.sessionId)).toEqual(["footprint", "near-pointing", "far-pointing", "unknown"])
-  })
-
-  it("sorts footprints by overlap with the Project framing before distance (D01)", () => {
-    const framing = { ra: 315.6, dec: 45.0, widthDeg: 5.384, heightDeg: 3.599, angleDeg: 10 }
-    const rows = [
-      row({ id: "near-apart", equipment: REDCAT, framings: [framing] }),
-      row({ id: "far-on", equipment: REDCAT, framings: [framing], framing: { raDeg: 315.6, decDeg: 45.0, skyAngleDeg: 10, field: null } }),
-    ]
-    const [first, second] = geometryOrder(rows)
-    expect(first!.sessionId).toBe("far-on")
-    expect(first!.overlap).toBeCloseTo(1, 2)
-    expect(second!.overlap).toBeLessThan(first!.overlap!)
-    expect(row({ id: "none", equipment: REDCAT }).overlap).toBeNull()
-  })
-
-  it("measures the shared area of two footprints", () => {
-    const a = { ra: 0, dec: 0, widthDeg: 2, heightDeg: 2, angleDeg: 0 }
-    expect(overlapShare(a, a)).toBeCloseTo(1)
-    expect(overlapShare(a, { ...a, ra: 1 })).toBeCloseTo(0.5)
-    expect(overlapShare(a, { ...a, ra: 5 })).toBe(0)
-    expect(overlapShare({ ...a, ra: 359.9 }, { ...a, ra: 0.1 })).toBeCloseTo(0.9, 2)
-  })
-
-  it("keeps a footprint first when the Target has no position", () => {
-    const noTarget = (o: Parameters<typeof row>[0]) => ({ ...row(o), distanceDeg: null })
-    const rows = [noTarget({ id: "a-pointing" }), noTarget({ id: "b-footprint", equipment: REDCAT })]
-    expect(geometryOrder(rows).map((r) => r.sessionId)).toEqual(["b-footprint", "a-pointing"])
-  })
-
-  it("measures great-circle separation", () => {
-    expect(separationDeg({ ra: 0, dec: 0 }, { ra: 90, dec: 0 })).toBeCloseTo(90)
-    expect(separationDeg({ ra: 10, dec: 89 }, { ra: 190, dec: 89 })).toBeCloseTo(2)
   })
 })
 

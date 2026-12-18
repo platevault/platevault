@@ -38,8 +38,9 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetDiskSpaceInformationW, GetDriveTypeW,
-    GetLogicalDrives, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
-    GetVolumePathNamesForVolumeNameW, DISK_SPACE_INFORMATION,
+    GetLogicalDrives, GetVolumeInformationByHandleW, GetVolumeInformationW,
+    GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, GetVolumePathNamesForVolumeNameW,
+    DISK_SPACE_INFORMATION,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     GetThreadErrorMode, SetThreadErrorMode, SEM_FAILCRITICALERRORS, THREAD_ERROR_MODE,
@@ -143,6 +144,50 @@ pub fn volume(path: &Path) -> io::Result<Volume> {
         drive_type,
         name: (named != 0 && is_volume_name).then(|| OsString::from_wide(name)),
     })
+}
+
+/// The file system name and serial of the volume an open file is on, read
+/// through its handle (`GetVolumeInformationByHandleW`): no path is looked up,
+/// so the answer is about the file the handle holds whatever its name now
+/// names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandleVolume {
+    /// The file system name, such as `NTFS`, `ReFS`, `FAT32` or `exFAT`.
+    pub filesystem: String,
+    /// The volume serial number.
+    pub serial: u32,
+}
+
+/// [`HandleVolume`] of the volume `file` is on.
+///
+/// # Errors
+/// The error `GetVolumeInformationByHandleW` reports.
+pub fn handle_volume(file: &std::fs::File) -> io::Result<HandleVolume> {
+    use std::os::windows::io::AsRawHandle;
+    let mut serial = 0_u32;
+    let mut filesystem = [0_u16; MAX_PATH as usize + 1];
+    // SAFETY: the handle is open for the call's duration (`file` is borrowed),
+    // `serial` a writable `u32` and `filesystem` a writable buffer of
+    // `MAX_PATH + 1` units, all outliving the call; the null pointers are the
+    // optional outputs the call documents as skipped when null, with a
+    // zero-length volume name buffer.
+    #[allow(unsafe_code)]
+    let read = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            &raw mut serial,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            filesystem.as_mut_ptr(),
+            MAX_PATH + 1,
+        )
+    };
+    if read == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(HandleVolume { filesystem: String::from_utf16_lossy(until_nul(&filesystem)), serial })
 }
 
 /// The `GetDriveTypeW` answer for `root`, a root with its trailing `\` such

@@ -1,12 +1,28 @@
 #!/usr/bin/env bash
 # Decide the CI lanes from the paths-filter booleans of the `changes` job in
 # ci.yml. Each input is an env var named after its filter (ALL, RUST, DOCS,
-# UNCLASSIFIED, ...), "true" or anything else for false. The workflow's own
+# UNCLASSIFIED, ...), exactly "true" or "false"; anything else (empty, missing)
+# fails the run rather than reading as false. The workflow's own
 # matcher does all path matching; this script only combines its answers.
 # Prints rust=, frontend=, frontend_full=, docs_only= lines.
 set -euo pipefail
 
 is() { [ "${!1:-}" = true ]; }
+
+# Every raw filter boolean must be exactly 'true' or 'false'. An empty or missing
+# value (a filter step that did not run, an output renamed away) would otherwise
+# read as false and turn a Rust edit into a valid-looking docs-only change.
+validate_inputs() {
+  local v bad=0
+  for v in ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL \
+    RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED; do
+    case "${!v:-}" in
+      true | false) ;;
+      *) echo "::error::paths-filter output '$v' is '${!v:-}', expected true or false." >&2; bad=1 ;;
+    esac
+  done
+  return "$bad"
+}
 
 decide() {
   local rust=false frontend=false frontend_full=false docs_only=false
@@ -40,5 +56,6 @@ decide() {
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  validate_inputs
   decide
 fi

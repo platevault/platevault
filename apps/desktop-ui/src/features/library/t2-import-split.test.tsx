@@ -31,6 +31,7 @@ const session = (first: number, items: number[], framing: number | null, object:
   target: null,
   targetChosen: false,
   recommended: null,
+  calibration: [],
 })
 
 const TWO = [session(1, [1, 2], 1, "M42"), session(3, [3, 4], 2, "M42")]
@@ -49,6 +50,7 @@ function importOp(over: Partial<ImportOperation_Serialize> = {}): ImportOperatio
     destinations: [],
     summary: { ready: 4, imported: 0, duplicates: 0, unclassified: 0, settling: 0, blocked: 0, excluded: 0, pending: 0, failed: 0, failedVerification: 0, sourcesTrashed: 0, sourcesKept: 0, uncertain: 0 },
     sessions: TWO,
+    receiving: [],
     splitLimits: { maxCentreOffsetArcmin: 5, maxRotationDeg: 5 },
     splitOverridden: false,
     createdAt: "2026-10-29T10:00:00Z",
@@ -83,8 +85,12 @@ function renderReview() {
 const conflict = { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: 4, successors: [], window: null, correction: null }
 const invalid = { ...conflict, code: "invalid_input", retry: "retry", currentRevision: null }
 
-/** The centre slider's range input, found from its field label: jsdom reads Base UI's visually hidden input as hidden and leaves its name empty. */
-const centre = async () => within((await screen.findByText(m.import_split_centre())).parentElement!).getByRole("slider", { hidden: true })
+/** The centre slider's range input, found from its field label: jsdom reads Base UI's visually hidden input as hidden and leaves its name empty. The label may sit in a wrapper (beside its tip), so climb to the nearest ancestor that holds a slider. */
+const centre = async () => {
+  let field = (await screen.findByText(m.import_split_centre())).parentElement!
+  while (!field.querySelector('input[type="range"]')) field = field.parentElement!
+  return within(field).getByRole("slider", { hidden: true })
+}
 const sessionRows = async () => within(await screen.findByRole("table", { name: m.import_review_sessions() })).getAllByRole("row").slice(1)
 /** One step right on the centre slider: 5′ to 5.5′. */
 const nudgeCentre = async () => fireEvent.keyDown(await centre(), { key: "ArrowRight" })

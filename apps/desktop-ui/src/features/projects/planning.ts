@@ -26,7 +26,7 @@ export type ProjectPlanningState =
 export function useProjectPlanning(projectId: string, siteId: string | null): ProjectPlanningState {
   const night = useQuery(libraryQuery("planningTargetRows", { show: "my_targets", projectId, siteId, night: null, limit: 1 }))
   const basis = night.data?.basis ?? null
-  const query: ProjectPlanningQuery_Deserialize | null = basis ? { projectId, siteId: basis.site.id, firstNight: basis.night, nights: PROJECT_PLAN_NIGHTS, criteria: basis.criteria } : null
+  const query: ProjectPlanningQuery_Deserialize | null = basis ? { projectId, siteId: basis.site.id, firstNight: basis.night, nights: PROJECT_PLAN_NIGHTS, criteria: null } : null
   // Keyed like a libraryQuery, so a write that invalidates `planningProjectWindows` reaches it; nothing is read before the basis.
   const planning = useQuery({
     queryKey: query ? libraryKey("planningProjectWindows", query) : libraryKey("planningProjectWindows"),

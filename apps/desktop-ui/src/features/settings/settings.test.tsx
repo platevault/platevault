@@ -20,7 +20,7 @@ import { AppRoot } from "@/app/root"
 import { formatBytes, formatCount, formatList } from "@/lib/format"
 import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
-import { CRITERIA, WORKFLOW, catalog, location, nativePath, refusal, scan, settingsHost } from "./__fixtures__/settings-host"
+import { WORKFLOW, catalog, location, nativePath, refusal, scan, settingsHost } from "./__fixtures__/settings-host"
 import { argsText, parseArgs } from "./applications-page"
 import { roleTitle } from "./locations"
 import { endWalk, openWalk, resetWalkEndedForTests, walkIsOpen, walkStops } from "./walk"
@@ -1272,6 +1272,40 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
+    "offers the same single-key shortcuts tip in Appearance and in Help",
+    async () => {
+      serve()
+      for (const path of ["/settings/appearance", "/settings/help"]) {
+        renderAt(path)
+        await screen.findByRole("switch", { name: m.shortcuts_single_key() })
+        expect(screen.getByRole("note", { name: new RegExp(m.settings_tip_single_key().slice(0, 20)) })).toBeInTheDocument()
+        cleanup()
+      }
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers the policy tips on the summary rows before Edit opens",
+    async () => {
+      serve()
+      const cases: [string, string[]][] = [
+        ["/settings/targets", [m.settings_lookup_online_tip(), m.settings_lookup_provider_tip()]],
+        ["/settings/locations", [m.settings_low_space_tip()]],
+        ["/settings/matching", [m.moon_limits_tip()]],
+      ]
+      for (const [path, tips] of cases) {
+        renderAt(path)
+        for (const tip of tips) {
+          await waitFor(() => expect(screen.getAllByRole("note").some((note) => note.getAttribute("aria-label")?.includes(tip))).toBe(true))
+        }
+        cleanup()
+      }
+    },
+    TEST_MS,
+  )
+
+  it(
     "turns single-key shortcuts off in Appearance, and Restore defaults turns them on again (LIB-AC-45)",
     async () => {
       serve()
@@ -1543,7 +1577,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   it(
     "adds a Captures location from the native picker in setup, and Cancel adds nothing",
     async () => {
-      const host = serve(catalog({ criteria: { criteria: CRITERIA, revision: 2 } }))
+      const host = serve(catalog())
       const { user } = renderAt("/setup")
       await user.click(await screen.findByRole("button", { name: named(m.location_role_captures_add()) }))
       const dialog = await screen.findByRole("dialog")
@@ -1617,7 +1651,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       await user.click(start)
 
       await waitFor(() => expect(host.sent("library_start_scan")).toEqual([{ locationId: "loc-1" }, { locationId: "loc-2" }]))
-      expect(host.sent("planning_save_home_criteria")).toEqual([])
+      expect(host.sent("planning_save_library_criteria")).toEqual([])
       await user.click(await screen.findByRole("button", { name: m.setup_open_library() }))
       await waitFor(() => expect(history.location.pathname).toBe("/"))
       expect(host.sent("library_leave_setup")).toEqual([{ exit: "finish" }])
@@ -1781,7 +1815,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
 })
 
 describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
-  const OSC: GoalTemplate = { id: "builtin:osc", name: "OSC broadband", builtin: true, revision: 1, goals: [{ kind: "integration", channel: null, goalSeconds: 36_000, qualityBars: [{ criterion: "usable_only" }] }] }
+  const OSC: GoalTemplate = { id: "builtin:osc", name: "OSC broadband", builtin: true, revision: 1, goals: [{ kind: "integration", channel: null, goalSeconds: 36_000, qualityBars: [{ criterion: "usable_only" }] }], deadline: null }
   const TWO_HA: GoalTemplate = {
     id: "tpl-ha",
     name: "Ha twice",
@@ -1791,6 +1825,7 @@ describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
       { kind: "integration", channel: "Ha", goalSeconds: 7200, qualityBars: [{ criterion: "usable_only" }] },
       { kind: "frame_count", channel: "Ha", goalFrames: 40 },
     ],
+    deadline: null,
   }
 
   async function duplicate(template: GoalTemplate) {
@@ -1807,6 +1842,17 @@ describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
     async () => {
       const dialog = await duplicate(TWO_HA)
       expect(dialog).toHaveAccessibleName(m.common_duplicate_title({ name: TWO_HA.name }))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows the built-in OSC template by its translated name",
+    async () => {
+      act(() => setLocale("pt-BR"))
+      serve(catalog({ templates: [OSC] }))
+      renderAt("/settings/goal-templates")
+      expect(await screen.findByRole("rowheader", { name: m.domain_template_osc_broadband() })).toBeInTheDocument()
     },
     TEST_MS,
   )
@@ -1849,6 +1895,7 @@ describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
           { kind: "integration", channel: "L", goalSeconds: 21_600, qualityBars: [{ criterion: "usable_only" }, { criterion: "max_fwhm_median", maxArcsec: 3 }] },
           { kind: "integration", channel: "R", goalSeconds: 7200, qualityBars: [{ criterion: "usable_only" }] },
         ],
+        deadline: null,
       }
       serve(catalog({ templates: [LRGB, OSC] }))
       renderAt("/settings/goal-templates")

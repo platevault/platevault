@@ -99,20 +99,25 @@ async function refresh(projectId: string) {
 }
 
 /** Start the Apply the sheet reviewed: its revision, basis digest and ticked files, exactly as the sheet read them. `reviewed` is each ticked file as the sheet showed it. */
-export function startApply(client: QueryClient, request: ApplyRequest, reviewed: ForeignFile_Serialize[] = []): void {
+export function beginApply(client: QueryClient, request: ApplyRequest, reviewed: ForeignFile_Serialize[] = []): Promise<ActionResult<unknown>> {
   const projectId = request.projectId
   const current = runs.get(projectId)?.phase
-  if (current === "starting" || current === "running") return
+  if (current === "starting" || current === "running") return Promise.resolve({ ok: true, data: null })
   requests.set(projectId, { request, reviewed })
   set(projectId, { phase: "starting" })
   clients.set(projectId, client)
-  void projectWrite(client, () => library.projectApply(request)).then((result) => {
+  return projectWrite(client, () => library.projectApply(request)).then((result) => {
     if (result.ok) follow(projectId, result.data)
     else {
       clients.delete(projectId)
       set(projectId, { phase: "settled", result })
     }
+    return result
   })
+}
+
+export function startApply(client: QueryClient, request: ApplyRequest, reviewed: ForeignFile_Serialize[] = []): void {
+  void beginApply(client, request, reviewed)
 }
 
 /**

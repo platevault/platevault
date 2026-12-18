@@ -5,6 +5,7 @@
  * InfoTip with its default and its own label. Captions are reviewer labels.
  */
 import { useMessages } from "@/app/preferences"
+import { TipText } from "@/components/app/tips"
 import { InfoTip } from "@/components/ui/info-tip"
 import { Lock } from "@/components/ui/lock"
 import { ComponentSection, Specimen } from "./specimen"
@@ -12,7 +13,7 @@ import { ComponentSection, Specimen } from "./specimen"
 export function GlyphTipsCatalogue() {
   const m = useMessages()
   return (
-    <ComponentSection components={["Lock", "InfoTip"]} description={m.catalogue_glyph_tips_desc()}>
+    <ComponentSection components={["Lock", "InfoTip", "TipText"]} description={m.catalogue_glyph_tips_desc()}>
       <div className="space-y-2">
         <Specimen caption={m.catalogue_glyph_tips_lock_reason()}>
           <span className="inline-flex items-center gap-1 text-sm">
@@ -49,6 +50,11 @@ export function GlyphTipsCatalogue() {
           <span className="inline-flex items-center gap-1 text-sm">
             {m.catalogue_glyph_tips_tolerance()}
             <InfoTip tip={m.catalogue_glyph_tips_tolerance_tip()} label={m.catalogue_glyph_tips_tolerance_label()} />
+          </span>
+        </Specimen>
+        <Specimen caption={m.catalogue_glyph_tips_text()}>
+          <span className="text-sm">
+            <TipText text={m.catalogue_glyph_tips_tolerance()} tip={m.catalogue_glyph_tips_tolerance_tip()} />
           </span>
         </Specimen>
       </div>

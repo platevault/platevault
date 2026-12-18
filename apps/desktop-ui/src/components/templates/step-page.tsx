@@ -84,7 +84,7 @@ export function StepPage({ path, title, level = 1, status, menu, flow, viewing =
         >
           <FooterSlot value={fill ? slot : null}>{step}</FooterSlot>
         </section>
-        <StepFooter flow={flow} viewing={viewing} status={fill ? <div ref={setSlot} className="flex min-w-0 shrink items-center" data-step-footer-status="" /> : undefined} />
+        <StepFooter flow={flow} viewing={viewing} status={fill ? <div ref={setSlot} className="flex min-w-0 flex-[1_1_100%] items-center" data-step-footer-status="" /> : undefined} />
       </ViewTabs>
     </div>
   )

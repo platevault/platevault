@@ -8,7 +8,9 @@
 -- after, as JSON text). A save that left the value as it was has no row.
 -- A catalog made before `settings_edit` existed is rebuilt on open
 -- (`activity_records_upgrade`), keeping its rows and carrying in each edit an
--- older `settings_edits` table held.
+-- older `settings_edits` table held. A table made before `actor` existed is
+-- rebuilt the same way, each row recorded as the user's: every writer was a
+-- command the user ran.
 
 CREATE TABLE IF NOT EXISTS activity_records (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -24,6 +26,8 @@ CREATE TABLE IF NOT EXISTS activity_records (
     recorded_at TEXT NOT NULL,
     before_value TEXT,
     after_value TEXT,
+    -- Who performed it (FR-133).
+    actor TEXT NOT NULL CHECK (actor IN ('user', 'system')),
     CHECK ((retry_command IS NULL) = (retry_payload IS NULL)),
     CHECK ((kind = 'settings_edit') = (before_value IS NOT NULL AND after_value IS NOT NULL)),
     CHECK ((before_value IS NULL) = (after_value IS NULL)),

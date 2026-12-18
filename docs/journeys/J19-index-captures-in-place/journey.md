@@ -114,7 +114,7 @@ opens on Home, the control-panel dashboard. Done means:
 - **Do:** After indexing completes, open the Calibration library, then Sessions. Open the status bar's ℹ info counter.
 - **Expect:** The Calibration library lists one calibration process for each raw calibration session in P4. Each reads `Calibration → stack`, with the steps Stack, Detect, Import, Register and Raws, and Stack reads To do. The ℹ counter's menu names `Calibration · <n>` (`<n> to stack`), where n is the number of those processes, and that entry opens the Calibration library filtered to them. Sessions lists no calibration session. Indexing also matches calibration to the light sessions (LIB-FR-23, CAL-FR-02, CAL-FR-04, CAL-FR-19 to CAL-FR-21). The raw darks and bias are pinned to the six RedCat sessions, the Ha flats to the 18 Sep session and the OIII flats to the 30 Sep session, each taken the same night as those lights. Flats taken outside the default same-or-next-night window are only suggested (CAL-FR-20): the OIII flats, taken on 30 Sep, for 12, 24 and 26 Sep, and the Ha flats, taken on 18 Sep, for 28 Sep. The other-camera session's darks, flats and bias read not found, because no raw set in P4 comes from its camera or optical train. So only 18 and 30 Sep are settled. 26 Sep's calibration stays unsettled until the user confirms its suggestion (S10a), and indexing never waits for it (LIB-FR-24). Sessions' **Needs calibration** filter lists every session whose calibration isn't settled, Ready or not (LIB-FR-17), so it lists the five unsettled sessions while their frames are Unreviewed.
 - **Expect (negative):** No process starts Stack by itself. No tool is launched, and no master or stacking folder is written. No raw frame goes to the OS Trash (P5 still matches). No master made from P4's raw frames is listed.
-- **Trace:** LIB-FR-23, LIB-FR-24, LIB-FR-26 · CAL-FR-02, CAL-FR-09, CAL-FR-19 to CAL-FR-23 · D-W101, D-W102, D-W103, D-W104, D-W105
+- **Trace:** LIB-FR-23 (primary), LIB-FR-24, LIB-FR-26 · CAL-FR-02, CAL-FR-09, CAL-FR-19 to CAL-FR-23 · D-W101, D-W102, D-W103, D-W104, D-W105
 
 ### S8 — Inspect the resulting sessions {#S8}
 
@@ -145,7 +145,7 @@ opens on Home, the control-panel dashboard. Done means:
   - The ⚠ counter opens Sessions filtered to the rows its warnings affect, 24 Sep among them.
   - The ℹ counter opens a menu naming `Calibration · <n>` for the S7a processes waiting to stack, and `Sessions · <n>` for the sessions not in a Project.
 - **Expect (negative):** Neither filter assigns a session to a Project. No session is suggested to any Project, because no Project exists. Home shows no Sessions box, issues strip or summary line, and no counter opens a list of issues.
-- **Trace:** cross-flow "Missing OBJECT" · LIB-FR-17 · LIB-AC-18 · PRJ-FR-17, PRJ-FR-19 · PRJ-AC-20 · D-W33, D-W43, D-W78, D-W89, D-W92, D-W105 · HARNESS-V5-IA.md §Screens S12 · HARNESS-V5-FEEDBACK-R1.md §Round 5 (P-SB3, Home has no issues strip)
+- **Trace:** cross-flow "Missing OBJECT" · LIB-FR-17 (primary) · LIB-AC-18 · PRJ-FR-17, PRJ-FR-19 · PRJ-AC-20 · D-W33, D-W43, D-W78, D-W89, D-W92, D-W105 · HARNESS-V5-IA.md §Screens S12 · HARNESS-V5-FEEDBACK-R1.md §Round 5 (P-SB3, Home has no issues strip)
 
 ### S9b — Edit detected rigs and enter missing camera data {#S9b}
 
@@ -155,7 +155,7 @@ opens on Home, the control-panel dashboard. Done means:
   - After the edits the rigs read `RedCat` and `Esprit`, each still with one rig version, because editing a name changes no component (PLAN-EQ-FR-07). After the camera edits, `RedCat`'s field of view reads about 5.4° × 3.6° and `Esprit`'s about 1.2° × 1.2°.
   - 30 Sep's rig evidence now names `RedCat`, still Associated and not Confirmed.
 - **Expect (negative):** Editing changes no source byte (P5), no folder name and no session's Target, frame count or association status. No third rig appears, and 28 Sep's rig evidence still reads Needs review. No session's rig reads Confirmed before S10.
-- **Trace:** LIB-FR-05 · PLAN-EQ-FR-01, PLAN-EQ-FR-02, PLAN-EQ-FR-05, PLAN-EQ-FR-07 · D11, D-W76, D-W87, D-W104 · HARNESS-V5-IA.md §Screens S16 (Equipment) · HARNESS-V5-FEEDBACK-R1.md §Round 6 "Rigs: detection plus manual add" · HARNESS-V5-FEEDBACK-R1.md Round 9 C2 (one Edit… verb)
+- **Trace:** LIB-FR-05 (primary) · PLAN-EQ-FR-01, PLAN-EQ-FR-02, PLAN-EQ-FR-05, PLAN-EQ-FR-07 · D11, D-W76, D-W87, D-W104 · HARNESS-V5-IA.md §Screens S16 (Equipment) · HARNESS-V5-FEEDBACK-R1.md §Round 6 "Rigs: detection plus manual add" · HARNESS-V5-FEEDBACK-R1.md Round 9 C2 (one Edit… verb)
 
 ### S10 — Confirm and correct associations in the catalog {#S10}
 
@@ -170,7 +170,7 @@ opens on Home, the control-panel dashboard. Done means:
 - **Do:** Open the 26 Sep session's details and read its darks, flats and bias. On flats, confirm the suggested OIII flats.
 - **Expect:** Before the confirmation, darks and bias read pinned, and flats read suggested with the OIII flats' capture date, 30 Sep, and their evidence. After it, flats read pinned to the OIII flats, so the 26 Sep session's calibration is settled. Each kind offers **Reassign…**. **Needs calibration** then lists 4 sessions, without 26 Sep.
 - **Expect (negative):** Indexing never confirmed the suggestion by itself. Confirming changes no source byte (P5), no file in `Astro-T7/Calibration` and no other session's calibration.
-- **Trace:** LIB-FR-17, LIB-FR-23 · CAL-FR-05, CAL-FR-20 · D-W102, D-W105
+- **Trace:** LIB-FR-17 (primary), LIB-FR-23 · CAL-FR-05, CAL-FR-20 · D-W102, D-W105
 
 ### S11 — See a failed catalog write {#S11}
 

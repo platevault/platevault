@@ -42,7 +42,7 @@ import { formatCount } from "@/lib/format"
 import { AddToProjectDialog } from "./add-to-project"
 import { GoalsCell, ProjectCell, StageCell, waitsText } from "@/components/domain/open-work-cells"
 import { STAGES, stageOf, summariseGoals, waitsOf } from "@/components/domain/open-work"
-import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
+import { homeCriteriaQuery, SEED_CRITERIA } from "@/components/domain/plan-criteria"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
 import { IngestionsTable, ROWS, useIngestions } from "./ingestions"
 import { HomeCalendar, TonightGoals } from "./home-planning"
@@ -51,7 +51,7 @@ import { useHomeArrangement } from "./home-order"
 import { readError } from "./parts"
 import { PENDING_KINDS, type PendingKind, pendingWithCalibration, pendingWork, type WorkRow } from "./pending-work"
 import { allSessionsQuery, dashboardQuery, homeWrite, locationsQuery } from "./queries"
-import { sessionLabel, useSessionSummaries } from "@/components/domain/session-label"
+import { sessionLabel, useSessionObjects, useSessionSummaries } from "@/components/domain/session-label"
 import type { Messages } from "@/lib/i18n"
 
 type Follow = (link: StepLink) => void
@@ -74,7 +74,9 @@ export function HomePage() {
   const data = dashboard.data ?? null
   const ingestions = useIngestions()
   const locations = useQuery(locationsQuery())
-  const editCriteria = criteria.data ? () => setEditing(true) : undefined
+  // An unreadable stored row opens the dialog on the seed over the row's own revision, which Tonight's placeholder criteria carry; no old values are needed.
+  const record = data?.tonight.unavailableReason === "criteria_unreadable" ? { criteria: SEED_CRITERIA, revision: data.tonight.criteria.libraryRevision } : (criteria.data ?? null)
+  const editCriteria = record ? () => setEditing(true) : undefined
 
   const dashboardBody = (body: (data: HomeDashboard_Serialize) => ReactNode) =>
     dashboard.error ? <ActionError message={readError(m, dashboard.error)} onRetry={() => void dashboard.refetch()} /> : data ? body(data) : null
@@ -133,7 +135,7 @@ export function HomePage() {
       count: data && !data.tonight.unavailableReason ? data.tonight.goals.length : undefined,
       flush: data !== null,
       actions: [
-        ...(editCriteria && data?.tonight.criteria ? [{ id: "home-edit-criteria", label: m.home_edit_criteria(), run: editCriteria }] : []),
+        ...(editCriteria && data ? [{ id: "home-edit-criteria", label: m.home_edit_criteria(), run: editCriteria }] : []),
         ...(data ? allAction(m, follow, "home-tonight", data.tonight.goals.length, { to: "/targets" }) : []),
       ],
       content: dashboardBody((d) => <TonightGoals tonight={d.tonight} follow={follow} onSetCriteria={editCriteria} />),
@@ -148,12 +150,12 @@ export function HomePage() {
   return (
     <>
       <DetailPage title={m.nav_home()} sections={arranged.sections} aside={arranged.aside} alignColumns />
-      {criteria.data ? (
+      {record ? (
         <PlanCriteriaDialog
-          record={criteria.data}
+          record={record}
           open={editing}
           onOpenChange={setEditing}
-          save={(next, expectedRevision) => homeWrite(client, () => library.planningSaveHomeCriteria(next, expectedRevision))}
+          save={(next, expectedRevision) => homeWrite(client, () => library.planningSaveLibraryCriteria(next, expectedRevision))}
         />
       ) : null}
     </>
@@ -184,6 +186,8 @@ function PendingTable({ dashboard, rows: all, calibration, follow }: { dashboard
   // Unreviewed and ready rows name only their session: read each shown one for its label.
   const summaries = new Map(useSessionSummaries(shown.filter((w) => w.kind === "unreviewed" || w.kind === "ready-to-add").map((w) => w.sessionId)))
   for (const w of shown) if ("summary" in w) summaries.set(w.sessionId, w.summary)
+  // Needs a Target rows name the OBJECT header, a hint only (PRJ-FR-19, D-W129).
+  const objects = useSessionObjects(shown.filter((w) => w.kind === "needs-target").map((w) => w.sessionId))
   const projectName = (id: string) => dashboard.projects.find((p) => p.project.id === id)?.project.name ?? "–"
   const name = (w: WorkRow) => {
     const summary = summaries.get(w.sessionId)
@@ -202,6 +206,11 @@ function PendingTable({ dashboard, rows: all, calibration, follow }: { dashboard
         return m.session_frames_unreviewed({ count: w.item.frames, frames: formatCount(w.item.frames) })
       case "ready-to-add":
         return m.home_ready_for({ name: projectName(w.item.projectId) })
+      case "needs-target": {
+        const object = objects.get(w.sessionId)
+        if (object === undefined) return pendingGroup(m, w.kind)
+        return m.home_needs_object({ group: pendingGroup(m, w.kind), object: object === null ? m.session_no_object() : m.session_object_is({ object }) })
+      }
       default:
         return pendingGroup(m, w.kind)
     }

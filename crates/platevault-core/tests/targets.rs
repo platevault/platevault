@@ -261,13 +261,16 @@ fn explicit_user_targets_stay_distinct_from_seed_records() {
 
 // ── Loopback SIMBAD TAP ──────────────────────────────────────────────────────
 
-const M31_BASIC: &str = "oid\tmain_id\tra\tdec\totype_txt\tV\n\
-    1575544\t\"M  31\"\t10.6847083\t41.26875\t\"G\"\t3.44\n";
+const M31_BASIC: &str =
+    "oid\tmain_id\tra\tdec\totype_txt\tV\tgaldim_majaxis\tgaldim_minaxis\tgaldim_angle\n\
+    1575544\t\"M  31\"\t10.6847083\t41.26875\t\"G\"\t3.44\t\t\t\n";
 const M31_IDENT: &str = "id\n\"M   31\"\n\"NGC   224\"\n\"NAME Andromeda Galaxy\"\n";
-const EMPTY_BASIC: &str = "oid\tmain_id\tra\tdec\totype_txt\tV\n";
-const AMBIGUOUS_BASIC: &str = "oid\tmain_id\tra\tdec\totype_txt\tV\n\
-    1575544\t\"M  31\"\t10.6847083\t41.26875\t\"G\"\t3.44\n\
-    999999\t\"Some Other\"\t11.0\t42.0\t\"G\"\t\n";
+const EMPTY_BASIC: &str =
+    "oid\tmain_id\tra\tdec\totype_txt\tV\tgaldim_majaxis\tgaldim_minaxis\tgaldim_angle\n";
+const AMBIGUOUS_BASIC: &str =
+    "oid\tmain_id\tra\tdec\totype_txt\tV\tgaldim_majaxis\tgaldim_minaxis\tgaldim_angle\n\
+    1575544\t\"M  31\"\t10.6847083\t41.26875\t\"G\"\t3.44\t\t\t\n\
+    999999\t\"Some Other\"\t11.0\t42.0\t\"G\"\t\t\t\t\n";
 
 struct Tap {
     endpoint: String,

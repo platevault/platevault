@@ -55,20 +55,19 @@ async fn default_site(library: &Library) -> ObservingSite {
 /// Backyard as the default site, with Home's criteria set.
 async fn home_site(library: &Library) -> ObservingSite {
     let site = default_site(library).await;
-    library
-        .save_home_criteria(library.home_criteria().await.unwrap().revision, &criteria())
-        .await
-        .unwrap();
+    save_criteria(library, &criteria()).await;
     site
 }
 
-fn criteria() -> PlanCriteria {
-    PlanCriteria {
-        min_altitude_deg: 30.0,
-        darkness: Darkness::Astronomical,
-        moon: MoonCriterion::None,
-        min_duration_minutes: 30,
-    }
+fn criteria() -> PlanCriteriaValues {
+    PlanCriteriaValues { min_duration_minutes: 30, ..PlanCriteriaValues::SEED }
+}
+
+/// Save `criteria` as the library criteria, over their current revision.
+async fn save_criteria(library: &Library, criteria: &PlanCriteriaValues) {
+    let catalog = library.catalog();
+    let revision = catalog.library_plan_criteria().await.unwrap().revision;
+    catalog.save_library_plan_criteria(revision, criteria).await.unwrap();
 }
 
 /// The Ha and OIII curves above as the saved library criteria (D-W175):
@@ -84,14 +83,6 @@ async fn save_library(library: &Library, values: &PlanCriteriaValues) {
     let catalog = library.catalog();
     let revision = catalog.library_plan_criteria().await.unwrap().revision;
     catalog.save_library_plan_criteria(revision, values).await.unwrap();
-}
-
-/// The opposite curves in the workflow settings: Ha strict, OIII lenient.
-async fn workflow_curves(library: &Library, ha: MoonAvoidanceCurve, oiii: MoonAvoidanceCurve) {
-    let (mut settings, revision) = library.catalog().workflow_settings().await.unwrap();
-    settings.moon_avoidance.set(Band::Ha, ha);
-    settings.moon_avoidance.set(Band::Oiii, oiii);
-    library.save_workflow_settings(revision, &settings).await.unwrap();
 }
 
 async fn ngc7000(library: &Library) -> Uuid {
@@ -204,11 +195,16 @@ async fn plan_area_best(
         site_id: site,
         first_night: night,
         nights: 1,
-        criteria: PlanCriteria { moon, ..criteria() },
-
+        criteria: None,
+        project_id: None,
         moon_curves: None,
     };
-    library.compute_windows(&query).await.unwrap().windows().cloned().max_by(|first, second| {
+    // One flat Moon criterion plans the night: the fixed-criterion calculator.
+    let target = library.catalog().target(target).await.unwrap();
+    let site = library.catalog().site(site).await.unwrap();
+    let flat = PlanCriteria { moon, ..criteria().with_moon(MoonCriterion::None) };
+    let set = planning::compute_windows_fixed(&target, &site, &query, &flat).unwrap();
+    set.windows().cloned().max_by(|first, second| {
         first
             .duration_minutes
             .cmp(&second.duration_minutes)
@@ -218,7 +214,9 @@ async fn plan_area_best(
 }
 
 fn age(site: &ObservingSite, night: Date) -> f64 {
-    NightContext::new(site, night, &criteria()).unwrap().moon_age_days()
+    NightContext::new(site, night, &criteria().with_moon(MoonCriterion::None))
+        .unwrap()
+        .moon_age_days()
 }
 
 async fn tonight(library: &Library, night: Date) -> Tonight {
@@ -288,7 +286,7 @@ async fn grades_follow_the_three_quarter_rule() {
     let rig = mono(&library).await;
     project(&library, target, rig, &[Some("Ha"), Some("OIII")]).await;
     // The default curves, two weeks either side of the full Moon.
-    let avoidance = WorkflowSettings::default().moon_avoidance;
+    let avoidance = MoonAvoidance::default();
     let mut seen = Vec::new();
     for offset in -14..=14 {
         let night = FULL + Duration::days(offset);
@@ -454,10 +452,7 @@ async fn target_without_coordinates_is_ungraded() {
 async fn calendar_names_missing_site_or_criteria() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
-    library
-        .save_home_criteria(library.home_criteria().await.unwrap().revision, &criteria())
-        .await
-        .unwrap();
+    save_criteria(&library, &criteria()).await;
     let none = calendar(&library, FULL, 35).await;
     assert_eq!(none.unavailable_reason, Some(HomePlanningUnavailable::NoSite));
     assert!(none.nights.is_empty() && none.site.is_none());
@@ -467,7 +462,7 @@ async fn calendar_names_missing_site_or_criteria() {
     default_site(&library).await;
     let seeded = calendar(&library, FULL, 35).await;
     assert_eq!(seeded.unavailable_reason, None);
-    assert!(seeded.criteria.is_some() && seeded.nights.len() == 35);
+    assert!(seeded.criteria.values == PlanCriteriaValues::SEED && seeded.nights.len() == 35);
 
     let zero = CalendarQuery { first_night: FULL, nights: 0 };
     let error = library.planning_calendar(&zero).await.unwrap_err();
@@ -475,19 +470,13 @@ async fn calendar_names_missing_site_or_criteria() {
 }
 
 /// D-W175, astro_plan-9vpwc: the saved library Moon curves grade Tonight's
-/// goals, its next good night and the calendar, not the workflow settings'
-/// older copy. The workflow settings hold the opposite curves (a workflow
-/// save syncs into the library row, so it is written first); a read from
-/// them would grade OIII good and Ha poor.
+/// goals, its next good night and the calendar.
 #[tokio::test]
-async fn tonight_and_the_calendar_grade_with_the_library_curves_not_the_workflow_settings() {
+async fn tonight_and_the_calendar_grade_with_the_library_curves() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
     home_site(&library).await;
-    workflow_curves(&library, STRICT, LENIENT).await;
     curves(&library).await;
-    let (settings, _) = library.catalog().workflow_settings().await.unwrap();
-    assert_eq!(settings.moon_avoidance.curve(Band::Ha), STRICT, "the sources disagree");
     let target = ngc7000(&library).await;
     let rig = mono(&library).await;
     project(&library, target, rig, &[Some("Ha"), Some("OIII")]).await;
@@ -508,11 +497,10 @@ async fn tonight_and_the_calendar_grade_with_the_library_curves_not_the_workflow
 }
 
 /// D-W175, astro_plan-9vpwc: Tonight's windows use the saved library Moon
-/// curves. Every band strict in the library and lenient in the workflow
-/// settings: NGC 7000 has no window on the full Moon; the library lenient
-/// again, it has one.
+/// curves. Every band strict: NGC 7000 has no window on the full Moon;
+/// every band lenient, it has one.
 #[tokio::test]
-async fn tonight_windows_follow_the_library_curves_not_the_workflow_settings() {
+async fn tonight_windows_follow_the_library_curves() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
     home_site(&library).await;
@@ -526,10 +514,6 @@ async fn tonight_windows_follow_the_library_curves_not_the_workflow_settings() {
         }
         values
     };
-    let (mut settings, revision) = library.catalog().workflow_settings().await.unwrap();
-    settings.moon_avoidance = every(LENIENT).moon;
-    library.save_workflow_settings(revision, &settings).await.unwrap();
-
     save_library(&library, &every(STRICT)).await;
     assert!(!tonight(&library, FULL).await.has_window(target), "strict library curves");
 
@@ -556,7 +540,16 @@ async fn calendar_lists_each_night_under_home_criteria() {
     assert_eq!(calendar.unavailable_reason, None);
     assert_eq!(calendar.site.as_ref().map(|site| site.name.as_str()), Some("Backyard"));
     assert_eq!(calendar.time_zone.as_deref(), Some("Europe/Amsterdam"));
-    assert_eq!(calendar.criteria, Some(criteria()));
+    // The saved scalars; `curves` saved the Moon's.
+    let values = calendar.criteria.values;
+    assert_eq!(
+        (values.min_altitude_deg.to_bits(), values.darkness, values.min_duration_minutes),
+        (
+            criteria().min_altitude_deg.to_bits(),
+            criteria().darkness,
+            criteria().min_duration_minutes
+        )
+    );
     assert_eq!(calendar.nights.len(), 35);
     for (index, entry) in calendar.nights.iter().enumerate() {
         let night = first + Duration::days(i64::try_from(index).unwrap());
@@ -687,8 +680,7 @@ async fn tonight_without_a_site_ignores_malformed_criteria() {
     let temp = tempfile::tempdir().unwrap();
     let database = temp.path().join("library.sqlite");
     let library = open(&database).await;
-    let revision = library.home_criteria().await.unwrap().revision;
-    library.save_home_criteria(revision, &criteria()).await.unwrap();
+    save_criteria(&library, &criteria()).await;
     let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&database))
         .await
         .unwrap();

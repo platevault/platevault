@@ -21,8 +21,10 @@
  * keeps it.
  */
 import { useQueryClient } from "@tanstack/react-query"
+import { useNavigate } from "@tanstack/react-router"
+import { FolderPlus } from "lucide-react"
 import { useState } from "react"
-import { type ImportDestination, type ImportItem, type ImportMode, type ImportOperation_Serialize, type ImportSession_Serialize, library, type NamingFrameType } from "@/api/ipc"
+import { type ImportCameraOption, type ImportDestination, type ImportItem, type ImportMode, type ImportOperation_Serialize, type ImportSession_Serialize, library, type NamingFrameType } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionBar } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
@@ -32,12 +34,16 @@ import { DataTable } from "@/components/app/data-table"
 import { Notice } from "@/components/app/feedback"
 import { SegmentedField } from "@/components/app/fields"
 import { Section } from "@/components/app/page"
+import { failureMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
 import { fileName, formatBytes, formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { importWrite } from "./queries"
 import { SplitLimitsFields, useSplitDraft } from "./import-split-limits"
-import { blockText, duplicateText, frameTypeText, itemType, leftOutText, phaseText } from "./words"
+import { blockText, duplicateText, folderName, frameTypeText, itemType, leftOutText, phaseText } from "./words"
+
+/** A Ready dark or bias the library cannot tie to one camera: Start refuses it until the user picks (LIB-FR-26). */
+const needsCamera = (i: ImportItem) => !i.excluded && i.phase === "ready" && i.camera != null && i.camera.chosen === null
 
 const TYPES: NamingFrameType[] = ["light", "flat", "dark", "bias", "master_flat", "master_dark", "master_bias"]
 
@@ -65,9 +71,26 @@ export function startAction(m: Messages, op: ImportOperation_Serialize, mode: Im
 export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation_Serialize; mode: ImportMode; onMode: (mode: ImportMode) => void; editable: boolean }) {
   const m = useMessages()
   const client = useQueryClient()
+  const navigate = useNavigate()
   const write = (call: () => ReturnType<typeof library.importRecheck>) => importWrite(client, op.id, call)
   const locationName = (id: string) => op.destinations.find((d) => d.locationId === id)?.name ?? "–"
   const s = op.summary
+  // STO-IMP-FR-02: a missing Calibration location blocks only the calibration items; register one here and the preview rechecks.
+  const needsCalibration = op.items.some((i) => i.block?.kind === "missing_role" && i.block.role === "calibration")
+  const addCalibration: Action = {
+    id: "add-calibration-location",
+    label: m.location_role_calibration_add(),
+    icon: FolderPlus,
+    opensDialog: true,
+    run: async () => {
+      const picked = await library.libraryPickFolder()
+      if (!picked.ok || !picked.data) return picked
+      const registered = await library.libraryRegisterLocation(picked.data, folderName(picked.data), "calibration")
+      if (!registered.ok) return registered
+      await client.invalidateQueries({ queryKey: ["library"] })
+      return write(() => library.importRecheck(op.id, op.revision))
+    },
+  }
   return (
     <>
       {op.sourceAvailability !== "available" ? <Notice tone="offline" title={m.import_source_disconnected({ name: op.sourcePath.display })} /> : null}
@@ -87,13 +110,31 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
           ]}
         />
       </Section>
-      <Section title={m.import_destinations()}>
+      <Section title={m.import_destinations()} actions={editable && needsCalibration ? <ActionBar actions={[addCalibration]} /> : undefined}>
         <Destinations op={op} editable={editable} write={write} />
       </Section>
       <Section title={m.import_review_sessions()}>
         <Sessions op={op} editable={editable} write={write} />
       </Section>
       <Section title={m.import_column_files()}>
+        {op.items.some(needsCamera) ? (
+          <Notice
+            tone="warning"
+            title={m.import_camera_needed_title()}
+            actions={
+              editable ? (
+                <ActionBar
+                  actions={[
+                    { id: "camera-recheck", label: m.apps_check_again(), run: () => write(() => library.importRecheck(op.id, op.revision)) },
+                    ...(op.items.some((i) => needsCamera(i) && i.camera!.choices.length === 0) ? [{ id: "camera-add", label: m.equipment_add_camera(), run: () => void navigate({ to: "/equipment" }) }] : []),
+                  ]}
+                />
+              ) : undefined
+            }
+          >
+            {op.items.filter(needsCamera).map((i) => i.relativePath.display).join(", ")}
+          </Notice>
+        ) : null}
         <Items op={op} editable={editable} write={write} locationName={locationName} />
       </Section>
       <Section title={m.import_copy_or_move()}>
@@ -212,8 +253,17 @@ function NamedPath({ m, path, omitted }: { m: Messages; path: string | undefined
   return leftOut ? `${path} · ${leftOut}` : path
 }
 
+function cameraText(m: Messages, i: ImportItem): string {
+  const q = i.camera
+  if (!q) return "–"
+  if (q.choices.length === 0) return m.import_camera_none({ model: q.model })
+  const chosen = q.choices.find((c) => c.cameraId === q.chosen)
+  return chosen ? chosen.name : q.choices.length > 1 || q.chosen === null ? m.import_camera_needed() : q.choices[0]!.name
+}
+
 function Items({ op, editable, write, locationName }: { op: ImportOperation_Serialize; editable: boolean; write: Write; locationName: (id: string) => string }) {
   const m = useMessages()
+  const [done, setDone] = useState<{ seq: number; name: string; excluded: boolean; failed?: string } | null>(null)
   const [selected, setSelected] = useState<string[]>([])
   const state = (item: ImportItem) => (item.block ? blockText(m, item.block, locationName) : item.duplicate ? duplicateText(m, item.duplicate) : phaseText(m, item.phase))
   const columns: Column<ImportItem>[] = [
@@ -221,6 +271,7 @@ function Items({ op, editable, write, locationName }: { op: ImportOperation_Seri
     { id: "type", header: m.import_column_type(), sortValue: (i) => frameTypeText(m, itemType(i)), cell: (i) => (i.userType ? m.import_type_typed({ type: frameTypeText(m, i.userType) }) : frameTypeText(m, i.classification)) },
     { id: "into", header: m.import_column_into(), truncate: true, sortValue: (i) => i.destinationPath?.display ?? null, cell: (i) => <NamedPath m={m} path={i.destinationPath?.display} omitted={i.omitted} /> },
     { id: "size", header: m.import_column_size(), align: "right", sortValue: (i) => i.sizeBytes, cell: (i) => formatBytes(i.sizeBytes) },
+    { id: "camera", header: m.import_column_camera(), truncate: true, sortValue: (i) => (i.camera ? cameraText(m, i) : null), cell: (i) => cameraText(m, i) },
     {
       id: "state",
       header: m.import_column_state(),
@@ -232,12 +283,33 @@ function Items({ op, editable, write, locationName }: { op: ImportOperation_Seri
   const rowActions = (item: ImportItem): MenuItem[] => {
     if (!editable) return []
     const typeItems: MenuItem[] = TYPES.filter((t) => t !== itemType(item)).map((t) => ({ id: `type-${t}`, label: frameTypeText(m, t), run: () => write(() => library.importSetType(op.id, op.revision, item.seq, t)) }))
+    // Leave out and Take back in act at once and offer Undo in this dialog, where a toast would sit behind it (063 FR-029).
+    const setExcluded = async (excluded: boolean) => {
+      const result = await write(() => library.importSetExcluded(op.id, op.revision, item.seq, excluded))
+      if (result.ok) setDone({ seq: item.seq, name: fileName(item.relativePath.display), excluded })
+      return result
+    }
+    const choices = item.camera?.choices ?? []
+    const cameraItems: MenuItem[] = choices.map((c) => ({ id: `camera-${c.cameraId}`, label: m.import_use_camera({ name: c.name }), run: () => write(() => library.importChooseCamera(op.id, op.revision, [item.seq], c.cameraId)) }))
     return [
+      ...(choices.length > 0 ? [{ submenu: m.import_choose_camera(), items: cameraItems }] : []),
       { submenu: m.import_type_as(), items: typeItems },
-      item.excluded
-        ? { id: "include", label: m.import_take_back(), run: () => write(() => library.importSetExcluded(op.id, op.revision, item.seq, false)) }
-        : { id: "exclude", label: m.import_leave_out(), run: () => write(() => library.importSetExcluded(op.id, op.revision, item.seq, true)) },
+      item.excluded ? { id: "include", label: m.import_take_back(), run: () => setExcluded(false) } : { id: "exclude", label: m.import_leave_out(), run: () => setExcluded(true) },
     ]
+  }
+  // One answer for every selected dark or bias: the cameras all of them offer.
+  const cameraBatch = (ids: string[]): Action[] => {
+    const picked = op.items.filter((i) => ids.includes(String(i.seq)) && i.camera && i.camera.choices.length > 0)
+    const common: ImportCameraOption[] = picked.length === 0 ? [] : picked[0]!.camera!.choices.filter((c) => picked.every((i) => i.camera!.choices.some((x) => x.cameraId === c.cameraId)))
+    return common.map((c) => ({
+      id: `camera-${c.cameraId}`,
+      label: m.import_use_camera({ name: c.name }),
+      run: async () => {
+        const result = await write(() => library.importChooseCamera(op.id, op.revision, picked.map((i) => i.seq), c.cameraId))
+        if (result.ok) setSelected([])
+        return result
+      },
+    }))
   }
   // One Type as for the selection: each write names the revision the last one returned, so the chain is not refused as stale.
   const typeAll = async (ids: string[], type: NamingFrameType) => {
@@ -251,18 +323,34 @@ function Items({ op, editable, write, locationName }: { op: ImportOperation_Seri
     setSelected([])
     return result
   }
+  const undo = () => {
+    if (!done) return
+    // The write names the revision the dialog holds now, which the write above refreshed.
+    void write(() => library.importSetExcluded(op.id, op.revision, done.seq, !done.excluded)).then((result) => setDone(result.ok ? null : { ...done, failed: failureMessage(m, result.failure) }))
+  }
   return (
-    <DataTable
-      label={m.import_column_files()}
-      rows={op.items}
-      columns={columns}
-      getRowId={(i) => String(i.seq)}
-      rowLabel={(i) => fileName(i.relativePath.display)}
-      rowActions={rowActions}
-      selection={editable ? { selected, onChange: setSelected, rowLabel: (i) => fileName(i.relativePath.display) } : undefined}
-      batchActions={(ids) => [{ submenu: m.import_type_as(), items: TYPES.map((t) => ({ id: `batch-type-${t}`, label: frameTypeText(m, t), run: () => typeAll(ids, t) })) }]}
-      scroll="frame"
-      empty={m.import_nothing_to_import()}
-    />
+    <>
+      {done ? (
+        <Notice
+          tone="info"
+          title={done.excluded ? m.import_left_out_notice({ name: done.name }) : m.import_taken_back_notice({ name: done.name })}
+          actions={<ActionBar actions={[{ id: "undo", label: m.wrapup_undo(), run: undo }]} />}
+        >
+          {done.failed}
+        </Notice>
+      ) : null}
+      <DataTable
+        label={m.import_column_files()}
+        rows={op.items}
+        columns={columns}
+        getRowId={(i) => String(i.seq)}
+        rowLabel={(i) => fileName(i.relativePath.display)}
+        rowActions={rowActions}
+        selection={editable ? { selected, onChange: setSelected, rowLabel: (i) => fileName(i.relativePath.display) } : undefined}
+        batchActions={(ids) => [{ submenu: m.import_type_as(), items: TYPES.map((t) => ({ id: `batch-type-${t}`, label: frameTypeText(m, t), run: () => typeAll(ids, t) })) }, ...cameraBatch(ids)]}
+        scroll="frame"
+        empty={m.import_nothing_to_import()}
+      />
+    </>
   )
 }

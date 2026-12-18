@@ -3,8 +3,7 @@
  * area on a DetailPage, every planning value as the library computed it.
  *
  * - Header: the path back to Targets (keeping its view, night and site),
- *   the Favourite toggle beside the title, Add to Plan
- *   (a night's plan waits for astro-plan-wre19.14), Add to Project… (one of
+ *   the Favourite toggle beside the title, Add to Project… (one of
  *   the Target's sessions into an open Project, unavailable with none open)
  *   and New Project…, which opens New Project with this Target as its subject.
  *   The Target menu holds Export calendar…: a header takes three standard
@@ -32,13 +31,15 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
-import { CalendarArrowDown, CalendarClock, Crosshair, FolderInput, FolderPlus, Star } from "lucide-react"
+import { CalendarArrowDown, Crosshair, FolderInput, FolderPlus, Star } from "lucide-react"
 import { Fragment, useState } from "react"
 import {
   failureOf,
   type AngularSize,
   type DarknessWindow_Serialize,
+  type EffectivePlanCriteria,
   type GoalGap,
+  type PlanMoonAvoidance,
   type NightMoon_Serialize,
   type NightPlan_Serialize,
   type NoWindowReason,
@@ -65,14 +66,16 @@ import type { PathItem } from "@/components/app/page"
 import { type DetailSection, DetailPage } from "@/components/templates/detail-page"
 import { libraryQuery } from "@/api/query"
 import { keyParts, useSessionSummaries } from "@/components/domain/session-label"
-import { formatCount, formatDec, formatDegrees, formatHours, formatList, formatListParts, formatNight, formatRa, numberText } from "@/lib/format"
+import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
+import { formatCount, formatDateTime, formatDec, formatDegrees, formatHours, formatList, formatListParts, formatNight, formatRa, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { WhyGuidance } from "@/components/domain/why-guidance"
 import { AddToProjectDialog, openProjects, openProjectsQuery } from "./add-to-project"
-import { channelCoverageText, coverageByChannel, coverageSessions } from "./coverage"
+import { channelCoverageText, coverageByChannel, coverageCopies } from "./coverage"
 import { goalGradesFor } from "./good-tonight"
-import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
+import { favouriteAction, planAction as planActionFor, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
 import { ExportCalendarDialog, NotificationsPanel, RemindersDialog } from "./planned-tools"
-import { equipmentQuery, gapsQuery, libraryQueryWhen, PLAN_NIGHTS } from "./queries"
+import { equipmentQuery, gapsQuery, libraryQueryWhen, PLAN_NIGHTS, useGuidanceCurves } from "./queries"
 import { darknessTonight, moonTonight } from "./sky-tonight"
 import { bandGrades, capturedText, fitText, imgTimeText, parseRigs, type SearchParams, targetContext } from "./targets-model"
 
@@ -110,11 +113,12 @@ export function TargetPage() {
     )
   }
   if (!detail) return <DetailSkeleton label={m.common_loading()} />
-  return <TargetBody row={detail.row} basis={detail.basis} moon={detail.moon} darkness={detail.darkness} rigs={parseRigs(search)} context={targetContext(search)} path={path} />
+  return <TargetBody row={detail.row} criteria={detail.criteria} basis={detail.basis} moon={detail.moon} darkness={detail.darkness} rigs={parseRigs(search)} context={targetContext(search)} path={path} />
 }
 
 function TargetBody({
   row,
+  criteria,
   basis,
   moon,
   darkness,
@@ -123,6 +127,8 @@ function TargetBody({
   path,
 }: {
   row: TargetRow_Serialize
+  /** The criteria the page planned under; the Plan area windows and reminders take them. */
+  criteria: EffectivePlanCriteria
   basis: TargetsBasis_Serialize | null
   moon: NightMoon_Serialize | null
   darkness: DarknessWindow_Serialize | null
@@ -138,7 +144,7 @@ function TargetBody({
   const runner = useAction()
   const target = row.target
   const [dialog, setDialog] = useState<"reminders" | "export" | "project" | null>(null)
-  const windowQuery = basis ? { targetId: target.id, siteId: basis.site.id, firstNight: basis.night, nights: PLAN_NIGHTS, criteria: basis.criteria, moonCurves: rigs } : null
+  const windowQuery = basis ? { targetId: target.id, siteId: basis.site.id, firstNight: basis.night, nights: PLAN_NIGHTS, criteria: criteria.values, projectId: criteria.projectId, moonCurves: rigs } : null
   const windows = useQuery(libraryQueryWhen("planningComputeWindows", windowQuery ? [windowQuery] : null))
   const gaps = useQuery(gapsQuery(target.id))
   // One read per saved rig: the Target's Fit on every rig, whichever rig the list selected (PLAN-TGT-FR-11).
@@ -162,8 +168,9 @@ function TargetBody({
     run: () => setDialog("export"),
     unavailable: keys.length === 0 ? { action: m.actions_blocked({ action: m.plan_export_calendar() }), reason: m.plan_nothing_upcoming(), blockers: [] } : undefined,
   }
-  // astro-plan-wre19.14: a night's plan has no read and no per-night write yet.
-  const planAction: Action = { id: "plan", label: m.targets_add_to_plan(), icon: CalendarClock, run: () => undefined, unavailable: notYet(m, m.targets_add_to_plan()) }
+  const plan = useQuery(libraryQueryWhen("planningPlan", basis ? [basis.night] : null))
+  const planAction = planActionFor(m, client, target.id, basis?.night ?? null, plan)
+  const guidanceCurves = useGuidanceCurves(context.projectId)
   // New Project… (J20 S1/S2): Projects opens New Project with this Target as its subject.
   const newProjectAction: Action = {
     id: "new-project",
@@ -186,7 +193,7 @@ function TargetBody({
   const grades = tonight.data && basis && tonight.data.site?.id === basis.site.id ? goalGradesFor(tonight.data, target.id) : null
 
   const sections: DetailSection[] = [
-    { id: "tonight", title: m.target_tonight(), content: <KeyValueList items={tonightItems(m, row, basis, moon, darkness, grades, fits)} /> },
+    { id: "tonight", title: m.target_tonight(), content: <KeyValueList items={tonightItems(m, row, basis, moon, darkness, grades, fits, guidanceCurves)} /> },
     { id: "windows", title: m.tonight_window(), content: windowsContent(m, basis, windows) },
     goalsSection(m, newProjectAction, gaps),
     { id: "notifications", title: m.plan_reminders(), content: <NotificationsPanel targetId={target.id} onEnable={() => setDialog("reminders")} /> },
@@ -240,7 +247,7 @@ function TargetBody({
       />
       {runner.dialog}
       {open.length > 0 ? <AddToProjectDialog projects={open} coverage={coverage} open={dialog === "project"} onOpenChange={(next) => setDialog(next ? "project" : null)} /> : null}
-      {basis ? <RemindersDialog targetId={target.id} criteria={basis.criteria} open={dialog === "reminders"} onOpenChange={(open) => setDialog(open ? "reminders" : null)} onManageSites={() => void navigate({ to: "/settings/sites" })} /> : null}
+      {basis ? <RemindersDialog targetId={target.id} projectId={criteria.projectId} criteria={criteria.values} open={dialog === "reminders"} onOpenChange={(open) => setDialog(open ? "reminders" : null)} onManageSites={() => void navigate({ to: "/settings/sites" })} /> : null}
       {windowQuery && keys.length > 0 ? <ExportCalendarDialog selection={{ query: windowQuery, windowKeys: keys }} open={dialog === "export"} onOpenChange={(open) => setDialog(open ? "export" : null)} /> : null}
     </>
   )
@@ -269,6 +276,7 @@ function tonightItems(
   darkness: DarknessWindow_Serialize | null,
   grades: ReturnType<typeof goalGradesFor> | null,
   fits: RigFitRead[],
+  curves: PlanMoonAvoidance | null,
 ): KeyValueItem[] {
   const unknown = <Unknown reason={row.unknownReason} />
   const items: KeyValueItem[] = [
@@ -285,6 +293,7 @@ function tonightItems(
           <>
             <GradeBadges grades={bandGrades(row.bands)} wrap />
             {row.recommendation ? <> <RecommendationBadge recommendation={row.recommendation} /></> : null}
+            {curves ? <> <WhyGuidance m={m} bands={row.bands.map((b) => b.band)} curves={curves} /></> : null}
           </>
         ),
     },
@@ -438,20 +447,24 @@ function angularText(size: AngularSize): string | null {
 }
 
 interface SessionRow {
+  rowId: string
   sessionId: string
-  channels: string[]
+  locationId: string
+  channel: string
   available: boolean
+  lastObservedAt: string
 }
 
-/** Each session the coverage names, once, with the channels it contributed to. */
-function sessionRowsOf(coverage: Parameters<typeof coverageSessions>[0]): SessionRow[] {
-  const channels = coverageByChannel(coverage)
-  return coverageSessions(coverage).map((s) => ({ ...s, channels: channels.filter((c) => c.sessionIds.includes(s.sessionId)).map((c) => c.channel ?? "–") }))
+/** Each session, location and channel the coverage names, once. */
+function sessionRowsOf(coverage: Parameters<typeof coverageCopies>[0]): SessionRow[] {
+  return coverageCopies(coverage).map((c) => ({ ...c, rowId: JSON.stringify([c.sessionId, c.locationId, c.available, c.channel]) }))
 }
 
 /** The Target's sessions by night, filter, rig and frames; a session or rig not read yet shows a dash. */
 function SessionRowsTable({ m, rows, summaries }: { m: Messages; rows: SessionRow[]; summaries: ReadonlyMap<string, SessionSummary> }) {
   const equipment = useQuery(equipmentQuery())
+  const locations = useQuery(libraryQuery("libraryListLocations"))
+  const locationName = (r: SessionRow) => locations.data?.find((l) => l.location.id === r.locationId)?.location.name ?? "–"
   // Same keys as useSessionSummaries, so these read the cache; only the confirmed rig association is kept.
   const ids = [...new Set(rows.map((r) => r.sessionId))]
   const reads = useQueries({ queries: ids.map((id) => libraryQuery("librarySession", id)) })
@@ -468,9 +481,17 @@ function SessionRowsTable({ m, rows, summaries }: { m: Messages; rows: SessionRo
   }
   const columns: Column<SessionRow>[] = [
     { id: "night", header: m.session_observing_night(), rowHeader: true, sortValue: night, cell: (r) => (night(r) ? formatNight(night(r)!, true) : "–") },
-    { id: "channel", header: m.run_field_filter(), sortValue: (r) => r.channels.join(", "), cell: (r) => [formatList(r.channels), ...(r.available ? [] : [m.status_offline()])].join(" · ") },
+    { id: "channel", header: m.run_field_filter(), sortValue: (r) => r.channel, cell: (r) => [r.channel, ...(r.available ? [] : [m.status_offline()])].join(" · ") },
+    { id: "location", header: m.home_column_location(), sortValue: locationName, cell: locationName },
+    {
+      id: "observed",
+      header: m.sessions_trashed_observed(),
+      sortValue: (r) => (r.available ? "" : r.lastObservedAt),
+      cell: (r) => (r.available ? "–" : formatDateTime(r.lastObservedAt)),
+    },
     { id: "rig", header: m.sessions_column_rig(), sortValue: (r) => rigName(r) ?? "", cell: (r) => rigName(r) ?? "–" },
     { id: "frames", header: m.sessions_column_frames(), align: "right", sortValue: (r) => summaries.get(r.sessionId)?.captureCount ?? null, cell: (r) => (summaries.has(r.sessionId) ? formatCount(summaries.get(r.sessionId)!.captureCount) : "–") },
+    { id: "duplicates", header: m.sessions_column_duplicates(), align: "right", sortValue: (r) => summaries.get(r.sessionId)?.duplicates?.copies ?? null, cell: (r) => { const s = summaries.get(r.sessionId); return s ? <DuplicatesBadge summary={s} /> : "–" } },
   ]
-  return <BoxTable label={m.nav_sessions()} rows={rows} columns={columns} getRowId={(r) => r.sessionId} empty={m.target_no_sessions()} />
+  return <BoxTable label={m.nav_sessions()} rows={rows} columns={columns} getRowId={(r) => r.rowId} empty={m.target_no_sessions()} />
 }

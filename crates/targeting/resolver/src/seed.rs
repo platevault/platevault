@@ -147,6 +147,9 @@ impl SeedEntry {
             common_name: self.common_name.clone(),
             object_type: to_crate_object_type(self.object_type),
             otype_raw: String::new(),
+            galdim_majaxis_arcmin: None,
+            galdim_minaxis_arcmin: None,
+            galdim_angle_deg: None,
             ra_deg: self.ra_deg,
             dec_deg: self.dec_deg,
             v_mag: self.v_mag,
@@ -286,6 +289,9 @@ fn sentinel_identity(seed: &SeedAsset) -> simbad_resolver::ResolvedIdentity {
         common_name: Some(seed.generated_at.clone()),
         object_type: simbad_resolver::ObjectType::Other,
         otype_raw: String::new(),
+        galdim_majaxis_arcmin: None,
+        galdim_minaxis_arcmin: None,
+        galdim_angle_deg: None,
         ra_deg: 0.0,
         dec_deg: 0.0,
         v_mag: None,
@@ -441,6 +447,33 @@ pub async fn warm_from_canonical_target(
     let mut identities = Vec::with_capacity(rows.len());
     for row in rows {
         let Some(durable) = crate::cache::get_by_id(pool, row.id).await? else { continue };
+        // SQLite does not store galaxy dimensions, and an equal-source upsert
+        // replaces the whole redb row; carry any dimensions the cache already
+        // holds for this target so a warm restart never erases them. Look up
+        // by OID, then fall back to the designation id, the same fallback the
+        // redb upsert uses to pick the row it replaces. The fallback row must
+        // not name a different object: when both OIDs are known and differ
+        // (the designation was reassigned), carry no dimensions.
+        let by_oid = match durable.simbad_oid {
+            Some(oid) => cache.get_by_simbad_oid(oid).await?,
+            None => None,
+        };
+        let existing = if let Some(e) = by_oid {
+            Some(e)
+        } else {
+            let id = simbad_resolver::identity::target_id_from_designation(
+                namespace,
+                &durable.primary_designation,
+            );
+            cache.get_by_id(id).await?.filter(|e| match (e.simbad_oid, durable.simbad_oid) {
+                (Some(cached), Some(want)) => cached == want,
+                _ => true,
+            })
+        };
+        let (galdim_majaxis_arcmin, galdim_minaxis_arcmin, galdim_angle_deg) = existing
+            .map_or((None, None, None), |e| {
+                (e.galdim_majaxis_arcmin, e.galdim_minaxis_arcmin, e.galdim_angle_deg)
+            });
         identities.push(simbad_resolver::ResolvedIdentity {
             simbad_oid: durable.simbad_oid,
             primary_designation: durable.primary_designation,
@@ -451,6 +484,9 @@ pub async fn warm_from_canonical_target(
                 .map(|a| a.alias.clone()),
             object_type: to_crate_object_type(durable.object_type),
             otype_raw: String::new(),
+            galdim_majaxis_arcmin,
+            galdim_minaxis_arcmin,
+            galdim_angle_deg,
             ra_deg: durable.ra_deg,
             dec_deg: durable.dec_deg,
             v_mag: row.magnitude,
@@ -592,6 +628,9 @@ mod tests {
             common_name: None,
             object_type: simbad_resolver::ObjectType::Galaxy,
             otype_raw: String::new(),
+            galdim_majaxis_arcmin: None,
+            galdim_minaxis_arcmin: None,
+            galdim_angle_deg: None,
             ra_deg: 10.684_708,
             dec_deg: 41.268_75,
             v_mag: None,
@@ -929,5 +968,155 @@ mod tests {
         let got = cache.get_by_normalized(&norm).await.unwrap().unwrap();
         assert_eq!(got.primary_designation, "M 31");
         assert_eq!(got.v_mag, Some(3.44));
+    }
+
+    /// A warm restart must not erase galaxy dimensions the cache already
+    /// holds: SQLite lacks them, and the equal-source upsert replaces the row.
+    #[tokio::test]
+    async fn warm_from_canonical_target_preserves_cached_galaxy_dimensions() {
+        let db = persistence_core::Database::in_memory().await.expect("in-memory DB");
+        db.migrate().await.expect("migrations");
+        let identity = crate::ResolvedIdentity {
+            simbad_oid: Some(1_575_544),
+            primary_designation: "M 31".to_owned(),
+            common_name: Some("Andromeda Galaxy".to_owned()),
+            object_type: ObjectType::Galaxy,
+            ra_deg: 10.684_708,
+            dec_deg: 41.268_75,
+            v_mag: Some(3.44),
+            aliases: vec![crate::ResolvedAlias::new("M 31", AliasKind::Designation)],
+            source: TargetSource::Resolved,
+        };
+        crate::cache::upsert_resolved(db.pool(), &identity).await.unwrap();
+
+        let store = Store::in_memory().unwrap();
+        let cache = store.cache();
+        let cached = simbad_resolver::ResolvedIdentity {
+            simbad_oid: Some(1_575_544),
+            primary_designation: "M 31".to_owned(),
+            common_name: Some("Andromeda Galaxy".to_owned()),
+            object_type: simbad_resolver::ObjectType::Galaxy,
+            otype_raw: "G".to_owned(),
+            galdim_majaxis_arcmin: Some(199.53),
+            galdim_minaxis_arcmin: Some(70.79),
+            galdim_angle_deg: Some(35),
+            ra_deg: 10.684_708,
+            dec_deg: 41.268_75,
+            v_mag: Some(3.44),
+            aliases: vec![simbad_resolver::ResolvedAlias::new(
+                "M 31",
+                simbad_resolver::AliasKind::Designation,
+            )],
+            source: simbad_resolver::TargetSource::Resolved,
+        };
+        cache.upsert(&cached, &ns()).await.unwrap();
+
+        warm_from_canonical_target(&cache, db.pool(), &ns()).await.unwrap();
+
+        let got = cache.get_by_simbad_oid(1_575_544).await.unwrap().unwrap();
+        assert_eq!(got.galdim_majaxis_arcmin, Some(199.53));
+        assert_eq!(got.galdim_minaxis_arcmin, Some(70.79));
+        assert_eq!(got.galdim_angle_deg, Some(35));
+    }
+
+    /// OID miss: SQLite has the OID but the cached row does not. The warm
+    /// must still find that row by designation and keep its dimensions.
+    #[tokio::test]
+    async fn warm_from_canonical_target_preserves_galaxy_dimensions_on_oid_miss() {
+        let db = persistence_core::Database::in_memory().await.expect("in-memory DB");
+        db.migrate().await.expect("migrations");
+        let identity = crate::ResolvedIdentity {
+            simbad_oid: Some(1_575_544),
+            primary_designation: "M 31".to_owned(),
+            common_name: Some("Andromeda Galaxy".to_owned()),
+            object_type: ObjectType::Galaxy,
+            ra_deg: 10.684_708,
+            dec_deg: 41.268_75,
+            v_mag: Some(3.44),
+            aliases: vec![crate::ResolvedAlias::new("M 31", AliasKind::Designation)],
+            source: TargetSource::Resolved,
+        };
+        crate::cache::upsert_resolved(db.pool(), &identity).await.unwrap();
+
+        let store = Store::in_memory().unwrap();
+        let cache = store.cache();
+        let cached = simbad_resolver::ResolvedIdentity {
+            simbad_oid: None,
+            primary_designation: "M 31".to_owned(),
+            common_name: Some("Andromeda Galaxy".to_owned()),
+            object_type: simbad_resolver::ObjectType::Galaxy,
+            otype_raw: "G".to_owned(),
+            galdim_majaxis_arcmin: Some(199.53),
+            galdim_minaxis_arcmin: Some(70.79),
+            galdim_angle_deg: Some(35),
+            ra_deg: 10.684_708,
+            dec_deg: 41.268_75,
+            v_mag: Some(3.44),
+            aliases: vec![simbad_resolver::ResolvedAlias::new(
+                "M 31",
+                simbad_resolver::AliasKind::Designation,
+            )],
+            source: simbad_resolver::TargetSource::Resolved,
+        };
+        cache.upsert(&cached, &ns()).await.unwrap();
+
+        warm_from_canonical_target(&cache, db.pool(), &ns()).await.unwrap();
+
+        let norm = targeting::normalize::normalize("M 31");
+        let got = cache.get_by_normalized(&norm).await.unwrap().unwrap();
+        assert_eq!(got.galdim_majaxis_arcmin, Some(199.53));
+        assert_eq!(got.galdim_minaxis_arcmin, Some(70.79));
+        assert_eq!(got.galdim_angle_deg, Some(35));
+    }
+
+    /// Collision: the redb row keyed by "M 31" now holds another object (OID
+    /// 111, renamed to NGC 224). Warming M 31 at OID 1575544 must not copy
+    /// that object's dimensions.
+    #[tokio::test]
+    async fn warm_from_canonical_target_ignores_dimensions_of_a_different_oid() {
+        let db = persistence_core::Database::in_memory().await.expect("in-memory DB");
+        db.migrate().await.expect("migrations");
+        let identity = crate::ResolvedIdentity {
+            simbad_oid: Some(1_575_544),
+            primary_designation: "M 31".to_owned(),
+            common_name: Some("Andromeda Galaxy".to_owned()),
+            object_type: ObjectType::Galaxy,
+            ra_deg: 10.684_708,
+            dec_deg: 41.268_75,
+            v_mag: Some(3.44),
+            aliases: vec![crate::ResolvedAlias::new("M 31", AliasKind::Designation)],
+            source: TargetSource::Resolved,
+        };
+        crate::cache::upsert_resolved(db.pool(), &identity).await.unwrap();
+
+        let store = Store::in_memory().unwrap();
+        let cache = store.cache();
+        let other = |designation: &str| simbad_resolver::ResolvedIdentity {
+            simbad_oid: Some(111),
+            primary_designation: designation.to_owned(),
+            common_name: None,
+            object_type: simbad_resolver::ObjectType::Galaxy,
+            otype_raw: "G".to_owned(),
+            galdim_majaxis_arcmin: Some(199.53),
+            galdim_minaxis_arcmin: Some(70.79),
+            galdim_angle_deg: Some(35),
+            ra_deg: 10.684_708,
+            dec_deg: 41.268_75,
+            v_mag: Some(3.44),
+            aliases: vec![simbad_resolver::ResolvedAlias::new(
+                designation,
+                simbad_resolver::AliasKind::Designation,
+            )],
+            source: simbad_resolver::TargetSource::Resolved,
+        };
+        cache.upsert(&other("M 31"), &ns()).await.unwrap();
+        cache.upsert(&other("NGC 224"), &ns()).await.unwrap();
+
+        warm_from_canonical_target(&cache, db.pool(), &ns()).await.unwrap();
+
+        let got = cache.get_by_simbad_oid(1_575_544).await.unwrap().unwrap();
+        assert_eq!(got.galdim_majaxis_arcmin, None);
+        assert_eq!(got.galdim_minaxis_arcmin, None);
+        assert_eq!(got.galdim_angle_deg, None);
     }
 }

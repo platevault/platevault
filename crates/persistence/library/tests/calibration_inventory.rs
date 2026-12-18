@@ -182,7 +182,10 @@ async fn raw_sets_and_candidates_list_grouped_with_their_missing_evidence() {
     );
     assert_eq!(siril.master.as_ref().unwrap().basis, MasterBasis::HeaderStackCount);
     assert!(!siril.reusable, "detection never makes a master reusable");
-    let MasterOrigin::Location { location_id, relative_path, .. } = siril.origin.clone().unwrap();
+    let Some(MasterOrigin::Location { location_id, relative_path, .. }) = siril.origin.clone()
+    else {
+        panic!("a location origin")
+    };
     assert_eq!(location_id, lib.calibration.id);
     assert_eq!(relative_path.display(), "flats/Ha/master_flat_Ha.fit");
     let pixinsight = row(&rows, &lib, "masters/MasterDark_300s.xisf");

@@ -59,6 +59,8 @@ export interface MatchEvidence {
   /** Flats: the ROTATANG difference to the lights; null when unknown. */
   rotationDeltaDeg: number | null
   criteria: MatchCriterion[]
+  /** Why matching only suggested it (CAL-AC-26): outside the window, age unknown, a rotation warning, unavailable, a tie. Empty or omitted for a source every check pins. */
+  cautions?: MessageRef[]
 }
 
 /**
@@ -72,8 +74,8 @@ export type CalibrationChoice =
   | { state: "pinned"; source: CalibrationSource; evidence: MatchEvidence; at?: string; by: "matching" | "user" }
   | { state: "none"; at?: string; by: "user" | "camera-default" }
 
-/** A pinned file now: intact, or changed, missing or unreadable (the pin stays). */
-export type PinHealth = "ok" | "changed" | "missing" | "unreadable"
+/** A pinned file now: intact, or changed, missing or unreadable (its drive is offline; the pin stays). "read-failed": the session's pins could not be read. */
+export type PinHealth = "ok" | "changed" | "missing" | "unreadable" | "read-failed"
 
 export const KIND_NAME: Record<CalibrationKind, MessageRef> = {
   dark: msg("calibration_kind_dark"),

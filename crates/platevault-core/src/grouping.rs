@@ -59,13 +59,19 @@ pub fn regroup_assets(
     standing: &[StandingSession],
     margins: &FramingMargins,
 ) -> GroupingResult {
-    let names: Vec<String> = assets.iter().map(|asset| file_name(&asset.relative_path)).collect();
-    let frames: Vec<Frame<'_>> = assets
-        .iter()
-        .zip(&names)
+    let names = file_names(assets.iter());
+    group_frames(&frames(assets.iter(), &names), standing, margins)
+}
+
+fn file_names<'a>(assets: impl Iterator<Item = &'a Asset>) -> Vec<String> {
+    assets.map(|asset| file_name(&asset.relative_path)).collect()
+}
+
+fn frames<'a>(assets: impl Iterator<Item = &'a Asset>, names: &'a [String]) -> Vec<Frame<'a>> {
+    assets
+        .zip(names)
         .map(|(asset, name)| Frame { id: asset.id, name, metadata: &asset.effective })
-        .collect();
-    group_frames(&frames, standing, margins)
+        .collect()
 }
 
 /// Intake's grouping inside a catalog regroup, within these margins: the
@@ -76,6 +82,12 @@ pub struct Intake<'a>(pub &'a FramingMargins);
 impl persistence_library::Grouping for Intake<'_> {
     fn group(&mut self, assets: &[Asset], standing: &[StandingSession]) -> GroupingResult {
         regroup_assets(assets, standing, self.0)
+    }
+
+    /// The order [`regroup_assets`] assigns frames in.
+    fn capture_order(&self, assets: &[&Asset]) -> Vec<usize> {
+        let names = file_names(assets.iter().copied());
+        framing::capture_order(&frames(assets.iter().copied(), &names))
     }
 }
 

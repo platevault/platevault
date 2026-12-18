@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use apply_support::{catalogued, world, World, HA, OIII};
 use cleanup_support::ScopedTrash;
 use platevault_core::apply::Unattended;
-use platevault_core::custody::trash::OsTrash;
+use platevault_core::custody::trash::{HeldEntry, MoveRefused, OsTrash};
 use platevault_core::projects::SessionToAdd;
 use platevault_core::*;
 use uuid::Uuid;
@@ -30,14 +30,16 @@ fn bin(world: &World) -> Arc<ScopedTrash> {
 
 /// Proceed through Clean up with nothing ticked, so the Trash step opens.
 async fn past_clean_up(world: &World) {
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let trash = bin(world);
+    let review = world.library.clean_up_review(world.project, trash.dyn_trash()).await.unwrap();
     let request = CleanUpRequest {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest.clone(),
         selected: Vec::new(),
     };
-    world.library.clean_up(&request, bin(world).dyn_trash()).await.unwrap();
+    world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();
 }
 
 fn group(review: &TrashReview, group: TrashGroup) -> &TrashGroupOffer {
@@ -263,7 +265,7 @@ async fn rejected_frames_in_an_open_view_are_refused_and_a_closed_kept_view_is_o
     }
     assert_eq!(rejected.refused.len(), 2, "{rejected:#?}");
     for refusal in &rejected.refused {
-        assert_eq!(refusal.reason.code, ReasonCode::Protected, "{refusal:#?}");
+        assert_eq!(refusal.reason.code, ReasonCode::InProjectView, "{refusal:#?}");
         assert!(refusal.reason.detail.contains("Sadr region"), "{refusal:#?}");
         assert!(!refusal.reason.detail.contains("Pelican"), "{refusal:#?}");
         assert!(!refusal.reason.detail.contains("Veil"), "{refusal:#?}");
@@ -311,8 +313,12 @@ impl OsTrash for LateImmediate {
         self.inner.support(entry, size_bytes)
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
-        self.inner.move_to_trash(entry)
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        reviewed: &dyn Fn(&HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
+        self.inner.move_to_trash(entry, reviewed)
     }
 }
 
@@ -867,8 +873,12 @@ impl OsTrash for Refuses {
         self.inner.support(entry, size_bytes)
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
-        self.inner.move_to_trash(entry)
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        reviewed: &dyn Fn(&HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
+        self.inner.move_to_trash(entry, reviewed)
     }
 }
 

@@ -11,7 +11,7 @@
 //! [`LIBRARY_CRITERIA_ID`]; a Project override Conflict names the Project.
 //! Arguments and replies take their v4.1 wire shape from [`wire`].
 
-mod wire;
+pub(crate) mod wire;
 
 use std::sync::Arc;
 

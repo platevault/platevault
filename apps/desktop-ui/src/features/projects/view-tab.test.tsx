@@ -215,6 +215,34 @@ describe("View step", { timeout: TEST_MS }, () => {
     expect(screen.queryByText(m.action_failure_identity_conflict())).not.toBeInTheDocument()
   })
 
+  it("reads Opened in the application after a successful launch", async () => {
+    const user = userEvent.setup()
+    host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(PROFILE), project_view_open: () => null })
+    renderView()
+    expect(screen.queryByText(m.view_open_opened({ name: "Siril" }))).not.toBeInTheDocument()
+    await openMore(user)
+    await user.click(await screen.findByRole("menuitem", { name: m.project_open_in({ name: "Siril" }) }))
+    expect(await screen.findByText(m.view_open_opened({ name: "Siril" }))).toBeInTheDocument()
+  })
+
+  it("offers Locate in Settings › Applications when the launch is refused for the application", async () => {
+    const user = userEvent.setup()
+    host({
+      prepare_profiles: () => [profile("read_only")],
+      project_inputs: () => inputs(PROFILE),
+      project_view_open: () => {
+        throw refusal("source_unavailable", PROFILE)
+      },
+    })
+    renderView()
+    await openMore(user)
+    await user.click(await screen.findByRole("menuitem", { name: m.project_open_in({ name: "Siril" }) }))
+    const reason = await screen.findByRole("button", { name: m.view_open_launch_fails({ name: "Siril" }) })
+    reason.focus()
+    await user.keyboard("{Enter}")
+    expect(await screen.findByRole("link", { name: m.settings_locate_named({ name: "Siril" }) })).toHaveAttribute("href", "/settings/applications")
+  })
+
   it("reveals the View folder by the Project's id", async () => {
     const user = userEvent.setup()
     const { sent } = host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(PROFILE), project_view_reveal: () => "target" })

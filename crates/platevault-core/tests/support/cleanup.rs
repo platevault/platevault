@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use platevault_core::custody::trash::OsTrash;
+use platevault_core::custody::trash::{MoveRefused, OsTrash};
 use platevault_core::*;
 
 /// A stand-in OS Trash: it moves the entry itself, never a link's target,
@@ -51,8 +51,12 @@ pub fn review_trash() -> Arc<dyn OsTrash> {
             TrashSupport::Supported
         }
 
-        fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
-            Err(format!("a review moves nothing: {}", entry.display()))
+        fn move_to_trash(
+            &self,
+            entry: &Path,
+            _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+        ) -> Result<(), MoveRefused> {
+            Err(MoveRefused::Refused(format!("a review moves nothing: {}", entry.display())))
         }
     }
     Arc::new(Review)
@@ -87,9 +91,13 @@ impl OsTrash for NoTrashBelow {
         }
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
         self.asked.fetch_add(1, Ordering::SeqCst);
-        Err(format!("no Trash: {}", entry.display()))
+        Err(MoveRefused::Refused(format!("no Trash: {}", entry.display())))
     }
 }
 
@@ -123,8 +131,12 @@ impl OsTrash for TrashReturns {
         }
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
-        self.bin.move_to_trash(entry)
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
+        self.bin.move_to_trash(entry, reviewed)
     }
 }
 
@@ -133,7 +145,11 @@ impl OsTrash for ScopedTrash {
         TrashSupport::Supported
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
         let name = entry.file_name().ok_or("an entry has a name")?.to_string_lossy();
         let n = self.next.fetch_add(1, Ordering::SeqCst);
         fs::rename(entry, self.bin.join(format!("{n:03}-{name}")))

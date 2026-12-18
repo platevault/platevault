@@ -40,7 +40,7 @@ use uuid::Uuid;
 
 use super::project_folder;
 use crate::apply::files;
-use crate::custody::trash::OsTrash;
+use crate::custody::trash::{HeldEntry, MoveRefused, OsTrash};
 use crate::custody::{observe_entry, verify_source};
 use crate::layout::PROCESSING_FOLDER;
 use crate::library::{blocking, Library};
@@ -86,8 +86,12 @@ impl OsTrash for KeepsAll {
         TrashSupport::Supported
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
-        Err(format!("{} is only planned, never moved", entry.display()))
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
+        Err(MoveRefused::Refused(format!("{} is only planned, never moved", entry.display())))
     }
 }
 
@@ -416,7 +420,7 @@ impl<'a> Facts<'a> {
             return Err((
                 Some(NativePath::from_path(path)),
                 ItemReason::new(
-                    ReasonCode::Protected,
+                    ReasonCode::PinnedByCalibration,
                     format!("{} is pinned by a session's calibration", path.display()),
                 ),
             ));
@@ -1066,7 +1070,7 @@ fn library_copy(
     };
     if let Some(projects) = in_open_views.get(&copy.id) {
         return refuse(
-            ReasonCode::Protected,
+            ReasonCode::InProjectView,
             format!("{} is in the View of {}", path.display(), projects.join(", ")),
         );
     }

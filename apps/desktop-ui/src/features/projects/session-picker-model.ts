@@ -4,12 +4,14 @@
  * the default order. Pure, so the order and the filters are tested without a
  * host.
  *
- * Geometry (VSEL-FR-04): a footprint needs a pointing, a sky angle and a field
- * of view; a pointing alone gives a distance; neither reads Position unknown
- * and sorts last. Unknown is null here, never 0. An OBJECT label never stands
- * in for coordinates.
+ * Geometry (VSEL-FR-04): the Library read (`project_session_picker`) gives each
+ * row its separation, overlap, field of view with provenance and the group an
+ * add would join, in its order. A footprint for the sky view needs a pointing,
+ * a sky angle and that field; a pointing alone draws a dot; neither reads
+ * Position unknown. Unknown is null here, never 0. An OBJECT label never
+ * stands in for coordinates.
  */
-import type { Asset_Serialize, Availability, Equipment, ProjectSuggestion, SessionDetail_Serialize, SkyCoordinates } from "@/api/ipc"
+import type { Asset_Serialize, Availability, FovProvenance, PickerGroup, PickerRow as ReadRow, SessionDetail_Serialize } from "@/api/ipc"
 import { keyParts } from "@/components/domain/session-label"
 import type { LiveQuality } from "./sessions-tab-count"
 
@@ -22,10 +24,12 @@ export interface Footprint {
   angleDeg: number
 }
 
-/** Where a row's field of view comes from, with the inputs it was computed from. */
-export type FieldSource =
-  | { kind: "equipment"; widthDeg: number; heightDeg: number; widthPx: number; heightPx: number; focalLengthMm: number; pixelScaleArcsec: number; binning: number }
-  | { kind: "header"; widthDeg: number; heightDeg: number }
+/** A row's field of view and where it comes from. */
+export interface FieldSource {
+  kind: FovProvenance
+  widthDeg: number
+  heightDeg: number
+}
 
 /** One logical capture of a picker row: its Library quality, and whether a copy is live now. */
 export interface PickerCapture {
@@ -37,7 +41,8 @@ export interface PickerCapture {
 }
 
 export interface PickerRow {
-  suggestion: ProjectSuggestion
+  /** The Library read's row: the basis an add is made at, and what it adds. */
+  read: ReadRow
   sessionId: string
   label: string
   night: string | null
@@ -53,7 +58,7 @@ export interface PickerRow {
   unreviewed: number
   rigId: string
   rigName: string
-  subjectName: string
+  targetName: string
   object: string | null
   gain: number | null
   offset: number | null
@@ -62,39 +67,20 @@ export interface PickerRow {
   field: FieldSource | null
   pointing: { ra: number; dec: number } | null
   footprint: Footprint | null
-  /** Angular separation from the Target; null when either position is unknown. */
+  /** Angular separation from the nearest subject; null when either position is unknown. */
   distanceDeg: number | null
-  /** Share of the footprint inside the Project's framing, 0 to 1; null without both footprints. */
-  overlap: number | null
+  /** Percent of the footprint shared with the group the add joins; null without both footprints. */
+  overlapPercent: number | null
+  /** The group an add would put the session in. */
+  joins: PickerGroup
+  /** The add puts this rig, or this Target, on the Project. */
+  addsRig: boolean
+  addsTarget: boolean
   /** Captures with a live copy, and those with only a last-observed count. */
   verifiedFrames: number
   lastObservedFrames: number
   /** What keeps it from being selected, or null. */
   blocked: string | null
-}
-
-/** Great-circle separation in degrees. */
-export function separationDeg(a: { ra: number; dec: number }, b: { ra: number; dec: number }): number {
-  const rad = Math.PI / 180
-  const d1 = a.dec * rad
-  const d2 = b.dec * rad
-  const dRa = (a.ra - b.ra) * rad
-  const h = Math.sin((d2 - d1) / 2) ** 2 + Math.cos(d1) * Math.cos(d2) * Math.sin(dRa / 2) ** 2
-  return (2 * Math.asin(Math.min(1, Math.sqrt(h)))) / rad
-}
-
-/**
- * The field from confirmed equipment: image size in pixels times the pixel
- * scale (206.265 × pixel µm × binning / focal mm, in arcsec). Null when the
- * rig isn't confirmed or any input is missing.
- */
-export function equipmentField(equipment: Equipment | undefined, widthPx: number | null, heightPx: number | null, binning: number | null): FieldSource | null {
-  if (!equipment || equipment.state !== "confirmed") return null
-  const { focalLengthMm, pixelSizeUm } = equipment
-  if (!focalLengthMm || !pixelSizeUm || !widthPx || !heightPx || !binning) return null
-  const bin = binning
-  const pixelScaleArcsec = (206.265 * pixelSizeUm * bin) / focalLengthMm
-  return { kind: "equipment", widthDeg: (widthPx * pixelScaleArcsec) / 3600, heightDeg: (heightPx * pixelScaleArcsec) / 3600, widthPx, heightPx, focalLengthMm, pixelScaleArcsec, binning: bin }
 }
 
 const known = (value: number | null | undefined): value is number => typeof value === "number" && Number.isFinite(value)
@@ -105,12 +91,6 @@ function first<T>(assets: readonly Asset_Serialize[], pick: (a: Asset_Serialize)
     if (v !== null && v !== undefined) return v
   }
   return null
-}
-
-/** The footprint a Project group's framing evidence gives, or null without pointing, sky angle and field. */
-export function framingFootprint(f: { raDeg: number | null; decDeg: number | null; skyAngleDeg?: number | null; field?: { widthDeg: number | null; heightDeg: number | null } | null } | null): Footprint | null {
-  if (!f || !known(f.raDeg) || !known(f.decDeg) || !known(f.skyAngleDeg) || !f.field || !known(f.field.widthDeg) || !known(f.field.heightDeg)) return null
-  return { ra: f.raDeg, dec: f.decDeg, widthDeg: f.field.widthDeg, heightDeg: f.field.heightDeg, angleDeg: f.skyAngleDeg }
 }
 
 /** The core's DATE-OBS grammar: date, `T` or space, hh:mm[:ss[.fraction]], then nothing, Z, or ±hh[:]mm. */
@@ -146,21 +126,15 @@ function earliestInstant(values: readonly (string | null | undefined)[]): string
 }
 
 export interface RowInput {
-  suggestion: ProjectSuggestion
+  read: ReadRow
   detail: SessionDetail_Serialize
   label: string
-  rigName: string
-  subjectName: string
-  equipment: Equipment | undefined
-  target: SkyCoordinates | null | undefined
-  /** The Project framing footprints a footprint is measured against (its groups'). */
-  framings?: readonly Footprint[]
   blocked: string | null
 }
 
-/** One row from a suggestion and the reads behind it. */
+/** One row from the Library's picker read and the session read behind it. */
 export function pickerRow(input: RowInput): PickerRow {
-  const { detail, suggestion } = input
+  const { detail, read } = input
   const { summary } = detail
   const { night, filter, exposure } = keyParts(summary.session.key)
   const assets = detail.assets.filter((a) => a.availability !== "trashed" && a.availability !== "retired")
@@ -172,15 +146,13 @@ export function pickerRow(input: RowInput): PickerRow {
   const binning = meta((a) => a.effective.binningX)
   const framing = summary.session.framing
   const pointing = framing && known(framing.raDeg) && known(framing.decDeg) ? { ra: framing.raDeg, dec: framing.decDeg } : null
-  const headerField = framing?.field && known(framing.field.widthDeg) && known(framing.field.heightDeg) ? ({ kind: "header", widthDeg: framing.field.widthDeg, heightDeg: framing.field.heightDeg } as const) : null
-  const field = equipmentField(input.equipment, meta((a) => a.effective.width), meta((a) => a.effective.height), binning) ?? headerField
+  const readField = read.fov?.field
+  const field: FieldSource | null = read.fov && known(readField?.widthDeg) && known(readField?.heightDeg) ? { kind: read.fov.provenance, widthDeg: readField.widthDeg, heightDeg: readField.heightDeg } : null
   const angle = framing?.skyAngleDeg
   const footprint = pointing && field && known(angle) ? { ...pointing, widthDeg: field.widthDeg, heightDeg: field.heightDeg, angleDeg: angle } : null
-  const t = input.target
-  const targetAt = t && known(t.raDeg) && known(t.decDeg) ? { ra: t.raDeg, dec: t.decDeg } : null
   return {
-    suggestion,
-    sessionId: suggestion.sessionId,
+    read,
+    sessionId: read.sessionId,
     label: input.label,
     night,
     channel: filter,
@@ -193,9 +165,9 @@ export function pickerRow(input: RowInput): PickerRow {
     usable: captures.filter((c) => c.quality === "usable").length,
     unusable: captures.filter((c) => c.quality === "unusable").length,
     unreviewed: captures.filter((c) => c.quality !== "usable" && c.quality !== "unusable").length,
-    rigId: suggestion.rigId,
-    rigName: input.rigName,
-    subjectName: input.subjectName,
+    rigId: read.rigId,
+    rigName: read.rigName,
+    targetName: read.targetDesignation,
     object: first(assets, (a) => (a.effective.object?.trim() ? a.effective.object.trim() : null)),
     gain: meta((a) => a.effective.gain),
     offset: meta((a) => a.effective.offset),
@@ -204,8 +176,11 @@ export function pickerRow(input: RowInput): PickerRow {
     field,
     pointing,
     footprint,
-    distanceDeg: pointing && targetAt ? separationDeg(pointing, targetAt) : null,
-    overlap: footprint && input.framings?.length ? Math.max(...input.framings.map((f) => overlapShare(footprint, f))) : null,
+    distanceDeg: read.separationDeg,
+    overlapPercent: read.overlapPercent,
+    joins: read.joins,
+    addsRig: read.addsRig,
+    addsTarget: read.addsTarget,
     verifiedFrames: captures.filter((c) => c.verified).length,
     lastObservedFrames: captures.filter((c) => !c.verified).length,
     blocked: input.blocked,
@@ -215,74 +190,6 @@ export function pickerRow(input: RowInput): PickerRow {
 /** Integration of a row's frames; null without an exposure. */
 export function integrationS(row: Pick<PickerRow, "exposureS">, frames: number): number | null {
   return row.exposureS === null ? null : row.exposureS * frames
-}
-
-/** A footprint's corners on a tangent plane at `origin`, in degrees. */
-function corners(f: Footprint, origin: { ra: number; dec: number }): [number, number][] {
-  const rad = Math.PI / 180
-  const dRa = ((((f.ra - origin.ra) % 360) + 540) % 360) - 180
-  const cx = dRa * Math.cos(origin.dec * rad)
-  const cy = f.dec - origin.dec
-  const a = f.angleDeg * rad
-  const hw = f.widthDeg / 2
-  const hh = f.heightDeg / 2
-  const offsets: [number, number][] = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]]
-  // As the panel outlines: east = x cos + y sin, north = -x sin + y cos.
-  return offsets.map(([x, y]) => [cx + x * Math.cos(a) + y * Math.sin(a), cy - x * Math.sin(a) + y * Math.cos(a)])
-}
-
-function area(poly: readonly [number, number][]): number {
-  let s = 0
-  poly.forEach(([x1, y1], i) => {
-    const [x2, y2] = poly[(i + 1) % poly.length]!
-    s += x1 * y2 - x2 * y1
-  })
-  return Math.abs(s) / 2
-}
-
-/** Clips `subject` by the convex, counter-clockwise `edges` (Sutherland-Hodgman). */
-function clip(subject: [number, number][], edges: readonly [number, number][]): [number, number][] {
-  let out = subject
-  edges.forEach(([ax, ay], i) => {
-    const [bx, bY] = edges[(i + 1) % edges.length]!
-    const inside = ([x, y]: [number, number]) => (bx - ax) * (y - ay) - (bY - ay) * (x - ax) >= 0
-    const cross = ([x1, y1]: [number, number], [x2, y2]: [number, number]): [number, number] => {
-      const den = (x1 - x2) * (ay - bY) - (y1 - y2) * (ax - bx)
-      const t = ((x1 - ax) * (ay - bY) - (y1 - ay) * (ax - bx)) / den
-      return [x1 + t * (x2 - x1), y1 + t * (y2 - y1)]
-    }
-    const input = out
-    out = []
-    input.forEach((p, j) => {
-      const prev = input[(j + input.length - 1) % input.length]!
-      if (inside(p)) {
-        if (!inside(prev)) out.push(cross(prev, p))
-        out.push(p)
-      } else if (inside(prev)) out.push(cross(prev, p))
-    })
-  })
-  return out
-}
-
-/** The share of `a`'s area that `b` covers, 0 to 1 (D01: footprint overlap orders suggestions). */
-export function overlapShare(a: Footprint, b: Footprint): number {
-  const pa = corners(a, a)
-  const whole = area(pa)
-  if (whole === 0) return 0
-  const inter = clip(pa, corners(b, a))
-  return inter.length < 3 ? 0 : Math.min(1, area(inter) / whole)
-}
-
-/**
- * The default order: footprints first, then pointings only, then Position
- * unknown. Footprints sort by overlap with the Project's framing, largest
- * first, then by distance; pointings by distance (D01: geometry orders
- * suggestions, never decides them).
- */
-export function geometryOrder(rows: readonly PickerRow[]): PickerRow[] {
-  const tier = (r: PickerRow) => (r.footprint ? 0 : r.pointing ? 1 : 2)
-  const far = (r: PickerRow) => r.distanceDeg ?? Number.POSITIVE_INFINITY
-  return [...rows].sort((a, b) => tier(a) - tier(b) || (b.overlap ?? -1) - (a.overlap ?? -1) || far(a) - far(b) || a.label.localeCompare(b.label))
 }
 
 /** The OBJECT facet's one value: lights without an OBJECT header. */
@@ -346,7 +253,7 @@ export function filterRows(rows: readonly PickerRow[], filters: PickerFilters, s
       if (!values.some((v) => picked.includes(v))) return false
     }
     if (!text) return true
-    return [r.label, r.rigName, r.subjectName, r.object ?? "", r.channel ?? ""].some((s) => s.toLowerCase().includes(text))
+    return [r.label, r.rigName, r.targetName, r.object ?? "", r.channel ?? ""].some((s) => s.toLowerCase().includes(text))
   })
 }
 
@@ -359,4 +266,74 @@ export function selectMatching(selected: readonly string[], shown: readonly Pick
 export function hiddenSelected(selected: readonly string[], shown: readonly PickerRow[]): number {
   const ids = new Set(shown.map((r) => r.sessionId))
   return selected.filter((id) => !ids.has(id)).length
+}
+
+/** One read as the query cache holds it: its last data, its last error and whether a fetch is in flight. */
+export interface ReadSnapshot<T> {
+  data: T | undefined
+  error: unknown
+  fetchStatus: "fetching" | "paused" | "idle"
+}
+
+/** Where a read stands: settled with data, in flight (a first read, a refetch or a retry), or failed. */
+export type ReadStatus = "ready" | "pending" | "error"
+
+function readStatus(read: ReadSnapshot<unknown>): ReadStatus {
+  if (read.fetchStatus !== "idle") return "pending"
+  if (read.error) return "error"
+  return read.data === undefined ? "pending" : "ready"
+}
+
+/**
+ * The picker's reads as one value: the list read and every session read. Ready only when all of them have
+ * settled with nothing in flight and nothing failed; a failure wins over a read in flight. `rows` are the
+ * settled rows, in the list read's order: a row whose session read is in flight or failed is not among them,
+ * and none are while the list read itself is in flight or failed.
+ */
+export interface PickerReads {
+  status: ReadStatus
+  /** The first failure, for the error state's message. */
+  error: unknown
+  rows: PickerRow[]
+}
+
+export function pickerReads<D>(list: ReadSnapshot<{ rows: readonly ReadRow[] }>, details: readonly ReadSnapshot<D>[], row: (read: ReadRow, detail: D) => PickerRow): PickerReads {
+  const listStatus = readStatus(list)
+  const reads = list.data?.rows ?? []
+  const statuses = reads.map((_, i) => (details[i] ? readStatus(details[i]) : "pending"))
+  const failed = listStatus === "error" ? list : details.find((_, i) => i < reads.length && statuses[i] === "error")
+  const status: ReadStatus = failed ? "error" : listStatus === "pending" || statuses.includes("pending") ? "pending" : "ready"
+  const rows = listStatus === "ready" ? reads.flatMap((read, i) => (statuses[i] === "ready" ? [row(read, details[i]!.data as D)] : [])) : []
+  return { status, error: failed?.error ?? null, rows }
+}
+
+/** Why a picker action cannot run: a read failed, a read is in flight, nothing is selected, or a selected session is not among the settled addable rows. */
+export type PickerHold = "failed" | "loading" | "none" | "superseded"
+
+export interface PickerActions {
+  /** The settled rows the filters keep: the chips' match count. */
+  matching: PickerRow[]
+  /** The rows the table and the sky view show: `matching` once the reads are ready, none before. */
+  shown: PickerRow[]
+  /** What Add sends: the selected settled rows that can be added, in the read's order. The count Add names. */
+  submit: PickerRow[]
+  /** Selected sessions the filters hide, while the rows show. */
+  outside: number
+  selectMatching: "failed" | "loading" | null
+  add: PickerHold | null
+}
+
+/**
+ * Select matching, Add and its count, from the reads alone. Add waits for every selected session to settle
+ * rather than leaving an unsettled one out: Apply never silently omits an input (VSEL-FR-09). Selected
+ * sessions a filter hides stay selected and are sent (VSEL-FR-06).
+ */
+export function pickerActions(reads: PickerReads, selected: readonly string[], filters: PickerFilters, search: string): PickerActions {
+  const hold = reads.status === "error" ? "failed" : reads.status === "pending" ? "loading" : null
+  const matching = filterRows(reads.rows, filters, search)
+  const shown = hold === null ? matching : []
+  const picked = new Set(selected)
+  const submit = reads.rows.filter((r) => picked.has(r.sessionId) && r.blocked === null)
+  const add = hold ?? (selected.length === 0 ? "none" : submit.length !== picked.size ? "superseded" : null)
+  return { matching, shown, submit, outside: hold === null ? hiddenSelected(selected, matching) : 0, selectMatching: hold, add }
 }

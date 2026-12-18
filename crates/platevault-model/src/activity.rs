@@ -106,6 +106,8 @@ pub enum ActivityKind {
     Refusal,
     /// A save that did not commit.
     FailedSave,
+    /// A confirmed metadata correction that regrouped sessions (LIB-FR-12).
+    Regroup,
     /// The kept-View links of one Closed or Archived Project that an archive
     /// repointed to its verified copies (STO-FR-06).
     ViewRepoint,
@@ -147,9 +149,58 @@ pub struct ActivityOperation {
     pub subject: Option<ActivitySubject>,
     // How to try a refusal or failed save again; `None` when it has no retry.
     pub retry: Option<ActivityRetry>,
+    // Where a regroup moved frames from and to; `None` for every other kind.
+    pub lineage: Option<ActivityLineage>,
     // The value a settings edit replaced and the one it committed; `None` for
     // every other row.
     pub change: Option<ActivityChange>,
+    // Who performed an Activity store row (FR-133); `None` for operations,
+    // whose source tables record no actor.
+    pub actor: Option<ActivityActor>,
+}
+
+/// The sessions a confirmed regroup replaced, the sessions that stand in for
+/// them, and the frames whose capture key or framing moved them (LIB-FR-12).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ActivityLineage {
+    pub predecessors: Vec<Uuid>,
+    pub successors: Vec<Uuid>,
+    pub moved_assets: Vec<Uuid>,
+    /// The moved frames grouped by the session they left and the one they joined.
+    #[serde(default)]
+    pub moves: Vec<ActivityMove>,
+}
+
+/// Frames that one regroup moved from one session to another.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ActivityMove {
+    pub from: Uuid,
+    pub to: Uuid,
+    pub assets: Vec<Uuid>,
+}
+
+/// Who performed a recorded action: the user, or the app on its own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ActivityActor {
+    User,
+    System,
+}
+
+impl ActivityActor {
+    /// The value `activity_records.actor` stores.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::System => "system",
+        }
+    }
 }
 
 /// A committed settings edit's value before and after, each as JSON text.
@@ -284,7 +335,9 @@ impl ActivityOperation {
             action: None,
             subject: None,
             retry: None,
+            lineage: None,
             change: None,
+            actor: None,
         }
     }
 
@@ -455,7 +508,12 @@ impl ActivityOperation {
 
     /// A refusal or failed save: it ended where it began, Failed.
     #[must_use]
-    pub fn from_record(id: Uuid, input: &ActivityRecordInput, recorded_at: String) -> Self {
+    pub fn from_record(
+        id: Uuid,
+        input: &ActivityRecordInput,
+        actor: ActivityActor,
+        recorded_at: String,
+    ) -> Self {
         Self {
             id,
             kind: match input.kind {
@@ -471,7 +529,26 @@ impl ActivityOperation {
             action: Some(input.operation.clone()),
             subject: Some(input.subject.clone()),
             retry: input.retry.clone(),
+            lineage: None,
             change: None,
+            actor: Some(actor),
+        }
+    }
+
+    /// A confirmed regroup: recorded when it committed, so it settled where it
+    /// began.
+    #[must_use]
+    pub fn from_regroup(id: Uuid, lineage: ActivityLineage, recorded_at: String) -> Self {
+        Self {
+            lineage: Some(lineage),
+            ..Self::settled_row(
+                id,
+                ActivityKind::Regroup,
+                OperationStatus::Succeeded,
+                recorded_at.clone(),
+                Some(recorded_at),
+                Vec::new(),
+            )
         }
     }
 
@@ -482,6 +559,7 @@ impl ActivityOperation {
         action: String,
         subject: ActivitySubject,
         change: ActivityChange,
+        actor: ActivityActor,
         recorded_at: String,
     ) -> Self {
         Self {
@@ -496,7 +574,9 @@ impl ActivityOperation {
             action: Some(action),
             subject: Some(subject),
             retry: None,
+            lineage: None,
             change: Some(change),
+            actor: Some(actor),
         }
     }
 
@@ -522,7 +602,9 @@ impl ActivityOperation {
             action: None,
             subject: None,
             retry: None,
+            lineage: None,
             change: None,
+            actor: None,
         }
     }
 
@@ -542,7 +624,9 @@ impl ActivityOperation {
             action: None,
             subject: None,
             retry: None,
+            lineage: None,
             change: None,
+            actor: None,
         })
     }
 }
@@ -579,9 +663,16 @@ fn archive_reason(stop: ArchiveStop) -> String {
         (ReasonCode::SourceUnavailable, _) => "the original could not be read",
         (ReasonCode::Interrupted, _) => "an interruption left the step unproven",
         (ReasonCode::CameraMismatch, _) => "its calibration set is held for another camera",
-        (ReasonCode::TrashUnsupported | ReasonCode::TrashFailed | ReasonCode::Protected, _) => {
-            "the file could not be moved"
-        }
+        (
+            ReasonCode::TrashUnsupported
+            | ReasonCode::TrashFailed
+            | ReasonCode::Protected
+            | ReasonCode::PinnedByCalibration
+            | ReasonCode::InProjectView
+            | ReasonCode::PutBackFailed
+            | ReasonCode::Stopped,
+            _,
+        ) => "the file could not be moved",
     };
     match refused {
         Some(File) => format!("The archive stopped at a file: {why}"),
@@ -658,6 +749,7 @@ mod tests {
             issues,
             complete_scopes: Vec::new(),
             incomplete_scopes: Vec::new(),
+            interrupted_scope: None,
             started_at: "t0".into(),
             finished_at: (state != ScanState::Running).then(|| "t1".into()),
         }

@@ -18,15 +18,17 @@ use std::path::{Path, PathBuf};
 use membership_support::{hold, remove};
 use persistence_library::{Catalog, NewGroup, SessionQuery, SourceProbe, SuggestedAssociation};
 use platevault_model::{
-    Asset, AssociationKind, AssociationState, Availability, Equipment, EvidenceItem, GoalInput,
-    GoalSpec, GoalTemplate, GoalTemplateInput, GroupName, GroupOrigin, LibraryError, Location,
-    OpticsSignature, Project, ProjectCandidate, ProjectInput, ProjectLifecycle, ProjectQuery,
-    ProjectSummary, Provenance, Quality, QualityCriterion, ReferenceKind, Revision, ScanFile,
-    ScanObservation, ScanProgress, ScanState, Session, SubjectInput, TargetRecord,
+    Asset, AssociationKind, AssociationState, Availability, DeadlineRule, DuplicateRequest,
+    Equipment, EvidenceItem, GoalInput, GoalSpec, GoalTemplate, GoalTemplateInput, GroupName,
+    GroupOrigin, LibraryError, Location, MeasurementMethod, OpticsSignature, Project,
+    ProjectCandidate, ProjectInput, ProjectLifecycle, ProjectQuery, ProjectSummary, Provenance,
+    Quality, QualityCriterion, ReferenceKind, Revision, ScanFile, ScanObservation, ScanProgress,
+    ScanState, Session, SubjectDeadline, SubjectInput, TargetRecord,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
 use support::*;
+use time::macros::date;
 use uuid::Uuid;
 
 /// One real frame and the header values its scan records. The fixture groups
@@ -289,15 +291,6 @@ fn integration(
             goal_seconds: seconds,
             quality_bars: Vec::new(),
         },
-    }
-}
-
-/// An `InvalidInput` refusal whose message names each of `needles`.
-fn refused(error: &LibraryError, needles: &[&str]) {
-    assert_eq!(kind(error), "invalid_input", "{error}");
-    let message = error.to_string();
-    for needle in needles {
-        assert!(message.contains(needle), "{needle:?} in {message}");
     }
 }
 
@@ -649,7 +642,7 @@ async fn hoo_template_copies_goals_editable_and_rig_independent() {
     let project = catalog.create_project(&hoo(&world)).await.unwrap();
     let ngc = world.ngc7000.candidate.id;
     let project =
-        catalog.apply_goal_template(project.id, 1, hoo_template, ngc, None).await.unwrap();
+        catalog.apply_goal_template(project.id, 1, hoo_template, 1, ngc, None, None).await.unwrap();
     assert_eq!(project.revision, 2);
     assert_eq!(
         integration_goals(&project),
@@ -678,13 +671,15 @@ async fn hoo_template_copies_goals_editable_and_rig_independent() {
             goal_seconds: 18_000,
             quality_bars: Vec::new(),
         }],
+        deadline: None,
     };
     let saved = catalog.save_goal_template(&mine, None).await.unwrap();
     assert_eq!((saved.revision, saved.builtin), (1, false));
     let other =
         catalog.create_project(&ProjectInput { name: "Ha only".into(), ..hoo(&world) }).await;
     let other = other.unwrap();
-    let other = catalog.apply_goal_template(other.id, 1, saved.id, ngc, None).await.unwrap();
+    let other =
+        catalog.apply_goal_template(other.id, 1, saved.id, 1, ngc, None, None).await.unwrap();
     let changed = GoalTemplateInput {
         id: Some(saved.id),
         goals: vec![GoalSpec::Integration {
@@ -724,7 +719,8 @@ async fn hoo_template_copies_goals_editable_and_rig_independent() {
         templates,
         "templates are never filtered by rig"
     );
-    let unknown = catalog.apply_goal_template(project.id, 4, Uuid::new_v4(), ngc, None).await;
+    let unknown =
+        catalog.apply_goal_template(project.id, 4, Uuid::new_v4(), 1, ngc, None, None).await;
     assert_eq!(kind(&unknown.unwrap_err()), "not_found");
     world.catalog.close().await.unwrap();
 }
@@ -835,14 +831,30 @@ async fn panel_groups_take_their_own_goals() {
     let revision = project.revision;
     for (group, expected) in [(plain.id, "invalid_input"), (Uuid::new_v4(), "not_found")] {
         let error = catalog
-            .apply_goal_template(project.id, revision, hoo_template, ngc.candidate.id, Some(group))
+            .apply_goal_template(
+                project.id,
+                revision,
+                hoo_template,
+                1,
+                ngc.candidate.id,
+                Some(group),
+                None,
+            )
             .await
             .unwrap_err();
         assert_eq!(kind(&error), expected, "{error}");
     }
     assert_eq!(catalog.project(project.id).await.unwrap(), project, "refusals wrote nothing");
     let project = catalog
-        .apply_goal_template(project.id, revision, hoo_template, ngc.candidate.id, Some(panel))
+        .apply_goal_template(
+            project.id,
+            revision,
+            hoo_template,
+            1,
+            ngc.candidate.id,
+            Some(panel),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -861,12 +873,11 @@ async fn panel_groups_take_their_own_goals() {
     world.catalog.close().await.unwrap();
 }
 
-/// PRJ-AC-26, PRJ-FR-31 (the F4 form of D-W65): a subject a held session joined
-/// on, or a rig a group of the Project is on, is never removed; the refusal
-/// names it and writes nothing. Unused ones go, and so do these once the
-/// session leaves and its framing group with it.
+/// PRJ-FR-02, PRJ-AC-25 (D-W94, D-W96): removing a rig or a subject changes
+/// only the suggestions, also when the Project holds their sessions. The held
+/// session stays with its group and joined Target until the user removes it.
 #[tokio::test]
-async fn removing_subject_or_rig_the_project_holds_is_refused_naming_it() {
+async fn removing_a_held_subject_or_rig_changes_only_the_suggestions() {
     let world = world().await;
     let catalog = &world.catalog;
     let input = ProjectInput {
@@ -876,29 +887,82 @@ async fn removing_subject_or_rig_the_project_holds_is_refused_naming_it() {
     };
     let project = catalog.create_project(&input).await.unwrap();
     let ha = world.session(RC_HA_1).await.id;
-    let desired = hold(catalog, project.id, ha, world.redcat.id).await;
+    let held = hold(catalog, project.id, ha, world.redcat.id).await;
+    let membership = dump(&world.fx.db, &["project_sessions", "project_groups"]).await;
+    let on = |rig: Uuid, candidates: &[ProjectCandidate]| {
+        candidates.iter().filter(|c| c.rig_id == rig).count()
+    };
+    let before = catalog.project_candidates(project.id).await.unwrap();
+    assert!(on(world.redcat.id, &before) > 0 && on(world.esprit.id, &before) > 0, "{before:#?}");
+
+    // Esprit and M 81 hold no session of the Project; RedCat and NGC 7000 do.
     let project =
-        catalog.set_project_rigs(project.id, desired.revision, &[world.redcat.id]).await.unwrap();
+        catalog.set_project_rigs(project.id, held.revision, &[world.redcat.id]).await.unwrap();
     let only_ngc = vec![subject(&world.ngc7000)];
     let project =
         catalog.set_project_subjects(project.id, project.revision, &only_ngc).await.unwrap();
+    let project = catalog.set_project_rigs(project.id, project.revision, &[]).await.unwrap();
+    assert_eq!(project.rig_ids, Vec::<Uuid>::new());
+    assert_eq!(catalog.project_candidates(project.id).await.unwrap(), Vec::new(), "no rig left");
+    let project = catalog.set_project_subjects(project.id, project.revision, &[]).await.unwrap();
+    assert_eq!(project.subjects, Vec::new());
 
-    let error = catalog.set_project_rigs(project.id, project.revision, &[world.esprit.id]).await;
-    refused(&error.unwrap_err(), &["rig RedCat 51", "Rig 1"]);
-    let m81 = vec![subject(&world.m81)];
-    let error = catalog.set_project_subjects(project.id, project.revision, &m81).await;
-    refused(&error.unwrap_err(), &["subject NGC 7000", "holds 1 session"]);
-    assert_eq!(catalog.project(project.id).await.unwrap(), project, "refusals wrote nothing");
-
-    let desired = remove(catalog, project.id, ha).await;
-    assert!(desired.groups.is_empty(), "the emptied framing group is dropped");
-    let project = catalog.set_project_subjects(project.id, desired.revision, &m81).await.unwrap();
-    let project =
-        catalog.set_project_rigs(project.id, project.revision, &[world.esprit.id]).await.unwrap();
+    let desired = catalog.project_desired(project.id).await.unwrap();
+    assert_eq!(desired.sessions, held.sessions, "the held session stays");
+    assert_eq!(desired.groups, held.groups, "and so does its group on RedCat");
     assert_eq!(
-        (project.subjects[0].target_id, project.rig_ids.clone()),
-        (world.m81.candidate.id, vec![world.esprit.id])
+        dump(&world.fx.db, &["project_sessions", "project_groups"]).await,
+        membership,
+        "no session or group changed"
     );
+
+    // The user removes it; then nothing is left of it.
+    let desired = remove(catalog, project.id, ha).await;
+    assert!(desired.sessions.is_empty() && desired.groups.is_empty(), "{desired:#?}");
+    world.catalog.close().await.unwrap();
+}
+
+/// PRJ-FR-02, PRJ-AC-49 (D-W134): re-pointing a subject at a Target whose
+/// goals are hidden shows them again and hides the subject's own under its
+/// old Target, also when the Project holds a session on the old Target; that
+/// session stays.
+#[tokio::test]
+async fn re_pointing_a_held_subject_swaps_its_hidden_goals() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let ngc = &world.ngc7000;
+    let ic = catalog.save_target(&target("IC 5070", "ic 5070"), None).await.unwrap();
+    let input = ProjectInput { subjects: vec![subject(&ic)], ..hoo(&world) };
+    let project = catalog.create_project(&input).await.unwrap();
+    let ic_goals = [integration(&ic, None, "Ha", 8 * 3_600)];
+    let project = catalog.set_project_goals(project.id, 1, &ic_goals).await.unwrap();
+    let pelican = subject_goals(&project, &ic);
+    let project =
+        catalog.set_project_subjects(project.id, project.revision, &[subject(ngc)]).await.unwrap();
+    assert!(project.goals.is_empty(), "IC 5070's Ha 8h is hidden");
+    let ngc_goals =
+        [integration(ngc, None, "Ha", 10 * 3_600), integration(ngc, None, "OIII", 12 * 3_600)];
+    let project =
+        catalog.set_project_goals(project.id, project.revision, &ngc_goals).await.unwrap();
+    let north_america = subject_goals(&project, ngc);
+    let ha = world.session(RC_HA_1).await.id;
+    let held = hold(catalog, project.id, ha, world.redcat.id).await;
+
+    let project =
+        catalog.set_project_subjects(project.id, held.revision, &[subject(&ic)]).await.unwrap();
+    assert_eq!(
+        (project.subjects.len(), project.subjects[0].target_id),
+        (1, ic.candidate.id),
+        "NGC 7000's subject now points at IC 5070"
+    );
+    assert_eq!(subject_goals(&project, &ic), pelican, "Ha 8h is shown again");
+    assert_eq!(project.goals.len(), 1, "Ha 10h and OIII 12h are hidden: {:#?}", project.goals);
+    assert_eq!(catalog.project_desired(project.id).await.unwrap().sessions, held.sessions);
+
+    let project =
+        catalog.set_project_subjects(project.id, project.revision, &[subject(ngc)]).await.unwrap();
+    assert_eq!(subject_goals(&project, ngc), north_america, "hidden under NGC 7000");
+    assert_eq!(project.goals.len(), 2, "{:#?}", project.goals);
     world.catalog.close().await.unwrap();
 }
 
@@ -940,7 +1004,15 @@ async fn removed_subject_goals_stay_hidden_and_return_when_added_back() {
     let templates = catalog.goal_templates().await.unwrap();
     let hoo_template = templates.iter().find(|template| template.name == "HOO").unwrap().id;
     let project = catalog
-        .apply_goal_template(project.id, desired.revision, hoo_template, m81.candidate.id, None)
+        .apply_goal_template(
+            project.id,
+            desired.revision,
+            hoo_template,
+            1,
+            m81.candidate.id,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let goals = vec![
@@ -1029,7 +1101,7 @@ async fn project_write_changes_no_file_quality_or_membership() {
     let hoo_template = catalog.goal_templates().await.unwrap()[0].id;
     let ngc = world.ngc7000.candidate.id;
     let project =
-        catalog.apply_goal_template(project.id, 5, hoo_template, ngc, None).await.unwrap();
+        catalog.apply_goal_template(project.id, 5, hoo_template, 1, ngc, None, None).await.unwrap();
     assert_eq!(project.revision, 6, "each write adds exactly one revision");
     let template = GoalTemplateInput {
         id: None,
@@ -1039,6 +1111,7 @@ async fn project_write_changes_no_file_quality_or_membership() {
             goal_frames: 10,
             quality_bars: vec![QualityCriterion::UsableOnly],
         }],
+        deadline: None,
     };
     let saved = catalog.save_goal_template(&template, None).await.unwrap();
     catalog.delete_goal_template(saved.id, 1).await.unwrap();
@@ -1049,7 +1122,10 @@ async fn project_write_changes_no_file_quality_or_membership() {
         catalog.set_project_subjects(project.id, 5, &subjects).await.unwrap_err(),
         catalog.set_project_rigs(project.id, 5, &[world.redcat.id]).await.unwrap_err(),
         catalog.set_project_goals(project.id, 5, &goals).await.unwrap_err(),
-        catalog.apply_goal_template(project.id, 5, hoo_template, ngc, None).await.unwrap_err(),
+        catalog
+            .apply_goal_template(project.id, 5, hoo_template, 1, ngc, None, None)
+            .await
+            .unwrap_err(),
     ] {
         conflict_at(&error, project.id, 6);
     }
@@ -1210,4 +1286,127 @@ async fn mode_of(world: &World, id: Uuid) -> String {
         .fetch_one(&mut conn)
         .await
         .unwrap()
+}
+
+/// PRJ-FR-23: a subject's deadline is set, cleared, kept by a reopen and by a
+/// duplicate, and a season ending before it starts is refused.
+#[tokio::test]
+async fn a_subject_deadline_is_stored_and_copied() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let project = catalog.create_project(&hoo(&world)).await.unwrap();
+    let ngc = world.ngc7000.candidate.id;
+    let finish = SubjectDeadline::FinishBy { night: date!(2026 - 11 - 30) };
+    let project = catalog.set_subject_deadline(project.id, 1, ngc, Some(finish)).await.unwrap();
+    assert_eq!((project.revision, project.subjects[0].deadline), (2, Some(finish)));
+
+    let backwards =
+        SubjectDeadline::Season { from: date!(2026 - 10 - 20), to: date!(2026 - 10 - 11) };
+    let refused = catalog.set_subject_deadline(project.id, 2, ngc, Some(backwards)).await;
+    assert_eq!(kind(&refused.unwrap_err()), "invalid_input");
+    let other = catalog.set_subject_deadline(project.id, 2, world.m81.candidate.id, None).await;
+    assert_eq!(kind(&other.unwrap_err()), "not_found", "M 81 is no subject");
+
+    let request = DuplicateRequest {
+        project_id: project.id,
+        name: "NGC 7000 HOO · 2".into(),
+        sessions: Vec::new(),
+        goals: true,
+        notes: false,
+        settings: false,
+    };
+    let copy = catalog.duplicate_project(&request).await.unwrap();
+    assert_eq!(copy.subjects[0].deadline, Some(finish), "the duplicate keeps it");
+
+    let path = world.fx.db.clone();
+    world.catalog.close().await.unwrap();
+    let reopened = Catalog::open(&path).await.unwrap();
+    assert_eq!(reopened.project(project.id).await.unwrap().subjects[0].deadline, Some(finish));
+    let cleared = reopened.set_subject_deadline(project.id, 2, ngc, None).await.unwrap();
+    assert_eq!(cleared.subjects[0].deadline, None);
+}
+
+/// PRJ-FR-23, spec templates: a template's deadline rule is saved, and
+/// applying it sets the subject's deadline: a "Finish by" night as given, a
+/// season rule as the season window passed in, `None` (visible all year)
+/// clearing it. A template without a rule leaves the subject's deadline.
+#[tokio::test]
+async fn applying_a_template_copies_its_deadline_rule() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let project = catalog.create_project(&hoo(&world)).await.unwrap();
+    let ngc = world.ngc7000.candidate.id;
+    let goals = vec![GoalSpec::Integration {
+        channel: Some("Ha".into()),
+        goal_seconds: 3_600,
+        quality_bars: Vec::new(),
+    }];
+    let night = date!(2026 - 12 - 01);
+    let by_input = GoalTemplateInput {
+        id: None,
+        name: "By December".into(),
+        goals: goals.clone(),
+        deadline: Some(DeadlineRule::FinishBy { night }),
+    };
+    let by = catalog.save_goal_template(&by_input, None).await.unwrap();
+    assert_eq!(by.deadline, Some(DeadlineRule::FinishBy { night }));
+    let season = GoalTemplateInput {
+        id: None,
+        name: "In season".into(),
+        goals,
+        deadline: Some(DeadlineRule::Season),
+    };
+    let season = catalog.save_goal_template(&season, None).await.unwrap();
+    assert!(catalog.goal_templates().await.unwrap().contains(&season), "it reads back");
+
+    let project = catalog
+        .apply_goal_template(project.id, 1, by.id, by.revision, ngc, None, None)
+        .await
+        .unwrap();
+    assert_eq!(project.subjects[0].deadline, Some(SubjectDeadline::FinishBy { night }));
+    let hoo_template = builtin(catalog, "HOO").await;
+    let project =
+        catalog.apply_goal_template(project.id, 2, hoo_template, 1, ngc, None, None).await.unwrap();
+    assert_eq!(
+        project.subjects[0].deadline,
+        Some(SubjectDeadline::FinishBy { night }),
+        "a built-in has no rule and leaves it"
+    );
+    let window = SubjectDeadline::Season { from: date!(2026 - 07 - 01), to: date!(2026 - 10 - 15) };
+    let project = catalog
+        .apply_goal_template(project.id, 3, season.id, season.revision, ngc, None, Some(window))
+        .await
+        .unwrap();
+    assert_eq!(project.subjects[0].deadline, Some(window));
+    let project = catalog
+        .apply_goal_template(project.id, 4, season.id, season.revision, ngc, None, None)
+        .await
+        .unwrap();
+    assert_eq!(project.subjects[0].deadline, None, "visible all year: no season window");
+
+    // A rule changed after the caller read it is a conflict on the template
+    // and writes nothing, so a valid date is never cleared.
+    let project = catalog.apply_goal_template(project.id, 5, by.id, by.revision, ngc, None, None);
+    let project = project.await.unwrap();
+    let to_season =
+        GoalTemplateInput { id: Some(by.id), deadline: Some(DeadlineRule::Season), ..by_input };
+    let changed = catalog.save_goal_template(&to_season, Some(by.revision)).await.unwrap();
+    let stale = catalog
+        .apply_goal_template(project.id, project.revision, by.id, by.revision, ngc, None, None)
+        .await
+        .unwrap_err();
+    conflict_at(&stale, by.id, changed.revision);
+    assert_eq!(catalog.project(project.id).await.unwrap(), project, "nothing written");
+    assert_eq!(project.subjects[0].deadline, Some(SubjectDeadline::FinishBy { night }));
+
+    // Progress reads the deadlines from the snapshot it reads the revision
+    // from.
+    let method = MeasurementMethod::new("platevault.stars", 1);
+    let basis = catalog.project_progress_basis(project.id, &method).await.unwrap();
+    assert_eq!(basis.revision, project.revision);
+    assert_eq!(basis.subjects, project.subjects);
+}
+
+async fn builtin(catalog: &Catalog, name: &str) -> Uuid {
+    catalog.goal_templates().await.unwrap().into_iter().find(|t| t.name == name).unwrap().id
 }
