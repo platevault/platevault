@@ -208,8 +208,9 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const total = read?.total ?? 0
   // Row membership in the library's three counts, read for the rows on screen only and to the last page: a row's Restore never depends on its place in a Status list.
   // The ids come from the last page read, placeholder included, so a sort or search change keeps the membership keys while the new page loads; Pending still waits for its set.
+  // A membership read keeps no placeholder: when the ids change, a row's flags stay unknown until the new reads answer, never the old ids' flags.
   const rowIds = (awaitingPending ? [] : (browse.data?.rows ?? [])).map((s) => s.session.id)
-  const memberQuery = (status: SessionsBrowse["status"]) => ({ ...allSessionsBrowseQuery({ status, sessionIds: rowIds }), enabled: rowIds.length > 0, placeholderData: keepPreviousData })
+  const memberQuery = (status: SessionsBrowse["status"]) => ({ ...allSessionsBrowseQuery({ status, sessionIds: rowIds }), enabled: rowIds.length > 0 })
   const members = [
     ["needs-target", useQuery(memberQuery("needs_target")).data],
     ["not-in-project", useQuery(memberQuery("not_in_any_project")).data],

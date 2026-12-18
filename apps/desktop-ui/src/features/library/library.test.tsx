@@ -2449,6 +2449,45 @@ describe("Sessions list: verified duplicates (LIB-FR-22)", () => {
     expect(membership).toHaveLength(3)
   })
 
+  it("offers no Assign or Dismiss on a session whose membership is being re-read for a changed list of ids", async () => {
+    const base = summary()
+    const at = (id: string) => ({ ...base, session: { ...base.session, id, key: `capture-v1|type=light|night=2026-09-13@date-loc-noon|filter=Ha|exposure_s=300|n=${id}` } })
+    const a = at("session-a")
+    const b = at("session-b")
+    const needsTarget = { id: "i1", kind: "needs-target", severity: "warning", count: 2, bytes: null, name: null, owner: { kind: "library" }, page: { kind: "sessions" }, dismissable: true, fingerprint: "fp-i1" }
+    const held: Array<() => void> = []
+    let searched = false
+    mockIPC((command, args) => {
+      if (command === "plugin:event|listen") return 1
+      if (command === "library_issues") return { issues: [needsTarget], dismissed: [], counts: { danger: 0, warning: 1, info: 0 }, pages: [] }
+      if (command !== "library_sessions_browse") return emptyHome(command)
+      const { query } = args as { query: SessionBrowseQuery }
+      if (!query.sessionIds) return searched ? browseReply([a, b]) : browseReply([a])
+      const ids = query.sessionIds
+      // Session A is a member of Needs a Target on the first page; once the ids change, only B is.
+      const members = (status: unknown, forIds: string[]) => (status === "needs_target" ? (forIds.includes("session-b") ? [b] : [a]) : [])
+      if (ids.length < 2) return browseReply(members(query.status, ids))
+      return new Promise((resolve) => held.push(() => resolve(browseReply(members(query.status, ids)))))
+    })
+    const assign = (row: HTMLElement) => within(row).queryByRole("button", { name: new RegExp(`^${m.verb_assign()}`) })
+    const rowOf = async (n: number) => (await screen.findAllByRole("rowheader"))[n]?.closest("tr") as HTMLElement
+    const { user, router } = renderAt("/sessions")
+    expect(await within(await rowOf(0)).findByRole("button", { name: new RegExp(`^${m.verb_assign()}`) })).toBeInTheDocument()
+    searched = true
+    await act(() => router.navigate({ to: "/sessions", search: { q: "probe" }, replace: true }))
+    // The page's new rows are shown while all three membership reads for the new ids are held.
+    await waitFor(() => expect(held).toHaveLength(3))
+    const rowA = await rowOf(0)
+    expect(screen.getAllByRole("rowheader")).toHaveLength(2)
+    expect(assign(rowA)).toBeNull()
+    await user.click(within(rowA).getAllByRole("button").at(-1) as HTMLElement)
+    expect(screen.queryByRole("menuitem", { name: /^Dismiss issue/ })).toBeNull()
+    await user.keyboard("{Escape}")
+    for (const release of held) release()
+    await waitFor(() => expect(assign(screen.getAllByRole("rowheader")[1]?.closest("tr") as HTMLElement)).not.toBeNull())
+    expect(assign(screen.getAllByRole("rowheader")[0]?.closest("tr") as HTMLElement)).toBeNull()
+  })
+
   it("Trashed hides the All and Duplicates rows while its own read is unanswered", async () => {
     const base = summary()
     const trashed = new Promise<never>(() => {})
