@@ -2587,6 +2587,16 @@ export const commands = {
 	 */
 	libraryReveal: (path: NativePathWire) => typedError<RevealSelection, ErrorResponse>(__TAURI_INVOKE("library_reveal", { path })),
 	/**
+	 *  Open the folder `path` in the file manager, so its contents are shown:
+	 *  nothing is selected and no parent is opened (J04 S6 Reveal).
+	 * 
+	 *  # Errors
+	 *  `NotFound` for a missing folder; `SourceUnavailable` when it is not a
+	 *  readable folder or the file manager could not open it; `InvalidInput` for a
+	 *  path that is not an absolute local path.
+	 */
+	libraryOpenFolder: (path: NativePathWire) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_open_folder", { path })),
+	/**
 	 *  Relabel the menu bar and the tray in the UI's active locale.
 	 * 
 	 *  # Errors

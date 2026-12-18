@@ -196,8 +196,9 @@ impl native::RevealOpener for TauriRevealOpener {
     }
 
     fn open_directory(&self, directory: &Path) -> Result<(), String> {
-        std::process::Command::new("xdg-open")
-            .arg(directory)
+        let (program, target) = native::directory_open_command(directory);
+        std::process::Command::new(program)
+            .arg(target)
             .spawn()
             .map(drop)
             .map_err(|error| error.to_string())

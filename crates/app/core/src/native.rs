@@ -162,11 +162,28 @@ pub trait RevealOpener {
     fn reveal_link(&self, path: &Path) -> Result<(), String>;
 
     /// Open `directory` in the file manager without selecting anything: the
-    /// Linux fallback when [`Self::reveal_item`] fails.
+    /// Linux fallback when [`Self::reveal_item`] fails, and the open of a
+    /// folder itself ([`open_folder_path`]).
     ///
     /// # Errors
     /// Returns the OS failure message.
     fn open_directory(&self, directory: &Path) -> Result<(), String>;
+}
+
+/// The program and argument that make the OS file manager show the contents of
+/// `directory`: `explorer.exe` on Windows, `open` on macOS, `xdg-open`
+/// elsewhere. The path is passed as one argument, unmodified.
+#[must_use]
+pub fn directory_open_command(directory: &Path) -> (&'static str, std::ffi::OsString) {
+    let program = if cfg!(windows) {
+        "explorer.exe"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    // shortcut: macOS `open` launches a folder named like a bundle (`.app`) instead of showing it; upgrade when a library holds such folders.
+    (program, directory.as_os_str().to_owned())
 }
 
 /// The `file://` URI that names `path` exactly: every byte outside the
@@ -244,6 +261,37 @@ pub fn reveal_path(
         }
     }
     Err(ContractError::internal(format!("Failed to reveal path: {reveal_error}")))
+}
+
+/// Open the folder `path` itself in the OS file manager, so its contents are
+/// shown (J04 S6). Unlike [`reveal_path`] it selects nothing and never opens a
+/// parent: the opener gets exactly `path`.
+///
+/// # Errors
+/// `path.not_exists` when the folder is missing, `os.command_failed` when its
+/// metadata cannot be read or it is not a folder, and `internal.error` when the
+/// OS open fails.
+#[allow(clippy::result_large_err)] // ContractError size is acceptable at this boundary
+pub fn open_folder_path(opener: &impl RevealOpener, path: &Path) -> Result<(), ContractError> {
+    let refuse = |code, what: &str| {
+        ContractError::new(
+            code,
+            format!("{what}: {}", path.display()),
+            ErrorSeverity::Blocking,
+            false,
+        )
+    };
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(refuse(ErrorCode::OsCommandFailed, "Not a folder")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(refuse(ErrorCode::PathNotExists, "Path does not exist"));
+        }
+        Err(_) => return Err(refuse(ErrorCode::OsCommandFailed, "Folder cannot be read")),
+    }
+    opener
+        .open_directory(path)
+        .map_err(|error| ContractError::internal(format!("Failed to open folder: {error}")))
 }
 
 /// [`reveal_path`] for the legacy shell, which publishes a best-effort
@@ -631,6 +679,72 @@ mod tests {
         let error = reveal_path(&FakeOpener::failing(), scratch.path()).unwrap_err();
 
         assert_eq!(error.code, ErrorCode::InternalError);
+    }
+
+    /// J04 S6: opening a folder hands the OS the folder itself, never its
+    /// parent, and selects nothing.
+    #[test]
+    fn open_folder_hands_the_opener_the_folder_itself() {
+        let scratch = tempfile::tempdir().unwrap();
+        let folder = scratch.path().join("night1");
+        std::fs::create_dir(&folder).unwrap();
+        let opener = FakeOpener::default();
+
+        open_folder_path(&opener, &folder).unwrap();
+
+        assert_eq!(*opener.opened.borrow(), vec![folder]);
+        assert!(opener.revealed.borrow().is_empty(), "nothing is selected in a parent");
+        assert!(opener.linked.borrow().is_empty());
+    }
+
+    #[test]
+    fn open_folder_refuses_a_missing_folder_before_opening() {
+        let scratch = tempfile::tempdir().unwrap();
+        let opener = FakeOpener::default();
+
+        let error = open_folder_path(&opener, &scratch.path().join("gone")).unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::PathNotExists);
+        assert!(opener.opened.borrow().is_empty());
+    }
+
+    #[test]
+    fn open_folder_refuses_a_file() {
+        let scratch = tempfile::tempdir().unwrap();
+        let file = scratch.path().join("a.fits");
+        std::fs::write(&file, b"frame").unwrap();
+        let opener = FakeOpener::default();
+
+        let error = open_folder_path(&opener, &file).unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::OsCommandFailed);
+        assert!(opener.opened.borrow().is_empty());
+    }
+
+    #[test]
+    fn open_folder_reports_a_failed_opener_as_an_error() {
+        let scratch = tempfile::tempdir().unwrap();
+
+        let error = open_folder_path(&FakeOpener::failing(), scratch.path()).unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::InternalError);
+    }
+
+    /// The OS program gets the folder path unmodified as its one argument, so
+    /// the file manager opens that folder and not its parent.
+    #[test]
+    fn directory_open_command_passes_the_folder_unmodified() {
+        let folder = Path::new("/Astro/night 1");
+        let (program, arg) = directory_open_command(folder);
+        assert_eq!(arg, folder.as_os_str());
+        let expected = if cfg!(windows) {
+            "explorer.exe"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        assert_eq!(program, expected);
     }
 
     /// A link whose original is offline is still an entry to select: only the

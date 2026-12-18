@@ -1,7 +1,7 @@
 /**
- * The folders that hold a session's frames (J04 S6): each frame's location
- * root plus the folder part of its relative path, one entry per distinct
- * folder. Paths are joined on their native units, never through display text.
+ * The folder that holds a session's first frame (J04 S6): its location root
+ * plus the folder part of its relative path. Paths are joined on their native
+ * units, never through display text.
  */
 import type { Asset_Serialize, Location, NativePathWire } from "@/api/ipc"
 
@@ -28,16 +28,19 @@ export function folderOf(root: NativePathWire, relative: NativePathWire): Native
   return { ...root, payload: [...rootUnits, ...units(root, sep), ...folderUnits], display: `${rootText}${sep}${folderText}` }
 }
 
-/** The distinct folders holding `assets`' frames, in first-seen order; frames of an unknown or retired location add none. */
-export function sessionFolders(assets: readonly Asset_Serialize[], locations: readonly Location[]): NativePathWire[] {
-  const roots = new Map(locations.map((l) => [l.id, l.path]))
-  const seen = new Map<string, NativePathWire>()
-  for (const asset of assets) {
-    const root = roots.get(asset.locationId)
-    if (!root || asset.availability === "retired") continue
-    const folder = folderOf(root, asset.relativePath)
-    const key = `${folder.encoding}:${folder.payload.join(",")}`
-    if (!seen.has(key)) seen.set(key, folder)
-  }
-  return [...seen.values()]
+/** A root that is known not to hold the session's frames: offline, or another volume at the same path. */
+const UNUSABLE = new Set(["offline", "identity_conflict", "retired"])
+
+/**
+ * The folder Reveal opens (J04 S6): the parent folder of the session's first
+ * frame, or the owning root for a top-level frame. Null when the first frame's
+ * root is unknown or known offline or in identity conflict. A retired frame is
+ * history and is skipped; a missing frame still names its folder, which may be
+ * there.
+ */
+export function sessionFolder(assets: readonly Asset_Serialize[], locations: readonly Location[]): NativePathWire | null {
+  const first = assets.find((asset) => asset.availability !== "retired")
+  const root = first && locations.find((l) => l.id === first.locationId)
+  if (!first || !root || root.lifecycle === "retired" || UNUSABLE.has(root.availability)) return null
+  return folderOf(root.path, first.relativePath)
 }

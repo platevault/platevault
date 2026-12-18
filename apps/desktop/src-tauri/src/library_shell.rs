@@ -433,6 +433,7 @@ macro_rules! library_commands {
             crate::commands::library_dialogs::library_pick_file,
             crate::commands::library_dialogs::library_pick_file_in,
             crate::commands::library_dialogs::library_reveal,
+            crate::commands::library_dialogs::library_open_folder,
             crate::native_shell_surfaces::library_native_menu_set_labels,
             crate::native_shell_surfaces::library_native_quit_answer,
             // reminder clicks (072 PLAN-FR-06)
@@ -1518,6 +1519,7 @@ mod registry {
         );
         for exposed in [
             "library_reveal",
+            "library_open_folder",
             "project_dismiss_processing_master",
             "project_processing_masters_list",
             "project_restore_processing_master",
