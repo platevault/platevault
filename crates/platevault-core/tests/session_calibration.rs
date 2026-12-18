@@ -349,7 +349,7 @@ fn pinned(state: &PinState) -> Option<(InputRef, PinOrigin)> {
 
 fn suggested(state: &PinState) -> Option<InputRef> {
     match state {
-        PinState::Suggested { target } => Some(target.input),
+        PinState::Suggested { target, .. } => Some(target.input),
         _ => None,
     }
 }
@@ -470,6 +470,208 @@ async fn a_no_over_many_sessions_names_the_session_it_refuses_and_declines_none(
     assert_eq!(world.status().await.calibration, before, "the known session took no No");
 }
 
+/// CAL-FR-05, CAL-AC-26: a suggestion keeps the cautions it was offered with
+/// after a reload, and the candidates read lists every input matching offers
+/// for the kind, best first, without changing any pin.
+#[tokio::test]
+async fn a_suggestion_keeps_its_cautions_and_candidates_list_every_offer() {
+    let world = world(false).await;
+    let mut all = calibration();
+    all.extend(frames(&FARTHER_DARKS, "DARK", None, 300.0, "2026-08-01"));
+    world.ingest(true, &all).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let before = world.status().await.calibration;
+    let PinState::Suggested { target, cautions } = &before.flat else {
+        panic!("the lights' rig is not confirmed: {:?}", before.flat);
+    };
+    assert!(!cautions.is_empty(), "a suggestion records why it is not pinned");
+
+    let World { _temp, db, library, .. } = world;
+    drop(library);
+    let reopened = Library::open(&db, None).await.unwrap();
+    let reloaded =
+        reopened.catalog().session_calibration(light, InventoryProbe::default()).await.unwrap();
+    assert_eq!(reloaded.calibration.flat, before.flat, "its cautions survive a reload");
+
+    let flats = reopened.calibration_candidates(light, InputKind::Flat).await.unwrap();
+    assert_eq!(flats.first().map(|offer| &offer.target.input), Some(&target.input));
+    assert_eq!(flats[0].cautions, *cautions);
+    let darks = reopened.calibration_candidates(light, InputKind::Dark).await.unwrap();
+    assert_eq!(darks.len(), 2, "the pinned dark and the farther one: {darks:#?}");
+    assert_eq!(Some(&darks[0].target.input), before.dark.target().map(|t| &t.input));
+    for offer in &darks {
+        offer.target.validate().expect("a candidate carries a target a pin could record");
+    }
+    let after =
+        reopened.catalog().session_calibration(light, InventoryProbe::default()).await.unwrap();
+    assert_eq!(after.calibration, reloaded.calibration, "reading changes no pin");
+}
+
+/// CAL-FR-05: a Choose pick is refused when the input's cautions are no
+/// longer the ones the user reviewed, same input and same generation; the old
+/// state stays, and the pick with the current cautions pins it.
+#[tokio::test]
+async fn a_pick_whose_reviewed_cautions_changed_keeps_the_old_pin() {
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let before = world.status().await.calibration;
+    let flats = world.library.calibration_candidates(light, InputKind::Flat).await.unwrap();
+    let offer = flats.first().expect("a flat is offered").clone();
+    assert!(!offer.cautions.is_empty(), "the offered flat is cautioned: {offer:#?}");
+
+    // The user reviewed it with one caution fewer than it has now.
+    let reviewed = &offer.cautions[1..];
+    let refused = world
+        .library
+        .reassign_calibration(
+            light,
+            InputKind::Flat,
+            offer.target.input,
+            before.generation,
+            Some(reviewed),
+        )
+        .await;
+    assert!(matches!(refused, Err(LibraryError::Conflict { .. })), "{refused:?}");
+    let kept = world.status().await.calibration;
+    assert_eq!(kept, before, "the old state survives and the generation is unchanged");
+
+    let taken = world
+        .library
+        .reassign_calibration(
+            light,
+            InputKind::Flat,
+            offer.target.input,
+            before.generation,
+            Some(&offer.cautions),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pinned(&taken.flat).map(|(input, _)| input), Some(offer.target.input));
+}
+
+/// Choose ▸ on `input` with the `reviewed` cautions is refused as stale: the
+/// old state survives at its generation, and the candidates still offer the
+/// input with its current cautions, `now`, for the user to review.
+async fn assert_pick_refused(
+    world: &World,
+    kind: InputKind,
+    input: InputRef,
+    reviewed: &[MatchCaution],
+    now: &[MatchCaution],
+) {
+    let light = world.light().await.id;
+    let before = world.status().await.calibration;
+    let refused = world
+        .library
+        .reassign_calibration(light, kind, input, before.generation, Some(reviewed))
+        .await;
+    assert!(matches!(refused, Err(LibraryError::Conflict { .. })), "{refused:?}");
+    assert_eq!(world.status().await.calibration, before, "the old state survives");
+    let offers = world.library.calibration_candidates(light, kind).await.unwrap();
+    let shown = offers.iter().find(|offer| offer.target.input == input).expect("still offered");
+    assert_eq!(shown.cautions, now, "the current warnings are shown");
+}
+
+/// CAL-FR-05: a tie that began after the user reviewed the top dark refuses
+/// the pick, though the input and generation are the same.
+#[tokio::test]
+async fn a_pick_reviewed_before_a_ranking_tie_keeps_the_old_pin() {
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let reviewed = world.library.calibration_candidates(light, InputKind::Dark).await.unwrap();
+    assert_eq!(reviewed.len(), 1, "one dark, no tie yet: {reviewed:#?}");
+
+    // A distinct set the same distance from the light, on the other side.
+    let mut tied = calibration();
+    tied.extend(frames(&TIED_DARKS, "DARK", None, 300.0, "2026-10-12"));
+    world.ingest(true, &tied).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let darks = world.library.calibration_candidates(light, InputKind::Dark).await.unwrap();
+    let top = &darks[0];
+    assert!(top.cautions.contains(&MatchCaution::RankingTie), "{darks:#?}");
+    let earlier = reviewed.iter().find(|offer| offer.target.input == top.target.input);
+    let earlier = earlier.map_or(&[][..], |offer| &offer.cautions[..]);
+    assert!(!earlier.contains(&MatchCaution::RankingTie));
+    assert_pick_refused(&world, InputKind::Dark, top.target.input, earlier, &top.cautions).await;
+}
+
+/// CAL-FR-05: a tie the user reviewed that is gone refuses the pick.
+#[tokio::test]
+async fn a_pick_reviewed_with_a_ranking_tie_now_gone_keeps_the_old_pin() {
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let flats = world.library.calibration_candidates(light, InputKind::Flat).await.unwrap();
+    let offer = &flats[0];
+    assert!(!offer.cautions.contains(&MatchCaution::RankingTie), "{offer:#?}");
+    let mut reviewed = offer.cautions.clone();
+    reviewed.push(MatchCaution::RankingTie);
+    assert_pick_refused(&world, InputKind::Flat, offer.target.input, &reviewed, &offer.cautions)
+        .await;
+}
+
+/// CAL-FR-05: one caution's value changed since the review refuses the pick;
+/// the same cautions in another order are the same review and pin it.
+#[tokio::test]
+async fn a_pick_whose_reviewed_caution_changed_value_keeps_the_old_pin() {
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let flats = world.library.calibration_candidates(light, InputKind::Flat).await.unwrap();
+    let offer = flats[0].clone();
+    let changed: Vec<MatchCaution> = offer
+        .cautions
+        .iter()
+        .map(|caution| match caution {
+            // The review settled one check that is unknown now, and left another open.
+            MatchCaution::CriterionUnknown { criteria } => MatchCaution::CriterionUnknown {
+                criteria: criteria
+                    .iter()
+                    .map(|id| {
+                        if *id == CriterionId::Rotation {
+                            CriterionId::RigVersion
+                        } else {
+                            CriterionId::Rotation
+                        }
+                    })
+                    .collect(),
+            },
+            other => other.clone(),
+        })
+        .collect();
+    assert_ne!(changed, offer.cautions, "one caution's value differs: {offer:#?}");
+    assert_pick_refused(&world, InputKind::Flat, offer.target.input, &changed, &offer.cautions)
+        .await;
+
+    let before = world.status().await.calibration;
+    let reordered: Vec<MatchCaution> = offer.cautions.iter().rev().cloned().collect();
+    let taken = world
+        .library
+        .reassign_calibration(
+            light,
+            InputKind::Flat,
+            offer.target.input,
+            before.generation,
+            Some(&reordered),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pinned(&taken.flat).map(|(input, _)| input), Some(offer.target.input));
+}
+
 #[tokio::test]
 async fn opening_the_library_matches_what_a_crash_left_pending() {
     let world = world(false).await;
@@ -561,7 +763,7 @@ async fn confirm_no_and_reassign_check_the_generation_the_user_saw() {
     let dark = world.raw_set(DARKS[0]).await;
     let wrong_kind = world
         .library
-        .reassign_calibration(light, InputKind::Flat, dark, confirmed.generation)
+        .reassign_calibration(light, InputKind::Flat, dark, confirmed.generation, None)
         .await;
     assert!(matches!(wrong_kind, Err(LibraryError::InvalidInput(_))), "{wrong_kind:?}");
     let declined = catalog
@@ -572,10 +774,290 @@ async fn confirm_no_and_reassign_check_the_generation_the_user_saw() {
     assert_eq!(declined.dark, PinState::Declined { origin: DeclineOrigin::User });
     let reassigned = world
         .library
-        .reassign_calibration(light, InputKind::Dark, dark, declined.generation)
+        .reassign_calibration(light, InputKind::Dark, dark, declined.generation, None)
         .await
         .unwrap();
     assert_eq!(pinned(&reassigned.dark), Some((dark, PinOrigin::Reassigned)), "over a No too");
+}
+
+/// The (before, after) pin states recorded for `kind` of `session`, in order.
+async fn history(world: &World, session: Uuid, kind: InputKind) -> Vec<(PinState, PinState)> {
+    use sqlx::Connection as _;
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT before_pin, after_pin FROM session_calibration_history \
+         WHERE session_id = ?1 AND kind = ?2 ORDER BY sequence",
+    )
+    .bind(session.to_string())
+    .bind(kind.as_str())
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    rows.iter()
+        .map(|(before, after)| {
+            (serde_json::from_str(before).unwrap(), serde_json::from_str(after).unwrap())
+        })
+        .collect()
+}
+
+/// Who made each recorded change to `kind` of `session`, in order.
+async fn actors(world: &World, session: Uuid, kind: InputKind) -> Vec<String> {
+    use sqlx::Connection as _;
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "SELECT actor FROM session_calibration_history \
+         WHERE session_id = ?1 AND kind = ?2 ORDER BY sequence",
+    )
+    .bind(session.to_string())
+    .bind(kind.as_str())
+    .fetch_all(&mut conn)
+    .await
+    .unwrap()
+}
+
+/// J11 S6: a mis-assigned pin is replaced or removed outright. Removal returns
+/// the kind to no input assigned, the session needs calibration again, the
+/// history keeps the replaced and the removed pin, and no file changes.
+#[tokio::test]
+async fn removing_a_pin_leaves_the_kind_unassigned_and_the_history_keeps_each_pin() {
+    let world = world(false).await;
+    let mut calibration = calibration();
+    calibration.extend(frames(&CLOSER_DARKS, "DARK", None, 300.0, "2026-09-30"));
+    world.ingest(true, &calibration).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let files = || {
+        DARKS
+            .iter()
+            .chain(&CLOSER_DARKS)
+            .map(|path| std::fs::read(world.calibration.1.join(path)).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let bytes = files();
+    let seen = world.status().await.calibration;
+    let wrong = world.raw_set(DARKS[0]).await;
+    let right = world.raw_set(CLOSER_DARKS[0]).await;
+    let first = world
+        .library
+        .reassign_calibration(light, InputKind::Dark, wrong, seen.generation, None)
+        .await
+        .unwrap();
+    let replaced = world
+        .library
+        .reassign_calibration(light, InputKind::Dark, right, first.generation, None)
+        .await
+        .unwrap();
+    assert_eq!(pinned(&replaced.dark), Some((right, PinOrigin::Reassigned)));
+
+    let catalog = world.catalog();
+    let stale = catalog.unassign_calibration(light, InputKind::Dark, first.generation).await;
+    assert!(matches!(stale, Err(LibraryError::Conflict { .. })), "{stale:?}");
+    let removed =
+        catalog.unassign_calibration(light, InputKind::Dark, replaced.generation).await.unwrap();
+    assert_eq!(removed.dark, PinState::Unresolved, "no dark is assigned");
+    assert!(removed.generation > replaced.generation);
+    let again = catalog.unassign_calibration(light, InputKind::Dark, removed.generation).await;
+    assert!(matches!(again, Err(LibraryError::InvalidInput(_))), "{again:?}");
+    let (queue, _) = world.waiting().await;
+    assert!(queue.iter().any(|needs| needs.session_id == light), "{queue:?}");
+
+    let changes = history(&world, light, InputKind::Dark).await;
+    let tail: Vec<(Option<InputRef>, Option<InputRef>)> = changes[changes.len() - 3..]
+        .iter()
+        .map(|(before, after)| (before.target().map(|t| t.input), after.target().map(|t| t.input)))
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            (seen.dark.target().map(|t| t.input), Some(wrong)),
+            (Some(wrong), Some(right)),
+            (Some(right), None),
+        ],
+        "each change records the pin it replaced and the new one"
+    );
+    assert_eq!(changes.last().unwrap().1, PinState::Unresolved);
+    let actors = actors(&world, light, InputKind::Dark).await;
+    assert_eq!(
+        actors[actors.len() - 3..],
+        ["user", "user", "user"],
+        "an assign, a replacement and a removal are each the user's"
+    );
+    assert_eq!(files(), bytes, "no calibration file changes");
+}
+
+/// J11 S6 upgrade: a catalog whose calibration history has no actor column
+/// (PR #2354 at 330d9a752, stepped to version 39) opens at the current
+/// version. Each saved row keeps its sequence and pins and reads as "legacy";
+/// the next removal is recorded once, as the user's.
+#[tokio::test]
+async fn a_version_39_history_gains_the_actor_and_keeps_each_saved_row() {
+    use sqlx::Connection as _;
+    let world = world(false).await;
+    let mut calibration = calibration();
+    calibration.extend(frames(&CLOSER_DARKS, "DARK", None, 300.0, "2026-09-30"));
+    world.ingest(true, &calibration).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let seen = world.status().await.calibration;
+    let wrong = world.raw_set(DARKS[0]).await;
+    let pinned_once = world
+        .library
+        .reassign_calibration(light, InputKind::Dark, wrong, seen.generation, None)
+        .await
+        .unwrap();
+
+    // Back to that shape: no actor column, and the trigger that wrote each
+    // pin change without one.
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "DROP TRIGGER session_calibration_kinds_history_actor; \
+         ALTER TABLE session_calibration_history DROP COLUMN actor; \
+         CREATE TRIGGER session_calibration_kinds_history \
+         AFTER UPDATE OF pin ON session_calibration_kinds \
+         WHEN NEW.pin IS NOT OLD.pin \
+         BEGIN \
+             INSERT INTO session_calibration_history \
+             (session_id, kind, before_pin, after_pin, recorded_at) \
+             VALUES (NEW.session_id, NEW.kind, OLD.pin, NEW.pin, NEW.decided_at); \
+         END; \
+         UPDATE catalog_meta SET value = 39 WHERE key = 'schema_version';",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let saved: Vec<(i64, String, String, String)> = sqlx::query_as(
+        "SELECT sequence, kind, before_pin, after_pin FROM session_calibration_history \
+         WHERE session_id = ?1 ORDER BY sequence",
+    )
+    .bind(light.to_string())
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    assert!(!saved.is_empty(), "the old catalog has saved history");
+    conn.close().await.unwrap();
+
+    persistence_library::Catalog::open(&world.db).await.unwrap().close().await.unwrap();
+    let removed = world
+        .catalog()
+        .unassign_calibration(light, InputKind::Dark, pinned_once.generation)
+        .await
+        .unwrap();
+    assert_eq!(removed.dark, PinState::Unresolved);
+
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    let version: i64 =
+        sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(version, persistence_library::SCHEMA_VERSION);
+    let rows: Vec<(i64, String, String, String, String)> = sqlx::query_as(
+        "SELECT sequence, kind, before_pin, after_pin, actor FROM session_calibration_history \
+         WHERE session_id = ?1 ORDER BY sequence",
+    )
+    .bind(light.to_string())
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    let kept: Vec<(i64, String, String, String)> = rows[..saved.len()]
+        .iter()
+        .map(|(sequence, kind, before, after, _)| {
+            (*sequence, kind.clone(), before.clone(), after.clone())
+        })
+        .collect();
+    assert_eq!(kept, saved, "each saved row keeps its sequence and pins");
+    assert!(
+        rows[..saved.len()].iter().all(|row| row.4 == "legacy"),
+        "a saved row's actor was never recorded: {rows:?}"
+    );
+    assert_eq!(rows.len(), saved.len() + 1, "one row for the removal: {rows:?}");
+    let last = rows.last().unwrap();
+    assert_eq!((last.1.as_str(), last.4.as_str()), ("dark", "user"), "the removal is the user's");
+    let after: PinState = serde_json::from_str(&last.3).unwrap();
+    assert_eq!(after, PinState::Unresolved);
+}
+
+/// J11 S6: every pin change writes exactly one history row, whoever makes it:
+/// matching is "system", a removal the user asked for is "user", and a change
+/// made straight in SQL, past the catalog's write path, is "unknown".
+#[tokio::test]
+async fn every_pin_change_writes_one_history_row_with_its_actor() {
+    use sqlx::Connection as _;
+    let world = world(false).await;
+    let mut calibration = calibration();
+    calibration.extend(frames(&CLOSER_DARKS, "DARK", None, 300.0, "2026-09-30"));
+    world.ingest(true, &calibration).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let matched = actors(&world, light, InputKind::Dark).await;
+    assert_eq!(matched, ["system"], "matching pinned the dark once");
+
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    // The pinned row as matching left it, put back in SQL below.
+    let pinned: (String, Option<String>, Option<String>, Option<i64>, String) = sqlx::query_as(
+        "SELECT state, input_session_id, input_master_id, input_revision, pin \
+         FROM session_calibration_kinds WHERE session_id = ?1 AND kind = 'dark'",
+    )
+    .bind(light.to_string())
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    let seen = world.status().await.calibration;
+    world.catalog().unassign_calibration(light, InputKind::Dark, seen.generation).await.unwrap();
+    assert_eq!(actors(&world, light, InputKind::Dark).await, ["system", "user"]);
+
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    let changed = sqlx::query(
+        "UPDATE session_calibration_kinds SET state = ?2, input_session_id = ?3, \
+         input_master_id = ?4, input_revision = ?5, pin = ?6 \
+         WHERE session_id = ?1 AND kind = 'dark'",
+    )
+    .bind(light.to_string())
+    .bind(&pinned.0)
+    .bind(&pinned.1)
+    .bind(&pinned.2)
+    .bind(pinned.3)
+    .bind(&pinned.4)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    conn.close().await.unwrap();
+    assert_eq!(
+        actors(&world, light, InputKind::Dark).await,
+        ["system", "user", "unknown"],
+        "the direct change is recorded once, its actor unknown"
+    );
 }
 
 #[tokio::test]
@@ -741,6 +1223,30 @@ async fn a_reassignment_shows_on_the_applied_project_and_writes_nothing_into_it(
     assert_eq!(revision().await, desired, "nothing is written into the Project");
 }
 
+/// A Project keeps only settled sessions (PRJ-FR-09), so a pin of one of its
+/// sessions is reassigned, never removed.
+#[tokio::test]
+async fn a_pin_of_a_session_in_a_project_is_not_removed() {
+    let world = apply_support::world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let catalog = world.catalog();
+    let ha = world.session_of(&world.captures, apply_support::HA[0]).await.id;
+    let before =
+        catalog.session_calibration(ha, InventoryProbe::default()).await.unwrap().calibration;
+    let kind = [InputKind::Dark, InputKind::Flat, InputKind::Bias]
+        .into_iter()
+        .find(|kind| matches!(before.kind(*kind), PinState::Pinned { .. }))
+        .expect("the applied session has a pin");
+    let refused = catalog.unassign_calibration(ha, kind, before.generation).await;
+    assert!(
+        matches!(&refused, Err(LibraryError::InvalidInput(reason)) if reason.contains("Project")),
+        "{refused:?}"
+    );
+    let after =
+        catalog.session_calibration(ha, InventoryProbe::default()).await.unwrap().calibration;
+    assert_eq!(after, before, "the refusal changes nothing");
+}
+
 #[tokio::test]
 async fn a_processing_master_offer_hidden_once_stays_a_candidate() {
     let world = apply_support::world(ViewMode::Symlinks).await;
@@ -865,7 +1371,13 @@ async fn a_strictly_closer_dark_is_a_better_match_and_never_replaces_the_pin() {
     // Reassign takes it; then nothing is better.
     world
         .library
-        .reassign_calibration(light, InputKind::Dark, closer_set, after.calibration.generation)
+        .reassign_calibration(
+            light,
+            InputKind::Dark,
+            closer_set,
+            after.calibration.generation,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(world.library.better_matches().await.unwrap(), []);
@@ -1344,7 +1856,13 @@ async fn reassign_replaces_a_camera_default_no() {
     let dark = world.raw_set(DARKS[0]).await;
     let reassigned = world
         .library
-        .reassign_calibration(world.light().await.id, InputKind::Dark, dark, status.generation)
+        .reassign_calibration(
+            world.light().await.id,
+            InputKind::Dark,
+            dark,
+            status.generation,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(pinned(&reassigned.dark), Some((dark, PinOrigin::Reassigned)));
@@ -1369,7 +1887,7 @@ async fn a_rematch_never_overrides_a_reassigned_pin() {
     let farther = world.raw_set(FARTHER_DARKS[0]).await;
     let reassigned = world
         .library
-        .reassign_calibration(light, InputKind::Dark, farther, matched.generation)
+        .reassign_calibration(light, InputKind::Dark, farther, matched.generation, None)
         .await
         .unwrap();
     assert_eq!(pinned(&reassigned.dark), Some((farther, PinOrigin::Reassigned)));

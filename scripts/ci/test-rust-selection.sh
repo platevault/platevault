@@ -54,7 +54,7 @@ expect "count: empty file" 1 "" -- python3 "$COUNT" "$f"
 expect "count: missing file" 1 "" -- python3 "$COUNT" "$tmp/none.xml"
 
 # --- the decision over the shards ---
-# shards NAME COUNT... : six shard files, count per shard ("-" writes a file with no count)
+# shards NAME SCOPE COUNT... : one rust-count file per COUNT argument ("-" writes a file with no count)
 SCOPE_CRATES="-p e2e_tests"
 shards() {
   local name="$1" scope="$2" i=0 n

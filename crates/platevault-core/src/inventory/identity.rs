@@ -633,11 +633,12 @@ fn probe_volume(root: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
     let share = |fstype: &str, source: &str, mount_point: &Path| {
         let smb_server_file_ids = || {
             let mut statshares = Command::new("/usr/bin/smbutil");
-            statshares.args(["statshares", "-m"]).arg(mount_point);
+            statshares.args(["statshares", "-f", "json", "-m"]).arg(mount_point);
             run_bounded(statshares, MAC_TIMEOUT)
-                .is_ok_and(|listing| smb_file_ids(&String::from_utf8_lossy(&listing)))
+                .map_err(|why| format!("smbutil {why}"))
+                .and_then(|listing| smb_file_ids(&String::from_utf8_lossy(&listing)))
         };
-        mac_share(fstype, source, smb_server_file_ids)
+        mac_share(fstype, source, smb_server_file_ids)?
             .ok_or_else(|| format!("the {fstype} network volume has no remount-stable identity"))
     };
     mac_volume(&stat, holds_root, share).map_err(|why| unqualified(root, &why))
@@ -700,7 +701,7 @@ fn held_mac_share(
     source: &str,
     recorded: Option<&VolumeIdentity>,
 ) -> Result<VolumeIdentity, String> {
-    let observed = mac_share(fstype, source, || false)
+    let observed = mac_share(fstype, source, || Ok(false))?
         .ok_or_else(|| format!("the {fstype} network volume has no remount-stable identity"))?;
     if fstype != "smbfs" {
         return Ok(observed);
@@ -793,36 +794,80 @@ fn mac_volume(
 /// A share macOS mounted, identified by the server and share it came from.
 /// NFS and AFP keep server file IDs; an SMB server qualifies its folders only
 /// when it reports file IDs, and `WebDAV` never does. Path case is unknown.
+/// `Err` when the SMB server's file-ID support could not be learned: the
+/// answer is unknown, never a definite "no" (LIB-FR-19).
 #[cfg(any(target_os = "macos", test))]
 fn mac_share(
     fstype: &str,
     source: &str,
-    smb_server_file_ids: impl FnOnce() -> bool,
-) -> Option<VolumeIdentity> {
+    smb_server_file_ids: impl FnOnce() -> Result<bool, String>,
+) -> Result<Option<VolumeIdentity>, String> {
     let (scheme, file_ids_stable) = match fstype {
-        "smbfs" => ("smb", smb_server_file_ids()),
+        "smbfs" => ("smb", smb_server_file_ids()?),
         "afpfs" => ("afp", true),
         "nfs" => ("nfs", true),
         "webdav" => ("webdav", false),
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some(VolumeIdentity {
-        stable_id: Some(share_address(scheme, source)?),
+    Ok(share_address(scheme, source).map(|stable_id| VolumeIdentity {
+        stable_id: Some(stable_id),
         filesystem: fstype.to_owned(),
         file_ids_stable,
         case: PathSensitivity::Unknown,
         normalization: PathSensitivity::Unknown,
-    })
+    }))
 }
 
-/// Whether `smbutil statshares` reports that the server keeps file IDs.
+/// Whether `smbutil statshares -f json -m <mount>` reports that the server
+/// keeps file IDs. Apple's `statshares.c` prints a JSON array with one object
+/// per share, so one mount lists exactly one; the share name is a string value
+/// and can never be read as an attribute. macOS 13 and later (`SMBClient` 382+)
+/// always write `USER_ID` as a number and `FILE_IDS_SUPPORTED` as a JSON
+/// boolean. macOS 12 (`SMBClient` 286/287) writes `USER_ID` as a decimal string,
+/// each capability as the string `"TRUE"`, omits it when unset, and writes no
+/// boolean at all. The era comes from the whole object first, then the value
+/// must have that era's type: macOS 12 `"TRUE"` is yes and absent is no; macOS
+/// 13+ requires a boolean. Anything else is an error, never a "no": output that
+/// is not one JSON array, no share (the share could not be read), more than one
+/// share, an object without its `share_name` and `SMB_VERSION`, an unknown or
+/// mixed era, or a value of the wrong type for its era.
 #[cfg(any(target_os = "macos", test))]
-fn smb_file_ids(listing: &str) -> bool {
-    listing.lines().any(|line| {
-        let mut words = line.split_whitespace().skip_while(|word| *word != "FILE_IDS_SUPPORTED");
-        words.next().is_some()
-            && words.next().is_some_and(|value| value.eq_ignore_ascii_case("true"))
-    })
+fn smb_file_ids(listing: &str) -> Result<bool, String> {
+    use serde_json::Value;
+
+    const KEY: &str = "FILE_IDS_SUPPORTED";
+    let parsed: Value = serde_json::from_str(listing)
+        .map_err(|error| format!("smbutil statshares printed no JSON share list: {error}"))?;
+    let share = match parsed.as_array().map(Vec::as_slice) {
+        Some([share]) => share,
+        Some([]) => return Err("smbutil statshares listed no share".into()),
+        Some(_) => return Err("smbutil statshares listed more than one share".into()),
+        None => return Err("smbutil statshares printed no share list".into()),
+    };
+    let Some(share) = share.as_object() else {
+        return Err("smbutil statshares listed a share that is not an object".into());
+    };
+    if !share.get("share_name").is_some_and(Value::is_string)
+        || !share.get("SMB_VERSION").is_some_and(Value::is_string)
+    {
+        return Err("smbutil statshares listed a share without its name and SMB version".into());
+    }
+    // One rule: classify the era from the whole object, then require that era's
+    // value type. macOS 12 (`SMBClient` 286/287) writes `USER_ID` as a decimal
+    // string and every capability as the string "TRUE", never a boolean. macOS
+    // 13+ writes `USER_ID` as a number and the capability as a boolean. Any
+    // other shape, including a string `USER_ID` beside a boolean, is unknown.
+    let monterey = match share.get("USER_ID") {
+        Some(Value::String(_)) if !share.values().any(Value::is_boolean) => true,
+        Some(Value::Number(_)) => false,
+        _ => return Err("smbutil statshares listed a share of no known macOS format".into()),
+    };
+    match (monterey, share.get(KEY)) {
+        (true, Some(Value::String(value))) if value == "TRUE" => Ok(true),
+        (true, None) => Ok(false),
+        (false, Some(Value::Bool(supported))) => Ok(*supported),
+        _ => Err(format!("smbutil statshares {KEY} is not valid for its macOS format")),
+    }
 }
 
 /// An external, ejectable or removable-media disk reads removable. A mounted
@@ -1484,38 +1529,243 @@ mod tests {
 
     #[test]
     fn mounted_shares_are_identified_by_server_and_share_without_the_user() {
-        let smb = mac_share("smbfs", "//Astro@NAS.local/Captures", || true).unwrap();
+        let smb = mac_share("smbfs", "//Astro@NAS.local/Captures", || Ok(true)).unwrap().unwrap();
         assert_eq!(smb.stable_id.as_deref(), Some("smb://nas.local/captures"));
         assert!(smb.file_ids_stable);
         assert_eq!(smb.case, PathSensitivity::Unknown);
-        let other_user = mac_share("smbfs", "//guest;WORK@nas.local/CAPTURES/", || true).unwrap();
+        let other_user =
+            mac_share("smbfs", "//guest;WORK@nas.local/CAPTURES/", || Ok(true)).unwrap().unwrap();
         assert_eq!(
             other_user.stable_id, smb.stable_id,
             "a remount as another user is the same share"
         );
-        assert!(!mac_share("smbfs", "//nas/Captures", || false).unwrap().file_ids_stable);
-        let nfs = mac_share("nfs", "NAS:/export/Astro", || unreachable!()).unwrap();
+        assert!(
+            !mac_share("smbfs", "//nas/Captures", || Ok(false)).unwrap().unwrap().file_ids_stable
+        );
+        let nfs = mac_share("nfs", "NAS:/export/Astro", || unreachable!()).unwrap().unwrap();
         assert_eq!(nfs.stable_id.as_deref(), Some("nfs://nas/export/Astro"));
         assert!(nfs.file_ids_stable);
-        let dav = mac_share("webdav", "https://user@nas.local/dav/", || unreachable!()).unwrap();
+        let dav =
+            mac_share("webdav", "https://user@nas.local/dav/", || unreachable!()).unwrap().unwrap();
         assert_eq!(dav.stable_id.as_deref(), Some("webdav://nas.local/dav"));
         assert!(!dav.file_ids_stable, "WebDAV folder IDs are made per mount");
-        assert!(mac_share("autofs", "map auto_home", || true).is_none());
+        assert!(mac_share("autofs", "map auto_home", || Ok(true)).unwrap().is_none());
         assert_eq!(share_address("smb", "//@/x"), None);
     }
 
     #[test]
+    fn a_failed_smbutil_probe_is_an_error_not_a_no() {
+        let failed = mac_share("smbfs", "//nas/Captures", || Err("smbutil exited 1".into()));
+        assert_eq!(failed.unwrap_err(), "smbutil exited 1");
+    }
+
+    /// One share as macOS 13+ `smbutil statshares -f json` prints it: every
+    /// capability a JSON boolean (`SMBClient` 382+ `display_json`).
+    fn modern_share(name: &str, file_ids: Option<serde_json::Value>) -> serde_json::Value {
+        let mut share = serde_json::json!({
+            "share_name": name,
+            "SERVER_NAME": "nas.local",
+            "USER_ID": 501,
+            "SMB_NEGOTIATE": ["SMBV_NEG_SMB3_ENABLED"],
+            "SMB_VERSION": "SMB_3.1.1",
+            "SMB_SHARE_TYPE": "DISK",
+            "SIGNING_SUPPORTED": true,
+            "OS_X_SERVER": false,
+            "SESSION_RECONNECT_TIME": "0:0",
+        });
+        if let Some(value) = file_ids {
+            share["FILE_IDS_SUPPORTED"] = value;
+        }
+        share
+    }
+
+    /// One share as macOS 12 prints it: a set capability is the string
+    /// `"TRUE"`, an unset one is left out (`SMBClient` 286/287).
+    fn macos12_share(name: &str, file_ids: bool) -> serde_json::Value {
+        let mut share = serde_json::json!({
+            "share_name": name,
+            "SERVER_NAME": "nas.local",
+            "USER_ID": "501",
+            "SMB_NEGOTIATE": ["AUTO_NEGOTIATE"],
+            "SMB_VERSION": "SMB_3.0.2",
+            "SMB_SHARE_TYPE": "DISK",
+            "SIGNING_SUPPORTED": "TRUE",
+        });
+        if file_ids {
+            share["FILE_IDS_SUPPORTED"] = "TRUE".into();
+        }
+        share
+    }
+
+    fn listing(shares: &[serde_json::Value]) -> String {
+        serde_json::to_string_pretty(shares).unwrap()
+    }
+
+    #[test]
     fn smb_servers_qualify_folders_only_when_they_report_file_ids() {
-        let listing = "==========\nSHARE   ATTRIBUTE TYPE   VALUE\n==========\nCaptures\n  \
-                       SERVER_NAME   nas.local\n  FILE_IDS_SUPPORTED   TRUE\n";
-        assert!(smb_file_ids(listing));
-        assert!(!smb_file_ids(&listing.replace("TRUE", "FALSE")));
-        assert!(!smb_file_ids("Captures\n  SERVER_NAME nas.local\n"));
+        // Apple's exact layout: NSJSONSerialization pretty-printed, sorted.
+        let apple = "[\n  {\n    \"FILE_IDS_SUPPORTED\" : true,\n    \"SERVER_NAME\" : \"nas.local\",\n    \
+                     \"SMB_VERSION\" : \"SMB_3.1.1\",\n    \"USER_ID\" : 501,\n    \
+                     \"share_name\" : \"Captures\"\n  }\n]";
+        assert_eq!(smb_file_ids(apple), Ok(true));
+        assert_eq!(smb_file_ids(&apple.replace("true", "false")), Ok(false));
+        let yes = listing(&[modern_share("Captures", Some(true.into()))]);
+        assert_eq!(smb_file_ids(&yes), Ok(true));
+        let no = listing(&[modern_share("Captures", Some(false.into()))]);
+        assert_eq!(smb_file_ids(&no), Ok(false));
+        assert_eq!(smb_file_ids(&listing(&[macos12_share("Captures", true)])), Ok(true));
+        assert_eq!(smb_file_ids(&listing(&[macos12_share("Captures", false)])), Ok(false));
+    }
+
+    #[test]
+    fn no_share_name_is_read_as_the_capability() {
+        for name in [" Captures", "FILE_IDS_SUPPORTED", " FILE_IDS_SUPPORTED", "TRUE", "\n  x "] {
+            for supported in [true, false] {
+                let modern = listing(&[modern_share(name, Some(supported.into()))]);
+                assert_eq!(smb_file_ids(&modern), Ok(supported), "{name:?}");
+                let macos12 = listing(&[macos12_share(name, supported)]);
+                assert_eq!(smb_file_ids(&macos12), Ok(supported), "{name:?}");
+            }
+        }
+        let mut server = modern_share("Captures", Some(false.into()));
+        server["SERVER_NAME"] = "FILE_IDS_SUPPORTED".into();
+        assert_eq!(smb_file_ids(&listing(&[server])), Ok(false));
+    }
+
+    #[test]
+    fn an_unexpected_listing_is_an_error_not_a_no() {
+        let share = modern_share("Captures", Some(false.into()));
+        let mut nameless = share.clone();
+        nameless.as_object_mut().unwrap().remove("share_name");
+        let bare = serde_json::json!([{ "share_name": "Captures" }]);
+        let mut mixed = macos12_share("Captures", true);
+        mixed["OS_X_SERVER"] = false.into();
+        let text_table = format!(
+            "\n{0}\n{1:30}{2:30}VALUE\n{0}\nCaptures\n{3:30}{4:30}FALSE\n\n{5}\n",
+            "=".repeat(98),
+            "SHARE",
+            "ATTRIBUTE TYPE",
+            "",
+            "FILE_IDS_SUPPORTED",
+            "-".repeat(98)
+        );
+        let full = listing(std::slice::from_ref(&share));
+        let errors = [
+            String::new(),
+            "[\n\n]".into(),
+            listing(&[share.clone(), share.clone()]),
+            listing(&[modern_share("Captures", None)]),
+            listing(&[nameless]),
+            bare.to_string(),
+            listing(&[mixed]),
+            listing(&[modern_share("Captures", Some("TRUE".into()))]),
+            listing(&[modern_share("Captures", Some(serde_json::Value::Null))]),
+            listing(&[modern_share("Captures", Some(1.into()))]),
+            text_table,
+            full[..full.len() - 1].to_owned(),
+            format!("{full}\nCaptures"),
+            share.to_string(),
+        ];
+        for (index, listing) in errors.iter().enumerate() {
+            assert!(smb_file_ids(listing).is_err(), "fixture {index}: {listing}");
+        }
+        let mut padded = macos12_share("Captures", false);
+        padded["FILE_IDS_SUPPORTED"] = " TRUE ".into();
+        assert!(smb_file_ids(&listing(&[padded])).is_err(), "Apple never pads the value");
+    }
+
+    #[test]
+    fn a_missing_key_is_a_no_only_in_a_complete_macos12_listing() {
+        let incomplete_modern =
+            r#"[{"share_name":"Captures","SMB_VERSION":"SMB_3.1.1","USER_ID":501}]"#;
+        let without_user = r#"[{"share_name":"Captures","SMB_VERSION":"SMB_3.1.1"}]"#;
+        let mut mixed = macos12_share("Captures", false);
+        mixed["OS_X_SERVER"] = false.into();
+        let mut user_number = macos12_share("Captures", false);
+        user_number["USER_ID"] = 501.into();
+        let mut no_user = macos12_share("Captures", false);
+        no_user.as_object_mut().unwrap().remove("USER_ID");
+        let mut legacy_true_no_user = macos12_share("Captures", true);
+        legacy_true_no_user.as_object_mut().unwrap().remove("USER_ID");
+        for (name, text) in [
+            ("modern without the key", listing(&[modern_share("Captures", None)])),
+            ("partial modern", incomplete_modern.to_owned()),
+            ("no USER_ID", without_user.to_owned()),
+            ("mixed", listing(&[mixed])),
+            ("numeric USER_ID, no booleans", listing(&[user_number])),
+            ("legacy object without USER_ID", listing(&[no_user])),
+            ("legacy TRUE without USER_ID", listing(&[legacy_true_no_user])),
+        ] {
+            assert!(smb_file_ids(&text).is_err(), "{name}: {text}");
+        }
+        assert_eq!(smb_file_ids(&listing(&[macos12_share("Captures", false)])), Ok(false));
+        assert_eq!(smb_file_ids(&listing(&[macos12_share("Captures", true)])), Ok(true));
+        for supported in [true, false] {
+            let modern = listing(&[modern_share("Captures", Some(supported.into()))]);
+            assert_eq!(smb_file_ids(&modern), Ok(supported));
+        }
+    }
+
+    #[test]
+    fn the_era_decides_which_file_id_value_is_valid() {
+        use serde_json::{json, Value};
+        // (value form, macOS 12 result, macOS 13+ result); None is absent.
+        let forms = [
+            ("bool true", Some(json!(true)), Err(()), Ok(true)),
+            ("bool false", Some(json!(false)), Err(()), Ok(false)),
+            ("\"TRUE\"", Some(json!("TRUE")), Ok(true), Err(())),
+            ("other string", Some(json!("FALSE")), Err(()), Err(())),
+            ("absent", None, Ok(false), Err(())),
+            ("null", Some(Value::Null), Err(()), Err(())),
+            ("number", Some(json!(1)), Err(()), Err(())),
+            ("padded string", Some(json!(" TRUE ")), Err(()), Err(())),
+        ];
+        for (form, value, monterey, modern) in forms {
+            for (era, user_id, want) in
+                [("macOS 12", json!("501"), monterey), ("macOS 13+", json!(501), modern)]
+            {
+                let mut share = json!({
+                    "share_name": "Captures",
+                    "SMB_VERSION": "SMB_3.1.1",
+                    "USER_ID": user_id,
+                });
+                if let Some(value) = value.clone() {
+                    share["FILE_IDS_SUPPORTED"] = value;
+                }
+                let got = smb_file_ids(&listing(&[share])).map_err(|_| ());
+                assert_eq!(got, want, "{era} with {form}");
+            }
+        }
+        // No era at all, or a USER_ID of another type, is never a yes or a no.
+        for user_id in [None, Some(json!(null)), Some(json!(true)), Some(json!([501]))] {
+            for value in [None, Some(json!(true)), Some(json!(false)), Some(json!("TRUE"))] {
+                let mut share = json!({"share_name": "Captures", "SMB_VERSION": "SMB_3.1.1"});
+                if let Some(user_id) = user_id.clone() {
+                    share["USER_ID"] = user_id;
+                }
+                if let Some(value) = value {
+                    share["FILE_IDS_SUPPORTED"] = value;
+                }
+                assert!(smb_file_ids(&listing(&[share.clone()])).is_err(), "{share}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_boolean_never_skips_the_era_check() {
+        // r4: a string USER_ID beside a boolean mixes both formats, and a
+        // boolean with no USER_ID has no era.
+        let mut mixed = macos12_share("Captures", false);
+        mixed["FILE_IDS_SUPPORTED"] = true.into();
+        assert!(smb_file_ids(&listing(&[mixed])).is_err());
+        let partial =
+            r#"[{"share_name":"Captures","SMB_VERSION":"SMB_3.1.1","FILE_IDS_SUPPORTED":false}]"#;
+        assert!(smb_file_ids(partial).is_err());
     }
 
     /// What a scan recorded for `source`, as `probe_volume` records it.
     fn scanned(source: &str, ids: bool) -> VolumeIdentity {
-        mac_share("smbfs", source, || ids).unwrap()
+        mac_share("smbfs", source, || Ok(ids)).unwrap().unwrap()
     }
 
     #[test]
@@ -1543,7 +1793,7 @@ mod tests {
             );
         }
         // A recorded NFS volume never lends its answer to an SMB mount.
-        let nfs = mac_share("nfs", "nas.local:/Captures", || unreachable!()).unwrap();
+        let nfs = mac_share("nfs", "nas.local:/Captures", || unreachable!()).unwrap().unwrap();
         assert!(held_mac_share("smbfs", "//nas.local/Captures", Some(&nfs)).is_err());
     }
 
@@ -1555,7 +1805,7 @@ mod tests {
             ("afpfs", "//nas.local/Astro"),
             ("webdav", "https://nas.local/dav/"),
         ] {
-            let scan = mac_share(fstype, source, || unreachable!()).unwrap();
+            let scan = mac_share(fstype, source, || unreachable!()).unwrap().unwrap();
             for recorded in [None, Some(&unrelated), Some(&scan)] {
                 assert_eq!(held_mac_share(fstype, source, recorded).unwrap(), scan, "{fstype}");
             }

@@ -19,7 +19,7 @@ import { libraryKey, libraryQuery } from "@/api/query"
 export const SESSION_PAGE = 500
 
 /** The Sessions filters the library computes (LIB-FR-17, LIB-FR-18), `null` for all light sessions. */
-export type SessionFilter = "needs_target" | "not_in_any_project" | "needs_calibration" | "trashed"
+export type SessionFilter = "needs_target" | "not_in_any_project" | "needs_calibration" | "duplicates" | "trashed"
 
 export const locationsQuery = () => libraryQuery("libraryListLocations")
 /** The Projects that hold a session: one read, whatever the Project count. */
@@ -60,6 +60,26 @@ export const allSessionsQuery = (filter: SessionFilter | null) =>
   })
 const listPage = (filter: SessionFilter | null, offset: number) => data(library.libraryListSessions(null, false, filter, offset, SESSION_PAGE))
 export const sessionQuery = (sessionId: string) => libraryQuery("librarySession", sessionId)
+/** The adopted masters the Calibration page lists, every kind (`?master=` opens one); hidden masters stay out. */
+export const mastersPageQuery = (offset: number) => libraryQuery("calibrationListInputs", null, "master", null, false, offset, SESSION_PAGE)
+
+/** Every row of a paged read: pages of `SESSION_PAGE` until one comes back short. */
+export async function readAllPages<T>(page: (offset: number) => Promise<T[]>): Promise<T[]> {
+  const all: T[] = []
+  for (;;) {
+    const rows = await page(all.length)
+    all.push(...rows)
+    if (rows.length < SESSION_PAGE) return all
+  }
+}
+
+/** Every adopted master, all pages; under `calibrationListInputs`, so a library write refreshes it. */
+export const allMastersQuery = (client: QueryClient) => ({
+  queryKey: ["library", "calibrationListInputs", "all-master-pages"] as const,
+  queryFn: () => readAllPages((offset) => client.fetchQuery({ ...mastersPageQuery(offset), staleTime: 0 })),
+})
+/** A session's Duplicates review: its verified duplicate groups, each with every copy (LIB-FR-22). */
+export const sessionDuplicatesQuery = (sessionId: string) => libraryQuery("librarySessionDuplicates", sessionId)
 export const admissionQuery = (sessionId: string) => libraryQuery("pixSessionIntake", sessionId)
 export const rigQuery = (equipmentId: string) => libraryQuery("rigFiltersGet", equipmentId)
 export const devicesQuery = () => libraryQuery("importDevicesList")
@@ -84,11 +104,16 @@ const LIBRARY_READS: readonly LibraryCommand[] = [
   "libraryListSessions",
   "librarySessionFilterCounts",
   "librarySession",
+  "librarySessionDuplicates",
   "pixSessionIntake",
   "libraryIssues",
   "libraryNewCaptures",
   "libraryListOperations",
   "calibrationNeeds",
+  "calibrationListInputs",
+  // A session's Calibration box: what matching offers each kind, and the inputs ranked above a pin.
+  "calibrationCandidates",
+  "calibrationBetterMatches",
   "projectList",
   // The Projects list's rows carry each open Project's Next action, which a session write moves as it moves Home's.
   "projectRows",

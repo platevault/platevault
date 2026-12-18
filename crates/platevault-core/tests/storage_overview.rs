@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use apply_support::{catalogued, World, HA, OIII};
 use overview_support::{append, register, step_to, transfer_draft, BinTrash, Duplicates};
+use persistence_library::{SessionDuplicates, SessionFilter, SessionQuery};
 use platevault_core::custody::trash::OsTrash;
 use platevault_core::library::Library;
 use platevault_core::*;
@@ -238,4 +239,114 @@ async fn external_drift_in_app_written_entry_blocks_item() {
     let after = world.catalog().storage_operation(transfer).await.unwrap();
     assert_eq!(after.items, journal.items, "the journal is unchanged");
     assert_eq!(after.state, StorageOperationState::Running);
+}
+
+/// LIB-FR-22: each session row reads its verified duplicate copies and their
+/// bytes: copies beyond one per SHA-256 among live copies in registered
+/// locations. The Trashed `Disk C` copy counts no copy, on any row.
+#[tokio::test]
+async fn session_reads_count_verified_duplicate_copies() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let library = Library::open(&root.join("library.sqlite"), None).await.unwrap();
+    let duplicates = Duplicates::new(&library, &root).await;
+    let size = fs::metadata(&duplicates.paths[0]).unwrap().len();
+    let catalog = library.catalog();
+    let query = SessionQuery::default();
+    let sessions = catalog.list_sessions(&query).await.unwrap();
+    let live = &duplicates.assets[..2];
+    let (holding, others): (Vec<_>, Vec<_>) = sessions
+        .iter()
+        .partition(|summary| summary.session.asset_ids.iter().any(|id| live.contains(id)));
+    assert!(!holding.is_empty(), "{sessions:#?}");
+    let one = SessionDuplicates { copies: 1, bytes: size };
+    for summary in &holding {
+        assert_eq!(summary.duplicates, Some(one), "{summary:#?}");
+        let detail = catalog.session(summary.session.id).await.unwrap();
+        assert_eq!(detail.summary.duplicates, Some(one), "the session detail reads the same");
+    }
+    for summary in &others {
+        assert_eq!(summary.duplicates, None, "{summary:#?}");
+    }
+    let trashed = SessionQuery { filter: Some(SessionFilter::Trashed), ..query };
+    for summary in catalog.list_sessions(&trashed).await.unwrap() {
+        assert_eq!(summary.duplicates, None, "{summary:#?}");
+    }
+}
+
+/// A fourth Captures location holding one frame no other location has (its
+/// own filter and content), so its session shares no digest with `Duplicates`.
+async fn unique_frame(library: &Arc<Library>, root: &Path) -> Uuid {
+    let path = root.join("Disk D").join("M42/light_001.fits");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let fields = [
+        ("IMAGETYP", "'LIGHT'"),
+        ("FILTER", "'OIII'"),
+        ("EXPTIME", "120"),
+        ("DATE-OBS", "'2026-08-05T22:40:00'"),
+    ];
+    support::fits(&path, &fields).unwrap();
+    let location = register(library, &root.join("Disk D"), "Disk D").await;
+    assert_eq!(scan_support::scan_to_end(library, location.id).await.state, ScanState::Completed);
+    let copies = library.catalog().location_assets(location.id).await.unwrap();
+    assert_eq!(copies.len(), 1, "one frame in the unique location");
+    copies[0].id
+}
+
+/// LIB-FR-22, J38 S11: a session's Duplicates review lists one group per
+/// verified duplicated SHA-256 with every live copy and its location, under
+/// the rule the row counts use. The Trashed `Disk C` copy is in no group; a
+/// session without duplicates reads none; an unknown session is `NotFound`.
+#[tokio::test]
+async fn session_duplicates_list_each_group_with_every_live_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let library = Library::open(&root.join("library.sqlite"), None).await.unwrap();
+    let duplicates = Duplicates::new(&library, &root).await;
+    let size = fs::metadata(&duplicates.paths[0]).unwrap().len();
+    let unique = unique_frame(&library, &root).await;
+    let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+    let live = &duplicates.assets[..2];
+    let alone = sessions
+        .iter()
+        .find(|summary| summary.session.asset_ids.contains(&unique))
+        .expect("the unique frame has a session");
+    assert!(alone.session.asset_ids.iter().all(|id| !duplicates.assets.contains(id)), "{alone:#?}");
+    let groups = library.session_duplicates(alone.session.id).await.unwrap();
+    assert!(groups.is_empty(), "a session with no shared digest reads no group: {groups:#?}");
+    let mut holding = 0;
+    for summary in &sessions {
+        let groups = library.session_duplicates(summary.session.id).await.unwrap();
+        if !summary.session.asset_ids.iter().any(|id| live.contains(id)) {
+            assert!(groups.is_empty(), "{groups:#?}");
+            continue;
+        }
+        holding += 1;
+        assert_eq!(groups.len(), 1, "{groups:#?}");
+        let group = &groups[0];
+        assert_eq!((group.sha256.as_str(), group.size_bytes), (duplicates.sha256.as_str(), size));
+        let copies: Vec<(Uuid, Uuid)> =
+            group.copies.iter().map(|copy| (copy.asset_id, copy.location_id)).collect();
+        assert_eq!(
+            copies,
+            vec![
+                (duplicates.assets[0], duplicates.locations[0].id),
+                (duplicates.assets[1], duplicates.locations[1].id),
+            ],
+            "both live copies, earliest-registered location first; never the Trashed copy"
+        );
+        assert!(group
+            .copies
+            .iter()
+            .all(|copy| copy.relative_path.display().ends_with("light_001.fits")));
+        let extra = u64::try_from(group.copies.len() - 1).unwrap();
+        assert_eq!(
+            Some(extra),
+            summary.duplicates.map(|d| d.copies),
+            "the review agrees with the row's count"
+        );
+    }
+    assert!(holding > 0, "{sessions:#?}");
+    let unknown = library.session_duplicates(Uuid::new_v4()).await.unwrap_err();
+    assert!(matches!(unknown, LibraryError::NotFound(_)), "{unknown:?}");
 }
