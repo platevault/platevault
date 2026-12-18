@@ -635,10 +635,7 @@ pub async fn guard_session_write(
 }
 
 /// The frames a session holds now.
-async fn live_members(
-    conn: &mut SqliteConnection,
-    session_id: Uuid,
-) -> Result<BTreeSet<Uuid>> {
+async fn live_members(conn: &mut SqliteConnection, session_id: Uuid) -> Result<BTreeSet<Uuid>> {
     let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM live_assets WHERE session_id = ?1")
         .bind(session_id.to_string())
         .fetch_all(&mut *conn)
