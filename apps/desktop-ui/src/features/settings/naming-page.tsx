@@ -204,15 +204,25 @@ function TemplateRow({ template }: { template: NamingTemplate }) {
             <ActionButton
               action={reversible(
                 { id: `use-default-${template.frameType}`, label: defaultLabel, unavailable: template.overridden ? undefined : { action: defaultLabel, reason: m.settings_at_defaults(), blockers: [] } },
-                () => settingsWrite(client, () => library.namingSave(template.frameType, template.defaultTemplate)),
+                async () => {
+                  // The before-image is read now, not taken from this render: another window may have saved a template since the page read.
+                  // shortcut: naming_save takes no revision, so a save between this read and the write is still overwritten; upgrade when the library offers a compare-and-set.
+                  const fresh = await library.namingGet()
+                  if (!fresh.ok) return fresh
+                  const before = fresh.data.find((t) => t.frameType === template.frameType)?.template ?? null
+                  const saved = await settingsWrite(client, () => library.namingSave(template.frameType, template.defaultTemplate))
+                  return saved.ok ? { ok: true as const, data: before === template.defaultTemplate ? null : before } : saved
+                },
                 {
                   message: m.store_saved_naming_default({ type: name }),
-                  run: async () => {
+                  changed: (before) => before !== null,
+                  run: async (before) => {
                     // Only while the stored template is still the default this action wrote: a template saved since is not overwritten.
+                    if (before === null) return
                     const current = await library.namingGet()
                     if (!current.ok) return current
                     if (current.data.find((t) => t.frameType === template.frameType)?.template !== template.defaultTemplate) return conflictOf("namingSave", template.frameType, null)
-                    return settingsWrite(client, () => library.namingSave(template.frameType, template.template))
+                    return settingsWrite(client, () => library.namingSave(template.frameType, before))
                   },
                   reread: () => invalidateSettingsReads(client),
                 },

@@ -176,6 +176,22 @@ describe("Settings › Naming (063 FR-029)", () => {
   )
 
   it(
+    "Undo of Use default restores the template stored when it ran, not the one the page showed",
+    async () => {
+      const host = namingHost([OVERRIDDEN_LIGHT, FLAT])
+      const user = renderAt("/settings/naming")
+      await screen.findByRole("textbox", { name: m.naming_type_lights() })
+      // Another window saved its own template after this page read.
+      host.state.naming = host.state.naming.map((t) => (t.frameType === "light" ? { ...t, template: "{target}/other", overridden: true } : t))
+      await useDefault(user)
+      await user.click(await undoButton())
+      await waitFor(() => expect(host.sent("naming_save").at(-1)).toEqual({ frameType: "light", template: "{target}/other" }))
+      expect(host.state.naming.find((t) => t.frameType === "light")?.template).toBe("{target}/other")
+    },
+    TEST_MS,
+  )
+
+  it(
     "Undo of Use default leaves a template saved since as it is",
     async () => {
       const host = namingHost([OVERRIDDEN_LIGHT, FLAT])
