@@ -16,10 +16,10 @@ use std::path::{Path, PathBuf};
 
 use persistence_library::{Catalog, LocationReferences, SETTINGS_TABLES};
 use platevault_model::{
-    AssociationState, Band, Camera, CapabilityEvidence, Darkness, Equipment, FilterRecord,
-    GoalSpec, GoalTemplateInput, LookupSettings, MoonCriterion, NamingFrameType, OpticsSignature,
-    PlanCriteria, PlanCriteriaValues, ProfileInput, ProfileKind, Provenance, Reducer, RigFilter,
-    RigVersion, RotatorPresence, SiteInput, Telescope, WorkflowSettings,
+    AssociationState, Band, Camera, CapabilityEvidence, Equipment, FilterRecord, GoalSpec,
+    GoalTemplateInput, LookupSettings, NamingFrameType, OpticsSignature, PlanCriteriaValues,
+    ProfileInput, ProfileKind, Provenance, Reducer, RigFilter, RigVersion, RotatorPresence,
+    SiteInput, Telescope, WorkflowSettings,
 };
 use support::Fixture;
 use time::macros::date;
@@ -165,7 +165,7 @@ async fn every_settings_save_command_writes_exactly_one_edit() {
         catalog.save_reminder_lead_time(0, 120)
     );
 
-    // Observing sites, the default site, and the criteria Home reads.
+    // Observing sites, the default site, and the library criteria.
     let backyard = saves_one!(
         db,
         seen,
@@ -174,20 +174,6 @@ async fn every_settings_save_command_writes_exactly_one_edit() {
     )
     .site;
     saves_one!(db, seen, "planning_site_save", catalog.set_default_site(Some(backyard.id), 0));
-    let moon = MoonCriterion::None;
-    let home = PlanCriteria {
-        min_altitude_deg: 35.0,
-        darkness: Darkness::Astronomical,
-        moon,
-        min_duration_minutes: 90,
-    };
-    let (_, library) = (0, catalog.library_plan_criteria().await.unwrap());
-    saves_one!(
-        db,
-        seen,
-        "planning_criteria_save",
-        catalog.save_home_criteria(library.revision, &home)
-    );
     let library = catalog.library_plan_criteria().await.unwrap();
     let mut values = PlanCriteriaValues::SEED;
     values.min_altitude_deg = 42.0;
@@ -514,6 +500,7 @@ const NOT_SETTINGS: &[&str] = &[
     "night_plans",
     "observations",
     "output_copies",
+    "own_copy_trash_attempts",
     "processing_master_offers",
     "project_capture_copies",
     "project_captures",

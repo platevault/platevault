@@ -256,14 +256,14 @@ async fn union_of_bands_across_project_rigs() {
     let esprit = esprit(&library).await;
     let redcat = redcat_dual_band(&library).await;
     let autumn = project(&library, "M 31", vec![esprit, redcat]).await;
-    let criteria = PlanCriteria {
-        min_altitude_deg: 30.0,
-        darkness: Darkness::Astronomical,
-        moon: MoonCriterion::None,
-        min_duration_minutes: 30,
-    };
+    let mut criteria = PlanCriteriaValues::SEED;
+    criteria.min_duration_minutes = 30;
     library
-        .save_home_criteria(library.home_criteria().await.unwrap().revision, &criteria)
+        .catalog()
+        .save_library_plan_criteria(
+            library.catalog().library_plan_criteria().await.unwrap().revision,
+            &criteria,
+        )
         .await
         .unwrap();
     let my_targets = |rigs| TargetsQuery {

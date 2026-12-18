@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use persistence_library::{SettingsAttempt, HOME_CRITERIA_ID, REMINDER_LEAD_TIME_ID};
+use persistence_library::{SettingsAttempt, REMINDER_LEAD_TIME_ID};
 use platevault_core::library::Library;
 use platevault_core::observing_plans::PreparedCalendar;
 use platevault_core::planning_calendar::{CalendarQuery, PlanningCalendar};
@@ -26,10 +26,9 @@ use platevault_core::planning_project::{ProjectGaps, ProjectPlanning, ProjectPla
 use platevault_core::tonight::{Tonight, TonightQuery};
 use platevault_core::{
     ActivityRetry, CalendarExportOutcome, CalendarExportReview, DefaultSiteSaved, EnableReminders,
-    ErrorResponse, ExportSelection, HomeCriteria, LibraryError, PlanCalendarQuery,
-    PlanCalendarReview, PlanCriteria, PlanRecord, PlanningSites, ReminderInput, ReminderLeadTime,
-    ReminderReview, ReminderStatus, ReminderSubscription, Revision, SiteInput, SiteRemoved,
-    SiteSaved, WindowQuery, WindowSet,
+    ErrorResponse, ExportSelection, LibraryError, PlanCalendarQuery, PlanCalendarReview,
+    PlanRecord, PlanningSites, ReminderInput, ReminderLeadTime, ReminderReview, ReminderStatus,
+    ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved, WindowQuery, WindowSet,
 };
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -110,37 +109,6 @@ pub async fn planning_remove_site(
         )
         .await
         .map_err(fail(Some(site_id)))
-}
-
-/// Home's stored criteria at their revision, for the criteria dialogs: none
-/// at revision 0 until the user sets them, because no criterion has a
-/// default, and none at the row's own revision when the recorded criteria are
-/// not valid, so the dialog can save over them.
-///
-/// # Errors
-/// `PersistenceFailure` when the catalog can't be read.
-#[tauri::command]
-#[specta::specta]
-pub async fn planning_home_criteria(library: State<'_, Arc<Library>>) -> Reply<HomeCriteria> {
-    library.editable_home_criteria().await.map_err(fail(Some(HOME_CRITERIA_ID)))
-}
-
-/// Save Home's criteria over `expected_revision` (0 when never saved).
-///
-/// # Errors
-/// `InvalidInput` naming an invalid criterion and `Conflict` for a stale
-/// revision; nothing is stored on either.
-#[tauri::command]
-#[specta::specta]
-pub async fn planning_save_home_criteria(
-    library: State<'_, Arc<Library>>,
-    criteria: PlanCriteria,
-    expected_revision: Revision,
-) -> Reply<HomeCriteria> {
-    library
-        .save_home_criteria(expected_revision, &criteria)
-        .await
-        .map_err(fail(Some(HOME_CRITERIA_ID)))
 }
 
 /// The default reminder lead time a new reminder starts from, at its
@@ -324,11 +292,20 @@ pub async fn planning_enable_reminders(
     site_id: Uuid,
     site_revision: Revision,
     settings_revision: Revision,
+    library_revision: Revision,
+    override_revision: Option<Revision>,
     expected_revision: Option<Revision>,
 ) -> Reply<ReminderSubscription> {
     let target = reminder.target_id;
-    let request =
-        EnableReminders { reminder, site_id, site_revision, settings_revision, expected_revision };
+    let request = EnableReminders {
+        reminder,
+        site_id,
+        site_revision,
+        settings_revision,
+        library_revision,
+        override_revision,
+        expected_revision,
+    };
     library.enable_reminders(&request).await.map_err(fail(Some(target)))
 }
 
