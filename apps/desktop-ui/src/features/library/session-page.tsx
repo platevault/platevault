@@ -24,7 +24,7 @@ import { BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { ActionError, DetailSkeleton, EmptyState, Notice, type PageNotice } from "@/components/app/feedback"
-import { useFollowLink } from "@/components/app/links"
+import { useFollowLink, CurrentLink } from "@/components/app/links"
 import { StatusBadge } from "@/components/app/status"
 import { ReadinessBadge } from "@/components/domain/readiness-badge"
 import { DetailPage } from "@/components/templates/detail-page"
@@ -34,7 +34,7 @@ import { AddToProjectDialog } from "./add-to-project"
 import { CorrectMetadataDialog } from "./correct-metadata"
 import { EditSessionDialog } from "./edit-session"
 import { readError } from "./parts"
-import { admissionQuery, rigQuery, sessionQuery } from "./queries"
+import { admissionQuery, holdingProjectsQuery, rigQuery, sessionQuery } from "./queries"
 import { INTAKE_STEPS, type IntakeStep, SessionIntake, confirmedTarget, expectedSession } from "./session-intake"
 import { SessionCalibration } from "./session-calibration"
 import { sessionFacts } from "./session-facts"
@@ -99,6 +99,7 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
   const { intake } = admission
   const rig = useQuery({ ...rigQuery(intake.rigId ?? ""), enabled: intake.rigId !== null })
   const target = confirmedTarget(session)
+  const holding = useQuery(holdingProjectsQuery(summary.session.id)).data ?? []
   const trashed = summary.availability === "trashed"
   const superseded = admission.intake.superseded || summary.successors.length > 0
   const readiness = admissionReadiness(admission)
@@ -122,6 +123,19 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
       value: intake.reviewFinished && intake.unreviewedFrames === 0 ? m.status_done() : m.session_frames_unreviewed({ count: intake.unreviewedFrames, frames: formatCount(intake.unreviewedFrames) }),
     },
     ...(intake.changedFrames > 0 ? [{ label: m.status_changed_content(), value: formatCount(intake.changedFrames) }] : []),
+    ...(holding.length > 0
+      ? [{
+          label: m.project_noun(),
+          value: holding.map((p, i) => (
+            <span key={p.id}>
+              {i > 0 ? ", " : null}
+              <CurrentLink to="/projects/$projectId" params={{ projectId: p.id }} className="underline underline-offset-2">
+                {p.name}
+              </CurrentLink>
+            </span>
+          )),
+        }]
+      : []),
   ]
   const intakeActions: Action[] = superseded || trashed ? [] : [
     { id: "target", label: target ? m.session_change_target() : m.session_choose_target(), run: () => follow(intakeLink("target")) },

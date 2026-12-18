@@ -162,6 +162,48 @@ describe("Settings › Locations scan recovery", () => {
   )
 
   it(
+    "Verify content starts a content-verify scan, not an ordinary one, and a location that cannot be read does not offer it",
+    async () => {
+      const captures = location("loc-cap", "Astro-T7 captures", "captures")
+      const denied = location("loc-cal", "Astro-T7 calibration", "calibration", { availability: "unreadable" })
+      const { sent } = serve({ locations: [captures, denied], scans: [] })
+      const { user } = await open()
+      const calibration = await rowOf("Astro-T7 calibration")
+      await user.click(within(calibration).getByRole("button", { name: m.actions_for({ name: "Astro-T7 calibration" }) }))
+      await screen.findByRole("menuitem", { name: m.verb_retry() })
+      expect(screen.queryByRole("menuitem", { name: m.location_verify_content() })).toBeNull()
+      await user.keyboard("{Escape}")
+      const row = await rowOf("Astro-T7 captures")
+      await user.click(within(row).getByRole("button", { name: m.actions_for({ name: "Astro-T7 captures" }) }))
+      await user.click(await screen.findByRole("menuitem", { name: m.location_verify_content() }))
+      await waitFor(() => expect(sent("library_start_content_verify_scan")).toEqual([{ locationId: "loc-cap" }]))
+      expect(sent("library_start_scan")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a verification shows the files it has hashed of the files it will hash, beside the walk's counts",
+    async () => {
+      const captures = location("loc-cap", "Astro-T7 captures", "captures")
+      const { host, sent } = serve({ locations: [captures], scans: [] })
+      const { user } = await open()
+      const row = await rowOf("Astro-T7 captures")
+      await user.click(within(row).getByRole("button", { name: m.actions_for({ name: "Astro-T7 captures" }) }))
+      await user.click(await screen.findByRole("menuitem", { name: m.location_verify_content() }))
+      await waitFor(() => expect(sent("library_start_content_verify_scan").length).toBe(1))
+      await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
+      await waitFor(() => expect(screen.getByText(m.location_scan_status_running({ name: "Astro-T7 captures", found: "12", read: "10" }))).toBeTruthy(), SETTLE)
+      // The walk has read 10 files; the hashing has done 7 of 40: the two counts differ on purpose.
+      const [newest, ...rest] = host.state.scans
+      host.state.scans = [{ ...newest!, progress: { ...newest!.progress, rehashTotal: 40, rehashed: 7, rehashKept: 0 } }, ...rest]
+      const hashing = m.location_scan_status_hashing({ name: "Astro-T7 captures", found: "12", read: "10", hashed: "7", total: "40" })
+      await waitFor(() => expect(screen.getByText(hashing)).toBeTruthy(), SETTLE)
+    },
+    TEST_MS,
+  )
+
+  it(
     "J19 S7: a scan that finishes before the first list read is still announced once",
     async () => {
       const denied = location("loc-cal", "Astro-T7 calibration", "calibration", { availability: "unreadable" })

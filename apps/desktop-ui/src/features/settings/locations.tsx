@@ -40,7 +40,7 @@
  * the root is never listed, as Rescan scans it.
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { FolderSearch, Play, RotateCw } from "lucide-react"
+import { FolderSearch, Play, RotateCw, ShieldCheck } from "lucide-react"
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { type ActionResult, type Availability, library, type LocationFootprint, type LocationRole, type LocationState, type NativePathWire, type RemapBlockReason, type RemapReview_Serialize, type RetireBlock, type RetirePinProject, type ScanOperation, type VolumeKind } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
@@ -126,8 +126,14 @@ const scanStatusQuery = (operationId: string) => ({ ...libraryQuery("libraryScan
 /** A scan as one line: its progress while it runs, else how it settled. */
 function scanStatusText(m: Messages, name: string, scan: ScanOperation): string {
   switch (scan.state) {
-    case "running":
-      return m.location_scan_status_running({ name, found: formatCount(scan.progress.discovered), read: formatCount(scan.progress.metadataRead) })
+    case "running": {
+      const found = formatCount(scan.progress.discovered)
+      const read = formatCount(scan.progress.metadataRead)
+      // Hashing is the slow part of a verification: its own count, beside the reads of the walk.
+      const total = scan.progress.rehashTotal ?? 0
+      if (total > 0) return m.location_scan_status_hashing({ name, found, read, hashed: formatCount(scan.progress.rehashed ?? 0), total: formatCount(total) })
+      return m.location_scan_status_running({ name, found, read })
+    }
     case "completed":
       return m.location_scan_status_completed({ name })
     case "partial": {
@@ -363,20 +369,32 @@ export function useLocationActions(rows: LocationRow[] | null): { rowActions: (r
     // A location that is not available is retried by a rescan: only a scan observes its access again (LIB-FR-07).
     const scanLabel = location.availability !== "available" ? m.verb_retry() : row.scan ? m.location_rescan() : m.location_index_now()
     const scanBlocked = isScanning(row) ? m.location_indexing() : null
+    const start = (begin: (id: string) => ReturnType<typeof library.libraryStartScan>) => async () => {
+      const started = await settingsWrite(client, () => begin(location.id))
+      watchStarted(started)
+      return started
+    }
     const items: MenuItem[] = [
       {
         id: "rescan",
         label: scanLabel,
         icon: row.scan ? RotateCw : Play,
         unavailable: scanBlocked ? { action: scanLabel, reason: scanBlocked, blockers: [] } : undefined,
-        run: async () => {
-          const started = await settingsWrite(client, () => library.libraryStartScan(location.id))
-          watchStarted(started)
-          return started
-        },
+        run: start(library.libraryStartScan),
       },
-      { id: "rename", label: m.equipment_rename(), opensDialog: true, run: () => setDialog({ kind: "rename", locationId: location.id }) },
     ]
+    // Reads every frame holding a bound digest in full, so only a location that can be read offers it.
+    if (location.availability === "available") {
+      const label = m.location_verify_content()
+      items.push({
+        id: "verify-content",
+        label,
+        icon: ShieldCheck,
+        unavailable: scanBlocked ? { action: label, reason: scanBlocked, blockers: [] } : undefined,
+        run: start(library.libraryStartContentVerifyScan),
+      })
+    }
+    items.push({ id: "rename", label: m.equipment_rename(), opensDialog: true, run: () => setDialog({ kind: "rename", locationId: location.id }) })
     if (location.availability !== "available" && location.availability !== "identity_conflict") {
       // Unreadable: Grant access re-picks the folder, so the OS grants access to it again; the library restores it only when its volume and folder still match.
       const label = location.availability === "unreadable" ? m.verb_grant_access() : m.location_choose_folder_again()

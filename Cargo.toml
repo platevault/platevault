@@ -28,6 +28,7 @@ members = [
   "crates/fs/dir-handle-windows",
   "crates/fs/executor",
   "crates/fs/file-handle-linux",
+  "crates/fs/holders-windows",
   "crates/fs/inventory",
   "crates/fs/noreplace-windows",
   "crates/fs/pathsafe",
