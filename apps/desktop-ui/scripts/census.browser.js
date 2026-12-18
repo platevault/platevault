@@ -4,7 +4,7 @@
 /**
  * Rendered census over `#main`, run by scripts/census.mjs after route load.
  * The per-route policy is scripts/census-budget-baseline.json.
- * It reads React dev fibers for Button roles and DataTable ownership, so evaluate
+ * It reads React dev fibers for Button roles and the owner names in rawBy and handRolledBy, so evaluate
  * this in the page's main world by injecting a script element.
  *
  * Columns (budgets in §4 and §7.4):
@@ -57,8 +57,8 @@ window.__censusResult = (() => {
   const headerActions = header ? [...header.querySelectorAll("[data-slot=button]")].filter(visible).map((el) => `${text(el)} (${role(el)})`) : []
 
   const tables = [...main.querySelectorAll("table")].filter(visible)
-  // DataTable ownership comes only from the React fiber tree, so markup cannot claim it.
-  const dataTables = tables.filter((t) => componentAbove(t, "DataTable"))
+  // DataTable ownership is the data-datatable mark its table carries, so a minified build counts the same as dev.
+  const dataTables = tables.filter((t) => t.hasAttribute("data-datatable"))
   const rawTables = tables.filter((t) => !dataTables.includes(t))
   const headerCells = [...main.querySelectorAll("thead th")].filter((th) => visible(th) && th.innerText.trim())
   const dataHeaders = headerCells.filter((th) => !th.hasAttribute("data-column-kind") || th.dataset.columnKind === "data")

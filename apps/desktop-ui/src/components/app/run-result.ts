@@ -77,6 +77,11 @@ const LIBRARY_FAILURE: Record<LibraryErrorCode, (m: Messages) => string> = {
   own_copy: (m) => m.action_failure_own_copy(),
 }
 
+/** A recorded reason in the reader's language when it is a library error code (an Activity refusal's `reasons`); null for any other text. */
+export function libraryCodeMessage(m: Messages, reason: string): string | null {
+  return Object.hasOwn(LIBRARY_FAILURE, reason) ? LIBRARY_FAILURE[reason as LibraryErrorCode](m) : null
+}
+
 const recorded = new WeakSet<object>()
 
 /** Logs a library failure's code once per failure object, however often a view words it. A transport failure's detail is not logged here. */

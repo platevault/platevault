@@ -1272,6 +1272,40 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
+    "offers the same single-key shortcuts tip in Appearance and in Help",
+    async () => {
+      serve()
+      for (const path of ["/settings/appearance", "/settings/help"]) {
+        renderAt(path)
+        await screen.findByRole("switch", { name: m.shortcuts_single_key() })
+        expect(screen.getByRole("note", { name: new RegExp(m.settings_tip_single_key().slice(0, 20)) })).toBeInTheDocument()
+        cleanup()
+      }
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers the policy tips on the summary rows before Edit opens",
+    async () => {
+      serve()
+      const cases: [string, string[]][] = [
+        ["/settings/targets", [m.settings_lookup_online_tip(), m.settings_lookup_provider_tip()]],
+        ["/settings/locations", [m.settings_low_space_tip()]],
+        ["/settings/matching", [m.moon_limits_tip()]],
+      ]
+      for (const [path, tips] of cases) {
+        renderAt(path)
+        for (const tip of tips) {
+          await waitFor(() => expect(screen.getAllByRole("note").some((note) => note.getAttribute("aria-label")?.includes(tip))).toBe(true))
+        }
+        cleanup()
+      }
+    },
+    TEST_MS,
+  )
+
+  it(
     "turns single-key shortcuts off in Appearance, and Restore defaults turns them on again (LIB-AC-45)",
     async () => {
       serve()
