@@ -34,6 +34,7 @@ const item = (excluded: boolean): ImportItem_Serialize => ({
   targetId: null,
   calibrationChoice: [],
   repinOptIns: [],
+  answerRefusals: [],
   cameraChoice: null,
   camera: null,
   omitted: [],

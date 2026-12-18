@@ -30,7 +30,9 @@
 //! the user can merge or re-split them before the import starts.
 
 mod answers;
-pub use answers::{derive, AnswerAction, AnswerFacts, AnswerState, AnswerStatus, SessionAnswer};
+pub use answers::{
+    derive, derive_all, AnswerAction, AnswerFacts, AnswerState, AnswerStatus, SessionAnswer,
+};
 mod calibration;
 pub mod devices;
 mod review;
@@ -859,17 +861,14 @@ impl Library {
         if record.state != ImportState::Running {
             return;
         }
-        // An import holding a review answer it has not applied is never
-        // settled short: it waits for Retry as it is, so the answer still
-        // applies (LIB-FR-24).
+        // An import holding a review answer a transient fault left unwritten
+        // is never settled short: it waits for Retry as it is, so the answer
+        // still applies (LIB-FR-24). A refused answer holds nothing.
         let outstanding = match self.import_answer_statuses(id).await {
             Ok(statuses) => statuses.iter().any(answers::AnswerStatus::outstanding),
-            Err(_) => record.answers.iter().any(|answer| {
-                matches!(
-                    &answer.answer,
-                    ImportAnswer::Calibration { given: Some(_), .. }
-                        | ImportAnswer::Repin { given: Some(_), .. }
-                )
+            // Unreadable: a fault, so any answer standing on an item holds.
+            Err(_) => record.items.iter().any(|item| {
+                !item.item.calibration_choice.is_empty() || !item.item.repin_opt_ins.is_empty()
             }),
         };
         if outstanding {
@@ -1951,6 +1950,8 @@ impl Library {
                 let _ = self.pause(record.id, check).await;
             }
         }
+        // Answers other imports left deferred or due settle now too.
+        self.settle_answers(None, check).await;
     }
 
     async fn queue(
@@ -2127,7 +2128,7 @@ impl Library {
         // Then what the user answered in review, each answer as derive reads
         // it from the answers and the catalog now (LIB-FR-24). An answer
         // still outstanding keeps the import from settling.
-        let outstanding = self.settle_answers(id, check).await;
+        let outstanding = self.settle_answers(Some(id), check).await;
         Ok(waiting || outstanding)
     }
 
@@ -2798,6 +2799,7 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
             target_choice: None,
             calibration_choice: Vec::new(),
             repin_opt_ins: Vec::new(),
+            answer_refusals: Vec::new(),
             camera_choice: None,
             camera: None,
             target_id: None,

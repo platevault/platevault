@@ -350,6 +350,7 @@ macro_rules! library_commands {
             crate::commands::import::import_set_split_limits,
             crate::commands::import::import_choose_target,
             crate::commands::import::import_choose_calibration,
+            crate::commands::import::import_retry_answer,
             crate::commands::import::import_choose_repin,
             crate::commands::import::import_choose_camera,
             // removable import devices (071 STO-IMP-FR-10)

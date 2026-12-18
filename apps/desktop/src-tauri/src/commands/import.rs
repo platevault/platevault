@@ -262,6 +262,23 @@ pub async fn import_choose_calibration(
         .map_err(fail(Some(id)))
 }
 
+/// Retry answer `answer_seq` of import `id` alone: a review answer the
+/// catalog refused to write on a session (LIB-FR-24). A refusal again stays
+/// on the answer.
+///
+/// # Errors
+/// `NotFound` for an unknown import or answer; `PersistenceFailure` for a
+/// transient fault writing it.
+#[tauri::command]
+#[specta::specta]
+pub async fn import_retry_answer(
+    library: State<'_, Arc<Library>>,
+    id: Uuid,
+    answer_seq: u64,
+) -> Reply<ImportOperation> {
+    library.retry_import_answer(id, answer_seq).await.map_err(fail(Some(id)))
+}
+
 /// Tick or untick one library session to repin to the raw set that
 /// calibration item `seq` belongs to (LIB-FR-25, LIB-FR-29).
 ///

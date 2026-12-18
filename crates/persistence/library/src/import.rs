@@ -9,16 +9,16 @@
 //! approves exactly the items the user saw. Once started, the import's runner
 //! records each item's phase and storage journal item as its transfer advances.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use platevault_model::{
     camera_choice_state, camera_question, CameraChoiceState, CaptureMetadata, EntryEvidence,
-    ExpectedSession, FileIdentity, ImportAnswer, ImportAnswerRecord, ImportBlock,
-    ImportCameraQuestion, ImportChoice, ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase,
-    ImportItemRecord, ImportMode, ImportRecord, ImportRig, ImportState, ImportTargetChoice,
-    IssueKind, ItemReason, LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
-    ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SourceEpoch,
-    SplitLimits, StorageRef, UnknownFilter,
+    ExpectedSession, FileIdentity, ImportAnswer, ImportAnswerOutcome, ImportAnswerRecord,
+    ImportAnswerRefusal, ImportBlock, ImportCameraQuestion, ImportChoice, ImportDraft,
+    ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportMode, ImportRecord,
+    ImportRig, ImportState, ImportTargetChoice, IssueKind, ItemReason, LibraryError, LocationRole,
+    NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, ReasonCode, Revision,
+    SavedSource, SettleObservation, SourceEpoch, SplitLimits, StorageRef, UnknownFilter,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -703,21 +703,31 @@ impl Catalog {
         written
     }
 
-    /// Record that answer `answer_seq` was applied to `session_id`. Once
-    /// recorded it is never applied there again.
+    /// Record what became of answer `answer_seq` on `session_id`. Each
+    /// outcome is recorded once; an applied answer is never applied there
+    /// again.
     ///
     /// # Errors
     /// `PersistenceFailure` when the write fails.
-    pub async fn record_answer_applied(&self, answer_seq: u64, session_id: Uuid) -> Result<()> {
+    pub async fn record_answer_outcome(
+        &self,
+        answer_seq: u64,
+        session_id: Uuid,
+        outcome: ImportAnswerOutcome,
+        detail: Option<&str>,
+    ) -> Result<()> {
         let seq = i64::try_from(answer_seq)
             .map_err(|_| LibraryError::InvalidInput(format!("answer {answer_seq}")))?;
         write_txn!(self, |conn| {
             sqlx::query(
-                "INSERT OR IGNORE INTO import_answers_applied (answer_seq, session_id, applied_at) \
-                 VALUES (?1, ?2, ?3)",
+                "INSERT OR IGNORE INTO import_answer_outcomes \
+                 (answer_seq, session_id, outcome, detail, recorded_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
             )
             .bind(seq)
             .bind(session_id.to_string())
+            .bind(outcome.as_str())
+            .bind(detail)
             .bind(now()?)
             .execute(&mut *conn)
             .await?;
@@ -725,31 +735,89 @@ impl Catalog {
         Ok(())
     }
 
-    /// The (answer, session) pairs of import `id` already applied.
+    /// What became of each answer of import `id` on each session: (answer
+    /// seq, session) to its outcomes, each with its detail.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog.
-    pub async fn answers_applied(
+    pub async fn answer_outcomes(
         &self,
         id: Uuid,
-    ) -> Result<std::collections::BTreeSet<(u64, Uuid)>> {
+    ) -> Result<BTreeMap<(u64, Uuid), BTreeMap<ImportAnswerOutcome, Option<String>>>> {
         let mut conn = self.reader().await?;
         let rows = sqlx::query(
-            "SELECT p.answer_seq, p.session_id FROM import_answers_applied p \
+            "SELECT p.answer_seq, p.session_id, p.outcome, p.detail \
+             FROM import_answer_outcomes p \
              JOIN import_answers a ON a.seq = p.answer_seq WHERE a.op_id = ?1",
         )
         .bind(id.to_string())
         .fetch_all(&mut *conn)
         .await?;
+        let mut outcomes: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+        for row in &rows {
+            let seq: i64 = row.try_get("answer_seq")?;
+            let seq = u64::try_from(seq)
+                .map_err(|_| LibraryError::PersistenceFailure(format!("corrupt answer {seq}")))?;
+            let session = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+            let text: String = row.try_get("outcome")?;
+            let outcome = ImportAnswerOutcome::parse(&text).ok_or_else(|| {
+                LibraryError::PersistenceFailure(format!("corrupt answer outcome {text}"))
+            })?;
+            outcomes
+                .entry((seq, session))
+                .or_default()
+                .insert(outcome, row.try_get::<Option<String>, _>("detail")?);
+        }
+        Ok(outcomes)
+    }
+
+    /// Every answer, of any import, applied on library session `session_id`.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn answers_applied_on(&self, session_id: Uuid) -> Result<Vec<ImportAnswerRecord>> {
+        let mut conn = self.reader().await?;
+        let rows = sqlx::query(
+            "SELECT a.seq, a.items, a.answer FROM import_answer_outcomes p \
+             JOIN import_answers a ON a.seq = p.answer_seq \
+             WHERE p.session_id = ?1 AND p.outcome = 'applied' ORDER BY a.seq",
+        )
+        .bind(session_id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
         rows.iter()
             .map(|row| {
-                let seq: i64 = row.try_get("answer_seq")?;
-                let seq = u64::try_from(seq).map_err(|_| {
-                    LibraryError::PersistenceFailure(format!("corrupt answer {seq}"))
-                })?;
-                Ok((seq, parse_uuid(&row.try_get::<String, _>("session_id")?)?))
+                let seq: i64 = row.try_get("seq")?;
+                Ok(ImportAnswerRecord {
+                    seq: u64::try_from(seq).map_err(|_| {
+                        LibraryError::PersistenceFailure(format!("corrupt answer {seq}"))
+                    })?,
+                    items: from_json(&row.try_get::<String, _>("items")?)?,
+                    answer: from_json(&row.try_get::<String, _>("answer")?)?,
+                })
             })
             .collect()
+    }
+
+    /// The imports whose answers can still need a write: those still open
+    /// (previewed, running or interrupted), and those holding an answer with
+    /// no outcome yet.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn imports_with_open_answers(&self) -> Result<Vec<Uuid>> {
+        let mut conn = self.reader().await?;
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT a.op_id FROM import_answers a \
+             JOIN import_operations o ON o.id = a.op_id \
+             WHERE o.state IN ('previewed', 'running', 'interrupted') \
+                OR NOT EXISTS (SELECT 1 FROM import_answer_outcomes p \
+                               WHERE p.answer_seq = a.seq) \
+             ORDER BY a.op_id",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        ids.iter().map(|id| parse_uuid(id)).collect()
     }
 
     /// The current sessions holding any of these frames, as a Target
@@ -840,6 +908,34 @@ async fn read_answers(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<Impor
                 })?,
                 items: from_json(&row.try_get::<String, _>("items")?)?,
                 answer: from_json(&row.try_get::<String, _>("answer")?)?,
+            })
+        })
+        .collect()
+}
+
+/// The answers of import `id` refused on a session and not applied there
+/// since.
+async fn read_refusals(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<ImportAnswerRefusal>> {
+    let rows = sqlx::query(
+        "SELECT p.answer_seq, p.session_id, p.detail FROM import_answer_outcomes p \
+         JOIN import_answers a ON a.seq = p.answer_seq \
+         WHERE a.op_id = ?1 AND p.outcome = 'refused' AND NOT EXISTS ( \
+             SELECT 1 FROM import_answer_outcomes q WHERE q.answer_seq = p.answer_seq \
+                 AND q.session_id = p.session_id AND q.outcome = 'applied') \
+         ORDER BY p.answer_seq, p.session_id",
+    )
+    .bind(id.to_string())
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let seq: i64 = row.try_get("answer_seq")?;
+            Ok(ImportAnswerRefusal {
+                answer_seq: u64::try_from(seq).map_err(|_| {
+                    LibraryError::PersistenceFailure(format!("corrupt answer {seq}"))
+                })?,
+                session_id: parse_uuid(&row.try_get::<String, _>("session_id")?)?,
+                reason: row.try_get::<Option<String>, _>("detail")?.unwrap_or_default(),
             })
         })
         .collect()
@@ -1185,9 +1281,16 @@ where
     .fetch_all(&mut *conn)
     .await?;
     let answers = read_answers(conn, id).await?;
+    let refusals = read_refusals(conn, id).await?;
     let mut items: Vec<ImportItemRecord> = rows.iter().map(item_from_row).collect::<Result<_>>()?;
     for item in &mut items {
         answered(&mut item.item, &answers);
+        item.item.answer_refusals = answers
+            .iter()
+            .filter(|answer| answer.items.contains(&item.item.seq))
+            .flat_map(|answer| refusals.iter().filter(move |r| r.answer_seq == answer.seq))
+            .cloned()
+            .collect();
     }
     Ok(ImportRecord {
         id,
@@ -1259,6 +1362,7 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
             target_choice: detail.target_choice,
             calibration_choice: Vec::new(),
             repin_opt_ins: Vec::new(),
+            answer_refusals: Vec::new(),
             target_id: detail.target_id,
             camera_choice: detail.camera_choice,
             camera: detail.camera,

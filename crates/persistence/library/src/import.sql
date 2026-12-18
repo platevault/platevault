@@ -147,38 +147,48 @@ BEGIN
     SELECT RAISE(ABORT, 'import answers are append-only');
 END;
 
--- Each answer applied to a library session, by the answer's seq: applying
--- it again changes nothing. Appended and never changed or removed.
-CREATE TABLE IF NOT EXISTS import_answers_applied (
+-- What became of each answer on each library session, by the answer's seq:
+-- applied (written, or already so), superseded (a later answer or a change
+-- since review decides the session) or refused (the catalog refused the
+-- write for what it is; `detail` says why). A Retry of a refused answer
+-- that then applies adds its applied row. Appended and never changed or
+-- removed.
+CREATE TABLE IF NOT EXISTS import_answer_outcomes (
     answer_seq INTEGER NOT NULL REFERENCES import_answers (seq),
     session_id TEXT NOT NULL,
-    applied_at TEXT NOT NULL,
-    PRIMARY KEY (answer_seq, session_id)
+    outcome TEXT NOT NULL CHECK (outcome IN ('applied', 'superseded', 'refused')),
+    detail TEXT,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (answer_seq, session_id, outcome)
 ) STRICT;
 
-CREATE TRIGGER IF NOT EXISTS import_answers_applied_never_changed
-BEFORE UPDATE ON import_answers_applied
+CREATE TRIGGER IF NOT EXISTS import_answer_outcomes_never_changed
+BEFORE UPDATE ON import_answer_outcomes
 BEGIN
-    SELECT RAISE(ABORT, 'applied import answers are append-only');
+    SELECT RAISE(ABORT, 'import answer outcomes are append-only');
 END;
 
-CREATE TRIGGER IF NOT EXISTS import_answers_applied_never_removed
-BEFORE DELETE ON import_answers_applied
+CREATE TRIGGER IF NOT EXISTS import_answer_outcomes_never_removed
+BEFORE DELETE ON import_answer_outcomes
 BEGIN
-    SELECT RAISE(ABORT, 'applied import answers are append-only');
+    SELECT RAISE(ABORT, 'import answer outcomes are append-only');
 END;
 
 -- A catalog written before the answers table kept each light's answers in
--- its item detail: copy each one in once, as an answer about that item. An
--- item already indexed had its answers applied then, so only answers of
--- items still to index are copied: none is applied twice.
+-- its item detail: copy each one in once, as an answer about that item.
+-- Copied: the answers of items still to index, and those an indexed item
+-- still held as pending (`answersPending`) when its run stopped. The
+-- answers of an item indexed and applied are not copied: none is applied
+-- twice.
 INSERT INTO import_answers (op_id, items, answer, recorded_at)
     SELECT i.op_id, json_array(i.seq),
         json_object('type', 'calibration', 'kind', json_extract(c.value, '$.kind'),
             'given', json(c.value)),
         'before answers were kept'
     FROM import_items i, json_each(i.detail, '$.calibrationChoice') c
-    WHERE json_extract(i.detail, '$.indexed') = 0 AND NOT EXISTS (
+    WHERE (json_extract(i.detail, '$.indexed') = 0
+            OR json_extract(i.detail, '$.answersPending') = 1)
+        AND NOT EXISTS (
         SELECT 1 FROM import_answers a WHERE a.op_id = i.op_id
             AND a.items = json_array(i.seq)
             AND a.answer = json_object('type', 'calibration',
@@ -190,7 +200,9 @@ INSERT INTO import_answers (op_id, items, answer, recorded_at)
             'given', json(r.value)),
         'before answers were kept'
     FROM import_items i, json_each(i.detail, '$.repinOptIns') r
-    WHERE json_extract(i.detail, '$.indexed') = 0 AND NOT EXISTS (
+    WHERE (json_extract(i.detail, '$.indexed') = 0
+            OR json_extract(i.detail, '$.answersPending') = 1)
+        AND NOT EXISTS (
         SELECT 1 FROM import_answers a WHERE a.op_id = i.op_id
             AND a.items = json_array(i.seq)
             AND a.answer = json_object('type', 'repin',

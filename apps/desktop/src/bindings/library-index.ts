@@ -1920,6 +1920,16 @@ export const commands = {
 	captured?: string | null,
 } | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_calibration", { id, expectedRevision, seq, kind, choice, shown })),
 	/**
+	 *  Retry answer `answer_seq` of import `id` alone: a review answer the
+	 *  catalog refused to write on a session (LIB-FR-24). A refusal again stays
+	 *  on the answer.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown import or answer; `PersistenceFailure` for a
+	 *  transient fault writing it.
+	 */
+	importRetryAnswer: (id: string, answerSeq: number) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_retry_answer", { id, answerSeq })),
+	/**
 	 *  Tick or untick one library session to repin to the raw set that
 	 *  calibration item `seq` belongs to (LIB-FR-25, LIB-FR-29).
 	 * 
@@ -6585,6 +6595,17 @@ export type ImgTimeZeroReason =
 /**  The night is never dark enough, or not for long enough. */
 "darkness";
 
+/**
+ *  A review answer the catalog refused to write on a library session: the
+ *  import settled, and Retry of this answer alone tries it again.
+ */
+export type ImportAnswerRefusal = {
+	/**  The answer, by its seq. */
+	answerSeq: number,
+	sessionId: string,
+	reason: string,
+};
+
 /**  The asset evidence an attached row was reviewed against. */
 export type ImportBasis = ImportBasis_Serialize | ImportBasis_Deserialize;
 
@@ -6848,6 +6869,8 @@ export type ImportItem_Deserialize = {
 	 *  (LIB-FR-25, LIB-FR-29), each with the state the user reviewed.
 	 */
 	repinOptIns?: ImportRepinOptIn_Deserialize[],
+	/**  The answers about this item the catalog refused to write. */
+	answerRefusals?: ImportAnswerRefusal[],
 	/**
 	 *  The Target the light's session files under, as its route named
 	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.
@@ -6932,6 +6955,8 @@ export type ImportItem_Serialize = {
 	 *  (LIB-FR-25, LIB-FR-29), each with the state the user reviewed.
 	 */
 	repinOptIns: ImportRepinOptIn_Serialize[],
+	/**  The answers about this item the catalog refused to write. */
+	answerRefusals: ImportAnswerRefusal[],
 	/**
 	 *  The Target the light's session files under, as its route named
 	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.

@@ -5173,13 +5173,23 @@ async fn a_refused_confirmation_write_leaves_the_answer_to_retry() {
         .await
         .unwrap();
     raw.close().await;
+    // The refusal is a settled outcome: the import settles, and Retry of
+    // the answer applies it (r12 ruling 3).
     for _ in 0..2 {
-        recovered.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+        let state = recovered.import_operation(import).await.unwrap().state;
+        if state == ImportState::Interrupted {
+            recovered.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+        }
     }
+    let settled = recovered.import_operation(import).await.unwrap();
+    assert_eq!(settled.state, ImportState::Settled);
+    let refusal = item(&settled, "ha_001.fits").answer_refusals.clone();
+    assert_eq!(refusal.len(), 1, "{refusal:?}");
+    recovered.retry_import_answer(import, refusal[0].answer_seq).await.unwrap();
     let flat = light_flat(&recovered).await;
     assert!(
         matches!(flat, PinState::Pinned { origin: PinOrigin::Confirmed, .. }),
-        "the refused confirmation applies on Retry: {flat:?}"
+        "the refused confirmation applies on its Retry: {flat:?}"
     );
 }
 
@@ -5277,6 +5287,8 @@ async fn outcome(library: &Library, import: Uuid, f1: Uuid) -> Outcome {
                     AnswerState::InPlace => "in place".to_owned(),
                     AnswerState::Superseded => "superseded".to_owned(),
                     AnswerState::Waiting => "waiting".to_owned(),
+                    AnswerState::Deferred => "deferred".to_owned(),
+                    AnswerState::Refused => "refused".to_owned(),
                     AnswerState::Due(AnswerAction::Confirm { kind }) => format!("confirm {kind:?}"),
                     AnswerState::Due(AnswerAction::Decline { kind }) => format!("decline {kind:?}"),
                     AnswerState::Due(AnswerAction::Repin { kind, .. }) => format!("repin {kind:?}"),
@@ -5562,4 +5574,297 @@ async fn an_answer_kept_in_item_detail_is_copied_in_once() {
         let item = record.items.iter().find(|item| item.item.seq == seq).unwrap();
         assert_eq!(item.item.calibration_choice, std::slice::from_ref(&legacy), "open {open}");
     }
+}
+
+// ── #2407 r11 review findings (on f983cb0fb's APIs, so they run there too) ──
+
+/// A standing light session, then a Move of two lights a 1′ review limit
+/// splits but the standing session's 5′ rejoins: No flats on the first,
+/// Later on the second. With `pause`, the share drops once the first source
+/// is in the Trash, comes back, and the import is retried. Returns the flat
+/// decision of the one session the four frames form.
+#[cfg(unix)]
+async fn no_then_later_rejoining_one_session(pause: bool) -> PinState {
+    let fixture = Fixture::new().await;
+    let first = card_with(&fixture, "dusk", &[Pointed::at(0), Pointed::at(1)]);
+    let preview = preview_of(&fixture, &first).await;
+    fixture.run(&preview, ImportMode::Copy, &fixture.trash()).await;
+    let card = card_with(&fixture, "late", &[Pointed::at(10), Pointed::at(11).offset(2.0)]);
+    let preview = preview_of(&fixture, &card).await;
+    let narrow = fixture
+        .library
+        .set_import_split_limits(preview.id, preview.revision, Some(limits(1.0, 3.0)))
+        .await
+        .unwrap();
+    assert_eq!(sizes(&narrow.sessions), [1, 1], "review splits them");
+    let library = &fixture.library;
+    let (first_seq, second_seq) = (narrow.sessions[0].items[0], narrow.sessions[1].items[0]);
+    let (first_seq, second_seq) = (first_seq.min(second_seq), first_seq.max(second_seq));
+    let no = library
+        .choose_import_calibration(
+            narrow.id,
+            narrow.revision,
+            first_seq,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::No),
+            None,
+        )
+        .await
+        .unwrap();
+    let later = library
+        .choose_import_calibration(
+            no.id,
+            no.revision,
+            second_seq,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::Later),
+            None,
+        )
+        .await
+        .unwrap();
+    let away = card.with_file_name("late (unmounted)");
+    let mut trash = FakeTrash::new(&fixture.temp.path().join("bin"));
+    if pause {
+        let (card, away) = (card.clone(), away.clone());
+        let dropped = AtomicBool::new(false);
+        trash.after_move = Some(Box::new(move |_| {
+            if !dropped.swap(true, Ordering::AcqRel) {
+                fs::rename(&card, &away).unwrap();
+            }
+        }));
+    }
+    let trash = Arc::new(trash);
+    let ran = fixture.run(&later, ImportMode::Move, &trash).await;
+    if pause {
+        assert_eq!(ran.state, ImportState::Interrupted, "the share dropped");
+        fs::rename(&away, &card).unwrap();
+        let retried = library.run_import(ran.id, as_dyn(&trash)).await.unwrap();
+        assert_eq!(retried.state, ImportState::Settled);
+    } else {
+        assert_eq!(ran.state, ImportState::Settled);
+    }
+    let sessions = light_sessions(&fixture).await;
+    assert_eq!(sessions.len(), 1, "the four frames form one session");
+    assert_eq!(sessions[0].asset_ids.len(), 4);
+    light_flat(library).await
+}
+
+/// r11 review finding 1: the latest answer decides, so a pause between the
+/// two lights leaves the session as the Move with no pause does.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_pause_between_a_no_and_a_later_answer_changes_nothing() {
+    let whole = Box::pin(no_then_later_rejoining_one_session(false)).await;
+    assert_eq!(whole, PinState::Unresolved, "Later, the latest answer, decides");
+    let paused = Box::pin(no_then_later_rejoining_one_session(true)).await;
+    assert_eq!(paused, whole, "the pause changes nothing");
+}
+
+/// r11 review finding 2: a catalog an r10 process left stopped right after
+/// indexing an accepted flat, its answer still pending in the item detail
+/// (r10 kept no answers table), keeps that Accept: upgrade copies it in
+/// once and recovery applies it.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_answer_an_r10_run_left_pending_after_indexing_is_kept() {
+    // The step after indexing was recorded, from a run that never stops.
+    let (fixture, import) = started_with_accepted_flat(true).await;
+    let ran = fixture
+        .library
+        .run_import_checked(import, as_dyn(&fixture.trash()), regression_check(0))
+        .await
+        .unwrap();
+    assert_eq!(ran.state, ImportState::Settled);
+    let indexed = 1 + regression_steps().iter().position(|step| step == "indexed").unwrap();
+
+    let (fixture, import) = started_with_accepted_flat(true).await;
+    let shown = fixture.library.import_operation(import).await.unwrap();
+    let light = item(&shown, "ha_001.fits");
+    let (seq, choice) = (light.seq, light.calibration_choice.clone());
+    assert_eq!(choice.len(), 1, "the Accept");
+    stopped_run(&fixture, import, regression_check(indexed)).await;
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    // The catalog as r10 left it: no answers table; the answer in the
+    // item's detail, marked pending.
+    let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", catalog.display())).await.unwrap();
+    sqlx::raw_sql(
+        "DROP TRIGGER IF EXISTS import_answer_outcomes_never_changed; \
+         DROP TRIGGER IF EXISTS import_answer_outcomes_never_removed; \
+         DROP TRIGGER IF EXISTS import_answers_applied_never_changed; \
+         DROP TRIGGER IF EXISTS import_answers_applied_never_removed; \
+         DROP TRIGGER IF EXISTS import_answers_never_changed; \
+         DROP TRIGGER IF EXISTS import_answers_never_removed; \
+         DROP TABLE IF EXISTS import_answer_outcomes; \
+         DROP TABLE IF EXISTS import_answers_applied; \
+         DROP TABLE import_answers;",
+    )
+    .execute(&raw)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE import_items SET detail = json_set(detail, '$.calibrationChoice', json(?1), \
+         '$.answersPending', json('true')) WHERE op_id = ?2 AND seq = ?3",
+    )
+    .bind(serde_json::to_string(&choice).unwrap())
+    .bind(import.to_string())
+    .bind(i64::from(seq))
+    .execute(&raw)
+    .await
+    .unwrap();
+    let (state, indexed): (String, bool) = sqlx::query_as(
+        "SELECT o.state, json_extract(i.detail, '$.indexed') FROM import_operations o \
+         JOIN import_items i ON i.op_id = o.id WHERE o.id = ?1 AND i.seq = ?2",
+    )
+    .bind(import.to_string())
+    .bind(i64::from(seq))
+    .fetch_one(&raw)
+    .await
+    .unwrap();
+    assert_eq!((state.as_str(), indexed), ("running", true), "the r10 boundary");
+    raw.close().await;
+
+    let upgraded = Library::open(&catalog, None).await.unwrap();
+    for _ in 0..2 {
+        upgraded.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+    }
+    let settled = upgraded.import_operation(import).await.unwrap();
+    assert_eq!(settled.state, ImportState::Settled);
+    let flat = light_flat(&upgraded).await;
+    assert!(
+        matches!(flat, PinState::Pinned { origin: PinOrigin::Confirmed, .. }),
+        "the pending Accept stands: {flat:?}"
+    );
+    drop(upgraded);
+    for open in 0..2 {
+        let reopened = Library::open(&catalog, None).await.unwrap();
+        let record = reopened.catalog().import_record(import).await.unwrap();
+        assert_eq!(record.answers.len(), 1, "open {open}: copied in once");
+    }
+}
+
+/// Refuse every pinned calibration write in the catalog, as a write the
+/// catalog refuses for what it is.
+#[cfg(unix)]
+async fn refuse_pins(catalog: &Path) -> sqlx::SqlitePool {
+    let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", catalog.display())).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TRIGGER refuse_pinned_insert BEFORE INSERT ON session_calibration_kinds \
+         WHEN NEW.state = 'pinned' BEGIN SELECT RAISE(ABORT, 'refused'); END; \
+         CREATE TRIGGER refuse_pinned_update BEFORE UPDATE ON session_calibration_kinds \
+         WHEN NEW.state = 'pinned' BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .execute(&raw)
+    .await
+    .unwrap();
+    raw
+}
+
+/// r11 review finding 1, across imports: two started imports bring lights
+/// that rejoin one standing session, No in the older answer and Later in the
+/// newer. Whichever runs first, the latest answer decides.
+#[cfg(unix)]
+async fn two_started_imports_answering_one_session(newer_first: bool) -> PinState {
+    let fixture = Fixture::new().await;
+    let dusk = card_with(&fixture, "dusk", &[Pointed::at(0), Pointed::at(1)]);
+    let preview = preview_of(&fixture, &dusk).await;
+    fixture.run(&preview, ImportMode::Copy, &fixture.trash()).await;
+    let library = &fixture.library;
+    let mut started = Vec::new();
+    for (name, minute, choice) in
+        [("older", 10, ImportCalibrationChoice::No), ("newer", 12, ImportCalibrationChoice::Later)]
+    {
+        let card = card_with(&fixture, name, &[Pointed::at(minute)]);
+        let preview = preview_of(&fixture, &card).await;
+        let answered = library
+            .choose_import_calibration(
+                preview.id,
+                preview.revision,
+                preview.sessions[0].items[0],
+                InputKind::Flat,
+                Some(choice),
+                None,
+            )
+            .await
+            .unwrap();
+        let run = library.start_import(answered.id, answered.revision, ImportMode::Copy);
+        started.push(run.await.unwrap().id);
+    }
+    if newer_first {
+        started.reverse();
+    }
+    for import in started {
+        let ran = library.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+        assert_eq!(ran.state, ImportState::Settled, "a deferred answer holds nothing");
+    }
+    let sessions = light_sessions(&fixture).await;
+    assert_eq!(sessions.len(), 1, "the four frames form one session");
+    light_flat(library).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_order_two_started_imports_run_in_changes_nothing() {
+    let older_first = two_started_imports_answering_one_session(false).await;
+    assert_eq!(older_first, PinState::Unresolved, "Later, the latest answer, decides");
+    assert_eq!(two_started_imports_answering_one_session(true).await, older_first);
+}
+
+/// r11 review finding 3: a calibration write the catalog keeps refusing is
+/// a settled outcome: every file indexed, the import settles (LIB-FR-24,
+/// "Import never waits for calibration"), through any Retry.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_calibration_write_never_holds_the_import() {
+    let (fixture, import) = started_with_accepted_flat(true).await;
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let raw = refuse_pins(&catalog).await;
+    let ran = fixture.library.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+    assert!(ran.items.iter().all(|item| item.indexed || item.excluded), "every file is in");
+    let mut state = ran.state;
+    for _ in 0..3 {
+        if state != ImportState::Interrupted {
+            break;
+        }
+        state = fixture.library.run_import(import, as_dyn(&fixture.trash())).await.unwrap().state;
+    }
+    assert_eq!(state, ImportState::Settled, "the refusal does not hold the import");
+    assert!(
+        !matches!(light_flat(&fixture.library).await, PinState::Pinned { .. }),
+        "the premise: the write was refused"
+    );
+    raw.close().await;
+}
+
+/// r12 ruling 3: the refusal shows on its answer, recorded once; Retry of
+/// that answer alone, once the catalog takes the write, applies it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_answer_shows_on_it_and_its_retry_applies_it() {
+    let (fixture, import) = started_with_accepted_flat(true).await;
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let raw = refuse_pins(&catalog).await;
+    let ran = fixture.library.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(ran.state, ImportState::Settled);
+    let refusals = item(&ran, "ha_001.fits").answer_refusals.clone();
+    assert_eq!(refusals.len(), 1, "the refusal shows on its answer: {refusals:?}");
+    assert!(refusals[0].reason.contains("refused"), "{refusals:?}");
+    // Refused again: still one refusal, still settled.
+    let again = fixture.library.retry_import_answer(import, refusals[0].answer_seq).await.unwrap();
+    assert_eq!(item(&again, "ha_001.fits").answer_refusals, refusals);
+    assert_eq!(again.state, ImportState::Settled);
+    sqlx::raw_sql("DROP TRIGGER refuse_pinned_insert; DROP TRIGGER refuse_pinned_update;")
+        .execute(&raw)
+        .await
+        .unwrap();
+    raw.close().await;
+    let retried =
+        fixture.library.retry_import_answer(import, refusals[0].answer_seq).await.unwrap();
+    assert!(item(&retried, "ha_001.fits").answer_refusals.is_empty(), "applied now");
+    let flat = light_flat(&fixture.library).await;
+    assert!(
+        matches!(flat, PinState::Pinned { origin: PinOrigin::Confirmed, .. }),
+        "the Retry applies the answer: {flat:?}"
+    );
+    let statuses = fixture.library.import_answer_statuses(import).await.unwrap();
+    assert!(statuses.iter().all(|status| !status.outstanding()));
 }

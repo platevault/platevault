@@ -221,6 +221,9 @@ pub struct ImportItem {
     /// (LIB-FR-25, LIB-FR-29), each with the state the user reviewed.
     #[serde(default)]
     pub repin_opt_ins: Vec<ImportRepinOptIn>,
+    /// The answers about this item the catalog refused to write.
+    #[serde(default)]
+    pub answer_refusals: Vec<ImportAnswerRefusal>,
     /// The Target the light's session files under, as its route named
     /// `{target}` from it; `None` is Unclassified. Never OBJECT.
     #[serde(default)]
@@ -717,6 +720,48 @@ impl ImportAnswer {
             _ => false,
         }
     }
+}
+
+/// What became of one answer on one library session, kept as a durable fact.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ImportAnswerOutcome {
+    /// Written, or the session already read so.
+    Applied,
+    /// A later answer, or a change since review, decides the session.
+    Superseded,
+    /// The catalog refused the write for what it is: a Retry of the answer
+    /// tries it again.
+    Refused,
+}
+
+impl ImportAnswerOutcome {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::Superseded => "superseded",
+            Self::Refused => "refused",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Applied, Self::Superseded, Self::Refused]
+            .into_iter()
+            .find(|outcome| outcome.as_str() == text)
+    }
+}
+
+/// A review answer the catalog refused to write on a library session: the
+/// import settled, and Retry of this answer alone tries it again.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportAnswerRefusal {
+    /// The answer, by its seq.
+    pub answer_seq: u64,
+    pub session_id: Uuid,
+    pub reason: String,
 }
 
 /// A new preview to record.
