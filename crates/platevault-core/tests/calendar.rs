@@ -9,8 +9,8 @@ use std::path::Path;
 
 use platevault_core::calendar::{render_ics, snapshot_digest, write_snapshot};
 use platevault_core::{
-    Band, CalendarSnapshot, Darkness, LibraryError, MoonCriterion, NightMoonLimit, ObservingWindow,
-    PlanCriteria, SiteBasis, WindowKey,
+    Band, CalendarSnapshot, EffectivePlanCriteria, LibraryError, LibraryPlanCriteria,
+    MoonCriterion, NightMoonLimit, ObservingWindow, PlanCriteriaValues, SiteBasis, WindowKey,
 };
 use sha2::{Digest, Sha256};
 use time::macros::{date, datetime};
@@ -58,12 +58,10 @@ fn snapshot() -> CalendarSnapshot {
         time_zone: "Europe/Amsterdam".into(),
         first_night: date!(2026 - 10 - 20),
         last_night: date!(2026 - 11 - 18),
-        criteria: PlanCriteria {
-            min_altitude_deg: 30.0,
-            darkness: Darkness::Astronomical,
-            moon: MoonCriterion::MinSeparation { min_separation_deg: 30.0 },
-            min_duration_minutes: 60,
-        },
+        criteria: EffectivePlanCriteria::library(&LibraryPlanCriteria {
+            criteria: PlanCriteriaValues::SEED,
+            revision: 1,
+        }),
         windows: vec![
             window(target, site, datetime!(2026-10-23 18:22 UTC), 395),
             window(target, site, datetime!(2026-10-24 18:20 UTC), 393),
@@ -144,7 +142,7 @@ fn assert_descriptions(descriptions: &[&str]) {
         ("2026-10-25T19:18:00+01:00", 2),
         ("altitude at least 30 degrees", 0),
         ("astronomical darkness", 0),
-        ("Moon at least 30 degrees away", 0),
+        ("no Moon limit", 0),
         ("at least 60 minutes", 0),
     ];
     for (text, index) in expected {
@@ -186,7 +184,10 @@ fn the_digest_follows_site_revision_criteria_and_selection() {
         ..snapshot.clone()
     };
     let stricter = CalendarSnapshot {
-        criteria: PlanCriteria { min_duration_minutes: 120, ..snapshot.criteria },
+        criteria: EffectivePlanCriteria {
+            values: PlanCriteriaValues { min_duration_minutes: 120, ..snapshot.criteria.values },
+            ..snapshot.criteria
+        },
         ..snapshot.clone()
     };
     let fewer = CalendarSnapshot { windows: snapshot.windows[..2].to_vec(), ..snapshot.clone() };

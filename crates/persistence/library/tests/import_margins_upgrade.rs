@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The framing margins an import started with (spec 064 LIB-FR-24;
-//! astro_plan-c3vln, schema version 38): a version 37 catalog takes the
-//! column, empty, with the same columns a fresh catalog has, and an import
-//! it started reads back with no recorded margins.
+//! astro_plan-c3vln, schema version 40): a catalog at main's version 38
+//! upgrades through 39 (held for #2413) to 40, takes the column, empty, with
+//! the same columns a fresh catalog has, and an import it started reads back
+//! with no recorded margins.
 #![cfg(unix)]
 
 mod support;
@@ -35,11 +36,11 @@ async fn columns(db: &Path) -> Vec<(String, String, i64)> {
 }
 
 #[tokio::test]
-async fn a_version_37_catalog_keeps_its_started_import_without_margins() {
+async fn a_version_38_catalog_keeps_its_started_import_without_margins() {
     let fx = Fixture::new();
     let options = SqliteConnectOptions::new().filename(&fx.db).create_if_missing(true);
     let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
-    sqlx::raw_sql(include_str!("fixtures/catalog_v37.sql")).execute(&mut conn).await.unwrap();
+    sqlx::raw_sql(include_str!("fixtures/catalog_v38.sql")).execute(&mut conn).await.unwrap();
     let identity = FileIdentity {
         volume: VolumeIdentity {
             filesystem: "ext4".into(),
@@ -77,7 +78,7 @@ async fn a_version_37_catalog_keeps_its_started_import_without_margins() {
             .await
             .unwrap();
     conn.close().await.unwrap();
-    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!((version, SCHEMA_VERSION), (40, 40));
 
     let fresh = Fixture::new();
     Catalog::open(&fresh.db).await.unwrap().close().await.unwrap();

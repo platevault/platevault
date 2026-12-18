@@ -772,12 +772,12 @@ where
     Ok(record)
 }
 
-/// Version 37 to 38: each import records the framing margins Start split
+/// Version 39 to 40: each import records the framing margins Start split
 /// it with. An import started earlier keeps none and splits as it did.
 ///
 /// # Errors
 /// The catalog's write errors.
-pub async fn upgrade_from_37(conn: &mut SqliteConnection) -> Result<()> {
+pub async fn upgrade_from_39(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::query("ALTER TABLE import_operations ADD COLUMN started_margins TEXT")
         .execute(&mut *conn)
         .await?;

@@ -45,20 +45,19 @@ async fn default_site(library: &Library, name: &str) -> Uuid {
     let id = site(library, name).await;
     let settings = library.catalog().list_sites().await.unwrap().settings_revision;
     library.set_default_site(Some(id), settings).await.unwrap();
-    library
-        .save_home_criteria(library.home_criteria().await.unwrap().revision, &criteria())
-        .await
-        .unwrap();
+    save_criteria(library, &criteria()).await;
     id
 }
 
-fn criteria() -> PlanCriteria {
-    PlanCriteria {
-        min_altitude_deg: 30.0,
-        darkness: Darkness::Astronomical,
-        moon: MoonCriterion::None,
-        min_duration_minutes: 30,
-    }
+fn criteria() -> PlanCriteriaValues {
+    PlanCriteriaValues { min_duration_minutes: 30, ..PlanCriteriaValues::SEED }
+}
+
+/// Save `criteria` as the library criteria, over their current revision.
+async fn save_criteria(library: &Library, criteria: &PlanCriteriaValues) {
+    let catalog = library.catalog();
+    let revision = catalog.library_plan_criteria().await.unwrap().revision;
+    catalog.save_library_plan_criteria(revision, criteria).await.unwrap();
 }
 
 fn query() -> TonightQuery {
@@ -131,7 +130,8 @@ async fn plan_area_best(library: &Library, target: Uuid, site: Uuid) -> Observin
         site_id: site,
         first_night: NIGHT,
         nights: 1,
-        criteria: criteria(),
+        criteria: Some(criteria()),
+        project_id: None,
         moon_curves: None,
     };
     let set = library.compute_windows(&query).await.unwrap();
@@ -313,16 +313,13 @@ async fn tonight_reads_stored_home_criteria() {
     let seeded = library.tonight(&query()).await.unwrap();
     assert_eq!(seeded.unavailable_reason, None);
     assert_eq!(seeded.site.as_ref().map(|site| site.name.as_str()), Some("Backyard"));
-    assert_eq!(seeded.criteria.map(|criteria| criteria.darkness), Some(Darkness::Astronomical));
+    assert_eq!(seeded.criteria.values.darkness, Darkness::Astronomical);
 
-    let nautical = PlanCriteria { darkness: Darkness::Nautical, ..criteria() };
-    library
-        .save_home_criteria(library.home_criteria().await.unwrap().revision, &nautical)
-        .await
-        .unwrap();
+    let nautical = PlanCriteriaValues { darkness: Darkness::Nautical, ..criteria() };
+    save_criteria(&library, &nautical).await;
     let set = library.tonight(&query()).await.unwrap();
     assert_eq!(set.unavailable_reason, None);
-    assert_eq!(set.criteria, Some(nautical));
+    assert_eq!(set.criteria.values, nautical);
     let sky = library.night_sky(backyard, NIGHT, Darkness::Nautical).await.unwrap();
     assert_eq!(set.darkness, sky.darkness);
     assert!(set.has_window(m31.id));

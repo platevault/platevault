@@ -22,6 +22,8 @@ export const SESSION_PAGE = 500
 export type SessionFilter = "needs_target" | "not_in_any_project" | "needs_calibration" | "trashed"
 
 export const locationsQuery = () => libraryQuery("libraryListLocations")
+/** The Projects that hold a session: one read, whatever the Project count. */
+export const holdingProjectsQuery = (sessionId: string) => libraryQuery("projectHoldingSession", sessionId)
 export const newCapturesQuery = () => libraryQuery("libraryNewCaptures")
 /** One Captures location's last scan: `library_list_operations` lists newest first, so the first row is it. */
 export const lastScanQuery = (locationId: string) => libraryQuery("libraryListOperations", locationId, 0, 1)
@@ -74,8 +76,8 @@ export const calendarQuery = (firstNight: string, nights: number) => libraryQuer
 /** The reads a session or import write can change, by command. */
 const LIBRARY_READS: readonly LibraryCommand[] = [
   "homeDashboard",
-  // Home's criteria: a save or a conflict re-reads them, so the next save names the current revision.
-  "planningHomeCriteria",
+  // The library criteria: a save or a conflict re-reads them, so the next save names the current revision.
+  "planningLibraryCriteria",
   "planningCalendar",
   // The Targets list reads Home's stored criteria and the sessions' Targets, so either write moves its rows.
   "planningTargetRows",
