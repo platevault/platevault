@@ -170,6 +170,7 @@ macro_rules! library_commands {
             // Shell data directory and Windows Developer Mode settings.
             crate::commands::library_dialogs::library_data_location,
             crate::commands::library_dialogs::library_open_developer_settings,
+            crate::commands::library_dialogs::activity_export,
             crate::commands::library_dialogs::library_developer_mode,
             // session filters (064 LIB-FR-17, 065 PRJ-FR-19)
             crate::commands::session_filters::library_session_filter_counts,
@@ -248,6 +249,7 @@ macro_rules! library_commands {
             // sessions archive (064 LIB-FR-17, 071 STO-FR-13)
             crate::commands::sessions_archive::sessions_archive_review,
             crate::commands::sessions_archive::sessions_archive,
+            crate::commands::sessions_archive::archive_retry,
             // library clean-ups (071 STO-FR-18, D-W156)
             crate::commands::library_cleanup::library_cleanup_review,
             crate::commands::library_cleanup::library_cleanup,
@@ -314,6 +316,8 @@ macro_rules! library_commands {
             crate::commands::profiles::prepare_profile_check,
             crate::commands::profiles::prepare_profile_detect,
             crate::commands::profiles::project_view_open,
+            crate::commands::profiles::project_view_status,
+            crate::commands::profiles::project_apply_latest,
             crate::commands::profiles::project_view_reveal,
             // import
             crate::commands::naming::naming_get,

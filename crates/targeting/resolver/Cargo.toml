@@ -47,7 +47,7 @@ persistence_targets = { path = "../../persistence/targets" }
 # Published SIMBAD TAP client + Caldwell map + normalize/fuzzy helpers + the
 # cache-first facade (see crate doc above). Same author/org as this
 # workspace's own CI app.
-simbad-resolver = "0.5.0"
+simbad-resolver = "0.5.1"
 # IAU constellation-from-coordinates, for `canonical_target.constellation`
 # enrichment at the in-use write (spec 052 P1 D8).
 skymath = "0.7.2"

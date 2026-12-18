@@ -1,11 +1,15 @@
 /**
  * Add sessions… (066 VSEL-FR-03 to 09, J21 S3-S8): a picker over the
- * Project's suggestions, each with its reason, its frames and its geometry
- * evidence, nearest the Target first. Filters change the rows shown, never
- * the selection; Select matching adds the rows shown. The sky coverage view
- * and the table share one highlighted session. The summary counts included
- * frames by channel, by group and for the Project, and names the unresolved
- * inputs instead of counting their last-observed frames.
+ * Library's picker read (`project_session_picker`): the Project's suggestions
+ * first, then sessions of another rig or Target, in the read's order. Each row
+ * carries its reason, its frames, its geometry evidence (separation, overlap,
+ * field of view with provenance, Position unknown), the group an add would put
+ * it in and what the add brings onto the Project (a rig, a Target). Filters
+ * change the rows shown, never the selection; Select matching adds the rows
+ * shown. The sky coverage view and the table share one highlighted session.
+ * The summary counts included frames by channel, by group and for the Project,
+ * and names the unresolved inputs instead of counting their last-observed
+ * frames.
  *
  * Adding goes through the explicit add the Suggestions table uses: each row
  * carries the admission basis it was read at, so a session that moved since
@@ -14,7 +18,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query"
 import { Plus } from "lucide-react"
 import { type ReactNode, useState } from "react"
-import type { ActionResult, Availability, ProjectSuggestion } from "@/api/ipc"
+import { type ActionResult, type Availability, failureOf, type PickerRow as ReadRow, type ProjectSuggestion } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
@@ -24,32 +28,30 @@ import { SwitchField } from "@/components/app/fields"
 import { FilterControls, useFacetChips } from "@/components/app/filter-bar"
 import { FormDialog } from "@/components/app/form-dialog"
 import { useFollowLink } from "@/components/app/links"
+import { readFailureMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
+import { sessionLabel } from "@/components/domain/session-label"
 import { formatCount, formatDateTime, formatDegrees, formatDuration, formatExposure, formatNight, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { pickerSummary, type Totals } from "./picker-summary"
 import { PickerSky } from "./picker-sky"
-import { EXPANDED_FACETS, filterRows, type Footprint, geometryOrder, hiddenSelected, integrationS, MISSING_OBJECT, type PickerFilters, type PickerRow, pickerRow, selectMatching } from "./session-picker-model"
-import { locationsQuery, rigQuery } from "./queries"
+import { EXPANDED_FACETS, integrationS, MISSING_OBJECT, type PickerFilters, type PickerRow, pickerActions, pickerReads, pickerRow, selectMatching } from "./session-picker-model"
+import { locationsQuery } from "./queries"
+
+/** What an add sends for a session: the Target the user saw and the basis the row was read at. */
+export type PickerAdd = Pick<ProjectSuggestion, "sessionId" | "targetId" | "basis">
 
 export interface SessionPickerProps {
+  projectId: string
   projectName: string
-  suggestions: readonly ProjectSuggestion[]
-  /** The Target each subject id names, for its position. */
-  targetOf: (subjectId: string) => string | null
-  subjectName: (subjectId: string) => string
-  rigName: (rigId: string) => string
-  sessionName: (sessionId: string) => string
-  /** The Project's group framings, which a footprint's overlap is measured against. */
-  framings?: readonly Footprint[]
   /** Why nothing can be added now (a Closed Project, no subject or rig), or null. */
   unavailable: string | null
-  add: (suggestions: ProjectSuggestion[]) => Promise<ActionResult<unknown>>
+  add: (rows: PickerAdd[]) => Promise<ActionResult<unknown>>
   onClose: () => void
 }
 
-function blockerText(m: Messages, s: ProjectSuggestion): string | null {
-  const blocker = s.blockers[0]
+function blockerText(m: Messages, row: Pick<ReadRow, "blockers">): string | null {
+  const blocker = row.blockers[0]
   if (!blocker) return null
   switch (blocker.blocker) {
     case "calibration_unsettled": {
@@ -78,37 +80,25 @@ function totalsText(t: Totals): string {
 
 export function SessionPicker(props: SessionPickerProps) {
   const m = useMessages()
-  const { suggestions } = props
-  const details = useQueries({ queries: suggestions.map((s) => libraryQuery("librarySession", s.sessionId)) })
-  const rigIds = [...new Set(suggestions.map((s) => s.rigId))]
-  const rigs = useQueries({ queries: rigIds.map((id) => rigQuery(id)) })
-  const targetIds = [...new Set(suggestions.map((s) => props.targetOf(s.subjectId)).filter((id): id is string => id !== null))]
-  const targets = useQueries({ queries: targetIds.map((id) => libraryQuery("targetsGet", id, null)) })
+  const picker = useQuery(libraryQuery("projectSessionPicker", props.projectId))
+  const reads = picker.data?.rows ?? []
+  const details = useQueries({ queries: reads.map((r) => libraryQuery("librarySession", r.sessionId)) })
+  const centreTarget = reads[0]?.targetId
+  const target = useQuery({ ...libraryQuery("targetsGet", centreTarget ?? "", null), enabled: centreTarget !== undefined })
   const locations = useQuery(locationsQuery())
-  const targetAt = (subjectId: string) => {
-    const id = props.targetOf(subjectId)
-    return id ? (targets[targetIds.indexOf(id)]?.data?.row.target.coordinates ?? null) : null
+  // The read's order stands: suggestions first, then geometry evidence, Position unknown last.
+  const state = pickerReads(picker, details, (read, { detail }) =>
+    pickerRow({ read, detail, label: sessionLabel(m, detail.summary.session), blocked: blockerText(m, read) ?? (detail.summary.availability === "retired" ? m.status_retired() : null) }),
+  )
+  const ordered = state.rows
+  const failed = state.status === "error" ? state.error : null
+  const retry = () => {
+    if (picker.error) void picker.refetch()
+    for (const d of details) if (d.error) void d.refetch()
   }
-  const rows: PickerRow[] = []
-  suggestions.forEach((s, i) => {
-    const detail = details[i]?.data?.detail
-    if (!detail) return
-    rows.push(
-      pickerRow({
-        suggestion: s,
-        detail,
-        label: props.sessionName(s.sessionId),
-        rigName: props.rigName(s.rigId),
-        subjectName: props.subjectName(s.subjectId),
-        equipment: rigs[rigIds.indexOf(s.rigId)]?.data?.equipment,
-        target: targetAt(s.subjectId),
-        framings: props.framings,
-        blocked: blockerText(m, s) ?? (detail.summary.availability === "retired" ? m.status_retired() : null),
-      }),
-    )
-  })
-  const loading = rows.length < suggestions.length && details.some((d) => d.isPending)
-  const ordered = geometryOrder(rows)
+  const loading = state.status === "pending"
+  const rigNames = new Map(ordered.map((r) => [r.rigId, r.rigName]))
+  const rigName = (rigId: string) => rigNames.get(rigId) ?? rigId
 
   const [filters, setFilters] = useState<PickerFilters>({})
   const [search, setSearch] = useState("")
@@ -116,12 +106,8 @@ export function SessionPicker(props: SessionPickerProps) {
   const [highlighted, setHighlighted] = useState<string | null>(null)
   const [sky, setSky] = useState(false)
   const [more, setMore] = useState(false)
-  const shown = filterRows(ordered, filters, search)
-  const chosen = ordered.filter((r) => selected.includes(r.sessionId))
-  // A selected session that left the suggestions, or became blocked, since it was ticked.
-  const stale = selected.length - chosen.filter((r) => r.blocked === null).length
-  const summary = pickerSummary(chosen)
-  const outside = hiddenSelected(selected, shown)
+  const { matching, shown, submit, outside, ...hold } = pickerActions(state, selected, filters, search)
+  const summary = pickerSummary(submit)
 
   const values = (pick: (r: PickerRow) => string | null, label: (v: string) => string = (v) => v) => {
     const counts = new Map<string, number>()
@@ -162,13 +148,13 @@ export function SessionPicker(props: SessionPickerProps) {
     offset: facet("offset", m.session_field_offset(), values((r) => (r.offset === null ? null : String(r.offset)))),
     binning: facet("binning", m.domain_criterion_binning(), values((r) => (r.binning === null ? null : String(r.binning)))),
     temperature: facet("temperature", m.domain_criterion_temperature(), values((r) => (r.temperatureC === null ? null : String(r.temperatureC)))),
-    rig: facet("rig", m.project_col_rig(), values((r) => r.rigId, props.rigName)),
+    rig: facet("rig", m.project_col_rig(), values((r) => r.rigId, rigName)),
   }
   // The dialog is narrower than one toolbar row of every facet, so the facets take rows of their own.
   const rowsOfFacets = [main.slice(0, 3), main.slice(3, 7), main.slice(7), ...(more ? [EXPANDED_FACETS.map((id) => expanded[id])] : [])]
   const onFacets = (patch: PickerFilters) => setFilters((f) => ({ ...f, ...patch }))
   const searchControl = { label: m.project_col_session(), value: search, onChange: setSearch }
-  const chips = useFacetChips({ search: searchControl, facets: { items: [...main, ...EXPANDED_FACETS.map((id) => expanded[id])], onChange: onFacets }, matchCount: shown.length })
+  const chips = useFacetChips({ search: searchControl, facets: { items: [...main, ...EXPANDED_FACETS.map((id) => expanded[id])], onChange: onFacets }, matchCount: matching.length })
 
   const evidence = (r: PickerRow): string => {
     if (r.footprint) return r.field?.kind === "equipment" ? m.project_add_fov_equipment() : m.project_add_fov_header()
@@ -186,7 +172,19 @@ export function SessionPicker(props: SessionPickerProps) {
         <>
           <span>{r.label}</span>
           <br />
-          <small className="text-muted-foreground">{r.blocked ?? m.domain_candidate_reason({ target: r.subjectName, rig: r.rigName })}</small>
+          <small className="text-muted-foreground">{r.blocked ?? m.domain_candidate_reason({ target: r.targetName, rig: r.rigName })}</small>
+          {r.addsRig ? (
+            <>
+              <br />
+              <small className="text-muted-foreground">{m.project_add_adds_rig({ rig: r.rigName })}</small>
+            </>
+          ) : null}
+          {r.addsTarget ? (
+            <>
+              <br />
+              <small className="text-muted-foreground">{m.project_add_adds_target({ target: r.targetName })}</small>
+            </>
+          ) : null}
         </>
       ),
     },
@@ -214,21 +212,13 @@ export function SessionPicker(props: SessionPickerProps) {
     { id: "availability", header: m.session_column_availability(), cell: (r) => availabilityBadge(r.availability), sortValue: (r) => r.availability },
     { id: "distance", header: m.run_col_distance(), cell: (r) => (r.distanceDeg === null ? "–" : formatDegrees(r.distanceDeg, 2)), sortValue: (r) => r.distanceDeg, align: "right" },
     { id: "footprint", header: m.project_add_col_footprint(), cell: evidence, sortValue: (r) => (r.footprint ? 0 : r.pointing ? 1 : 2) },
-    { id: "overlap", header: m.project_add_col_overlap(), cell: (r) => (r.overlap === null ? "–" : `${numberText(Math.round(r.overlap * 100))} %`), sortValue: (r) => r.overlap, align: "right" },
+    { id: "overlap", header: m.project_add_col_overlap(), cell: (r) => (r.overlapPercent === null ? "–" : `${numberText(Math.round(r.overlapPercent))} %`), sortValue: (r) => r.overlapPercent, align: "right" },
+    { id: "joins", header: m.project_add_col_joins(), cell: (r) => joinsText(m, r), sortValue: (r) => r.joins.name },
   ]
   const provenance = (r: PickerRow) => {
     const f = r.field
     const items = [
-      ...(f?.kind === "equipment"
-        ? [
-            { label: m.project_add_image_size(), value: `${formatCount(f.widthPx)} × ${formatCount(f.heightPx)}`, source: m.project_add_fov_equipment() },
-            { label: m.project_add_focal_length(), value: `${numberText(f.focalLengthMm)} mm`, source: m.project_add_fov_equipment() },
-            { label: m.ds_pixel_scale(), value: `${numberText(Math.round(f.pixelScaleArcsec * 100) / 100)}″`, source: m.project_add_fov_equipment() },
-            { label: m.domain_criterion_binning(), value: numberText(f.binning), source: m.project_add_fov_equipment() },
-          ]
-        : f?.kind === "header"
-          ? [{ label: m.project_add_col_footprint(), value: `${formatDegrees(f.widthDeg, 2)} × ${formatDegrees(f.heightDeg, 2)}`, source: m.project_add_fov_header() }]
-          : [{ label: m.project_add_col_footprint(), value: evidence(r) }]),
+      f ? { label: m.project_add_col_footprint(), value: `${formatDegrees(f.widthDeg, 2)} × ${formatDegrees(f.heightDeg, 2)}`, source: f.kind === "equipment" ? m.project_add_fov_equipment() : m.project_add_fov_header() } : { label: m.project_add_col_footprint(), value: evidence(r) },
       { label: m.session_field_object(), value: r.object ?? m.palette_session_missing_object() },
       { label: m.session_field_gain(), value: r.gain === null ? "–" : numberText(r.gain) },
       { label: m.session_field_offset(), value: r.offset === null ? "–" : numberText(r.offset) },
@@ -246,22 +236,26 @@ export function SessionPicker(props: SessionPickerProps) {
     const remove: Action = { id: "remove", label: m.project_remove(), run: () => setSelected(selected.filter((id) => id !== r.sessionId)) }
     return [...(r.availability === "retired" ? [] : [reconnect]), locate, ...(selected.includes(r.sessionId) ? [remove] : [])]
   }
-  const selectMatchingAction: Action = { id: "select-matching", label: m.project_add_select_matching(), run: () => setSelected(selectMatching(selected, shown)) }
-  const label = m.project_add_confirm({ count: selected.length, n: formatCount(selected.length) })
-  const blocked = props.unavailable ?? (selected.length === 0 ? m.project_add_select_none() : stale > 0 ? m.project_blocker_superseded() : null)
+  const holdText = (h: NonNullable<typeof hold.add>): string =>
+    h === "failed" ? m.home_read_failed() : h === "loading" ? m.common_loading() : h === "none" ? m.project_add_select_none() : m.project_blocker_superseded()
+  const selectMatchingAction: Action = {
+    id: "select-matching",
+    label: m.project_add_select_matching(),
+    unavailable: hold.selectMatching ? { action: m.actions_blocked({ action: m.project_add_select_matching() }), reason: holdText(hold.selectMatching), blockers: [] } : undefined,
+    run: () => setSelected(selectMatching(selected, shown)),
+  }
+  const label = m.project_add_confirm({ count: submit.length, n: formatCount(submit.length) })
+  const blocked = props.unavailable ?? (hold.add ? holdText(hold.add) : null)
   const confirm: Action = {
     id: "add-picked",
     label,
     kind: "primary",
     icon: Plus,
     unavailable: blocked ? { action: m.actions_blocked({ action: label }), reason: blocked, blockers: [] } : undefined,
-    run: () => props.add(chosen.map((r) => r.suggestion)),
+    run: () => props.add(submit.map((r) => r.read)),
   }
-  const centre = (() => {
-    const first = suggestions[0]
-    const at = first ? targetAt(first.subjectId) : null
-    return at && at.raDeg !== null && at.decDeg !== null ? { ra: at.raDeg, dec: at.decDeg } : null
-  })()
+  const at = target.data?.row.target.coordinates
+  const centre = at && at.raDeg !== null && at.decDeg !== null ? { ra: at.raDeg, dec: at.decDeg } : null
 
   return (
     <FormDialog open onOpenChange={(next) => !next && props.onClose()} title={m.project_add_sessions_title({ name: props.projectName })} size="lg" confirm={confirm}>
@@ -279,6 +273,7 @@ export function SessionPicker(props: SessionPickerProps) {
         getRowId={(r) => r.sessionId}
         rowLabel={(r) => r.label}
         loading={loading}
+        error={failed ? { message: failureOf(failed) ? readFailureMessage(m, failureOf(failed)!) : m.home_read_failed(), onRetry: retry } : undefined}
         activeRowId={highlighted}
         onRowClick={(r) => setHighlighted(r.sessionId)}
         expand={{ render: provenance }}
@@ -301,9 +296,14 @@ export function SessionPicker(props: SessionPickerProps) {
         }}
         empty={ordered.length === 0 ? m.project_add_none() : m.project_add_no_match()}
       />
-      <PickerSummaryList summary={summary} outside={outside} rigName={props.rigName} />
+      <PickerSummaryList summary={summary} outside={outside} rigName={rigName} />
     </FormDialog>
   )
+}
+
+function joinsText(m: Messages, r: PickerRow): string {
+  const name = r.joins.groupId === null ? m.project_add_joins_new({ name: r.joins.name }) : r.joins.name
+  return r.joins.framingUnknown ? `${name} · ${m.project_framing_unknown()}` : name
 }
 
 function PickerSummaryList({ summary, outside, rigName }: { summary: ReturnType<typeof pickerSummary>; outside: number; rigName: (rigId: string) => string }) {

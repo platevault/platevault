@@ -23,7 +23,7 @@ function site(id: string, name: string): ObservingSite {
 }
 
 function operation(over: Partial<ActivityOperation>): ActivityOperation {
-  return { id: "op-1", kind: "project_archive", status: "running", startedAt: "2026-12-11T08:00:00Z", settledAt: null, itemOutcomes: [], progress: null, reasons: [], action: null, subject: { kind: "project", id: "p1", label: "NGC 7000" }, retry: null, change: null, ...over }
+  return { id: "op-1", kind: "project_archive", status: "running", startedAt: "2026-12-11T08:00:00Z", settledAt: null, itemOutcomes: [], progress: null, reasons: [], action: null, subject: { kind: "project", id: "p1", label: "NGC 7000" }, retry: null, change: null, actor: null, ...over }
 }
 
 const status: ReminderStatus_Serialize = {

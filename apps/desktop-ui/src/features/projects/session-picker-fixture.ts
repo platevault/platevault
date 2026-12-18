@@ -1,8 +1,6 @@
 /** Picker rows built from Library session reads, shared by the picker's unit tests. */
-import type { Asset_Serialize, Availability, Equipment, ProjectSuggestion, SessionDetail_Serialize } from "@/api/ipc"
-import { type Footprint, type PickerRow, pickerRow } from "./session-picker-model"
-
-export const TARGET = { raDeg: 314.75, decDeg: 44.5, frame: "icrs" }
+import type { Asset_Serialize, Availability, PickerRow as ReadRow, SessionDetail_Serialize } from "@/api/ipc"
+import { type PickerRow, pickerRow } from "./session-picker-model"
 
 export function asset(id: string, availability: Availability, over: Partial<Asset_Serialize["effective"]> = {}): Asset_Serialize {
   return {
@@ -21,8 +19,8 @@ export interface Opts {
   qualities?: ("usable" | "unusable" | "unreviewed")[]
   framing?: { raDeg: number | null; decDeg: number | null; skyAngleDeg?: number | null; field?: { widthDeg: number | null; heightDeg: number | null } | null } | null
   blocked?: string | null
-  equipment?: Equipment
-  framings?: Footprint[]
+  /** Overrides of the Library read's row: separation, overlap, field of view, group, what the add brings. */
+  read?: Partial<ReadRow>
   exposureS?: number
   dateBasis?: string
 }
@@ -40,8 +38,25 @@ export function row(o: Opts): PickerRow {
     assets,
     members: qualities.map((q, i) => ({ copies: [assets[i]!.id], contentSha256: null, applicableQuality: q, duplicateCandidate: false })),
   } as unknown as SessionDetail_Serialize
-  const suggestion: ProjectSuggestion = { sessionId: o.id, subjectId: "sub", targetId: "t-ngc7000", rigId: "rig-redcat", basis: { groupingRevision: 1, calibrationGeneration: 1 }, blockers: [] }
-  return pickerRow({ suggestion, detail, label: o.id, rigName: "RedCat", subjectName: "NGC 7000", equipment: o.equipment, target: TARGET, framings: o.framings, blocked: o.blocked ?? null })
+  const read: ReadRow = {
+    sessionId: o.id,
+    targetId: "t-ngc7000",
+    targetDesignation: "NGC 7000",
+    rigId: "rig-redcat",
+    rigName: "RedCat",
+    suggested: true,
+    addsTarget: false,
+    addsRig: false,
+    basis: { groupingRevision: 1, calibrationGeneration: 1 },
+    blockers: [],
+    fov: null,
+    separationDeg: null,
+    overlapPercent: null,
+    joins: { groupId: "g1", name: "RedCat · Framing 1", framingUnknown: false },
+    ...o.read,
+  }
+  return pickerRow({ read, detail, label: o.id, blocked: o.blocked ?? null })
 }
 
-export const REDCAT: Equipment = { id: "rig-redcat", name: "RedCat", camera: "ASI2600MM", telescope: "RedCat 51", focalLengthMm: 250, pixelSizeUm: 3.76, sensorWidthPx: 6248, sensorHeightPx: 4176, colorKind: "mono", decisionRevision: 1, state: "confirmed", provenance: "user" } as unknown as Equipment
+/** A read's field of view from the header. */
+export const HEADER_FOV: ReadRow["fov"] = { field: { widthDeg: 5.38, heightDeg: 3.6 }, provenance: "header" }

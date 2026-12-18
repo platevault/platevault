@@ -24,10 +24,10 @@ use platevault_model::{
     GroupKeywords, GroupName, ImageFormat, InputKind, InputRef, LibraryError, Location,
     ManifestEntry, ManifestState, NativePath, PreviousItem, PreviousItemReason, PreviousItemReview,
     Profile, ProjectBasis, ProjectLifecycle, ProjectOperation, ProjectOperationKind, Revision,
-    SessionPlacement, SessionReadiness, SettledPin, UnresolvedInput, UnresolvedReason,
-    ViewManifest, ViewMode, WorkflowSettings,
+    SessionPlacement, SessionReadiness, SettledPin, UnresolvedInput, UnresolvedReason, ViewDrift,
+    ViewManifest, ViewMode, ViewStatus, WorkflowSettings,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -504,7 +504,8 @@ impl Catalog {
     }
 
     /// Record that the `BuildVerified` Apply `operation_id` waits for a tool
-    /// holding a file in `held` (PREP-FR-18), from now; the wait it records.
+    /// holding a file in `held` (PREP-FR-18), named `holder` when Windows
+    /// Restart Manager names it, from now; the wait it records.
     ///
     /// # Errors
     /// `NotFound` unless `operation_id` is an Apply at `BuildVerified`.
@@ -512,15 +513,18 @@ impl Catalog {
         &self,
         operation_id: Uuid,
         held: &NativePath,
+        holder: Option<&str>,
     ) -> Result<ApplyWait> {
-        let wait = ApplyWait { held: held.clone(), since: now()? };
+        let wait =
+            ApplyWait { held: held.clone(), holder: holder.map(str::to_owned), since: now()? };
+        let stored = StoredHeld::Named { held: wait.held.clone(), holder: wait.holder.clone() };
         let updated = write_txn!(self, |conn| {
             sqlx::query(
                 "UPDATE apply_operations SET waiting_held = ?2, waiting_since = ?3, \
                  updated_at = ?3 WHERE operation_id = ?1 AND phase = 'build_verified'",
             )
             .bind(operation_id.to_string())
-            .bind(to_json(&wait.held)?)
+            .bind(to_json(&stored)?)
             .bind(&wait.since)
             .execute(&mut *conn)
             .await?
@@ -555,7 +559,13 @@ impl Catalog {
         let held: Option<String> = row.try_get("waiting_held")?;
         let since: Option<String> = row.try_get("waiting_since")?;
         let waiting = match held.zip(since) {
-            Some((held, since)) => Some(ApplyWait { held: from_json(&held)?, since }),
+            Some((held, since)) => {
+                let (held, holder) = match from_json(&held)? {
+                    StoredHeld::Named { held, holder } => (held, holder),
+                    StoredHeld::Bare(held) => (held, None),
+                };
+                Some(ApplyWait { held, holder, since })
+            }
             None => None,
         };
         Ok(ApplyRecord::Unsettled(ApplyProgress {
@@ -590,6 +600,77 @@ impl Catalog {
         };
         snapshot.rollback().await?;
         Ok(journal)
+    }
+
+    /// Record that Open found `drift` in the installed View of generation
+    /// `generation`, replacing an earlier record (PREP-FR-10). Nothing is
+    /// recorded when that generation is no longer the installed one.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be written.
+    pub async fn record_view_drift(
+        &self,
+        project_id: Uuid,
+        generation: Revision,
+        drift: &ViewDrift,
+    ) -> Result<()> {
+        let at = now()?;
+        write_txn!(self, |conn| {
+            sqlx::query(
+                "INSERT INTO view_drift (project_id, generation, drift, recorded_at) \
+                 SELECT project_id, generation, ?3, ?4 FROM view_manifests \
+                 WHERE project_id = ?1 AND generation = ?2 AND state = 'installed' \
+                 ON CONFLICT (project_id, generation) DO UPDATE SET \
+                 drift = excluded.drift, recorded_at = excluded.recorded_at",
+            )
+            .bind(project_id.to_string())
+            .bind(generation_value(generation)?)
+            .bind(to_json(drift)?)
+            .bind(&at)
+            .execute(&mut *conn)
+            .await?;
+            Ok(())
+        })
+    }
+
+    /// Forget the drift recorded for generation `generation`: an Open found
+    /// its bytes back.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be written.
+    pub async fn clear_view_drift(&self, project_id: Uuid, generation: Revision) -> Result<()> {
+        write_txn!(self, |conn| {
+            sqlx::query("DELETE FROM view_drift WHERE project_id = ?1 AND generation = ?2")
+                .bind(project_id.to_string())
+                .bind(generation_value(generation)?)
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        })
+    }
+
+    /// Whether the Project's installed View is unverified, with what the last
+    /// refused Open named (PREP-FR-10).
+    ///
+    /// # Errors
+    /// `NotFound` without an installed View; `PersistenceFailure` for a
+    /// corrupt record.
+    pub async fn view_status(&self, project_id: Uuid) -> Result<ViewStatus> {
+        let mut conn = self.reader().await?;
+        let row: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT d.drift FROM view_manifests m LEFT JOIN view_drift d \
+             ON d.project_id = m.project_id AND d.generation = m.generation \
+             WHERE m.project_id = ?1 AND m.state = 'installed'",
+        )
+        .bind(project_id.to_string())
+        .fetch_optional(&mut *conn)
+        .await?;
+        match row {
+            None => Err(LibraryError::NotFound("the Project has no applied View".into())
+                .concerning(project_id)),
+            Some(None) => Ok(ViewStatus::Verified),
+            Some(Some(drift)) => Ok(ViewStatus::Unverified { drift: from_json(&drift)? }),
+        }
     }
 
     /// One manifest with its entries.
@@ -1451,6 +1532,17 @@ async fn read_journal(conn: &mut SqliteConnection, operation_id: Uuid) -> Result
         expected: from_json(&row.try_get::<String, _>("expected")?)?,
         stop: row.try_get::<Option<String>, _>("stop")?.map(|text| from_json(&text)).transpose()?,
     })
+}
+
+/// `apply_operations.waiting_held` as stored: the folder a tool holds a file
+/// in and the application holding it (astro_plan-b5497). A row written
+/// before the holder was recorded holds the bare `NativePath`, read as
+/// naming no application.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredHeld {
+    Named { held: NativePath, holder: Option<String> },
+    Bare(NativePath),
 }
 
 #[derive(Serialize)]
