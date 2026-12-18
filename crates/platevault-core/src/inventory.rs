@@ -246,7 +246,7 @@ thread_local! {
 ///
 /// # Errors
 /// As [`probe_fingerprint`]'s volume probe.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn held_volume(path: &Path, meta: &Metadata) -> Result<VolumeIdentity, LibraryError> {
     identity::volume_of(path, meta, &OsVolumes)
 }
@@ -258,7 +258,7 @@ pub(crate) fn held_volume(path: &Path, meta: &Metadata) -> Result<VolumeIdentity
 ///
 /// # Errors
 /// As [`probe_fingerprint`].
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn held_fingerprint(
     path: &Path,
     held: &fs::File,
@@ -280,6 +280,103 @@ pub(crate) fn held_fingerprint(
         )
     })?;
     Ok(fingerprint(file_id, meta, &volume, modified_ns))
+}
+
+/// An original's fingerprint, proven readable, from one no-follow handle:
+/// the file is opened once without following a link, its fingerprint is
+/// taken through that handle, and one read through it proves the user can
+/// read it. A path swapped after the open changes nothing the answer is
+/// about: the fingerprint and the readability are those of the one file
+/// held. Apply's copy step re-verifies the file against the same recorded
+/// fingerprint (`apply::files::snapshot`).
+///
+/// # Errors
+/// The open's or read's I/O error (`NotFound` when it is absent), as
+/// [`probe_fingerprint`] for what the handle holds.
+pub fn probe_readable_fingerprint(path: &Path) -> Result<ObservationFingerprint, LibraryError> {
+    let held = open_no_follow(path).map_err(|error| LibraryError::from_io(path, &error))?;
+    #[cfg(test)]
+    run_after_open_hook();
+    let observed = held_observation(path, &held)?;
+    std::io::Read::read(&mut &held, &mut [0_u8; 1])
+        .map_err(|error| LibraryError::from_io(path, &error))?;
+    Ok(observed)
+}
+
+/// `path` opened for reading without following a link, and without waiting
+/// on a pipe.
+#[cfg(unix)]
+fn open_no_follow(path: &Path) -> std::io::Result<fs::File> {
+    use rustix::fs::{open, Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    Ok(fs::File::from(open(path, flags, Mode::empty())?))
+}
+
+/// `path` opened for reading as the entry itself: a reparse point is opened,
+/// not followed, and [`held_fingerprint`] refuses it.
+#[cfg(windows)]
+fn open_no_follow(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+/// shortcut: a platform with neither opens by path and follows a link; no
+/// such platform ships, upgrade when one does.
+#[cfg(not(any(unix, windows)))]
+fn open_no_follow(path: &Path) -> std::io::Result<fs::File> {
+    fs::File::open(path)
+}
+
+/// The fingerprint of the file `held` keeps open, read through `held`.
+#[cfg(any(target_os = "linux", windows))]
+fn held_observation(path: &Path, held: &fs::File) -> Result<ObservationFingerprint, LibraryError> {
+    let meta = held.metadata().map_err(|error| LibraryError::from_io(path, &error))?;
+    held_fingerprint(path, held, &meta)
+}
+
+/// shortcut: no file ID can be read through a handle here, so the fingerprint
+/// is read by path and the entry it saw must be the one held, checked after
+/// it; upgrade with a handle-based file ID on this platform.
+#[cfg(not(any(target_os = "linux", windows)))]
+fn held_observation(path: &Path, held: &fs::File) -> Result<ObservationFingerprint, LibraryError> {
+    let observed = probe_fingerprint(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let same = match (held.metadata(), fs::symlink_metadata(path)) {
+            (Ok(held), Ok(named)) => (held.dev(), held.ino()) == (named.dev(), named.ino()),
+            _ => false,
+        };
+        if !same {
+            return Err(identity::scoped(
+                LibraryError::IdentityConflict("the entry changed while it was opened".into()),
+                path,
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = held;
+    Ok(observed)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: what [`probe_readable_fingerprint`] runs on this thread
+    /// right after it opens the file, to swap the path under it.
+    static AFTER_OPEN_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_after_open_hook() {
+    if let Some(hook) = AFTER_OPEN_HOOK.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
 }
 
 /// A location root's same-session continuity evidence, taken when new-capture
@@ -1425,6 +1522,63 @@ mod swapped_folders {
         assert!(swapped);
         assert_eq!(entry, Entry::Unobserved, "read through the swapped folder");
         assert_eq!(entry_at(&root, stamp, frame), Entry::Other, "below a link");
+    }
+}
+
+/// One no-follow handle answers the fingerprint and the readability probe, so
+/// a path swapped between them can't make them describe two files.
+#[cfg(test)]
+mod single_handle_probe {
+    use super::*;
+
+    fn swap_after_open(swap: impl FnOnce() + 'static) {
+        AFTER_OPEN_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(swap)));
+    }
+
+    #[test]
+    fn a_path_swapped_after_the_open_does_not_change_which_file_is_described() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("Ha_001.fits");
+        let other = dir.path().join("other.fits");
+        fs::write(&original, vec![1_u8; 100]).unwrap();
+        fs::write(&other, b"short").unwrap();
+        let before = probe_fingerprint(&original).unwrap();
+
+        let (moved, replacement) = (dir.path().join("moved.fits"), other);
+        let path = original.clone();
+        swap_after_open(move || {
+            fs::rename(&path, &moved).unwrap();
+            fs::rename(&replacement, &path).unwrap();
+        });
+        let probed = probe_readable_fingerprint(&original).unwrap();
+
+        assert_eq!(probed.size_bytes, before.size_bytes, "the file held, not the swapped-in one");
+        assert_eq!(probed.modified_ns, before.modified_ns);
+        assert_eq!(probed.identity, before.identity);
+        assert_eq!(fs::metadata(&original).unwrap().len(), 5, "the swap did happen");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_swapped_in_after_the_open_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("Ha_001.fits");
+        let target = dir.path().join("target.fits");
+        fs::write(&original, vec![1_u8; 100]).unwrap();
+        fs::write(&target, b"short").unwrap();
+        let before = probe_fingerprint(&original).unwrap();
+
+        let path = original.clone();
+        let moved = dir.path().join("moved.fits");
+        swap_after_open(move || {
+            fs::rename(&path, &moved).unwrap();
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+        });
+        let probed = probe_readable_fingerprint(&original).unwrap();
+
+        assert_eq!(probed.size_bytes, 100);
+        assert_eq!(probed.identity, before.identity);
+        assert!(probe_readable_fingerprint(&original).is_err(), "a link is refused when opened");
     }
 }
 

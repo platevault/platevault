@@ -1234,13 +1234,12 @@ fn unresolved_gone(
     }
 }
 
-/// An original's fingerprint, once it is known to open for reading: a file
-/// the fingerprint finds but the user can't read is refused here, with the
-/// real error, not at the build.
+/// An original's fingerprint, once it is known to open for reading: one
+/// no-follow handle gives both, so a swap of the path in between can't make
+/// them describe two files. A file the user can't read is refused here, with
+/// the real error, not at the build.
 fn probe_original(path: &Path) -> Result<crate::ObservationFingerprint, crate::LibraryError> {
-    let now = inventory::probe_fingerprint(path)?;
-    fs::File::open(path).map_err(|error| crate::LibraryError::from_io(path, &error))?;
-    Ok(now)
+    inventory::probe_readable_fingerprint(path)
 }
 
 /// The copy each included capture places: its first copy on an online

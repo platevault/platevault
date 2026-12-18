@@ -403,6 +403,26 @@ pub fn held_file_id(
     Ok(Some(FileIdentity::unix_file_id(meta.ino(), handle.as_deref())))
 }
 
+/// [`file_id`] of the entry `held` keeps open on Windows: the file index of
+/// the handle itself, after checking its volume serial against the qualified
+/// volume and its length against `meta`, read through `held`.
+#[cfg(windows)]
+pub fn held_file_id(
+    held: &std::fs::File,
+    meta: &Metadata,
+    volume: &VolumeIdentity,
+) -> std::io::Result<Option<String>> {
+    if !volume.file_ids_stable {
+        return Ok(None);
+    }
+    let info = windows_handle::held_information(held)?;
+    if Some(windows_handle::serial(&info)) != volume.stable_id {
+        return Err(std::io::Error::other("entry is not on the qualified volume"));
+    }
+    unchanged_length(meta, info.file_size())?;
+    Ok(Some(format!("{:016X}", info.file_index())))
+}
+
 /// The error kind of a file-ID read whose entry changed between its metadata
 /// and its handle. No Windows file error decodes to it; a Unix handle read a
 /// signal interrupts reports it too, and is observed again the same way.
@@ -1212,6 +1232,21 @@ mod windows_handle {
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         let info = winapi_util::file::information(&handle)?;
+        if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "entry is a reparse point; links and junctions are not followed",
+            ));
+        }
+        Ok(info)
+    }
+
+    /// `GetFileInformationByHandle` through a handle already open on the
+    /// entry itself, refusing a reparse point.
+    pub(super) fn held_information(
+        handle: &std::fs::File,
+    ) -> std::io::Result<winapi_util::file::Information> {
+        let info = winapi_util::file::information(handle)?;
         if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
