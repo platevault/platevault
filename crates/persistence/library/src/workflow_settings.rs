@@ -155,9 +155,10 @@ impl Catalog {
             label: attempt.label.clone(),
         };
         let saved = write_txn!(self, |conn| {
+            let stored = stored_workflow_settings(conn).await?;
             let (before, next) = write_workflow_settings(conn, expected, settings).await?;
             let undo = (&before != settings).then(|| Undo {
-                preimage: Preimage::Workflow { settings: before.clone(), archive: false },
+                preimage: Preimage::Workflow { settings: before.clone(), stored, archive: false },
                 after: next,
             });
             let (before, after) = (to_value(&before)?, to_value(settings)?);
@@ -187,13 +188,14 @@ impl Catalog {
             &crate::settings_audit::ARCHIVE_DEFAULT,
             crate::settings_audit::archive_default_snapshot,
             |conn| {
+                let stored = stored_workflow_settings(conn).await?;
                 let (mut settings, _) = read_workflow_settings(conn).await?;
                 let before = settings.clone();
                 settings.storage.default_archive = location;
                 settings.validate()?;
                 let (_, next) = write_workflow_settings(conn, expected, &settings).await?;
                 (before != settings).then_some(Undo {
-                    preimage: Preimage::Workflow { settings: before, archive: true },
+                    preimage: Preimage::Workflow { settings: before, stored, archive: true },
                     after: next,
                 })
             }
@@ -202,7 +204,8 @@ impl Catalog {
     }
 
     /// Undo (063 FR-029): write `before` back over revision `after`, in one
-    /// audited transaction; returns the revision it leaves. A save since moved
+    /// audited transaction, as the document it was stored as (`stored`, kept
+    /// byte for byte); returns the revision it leaves. A save since moved
     /// the revision, so it is refused as `Conflict` and nothing is written.
     ///
     /// # Errors
@@ -211,6 +214,7 @@ impl Catalog {
     pub async fn restore_workflow_settings(
         &self,
         before: &WorkflowSettings,
+        stored: Option<&str>,
         after: Revision,
         archive: bool,
     ) -> Result<Revision> {
@@ -219,18 +223,36 @@ impl Catalog {
                 self,
                 &crate::settings_audit::ARCHIVE_DEFAULT,
                 crate::settings_audit::archive_default_snapshot,
-                |conn| { write_workflow_settings(conn, after, before).await?.1 }
+                |conn| { restore_stored(conn, after, before, stored).await? }
             )
         } else {
             audited_write!(
                 self,
                 &crate::settings_audit::WORKFLOW,
                 crate::settings_audit::workflow_snapshot,
-                |conn| { write_workflow_settings(conn, after, before).await?.1 }
+                |conn| { restore_stored(conn, after, before, stored).await? }
             )
         };
         Ok(next)
     }
+}
+
+// The Undo's write: the checks of any save, then the document exactly as it was stored.
+async fn restore_stored(
+    conn: &mut SqliteConnection,
+    after: Revision,
+    before: &WorkflowSettings,
+    stored: Option<&str>,
+) -> Result<Revision> {
+    let (_, next) = write_workflow_settings(conn, after, before).await?;
+    if let Some(stored) = stored {
+        sqlx::query("UPDATE workflow_settings SET settings = ?1 WHERE id = ?2")
+            .bind(stored)
+            .bind(SETTINGS_ROW)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(next)
 }
 
 // Store `settings` over revision `expected`, returning the settings it
@@ -260,12 +282,58 @@ async fn write_workflow_settings(
          updated_at = excluded.updated_at",
     )
     .bind(SETTINGS_ROW)
-    .bind(to_json(settings)?)
+    .bind(merged(stored_workflow_settings(conn).await?.as_deref(), settings)?)
     .bind(db_revision(next)?)
     .bind(now()?)
     .execute(&mut *conn)
     .await?;
     Ok((before, next))
+}
+
+/// The stored settings document as recorded (`None`: no row yet), in the caller's transaction.
+async fn stored_workflow_settings(conn: &mut SqliteConnection) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar("SELECT settings FROM workflow_settings WHERE id = ?1")
+        .bind(SETTINGS_ROW)
+        .fetch_optional(&mut *conn)
+        .await?)
+}
+
+/// Top-level keys no build writes again: the next save drops them (the
+/// Moon curves moved to the library's planning criteria, D-W175).
+const RETIRED: &[&str] = &["moonAvoidance"];
+
+/// `settings` as the document to store, keeping every key of `stored` this
+/// build does not write (a newer build's), at any depth, except the
+/// [`RETIRED`] ones (063 FR-029 r5).
+/// shortcut: a key this build leaves out when unset (`skip_serializing_if`)
+/// would keep its stored value; no workflow settings field does, so add it
+/// to the written document as `null` before adding such a field. Objects
+/// inside arrays are replaced whole.
+fn merged(stored: Option<&str>, settings: &WorkflowSettings) -> Result<String> {
+    let mut next = serde_json::to_value(settings)
+        .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
+    if let Some(Ok(mut old)) = stored.map(serde_json::from_str::<Value>) {
+        if let Value::Object(old) = &mut old {
+            for key in RETIRED {
+                old.remove(*key);
+            }
+        }
+        keep_unknown(&old, &mut next);
+    }
+    to_json(&next)
+}
+
+fn keep_unknown(old: &Value, next: &mut Value) {
+    if let (Value::Object(old), Value::Object(next)) = (old, next) {
+        for (key, value) in old {
+            match next.get_mut(key) {
+                Some(written) => keep_unknown(value, written),
+                None => {
+                    next.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    }
 }
 
 /// [`Catalog::workflow_settings`] in the caller's transaction.
@@ -334,6 +402,7 @@ pub async fn clear_default_archive(conn: &mut SqliteConnection, location: Uuid) 
         return Ok(());
     }
     settings.storage.default_archive = None;
+    let stored = stored_workflow_settings(conn).await?;
     sqlx::query(
         "INSERT INTO workflow_settings (id, settings, revision, updated_at) \
          VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO UPDATE SET \
@@ -341,7 +410,7 @@ pub async fn clear_default_archive(conn: &mut SqliteConnection, location: Uuid) 
          updated_at = excluded.updated_at",
     )
     .bind(SETTINGS_ROW)
-    .bind(to_json(&settings)?)
+    .bind(merged(stored.as_deref(), &settings)?)
     .bind(db_revision(current + 1)?)
     .bind(now()?)
     .execute(&mut *conn)

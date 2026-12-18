@@ -201,6 +201,84 @@ describe("preferences", () => {
     expect(calls[1]?.[0]).toBe("library_restore_default_preferences")
   })
 
+  it("a delayed Restore reply never repaints over a choice made while it was held (r4 finding 4)", async () => {
+    // A store that answers as the real one does: each save moves its revision.
+    let held: AppearancePreferences = { ...stored }
+    let revision = 0
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const answer = () => ({ preferences: { ...held }, fallbacks: [], revision })
+    inShell(async (command, args) => {
+      if (command === "library_restore_default_preferences") {
+        await gate
+        held = defaults()
+        revision += 1
+        return { view: answer(), undo: TOKEN }
+      }
+      if (command === "library_change_preference") {
+        const change = (args as { change: { field: string; choice?: AppearancePreferences["theme"] } }).change
+        if (change.field === "theme" && change.choice) held = { ...held, theme: change.choice }
+        revision += 1
+      }
+      return answer()
+    })
+    const { getPreferences, restoreDefaultPreferences, setTheme } = await load()
+    await vi.waitFor(() => expect(getPreferences().theme).toBe("gruvbox-light"))
+
+    const restoring = restoreDefaultPreferences()
+    setTheme("nord")
+    release()
+    await restoring
+    await vi.waitFor(() => expect(held.theme).toEqual({ mode: "fixed", theme: "nord" }))
+    // The window shows the store after both writes: the later choice, and the defaults Restore set for the rest.
+    await vi.waitFor(() => expect(getPreferences()).toMatchObject({ theme: "nord", locale: "en-GB", singleKeyShortcuts: true }))
+  })
+
+  it("a save whose reply shows another window's write shows the store (r5 rule 4)", async () => {
+    let held: AppearancePreferences = { ...stored }
+    let revision = 0
+    inShell((command, args) => {
+      if (command === "library_change_preference") {
+        const change = (args as { change: { field: string; enabled?: boolean } }).change
+        if (change.field === "singleKeyShortcuts") held = { ...held, singleKeyShortcuts: change.enabled ?? false }
+        revision += 1
+      }
+      return { preferences: { ...held }, fallbacks: [], revision }
+    })
+    const { getPreferences, setSingleKeyShortcuts } = await load()
+    await vi.waitFor(() => expect(getPreferences().locale).toBe("pt-BR"))
+    // Another window restores the defaults; this one has not heard of it.
+    held = { ...defaults(), singleKeyShortcuts: false }
+    revision += 1
+    setSingleKeyShortcuts(true)
+    await vi.waitFor(() => expect(getPreferences()).toMatchObject({ theme: "platevault-dark", locale: "en-GB", singleKeyShortcuts: true }))
+  })
+
+  it("a failed save after a skipped Restore reply shows the store with the unsaved choice (r5 rule 4)", async () => {
+    let held: AppearancePreferences = { ...stored }
+    let revision = 0
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    inShell(async (command) => {
+      if (command === "library_restore_default_preferences") {
+        await gate
+        held = defaults()
+        revision += 1
+        return { view: { preferences: { ...held }, fallbacks: [], revision }, undo: TOKEN }
+      }
+      if (command === "library_change_preference") throw UNSAVED
+      return { preferences: { ...held }, fallbacks: [], revision }
+    })
+    const { getPreferences, restoreDefaultPreferences, setTheme } = await load()
+    await vi.waitFor(() => expect(getPreferences().locale).toBe("pt-BR"))
+    const restoring = restoreDefaultPreferences()
+    setTheme("nord")
+    release()
+    await restoring
+    await vi.waitFor(() => expect(toast).toHaveBeenCalled())
+    expect(getPreferences()).toMatchObject({ theme: "nord", locale: "en-GB", singleKeyShortcuts: true })
+  })
+
   it("outside the desktop shell starts from the defaults and calls no store", async () => {
     const calls: string[] = []
     mockIPC((command) => {

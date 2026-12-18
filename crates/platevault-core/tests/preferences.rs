@@ -59,7 +59,10 @@ fn changes_survive_a_restart_and_touch_only_the_store() {
     drop(store);
 
     let reopened = PreferenceStore::open(&path);
-    assert_eq!(reopened.view(), PreferencesView { preferences: expected, fallbacks: vec![] });
+    assert_eq!(
+        reopened.view(),
+        PreferencesView { preferences: expected, fallbacks: vec![], revision: 0 }
+    );
     let fixed = PreferenceChange::Theme { choice: ThemeChoice::Fixed { theme: ThemeId::RosePine } };
     let view = reopened.change(fixed).unwrap();
     assert_eq!(view.preferences.theme, ThemeChoice::Fixed { theme: ThemeId::RosePine });
@@ -99,6 +102,38 @@ fn restore_defaults_resets_every_preference() {
     );
     drop(store);
     assert_eq!(PreferenceStore::open(&path).view().preferences, AppearancePreferences::default());
+}
+
+/// r4 finding 1: Restore defaults keeps every key it rewrote as stored, a
+/// value this build doesn't know and an absent key included, and its Undo
+/// writes them back exactly; a value read as its default is still a change.
+#[test]
+fn restore_defaults_undo_keeps_unknown_and_absent_stored_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(PREFERENCES_FILE);
+    let seeded = json!({
+        VERSION_KEY: 2,
+        "theme": {"mode": "fixed", "theme": "newer-theme"},
+        "singleKeyShortcuts": false,
+        "newerKey": [1, 2],
+    });
+    fs::write(&path, seeded.to_string()).unwrap();
+    let store = PreferenceStore::open(&path);
+    let reset = store.restore_defaults_undoable().unwrap();
+    store.undo(&reset.undo.unwrap()).unwrap();
+    let stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(stored, seeded, "every key as it was, the absent ones still absent");
+
+    // Only the unknown theme differs from the defaults: still a change, with an Undo.
+    let only = json!({"theme": {"mode": "fixed", "theme": "newer-theme"}});
+    fs::write(&path, only.to_string()).unwrap();
+    let store = PreferenceStore::open(&path);
+    let reset = store.restore_defaults_undoable().unwrap();
+    store.undo(&reset.undo.expect("an unknown value is a change")).unwrap();
+    let stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(stored, only);
 }
 
 /// Restore defaults' Undo (063 FR-029, r3 finding 1): every preference it
@@ -327,6 +362,7 @@ fn an_unreadable_file_reads_as_the_defaults() {
                 stored: None,
                 reason: FallbackReason::Unreadable
             }],
+            revision: 0,
         }
     );
 

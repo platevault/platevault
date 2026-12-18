@@ -2606,6 +2606,12 @@ export const commands = {
 	libraryUndo: (token: UndoToken) => typedError<{
 	preferences: AppearancePreferences,
 	fallbacks: PreferenceFallback[],
+	/**
+	 *  The store's revision this view is at (063 FR-029): every save from any
+	 *  window moves it, so a window applies a reply only when it is at least
+	 *  the revision it already shows. Absent (0) for a view read at start.
+	 */
+	revision?: number,
 } | null, ErrorResponse>(__TAURI_INVOKE("library_undo", { token })),
 	/**
 	 *  Where this library stands with first-run setup: not started until the
@@ -9717,6 +9723,12 @@ export type PreferencesReset = {
 export type PreferencesView = {
 	preferences: AppearancePreferences,
 	fallbacks: PreferenceFallback[],
+	/**
+	 *  The store's revision this view is at (063 FR-029): every save from any
+	 *  window moves it, so a window applies a reply only when it is at least
+	 *  the revision it already shows. Absent (0) for a view read at start.
+	 */
+	revision?: number,
 };
 
 /**  The filters a saved preset restores. */

@@ -486,8 +486,8 @@ async fn a_workflow_settings_undo_is_one_versioned_write() {
     let (next, _, undo) = save(0, changed.clone()).await;
     let undo = undo.unwrap();
     assert_eq!(
-        (undo.after, undo.preimage.clone()),
-        (next, Preimage::Workflow { settings: default.clone(), archive: false })
+        (undo.after, &undo.preimage),
+        (next, &Preimage::Workflow { settings: default.clone(), stored: None, archive: false })
     );
     assert_eq!(catalog.undo(&undo).await.unwrap(), next + 1);
     assert_eq!(catalog.workflow_settings().await.unwrap(), (default.clone(), next + 1));
@@ -520,6 +520,37 @@ async fn a_workflow_settings_undo_is_one_versioned_write() {
     raw.execute("DROP TRIGGER refuse_edit").await.unwrap();
     catalog.undo(&undo).await.unwrap();
     assert_eq!(catalog.workflow_settings().await.unwrap().0, default);
+
+    // Unknown stored keys (a newer build's): a save keeps them, and its Undo
+    // writes the document back byte for byte.
+    let stored = || async {
+        let mut conn =
+            sqlx::sqlite::SqliteConnection::connect(&format!("sqlite://{}", fx.db.display()))
+                .await
+                .unwrap();
+        sqlx::query_scalar::<_, String>("SELECT settings FROM workflow_settings WHERE id = 1")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap()
+    };
+    let mut doc: serde_json::Value = serde_json::from_str(&stored().await).unwrap();
+    doc["newerSection"] = serde_json::json!({"x": 1});
+    doc["calibration"]["newerField"] = serde_json::json!(true);
+    let text = format!("{doc}");
+    sqlx::query("UPDATE workflow_settings SET settings = ?1 WHERE id = 1")
+        .bind(&text)
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    let at = catalog.workflow_settings().await.unwrap().1;
+    let (_, _, undo) = save(at, changed.clone()).await;
+    let kept: serde_json::Value = serde_json::from_str(&stored().await).unwrap();
+    assert_eq!(
+        (&kept["newerSection"], &kept["calibration"]["newerField"]),
+        (&doc["newerSection"], &serde_json::json!(true))
+    );
+    catalog.undo(&undo.unwrap()).await.unwrap();
+    assert_eq!(stored().await, text, "the Undo wrote the stored document back exactly");
 }
 
 /// One workflow settings save is one edit holding the whole document before

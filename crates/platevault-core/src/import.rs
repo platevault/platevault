@@ -534,8 +534,10 @@ impl Library {
         expected_revision: u64,
     ) -> Result<Option<crate::UndoToken>, LibraryError> {
         let mut dropped = None;
-        let op = self
-            .revise_preview(id, expected_revision, |record, _| {
+        // The token comes from the committed record alone: no read after the
+        // commit can turn a committed write into a reported failure.
+        let record = self
+            .revise_record(id, expected_revision, |record, _| {
                 dropped = record.split_override.take();
                 Ok(())
             })
@@ -543,25 +545,32 @@ impl Library {
         Ok(dropped.map(|limits| {
             self.issue_entry(
                 format!("import/{id}"),
-                op.revision,
-                crate::undo::Entry::ImportSplit { id, limits: Some(limits), after: op.revision },
+                record.revision,
+                crate::undo::Entry::ImportSplit {
+                    id,
+                    limits: Some(limits),
+                    after: record.revision,
+                },
             )
         }))
     }
 
     /// Undo of [`Self::use_settings_split`]: put `limits` back while the import
-    /// is still at `after`, the revision the action left.
+    /// is still at `after`, the revision the action left; the revision it
+    /// leaves. Ok only once committed, and nothing fallible follows the commit.
     pub(crate) async fn restore_import_split(
         &self,
         id: Uuid,
         limits: Option<SplitLimits>,
         after: u64,
-    ) -> Result<ImportOperation, LibraryError> {
-        self.revise_preview(id, after, |record, _| {
-            record.split_override = limits;
-            Ok(())
-        })
-        .await
+    ) -> Result<u64, LibraryError> {
+        let record = self
+            .revise_record(id, after, |record, _| {
+                record.split_override = limits;
+                Ok(())
+            })
+            .await?;
+        Ok(record.revision)
     }
 
     /// The sessions the import's lights would form with `limits`, for import
@@ -1019,14 +1028,24 @@ impl Library {
         expected_revision: u64,
         change: impl FnOnce(&mut ImportRecord, &FramingMargins) -> Result<(), LibraryError>,
     ) -> Result<ImportOperation, LibraryError> {
+        let record = self.revise_record(id, expected_revision, change).await?;
+        self.import_view(record).await
+    }
+
+    /// [`Self::revise_preview`] without the view: the record as committed.
+    async fn revise_record(
+        &self,
+        id: Uuid,
+        expected_revision: u64,
+        change: impl FnOnce(&mut ImportRecord, &FramingMargins) -> Result<(), LibraryError>,
+    ) -> Result<ImportRecord, LibraryError> {
         let mut record = self.preview_record(id, expected_revision).await?;
         let defaults = self.framing_margins().await?;
         let before = import_margins(&defaults, &record);
         change(&mut record, &before)?;
         let margins = import_margins(&defaults, &record);
         self.route(record.source_id, id, &record.choices, &margins, &mut record.items).await?;
-        let record = self
-            .catalog()
+        self.catalog()
             .revise_import(
                 id,
                 expected_revision,
@@ -1035,8 +1054,7 @@ impl Library {
                 record.split_override.as_ref(),
                 &record.items,
             )
-            .await?;
-        self.import_view(record).await
+            .await
     }
 
     /// The margins an import's lights split with: the Settings default with

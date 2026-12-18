@@ -121,6 +121,103 @@ async fn reopen_at_a_stale_grouping_revision_keeps_the_newer_record() {
     );
 }
 
+/// r5 rule 1: whichever path writes it, a change to anything the review reads
+/// makes a Reopen Undo stale (a frame's Trash state, a mark on a copy that
+/// shares its digest), even one a later write reverted; a write that changes
+/// nothing leaves the Undo good.
+#[tokio::test]
+async fn reopen_undo_is_stale_after_any_change_the_review_reads() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let session = world.session().await;
+    let detail = catalog.session(session.id).await.unwrap();
+    let frame = detail.assets[0].id.to_string();
+    let mut raw =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&world.fx.db))
+            .await
+            .unwrap();
+    let assets: Vec<ExpectedAsset> = detail.assets.iter().map(expected).collect();
+    catalog.set_quality(&assets, Quality::Usable, DiskProbe).await.unwrap();
+    catalog.finish_session_review(session.id, session.grouping_revision).await.unwrap();
+    let stale = |result: Result<u64, platevault_model::LibraryError>| {
+        assert!(
+            matches!(result, Err(platevault_model::LibraryError::Conflict { .. })),
+            "{result:?}"
+        );
+    };
+
+    // A write that changes nothing: the Undo stands.
+    let undo = catalog
+        .reopen_session_review(session.id, session.grouping_revision)
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query("UPDATE assets SET quality = quality, availability = availability WHERE id = ?1")
+        .bind(&frame)
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    catalog.undo(&undo).await.unwrap();
+
+    // Trash the frame and restore it in between.
+    let undo = catalog
+        .reopen_session_review(session.id, session.grouping_revision)
+        .await
+        .unwrap()
+        .unwrap();
+    let availability: String = sqlx::query_scalar("SELECT availability FROM assets WHERE id = ?1")
+        .bind(&frame)
+        .fetch_one(&mut raw)
+        .await
+        .unwrap();
+    for state in ["trashed", availability.as_str()] {
+        sqlx::query("UPDATE assets SET availability = ?2 WHERE id = ?1")
+            .bind(&frame)
+            .bind(state)
+            .execute(&mut raw)
+            .await
+            .unwrap();
+    }
+    stale(catalog.undo(&undo).await);
+
+    // A mark on a copy outside the session that shares a frame's digest moves
+    // the session's review version (no fixture hashes frames, so the digest is
+    // set here and the counter read directly).
+    sqlx::query(
+        "UPDATE assets SET fingerprint = json_set(fingerprint, '$.contentSha256', 'r5') \
+         WHERE id = ?1",
+    )
+    .bind(&frame)
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO assets (id, location_id, path_key, fingerprint, size_bytes, modified_ns, \
+         format, availability, observed, effective, observation_revision, decision_revision, \
+         quality, quality_basis, verification_pending, last_observed_at, last_verified_at, \
+         last_operation_id, session_id) \
+         SELECT 'copy-r5', location_id, CAST(path_key || x'00' AS BLOB), fingerprint, \
+         size_bytes, modified_ns, format, availability, observed, effective, \
+         observation_revision, decision_revision, quality, quality_basis, verification_pending, \
+         last_observed_at, last_verified_at, last_operation_id, NULL FROM assets WHERE id = ?1",
+    )
+    .bind(&frame)
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    let read =
+        "SELECT version FROM entity_versions WHERE kind = 'session-review' AND entity_id = ?1";
+    let before: i64 =
+        sqlx::query_scalar(read).bind(session.id.to_string()).fetch_one(&mut raw).await.unwrap();
+    sqlx::query("UPDATE assets SET quality = 'unusable' WHERE id = 'copy-r5'")
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    let after: i64 =
+        sqlx::query_scalar(read).bind(session.id.to_string()).fetch_one(&mut raw).await.unwrap();
+    assert_eq!(after, before + 1, "the copy's mark moved it");
+}
+
 #[tokio::test]
 async fn undo_of_reopen_puts_back_the_record_and_never_replaces_a_later_one() {
     let world = world().await;
@@ -186,5 +283,25 @@ async fn undo_of_reopen_puts_back_the_record_and_never_replaces_a_later_one() {
     catalog.set_quality(&first, Quality::Unusable, DiskProbe).await.unwrap();
     let over = catalog.undo(&marked).await.unwrap_err();
     assert!(matches!(over, platevault_model::LibraryError::Conflict { .. }), "{over:?}");
+    assert_eq!(readiness().await, SessionReadiness::NeedsReview);
+
+    // r4 finding 3: a mark changed and changed back since the Reopen is still a change.
+    let detail = catalog.session(session.id).await.unwrap();
+    let first: Vec<ExpectedAsset> = detail.assets.iter().take(1).map(expected).collect();
+    catalog.set_quality(&first, Quality::Usable, DiskProbe).await.unwrap();
+    catalog.finish_session_review(session.id, session.grouping_revision).await.unwrap();
+    let reverted = catalog
+        .reopen_session_review(session.id, session.grouping_revision)
+        .await
+        .unwrap()
+        .unwrap();
+    let detail = catalog.session(session.id).await.unwrap();
+    let first: Vec<ExpectedAsset> = detail.assets.iter().take(1).map(expected).collect();
+    catalog.set_quality(&first, Quality::Unusable, DiskProbe).await.unwrap();
+    let detail = catalog.session(session.id).await.unwrap();
+    let first: Vec<ExpectedAsset> = detail.assets.iter().take(1).map(expected).collect();
+    catalog.set_quality(&first, Quality::Usable, DiskProbe).await.unwrap();
+    let back = catalog.undo(&reverted).await.unwrap_err();
+    assert!(matches!(back, platevault_model::LibraryError::Conflict { .. }), "{back:?}");
     assert_eq!(readiness().await, SessionReadiness::NeedsReview);
 }

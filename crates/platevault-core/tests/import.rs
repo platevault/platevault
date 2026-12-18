@@ -3032,6 +3032,54 @@ async fn use_settings_undo_restores_the_dropped_limits_only_at_the_revision_it_l
     assert!(!still.split_overridden, "the later write stands");
 }
 
+/// r4 finding 2: a failed read must never leave Use Settings or its Undo
+/// reported as failed over a committed write. Nothing reads after the commit
+/// (`revise_record`); a read that fails before it refuses with nothing written,
+/// and the Undo's token then stays good.
+#[tokio::test]
+async fn use_settings_and_its_undo_never_fail_after_they_commit() {
+    use sqlx::{Connection, Executor};
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let preview = fixture.preview().await;
+    let own = library
+        .set_import_split_limits(preview.id, preview.revision, Some(limits(10.0, 5.0)))
+        .await
+        .unwrap();
+    let url = format!("sqlite://{}", fixture.temp.path().join("catalog.sqlite").display());
+    let mut raw = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+    raw.execute("ALTER TABLE cameras RENAME TO cameras_away").await.unwrap();
+    let revision = || async {
+        let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+        let row: i64 = sqlx::query_scalar("SELECT revision FROM import_operations WHERE id = ?1")
+            .bind(preview.id.to_string())
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        u64::try_from(row).unwrap()
+    };
+    let forward = library.use_settings_split(preview.id, own.revision).await;
+    // This fixture's routing reads cameras before the write, so the forward
+    // write is refused before it commits and must leave the revision as it was.
+    assert!(forward.is_err(), "{forward:?}");
+    assert_eq!(revision().await, own.revision, "a refused write moved nothing");
+    raw.execute("ALTER TABLE cameras_away RENAME TO cameras").await.unwrap();
+    let token = library.use_settings_split(preview.id, own.revision).await.unwrap().unwrap();
+    let moved = revision().await;
+    assert_eq!(token.after_version, moved);
+    // The Undo fails the same way: nothing committed, so the token stays good.
+    raw.execute("ALTER TABLE cameras RENAME TO cameras_away").await.unwrap();
+    let failed = library.undo(&token).await;
+    assert!(matches!(failed, Err(LibraryError::PersistenceFailure(_))), "{failed:?}");
+    assert_eq!(revision().await, moved, "a failed Undo moved nothing");
+    raw.execute("ALTER TABLE cameras_away RENAME TO cameras").await.unwrap();
+    library.undo(&token).await.unwrap();
+    assert_eq!(revision().await, moved + 1);
+    let back = library.import_operation(preview.id).await.unwrap();
+    assert_eq!((back.split_limits, back.split_overridden), (limits(10.0, 5.0), true));
+}
+
 /// A second import source with `shots` named `{prefix}_{index}.fits`.
 fn card_with(fixture: &Fixture, name: &str, shots: &[Pointed]) -> PathBuf {
     let card = fixture.temp.path().join("share").join(name);

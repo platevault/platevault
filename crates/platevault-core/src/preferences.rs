@@ -63,9 +63,10 @@ struct State {
     /// Moves with every save, from any window (063 FR-029): an Undo applies
     /// only while it is still the revision its action left.
     revision: u64,
-    /// Issued, unused Undo entries: the preferences an action replaced and
-    /// the revision it left. Memory only, so a restart refuses every older token.
-    undo: Vec<(Uuid, AppearancePreferences, u64)>,
+    /// Issued, unused Undo entries: every key the action rewrote as it was
+    /// stored (`None`: absent), and the revision it left. Memory only, so a
+    /// restart refuses every older token.
+    undo: Vec<(Uuid, Vec<(String, Option<Value>)>, u64)>,
 }
 
 impl PreferenceStore {
@@ -124,12 +125,16 @@ impl PreferenceStore {
     /// As [`Self::restore_defaults`].
     pub fn restore_defaults_undoable(&self) -> Result<PreferencesReset, LibraryError> {
         let mut state = self.lock();
-        let before = state.view.preferences;
+        let before = stored_fields(&state.file);
         let view = self.save_locked(&mut state, |next| {
             *next = AppearancePreferences::default();
             Ok(&FIELDS)
         })?;
-        if before == view.preferences {
+        // Compared as stored, absence included: a value this build reads as a
+        // default is still a change when Restore rewrites it. The format
+        // version alone is no change the user made.
+        let written = stored_fields(&state.file);
+        if before.iter().zip(&written).all(|(old, new)| old.0 == VERSION_KEY || old == new) {
             return Ok(PreferencesReset { view, undo: None });
         }
         let id = Uuid::new_v4();
@@ -149,8 +154,10 @@ impl PreferenceStore {
     }
 
     /// Undo (063 FR-029): under the store's one lock, while no save from any
-    /// window has moved the revision since the action, write every preference
-    /// it replaced back in one file write; returns the preferences in effect.
+    /// window has moved the revision since the action, write back every key
+    /// the action rewrote exactly as it was stored (a value this build does
+    /// not know, or no key at all, included) in one file write; returns the
+    /// preferences in effect.
     ///
     /// # Errors
     /// `Conflict` for a token that is unknown, used or stale, with nothing
@@ -168,15 +175,24 @@ impl PreferenceStore {
         {
             return Err(refused());
         }
-        let result = self.save_locked(&mut state, |next| {
-            *next = before;
-            Ok(&FIELDS)
-        });
-        if result.is_err() {
-            state.undo.push((kept, before, after));
+        let mut file = state.file.clone();
+        for (key, value) in &before {
+            match value {
+                Some(value) => file.insert(key.clone(), value.clone()),
+                None => file.remove(key),
+            };
         }
+        if let Err(error) = self.write(&file) {
+            state.undo.push((kept, before, after));
+            return Err(error);
+        }
+        let mut view = decode(&file);
+        state.file = file;
+        state.revision += 1;
+        view.revision = state.revision;
+        state.view = view.clone();
         drop(state);
-        result
+        Ok(view)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -218,6 +234,7 @@ impl PreferenceStore {
         state.file = file;
         state.view.preferences = preferences;
         state.revision += 1;
+        state.view.revision = state.revision;
         Ok(state.view.clone())
     }
 
@@ -321,6 +338,16 @@ fn require_schemes(themes: SystemThemes) -> Result<(), LibraryError> {
 
 /// The preferences in `path` and the file's object; an unreadable file is
 /// an empty object, which the next save replaces.
+/// Every key Restore defaults rewrites, as stored (`None`: absent).
+fn stored_fields(file: &Map<String, Value>) -> Vec<(String, Option<Value>)> {
+    FIELDS
+        .iter()
+        .map(|field| field.key())
+        .chain([VERSION_KEY])
+        .map(|key| (key.to_owned(), file.get(key).cloned()))
+        .collect()
+}
+
 fn read(path: &Path) -> (PreferencesView, Map<String, Value>) {
     let unreadable = || {
         let view = PreferencesView {
@@ -330,6 +357,7 @@ fn read(path: &Path) -> (PreferencesView, Map<String, Value>) {
                 stored: None,
                 reason: FallbackReason::Unreadable,
             }],
+            revision: 0,
         };
         (view, Map::new())
     };
@@ -346,9 +374,14 @@ fn read(path: &Path) -> (PreferencesView, Map<String, Value>) {
     let Ok(Value::Object(stored)) = serde_json::from_str::<Value>(&text) else {
         return unreadable();
     };
+    (decode(&stored), stored)
+}
+
+/// The preferences `stored` holds, with a fallback for each value this build doesn't know.
+fn decode(stored: &Map<String, Value>) -> PreferencesView {
     let mut fallbacks = Vec::new();
     let mut preferences = AppearancePreferences::default();
-    if let Some(theme) = known(&stored, PreferenceField::Theme, &mut fallbacks) {
+    if let Some(theme) = known(stored, PreferenceField::Theme, &mut fallbacks) {
         preferences.theme = theme;
     }
     match stored.get(PreferenceField::SystemThemes.key()) {
@@ -363,19 +396,19 @@ fn read(path: &Path) -> (PreferencesView, Map<String, Value>) {
             fallbacks.push(fallback(PreferenceField::SystemThemes, other, FallbackReason::Unknown));
         }
     }
-    if let Some(language) = known(&stored, PreferenceField::Language, &mut fallbacks) {
+    if let Some(language) = known(stored, PreferenceField::Language, &mut fallbacks) {
         preferences.language = language;
     }
-    if let Some(enabled) = known(&stored, PreferenceField::SingleKeyShortcuts, &mut fallbacks) {
+    if let Some(enabled) = known(stored, PreferenceField::SingleKeyShortcuts, &mut fallbacks) {
         preferences.single_key_shortcuts = enabled;
     }
-    if let Some(enabled) = known(&stored, PreferenceField::AutomaticUpdateChecks, &mut fallbacks) {
+    if let Some(enabled) = known(stored, PreferenceField::AutomaticUpdateChecks, &mut fallbacks) {
         preferences.automatic_update_checks = enabled;
     }
-    if let Some(enabled) = known(&stored, PreferenceField::ReleaseCandidates, &mut fallbacks) {
+    if let Some(enabled) = known(stored, PreferenceField::ReleaseCandidates, &mut fallbacks) {
         preferences.release_candidates = enabled;
     }
-    (PreferencesView { preferences, fallbacks }, stored)
+    PreferencesView { preferences, fallbacks, revision: 0 }
 }
 
 /// The stored `field`, when present and known.

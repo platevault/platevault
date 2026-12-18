@@ -163,6 +163,7 @@ mod tests {
                 ..AppearancePreferences::default()
             },
             fallbacks: vec![],
+            revision: 0,
         };
         let script = first_frame_script(&view).unwrap();
         let call = format!(

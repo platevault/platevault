@@ -591,6 +591,7 @@ async fn every_table_is_classified_as_a_setting_or_not() {
 /// audited save (`audited_*!`, `insert_settings_edit`) or be listed here.
 const ROW_WRITERS: &[(&str, &str)] = &[
     ("write_workflow_settings", "row writer under audited saves of the workflow settings"),
+    ("restore_stored", "row writer under the audited Undo of a workflow settings save"),
     ("clear_default_archive", "runs inside the audited retirement"),
     ("write_lead_time", "row writer under both reminder lead time saves"),
     ("write_lookup_settings", "row writer under both lookup provider saves"),

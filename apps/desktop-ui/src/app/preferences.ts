@@ -105,6 +105,33 @@ function update(next: Partial<Chosen>): void {
 let saving: Promise<void> = Promise.resolve()
 /** Set by the first change, after which the store's boot read no longer applies. */
 let changed = false
+/** Counts this window's changes; a store answer is shown only when no change was made after its request. */
+let edits = 0
+/** The highest store revision this window has had an answer at (063 FR-029). */
+let seen = 0
+/** A store answer that was not shown because a later change was made; the next answer is then shown, whatever wrote it. */
+let behind = false
+
+/**
+ * Render from the store (063 FR-029): `view` is shown only when its revision is at least the one this window has seen
+ * and no change was made in this window after the request `mine` names, so a reply never repaints over a later edit.
+ * An ordinary save's own reply is shown only when another writer moved the store in between, or after a skipped answer;
+ * otherwise the window already shows what it saved. `keep` is laid over the store's answer: a choice that failed to save
+ * still applies in this window.
+ */
+function adopt(view: PreferencesView, mine: number, repaint: boolean, keep: Partial<Chosen> = {}): void {
+  const revision = view.revision ?? 0
+  const fresh = revision >= seen
+  const jumped = revision > seen + 1
+  seen = Math.max(seen, revision)
+  if (!repaint && !behind && !jumped) return
+  if (fresh && mine === edits) {
+    behind = false
+    update({ ...chosen(view.preferences), ...keep })
+  } else {
+    behind = true
+  }
+}
 
 /** Queue `step` behind the store calls before it; a step that throws is logged and the chain goes on. */
 function enqueue(step: () => Promise<void>, what: string): void {
@@ -113,13 +140,20 @@ function enqueue(step: () => Promise<void>, what: string): void {
   })
 }
 
-function save(write: () => Promise<ActionResult<PreferencesView>>, what: string): void {
+function save(write: () => Promise<ActionResult<PreferencesView>>, what: string, next: Partial<Chosen>): void {
   changed = true
+  edits += 1
+  const mine = edits
   if (!inShell()) return
   enqueue(async () => {
     const result = await write()
-    if (result.ok) return
+    if (result.ok) return adopt(result.data, mine, false)
     console.error(`PlateVault could not save the ${what} preference`, result.failure)
+    if (behind) {
+      // A skipped answer left this window on local values: show the store, with the unsaved choice over it.
+      const read = await library.libraryPreferences()
+      if (read.ok) adopt(read.data, mine, true, next)
+    }
     await reportUnsaved(result.failure)
   }, `saving the ${what} preference`)
 }
@@ -133,7 +167,7 @@ async function reportUnsaved(failure: LibraryFailure): Promise<void> {
 
 function change(next: Partial<Chosen>, stored: PreferenceChange): void {
   update(next)
-  save(() => library.libraryChangePreference(stored), stored.field)
+  save(() => library.libraryChangePreference(stored), stored.field, next)
 }
 
 // The values handed at load are those of the webview's first page: after a
@@ -141,7 +175,9 @@ function change(next: Partial<Chosen>, stored: PreferenceChange): void {
 if (inShell()) {
   enqueue(async () => {
     const result = await library.libraryPreferences()
-    if (result.ok && !changed) update(chosen(result.data.preferences))
+    if (!result.ok) return
+    seen = Math.max(seen, result.data.revision ?? 0)
+    if (!changed) update(chosen(result.data.preferences))
   }, "reading the stored preferences")
 }
 
@@ -174,31 +210,38 @@ export function setSingleKeyShortcuts(enabled: boolean): void {
  */
 export async function restoreDefaultPreferences(): Promise<ActionResult<UndoToken | null>> {
   changed = true
+  edits += 1
+  const mine = edits
   if (!inShell()) {
     update(DEFAULTS)
     return { ok: true, data: null }
   }
-  // Behind the saves queued before it, so it answers for the store as they left it.
+  // Behind the saves queued before it, so it answers for the store as they left it; shown only if nothing changed since.
   const result = await new Promise<ActionResult<PreferencesReset>>((resolve) => {
-    enqueue(async () => resolve(await library.libraryRestoreDefaultPreferences()), "restoring the default preferences")
+    enqueue(async () => {
+      const reset = await library.libraryRestoreDefaultPreferences()
+      if (reset.ok) adopt(reset.data.view, mine, true)
+      resolve(reset)
+    }, "restoring the default preferences")
   })
   if (!result.ok) return result
-  update(chosen(result.data.view.preferences))
   return { ok: true, data: result.data.undo }
 }
 
 /**
  * Restore defaults' Undo: queued behind this window's saves, so one made after Restore reaches the store first and the
- * store refuses the Undo as stale. This window then shows what the store holds, restored or not.
+ * store refuses the Undo as stale. This window then shows what the store holds, restored or not, unless it changed since.
  */
 export async function undoPreferences(token: UndoToken): Promise<ActionResult<PreferencesView | null>> {
   changed = true
+  edits += 1
+  const mine = edits
   return new Promise((resolve) => {
     enqueue(async () => {
       const result = await library.libraryUndo(token)
       resolve(result)
       const shown = result.ok ? result : await library.libraryPreferences()
-      if (shown.ok && shown.data) update(chosen(shown.data.preferences))
+      if (shown.ok && shown.data) adopt(shown.data, mine, true)
     }, "undoing Restore defaults")
   })
 }

@@ -32,21 +32,17 @@ pub const SESSION_REVIEW: &str = "session-review";
 /// What an Undo writes back, read inside the action's own transaction.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Preimage {
-    /// The whole workflow settings document; `archive` names the Default
-    /// archive save, so the edit records under the action it reverses.
-    Workflow { settings: WorkflowSettings, archive: bool },
+    /// The whole workflow settings document, decoded and as stored (`None`:
+    /// no row yet); `archive` names the Default archive save, so the edit
+    /// records under the action it reverses.
+    Workflow { settings: WorkflowSettings, stored: Option<String>, archive: bool },
     /// A frame type's stored override (`None`: none, the default applies).
     Naming { frame_type: NamingFrameType, stored: Option<String> },
     /// Every hidden FILTER row of a rig: value and the time it was hidden.
     RigFilters { equipment_id: Uuid, rows: Vec<(String, String)> },
     /// A session's review record (`None`: none), at the grouping revision the
-    /// action checked, and the frame marks it was finished over.
-    SessionReview {
-        session_id: Uuid,
-        grouping_revision: Revision,
-        finished_at: Option<String>,
-        marks: String,
-    },
+    /// action checked.
+    SessionReview { session_id: Uuid, grouping_revision: Revision, finished_at: Option<String> },
 }
 
 /// An action's Undo: what it replaced and the version it left.
@@ -131,8 +127,9 @@ impl Catalog {
     /// own save otherwise (a removed rig or session is `NotFound`).
     pub async fn undo(&self, undo: &Undo) -> Result<u64> {
         match &undo.preimage {
-            Preimage::Workflow { settings, archive } => {
-                self.restore_workflow_settings(settings, undo.after, *archive).await
+            Preimage::Workflow { settings, stored, archive } => {
+                self.restore_workflow_settings(settings, stored.as_deref(), undo.after, *archive)
+                    .await
             }
             Preimage::Naming { frame_type, stored } => {
                 self.restore_naming(*frame_type, stored.as_deref(), undo.after).await
@@ -140,12 +137,11 @@ impl Catalog {
             Preimage::RigFilters { equipment_id, rows } => {
                 self.restore_rig_hidden_filters(*equipment_id, rows, undo.after).await
             }
-            Preimage::SessionReview { session_id, grouping_revision, finished_at, marks } => {
+            Preimage::SessionReview { session_id, grouping_revision, finished_at } => {
                 self.restore_session_review(
                     *session_id,
                     *grouping_revision,
                     finished_at.as_deref(),
-                    marks,
                     undo.after,
                 )
                 .await

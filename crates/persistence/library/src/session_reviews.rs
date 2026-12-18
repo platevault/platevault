@@ -105,12 +105,13 @@ impl Catalog {
 
     /// Undo of Reopen review (063 FR-029): put back the review record
     /// `finished_at` (`None`: none) at `grouping_revision`, while the session
-    /// is still at that grouping revision, its review version is still
-    /// `after` and its frame marks are still `marks` (what the record was
-    /// finished over); returns the version it leaves. Nothing is written otherwise.
+    /// is still at that grouping revision and its review version is still
+    /// `after`; returns the version it leaves. Every write to the session's
+    /// frames, marks or grouping moves that version, so nothing is written
+    /// after any of them.
     ///
     /// # Errors
-    /// `Conflict` when a regroup, Finish, Reopen or mark since moved any; as
+    /// `Conflict` when a regroup, Finish, Reopen or mark since moved it; as
     /// Finish for a superseded session or remaining Unreviewed live captures;
     /// `NotFound` for an unknown session.
     pub async fn restore_session_review(
@@ -118,19 +119,11 @@ impl Catalog {
         session_id: Uuid,
         grouping_revision: Revision,
         finished_at: Option<&str>,
-        marks: &str,
         after: u64,
     ) -> Result<u64> {
         write_txn!(self, |conn| {
             let current = undo::version(conn, SESSION_REVIEW, &session_id.to_string()).await?;
             undo::require(session_id, current, after)?;
-            if self::marks(conn, session_id).await? != marks {
-                return Err(LibraryError::Conflict {
-                    id: session_id,
-                    current: grouping_revision,
-                    successors: Vec::new(),
-                });
-            }
             let grouping_revision = finishable(conn, session_id, grouping_revision).await?;
             Ok(match finished_at {
                 Some(finished_at) => {
@@ -250,24 +243,12 @@ pub async fn reopen(
             .fetch_optional(&mut *conn)
             .await?;
     let after = delete_review(conn, session_id).await?;
-    let marks = marks(conn, session_id).await?;
-    // Undo puts back the record it removed, read in this transaction, over the marks it was finished with.
+    // Undo puts back the record it removed, read in this transaction. Any
+    // mark or membership write since moves the version (entity_versions.sql).
     Ok(finished_at.is_some().then_some(Undo {
-        preimage: Preimage::SessionReview { session_id, grouping_revision, finished_at, marks },
+        preimage: Preimage::SessionReview { session_id, grouping_revision, finished_at },
         after,
     }))
-}
-
-/// The session's frame marks as one comparable value: every writer of a mark changes it, whichever path wrote it.
-async fn marks(conn: &mut SqliteConnection, session_id: Uuid) -> Result<String> {
-    let marks: Option<String> = sqlx::query_scalar(
-        "SELECT group_concat(mark, ',') FROM (SELECT id || ':' || quality || ':' || \
-         COALESCE(quality_basis, '') AS mark FROM assets WHERE session_id = ?1 ORDER BY id)",
-    )
-    .bind(session_id.to_string())
-    .fetch_one(&mut *conn)
-    .await?;
-    Ok(marks.unwrap_or_default())
 }
 
 fn require_grouping_revision(
