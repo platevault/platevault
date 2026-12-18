@@ -344,8 +344,8 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(version, 39);
-    assert_eq!(persistence_library::SCHEMA_VERSION, 39);
+    assert_eq!(version, 40);
+    assert_eq!(persistence_library::SCHEMA_VERSION, 40);
     let tables: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             .fetch_all(&mut conn)

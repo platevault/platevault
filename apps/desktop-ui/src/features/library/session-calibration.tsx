@@ -40,16 +40,16 @@ function sameInput(a: InputRef, b: InputRef): boolean {
   return b.form === "raw_set" && a.sessionId === b.sessionId && a.groupingRevision === b.groupingRevision
 }
 
-const inputKey = (input: InputRef) => (input.form === "master" ? `master:${input.masterId}:${input.revision}` : `raw:${input.sessionId}:${input.groupingRevision}`)
+export const inputKey = (input: InputRef) => (input.form === "master" ? `master:${input.masterId}:${input.revision}` : `raw:${input.sessionId}:${input.groupingRevision}`)
 
 /** The offer chosen is no longer one matching makes: refused as stale, for review, the way the library refuses a stale pick. */
-function goneOffer(sessionId: string, generation: number): ActionResult<unknown> {
+export function goneOffer(sessionId: string, generation: number): ActionResult<unknown> {
   const error: ErrorResponse = { code: "conflict", identity: sessionId, scope: null, retry: "review", currentRevision: generation, successors: [], window: null, correction: null, field: null, drift: null, refused: [], masterRefusal: null }
   return { ok: false, failure: { source: "library", command: "calibrationReassign", error } }
 }
 
 /** What Choose ▸ offers a kind: every input matching offers but the one pinned. Each names its cautions, so a cautioned choice is taken knowingly; two that would read the same also name their master. */
-function offerChoices(kind: PinKind, pinned: InputRef | null, candidates: readonly MatchOffer_Serialize[], night: string | null, rawName: (sessionId: string) => MessageRef): CalibrationOffer[] {
+export function offerChoices(kind: PinKind, pinned: InputRef | null, candidates: readonly MatchOffer_Serialize[], night: string | null, rawName: (sessionId: string) => MessageRef): CalibrationOffer[] {
   const kept = candidates.filter((offer) => pinned === null || !sameInput(offer.target.input, pinned))
   const named = kept.map((offer) => sourceName(offer.target, rawName))
   const seen = named.map((name) => JSON.stringify(name))
