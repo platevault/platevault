@@ -60,15 +60,14 @@ use crate::{
     FieldPath, FileIdentity, FramingMargins, ImageTypeEvidence, ImportBlock,
     ImportCalibrationChoice, ImportCalibrationInput, ImportChoice, ImportDestination, ImportDraft,
     ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportKindState,
-    ImportListEntry, ImportListState, ImportMode, ImportOperation, ImportReceiving, ImportRecord,
-    ImportRepinOptIn, ImportRig, ImportSession, ImportSessionTarget, ImportSourceSpec, ImportState,
-    ImportSummary, ImportTargetChoice, InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason,
-    KeptCopy, LibraryError, Location, LocationLifecycle, LocationRole, NamingFrameType,
-    NamingMetadata, NativePath, ObservationFingerprint, Provenance, ReasonCode, RigFilters,
-    SavedSource, SavedSourceView, ScanOperation, ScanState, SettleObservation, SplitLimits,
-    StorageItem, StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState,
-    StorageRef, TargetCandidate, TransferDestination, UnknownFilter, Writability,
-    FRAMING_LABEL_FIELD,
+    ImportListEntry, ImportListState, ImportMode, ImportOperation, ImportRecord, ImportRepinOptIn,
+    ImportRig, ImportSession, ImportSessionTarget, ImportSourceSpec, ImportState, ImportSummary,
+    ImportTargetChoice, InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason, KeptCopy,
+    LibraryError, Location, LocationLifecycle, LocationRole, NamingFrameType, NamingMetadata,
+    NativePath, ObservationFingerprint, Provenance, ReasonCode, RigFilters, SavedSource,
+    SavedSourceView, ScanOperation, ScanState, SettleObservation, SplitLimits, StorageItem,
+    StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState, StorageRef,
+    TargetCandidate, TransferDestination, UnknownFilter, Writability, FRAMING_LABEL_FIELD,
 };
 use platevault_model::{camera_choice_state, camera_question, ImportDecisionKind, ImportRoot};
 
@@ -183,22 +182,19 @@ impl Library {
         };
         let (root, source_identity) = observe_source(&source_path).await?;
         let mut items = self.settle_source(&root, Vec::new(), check).await?;
-        let margins = self.framing_margins().await?;
+        // One read of the inputs: the preview is routed, recorded and shown
+        // with them (a Settings write after this read is not in the view).
+        let defaults = self.framing_margins().await?;
         let (generation, saved) = self.saved_targets_at().await?;
-        self.route(source_id, Uuid::nil(), &[], &margins, (generation, &saved), &mut items).await?;
         let cameras = self.catalog().cameras().await?;
+        let margins = defaults;
+        self.route(source_id, Uuid::nil(), &[], &margins, (generation, &saved), &mut items).await?;
         let receiving = self.receiving_subjects(&items, &margins, &cameras, false).await?;
-        let snapshot = decision::Snapshot {
-            margins: &margins,
-            generation: Some(generation),
-            cameras: &cameras,
-            started: false,
-            receiving: &receiving,
-        };
-        decision::mark_shown(&mut items, &snapshot);
+        let inputs = decision::Inputs { defaults, generation, saved, cameras, receiving };
+        decision::mark_shown(&mut items, &inputs.snapshot(&margins));
         let draft = ImportDraft { source_id, source_path, source_identity, items };
         let record = self.catalog().record_import(&draft).await?;
-        self.import_view(record).await
+        self.saved_view(record, inputs).await
     }
 
     /// Check the source again: settling files that held still are offered,
@@ -404,8 +400,8 @@ impl Library {
             }
             None => ImportTargetChoice::Unclassified,
         };
-        self.revise_preview(id, expected_revision, |record, margins| {
-            review::choose_target(&mut record.items, seq, margins, choice)
+        self.revise_preview(id, expected_revision, |record, token| {
+            review::choose_target(&mut record.items, seq, token.margins(), choice)
         })
         .await
     }
@@ -439,7 +435,7 @@ impl Library {
                     kind.as_str()
                 ))
             })?;
-            let current = self.stored_view(id).await?;
+            let current = self.import_operation(id).await?;
             let state = current
                 .sessions
                 .iter()
@@ -468,11 +464,11 @@ impl Library {
         } else {
             None
         };
-        self.revise_preview(id, expected_revision, |record, margins| {
+        self.revise_preview(id, expected_revision, |record, token| {
             review::choose_calibration(
                 &mut record.items,
                 seq,
-                margins,
+                token.margins(),
                 kind,
                 choice,
                 reviewed.as_ref(),
@@ -498,7 +494,7 @@ impl Library {
         session_id: Uuid,
         ticked: bool,
     ) -> Result<ImportOperation, LibraryError> {
-        let current = self.stored_view(id).await?;
+        let current = self.import_operation(id).await?;
         let set =
             current.receiving.iter().find(|set| set.items.contains(&seq)).ok_or_else(|| {
                 LibraryError::InvalidInput(format!(
@@ -626,7 +622,12 @@ impl Library {
         let record = self.catalog().import_record(id).await?;
         let margins = FramingMargins { split: *limits, ..self.import_margins(&record).await? };
         let started = record.state != ImportState::Previewed;
-        Ok(self.reviewed_sessions(&record.items, &margins, started).await?.0)
+        let (generation, saved) = self.saved_targets_at().await?;
+        let cameras = self.catalog().cameras().await?;
+        let view =
+            ViewInputs { margins: &margins, targets: (generation, &saved), cameras: &cameras };
+        // A what-if for the sliders: no decision is made against it.
+        Ok(self.reviewed_sessions(&record.items, &view, started).await?.0)
     }
 
     /// Merge sessions of the import's lights into one before the import
@@ -645,8 +646,8 @@ impl Library {
         seqs: &[u32],
     ) -> Result<ImportOperation, LibraryError> {
         let label = Uuid::new_v4().to_string();
-        self.revise_preview(id, expected_revision, |record, margins| {
-            review::merge(&mut record.items, seqs, margins, &label)
+        self.revise_preview(id, expected_revision, |record, token| {
+            review::merge(&mut record.items, seqs, token.margins(), &label)
         })
         .await
     }
@@ -663,8 +664,8 @@ impl Library {
         expected_revision: u64,
         seq: u32,
     ) -> Result<ImportOperation, LibraryError> {
-        self.revise_preview(id, expected_revision, |record, margins| {
-            review::resplit(&mut record.items, seq, margins)
+        self.revise_preview(id, expected_revision, |record, token| {
+            review::resplit(&mut record.items, seq, token.margins())
         })
         .await
     }
@@ -682,16 +683,23 @@ impl Library {
         expected_revision: u64,
         mode: ImportMode,
     ) -> Result<ImportOperation, LibraryError> {
-        let shown = self.catalog().import_record(id).await?;
-        // One read of the margins: the ones the review is checked against are
-        // the ones Start records, and execution, Retry and every later view
-        // split with them, whatever Settings say later.
-        let margins = self.import_margins(&shown).await?;
-        if shown.revision == expected_revision && shown.state == ImportState::Previewed {
-            self.require_reviewed_plan(&shown, &margins).await?;
-            self.require_one_camera(&shown).await?;
+        let mut shown = self.catalog().import_record(id).await?;
+        if shown.revision != expected_revision || shown.state != ImportState::Previewed {
+            // The catalog refuses a stale revision or a started import.
+            let margins = self.import_margins(&shown).await?;
+            let record = self.catalog().start_import(id, expected_revision, mode, &margins).await?;
+            return self.import_view(record).await;
         }
-        let record = self.catalog().start_import(id, expected_revision, mode, &margins).await?;
+        // Start takes the token of the revision the review showed as its only
+        // description of the subjects: the margins it records (which
+        // execution, Retry and every later view split with), the saved
+        // Targets and cameras it checks the plan with. A token whose inputs
+        // moved is a Conflict, never a Start.
+        let token = self.token_or_conflict(&mut shown).await?;
+        self.require_reviewed_plan(&shown, &token).await?;
+        self.require_one_camera(&shown, &token.inputs().cameras).await?;
+        let record =
+            self.catalog().start_import(id, expected_revision, mode, token.margins()).await?;
         self.import_view(record).await
     }
 
@@ -707,10 +715,19 @@ impl Library {
     async fn require_reviewed_plan(
         &self,
         shown: &ImportRecord,
-        margins: &FramingMargins,
+        token: &decision::Token,
     ) -> Result<(), LibraryError> {
         let mut items = shown.items.clone();
-        self.replan(shown.source_id, shown.id, &shown.choices, margins, &mut items).await?;
+        let saved = &token.inputs().saved;
+        self.replan_at(
+            shown.source_id,
+            shown.id,
+            &shown.choices,
+            &token.snapshot(),
+            saved,
+            &mut items,
+        )
+        .await?;
         // The plan inputs Start freezes: every decision each item holds with
         // its binding, the session each light is shown in, the Target it
         // files under and its rig version. Cameras keep their own check at
@@ -756,15 +773,18 @@ impl Library {
     /// join a session linked to another. A file that still needs an answer
     /// is refused by the catalog's Start, in its own transaction, from the
     /// same [`camera_choice_state`].
-    async fn require_one_camera(&self, record: &ImportRecord) -> Result<(), LibraryError> {
-        let cameras = self.catalog().cameras().await?;
+    async fn require_one_camera(
+        &self,
+        record: &ImportRecord,
+        cameras: &[Camera],
+    ) -> Result<(), LibraryError> {
         let mut groups: BTreeMap<String, Vec<(&ImportItem, Uuid, bool)>> = BTreeMap::new();
         for record in &record.items {
             let item = &record.item;
             if item.phase != ImportItemPhase::Ready || item.excluded {
                 continue;
             }
-            let state = camera_choice_state(record, &cameras);
+            let state = camera_choice_state(record, cameras);
             let Some(camera_id) = state.camera_id() else { continue };
             let answered = matches!(state, CameraChoiceState::Valid { .. });
             let Some(metadata) = &record.metadata else { continue };
@@ -1013,74 +1033,67 @@ impl Library {
     /// # Errors
     /// `NotFound` for an unknown import.
     pub async fn import_operation(&self, id: Uuid) -> Result<ImportOperation, LibraryError> {
-        let mut record = self.catalog().import_record(id).await?;
-        // A preview is shown only as its revision recorded it: a read that
-        // would show other subjects records them as a new revision first, so
-        // the revision it returns is the token of what the user saw. The
-        // view reads the Settings and saved Targets again, so it stands only
-        // while they still show what the revision records.
+        // A preview is shown only from its token: the inputs read once and
+        // checked against what its revision recorded. A read whose inputs
+        // show other subjects records them as a new revision and reads
+        // again, so the revision it returns names exactly what it shows.
+        let mut current = 0;
         for _ in 0..4 {
+            let mut record = self.catalog().import_record(id).await?;
+            current = record.revision;
             if record.state != ImportState::Previewed {
-                break;
+                return self.import_view(record).await;
             }
-            match self.record_moved_view(&mut record).await {
-                Ok(None) => {
-                    let view = self.import_view(record.clone()).await?;
-                    if matches!(self.record_moved_view(&mut record.clone()).await, Ok(None)) {
-                        return Ok(view);
-                    }
-                    record = self.catalog().import_record(id).await?;
-                }
-                Ok(Some(revised)) => record = revised,
-                Err(LibraryError::Conflict { .. }) => {
-                    record = self.catalog().import_record(id).await?;
-                }
-                Err(error) => return Err(error),
+            let inputs = self.preview_inputs(&record).await?;
+            let token = match decision::Token::check(&record, inputs) {
+                Ok(token) => token,
+                Err(inputs) => match self.record_view(&mut record, inputs).await {
+                    Ok(_) | Err(LibraryError::Conflict { .. }) => continue,
+                    Err(error) => return Err(error),
+                },
+            };
+            match self.preview_view(record, &token).await {
+                Err(LibraryError::Conflict { .. }) => {}
+                shown => return shown,
             }
         }
-        self.import_view(record).await
+        // The inputs moved on every read: retryable.
+        Err(LibraryError::Conflict { id, current, successors: Vec::new() })
     }
 
-    /// The view of an import as it is stored, recording nothing; for a check
-    /// inside an edit, which refuses a moved view itself.
-    async fn stored_view(&self, id: Uuid) -> Result<ImportOperation, LibraryError> {
-        let record = self.catalog().import_record(id).await?;
-        self.import_view(record).await
-    }
-
-    /// Save a preview as the inputs of now show it when they show some
-    /// item in another subject than its revision recorded: the new
-    /// revision. `None` when nothing moved.
-    async fn record_moved_view(
+    /// The inputs a preview is read with, each read once: the Settings
+    /// margins, the saved Targets, the cameras, and the library's receivers
+    /// of its raw sets.
+    async fn preview_inputs(
         &self,
-        record: &mut ImportRecord,
-    ) -> Result<Option<ImportRecord>, LibraryError> {
+        record: &ImportRecord,
+    ) -> Result<decision::Inputs, LibraryError> {
         let defaults = self.framing_margins().await?;
         let (generation, saved) = self.saved_targets_at().await?;
         let cameras = self.catalog().cameras().await?;
         let margins = import_margins(&defaults, record);
         let receiving = self.receiving_subjects(&record.items, &margins, &cameras, false).await?;
-        let snapshot = decision::Snapshot {
-            margins: &margins,
-            generation: Some(generation),
-            cameras: &cameras,
-            started: false,
-            receiving: &receiving,
-        };
-        if !decision::view_moved(&record.items, &snapshot) {
-            return Ok(None);
-        }
+        Ok(decision::Inputs { defaults, generation, saved, cameras, receiving })
+    }
+
+    /// Save a preview as `inputs` show it: the new revision.
+    async fn record_view(
+        &self,
+        record: &mut ImportRecord,
+        inputs: decision::Inputs,
+    ) -> Result<ImportRecord, LibraryError> {
+        let margins = import_margins(&inputs.defaults, record);
+        let snapshot = inputs.snapshot(&margins);
         self.replan_at(
             record.source_id,
             record.id,
             &record.choices,
             &snapshot,
-            &saved,
+            &inputs.saved,
             &mut record.items,
         )
         .await?;
-        let revised = self
-            .catalog()
+        self.catalog()
             .revise_import(
                 record.id,
                 record.revision,
@@ -1089,8 +1102,47 @@ impl Library {
                 record.split_override.as_ref(),
                 &record.items,
             )
-            .await?;
-        Ok(Some(revised))
+            .await
+    }
+
+    /// The token of `record`, or `Conflict` with the new revision when its
+    /// inputs moved: the moved view is saved first, so the review reads it.
+    async fn token_or_conflict(
+        &self,
+        record: &mut ImportRecord,
+    ) -> Result<decision::Token, LibraryError> {
+        let inputs = self.preview_inputs(record).await?;
+        match decision::Token::check(record, inputs) {
+            Ok(token) => Ok(token),
+            Err(inputs) => {
+                let revised = self.record_view(record, inputs).await?;
+                Err(LibraryError::Conflict {
+                    id: revised.id,
+                    current: revised.revision,
+                    successors: Vec::new(),
+                })
+            }
+        }
+    }
+
+    /// The view of a preview just saved with `inputs`; read again when the
+    /// receivers moved since.
+    async fn saved_view(
+        &self,
+        record: ImportRecord,
+        inputs: decision::Inputs,
+    ) -> Result<ImportOperation, LibraryError> {
+        let id = record.id;
+        let mut inputs = inputs;
+        let margins = import_margins(&inputs.defaults, &record);
+        inputs.receiving =
+            self.receiving_subjects(&record.items, &margins, &inputs.cameras, false).await?;
+        if let Ok(token) = decision::Token::check(&record, inputs) {
+            if let Ok(view) = self.preview_view(record, &token).await {
+                return Ok(view);
+            }
+        }
+        Box::pin(self.import_operation(id)).await
     }
 
     /// Every started import in `states`, most recently updated first, from
@@ -1191,12 +1243,14 @@ impl Library {
         Ok(record)
     }
 
-    /// Apply `change` to a preview, given the margins its lights split with
-    /// before the change, then route it again with the margins after it.
-    /// The change is refused with `Conflict`, recording nothing, when some
-    /// item's subject is no longer the one `expected_revision` showed (the
-    /// Settings margins, the saved Targets, the cameras, a rig version): its
-    /// answer would be for a subject the user did not see. The preview is
+    /// Apply `change` to a preview as the token of `expected_revision`
+    /// shows it, then route it again with the margins after it. The change
+    /// sees the preview only through that token: the inputs are read once
+    /// and checked against what the revision showed, and nothing it is
+    /// given names a subject read since. The change is refused with
+    /// `Conflict`, recording nothing, when some item's subject is no longer
+    /// the one `expected_revision` showed (the Settings margins, the saved
+    /// Targets, the cameras, the receivers, a rig version): the preview is
     /// saved as it is now instead, so the review reads the new revision.
     /// Each decision the change answers binds to its subject as the change
     /// leaves it.
@@ -1204,38 +1258,29 @@ impl Library {
         &self,
         id: Uuid,
         expected_revision: u64,
-        change: impl FnOnce(&mut ImportRecord, &FramingMargins) -> Result<(), LibraryError>,
+        change: impl FnOnce(&mut ImportRecord, &decision::Token) -> Result<(), LibraryError>,
     ) -> Result<ImportOperation, LibraryError> {
         let mut record = self.preview_record(id, expected_revision).await?;
-        if let Some(revised) = self.record_moved_view(&mut record).await? {
-            return Err(LibraryError::Conflict {
-                id,
-                current: revised.revision,
-                successors: Vec::new(),
-            });
-        }
-        let defaults = self.framing_margins().await?;
-        let (generation, saved) = self.saved_targets_at().await?;
-        let cameras = self.catalog().cameras().await?;
-        let before = import_margins(&defaults, &record);
-        let at = |margins, receiving| decision::Snapshot {
-            margins,
-            generation: Some(generation),
-            cameras: &cameras,
-            started: false,
-            receiving,
-        };
+        let token = self.token_or_conflict(&mut record).await?;
         // Every decision held binds before the change, so the change's
         // answers are the only unbound ones it binds.
-        let receiving = self.receiving_subjects(&record.items, &before, &cameras, false).await?;
-        decision::take_back(&mut record.items, &at(&before, &receiving));
-        change(&mut record, &before)?;
-        let margins = import_margins(&defaults, &record);
-        let receiving = self.receiving_subjects(&record.items, &margins, &cameras, false).await?;
-        let snapshot = at(&margins, &receiving);
+        decision::take_back(&mut record.items, &token.snapshot());
+        change(&mut record, &token)?;
+        let mut inputs = token.into_inputs();
+        let margins = import_margins(&inputs.defaults, &record);
+        inputs.receiving =
+            self.receiving_subjects(&record.items, &margins, &inputs.cameras, false).await?;
+        let snapshot = inputs.snapshot(&margins);
         decision::bind_answered(&mut record.items, &snapshot);
-        self.replan_at(record.source_id, id, &record.choices, &snapshot, &saved, &mut record.items)
-            .await?;
+        self.replan_at(
+            record.source_id,
+            id,
+            &record.choices,
+            &snapshot,
+            &inputs.saved,
+            &mut record.items,
+        )
+        .await?;
         let record = self
             .catalog()
             .revise_import(
@@ -1247,7 +1292,7 @@ impl Library {
                 &record.items,
             )
             .await?;
-        self.import_view(record).await
+        self.saved_view(record, inputs).await
     }
 
     /// Route `items` again with the saved Targets and cameras of now, and
@@ -1400,33 +1445,37 @@ impl Library {
     async fn reviewed_sessions(
         &self,
         items: &[ImportItemRecord],
-        margins: &FramingMargins,
+        view: &ViewInputs<'_>,
         started: bool,
-    ) -> Result<(Vec<ImportSession>, Vec<ImportReceiving>), LibraryError> {
-        let formed = review::sessions(items, margins, review::imported_light);
-        let shown = self.import_calibration(items, &formed, margins, started).await?;
-        let mut sessions = self.targeted(formed, started).await?;
-        for (session, calibration) in sessions.iter_mut().zip(shown.calibration) {
+    ) -> Result<(Vec<ImportSession>, calibration::Shown), LibraryError> {
+        let formed = review::sessions(items, view.margins, review::imported_light);
+        let mut shown =
+            self.import_calibration(items, &formed, view.margins, view.cameras, started).await?;
+        let mut sessions = self.targeted(formed, started, view.targets);
+        for (session, calibration) in
+            sessions.iter_mut().zip(std::mem::take(&mut shown.calibration))
+        {
             session.calibration = calibration;
         }
-        Ok((sessions, shown.receiving))
+        Ok((sessions, shown))
     }
 
     /// The formed sessions as import review shows them, each with its Target
-    /// and any recommendation.
-    async fn targeted(
+    /// and any recommendation, from the saved Targets `targets` at their
+    /// generation.
+    fn targeted(
         &self,
         formed: Vec<review::Formed>,
         started: bool,
-    ) -> Result<Vec<ImportSession>, LibraryError> {
-        let (generation, saved) = self.saved_targets_at().await?;
-        let targets = self.session_targets(&formed, started, (generation, &saved));
+        targets: (u64, &[TargetCandidate]),
+    ) -> Vec<ImportSession> {
+        let targets = self.session_targets(&formed, started, targets);
         let shown = |candidate: TargetCandidate| ImportSessionTarget {
             id: candidate.id,
             designation: candidate.designation,
             common_name: candidate.common_name,
         };
-        Ok(formed
+        formed
             .into_iter()
             .zip(targets)
             .map(|(formed, (target, recommended, chosen))| ImportSession {
@@ -1435,7 +1484,7 @@ impl Library {
                 target_chosen: chosen,
                 ..formed.session
             })
-            .collect())
+            .collect()
     }
 
     // ── Settle checks ────────────────────────────────────────────────────────
@@ -2401,12 +2450,55 @@ impl Library {
 
     // ── View ─────────────────────────────────────────────────────────────────
 
+    /// The view of a started or settled import: the margins Start recorded,
+    /// with the saved Targets and cameras of now (a started import shows the
+    /// Targets and cameras Start froze on its items). A preview is shown only
+    /// from its token ([`Self::preview_view`]), so one reaching here is
+    /// read through [`Self::import_operation`].
     async fn import_view(&self, record: ImportRecord) -> Result<ImportOperation, LibraryError> {
-        let locations = self.active_locations().await?;
+        if record.state == ImportState::Previewed {
+            return Box::pin(self.import_operation(record.id)).await;
+        }
         let margins = self.import_margins(&record).await?;
+        let (generation, saved) = self.saved_targets_at().await?;
+        let cameras = self.catalog().cameras().await?;
+        let view =
+            ViewInputs { margins: &margins, targets: (generation, &saved), cameras: &cameras };
+        self.render(record, &view).await.map(|(view, _)| view)
+    }
+
+    /// A preview as `token` shows it: rendered from the token's inputs
+    /// alone. `Conflict` when the library's receivers of its raw sets are no
+    /// longer the ones the token holds; the caller reads again.
+    async fn preview_view(
+        &self,
+        record: ImportRecord,
+        token: &decision::Token,
+    ) -> Result<ImportOperation, LibraryError> {
+        let inputs = token.inputs();
+        let view = ViewInputs {
+            margins: token.margins(),
+            targets: (inputs.generation, &inputs.saved),
+            cameras: &inputs.cameras,
+        };
+        let (id, revision) = (record.id, record.revision);
+        let (view, receivers) = self.render(record, &view).await?;
+        if receivers != inputs.receiving {
+            return Err(LibraryError::Conflict { id, current: revision, successors: Vec::new() });
+        }
+        Ok(view)
+    }
+
+    async fn render(
+        &self,
+        record: ImportRecord,
+        view: &ViewInputs<'_>,
+    ) -> Result<(ImportOperation, HashMap<u32, String>), LibraryError> {
+        let locations = self.active_locations().await?;
+        let margins = *view.margins;
         let previewed = record.state == ImportState::Previewed;
-        let (sessions, receiving) =
-            self.reviewed_sessions(&record.items, &margins, !previewed).await?;
+        let (sessions, shown) = self.reviewed_sessions(&record.items, view, !previewed).await?;
+        let (receiving, receivers) = (shown.receiving, shown.receivers);
         let source = record.source_path.to_path_buf();
         let identity = record.source_identity.clone();
         let probes = locations.clone();
@@ -2423,7 +2515,7 @@ impl Library {
             Ok((availability, volumes))
         })
         .await?;
-        let cameras = self.catalog().cameras().await?;
+        let cameras = view.cameras;
         let items: Vec<ImportItem> = record
             .items
             .into_iter()
@@ -2436,7 +2528,7 @@ impl Library {
                 }
                 let camera = (record.item.phase == ImportItemPhase::Ready
                     || record.item.camera.is_some())
-                .then(|| camera_question(&record, &cameras, false))
+                .then(|| camera_question(&record, cameras, false))
                 .flatten();
                 ImportItem { camera, ..record.item }
             })
@@ -2465,26 +2557,36 @@ impl Library {
                 }
             })
             .collect();
-        Ok(ImportOperation {
-            id: record.id,
-            source_id: record.source_id,
-            source_path: record.source_path,
-            source_availability,
-            mode: record.mode,
-            state: record.state,
-            revision: record.revision,
-            summary: summarize(&items),
-            items,
-            destinations,
-            sessions,
-            receiving,
-            split_limits: margins.split,
-            split_overridden: record.split_override.is_some(),
-            created_at: record.created_at,
-            updated_at: record.updated_at,
-            settled_at: record.settled_at,
-        })
+        Ok((
+            ImportOperation {
+                id: record.id,
+                source_id: record.source_id,
+                source_path: record.source_path,
+                source_availability,
+                mode: record.mode,
+                state: record.state,
+                revision: record.revision,
+                summary: summarize(&items),
+                items,
+                destinations,
+                sessions,
+                receiving,
+                split_limits: margins.split,
+                split_overridden: record.split_override.is_some(),
+                created_at: record.created_at,
+                updated_at: record.updated_at,
+                settled_at: record.settled_at,
+            },
+            receivers,
+        ))
     }
+}
+
+/// The inputs one view is rendered from.
+struct ViewInputs<'a> {
+    margins: &'a FramingMargins,
+    targets: (u64, &'a [TargetCandidate]),
+    cameras: &'a [Camera],
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────

@@ -5473,6 +5473,326 @@ async fn a_repin_tick_from_a_review_before_its_session_gained_a_light_conflicts(
     let current = library.import_operation(second.id).await.unwrap();
     assert!(current.items.iter().all(|item| item.repin_opt_ins.is_empty()), "nothing recorded");
 }
+
+/// The r9 review's repro: Settings change between the preview's one read
+/// of its inputs and its response (a catalog trigger switches 10′ to 5′ when
+/// the preview row is inserted). The response shows what its revision
+/// recorded, four lights, never the 3+1 of the new Settings; "No flats"
+/// answered from it after 10′ is restored reaches the four it showed.
+#[tokio::test]
+async fn a_preview_response_shows_what_its_revision_recorded() {
+    use sqlx::Connection;
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let wide = FramingMargins { split: limits(10.0, 5.0), ..FramingMargins::default() };
+    save_margins(library, FramingMargins::default()).await;
+    let db = fixture.temp.path().join("catalog.sqlite");
+    let mut conn =
+        sqlx::SqliteConnection::connect(&format!("sqlite://{}", db.display())).await.unwrap();
+    let narrow: String = sqlx::query_scalar("SELECT settings FROM workflow_settings")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    save_margins(library, wide).await;
+    let quoted = narrow.replace('\'', "''");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE TRIGGER switch_margins AFTER INSERT ON import_operations BEGIN \
+         UPDATE workflow_settings SET settings = '{quoted}'; END"
+    )))
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    let preview = fixture.preview().await;
+    assert_eq!(sizes(&preview.sessions), [4], "the response is the revision's view");
+    save_margins(library, wide).await;
+    let no = Some(ImportCalibrationChoice::No);
+    let seq = preview.sessions[0].items[0];
+    let answered = library
+        .choose_import_calibration(preview.id, preview.revision, seq, InputKind::Flat, no, None)
+        .await
+        .unwrap();
+    let done = fixture.run(&answered, ImportMode::Copy, &fixture.trash()).await;
+    assert_eq!(done.state, ImportState::Settled);
+    assert_eq!(catalog_flats(&fixture).await, [(4, true)], "declined for the four it showed");
+}
+
+// ── r10: every decision is made against the preview the user saw ──────────────
+//
+// The matrix: each of the 7 decision kinds, made at the revision a preview
+// returned with N lights in light 0's session, while the Settings now give M.
+// N ≠ M conflicts and records nothing; at the revision read after it the
+// answer is taken and reaches the M lights that read showed. N = M is taken
+// at once. Copy settles either way, and the catalog holds only what was
+// answered at a revision whose view matched.
+
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    FrameType,
+    LeaveOut,
+    Merge,
+    Camera,
+    Target,
+    Calibration,
+    Repin,
+}
+
+const KINDS: [Kind; 7] = [
+    Kind::FrameType,
+    Kind::LeaveOut,
+    Kind::Merge,
+    Kind::Camera,
+    Kind::Target,
+    Kind::Calibration,
+    Kind::Repin,
+];
+
+/// The two margins a kind is reviewed at: light 0's session has a different
+/// number of lights at each (`spread_night`: 4 at 10′, 3 at 5′, 1 at 2′).
+/// Merge needs two sessions at both, so it uses 5′ and 2′.
+const fn kind_margins(kind: Kind) -> [SplitLimits; 2] {
+    match kind {
+        Kind::Merge => [limits(5.0, 5.0), limits(2.0, 3.0)],
+        _ => [limits(10.0, 5.0), limits(5.0, 5.0)],
+    }
+}
+
+/// Whether some item of `view` holds the decision of `kind`.
+fn kind_held(view: &ImportOperation, kind: Kind) -> bool {
+    view.items.iter().any(|item| match kind {
+        Kind::FrameType => item.user_type.is_some(),
+        Kind::LeaveOut => item.excluded,
+        Kind::Merge => item.framing_label.is_some(),
+        Kind::Camera => item.camera_choice.is_some(),
+        Kind::Target => item.target_choice.is_some(),
+        Kind::Calibration => !item.calibration_choice.is_empty(),
+        Kind::Repin => !item.repin_opt_ins.is_empty(),
+    })
+}
+
+/// Set up the frames `kind` needs beside the spread night: two cameras of
+/// the lights' model and a dark (Camera), or a library session with flats
+/// declined and an incoming flat offered to it (Repin). The library session
+/// Repin ticks, if any.
+async fn kind_fixture(fixture: &Fixture, kind: Kind) -> (Option<Uuid>, Option<(Camera, Camera)>) {
+    let card = &fixture.card;
+    match kind {
+        Kind::Camera => {
+            let cameras = two_cameras(&fixture.library).await;
+            dark(&card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+            spread_night(card, 14);
+            (None, Some(cameras))
+        }
+        Kind::Repin => {
+            light(&card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+            let first = fixture.preview().await;
+            fixture.run(&first, ImportMode::Move, &fixture.trash()).await;
+            let (session_id, calibration) = session_flat(fixture).await;
+            let declined = [(session_id, calibration.generation)];
+            fixture
+                .library
+                .catalog()
+                .decline_calibration(&declined, InputKind::Flat)
+                .await
+                .unwrap();
+            flat(&card.join("flat_Ha_001.fits"), "Ha", "2026-04-12T21:00:00");
+            spread_night(card, 14);
+            (Some(session_id), None)
+        }
+        _ => {
+            spread_night(card, 14);
+            (None, None)
+        }
+    }
+}
+
+/// Make the decision of `kind` at `view`'s revision.
+async fn kind_edit(
+    library: &Library,
+    view: &ImportOperation,
+    card: &Path,
+    kind: Kind,
+    receiver: Option<Uuid>,
+    cameras: Option<&(Camera, Camera)>,
+) -> Result<ImportOperation, LibraryError> {
+    let (id, revision) = (view.id, view.revision);
+    let light0 = seq_of(view, card, 0);
+    match kind {
+        Kind::FrameType => {
+            library.set_import_type(id, revision, light0, Some(NamingFrameType::Light)).await
+        }
+        Kind::LeaveOut => library.set_import_excluded(id, revision, light0, true).await,
+        Kind::Merge => {
+            let light2 = seq_of(view, card, 2);
+            library.merge_import_sessions(id, revision, &[light0, light2]).await
+        }
+        Kind::Camera => {
+            let asked: Vec<u32> = view
+                .items
+                .iter()
+                .filter(|item| item.camera.is_some())
+                .map(|item| item.seq)
+                .collect();
+            library.choose_import_camera(id, revision, &asked, cameras.unwrap().0.id).await
+        }
+        Kind::Target => library.choose_import_target(id, revision, light0, None).await,
+        Kind::Calibration => {
+            let no = Some(ImportCalibrationChoice::No);
+            library.choose_import_calibration(id, revision, light0, InputKind::Flat, no, None).await
+        }
+        Kind::Repin => {
+            let set = &view.receiving[0];
+            library.choose_import_repin(id, revision, set.items[0], receiver.unwrap(), true).await
+        }
+    }
+}
+
+/// The light count of the session holding `seq`.
+fn size_of(view: &ImportOperation, seq: u32) -> Option<usize> {
+    view.sessions.iter().find(|session| session.items.contains(&seq)).map(|s| s.items.len())
+}
+
+/// The lights of each catalog session with flats declined.
+async fn declined_flats(fixture: &Fixture) -> Vec<usize> {
+    let shape = catalog_flats(fixture).await;
+    shape.into_iter().filter(|(_, declined)| *declined).map(|(lights, _)| lights).collect()
+}
+
+/// An edit at `preview`'s revision, made while the view had moved: refused
+/// with `Conflict`, recording nothing; the read after it shows another
+/// session for light 0 at a new revision.
+async fn refused_then_read(
+    library: &Library,
+    preview: &ImportOperation,
+    edited: Result<ImportOperation, LibraryError>,
+    kind: Kind,
+    light0: u32,
+    cell: &str,
+) -> ImportOperation {
+    let refused = edited.map(|view| view.revision);
+    assert!(matches!(refused, Err(LibraryError::Conflict { .. })), "{cell}: {refused:?}");
+    let current = library.import_operation(preview.id).await.unwrap();
+    assert!(current.revision > preview.revision, "{cell}: a new revision");
+    assert!(!kind_held(&current, kind), "{cell}: nothing recorded");
+    assert_ne!(size_of(&current, light0), size_of(preview, light0), "{cell}: N ≠ M");
+    current
+}
+
+/// One cell of the matrix: `kind` answered at a preview shown with
+/// `shown`'s margins while the Settings now give `now`'s.
+async fn matrix_cell(kind: Kind, shown: usize, now: usize) {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let card = &fixture.card;
+    let (receiver, cameras) = kind_fixture(&fixture, kind).await;
+    let margins = kind_margins(kind);
+    let at = |index: usize| FramingMargins { split: margins[index], ..FramingMargins::default() };
+    save_margins(library, at(shown)).await;
+    let preview = fixture.preview().await;
+    let light0 = seq_of(&preview, card, 0);
+    save_margins(library, at(now)).await;
+    let cell = format!("{kind:?} shown {:?} now {:?}", margins[shown], margins[now]);
+    let edit = |view| kind_edit(library, view, card, kind, receiver, cameras.as_ref());
+
+    let edited = edit(&preview).await;
+    let answered = if shown == now {
+        edited.unwrap_or_else(|error| panic!("{cell}: {error:?}"))
+    } else {
+        let current = refused_then_read(library, &preview, edited, kind, light0, &cell).await;
+        edit(&current).await.unwrap_or_else(|error| panic!("{cell}: retry {error:?}"))
+    };
+    assert!(kind_held(&answered, kind), "{cell}: the answer is recorded");
+    let reviewed = size_of(&answered, light0);
+    let done = fixture.run(&answered, ImportMode::Copy, &fixture.trash()).await;
+    assert_eq!(done.state, ImportState::Settled, "{cell}");
+    if let Kind::Calibration = kind {
+        // "No flats" reaches exactly the lights the answered view showed.
+        assert_eq!(declined_flats(&fixture).await, [reviewed.unwrap()], "{cell}: as shown");
+    }
+}
+
+/// The four cells of `kind`, run together.
+async fn matrix_kind(kind: Kind) {
+    let mut cells = tokio::task::JoinSet::new();
+    for (shown, now) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        cells.spawn(matrix_cell(kind, shown, now));
+    }
+    let mut count = 0;
+    while let Some(done) = cells.join_next().await {
+        done.unwrap();
+        count += 1;
+    }
+    assert_eq!(count, 4);
+}
+
+// One test per kind, so the harness runs the 28 cells side by side.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn matrix_frame_type() {
+    matrix_kind(Kind::FrameType).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn matrix_leave_out() {
+    matrix_kind(Kind::LeaveOut).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn matrix_merge() {
+    matrix_kind(Kind::Merge).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn matrix_camera() {
+    matrix_kind(Kind::Camera).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn matrix_target() {
+    matrix_kind(Kind::Target).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn matrix_calibration() {
+    matrix_kind(Kind::Calibration).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn matrix_repin() {
+    matrix_kind(Kind::Repin).await;
+}
+
+/// The matrix kind of each decision kind the model has: a kind added to
+/// the model fails to compile here until the matrix covers it.
+const fn matrix_kind_of(kind: &ImportDecisionKind) -> Kind {
+    match kind {
+        ImportDecisionKind::FrameType => Kind::FrameType,
+        ImportDecisionKind::LeaveOut => Kind::LeaveOut,
+        ImportDecisionKind::Merge => Kind::Merge,
+        ImportDecisionKind::Camera => Kind::Camera,
+        ImportDecisionKind::Target => Kind::Target,
+        ImportDecisionKind::Calibration { .. } => Kind::Calibration,
+        ImportDecisionKind::Repin { .. } => Kind::Repin,
+    }
+}
+
+#[test]
+fn the_matrix_covers_every_decision_kind() {
+    let covered = [
+        ImportDecisionKind::FrameType,
+        ImportDecisionKind::LeaveOut,
+        ImportDecisionKind::Merge,
+        ImportDecisionKind::Camera,
+        ImportDecisionKind::Target,
+        ImportDecisionKind::Calibration { input: InputKind::Flat },
+        ImportDecisionKind::Repin { session_id: Uuid::nil() },
+    ];
+    let kinds: Vec<String> =
+        covered.iter().map(|kind| format!("{:?}", matrix_kind_of(kind))).collect();
+    let all: Vec<String> = KINDS.iter().map(|kind| format!("{kind:?}")).collect();
+    assert_eq!(kinds, all);
+}
 //
 // The model (slot-c3vln-r7.md) is written from the specs alone: a session
 // answer binds to the session's lights as reviewed (each light and the

@@ -291,6 +291,9 @@ fn receivers(found: &[Receiver]) -> Vec<ImportReceiver> {
 pub(super) struct Shown {
     pub calibration: Vec<Vec<ImportKindReview>>,
     pub receiving: Vec<ImportReceiving>,
+    /// Each incoming raw frame's receivers, digested as a token records
+    /// them: the review shows exactly these.
+    pub receivers: HashMap<u32, String>,
 }
 
 impl Library {
@@ -320,16 +323,17 @@ impl Library {
 
     /// The calibration import review shows for `items` (LIB-FR-24,
     /// LIB-FR-25, LIB-FR-29), from the cameras Start recorded once
-    /// `started`. Read-only.
+    /// `started`. Read-only; `cameras` are the ones the caller's token (or
+    /// Start) holds, never read again here.
     pub(super) async fn import_calibration(
         &self,
         items: &[ImportItemRecord],
         formed: &[Formed],
         margins: &FramingMargins,
+        cameras: &[Camera],
         started: bool,
     ) -> Result<Shown, LibraryError> {
-        let cameras = self.catalog().cameras().await?;
-        let incoming = incoming(items, margins, &cameras, started);
+        let incoming = incoming(items, margins, cameras, started);
         let drafts: Vec<Option<DraftLight>> =
             formed.iter().map(|formed| draft_light(items, formed)).collect();
         let lights: Vec<DraftLight> = drafts.iter().flatten().cloned().collect();
@@ -337,13 +341,8 @@ impl Library {
         let CalibrationPreview { lights: previewed, receiving } =
             self.catalog().preview_calibration(&Rules, &lights, &inputs).await?;
         let shown_receivers = receiving_by_seq(&incoming, &receiving);
-        let snapshot = Snapshot {
-            margins,
-            generation: None,
-            cameras: &cameras,
-            started,
-            receiving: &shown_receivers,
-        };
+        let snapshot =
+            Snapshot { margins, generation: None, cameras, started, receiving: &shown_receivers };
         let subjects = Subjects::new(items, &snapshot);
         let by_draft: HashMap<Uuid, Vec<u32>> =
             incoming.iter().map(|set| (set.draft.input.input.id(), set.items.clone())).collect();
@@ -415,7 +414,7 @@ impl Library {
                 }
             })
             .collect();
-        Ok(Shown { calibration, receiving })
+        Ok(Shown { calibration, receiving, receivers: shown_receivers })
     }
 
     /// Apply what the user answered in review on the sessions the import's

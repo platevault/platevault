@@ -17,12 +17,77 @@
 //! compile.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use platevault_model::{DecisionBinding, ImportDecision, ImportDecisionKind};
 use sha2::{Digest, Sha256};
 
 use super::{calibration, review};
-use crate::{Camera, FramingMargins, ImportItem, ImportItemRecord};
+use crate::{Camera, FramingMargins, ImportItem, ImportItemRecord, ImportRecord, TargetCandidate};
+
+/// The inputs of one preview read, owned: the Settings margins, the saved
+/// Targets at their generation, the cameras, and each raw calibration
+/// frame's receivers for the items as they stood when read. Read once
+/// (`Library::preview_inputs`) and never again within one read or edit.
+pub(super) struct Inputs {
+    pub defaults: FramingMargins,
+    pub generation: u64,
+    pub saved: Arc<Vec<TargetCandidate>>,
+    pub cameras: Vec<Camera>,
+    pub receiving: HashMap<u32, String>,
+}
+
+impl Inputs {
+    /// The snapshot these inputs give a preview split with `margins`.
+    pub fn snapshot<'a>(&'a self, margins: &'a FramingMargins) -> Snapshot<'a> {
+        Snapshot {
+            margins,
+            generation: Some(self.generation),
+            cameras: &self.cameras,
+            started: false,
+            receiving: &self.receiving,
+        }
+    }
+}
+
+/// The displayed token: a preview revision with the inputs it is shown
+/// with, proven to show every item in the subject that revision recorded
+/// ([`mark_shown`]). Only [`Token::check`] makes one, so a preview is
+/// rendered, edited and started from inputs checked against what its
+/// revision showed, never from a read of its own.
+pub(super) struct Token {
+    inputs: Inputs,
+    margins: FramingMargins,
+}
+
+impl Token {
+    /// The token of `record` shown with `inputs`; the inputs back when they
+    /// would show some item in another subject than its revision recorded.
+    pub fn check(record: &ImportRecord, inputs: Inputs) -> Result<Self, Inputs> {
+        let margins = super::import_margins(&inputs.defaults, record);
+        if view_moved(&record.items, &inputs.snapshot(&margins)) {
+            return Err(inputs);
+        }
+        Ok(Self { inputs, margins })
+    }
+
+    /// The margins the revision's lights are shown split with.
+    pub const fn margins(&self) -> &FramingMargins {
+        &self.margins
+    }
+
+    pub const fn inputs(&self) -> &Inputs {
+        &self.inputs
+    }
+
+    pub fn snapshot(&self) -> Snapshot<'_> {
+        self.inputs.snapshot(&self.margins)
+    }
+
+    pub fn into_inputs(self) -> Inputs {
+        self.inputs
+    }
+}
 
 /// The inputs of one review read: the margins its lights split with, the
 /// saved-Target generation (`None` where no Target is read), the cameras
