@@ -718,23 +718,34 @@ fn mac_share(
 }
 
 /// Whether `smbutil statshares` reports that the server keeps file IDs.
-/// A listing without the row is a definite "no"; an empty listing, or a row
-/// whose value is missing or not `TRUE`/`FALSE`, is an error.
+/// The listing is a table (Apple's `statshares.c`): the share name sits alone
+/// at column 0, and every attribute row leaves the share column blank, so it
+/// starts with whitespace and reads `<ATTRIBUTE> <VALUE>`. Only the attribute
+/// column of such a row is matched, never a share name or another row's value.
+/// A listing with attribute rows but no capability row is a definite "no".
+/// An empty listing, one with no attribute rows at all, or a row whose value
+/// is missing or not `TRUE`/`FALSE`, is an error.
 #[cfg(any(target_os = "macos", test))]
 fn smb_file_ids(listing: &str) -> Result<bool, String> {
     if listing.trim().is_empty() {
         return Err("smbutil statshares printed nothing".into());
     }
-    for line in listing.lines() {
-        let mut words = line.split_whitespace().skip_while(|word| *word != "FILE_IDS_SUPPORTED");
-        if words.next().is_none() {
+    let mut rows = 0;
+    for line in listing.lines().filter(|line| line.starts_with(char::is_whitespace)) {
+        let mut columns = line.split_whitespace();
+        let Some(attribute) = columns.next() else { continue };
+        rows += 1;
+        if attribute != "FILE_IDS_SUPPORTED" {
             continue;
         }
-        return match words.next() {
+        return match columns.next() {
             Some(value) if value.eq_ignore_ascii_case("true") => Ok(true),
             Some(value) if value.eq_ignore_ascii_case("false") => Ok(false),
             _ => Err("smbutil statshares FILE_IDS_SUPPORTED has no true or false value".into()),
         };
+    }
+    if rows == 0 {
+        return Err("smbutil statshares printed no attribute rows".into());
     }
     Ok(false)
 }
@@ -1382,6 +1393,24 @@ mod tests {
         assert_eq!(smb_file_ids(listing), Ok(true));
         assert_eq!(smb_file_ids(&listing.replace("TRUE", "FALSE")), Ok(false));
         assert_eq!(smb_file_ids("Captures\n  SERVER_NAME nas.local\n"), Ok(false));
+    }
+
+    #[test]
+    fn a_share_or_server_named_like_the_key_does_not_hide_the_real_row() {
+        let row = format!("{:30}{:30}", "", "FILE_IDS_SUPPORTED");
+        let blank = format!("{:30}{:30}", "", "SERVER_NAME");
+        let share = format!("FILE_IDS_SUPPORTED\n{blank}nas.local\n{row}TRUE\n");
+        assert_eq!(smb_file_ids(&share), Ok(true));
+        let server = format!("Captures\n{blank}FILE_IDS_SUPPORTED\n{row}TRUE\n");
+        assert_eq!(smb_file_ids(&server), Ok(true));
+        let without_row = format!("My FILE_IDS_SUPPORTED share\n{blank}nas.local\n");
+        assert_eq!(smb_file_ids(&without_row), Ok(false));
+    }
+
+    #[test]
+    fn a_share_named_like_the_key_with_no_attribute_rows_is_an_error() {
+        assert!(smb_file_ids("FILE_IDS_SUPPORTED\n").is_err());
+        assert!(smb_file_ids("Captures FILE_IDS_SUPPORTED TRUE\n").is_err());
     }
 
     #[test]
