@@ -42,7 +42,7 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { BellRing, CalendarArrowDown, CalendarClock, Check, Crosshair, MoonStar, Search, Star, Telescope } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
-import { library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCalendarReview_Serialize, type PlanCriteria, type ProjectPlanning_Serialize, type Recommendation, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
+import { type ActionResult, library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCalendarReview_Serialize, type PlanCriteria, type PlanCriteriaValues, type PlanMoonAvoidance, type ProjectPlanning_Serialize, type Recommendation, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { ListOperationRow, ListPopover, ListRows } from "@/components/app/status-bar"
@@ -58,12 +58,13 @@ import { AltitudeSpark, DarkLine, MoonLine, type Darkness } from "@/components/d
 import { ListPage } from "@/components/templates/list-page"
 import { DetailPage } from "@/components/templates/detail-page"
 import { formatCount, formatDecimal, formatDegrees, formatList } from "@/lib/format"
+import { WhyGuidance } from "@/components/domain/why-guidance"
 import type { Messages } from "@/lib/i18n"
 import { suitableFacet } from "./good-tonight"
-import { favouriteAction, readFailure, RecommendationBadge, Unknown } from "./parts"
+import { favouriteAction, planAction, readFailure, RecommendationBadge, Unknown } from "./parts"
 import { PlannedCalendar, plannedNights } from "./planned-calendar"
 import { ExportPlanCalendarDialog, PlanRemindersDialog, usePlanNotificationsNotice } from "./planned-tools"
-import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite } from "./queries"
+import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite, useGuidanceCurves } from "./queries"
 import { type Cone, CONE_LIMIT, CoordinateSearchBar, coordinateColumns, hitResult } from "./coordinate-search"
 import { useResultAction } from "./search"
 import { darknessTonight, moonTonight, sparkNight, sparkOf } from "./sky-tonight"
@@ -89,7 +90,7 @@ import {
   targetsQuery,
   viewSearch,
 } from "./targets-model"
-import { initialCriteria, sameCriteria } from "./targets-filter"
+import { initialCriteria, sameCriteria, valuesOf } from "./targets-filter"
 import { TargetsFilterBar, useCriteriaFilter } from "./targets-filter-bar"
 import { activePreset, parsePresetId, presetItems, RenamePresetDialog, usePresetWrites } from "./targets-presets"
 
@@ -126,11 +127,13 @@ export function TargetsPage() {
   // The Planned view reads the page too, for its site, night and criteria.
   // The bar's search, Catalogues and edited criteria filter in the library, before it pages (PLAN-TGT-FR-15).
   const criteriaEdits = useCriteriaFilter()
-  // The criteria the bar last started from: edits equal to them filter nothing.
+  // The criteria the bar started from, from the last unedited response: edits equal to them filter nothing.
   const startedFrom = useRef<PlanCriteria | null>(null)
+  // The values the page planned under: edited criteria change the bar's three fields and keep the Moon curves.
+  const pageValues = useRef<PlanCriteriaValues | null>(null)
   const edited = criteriaEdits.whole && !sameCriteria(criteriaEdits.whole, startedFrom.current) ? criteriaEdits.whole : null
   // The Planned view reads every match: its windows are intersected with these rows, so a paged list would drop matches past the cap. Only the library table is paged.
-  const listQuery: TargetsQuery_Deserialize = { ...targetsQuery(state), catalogues: state.catalogues, text: query || null, criteria: edited, ...(planned ? { limit: null, favourite: null } : {}) }
+  const listQuery: TargetsQuery_Deserialize = { ...targetsQuery(state), catalogues: state.catalogues, text: query || null, criteria: edited && pageValues.current ? valuesOf(edited, pageValues.current) : null, ...(planned ? { limit: null, favourite: null } : {}) }
   // The previous page stays while a filter change reads the next one.
   const page = useQuery({ ...libraryQueryWhen("planningTargetRows", asked ? null : [listQuery]), placeholderData: keepPreviousData })
   // From two characters the bundled catalogues are searched beside My targets, without waiting for "Search online" (PLAN-TGT-AC-03, FR-03).
@@ -138,13 +141,13 @@ export function TargetsPage() {
   const searching = asked || (query.length >= MIN_QUERY && !planned)
   const pageBasis = page.data?.basis ?? null
   const planQuery: PlanCalendarQuery_Deserialize | null =
-    planned && pageBasis ? { siteId: pageBasis.site.id, firstNight: pageBasis.night, nights: PLAN_NIGHTS, criteria: pageBasis.criteria, moonCurves: state.rigs } : null
+    planned && pageBasis && page.data ? { siteId: pageBasis.site.id, firstNight: pageBasis.night, nights: PLAN_NIGHTS, criteria: page.data.criteria.values, moonCurves: state.rigs } : null
   const plan = useQuery(libraryQueryWhen("planningReviewPlanCalendarExport", planQuery ? [planQuery] : null))
   // With a Project, the Planned view reads its name and each subject's goal gaps (J29 S12).
   const projectPlan = useQuery(
     libraryQueryWhen(
       "planningProjectWindows",
-      planned && state.projectId && pageBasis ? [{ projectId: state.projectId, siteId: pageBasis.site.id, firstNight: pageBasis.night, nights: 1, criteria: pageBasis.criteria }] : null,
+      planned && state.projectId && pageBasis && page.data ? [{ projectId: state.projectId, siteId: pageBasis.site.id, firstNight: pageBasis.night, nights: 1, criteria: page.data.criteria.values }] : null,
     ),
   )
   const presets = useQuery(presetsQuery(state.rigs))
@@ -156,7 +159,11 @@ export function TargetsPage() {
   // Tonight's date at the default site, for Today, only while another night is chosen.
   const tonight = useQuery(libraryQueryWhen("planningTonight", state.night ? [{ night: null }] : null))
   const [dialog, setDialog] = useState<"moon" | "rename" | "plan-export" | "plan-reminders" | null>(null)
-  const libraryCriteria = useQuery(libraryQueryWhen("planningLibraryCriteria", dialog === "moon" ? [] : null))
+  // The Targets Enable notifications… covers: every Planned Target, or only the blocked ones a legacy Retry reviews.
+  const [reminderScope, setReminderScope] = useState<string[] | null>(null)
+  const libraryCriteria = useQuery(libraryQueryWhen("planningLibraryCriteria", []))
+  // Guidance explains the curves the rows were graded under: the Project's effective ones when the list is scoped to it.
+  const guidanceCurves = useGuidanceCurves(state.projectId)
 
   const setParams = (patch: SearchParams) => void navigate({ to: "/targets", search: cleaned({ ...search, ...patch }), replace: true })
   const openTarget = (targetId: string) => void navigate({ to: "/targets/$targetId", params: { targetId }, search: cleaned(search) })
@@ -170,11 +177,13 @@ export function TargetsPage() {
   )
 
   const data: TargetsPage_Serialize | undefined = page.data
+  const planRecord = useQuery(libraryQueryWhen("planningPlan", data?.basis?.night ? [data.basis.night] : null))
   const rows = data?.rows ?? []
-  const home = useQuery(libraryQueryWhen("planningHomeCriteria", data && !data.storedCriteria ? [] : null))
-  const initial = initialCriteria({ page: data ?? null, home: home.data?.criteria ?? null })
-  startedFrom.current = initial
-  const criteria = criteriaEdits.bind(initial)
+  const initial = initialCriteria({ page: data ?? null })
+  // Only an unedited, current response names the starting criteria: a filtered one echoes the edits and would pass them off as the baseline.
+  if (initial && listQuery.criteria === null && !page.isPlaceholderData) startedFrom.current = initial
+  pageValues.current = data?.criteria.values ?? null
+  const criteria = criteriaEdits.bind(startedFrom.current)
   const searchBox = useSearchBox(search.q ?? "", (q) => setParams({ q: q || undefined }))
   const shown: RowView[] = rows.map((row, position) => ({ row, position }))
   const projectId = state.projectId
@@ -184,12 +193,22 @@ export function TargetsPage() {
   const activate = (row: TargetRow_Serialize) => (row.inMyTargets ? openTarget(row.target.id) : void result.act(asResult(row)))
 
   const darkness = darknessTonight(data?.darkness ?? null)
-  const columns = targetColumns(m, state, data, darkness, result.pending)
+  const columns = targetColumns(m, state, data, darkness, result.pending, guidanceCurves)
   const rowActions = (v: RowView): MenuItem[] => {
     const row = v.row
     const open: MenuItem[] = row.inMyTargets ? [{ id: "open", label: m.verb_open(), run: () => openTarget(row.target.id) }, { separator: true }] : []
     const fav: Action = row.saved ? favouriteAction(m, client, row.target.id, row.favourite, row.target.designation) : { id: "favourite-add", label: m.targets_favourite_add(), icon: Star, run: () => result.act(asResult(row)) }
-    return [...open, fav]
+    const saveFirst = row.saved
+      ? undefined
+      : async (): Promise<ActionResult<string>> => {
+          // A plain save never sets Favourite, so a refused plan leaves no star to clear.
+          const saved = await library.librarySaveTarget({ source: "seed", id: row.target.id }, null)
+          if (!saved.ok) return saved
+          const id = saved.data.candidate.id
+          return { ok: true, data: id }
+        }
+    const plan = planAction(m, client, row.target.id, data?.basis?.night ?? null, planRecord, saveFirst)
+    return [...open, fav, plan]
   }
 
   const facets: Facet[] = []
@@ -259,7 +278,10 @@ export function TargetsPage() {
     </>
   )
 
-  const planNotice = usePlanNotificationsNotice(plan.data?.planned.map((t) => t.targetId) ?? [], planned)
+  const planNotice = usePlanNotificationsNotice(plan.data?.planned.map((t) => t.targetId) ?? [], planned, (blocked) => {
+    setReminderScope(blocked)
+    setDialog("plan-reminders")
+  })
   const notice = pageNotice(m, {
     result,
     presetFailure: writes.failure,
@@ -293,7 +315,10 @@ export function TargetsPage() {
         label: notifyLabel,
         icon: BellRing,
         opensDialog: true,
-        run: () => setDialog("plan-reminders"),
+        run: () => {
+          setReminderScope(null)
+          setDialog("plan-reminders")
+        },
         unavailable: !plan.data ? why(notifyLabel, waiting) : plan.data.planned.length === 0 ? why(notifyLabel, m.targets_planned_empty()) : undefined,
       },
     )
@@ -344,10 +369,10 @@ export function TargetsPage() {
       ) : null}
       {activeSaved ? <RenamePresetDialog preset={activeSaved} open={dialog === "rename"} onOpenChange={(open) => setDialog(open ? "rename" : null)} /> : null}
       {planQuery ? <ExportPlanCalendarDialog query={planQuery} open={dialog === "plan-export"} onOpenChange={(open) => setDialog(open ? "plan-export" : null)} /> : null}
-      {planQuery && plan.data ? (
+      {planQuery && plan.data && page.data ? (
         <PlanRemindersDialog
-          targets={plan.data.planned}
-          criteria={planQuery.criteria}
+          targets={reminderScope ? plan.data.planned.filter((t) => reminderScope.includes(t.targetId)) : plan.data.planned}
+          criteria={page.data.criteria.values}
           open={dialog === "plan-reminders"}
           onOpenChange={(open) => setDialog(open ? "plan-reminders" : null)}
           onManageSites={() => void navigate({ to: "/settings/sites" })}
@@ -424,7 +449,11 @@ export function TargetsPage() {
     ) : pending || !plan.data || !nights ? (
       <TableSkeleton rows={2} columns={PLAN_NIGHTS} label={m.common_loading()} />
     ) : plan.data.planned.length === 0 || (kept && nights.every((n) => n.lines.length === 0)) ? (
-      <EmptyState icon={CalendarClock} title={emptyTitle(plan.data)} action={null} />
+      <EmptyState
+        icon={CalendarClock}
+        title={emptyTitle(plan.data)}
+        action={plan.data.planned.length === 0 ? <ActionButton action={{ id: "plan-my-targets", label: m.project_search_my_targets(), run: () => setParams({ ...viewSearch("my"), saved: undefined }) }} /> : null}
+      />
     ) : (
       <PlannedCalendar label={m.targets_planned_windows()} nights={nights} onOpenTarget={openTarget} />
     )
@@ -594,7 +623,7 @@ function favouriteMark(m: Messages, favourite: boolean) {
   return favourite ? <Star role="img" aria-label={m.targets_favourite()} className="size-3.5 fill-warning text-warning" /> : null
 }
 
-function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Serialize | undefined, darkness: Darkness, pending: string | null): Column<RowView>[] {
+function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Serialize | undefined, darkness: Darkness, pending: string | null, curves: PlanMoonAvoidance | null): Column<RowView>[] {
   // The library ordered the rows for the requested sort; the table keeps that order.
   const order = (v: RowView) => (state.sort?.descending ? -v.position : v.position)
   const basis = data?.basis ?? null
@@ -619,12 +648,12 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
   columns.push(
     { id: "type", header: m.targets_type(), truncate: true, sortValue: order, cell: (v) => v.row.target.objectType },
     // The library sorts by the peak (Max alt), not by the curve, so Altitude is static.
-    { id: "altitude", header: m.tonight_altitude(), static: true, cell: (v) => altitudeCell(basis, darkness, v.row) },
+    { id: "altitude", header: m.tonight_altitude(), static: true, cell: (v) => altitudeCell(basis, data?.criteria.values.minAltitudeDeg ?? null, darkness, v.row) },
     { id: "max_alt", header: m.targets_max_alt(), align: "right", sortValue: order, cell: (v) => (v.row.maxAltitudeDeg === null ? unknown(v.row) : formatDegrees(v.row.maxAltitudeDeg, 0)) },
     { id: "lunar", header: m.tonight_lunar(), align: "right", hideable: true, defaultHidden: true, sortValue: order, cell: (v) => (v.row.lunarSeparationDeg === null ? unknown(v.row) : formatDegrees(v.row.lunarSeparationDeg, 0)) },
     { id: "img_time", header: m.tonight_img_time(), align: "right", sortValue: order, cell: (v) => imgTimeText(m, v.row) ?? unknown(v.row) },
     // shortcut: the badge strip clips at 1280 px so Projects, Sessions and Captured stay in view; wrap or a chip count if clipped grades matter.
-    { id: "filters", header: m.domain_suitable_filters(), truncate: true, sortValue: order, cell: (v) => filtersCell(v.row, data) },
+    { id: "filters", header: m.domain_suitable_filters(), truncate: true, sortValue: order, cell: (v) => filtersCell(m, v.row, data, curves) },
   )
   for (const rig of data?.rigs ?? []) {
     columns.push({
@@ -649,21 +678,26 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
 }
 
 /** The row's altitude across the page's night from the library's samples, darkness shaded and the criteria's altitude limit dashed; unknown with the row's reason without them. */
-function altitudeCell(basis: TargetsBasis_Serialize | null, darkness: Darkness, row: TargetRow_Serialize) {
+function altitudeCell(basis: TargetsBasis_Serialize | null, limit: number | null, darkness: Darkness, row: TargetRow_Serialize) {
   const unknown = <Unknown reason={row.unknownReason} />
   if (!basis) return unknown
   const grid = sparkNight(basis, row.altitudeSamplesDeg.length)
   const sky = sparkOf(grid, darkness, row)
-  const limit = basis.criteria.minAltitudeDeg
   if (!sky || limit === null) return unknown
   return <AltitudeSpark night={grid} sky={sky} darkness={darkness} minAltitudeDeg={limit} timeZone={basis.timeZone} />
 }
 
-/** Each band graded for the night, then the library's recommendation, which opens its explanation; unknown with the row's reason. */
-function filtersCell(row: TargetRow_Serialize, data: TargetsPage_Serialize | undefined) {
+/** Why this guidance first, then each band graded for the night and the library's recommendation, which opens its explanation; unknown with the row's reason. The strip clips at its end, so the trigger leads, as an icon that fits the narrowest Filters column at 1280 px. */
+function filtersCell(m: Messages, row: TargetRow_Serialize, data: TargetsPage_Serialize | undefined, curves: PlanMoonAvoidance | null) {
   if (row.bands.length === 0) return <Unknown reason={row.unknownReason} />
   return (
     <>
+      {curves ? (
+        // The trigger sits in a row that activates on click: keep its clicks and keys off the row.
+        <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+          <WhyGuidance compact m={m} bands={row.bands.map((b) => b.band)} curves={curves} />{" "}
+        </span>
+      ) : null}
       <GradeBadges grades={bandGrades(row.bands)} />
       {row.recommendation ? <> <RecommendationExplained row={row} recommendation={row.recommendation} data={data} /></> : null}
     </>

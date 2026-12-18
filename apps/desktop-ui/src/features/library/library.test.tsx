@@ -18,16 +18,16 @@ import type {
   ImportOperation_Serialize,
   LibrarySession_Serialize,
   NativePathWire,
-  PlanCriteria,
   RemovableDevice,
   SessionAdmission_Serialize,
   Tonight_Serialize,
 } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
+import { AppRoot } from "@/app/root"
 import type { SessionReviewProps } from "@/app/shell-contract"
 import { setLocale } from "@/app/preferences"
 import { formatBytes, formatList, formatNight } from "@/lib/format"
-import { importRoute } from "@/routes"
+import { createAppRouter, importRoute } from "@/routes"
 import { LOCALES, m } from "@/lib/i18n"
 import { AddToProjectDialog } from "./add-to-project"
 import { HomePage } from "./home-page"
@@ -36,7 +36,10 @@ import { locationIngestion } from "./ingestions"
 import { SESSION_PAGE } from "./queries"
 import { SessionPage } from "./session-page"
 import { SessionsPage } from "./sessions-page"
+import { sessionLabel } from "@/components/domain/session-label"
 import { deviceKind, deviceNote } from "./words"
+import { EFFECTIVE, VALUES } from "@/test/plan-criteria"
+import { SEED_CRITERIA } from "@/components/domain/plan-criteria"
 
 const encode = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
 /** A mount point whose name is not UTF-8: the display text cannot rebuild these bytes. */
@@ -96,7 +99,7 @@ function confirmedSession(targetId: string, designation: string, decision: numbe
     detail: {
       ...base.detail,
       summary: { ...base.detail.summary, session: { ...base.detail.summary.session, decisionRevision: decision } },
-      associations: [{ kind: "target", state: "confirmed", subjectId: targetId }],
+      associations: [{ kind: "target", state: "confirmed", subjectId: targetId, provenance: { source: "user" } }],
     },
     targetAssessments: [{ ...base.targetAssessments[0]!, candidate, state: "confirmed" }],
   } as unknown as LibrarySession_Serialize
@@ -654,6 +657,208 @@ describe("Session detail last observed vs verified (J19 S12, LIB-FR-07/09)", () 
   })
 })
 
+describe("Session page notes and Edit", () => {
+  it("shows the notes and saves name and notes at the session's decision revision", async () => {
+    const saved: unknown[] = []
+    const read = librarySession()
+    read.detail.summary.session.notes = "Thin cloud after 02:00"
+    mockIPC((command, args) => {
+      if (command === "library_session") return read
+      if (command === "pix_session_intake") return admission()
+      if (command === "library_session_update") {
+        saved.push(args)
+        return read.detail.summary.session
+      }
+      return null
+    })
+    const { user } = renderAt(`/sessions/${SESSION_ID}`)
+    const notes = (await screen.findByText("Thin cloud after 02:00")).closest("section")!
+    expect(within(notes).getByRole("heading", { name: m.newproject_notes() })).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.session_label() }))
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.session_edit()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    await user.type(within(dialog).getByRole("textbox", { name: m.newproject_field_name() }), "Night one")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(saved).toEqual([{ sessionId: SESSION_ID, expectedDecisionRevision: 7, name: "Night one", notes: "Thin cloud after 02:00" }]))
+  })
+})
+
+describe("Sessions docked detail (063 FR-028, J04 S4)", () => {
+  const meta = (over: Record<string, unknown> = {}) => ({
+    raw: {}, imageType: "light", filter: "Ha", object: null, camera: "ASI2600MM", cameraId: null, telescope: null, exposureSeconds: 300, gain: null, offset: null, binningX: 2, binningY: 2, width: null, height: null, readoutMode: null,
+    setTemperatureC: null, measuredTemperatureC: -10, dateObs: null, dateLocal: null, siteLongitudeDeg: null, siteLatitudeDeg: null, raDeg: null, decDeg: null, wcsRaDeg: null, wcsDecDeg: null, skyRotationDeg: null, mechanicalRotationDeg: null, focalLengthMm: null, pixelSizeUm: null,
+    ...over,
+  })
+  /** One session of two 300 s frames, its camera corrected on one frame, no gain in any header. */
+  function docked(): LibrarySession_Serialize {
+    const read = librarySession()
+    read.detail.summary.captureCount = 2
+    read.detail.summary.session.notes = "Thin cloud after 02:00"
+    read.detail.assets = [
+      { id: "a1", effective: meta(), observed: meta() },
+      { id: "a2", effective: meta(), observed: meta({ camera: "ZWO ASI2600MM" }) },
+    ] as never
+    return read
+  }
+  const WRITES = /update|correct|apply|archive|add|associate|confirm/
+  function host(read: LibrarySession_Serialize, commands: string[], update?: (args: Record<string, unknown>) => unknown, shell?: (command: string, args: unknown) => unknown) {
+    mockIPC((command, args) => {
+      commands.push(command)
+      if (command === "library_list_sessions") return [read.detail.summary]
+      if (command === "library_session_filter_counts") return { needsTarget: 1, notInAnyProject: 1, needsCalibration: 0 }
+      if (command === "library_session") return read
+      if (command === "pix_session_intake") return admission()
+      if (command === "library_session_update" && update) return update(args as Record<string, unknown>)
+      return shell ? shell(command, args) : null
+    })
+  }
+  async function openRow(user: ReturnType<typeof userEvent.setup>, read: LibrarySession_Serialize) {
+    const label = sessionLabel(m, read.detail.summary.session)
+    await user.click(await within(await screen.findByRole("table")).findByText(label))
+    return screen.findByRole("complementary", { name: label })
+  }
+  beforeAll(() => localStorage.removeItem("platevault.dock.sessions"))
+
+  it("a row click docks the detail beside the list, keeps its pin per page, and closing writes nothing", async () => {
+    const commands: string[] = []
+    const read = docked()
+    host(read, commands)
+    const { user, router } = renderAt("/sessions")
+    const panel = await openRow(user, read)
+    const label = sessionLabel(m, read.detail.summary.session)
+    expect(router.state.location.pathname).toBe("/sessions")
+    expect(router.state.location.search).toMatchObject({ open: SESSION_ID })
+    expect(within(panel).getByRole("table", { name: label })).toBeInTheDocument()
+    const sessions = screen.getByRole("table", { name: (name) => name.startsWith(m.sessions_table_label({ filter: "" }).trim()) })
+    expect(panel.contains(sessions)).toBe(false)
+    expect(panel).toHaveAttribute("data-detail-panel", "bottom")
+    await user.click(within(panel).getByRole("button", { name: m.display_menu_label() }))
+    await user.click(await screen.findByRole("menuitemradio", { name: m.dock_right() }))
+    await waitFor(() => expect(JSON.parse(localStorage.getItem("platevault.dock.sessions") ?? "{}")).toMatchObject({ pin: "side" }))
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull())
+    expect(router.state.location.pathname).toBe("/sessions")
+    expect(router.state.location.search).not.toHaveProperty("open")
+    expect(commands.filter((c) => WRITES.test(c))).toEqual([])
+  })
+
+  describe("in the production route tree, where search is strict", () => {
+    const scrollIntoView = Element.prototype.scrollIntoView
+    beforeAll(() => {
+      Element.prototype.scrollIntoView = () => {}
+    })
+    afterAll(() => {
+      Element.prototype.scrollIntoView = scrollIntoView
+    })
+    /** What the shell's status bar reads around the page: no locations, no issues. */
+    const shellReads = (command: string): unknown => (command === "library_list_locations" ? [] : command === "library_issues" ? { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] } : command === "plugin:event|listen" ? 0 : null)
+    function renderStrict(url: string) {
+      const router = createAppRouter(createMemoryHistory({ initialEntries: [url] }))
+      render(<AppRoot router={router} client={createQueryClient()} />)
+      return { router, user: userEvent.setup() }
+    }
+
+    it("a row click keeps `open` in the URL and docks the detail, and Escape closes it", async () => {
+      const read = docked()
+      host(read, [], undefined, shellReads)
+      const { user, router } = renderStrict("/sessions")
+      await openRow(user, read)
+      expect(router.state.location.search).toMatchObject({ open: SESSION_ID })
+      await user.keyboard("{Escape}")
+      await waitFor(() => expect(screen.queryByRole("complementary", { name: sessionLabel(m, read.detail.summary.session) })).toBeNull())
+      expect(router.state.location.search).not.toHaveProperty("open")
+    })
+
+    it("opening the URL with `open` docks that session's detail and keeps the key", async () => {
+      const read = docked()
+      host(read, [], undefined, shellReads)
+      const { router } = renderStrict(`/sessions?open=${SESSION_ID}`)
+      const panel = await screen.findByRole("complementary", { name: sessionLabel(m, read.detail.summary.session) })
+      expect(await within(panel).findByText("Thin cloud after 02:00")).toBeInTheDocument()
+      expect(router.state.location.search).toMatchObject({ open: SESSION_ID })
+    })
+  })
+
+  it("shows the session's facts: values with their source, Unresolved where one is missing, a dash where one does not apply", async () => {
+    const read = docked()
+    host(read, [])
+    const { user } = renderAt("/sessions")
+    const panel = await openRow(user, read)
+    const fact = (label: string) => within(panel).getByText(label, { selector: "dt" }).parentElement!
+    await waitFor(() => expect(fact(m.session_camera())).toHaveTextContent("ASI2600MM"))
+    expect(fact(m.session_camera())).toHaveTextContent(m.evidence_source_user())
+    expect(fact(m.domain_criterion_binning())).toHaveTextContent("2×2")
+    expect(fact(m.domain_criterion_binning())).toHaveTextContent(m.session_source_fits())
+    expect(fact(m.session_column_exposure())).toHaveTextContent("300 s")
+    expect(fact(m.run_col_integration())).toHaveTextContent("10m")
+    expect(fact(m.sessions_column_frames())).toHaveTextContent("2")
+    expect(fact(m.session_observing_night())).toHaveTextContent(formatNight("2026-09-12", true))
+    expect(fact(m.session_field_gain())).toHaveTextContent(m.status_unresolved())
+    expect(fact(m.sessions_column_target())).toHaveTextContent(m.status_unresolved())
+    expect(fact(m.session_confirmed_by())).toHaveTextContent("–")
+    expect(fact(m.session_confirmed_by())).not.toHaveTextContent(m.status_unresolved())
+  })
+
+  it("shows stored gain and binning as read: fractional gain exact, binning Unresolved when Y is missing", async () => {
+    const read = docked()
+    read.detail.assets = [
+      { id: "a1", effective: meta({ gain: 1.5, binningX: 2, binningY: null }), observed: meta({ gain: 1.5, binningX: 2, binningY: null }) },
+      { id: "a2", effective: meta({ gain: 2, binningX: 2, binningY: null }), observed: meta({ gain: 2, binningX: 2, binningY: null }) },
+    ] as never
+    host(read, [])
+    const { user } = renderAt("/sessions")
+    const panel = await openRow(user, read)
+    const fact = (label: string) => within(panel).getByText(label, { selector: "dt" }).parentElement!
+    await waitFor(() => expect(fact(m.session_field_gain())).toHaveTextContent("1.5, 2"))
+    expect(fact(m.domain_criterion_binning())).toHaveTextContent(m.status_unresolved())
+    expect(fact(m.domain_criterion_binning())).not.toHaveTextContent("2×2")
+    expect(fact(m.domain_criterion_binning())).not.toHaveTextContent(m.session_source_fits())
+  })
+
+  it("Edit… saves the notes with Save, and the dock reads the saved notes back", async () => {
+    const saved: unknown[] = []
+    const read = docked()
+    host(read, [], (args) => {
+      saved.push(args)
+      read.detail.summary.session.notes = args.notes as string
+      return read.detail.summary.session
+    })
+    const { user } = renderAt("/sessions")
+    const panel = await openRow(user, read)
+    expect(await within(panel).findByText("Thin cloud after 02:00")).toBeInTheDocument()
+    await user.click(within(panel).getByRole("button", { name: m.session_label() }))
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.session_edit()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    const notes = within(dialog).getByRole("textbox", { name: m.newproject_notes() })
+    await user.clear(notes)
+    await user.type(notes, "Dew on the corrector")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(saved).toEqual([{ sessionId: SESSION_ID, expectedDecisionRevision: 7, name: null, notes: "Dew on the corrector" }]))
+    expect(await within(screen.getByRole("complementary")).findByText("Dew on the corrector")).toBeInTheDocument()
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("Edit… keeps the dialog and the draft open when the library refuses notes past its limit", async () => {
+    const read = docked()
+    const refusal = { ...conflict, code: "invalid_input", retry: "retry", currentRevision: null, field: "notes" }
+    host(read, [], () => {
+      throw refusal
+    })
+    const { user } = renderAt("/sessions")
+    const panel = await openRow(user, read)
+    await user.click(within(panel).getByRole("button", { name: m.session_label() }))
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.session_edit()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    const notes = within(dialog).getByRole("textbox", { name: m.newproject_notes() })
+    await user.clear(notes)
+    await user.type(notes, "Too long")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    expect(await within(dialog).findByText(m.action_failure_invalid_input())).toBeInTheDocument()
+    expect(notes).toHaveValue("Too long")
+    expect(within(panel).getByText("Thin cloud after 02:00")).toBeInTheDocument()
+  })
+})
+
 describe("Session intake", () => {
   /** The session with NGC 7000 confirmed and its footprint verdict as given. */
   const confirmedFootprint = (qualified: boolean, extra: object[] = []) => {
@@ -661,7 +866,7 @@ describe("Session intake", () => {
     const assessment = base.targetAssessments[0]!
     return {
       ...base,
-      detail: { ...base.detail, associations: [{ kind: "target", state: "confirmed", subjectId: "t-ngc7000" }] },
+      detail: { ...base.detail, associations: [{ kind: "target", state: "confirmed", subjectId: "t-ngc7000", provenance: { source: "user" } }] },
       targetAssessments: [{ ...assessment, state: "confirmed", evidence: [{ kind: "coordinates", ra_deg: 316.7, dec_deg: 44.3, qualified }, ...extra] }],
     }
   }
@@ -740,6 +945,66 @@ describe("Session intake", () => {
     const evidence = `${m.session_evidence_centre_in_field()} · ${m.session_evidence_pointing_unqualified()}`
     expect(await screen.findByText(evidence)).toBeInTheDocument()
     expect(screen.queryByText(m.session_evidence_pointing(), { exact: false })).toBeNull()
+  })
+
+  it("shows the recorded and the corrected Target in a Corrections table (LIB-FR-20)", async () => {
+    mockIPC((command) => {
+      if (command === "library_session") {
+        const read = librarySession()
+        read.detail.associations = [{ sessionId: SESSION_ID, kind: "target", subjectId: "t-ngc7000", state: "confirmed", recorded: { subjectId: null, state: "unresolved", evidence: [], provenance: { source: "user" } } } as never]
+        return read
+      }
+      if (command === "pix_session_intake") return rigStep()
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    const section = (await screen.findByRole("heading", { name: "Corrections" })).closest("section")!
+    expect(within(section).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Field", "Recorded", "Corrected"])
+    expect(within(section).getByRole("rowheader")).toHaveTextContent("Target")
+    expect(within(section).getAllByRole("cell").map((c) => c.textContent)).toEqual(["–", "NGC 7000"])
+  })
+
+  it("shows the Corrections table only when the confirmed Target differs from the recorded one", async () => {
+    const associate = (recorded: { subjectId: string | null; state: string }) => {
+      mockIPC((command) => {
+        if (command === "library_session") {
+          const read = librarySession()
+          read.detail.associations = [{ sessionId: SESSION_ID, kind: "target", subjectId: "t-ngc7000", state: "confirmed", recorded: { ...recorded, evidence: [], provenance: { source: "user" } } } as never]
+          return read
+        }
+        if (command === "pix_session_intake") return rigStep()
+        return null
+      })
+    }
+    associate({ subjectId: null, state: "unresolved" })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    const section = (await screen.findByRole("heading", { name: "Corrections" })).closest("section")!
+    expect(within(section).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Field", "Recorded", "Corrected"])
+    expect(within(section).getByRole("rowheader")).toHaveTextContent("Target")
+    expect(within(section).getAllByRole("cell").map((c) => c.textContent)).toEqual(["–", "NGC 7000"])
+    cleanup()
+
+    associate({ subjectId: "t-ngc7000", state: "suggested" })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    await screen.findByText(m.session_chosen_target())
+    expect(screen.queryByRole("heading", { name: "Corrections" })).toBeNull()
+  })
+
+  it("shows the rig correction as Equipment, recorded – and corrected by name", async () => {
+    mockIPC((command) => {
+      if (command === "library_session") {
+        const read = librarySession()
+        read.detail.associations = [{ sessionId: SESSION_ID, kind: "equipment", subjectId: "rig-redcat", state: "confirmed", recorded: { subjectId: "rig-redcat", state: "needs_review", evidence: [], provenance: { source: "user" } } } as never]
+        return read
+      }
+      if (command === "pix_session_intake") return { ...rigStep(), intake: { ...rigStep().intake, rigId: "rig-redcat" } }
+      if (command === "library_list_equipment") return SAVED_RIGS
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=rig`)
+    const section = (await screen.findByRole("heading", { name: "Corrections" })).closest("section")!
+    expect(within(section).getByRole("rowheader")).toHaveTextContent("Equipment")
+    await waitFor(() => expect(within(section).getAllByRole("cell").map((c) => c.textContent)).toEqual(["–", "RedCat 51"]))
   })
 
   it("confirms a saved rig the headers don't name, at the session's revisions as read", async () => {
@@ -953,7 +1218,6 @@ describe("Session intake", () => {
   })
 })
 
-const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 30 }
 
 /** Tonight at Backyard under CRITERIA, with M 31's window. */
 function tonight(): Tonight_Serialize {
@@ -973,11 +1237,12 @@ function tonight(): Tonight_Serialize {
     site: { id: "site-1", name: "Backyard", revision: 1, latitudeDeg: 52.09, longitudeDeg: 5.12, elevationM: null, obstructionFloorDeg: 0 },
     timeZone: "Europe/Amsterdam",
     night: "2026-10-29",
-    criteria: CRITERIA,
+    criteria: EFFECTIVE,
     goals: [],
     nextGoodNight: { state: "no_gradable_goal" },
     windows: [{ targetId: "t-m31", designation: "M 31", favourite: true, projects: [], window }],
     moon: null,
+    moonLimits: [],
     darkness: null,
     method: "skymath",
     unavailableReason: null,
@@ -986,7 +1251,7 @@ function tonight(): Tonight_Serialize {
 
 function dashboard(tonight: Tonight_Serialize): HomeDashboard_Serialize {
   return {
-    topLine: { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 },
+    topLine: { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0, duplicates: 0 },
     actions: ["import", "new_project", "plan_tonight"],
     projects: [],
     newSessions: { needsTarget: [], notInProject: [], unreviewed: [], readyToAdd: [] },
@@ -1020,9 +1285,9 @@ describe("Home", () => {
     const host = eventHost((command, args) => {
       if (command === "home_dashboard") {
         asked.push(args)
-        return dashboard({ ...tonight(), night: null, criteria: null, windows: [], nextGoodNight: null, unavailableReason: "criteria_unreadable" })
+        return dashboard({ ...tonight(), night: null, criteria: EFFECTIVE, windows: [], nextGoodNight: null, unavailableReason: "criteria_unreadable" })
       }
-      if (command === "planning_home_criteria") return { criteria: null, revision: 0 }
+      if (command === "planning_library_criteria") return { criteria: VALUES, revision: 1 }
       return emptyHome(command)
     })
     const { user } = renderAt("/")
@@ -1030,13 +1295,33 @@ describe("Home", () => {
     expect(await screen.findAllByText(m.home_criteria_unreadable())).toHaveLength(2)
     expect(host.calls).not.toContain("planning_calendar")
     expect(asked).toEqual([{ tonight: {} }])
-    expect(host.calls).toContain("planning_home_criteria")
+    expect(host.calls).toContain("planning_library_criteria")
     await user.click(await screen.findByRole("button", { name: m.home_set_criteria() }))
     const dialog = await screen.findByRole("dialog", { name: m.home_criteria_title() })
     const altitude = within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_altitude(), unit: m.criteria_unit_degrees() }))
     await user.type(altitude, "95")
     expect(await within(dialog).findByText(m.criteria_error_altitude())).toBeInTheDocument()
-    expect(host.calls).not.toContain("planning_save_home_criteria")
+    expect(host.calls).not.toContain("planning_save_library_criteria")
+  })
+
+  it("repairs an undecodable stored row from the unreadable reason: seed draft, saved over the placeholder's revision, with no readable criteria", async () => {
+    const saved: { criteria: unknown; expectedRevision: unknown }[] = []
+    eventHost((command, args) => {
+      if (command === "home_dashboard") return dashboard({ ...tonight(), night: null, criteria: { ...EFFECTIVE, libraryRevision: 9 }, windows: [], nextGoodNight: null, unavailableReason: "criteria_unreadable" })
+      if (command === "planning_library_criteria") throw PERSISTENCE
+      if (command === "planning_save_library_criteria") {
+        saved.push({ criteria: args.criteria, expectedRevision: args.expectedRevision })
+        return { criteria: args.criteria, revision: 10 }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/")
+    await user.click(await screen.findByRole("button", { name: m.home_set_criteria() }))
+    const dialog = await screen.findByRole("dialog", { name: m.home_criteria_title() })
+    expect(within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_altitude(), unit: m.criteria_unit_degrees() }))).toHaveValue(30)
+    await user.click(within(dialog).getByRole("button", { name: m.home_save_criteria() }))
+    await waitFor(() => expect(saved).toHaveLength(1))
+    expect(saved[0]).toEqual({ criteria: SEED_CRITERIA, expectedRevision: 9 })
   })
 
   it("draws Open work as stages: pips, a goals bar in the goal's unit, waits and the next step as a button", async () => {
@@ -1044,7 +1329,7 @@ describe("Home", () => {
     const row = (id: string, name: string, goals: unknown[], next: unknown) => ({ project: { id, name, lifecycle: "open", revision: 1, subjects: ["NGC 7000"], rigCount: 2 }, goals, pendingChanges: 0, next })
     eventHost((command) => {
       if (command === "home_dashboard") return { ...dashboard(tonight()), projects: [row("p-1", "Cygnus", [goal], { kind: "waits_on_user", step: "sessions", waits: [{ kind: "suggestion_needs_calibration", sessionId: "s1" }] }), row("p-2", "Veil", [], { kind: "add_sessions" })] }
-      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 1 }
+      if (command === "planning_library_criteria") return { criteria: VALUES, revision: 1 }
       return emptyHome(command)
     })
     renderAt("/")
@@ -1068,38 +1353,13 @@ describe("Home", () => {
     expect(within(veil).getByRole("button", { name: m.project_add_sessions() })).toBeInTheDocument()
   })
 
-  it("repairs criteria the dialog read reports unusable, saving at the stored row's revision", async () => {
-    const saved: { criteria: unknown; expectedRevision: unknown }[] = []
-    eventHost((command, args) => {
-      if (command === "home_dashboard") return dashboard({ ...tonight(), night: null, criteria: null, windows: [], nextGoodNight: null, unavailableReason: "criteria_unreadable" })
-      // A corrupt stored row: no usable criteria, but its own revision.
-      if (command === "planning_home_criteria") return { criteria: null, revision: 3 }
-      if (command === "planning_save_home_criteria") {
-        saved.push({ criteria: args.criteria, expectedRevision: args.expectedRevision })
-        return { criteria: args.criteria, revision: 4 }
-      }
-      return emptyHome(command)
-    })
-    const { user } = renderAt("/")
-    await user.click(await screen.findByRole("button", { name: m.home_set_criteria() }))
-    const dialog = await screen.findByRole("dialog", { name: m.home_criteria_title() })
-    await user.type(within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_altitude(), unit: m.criteria_unit_degrees() })), "30")
-    for (const [field, option] of [[m.criteria_darkness(), m.criteria_darkness_astronomical()]]) {
-      await user.click(within(dialog).getByRole("combobox", { name: field }))
-      await user.click(await screen.findByRole("option", { name: option }))
-    }
-    await user.type(within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_duration(), unit: m.criteria_unit_minutes() })), "30")
-    await user.click(within(dialog).getByRole("button", { name: m.home_save_criteria() }))
-    await waitFor(() => expect(saved).toEqual([{ criteria: CRITERIA, expectedRevision: 3 }]))
-  })
-
   it("saves the criteria at the revision read; a conflict reads them again and the next save names the new revision", async () => {
     let revision = 2
     const saved: { criteria: unknown; expectedRevision: unknown }[] = []
     const host = eventHost((command, args) => {
       if (command === "home_dashboard") return dashboard(tonight())
-      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision }
-      if (command === "planning_save_home_criteria") {
+      if (command === "planning_library_criteria") return { criteria: VALUES, revision }
+      if (command === "planning_save_library_criteria") {
         saved.push({ criteria: args.criteria, expectedRevision: args.expectedRevision })
         if (saved.length === 1) {
           revision = 3
@@ -1118,21 +1378,21 @@ describe("Home", () => {
     const save = within(dialog).getByRole("button", { name: m.home_save_criteria() })
     await user.click(save)
     await waitFor(() => expect(saved).toHaveLength(1))
-    expect(saved[0]).toEqual({ criteria: { ...CRITERIA, minAltitudeDeg: 35 }, expectedRevision: 2 })
+    expect(saved[0]).toEqual({ criteria: { ...VALUES, minAltitudeDeg: 35 }, expectedRevision: 2 })
     // The conflict keeps the dialog and the user's value, and the criteria are read again.
-    await waitFor(() => expect(host.calls.filter((c) => c === "planning_home_criteria").length).toBeGreaterThan(1))
+    await waitFor(() => expect(host.calls.filter((c) => c === "planning_library_criteria").length).toBeGreaterThan(1))
     expect(altitude).toHaveValue(35)
     await user.click(save)
     await waitFor(() => expect(saved).toHaveLength(2))
-    expect(saved[1]).toEqual({ criteria: { ...CRITERIA, minAltitudeDeg: 35 }, expectedRevision: 3 })
+    expect(saved[1]).toEqual({ criteria: { ...VALUES, minAltitudeDeg: 35 }, expectedRevision: 3 })
   })
 
   it("shows a library refusal that names a field on that field, until the user changes it", async () => {
     let saves = 0
     eventHost((command) => {
       if (command === "home_dashboard") return dashboard(tonight())
-      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 2 }
-      if (command === "planning_save_home_criteria") {
+      if (command === "planning_library_criteria") return { criteria: VALUES, revision: 2 }
+      if (command === "planning_save_library_criteria") {
         saves += 1
         throw { ...conflict, code: "invalid_input", retry: "retry", currentRevision: null, field: "minDurationMinutes" }
       }
@@ -1168,7 +1428,7 @@ describe("Home", () => {
         const base = dashboard(tonight())
         return { ...base, topLine: { ...base.topLine, needsTarget: 2 }, newSessions: { ...base.newSessions, needsTarget: [row(withObject), row(without)] } }
       }
-      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 1 }
+      if (command === "planning_library_criteria") return { criteria: VALUES, revision: 1 }
       if (command === "library_session") {
         const asked = JSON.stringify(args)
         return [withObject, without].find((r) => asked.includes(r.sessionId))?.read
@@ -1183,7 +1443,7 @@ describe("Home", () => {
   it("renders the dashboard's sections once the criteria are set", async () => {
     eventHost((command) => {
       if (command === "home_dashboard") return dashboard(tonight())
-      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 1 }
+      if (command === "planning_library_criteria") return { criteria: VALUES, revision: 1 }
       return emptyHome(command)
     })
     renderAt("/")

@@ -12,6 +12,12 @@ name: CI
 # desktop_shell under the `e2e` feature flag — no external per-OS WebDriver
 # binary required. WebdriverIO has been retired.
 #
+# Pull requests run only the fast gates (guards, clippy, drift, lint, typecheck,
+# cargo-deny, copy). The heavy lanes (Rust test shards, vitest, Playwright, perf)
+# run in the merge queue and on main, against the real merge result (`heavy`
+# output of `changes`). Required contexts still report on a PR because the
+# aggregates run under `always()` and a skipped job counts as passing.
+#
 # Path-aware gating (see the `changes` job): work that a change cannot affect is
 # skipped. Full-suite triggers (workflows, Cargo/lockfiles, package manifests,
 # justfile, scripts) force everything to run via `force_full`.
@@ -126,6 +132,12 @@ jobs:
       scripts: ${{ steps.filter.outputs.scripts }}
       spec_contracts: ${{ steps.filter.outputs.spec_contracts }}
       all_files: ${{ steps.filter.outputs.all_files }}
+      # Heavy lanes (Rust test shards, vitest, Playwright, perf) run only in the
+      # merge queue and on main. A pull request keeps the fast gates, so the same
+      # suite is not paid for on every push and again in the queue. Required
+      # contexts still report: skipped jobs count as passing, and the two
+      # aggregates (check-gates.sh) expect the heavy jobs only when this is true.
+      heavy: ${{ github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v4
@@ -421,7 +433,7 @@ jobs:
   release-check:
     name: Release desktop_shell check
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -462,7 +474,7 @@ jobs:
   rust-tests:
     name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/6)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -535,7 +547,7 @@ jobs:
   rust-selection:
     name: Rust test selection
     needs: [changes, rust-tests]
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -557,7 +569,7 @@ jobs:
   rust-doctests:
     name: Rust doctests
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -574,7 +586,7 @@ jobs:
   catalog-xvfb:
     name: Catalog owner tests (Xvfb)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -600,7 +612,7 @@ jobs:
   mcp-bridge:
     name: MCP bridge endpoint tests (Xvfb)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -664,14 +676,74 @@ jobs:
   # Frontend lint gates. Linux-only: Biome, ESLint, stylelint and the token/i18n
   # scripts read `.ts`/`.tsx`/`.css`, all pinned to `eol=lf` in .gitattributes,
   # so no rule can reach a per-OS difference.
+  # gh-runner-pool: the org's self-hosted x64 runner (the nightwatch-ci host)
+  # takes this one light job on pull requests when it was idle at selection
+  # time, which frees a GitHub-hosted slot. Otherwise the job runs on
+  # ubuntu-latest as before. merge_group never uses the pool: the selector is
+  # skipped and the job runs on ubuntu-latest, so a busy pool can never hold up
+  # a queue entry. The choice is best-effort: another run can take the runner
+  # between selection and dispatch. The pool is only chosen with at least two
+  # idle runners (min-idle below), so one such race cannot leave a pull-request
+  # lint waiting for a label no runner serves.
+  # shortcut: timeout-minutes bounds the run, not the queue wait, and the idle
+  # check reserves nothing, so two simultaneous races could still leave a wait
+  # (GitHub fails a job still queued after 24 hours). Upgrade to a watchdog that
+  # cancels and reruns on ubuntu-latest if a stuck wait is ever seen. A
+  # pool-routed run gets the shorter timeout below.
+  # The host runs one job per org and two across all orgs, so this workflow
+  # sends it only this job. Fork pull requests and Dependabot always get
+  # ubuntu-latest, with no API call and no key. The select step never fails the
+  # job (continue-on-error). If the selector job itself fails or is skipped,
+  # frontend-lint still runs on ubuntu-latest: its `runs-on` reads an empty
+  # output as ubuntu-latest, and its `if:` no longer needs select-runner to
+  # succeed.
+  select-runner:
+    name: Select runner
+    if: ${{ github.event_name != 'merge_group' && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on }}
+    steps:
+      - id: select
+        continue-on-error: true
+        # v3.0.0
+        uses: meabed/select-runner@3ca913ac6067da12e02b01cf4b522178f258bf29
+        with:
+          # gh-runner-pool-select App (Self-hosted runners: read)
+          app-client-id: Iv23liL0O77mmlrJuQgw
+          app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+          labels: self-hosted, linux, x64, pool-x86
+          fallback: ubuntu-latest
+          # Two idle runners, so one other job taking a runner between selection
+          # and dispatch still leaves one for this job. That bounds the wait the
+          # workflow cannot time out. If the pool has fewer than two runners
+          # for these labels, lint simply stays on ubuntu-latest.
+          min-idle: 2
+
   frontend-lint:
     name: Frontend lint
-    needs: changes
-    if: needs.changes.outputs.frontend == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    needs: [changes, select-runner]
+    # always(): select-runner may be failed or skipped (merge_group, draft) and
+    # lint must still run when change detection succeeded and frontend changed.
+    # !cancelled() keeps cancellation working. The draft rule is unchanged.
+    if: >-
+      ${{ !cancelled()
+      && !github.event.pull_request.draft
+      && needs.changes.result == 'success'
+      && needs.changes.outputs.frontend == 'true'
+      && contains(fromJSON('["success","failure","skipped"]'), needs.select-runner.result) }}
+    runs-on: >-
+      ${{ github.event_name == 'merge_group' && 'ubuntu-latest'
+      || fromJSON(needs.select-runner.outputs.runs-on || '"ubuntu-latest"') }}
+    # Pool-routed runs have a shorter bound (observed 5 min). The queue wait is
+    # not covered, see the select-runner comment.
+    timeout-minutes: ${{ contains(needs.select-runner.outputs.runs-on, 'self-hosted') && 10 || 20 }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/js-setup
 
       # Keep locale parity as a named CI gate, independent of the broader lint
@@ -755,7 +827,7 @@ jobs:
   frontend-tests:
     name: Frontend unit tests (${{ matrix.shard }}/4)
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -850,7 +922,7 @@ jobs:
   frontend-workspace-tests:
     name: Frontend workspace tests (${{ matrix.shard }}/4)
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -875,7 +947,11 @@ jobs:
   # decides: change detection must have succeeded, every job the change needs
   # (from the lane outputs of `changes`) must have concluded `success`, and every
   # other job must be `success` or `skipped`. A needed job that is skipped fails,
-  # so a skipped lane cannot pass as an idle one. A docs-only change has no needed
+  # so a skipped lane cannot pass as an idle one. The heavy jobs (tests, perf)
+  # are needed only when `github.event_name` is merge_group or push, read from the
+  # event itself and never from a `changes` output. On those events a missing,
+  # empty, skipped, failed or cancelled needed job fails, and so does a lane
+  # output that is not exactly true or false. A docs-only change has no needed
   # job and passes; a draft fails with its own message. This also
   # replaces the old `integration-idle` shim: the old matrix job published
   # nothing at all when it was skipped, so a docs-only PR needed a stand-in to
@@ -893,6 +969,7 @@ jobs:
       - rust-doctests
       - catalog-xvfb
       - mcp-bridge
+      - perf-gate
       - generated-drift
       - contracts-drift
       - frontend-lint
@@ -913,6 +990,7 @@ jobs:
           GATE: integration
           NEEDS: ${{ toJSON(needs) }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
+          EVENT: ${{ github.event_name }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}
@@ -983,7 +1061,7 @@ jobs:
   perf-gate:
     name: Perf baseline (perf-bench scenarios)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -1038,7 +1116,7 @@ jobs:
   ui-e2e:
     name: UI mock-mode (Playwright) — shard ${{ matrix.shard }}/3
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -1056,7 +1134,7 @@ jobs:
   ui-e2e-desktop-ui:
     name: UI mock-mode (Playwright) — desktop-ui drivers and census
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1068,8 +1146,8 @@ jobs:
       - name: J42 keyboard driver (desktop-ui)
         working-directory: apps/desktop-ui
         run: |
-          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts --list
-          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts
+          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts e2e/targets-guidance-link.spec.ts --list
+          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts e2e/targets-guidance-link.spec.ts
       # Rendered census budgets at 1440, 1280 and 1280 with browser zoom over every
       # production route (scripts/census.mjs PRODUCTION_ROUTES; baseline in
       # apps/desktop-ui/scripts/census-budget-baseline.json), each over the mock
@@ -1156,6 +1234,7 @@ jobs:
           GATE: ui
           NEEDS: ${{ toJSON(needs) }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
+          EVENT: ${{ github.event_name }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}

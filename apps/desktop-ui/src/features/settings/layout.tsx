@@ -24,6 +24,7 @@ export function settingsSections(m: Messages): { group: string; items: Section[]
       items: [
         { to: "/settings/appearance", label: m.settings_appearance() },
         { to: "/settings/help", label: m.settings_help() },
+        { to: "/settings/updates", label: m.settings_updates() },
         { to: "/settings/about", label: m.settings_about() },
       ],
     },

@@ -305,6 +305,40 @@ pub struct ApplyPreview {
     /// field, worked out as Apply reports them. Absent when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub corrected: Vec<CorrectedValue>,
+    /// Each held, included capture the build can't place, so Apply refuses
+    /// and nothing is dropped silently (VSEL-FR-09, VSEL-FR-15). Absent when
+    /// there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved: Vec<UnresolvedInput>,
+}
+
+/// Why a held, included capture can't be placed (VSEL-FR-09, VSEL-FR-15).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum UnresolvedReason {
+    /// Its copy is on a location that is offline now.
+    Offline,
+    /// Its copy is gone from its location.
+    Missing,
+    /// Its copy is there but can't be read.
+    Unreadable,
+    /// Every copy of it is retired.
+    Retired,
+    /// Every copy of it is in the Trash.
+    Trashed,
+}
+
+/// A held, included capture the build can't place, with the last path of its
+/// copy (VSEL-FR-09, VSEL-FR-15).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct UnresolvedInput {
+    pub session_id: Uuid,
+    pub capture_key: Uuid,
+    pub path: NativePath,
+    pub reason: UnresolvedReason,
 }
 
 /// One corrected value a View's patched copies carry (PREP-FR-03): a held
@@ -450,14 +484,17 @@ pub struct ApplyReport {
 }
 
 /// Apply's wait for a tool (PREP-FR-18): "Waiting for a tool to release a
-/// file in View", with the folder a tool holds a file in and when the wait
-/// began (RFC 3339, UTC). Recorded by the journal while it is
-/// `BuildVerified`, and cleared in the write that moves it on.
+/// file in View", with the folder a tool holds a file in, the application
+/// holding it when Windows Restart Manager names one (`None` elsewhere or
+/// when it names none), and when the wait began (RFC 3339, UTC). Recorded by
+/// the journal while it is `BuildVerified`, and cleared in the write that
+/// moves it on.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct ApplyWait {
     pub held: NativePath,
+    pub holder: Option<String>,
     pub since: String,
 }
 

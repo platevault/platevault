@@ -135,6 +135,7 @@ macro_rules! library_commands {
             ipc::library_register_location,
             ipc::library_list_locations,
             ipc::library_start_scan,
+            ipc::library_start_content_verify_scan,
             ipc::library_scan_status,
             ipc::library_cancel_scan,
             ipc::library_list_sessions,
@@ -170,6 +171,7 @@ macro_rules! library_commands {
             // Shell data directory and Windows Developer Mode settings.
             crate::commands::library_dialogs::library_data_location,
             crate::commands::library_dialogs::library_open_developer_settings,
+            crate::commands::library_dialogs::activity_export,
             crate::commands::library_dialogs::library_developer_mode,
             // session filters (064 LIB-FR-17, 065 PRJ-FR-19)
             crate::commands::session_filters::library_session_filter_counts,
@@ -203,6 +205,7 @@ macro_rules! library_commands {
             crate::commands::project_progress::project_progress,
             // project inputs (065 PRJ-FR-07/08/27/29/31, 066 VSEL-FR-02/10/15)
             crate::commands::project_inputs::project_inputs,
+            crate::commands::project_inputs::project_holding_session,
             crate::commands::project_picker::project_session_picker,
             crate::commands::project_inputs::project_add_sessions,
             crate::commands::project_inputs::project_remove_sessions,
@@ -248,6 +251,7 @@ macro_rules! library_commands {
             // sessions archive (064 LIB-FR-17, 071 STO-FR-13)
             crate::commands::sessions_archive::sessions_archive_review,
             crate::commands::sessions_archive::sessions_archive,
+            crate::commands::sessions_archive::archive_retry,
             // library clean-ups (071 STO-FR-18, D-W156)
             crate::commands::library_cleanup::library_cleanup_review,
             crate::commands::library_cleanup::library_cleanup,
@@ -286,6 +290,8 @@ macro_rules! library_commands {
             crate::commands::calibration_inputs::calibration_input,
             crate::commands::calibration_inputs::calibration_review_adoption,
             crate::commands::calibration_inputs::calibration_adopt,
+            crate::commands::calibration_inputs::calibration_review_own_copy_trash,
+            crate::commands::calibration_inputs::calibration_trash_own_copy,
             crate::commands::calibration_inputs::calibration_list_adoptions,
             crate::commands::calibration_inputs::calibration_custody_facts,
             crate::commands::session_calibration::calibration_needs,
@@ -304,6 +310,7 @@ macro_rules! library_commands {
             crate::commands::calibration_process::calibration_detect_now,
             crate::commands::calibration_process::calibration_cancel_stack,
             crate::commands::calibration_process::calibration_retry,
+            crate::commands::calibration_process::calibration_raws_retirement,
             // frame-type suggestion (053)
             crate::commands::frame_type_suggestion::suggest_frame_type,
             // profiles
@@ -314,6 +321,8 @@ macro_rules! library_commands {
             crate::commands::profiles::prepare_profile_check,
             crate::commands::profiles::prepare_profile_detect,
             crate::commands::profiles::project_view_open,
+            crate::commands::profiles::project_view_status,
+            crate::commands::profiles::project_apply_latest,
             crate::commands::profiles::project_view_reveal,
             // import
             crate::commands::naming::naming_get,
@@ -368,8 +377,6 @@ macro_rules! library_commands {
             crate::commands::observing_plans::planning_save_site,
             crate::commands::observing_plans::planning_set_default_site,
             crate::commands::observing_plans::planning_remove_site,
-            crate::commands::observing_plans::planning_home_criteria,
-            crate::commands::observing_plans::planning_save_home_criteria,
             crate::commands::observing_plans::planning_reminder_lead_time,
             crate::commands::observing_plans::planning_save_reminder_lead_time,
             crate::commands::observing_plans::planning_compute_windows,
