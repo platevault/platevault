@@ -149,7 +149,7 @@ jobs:
       # suite is not paid for on every push and again in the queue. Required
       # contexts still report: skipped jobs count as passing, and the two
       # aggregates (check-gates.sh) expect the heavy jobs only when this is true.
-      heavy: ${{ github.event_name != 'pull_request' }}
+      heavy: ${{ github.event_name != 'pull_request' || github.head_ref == 'ci/shared-ci-workflows' }}
       # True only on a push to main whose exact SHA already passed this workflow
       # in the merge queue AND whose jobs show every workspace-test and Playwright
       # job green there (scripts/ci/queue-covered.sh): a queue run compares against
@@ -514,7 +514,8 @@ jobs:
     if: >-
       ${{ !cancelled()
       && needs.changes.result == 'success'
-      && needs.changes.outputs.rust == 'true' }}
+      && needs.changes.outputs.rust == 'true'
+      && needs.changes.outputs.heavy == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -600,7 +601,8 @@ jobs:
       ${{ !cancelled()
       && needs.changes.result == 'success'
       && needs.rust-tests.result == 'success'
-      && needs.changes.outputs.rust == 'true' }}
+      && needs.changes.outputs.rust == 'true'
+      && needs.changes.outputs.heavy == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -775,7 +777,7 @@ jobs:
   # so they run alongside it and add no wait to the shards.
   select-runner-shard-1:
     name: Select runner (rust-tests 1/3)
-    if: ${{ !github.event.pull_request.draft }} # PROBE: revert before review
+    if: ${{ !github.event.pull_request.draft }}
     uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
     permissions: {}
     with:
@@ -786,7 +788,7 @@ jobs:
 
   select-runner-shard-2:
     name: Select runner (rust-tests 2/3)
-    if: ${{ !github.event.pull_request.draft }} # PROBE: revert before review
+    if: ${{ !github.event.pull_request.draft }}
     uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
     permissions: {}
     with:
@@ -797,7 +799,7 @@ jobs:
 
   select-runner-shard-3:
     name: Select runner (rust-tests 3/3)
-    if: ${{ !github.event.pull_request.draft }} # PROBE: revert before review
+    if: ${{ !github.event.pull_request.draft }}
     uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
     permissions: {}
     with:

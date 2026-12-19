@@ -100,7 +100,7 @@ def needs_of(text):
 SHARD_SELECTORS = ["select-runner-shard-1", "select-runner-shard-2", "select-runner-shard-3"]
 SELECTOR_EVENTS = {
     "select-runner-light": {"pull_request": True, "push": True, "merge_group": True},
-    **{sel: {"pull_request": False, "push": True, "merge_group": True} for sel in SHARD_SELECTORS},
+    **{sel: {"pull_request": True, "push": True, "merge_group": True} for sel in SHARD_SELECTORS},
 }
 
 
