@@ -998,3 +998,44 @@ async fn a_move_settled_before_the_catalog_upgrades_keeps_what_its_reason_proves
     assert_eq!(got.status, OperationStatus::Failed);
     assert_eq!(got.reasons, vec!["1 of 1 items did not land".to_string()]);
 }
+
+#[tokio::test]
+async fn a_project_feed_filters_before_it_pages() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let project = Uuid::new_v4();
+    let own = catalog
+        .record_activity(&ActivityRecordInput {
+            subject: ActivitySubject {
+                kind: "project".into(),
+                id: Some(project),
+                label: "M31 mosaic".into(),
+            },
+            ..failed_save()
+        })
+        .await
+        .unwrap();
+    // 200 newer rows that name another Project, the page size the UI reads.
+    for _ in 0..200 {
+        catalog.record_activity(&failed_save()).await.unwrap();
+    }
+    let mut conn = raw(&fx).await;
+    sqlx::query("UPDATE activity_records SET recorded_at = '2026-01-01T00:00:00Z' WHERE id = ?1")
+        .bind(own.id.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+
+    let newest = catalog.activity_operations(None, 0, 200).await.unwrap();
+    assert!(
+        newest.iter().all(|row| row.id != own.id),
+        "the newest 200 rows hide the Project's one"
+    );
+    let scoped = catalog.activity_project_operations(project, 0, 200).await.unwrap();
+    assert_eq!(scoped.iter().map(|row| row.id).collect::<Vec<_>>(), vec![own.id]);
+    let other = catalog.activity_project_operations(Uuid::new_v4(), 0, 200).await.unwrap();
+    assert_eq!(other.len(), 0);
+    let beyond = catalog.activity_project_operations(project, 1, 200).await.unwrap();
+    assert!(beyond.is_empty(), "the offset counts the Project's own rows only");
+}
