@@ -523,9 +523,10 @@ jobs:
     # Heavy class, one selector per shard (best-effort; see select-runner-light).
     # Each shard reads its own selector's output, and falls back to ubuntu-latest
     # when that selector failed, timed out or was skipped. The core tests run on
-    # fake volumes, so the pool's containers need no /dev/disk/by-uuid. If a
-    # shard fails there for a volume-identity reason, route it back to
-    # ubuntu-latest.
+    # fake volumes, so the pool's containers need no /dev/disk/by-uuid. The
+    # pool runs jobs as root, so the test step drops the capabilities that
+    # bypass file modes (see the step). If a shard fails there for a
+    # volume-identity reason, route it back to ubuntu-latest.
     runs-on: ${{ fromJSON(needs[format('select-runner-shard-{0}', matrix.shard)].outputs.runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 45
     steps:
@@ -556,6 +557,20 @@ jobs:
             echo "Running scoped tests for: $args"
           fi
           echo "SCOPE=$(printf '%s' "$args" | tr '\n' ' ')" >> "$GITHUB_ENV"
+          # The pool runs jobs as root, and root's capabilities bypass file
+          # modes, so the tests that make a file or folder unreadable or
+          # read-only would fail there. Run nextest as root without those
+          # capabilities: the modes then bind root as they bind any owner.
+          # Hosted runners are not root and run nextest as is.
+          as_tester=()
+          if [ "$(id -u)" = 0 ]; then
+            as_tester=(setpriv --bounding-set '-dac_override,-dac_read_search,-fowner' --)
+            if ! "${as_tester[@]}" true; then
+              echo "::error::This runner is root, and setpriv could not drop the capabilities that bypass file modes. Run this shard on ubuntu-latest."
+              exit 1
+            fi
+            echo "Running nextest as root without cap_dac_override, cap_dac_read_search and cap_fowner."
+          fi
           # An empty partition is legal, so a shard never fails for having no
           # tests. Whether the WHOLE selection was empty is decided once, by the
           # `rust-selection` job, from the counts the shards leave behind. (A
@@ -565,7 +580,7 @@ jobs:
           # $args is a word list of `-p <crate>` flags and has to split, so the
           # SC2086 quote would collapse it into one bad argument.
           # shellcheck disable=SC2086
-          cargo nextest run $args --profile ci --no-tests=pass --partition "hash:${SHARD}/${SHARDS}"
+          "${as_tester[@]}" cargo nextest run $args --profile ci --no-tests=pass --partition "hash:${SHARD}/${SHARDS}"
       # nextest always writes this report, with the count on the root element,
       # even for an empty partition. A report that is missing or has no valid count
       # fails the step: absent evidence is never read as 0 tests
@@ -1125,6 +1140,11 @@ jobs:
       # dependency review (a PR that adds a vulnerable dependency) still fail.
       # Drop an entry here once its findings are fixed.
       report-only: osv-scanner zizmor
+      # cargo-deny has gated every change on the Rust lane, a new advisory
+      # against an unchanged Cargo.lock included. A full scan keeps that: the
+      # shared planner alone would audit Rust only when a Rust manifest,
+      # lockfile or policy file changed.
+      full-scan-reason: ${{ needs.changes.outputs.rust == 'true' && 'the Rust lane is active' || '' }}
 
   # Stays local as a thin wrapper: ruleset 29349839 requires the context
   # "Supply chain (cargo-deny)", and a reusable-workflow call reports as

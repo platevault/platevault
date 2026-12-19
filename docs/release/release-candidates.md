@@ -76,7 +76,9 @@ Each run looks for a merged release PR still labelled `autorelease: pending`, an
 
 |Suite|PRs and merge queue|Push to main|Release candidate|Manual dispatch|
 |---|---|---|---|---|
-|L1+L2 tests (ci.yml), mock-mode Playwright, cargo-deny, perf baseline|yes|yes|no (already ran on main)|no|
+|L1+L2 tests (ci.yml), mock-mode Playwright, perf baseline|yes|yes|no (already ran on main)|no|
+|Supply-chain audit (ci.yml `supply-chain-audit`: cargo-deny, dependency review, osv-scanner and zizmor)|yes, required as `Supply chain (cargo-deny)`|no|no|`nightly.yml` runs the full audit nightly|
+|CodeQL|no|no|no|`nightly.yml`, nightly|
 |Real-UI smoke subset (3 journeys, Ubuntu)|yes, required|builds only, to keep caches warm|no|no|
 |Full journey matrix, Ubuntu + Windows|no|no|yes|`e2e.yml`, `suite: release`|
 |Window runtime checks, Windows + Linux X11|no|no|yes|`suite: release` or `window-runtime`|

@@ -491,6 +491,15 @@ else
   echo "FAIL: rust-tests does not read its shard's selector with the hosted default, or misses a shard selector"
   fail=1
 fi
+# On the pool the job is root: nextest must run without the capabilities that
+# bypass file modes, or the permission tests fail there.
+if grep -qF '"${as_tester[@]}" cargo nextest run' <<<"$rust_tests_job" \
+  && grep -qF "as_tester=(setpriv --bounding-set '-dac_override,-dac_read_search,-fowner' --)" <<<"$rust_tests_job"; then
+  echo "ok   rust-tests runs nextest without cap_dac_override, cap_dac_read_search and cap_fowner as root"
+else
+  echo "FAIL: rust-tests no longer drops the file-mode capabilities before nextest when root"
+  fail=1
+fi
 if grep -qE '^        shard: \[1, 2, 3\]$' <<<"$rust_tests_job"; then
   echo "ok   rust-tests still runs three shards"
 else
