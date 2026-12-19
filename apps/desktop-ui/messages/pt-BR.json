@@ -963,6 +963,7 @@
   "session_observed_notice_title": "Mostrando valores da última observação",
   "session_observed_notice_detail": "A pasta não está legível agora, então metadados e decisões de qualidade ficam como na última observação. Não foram verificados.",
   "session_edit": "Editar",
+  "session_create_project_hint": "Preenchido com este Alvo e setup",
   "session_edit_name": "Nome",
   "session_notes": "Notas",
   "session_rig_evidence": "Evidências de setup de {name}",

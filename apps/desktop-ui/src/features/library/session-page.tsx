@@ -7,10 +7,10 @@
  * stands (Target, rig, review) as the library's admission reads it, the
  * session's darks, flats and bias pins
  * with the evidence each was matched on (session-calibration.tsx),
- * its frames and their effective values. The Session ▾ menu offers Correct
- * metadata… (correct-metadata.tsx), Add to Project… and Reveal (selects the
- * first frame). A session a
- * regroup replaced reads so, with links to its successors: it takes no
+ * its frames and their effective values. The Session ▾ menu offers Edit…,
+ * Correct metadata… (correct-metadata.tsx), Add to Project…, Create Project…
+ * (the New Project sheet prefilled with the session's confirmed Target and
+ * rig; the session is not added) and Reveal (selects the first frame). A session a * regroup replaced reads so, with links to its successors: it takes no
  * write, since every write names the revision it read.
  */
 import { useParams, useSearch } from "@tanstack/react-router"
@@ -32,6 +32,7 @@ import { DetailPage } from "@/components/templates/detail-page"
 import { fileName, formatCount, formatDateTime, formatExposure } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog } from "./add-to-project"
+import { createProjectLink } from "./create-project"
 import { CorrectMetadataDialog } from "./correct-metadata"
 import { EditSessionDialog } from "./edit-session"
 import { readError } from "./parts"
@@ -115,6 +116,7 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
       { id: "edit", label: m.session_edit(), icon: PencilLine, opensDialog: true, run: () => setEditing(true) },
       { id: "correct", label: m.session_correct_metadata(), icon: PencilLine, opensDialog: true, run: () => setCorrecting(true) },
       { id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setAdding(true) },
+      { id: "create-project", label: m.newproject_create(), hint: m.session_create_project_hint(), opensDialog: true, run: () => follow(createProjectLink(target, intake.rigId)) },
     ]),
     ...revealItems,
   ]
