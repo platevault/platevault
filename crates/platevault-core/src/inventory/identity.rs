@@ -2558,15 +2558,93 @@ mod tests {
     /// afresh, keeping nothing.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_linux_handle_agrees_with_the_probe_on_this_hosts_temp_folder() {
+    #[ignore = "real volume probe: platform-tests and release-candidate"]
+    fn real_volume_linux_handle_agrees_with_the_probe_on_the_temp_folder() {
         handle_agrees_with_probe(None);
+    }
+
+    /// The real probe of this host's temp folder, on any OS: it qualifies the
+    /// volume (and the identity passes `validate`) or refuses with
+    /// `IdentityConflict`, and never panics.
+    #[test]
+    #[ignore = "real volume probe: platform-tests and release-candidate"]
+    fn real_volume_probe_qualifies_or_refuses_the_temp_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let meta = fs::symlink_metadata(folder.path()).unwrap();
+        match RealVolumes.probe(folder.path(), &meta) {
+            Ok(probed) => probed.volume.validate().expect("a qualified volume validates"),
+            Err(refused) => {
+                assert!(format!("{refused:?}").contains("IdentityConflict"), "{refused:?}");
+            }
+        }
+    }
+
+    /// `/proc/self/mountinfo` has an entry for the temp folder's device and
+    /// the probe's file system type is that entry's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "real volume probe: platform-tests and release-candidate"]
+    fn real_volume_linux_mountinfo_describes_the_temp_folder_device() {
+        use std::os::unix::fs::MetadataExt;
+        let folder = tempfile::tempdir().unwrap();
+        let meta = fs::symlink_metadata(folder.path()).unwrap();
+        let wanted = linux_device_name(meta.dev());
+        let mountinfo = fs::read_to_string("/proc/self/mountinfo").unwrap();
+        let entry = mountinfo
+            .lines()
+            .find_map(|line| mount_entry(line, &wanted))
+            .unwrap_or_else(|| panic!("no mountinfo entry for device {wanted}"));
+        assert!(!entry.filesystem.is_empty());
+        if let Ok(probed) = RealVolumes.probe(folder.path(), &meta) {
+            if probed.kind != VolumeKind::Network {
+                assert_eq!(probed.volume.filesystem, entry.filesystem);
+            }
+        }
+    }
+
+    /// The probe's volume id is the `/dev/disk/by-uuid` link of the temp
+    /// folder's device, or none when this host has no such link (tmpfs,
+    /// overlay, a missing by-uuid directory in a container).
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "real volume probe: platform-tests and release-candidate"]
+    fn real_volume_linux_volume_id_is_the_by_uuid_link_of_the_temp_device() {
+        use std::os::unix::fs::MetadataExt;
+        let folder = tempfile::tempdir().unwrap();
+        let meta = fs::symlink_metadata(folder.path()).unwrap();
+        let Ok(probed) = RealVolumes.probe(folder.path(), &meta) else {
+            return;
+        };
+        if probed.kind == VolumeKind::Network {
+            return;
+        }
+        let by_uuid = linux_uuid_of(Path::new(LINUX_BY_UUID), meta.dev()).ok().flatten();
+        assert_eq!(probed.volume.stable_id, by_uuid);
+    }
+
+    /// The probe's kind is the one `/sys` gives the temp folder's device.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "real volume probe: platform-tests and release-candidate"]
+    fn real_volume_linux_kind_is_the_sysfs_kind_of_the_temp_device() {
+        use std::os::unix::fs::MetadataExt;
+        let folder = tempfile::tempdir().unwrap();
+        let meta = fs::symlink_metadata(folder.path()).unwrap();
+        let Ok(probed) = RealVolumes.probe(folder.path(), &meta) else {
+            return;
+        };
+        if probed.kind != VolumeKind::Network {
+            let (kind, _) = linux_block_kind(Path::new("/sys"), &linux_device_name(meta.dev()));
+            assert_eq!(probed.kind, kind);
+        }
     }
 
     /// Review 5 of astro-plan-ocyuc.8: with `statx` failing `ENOSYS` (the
     /// `STATX_ENOSYS` seam), a local UUID is still probed but has no handle.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_linux_handle_agrees_with_the_probe_when_statx_is_missing() {
+    #[ignore = "real volume probe: platform-tests and release-candidate"]
+    fn real_volume_linux_handle_agrees_with_the_probe_when_statx_is_missing() {
         STATX_ENOSYS.with(|missing| missing.set(true));
         handle_agrees_with_probe(Some(false));
     }
