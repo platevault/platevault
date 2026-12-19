@@ -3,10 +3,8 @@
 
 //! Embedded database migrations.
 //!
-//! `0001_initial_schema.sql` shipped in the public v0.7.0 release candidates,
-//! so it is frozen: editing it changes its checksum and stops every database
-//! that applied it from booting. Make each schema change as a new additive
-//! migration (`0002_*.sql` and later). See
+//! `0001_initial_schema.sql` is the one pre-release baseline. Edit it in place;
+//! add no second migration. See
 //! `docs/development/database-baseline-and-migrations.md`.
 
 /// The migration set consumed by [`crate::Database`].

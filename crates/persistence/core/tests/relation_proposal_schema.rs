@@ -1,9 +1,8 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Migration 3 adds the proposal creator and the manual relation review
-//! (beads astro_plan-hdfkb, astro_plan-sgupp). A database already at version
-//! 2 must upgrade in place and keep its rows.
+//! The proposal creator and the manual relation review (beads
+//! astro_plan-hdfkb, astro_plan-sgupp), part of the version 1 baseline.
 
 use persistence_core::Database;
 use sqlx::{Executor, SqlitePool};
@@ -29,16 +28,6 @@ async fn seed_v2(pool: &SqlitePool) {
     }
 }
 
-async fn has_column(pool: &SqlitePool, table: &str, column: &str) -> bool {
-    sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?")
-        .bind(table)
-        .bind(column)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-        == 1
-}
-
 async fn insert_review(
     pool: &SqlitePool,
     scope: &str,
@@ -57,43 +46,6 @@ async fn insert_review(
     .execute(pool)
     .await
     .map(|_| ())
-}
-
-#[tokio::test]
-async fn version_two_database_with_rows_upgrades_and_keeps_its_data() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = file_database(&dir).await;
-    {
-        let mut conn = db.pool().acquire().await.unwrap();
-        Database::migrator().run_to(2, &mut *conn).await.expect("apply versions 1 and 2");
-    }
-    assert!(!has_column(db.pool(), "relation_proposal", "created_by_actor_row_id").await);
-    seed_v2(db.pool()).await;
-    assert!(db.has_pending_migrations().await.unwrap());
-
-    db.migrate().await.expect("upgrade from version 2");
-
-    assert!(has_column(db.pool(), "relation_proposal", "created_by_actor_row_id").await);
-    let creator: Option<i64> = sqlx::query_scalar(
-        "SELECT created_by_actor_row_id FROM relation_proposal WHERE row_id = 1",
-    )
-    .fetch_one(db.pool())
-    .await
-    .unwrap();
-    assert_eq!(creator, None, "an upgraded proposal has no recorded creator");
-    let violations: Vec<(String,)> =
-        sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
-            .fetch_all(db.pool())
-            .await
-            .unwrap();
-    assert!(violations.is_empty(), "foreign keys after upgrade: {violations:?}");
-
-    // The creator is set with the row and never changes.
-    sqlx::query("UPDATE relation_proposal SET created_by_actor_row_id = 1 WHERE row_id = 1")
-        .execute(db.pool())
-        .await
-        .expect_err("a proposal's creator is write-once");
-    assert!(!db.has_pending_migrations().await.unwrap());
 }
 
 #[tokio::test]
