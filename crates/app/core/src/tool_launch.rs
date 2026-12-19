@@ -652,8 +652,9 @@ pub async fn update_tool(
 #[must_use]
 pub fn validate_path(path: &str) -> ToolPathValidation {
     let p = std::path::Path::new(path);
+    let absolute = validate_executable(path).is_ok();
     let exists = p.exists();
-    let valid = exists && p.is_absolute();
+    let valid = exists && absolute;
     // Only meaningful once the path exists; `is_dir()` is false for a
     // nonexistent path, which would be indistinguishable from "exists and is
     // a file" without gating on `exists` first (issue #1056).
@@ -663,7 +664,7 @@ pub fn validate_path(path: &str) -> ToolPathValidation {
         valid,
         reason: if valid {
             None
-        } else if !p.is_absolute() {
+        } else if !absolute {
             Some("Path must be absolute".to_owned())
         } else {
             Some("Path does not exist".to_owned())

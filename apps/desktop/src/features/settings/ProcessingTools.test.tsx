@@ -83,6 +83,32 @@ describe('ProcessingTools — path-edit side effects', () => {
     expect(mockValidate).toHaveBeenCalledWith('/opt/siril ');
   });
 
+  it('clears the saved path when the field is emptied (r12)', async () => {
+    mockUpdate.mockResolvedValue({ ...SIRIL, executablePath: null, configured: false });
+    render(<ProcessingTools />);
+
+    const input = await screen.findByLabelText('Executable path for Siril');
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.blur(input);
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+    expect(mockUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'siril', path: '' }),
+    );
+  });
+
+  it('a toggle leaves the saved path untouched (r12)', async () => {
+    mockUpdate.mockResolvedValue({ ...SIRIL, enabled: true });
+    render(<ProcessingTools />);
+
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Enable Siril' }));
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+    expect(mockUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'siril', path: null, enabled: true }),
+    );
+  });
+
   it('surfaces a rejected path save inline instead of an unhandled rejection (#825)', async () => {
     mockUpdate.mockRejectedValue(
       new Error("executable_path for 'siril' must be absolute; got 'x'"),

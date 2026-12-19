@@ -11918,7 +11918,7 @@ export type ToolProfileSummary = {
 	id: string,
 	/**  Display name. */
 	name: string,
-	/**  True when `executable_path` is set and non-blank in Settings. */
+	/**  True when `executable_path` is set and non-empty in Settings. */
 	configured: boolean,
 	/**  True when configured AND the executable currently exists at scan time. */
 	available: boolean,

@@ -73,7 +73,7 @@ export function ProcessingTools() {
         const current = tools.find((t) => t.id === toolId);
         const updated = await toolUpdate({
           id: toolId,
-          path: path || null,
+          path,
           enabled: current?.enabled ?? true,
         });
         setTools((prev) => prev.map((t) => (t.id === toolId ? updated : t)));
@@ -126,7 +126,7 @@ export function ProcessingTools() {
       try {
         const updated = await toolUpdate({
           id: toolId,
-          path: current.executablePath ?? null,
+          path: null,
           enabled,
         });
         setTools((prev) => prev.map((t) => (t.id === toolId ? updated : t)));
