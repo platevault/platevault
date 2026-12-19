@@ -110,7 +110,7 @@ mod tests {
         assert_eq!(validate_executable("   "), Err(ExecutablePathError::NotAbsolute));
         assert_eq!(validate_executable("relative-tool"), Err(ExecutablePathError::NotAbsolute));
         assert_eq!(
-            validate_executable(&format!(" {}", abs("x"))),
+            validate_executable(format!(" {}", abs("x"))),
             Err(ExecutablePathError::NotAbsolute)
         );
     }
