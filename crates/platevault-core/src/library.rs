@@ -823,7 +823,7 @@ impl Library {
         margins: &FramingMargins,
     ) -> Result<CorrectionPreview, LibraryError> {
         let refusals = self.refuse_undeliverable(expected, corrections, None).await?;
-        let fields = self.rig_fields(None).await?;
+        let fields = self.rig_fields().await?;
         let grouping = OnRigs { margins, fields: &fields };
         let preview = self.catalog.preview_correction(expected, corrections, grouping).await?;
         self.patched_entry_refusals.lock().await.insert(
@@ -882,7 +882,7 @@ impl Library {
                 })
         });
         self.refuse_undeliverable(expected, &preview.corrections, cached).await?;
-        let fields = self.rig_fields(None).await?;
+        let fields = self.rig_fields().await?;
         let grouping = OnRigs { margins, fields: &fields };
         let outcome = self.catalog.confirm_correction(preview_id, expected, grouping).await?;
         let association_refresh = match self.refresh_sessions(&outcome).await {
@@ -1207,7 +1207,7 @@ impl Library {
             None => self.framing_margins().await?,
         };
         // Sessions with a confirmed rig are grouped on its field (PRJ-FR-31).
-        let fields = Arc::new(self.rig_fields(Some(location.id)).await?);
+        let fields = Arc::new(self.rig_fields().await?);
         let scan_fields = Arc::clone(&fields);
         let catalog = Arc::clone(&self.catalog);
         let progress = self.progress.clone();

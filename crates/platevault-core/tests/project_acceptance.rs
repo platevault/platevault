@@ -748,6 +748,67 @@ async fn r4_probe_2_a_later_scan_keeps_a_disjoint_frame_out_of_a_rig_session() {
     }
 }
 
+/// A scan of one location groups a frame against a confirmed rig session of
+/// the same capture key at another location on that rig's field: a pair the
+/// rig rejects stays apart.
+#[tokio::test]
+async fn a_scan_keeps_a_rejected_frame_out_of_a_rig_session_at_another_location() {
+    let world = open_world().await;
+    let mut locations = Vec::new();
+    for name in ["Captures-m", "Captures-l"] {
+        let root = world.temp.path().join(name);
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        let location = world
+            .library
+            .register_location(NativePath::from_path(&root), name.into(), LocationRole::Captures)
+            .await
+            .unwrap();
+        locations.push((root, location));
+    }
+    let (path, other) = ("2026-10-12/Ha_001.fits", "2026-10-12/Ha_002.fits");
+    intake_light_at(&locations[0].0.join(path), 0, 314.68, Some(12.4));
+    let scanned = scan_support::scan_to_end(&world.library, locations[0].1.id).await;
+    assert_eq!(scanned.state, ScanState::Completed, "{scanned:#?}");
+    let first = world.session_of(&locations[0].1, path).await;
+    let rig = world
+        .catalog()
+        .save_equipment(
+            &Equipment {
+                id: Uuid::new_v4(),
+                name: "Rig narrow".into(),
+                camera: None,
+                telescope: None,
+                focal_length_mm: Some(5000.0),
+                pixel_size_um: Some(3.76),
+                sensor_width_px: Some(200),
+                sensor_height_px: Some(200),
+                color_kind: None,
+                decision_revision: 0,
+                state: AssociationState::Confirmed,
+                provenance: Provenance::User,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let expected = ExpectedSession {
+        session_id: first.id,
+        grouping_revision: first.grouping_revision,
+        decision_revision: first.decision_revision,
+    };
+    world.library.confirm_equipment(&[expected], rig.id).await.unwrap();
+
+    intake_light_at(&locations[1].0.join(other), 5, 314.70, Some(12.4));
+    let scanned = scan_support::scan_to_end(&world.library, locations[1].1.id).await;
+    assert_eq!(scanned.state, ScanState::Completed, "{scanned:#?}");
+    let (a, b) = (
+        world.session_of(&locations[0].1, path).await,
+        world.session_of(&locations[1].1, other).await,
+    );
+    assert_ne!(a.id, b.id, "{a:#?} {b:#?}");
+}
+
 // ── PRJ-AC-12 ────────────────────────────────────────────────────────────────
 
 /// PRJ-AC-12 (D-W9, D-W95): a Project of NGC 7000 and M 81, far apart, with

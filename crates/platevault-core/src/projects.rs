@@ -476,24 +476,20 @@ impl Library {
     }
 
     /// The field of each confirmed rig with a known field, by the id of every
-    /// asset of the session it is confirmed for, in `location_id` (all
-    /// locations with `None`): what intake groups those sessions on
-    /// ([`crate::grouping::OnRigs`]).
+    /// asset of the session it is confirmed for, in every location (a
+    /// regroup reaches the sessions of a capture key wherever they are):
+    /// what intake groups those sessions on ([`crate::grouping::OnRigs`]).
     ///
     /// # Errors
     /// When the catalog cannot be read.
-    pub(crate) async fn rig_fields(
-        &self,
-        location_id: Option<Uuid>,
-    ) -> Result<HashMap<Uuid, FieldOfView>, LibraryError> {
+    pub(crate) async fn rig_fields(&self) -> Result<HashMap<Uuid, FieldOfView>, LibraryError> {
         const PAGE: u32 = 500;
         let catalog = self.catalog();
         let mut fields = HashMap::new();
         let mut equipment: HashMap<Uuid, Equipment> = HashMap::new();
         let mut offset = 0;
         loop {
-            let query =
-                SessionQuery { location_id, offset, limit: PAGE, ..SessionQuery::default() };
+            let query = SessionQuery { offset, limit: PAGE, ..SessionQuery::default() };
             let page = catalog.list_sessions(&query).await?;
             for summary in &page {
                 let session = &summary.session;

@@ -620,7 +620,7 @@ pub async fn apply_for_session(
     }
     library.refuse_undeliverable(expected, &corrections, None).await?;
     let margins = library.framing_margins().await?;
-    let fields = library.rig_fields(None).await?;
+    let fields = library.rig_fields().await?;
     let outcome = library
         .catalog()
         .apply_suggested_corrections(
