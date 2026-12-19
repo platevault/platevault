@@ -52,6 +52,8 @@ pub mod subframe_csv;
 pub mod subject_deadline;
 pub mod targets;
 pub mod targets_list;
+#[cfg(feature = "test-volumes")]
+pub mod testing;
 pub mod tonight;
 mod undo;
 pub mod workflow_settings;
