@@ -55,6 +55,28 @@ CREATE TABLE IF NOT EXISTS adopted_masters (
 CREATE INDEX IF NOT EXISTS adopted_masters_source ON adopted_masters (source_asset_id)
     WHERE source_asset_id IS NOT NULL;
 
+-- The camera the user named for a digest whose handling records chose different
+-- cameras (CAL-FR-05, astro_plan-m3ikd). Append-only: a newer row (higher seq)
+-- supersedes an older one, and no row is edited or deleted. `answered` is the
+-- JSON list of the records that chose a camera when it was made; the decision
+-- stands for those, and a record made later chooses its own camera. Additive:
+-- no version bump, as IF NOT EXISTS creates it in any current catalog.
+CREATE TABLE IF NOT EXISTS master_camera_decisions (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64),
+    camera_id TEXT NOT NULL,
+    answered TEXT NOT NULL,
+    decided_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS master_camera_decisions_digest
+    ON master_camera_decisions (content_sha256, seq);
+CREATE TRIGGER IF NOT EXISTS master_camera_decisions_no_update
+    BEFORE UPDATE ON master_camera_decisions
+    BEGIN SELECT RAISE(ABORT, 'master camera decisions are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS master_camera_decisions_no_delete
+    BEFORE DELETE ON master_camera_decisions
+    BEGIN SELECT RAISE(ABORT, 'master camera decisions are append-only'); END;
+
 -- Dated versions of a library master (CAL-FR-14): each row makes an adopted
 -- master a version of the record `master_id`, which is never itself a
 -- version. A master in no row is a record of one version. Pins name the
