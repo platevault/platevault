@@ -545,11 +545,7 @@ pub async fn library_confirm_equipment(
     expected: Vec<ExpectedSession>,
     equipment_id: Uuid,
 ) -> Reply<Vec<Association>> {
-    library
-        .catalog()
-        .confirm_equipment(&expected, equipment_id)
-        .await
-        .map_err(fail(Some(equipment_id)))
+    library.confirm_equipment(&expected, equipment_id).await.map_err(fail(Some(equipment_id)))
 }
 
 /// Effective captured/usable/unreviewed exposure per session, location and

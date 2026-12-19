@@ -448,8 +448,9 @@ pub(crate) fn framing_footprint(
         .corners
         .into_iter()
         .map(|corner| {
+            // A corner on the RA wrap can come back as exactly 360°.
             target_match::skymath::Equatorial::j2000(
-                target_match::skymath::Angle::from_degrees(corner.ra_deg),
+                target_match::skymath::Angle::from_degrees(corner.ra_deg.rem_euclid(360.0)),
                 target_match::skymath::Angle::from_degrees(corner.dec_deg),
             )
             .ok()

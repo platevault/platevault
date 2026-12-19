@@ -74,7 +74,7 @@ fn incoming(items: &[ImportItemRecord], margins: &FramingMargins) -> Vec<Incomin
         .collect();
     let by_id: HashMap<Uuid, usize> =
         frames.iter().enumerate().map(|(index, frame)| (frame.id, index)).collect();
-    group_frames(&frames, &[], margins)
+    group_frames(&frames, &[], margins, None)
         .sessions
         .into_iter()
         .filter_map(|candidate| {

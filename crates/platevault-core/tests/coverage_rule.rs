@@ -99,38 +99,24 @@ fn the_verdict_over_the_matrix() {
     }
 }
 
-/// Without a sky angle the bound still certifies what every orientation
-/// covers: one centre and one rotation is the whole field; a 0.05-side
-/// shift is at least 1 - 0.05·√2 ≈ 92.9 %. Without ROTATANG, only the
-/// inscribed disks are known: π/4 ≈ 78.5 % of one centre, short of 90 %.
+/// Without a sky angle nothing is measured, so nothing is certified: one
+/// centre and one ROTATANG included (the rig's offset and parity are not
+/// recorded), with ROTATANG or without.
 #[test]
-fn without_a_sky_angle_the_bound_certifies_only_what_every_orientation_covers() {
-    let certified = |second: FramingEvidence| {
-        let first = at(0.0, 0.0, None);
+fn without_a_sky_angle_nothing_is_certified() {
+    let certified = |first: FramingEvidence, second: FramingEvidence| {
         coverage_certified(
             CoverageSide { framing: &first, rig_field: Some(SQUARE) },
             CoverageSide { framing: &second, rig_field: Some(SQUARE) },
             90.0,
         )
     };
-    assert!(matches!(
-        certified(at(0.0, 0.0, None)),
-        Coverage::Certified { percent } if (percent - 100.0).abs() < 1e-6
-    ));
-    assert!(matches!(
-        certified(at(0.05, 0.0, None)),
-        Coverage::Certified { percent } if (92.9..93.0).contains(&percent)
-    ));
+    assert_eq!(certified(at(0.0, 0.0, None), at(0.0, 0.0, None)), Coverage::Unknown);
+    assert_eq!(certified(at(0.0, 0.0, None), at(0.05, 0.0, None)), Coverage::Unknown);
     let unrotated = FramingEvidence { rotator_deg: None, ..at(0.0, 0.0, None) };
-    let first = FramingEvidence { rotator_deg: None, ..at(0.0, 0.0, None) };
-    assert_eq!(
-        coverage_certified(
-            CoverageSide { framing: &first, rig_field: Some(SQUARE) },
-            CoverageSide { framing: &unrotated, rig_field: Some(SQUARE) },
-            90.0,
-        ),
-        Coverage::Unknown
-    );
+    assert_eq!(certified(unrotated, unrotated), Coverage::Unknown);
+    // One side measured is not enough either.
+    assert_eq!(certified(at(0.0, 0.0, Some(0.0)), at(0.0, 0.0, None)), Coverage::Unknown);
 }
 
 /// Break-it r3: near the pole north turns between two close centres, so one
@@ -216,9 +202,8 @@ fn placement_boundary_and_straddle() {
     for _ in 0..3 {
         assert_eq!(placed(&line(&straddle, Some(0.0)), Some(SQUARE)), [0, 1, 1, 0]);
     }
-    // Without an angle only pairs the bound certifies join: 0.101 and 0.1
-    // sides are 0.001 apart, at least 99.7 %; 0.1 sides apart is not proven.
-    assert_eq!(placed(&line(&straddle, None), Some(SQUARE)), [0, 1, 2, 2], "no angle");
+    // Without an angle nothing is measured, so each session stays apart.
+    assert_eq!(placed(&line(&straddle, None), Some(SQUARE)), [0, 1, 2, 3], "no angle");
     assert_eq!(placed(&line(&straddle, Some(0.0)), None), [0, 1, 2, 3], "no rig field");
 }
 

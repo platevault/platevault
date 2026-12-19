@@ -28,8 +28,8 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::{
-    Asset, CaptureKey, CaptureMetadata, FramingMargins, GroupingResult, ImageTypeEvidence,
-    NativePath, SessionCandidate, StandingSession,
+    Asset, CaptureKey, CaptureMetadata, FieldOfView, FramingMargins, GroupingResult,
+    ImageTypeEvidence, NativePath, SessionCandidate, StandingSession,
 };
 
 /// Version prefix of the canonical key encoding.
@@ -62,7 +62,22 @@ pub fn regroup_assets(
     margins: &FramingMargins,
 ) -> GroupingResult {
     let names = file_names(assets.iter());
-    group_frames(&frames(assets.iter(), &names), standing, margins)
+    group_frames(&frames(assets.iter(), &names), standing, margins, None)
+}
+
+/// [`regroup_assets`] once a rig is confirmed for the sessions holding
+/// `assets`: a frame whose coverage with its framing's anchor is rejected on
+/// the rig's `field` leaves its session and is grouped afresh (PRJ-FR-31);
+/// an unknown coverage keeps what the limits decide.
+#[must_use]
+pub fn regroup_on_rig(
+    assets: &[Asset],
+    standing: &[StandingSession],
+    margins: &FramingMargins,
+    field: FieldOfView,
+) -> GroupingResult {
+    let names = file_names(assets.iter());
+    group_frames(&frames(assets.iter(), &names), standing, margins, Some(field))
 }
 
 fn file_names<'a>(assets: impl Iterator<Item = &'a Asset>) -> Vec<String> {
@@ -93,6 +108,24 @@ impl persistence_library::Grouping for Intake<'_> {
     }
 }
 
+/// The regroup of a session whose rig was just confirmed, on that rig's field
+/// ([`regroup_on_rig`]).
+#[derive(Clone, Copy)]
+pub struct OnRig<'a> {
+    pub margins: &'a FramingMargins,
+    pub field: FieldOfView,
+}
+
+impl persistence_library::Grouping for OnRig<'_> {
+    fn group(&mut self, assets: &[Asset], standing: &[StandingSession]) -> GroupingResult {
+        regroup_on_rig(assets, standing, self.margins, self.field)
+    }
+
+    fn capture_order(&self, assets: &[&Asset]) -> Vec<usize> {
+        Intake(self.margins).capture_order(assets)
+    }
+}
+
 /// One frame as grouping reads it: a catalogued asset, or an import item the
 /// import review groups before anything is written.
 #[derive(Clone, Copy)]
@@ -116,6 +149,7 @@ pub(crate) fn group_frames<'a>(
     frames: &[Frame<'a>],
     standing: &'a [StandingSession],
     margins: &FramingMargins,
+    field: Option<FieldOfView>,
 ) -> GroupingResult {
     let mut buckets: BTreeMap<CaptureKey, Bucket> = BTreeMap::new();
     for (index, frame) in frames.iter().enumerate() {
@@ -133,7 +167,7 @@ pub(crate) fn group_frames<'a>(
     for (key, bucket) in buckets {
         let local: Vec<Frame<'a>> = bucket.members.iter().map(|&index| frames[index]).collect();
         let splits = if bucket.lights {
-            framing::split(&local, &standing_in(&key, &local, standing), margins)
+            framing::split(&local, &standing_in(&key, &local, standing), margins, field)
         } else {
             vec![framing::Split {
                 members: (0..local.len()).collect(),

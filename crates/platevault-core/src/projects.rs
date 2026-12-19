@@ -25,6 +25,7 @@ use persistence_library::{Catalog, NewGroup, SessionAdd};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::grouping::OnRig;
 use crate::layout;
 use crate::library::{AssetReferences, Library, ReferencesFuture};
 use crate::project_groups::{
@@ -33,10 +34,11 @@ use crate::project_groups::{
 };
 use crate::rig::rig_field_of_view;
 use crate::{
-    AdmissionBasis, AdmissionRefusal, Equipment, ExpectedSession, FieldOfView, FramingEvidence,
-    GroupKeywords, GroupName, GroupOrigin, HeldFrame, LibraryError, OpticsSignature, PendingChange,
-    Project, ProjectAdded, ProjectDesired, ProjectGroup, ProjectInput, ProjectSuggestion,
-    ProjectViewSettings, ReferenceKind, Revision, SessionPlacement,
+    AdmissionBasis, AdmissionRefusal, Association, Equipment, ExpectedSession, FieldOfView,
+    FramingEvidence, GroupKeywords, GroupName, GroupOrigin, HeldFrame, LibraryError,
+    OpticsSignature, PendingChange, Project, ProjectAdded, ProjectDesired, ProjectGroup,
+    ProjectInput, ProjectSuggestion, ProjectViewSettings, ReferenceKind, Revision,
+    SessionPlacement,
 };
 
 /// One session to add, at the admission basis the user saw (`None` takes
@@ -415,6 +417,32 @@ impl Library {
             expected: add.expected,
             target_id: add.target_id,
         })
+    }
+
+    /// Confirm the rig `equipment_id` for sessions, then split each on that
+    /// rig's field: a frame whose coverage with its framing's anchor is
+    /// rejected leaves the session (PRJ-FR-31). A rig whose field is unknown
+    /// moves no frame.
+    ///
+    /// # Errors
+    /// As `Catalog::confirm_equipment` and `Catalog::regroup_on_rig`.
+    pub async fn confirm_equipment(
+        &self,
+        expected: &[ExpectedSession],
+        equipment_id: Uuid,
+    ) -> Result<Vec<Association>, LibraryError> {
+        let catalog = self.catalog();
+        let confirmed = catalog.confirm_equipment(expected, equipment_id).await?;
+        let margins = self.framing_margins().await?;
+        let equipment = catalog.equipment(equipment_id).await?;
+        for association in &confirmed {
+            let session_id = association.session_id;
+            let version = catalog.session_rig_version(session_id).await?.map(|v| v.optics);
+            if let Some(field) = self.rig_field(version.as_ref(), &equipment).await? {
+                catalog.regroup_on_rig(session_id, OnRig { margins: &margins, field }).await?;
+            }
+        }
+        Ok(confirmed)
     }
 
     /// The field of view of a session's rig (PRJ-FR-31, PLAN-EQ-FR-05): with

@@ -29,9 +29,12 @@
 //! 2026-10-20), and its rotation within the rotation limit (5° by default):
 //! ROTATANG when both record it (a meridian flip leaves it unchanged), else
 //! the sky angle modulo 180°. A rotation whose evidence is missing never
-//! splits. Intake never measures coverage: it is measured on the rig's field
-//! of view (PRJ-FR-31, PLAN-EQ-FR-05), which intake does not know, so Project
-//! placement decides it ([`super::coverage_certified`]). Lights without
+//! splits. Intake without a rig never measures coverage: it is measured on
+//! the rig's field of view (PRJ-FR-31, PLAN-EQ-FR-05), so Project placement
+//! decides it ([`super::coverage_certified`]). Once a rig is confirmed for a
+//! session its frames are split again on that rig's field: a frame whose
+//! coverage with its anchor is rejected leaves the session and is grouped
+//! afresh (`regroup_on_rig`). Lights without
 //! pointing stay in one session with no framing (record §9), and lights the
 //! user labelled form one framing per label whatever their pointing.
 
@@ -164,6 +167,33 @@ pub fn framing_offset(
     matches!(verdict, Coverage::Certified { .. }).then_some(offset.separation)
 }
 
+/// Whether `frame` is proven not to cover `anchor` by `threshold_percent` on
+/// the rig's `field`; `false` when the field or the coverage is unknown.
+fn rejected_on_rig(
+    anchor: &Evidence<'_>,
+    frame: &Evidence<'_>,
+    field: Option<FieldOfView>,
+    threshold_percent: f64,
+) -> bool {
+    let framing = |evidence: &Evidence<'_>| {
+        evidence.centre.map(|centre| FramingEvidence {
+            ra_deg: centre.ra().degrees(),
+            dec_deg: centre.dec().degrees(),
+            rotator_deg: evidence.rotator_deg,
+            sky_angle_deg: evidence.sky_angle_deg,
+            field: None,
+        })
+    };
+    let (Some(field), Some(anchor), Some(frame)) = (field, framing(anchor), framing(frame)) else {
+        return false;
+    };
+    coverage_certified(
+        CoverageSide { framing: &anchor, rig_field: Some(field) },
+        CoverageSide { framing: &frame, rig_field: Some(field) },
+        threshold_percent,
+    ) == Coverage::Rejected
+}
+
 fn centre(ra_deg: Option<f64>, dec_deg: Option<f64>) -> Option<sky::Equatorial> {
     sky::Equatorial::j2000(sky::Angle::from_degrees(ra_deg?), sky::Angle::from_degrees(dec_deg?))
         .ok()
@@ -234,13 +264,20 @@ struct Framing<'a> {
 
 /// Split the lights of one night and capture key into sessions by framing.
 /// `standing` are the catalog's sessions among them, which keep their
-/// members; `margins` are the limits of this intake.
+/// members; `margins` are the limits of this intake. With the rig's `field`
+/// known, a frame whose coverage with an anchor is [`Coverage::Rejected`]
+/// never joins that anchor's framing, and leaves a standing session it lies
+/// in (PRJ-FR-31): an unknown coverage keeps what the limits decide.
 pub(super) fn split<'a>(
     frames: &[Frame<'a>],
     standing: &[Standing<'a>],
     margins: &FramingMargins,
+    field: Option<FieldOfView>,
 ) -> Vec<Split> {
     let evidence: Vec<Evidence<'a>> = frames.iter().map(Evidence::of).collect();
+    let rejected = |anchor: usize, frame: usize| {
+        rejected_on_rig(&evidence[anchor], &evidence[frame], field, margins.min_overlap_percent)
+    };
     let order = capture_order(frames);
     let mut rank = vec![0; frames.len()];
     for (position, &index) in order.iter().enumerate() {
@@ -250,12 +287,22 @@ pub(super) fn split<'a>(
     let mut unframed = Vec::new();
     let mut placed = vec![false; frames.len()];
     for session in standing {
-        for &member in &session.members {
-            placed[member] = true;
-        }
         match seeded(frames, &evidence, &rank, session, margins) {
-            Some(framing) => framings.push(framing),
-            None => unframed.extend_from_slice(&session.members),
+            Some(mut framing) => {
+                if let Some(anchor) = framing.anchor {
+                    framing.members.retain(|&member| !rejected(anchor, member));
+                }
+                for &member in &framing.members {
+                    placed[member] = true;
+                }
+                framings.push(framing);
+            }
+            None => {
+                for &member in &session.members {
+                    placed[member] = true;
+                }
+                unframed.extend_from_slice(&session.members);
+            }
         }
     }
     for &index in order.iter().filter(|&&index| !placed[index]) {
@@ -278,7 +325,9 @@ pub(super) fn split<'a>(
             }
         } else if !pointed {
             unframed.push(index);
-        } else if let Some(framing) = nearest(&mut framings, &evidence, &rank, frame) {
+        } else if let Some(framing) =
+            nearest(&mut framings, &evidence, &rank, frame, |anchor| !rejected(anchor, index))
+        {
             framing.members.push(index);
         } else {
             framings.push(Framing {
@@ -340,20 +389,24 @@ fn seeded<'a>(
     })
 }
 
-/// The framing whose anchor lies nearest within its own limits: by centre,
-/// then by rotation ([`Offset::nearer_than`]), then the framing whose anchor
-/// comes first in capture order (`rank`).
+/// The framing whose anchor lies nearest within its own limits, among the
+/// anchors `admits` lets the frame join: by centre, then by rotation
+/// ([`Offset::nearer_than`]), then the framing whose anchor comes first in
+/// capture order (`rank`).
 fn nearest<'f, 'a>(
     framings: &'f mut [Framing<'a>],
     evidence: &[Evidence<'_>],
     rank: &[usize],
     frame: &Evidence<'_>,
+    admits: impl Fn(usize) -> bool,
 ) -> Option<&'f mut Framing<'a>> {
     let mut best: Option<(Offset, usize, &'f mut Framing<'a>)> = None;
     for framing in framings {
-        let Some((offset, anchor)) = framing.anchor.and_then(|anchor| {
-            evidence[anchor].offset(frame, &framing.limits).map(|offset| (offset, rank[anchor]))
-        }) else {
+        let Some((offset, anchor)) =
+            framing.anchor.filter(|&anchor| admits(anchor)).and_then(|anchor| {
+                evidence[anchor].offset(frame, &framing.limits).map(|offset| (offset, rank[anchor]))
+            })
+        else {
             continue;
         };
         let nearer = best.as_ref().is_none_or(|(nearest, earliest, _)| {
