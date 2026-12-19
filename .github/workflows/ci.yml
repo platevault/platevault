@@ -14,16 +14,20 @@ name: CI
 #   (the `integration` job). Pull requests, the merge queue and main run on
 #   ubuntu-latest only; Windows and macOS run before a release, in
 #   platform-tests.yml (called by release-candidate.yml).
-# - ui-e2e: fast mock-mode Playwright UI regression.
+# - Heavy tier (heavy.yml): mock-mode Playwright, the perf baseline, the MCP
+#   bridge tests, the release desktop_shell check and the Real-UI smoke subset.
+#   This workflow calls it only for a PR with the `ci:heavy` label (the `heavy`
+#   job); nightly.yml and every release candidate call it too.
 # Real UI->IPC->backend E2E (thirtyfour + cargo-nextest) lives in e2e.yml and
 # runs on ALL three OS via tauri-plugin-webdriver (Choochmeque) embedded in
 # desktop_shell under the `e2e` feature flag — no external per-OS WebDriver
 # binary required. WebdriverIO has been retired.
 #
 # Pull requests run only the fast gates (guards, clippy, drift, lint, typecheck,
-# cargo-deny, copy). The heavy lanes (Rust test shards, vitest, Playwright, perf)
-# run in the merge queue and on main, against the real merge result (`heavy`
-# output of `changes`). Required contexts still report on a PR because the
+# cargo-deny, copy). The queue lanes (Rust test shards, vitest, doctests, the
+# catalog Xvfb tests) run in the merge queue and on main, against the real merge
+# result (`heavy` output of `changes`; the name predates the heavy tier).
+# Required contexts still report on a PR because the
 # aggregates run under `always()` and a skipped job counts as passing.
 #
 # Path-aware gating (see the `changes` job): work that a change cannot affect is
@@ -52,7 +56,9 @@ on:
   pull_request:
     # ready_for_review starts the first run of a PR opened as a draft; a draft
     # itself runs nothing (`changes` skips, so every job behind it skips).
-    types: [opened, synchronize, reopened, ready_for_review]
+    # `labeled` lets the `ci:heavy` label start a run that includes the heavy
+    # tier (the `heavy` job). Any label restarts the run.
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   push:
     branches: [main]
   # Required for the merge queue. A queued PR waits on the same contexts branch
@@ -144,18 +150,23 @@ jobs:
       scripts: ${{ steps.filter.outputs.scripts }}
       spec_contracts: ${{ steps.filter.outputs.spec_contracts }}
       all_files: ${{ steps.filter.outputs.all_files }}
-      # Heavy lanes (Rust test shards, vitest, Playwright, perf) run only in the
-      # merge queue and on main. A pull request keeps the fast gates, so the same
-      # suite is not paid for on every push and again in the queue. Required
-      # contexts still report: skipped jobs count as passing, and the two
-      # aggregates (check-gates.sh) expect the heavy jobs only when this is true.
+      # Queue lanes (Rust test shards, vitest, doctests, catalog Xvfb) run only
+      # in the merge queue and on main. A pull request keeps the fast gates, so
+      # the same suite is not paid for on every push and again in the queue.
+      # Required contexts still report: skipped jobs count as passing, and the
+      # two aggregates (check-gates.sh) expect these jobs only when this is true.
+      # The name predates the heavy tier, which is `heavy_tier` below.
       heavy: ${{ github.event_name != 'pull_request' }}
+      # The heavy tier (heavy.yml) on a pull request: true only when the PR has
+      # the `ci:heavy` label. The merge queue and main never run it here;
+      # nightly.yml and release-candidate.yml do.
+      heavy_tier: ${{ contains(github.event.pull_request.labels.*.name, 'ci:heavy') }}
       # True only on a push to main whose exact SHA already passed this workflow
-      # in the merge queue AND whose jobs show every workspace-test and Playwright
-      # job green there (scripts/ci/queue-covered.sh): a queue run compares against
+      # in the merge queue AND whose jobs show every workspace-test job green
+      # there (scripts/ci/queue-covered.sh): a queue run compares against
       # merge_group.base_sha and a push against push.before, so a green queue run
-      # can have skipped them. The jobs that seed no cache (the Playwright jobs and
-      # the workspace tests) are then skipped: the queue ran them on the same
+      # can have skipped them. The workspace tests, which seed no cache, are then
+      # skipped: the queue ran them on the same
       # tree. Everything else still runs on the push, because the Rust and vitest
       # jobs fill the caches that queue runs restore, and the aggregates need a
       # green run of the exact main SHA (scripts/pv-watch-queue.sh). Absent,
@@ -334,12 +345,10 @@ jobs:
   #
   #   changes -+- rust-guards       fmt, grep ratchets, dev-surface guard
   #            +- clippy            both clippy runs
-  #            +- release-check     release-only code + context-menu guard
   #            +- rust-tests (x3)   hash shards, each building its own slice
   #            +- rust-selection    the whole selection was not empty by accident
   #            +- rust-doctests
   #            +- catalog-xvfb      catalog owner tests under Xvfb
-  #            +- mcp-bridge        MCP bridge tests under Xvfb (e2e + dev-tools)
   #            +- generated-drift   just check-generated
   #            +- contracts-drift   just check-contracts-ts (no Rust lane)
   #            +- frontend-lint
@@ -349,7 +358,10 @@ jobs:
   #            +- ...
   #   all of the above -- integration  the required aggregate, see below
   #
-  # Every gate that ran before still runs, with the same condition. Each job
+  # Every gate that ran before still runs, with the same condition, except the
+  # release desktop_shell check, the MCP bridge tests, the perf baseline and
+  # mock-mode Playwright: they moved to the heavy tier (heavy.yml, the `heavy`
+  # job below). Each job
   # skips at JOB level when its lane is idle (never step by step; see the header
   # for why), and `integration` turns the set into one required context.
   # ---------------------------------------------------------------------------
@@ -464,27 +476,6 @@ jobs:
       # developer build.
       - name: Clippy (desktop_shell, dev-tools feature, deny warnings)
         run: cargo clippy -p desktop_shell --features dev-tools --all-targets -- -D warnings
-
-  # The release-only plugin registration (`cfg(not(debug_assertions))`) is never
-  # compiled by the debug jobs. Linux has the Tauri system libs.
-  release-check:
-    name: Release desktop_shell check
-    needs: changes
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/rust-setup
-        with:
-          shared-key: ci-release-check-v1
-          system-deps: 'true'
-      # The guard probe loads jsdom from node_modules.
-      - uses: ./.github/actions/js-setup
-      - name: Release desktop_shell check (release-only code)
-        run: cargo check -p desktop_shell --release --locked
-      - name: Release context-menu guard probe (header + row)
-        run: node --test apps/desktop/src-tauri/tests/context_menu_guard.test.mjs
 
   # --- L1 (isolated units) + L2 (real-backend integration) ---
   #
@@ -675,32 +666,6 @@ jobs:
           cargo nextest run --profile ci -p desktop_shell --no-tests=fail
           -E 'binary(catalog_owner_process) | test(/refusal_tests::/)'
 
-  # The dev MCP bridge endpoint code exists only with `dev-tools`, and the
-  # desktop_shell pair (the binary the E2E harness launches) also needs `e2e` to
-  # run two copies at once. The archive builds neither, so the endpoint unit
-  # tests and the two-app process tests run here, under Xvfb.
-  mcp-bridge:
-    name: MCP bridge endpoint tests (Xvfb)
-    needs: changes
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/rust-setup
-        with:
-          shared-key: ci-mcp-bridge-v1
-          system-deps: 'true'
-          xvfb: 'true'
-          tools: nextest
-      - name: MCP bridge endpoint tests (Linux, Xvfb, e2e + dev-tools)
-        env:
-          PV_REQUIRE_DISPLAY: '1'
-        run: >-
-          xvfb-run -a -s "-screen 0 1280x1024x24"
-          cargo nextest run --profile ci -p desktop_shell --features e2e,dev-tools --no-tests=fail
-          -E 'binary(mcp_bridge_endpoints) | test(/mcp_bridge_endpoint::/)'
-
   # --- Generated contract / binding drift gate (review finding W1) ---
   # Regenerates Rust->TS bindings, contract schemas and json-schema-to-typescript
   # declarations, then fails on drift. Compiles Rust, so it belongs to the Rust
@@ -778,7 +743,7 @@ jobs:
   select-runner-light:
     name: Select runner (light)
     if: ${{ !github.event.pull_request.draft }}
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
     permissions: {}
     with:
       class: light
@@ -793,7 +758,7 @@ jobs:
   select-runner-shard-1:
     name: Select runner (rust-tests 1/3)
     if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
     permissions: {}
     with:
       class: heavy
@@ -804,7 +769,7 @@ jobs:
   select-runner-shard-2:
     name: Select runner (rust-tests 2/3)
     if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
     permissions: {}
     with:
       class: heavy
@@ -815,7 +780,7 @@ jobs:
   select-runner-shard-3:
     name: Select runner (rust-tests 3/3)
     if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
     permissions: {}
     with:
       class: heavy
@@ -1050,7 +1015,8 @@ jobs:
   # decides: change detection must have succeeded, every job the change needs
   # (from the lane outputs of `changes`) must have concluded `success`, and every
   # other job must be `success` or `skipped`. A needed job that is skipped fails,
-  # so a skipped lane cannot pass as an idle one. The heavy jobs (tests, perf)
+  # so a skipped lane cannot pass as an idle one. The queue lanes (Rust and vitest
+  # tests, doctests, catalog Xvfb)
   # are needed only when `github.event_name` is merge_group or push, read from the
   # event itself and never from a `changes` output. On those events a missing,
   # empty, skipped, failed or cancelled needed job fails, and so does a lane
@@ -1066,13 +1032,10 @@ jobs:
       - changes
       - rust-guards
       - clippy
-      - release-check
       - rust-tests
       - rust-selection
       - rust-doctests
       - catalog-xvfb
-      - mcp-bridge
-      - perf-gate
       - generated-drift
       - contracts-drift
       - frontend-lint
@@ -1095,6 +1058,7 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft == true }}
           EVENT: ${{ github.event_name }}
           QUEUE_COVERED: ${{ needs.changes.outputs.queue_covered }}
+          HEAVY_TIER: ${{ needs.changes.outputs.heavy_tier }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}
@@ -1130,7 +1094,7 @@ jobs:
     name: Supply chain audit
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && github.event_name != 'push' }}
-    uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
     permissions:
       contents: read
     with:
@@ -1168,184 +1132,33 @@ jobs:
             exit 1
           fi
 
-  # Perf regression gate (GF-6/C-9): checks that the sqlx_stmts count of every
-  # perf-bench scenario did not increase relative to scripts/perf-baseline.json.
-  #
-  # Gating logic: ci-affected-crates.sh maps changed files to the changed
-  # workspace members plus their reverse-dependency closure. perf-bench depends
-  # on every crate its scenarios measure, so the closure contains `perf-bench`
-  # whenever a change can move a measured count; the trigger follows
-  # perf-bench's own dependency graph, not a hand-kept crate list.
-  # The gate also runs when the change carries a path the crate closure cannot
-  # see, checked independently of the closure so that a co-changed crate
-  # outside perf-bench's graph cannot mask it:
-  #   - the `ALL` sentinel (a rust-relevant file outside every member, e.g.
-  #     the root Cargo.toml);
-  #   - any Rust-lane driver ci-affected-crates.sh ignores: Cargo.lock,
-  #     justfile, scripts/** (which holds the baseline and this check), this
-  #     workflow, and assets/seed/** (embedded with include_bytes!). The list
-  #     mirrors force_full_shared, force_full_rust and the seed entry of the
-  #     `rust` filter in the `changes` job; keep the two in step;
-  #   - an empty closure on an active Rust lane, which is what the `decide`
-  #     step's unclassified-path catch-all produces.
-  # Skipped when none of those holds and the closure stops short of perf-bench
-  # (a desktop_shell- or e2e_tests-only change); the job-level `if:` already
-  # skips non-Rust PRs.
-  #
-  # Linux-only: the sqlx_stmts counter is deterministic so the result is
-  # OS-agnostic; running on one platform avoids redundant compilation on all 3.
-  perf-gate:
-    name: Perf baseline (perf-bench scenarios)
+  # The heavy tier (heavy.yml): mock-mode Playwright, the perf baseline, the MCP
+  # bridge tests, the release desktop_shell check and the Real-UI smoke subset.
+  # They left the merge queue (measured 2026-12-19: about 25 of 116 job-minutes,
+  # with no change to its wall time). Here the tier runs only on a PR with the
+  # `ci:heavy` label; nightly.yml runs it when main moved and on dispatch, and
+  # release-candidate.yml runs it for every candidate, whose verdict needs it.
+  # The smoke subset is off here: e2e.yml's own run of the labelled PR runs it,
+  # so the required "Real-UI smoke (L3)" context reports the smoke result and
+  # this gate reports the rest. Routing is best-effort: heavy.yml takes a
+  # `runs-on` input, and this call passes none, so the jobs run on ubuntu-latest.
+  heavy:
     needs: changes
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99.0
-      - uses: Swatinem/rust-cache@v2
+    if: needs.changes.outputs.heavy_tier == 'true'
+    uses: ./.github/workflows/heavy.yml
+    permissions:
+      contents: read
+    with:
+      real-ui-smoke: false
 
-      # Scope gate: only run when a change can affect a measured scenario.
-      # CHANGED_FILES uses the same CSV-then-newline pattern as the Rust tests step.
-      - name: Check affected crates
-        id: affected
-        env:
-          CHANGED_FILES: ${{ needs.changes.outputs.all_files }}
-        run: |
-          set -euo pipefail
-          files=$(printf '%s' "$CHANGED_FILES" | tr ',' '\n')
-          args=$(printf '%s\n' "$files" | bash scripts/ci-affected-crates.sh)
-          scoped=$(printf '%s' "$args" | tr -d '[:space:]')
-          unscoped=$(printf '%s\n' "$files" \
-            | grep -E '^(Cargo\.lock|justfile|scripts/.+|\.github/workflows/ci\.yml|assets/seed/.+)$' || true)
-          if [ "$scoped" = "ALL" ] || [ -z "$scoped" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "Change is not scoped to workspace members — running perf gate."
-          elif [ -n "$unscoped" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "Change touches a path the crate closure cannot see — running perf gate:"
-            printf '%s\n' "$unscoped" | sed 's/^/  /'
-          elif printf '%s\n' "$args" | grep -qE '(^| )-p perf-bench( |$)'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "perf-bench is in the affected closure — running perf gate."
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "No crate perf-bench measures is affected — perf gate skipped."
-          fi
-
-      - name: Perf baseline ratchet
-        if: steps.affected.outputs.run == 'true'
-        env:
-          PERF_N: "500"
-        run: bash scripts/check-perf-baseline.sh
-
-  # Mock-mode UI regression: fast Playwright run (Vite + chromium, mocks on, no
-  # backend/Tauri build). The real UI->IPC->backend journeys run in e2e.yml. Not
-  # gated on the Rust jobs so UI regressions surface even when the Rust
-  # workspace gate is unrelatedly red. Every job here is frontend work, so each
-  # is gated on the frontend lane and a change that cannot affect the frontend
-  # skips it outright rather than reporting a green check for an empty run.
+  # Gate for the heavy tier on a PR, and for the release scripts. Published as
+  # "UI mock-mode (Playwright)" — the context required by branch protection. The
+  # name stayed when mock-mode Playwright moved into the heavy tier, so the
+  # ruleset needs no change.
   #
-  # Split into parallel jobs: the tests/e2e suite was 6.4 min of the old 10 min
-  # job, the desktop-ui drivers and the census 3.5 min. The suite is sharded
-  # with Playwright's own `--shard` (whole files per shard, since
-  # `fullyParallel` is off).
-  ui-e2e:
-    name: UI mock-mode (Playwright) — shard ${{ matrix.shard }}/3
-    needs: changes
-    if: >-
-      needs.changes.outputs.frontend == 'true'
-      && needs.changes.outputs.heavy == 'true'
-      && needs.changes.outputs.queue_covered != 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/js-setup
-      - name: Install Playwright chromium
-        run: pnpm --filter @astro-plan/desktop exec playwright install --with-deps chromium
-      - name: Mock-mode UI tests
-        run: pnpm --filter @astro-plan/desktop exec playwright test --shard=${{ matrix.shard }}/3
-
-  ui-e2e-desktop-ui:
-    name: UI mock-mode (Playwright) — desktop-ui drivers and census
-    needs: changes
-    if: >-
-      needs.changes.outputs.frontend == 'true'
-      && needs.changes.outputs.heavy == 'true'
-      && needs.changes.outputs.queue_covered != 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/js-setup
-      - name: Install Playwright chromium (desktop-ui)
-        run: pnpm --filter @platevault/desktop-ui exec playwright install --with-deps chromium
-      # J42 keyboard-only driver and Review table state layout (apps/desktop-ui/e2e): the @astro-plan/desktop job above runs tests/e2e, not this directory. The list line shows every case in the log.
-      - name: J42 keyboard driver (desktop-ui)
-        working-directory: apps/desktop-ui
-        run: |
-          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts e2e/targets-guidance-link.spec.ts --list
-          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts e2e/targets-guidance-link.spec.ts
-      # Rendered census budgets at 1440, 1280 and 1280 with browser zoom over every
-      # production route (scripts/census.mjs PRODUCTION_ROUTES; baseline in
-      # apps/desktop-ui/scripts/census-budget-baseline.json), each over the mock
-      # library host in apps/desktop-ui/scripts/census-host.ts at a fixed clock, so
-      # detail pages draw their seeded records; a page showing a load failure, or
-      # sending a command the host does not answer, fails. Dev server, not preview:
-      # the preview build cannot detect DataTable (astro-plan-ocyuc.21). Exits non-zero
-      # on any budget breach. The step accepts only the Vite server it started: the
-      # port must be free, the server must stay alive and must serve this run's marker.
-      - name: Rendered census budgets (desktop-ui, dev server)
-        working-directory: apps/desktop-ui
-        timeout-minutes: 15
-        env:
-          PV_CENSUS_URL: http://127.0.0.1:5180
-        run: |
-          log="$RUNNER_TEMP/census-dev.log"
-          if curl -sS --max-time 5 -o /dev/null "$PV_CENSUS_URL/" 2>/dev/null; then
-            echo "::error::Port 5180 already answers; the census would measure another server."
-            exit 1
-          fi
-          marker="census-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$RANDOM$RANDOM"
-          printf '%s' "$marker" > census-marker.txt
-          # setsid gives Vite its own process group, so teardown stops pnpm, Vite and esbuild together.
-          setsid pnpm dev > "$log" 2>&1 &
-          dev_pid=$!
-          stop_dev() {
-            kill -TERM -- "-$dev_pid" 2>/dev/null || true
-            for _ in $(seq 1 10); do kill -0 -- "-$dev_pid" 2>/dev/null || break; sleep 1; done
-            kill -KILL -- "-$dev_pid" 2>/dev/null || true
-            rm -f census-marker.txt
-          }
-          trap stop_dev EXIT
-          ready=
-          for _ in $(seq 1 90); do
-            if ! kill -0 "$dev_pid" 2>/dev/null; then
-              echo "::error::The Vite dev server exited before it was ready."
-              cat "$log"
-              exit 1
-            fi
-            if [ "$(curl -fsS --max-time 5 "$PV_CENSUS_URL/census-marker.txt" 2>/dev/null)" = "$marker" ]; then
-              ready=1
-              break
-            fi
-            sleep 1
-          done
-          if [ -z "$ready" ]; then
-            echo "::error::The Vite dev server did not serve this run's marker within 90 s."
-            cat "$log"
-            exit 1
-          fi
-          pnpm census
-
-  # Gate for the mock-mode Playwright jobs. Published as "UI mock-mode (Playwright)"
-  # — the context required by branch protection.
-  #
-  # The jobs above skip when the frontend lane is idle (docs-only PR). A
+  # The jobs it waits for skip on most runs: `heavy` without the `ci:heavy`
+  # label (always in the merge queue and on main), release-scripts when no
+  # release script changed. A
   # `skipped` conclusion does NOT satisfy a required check on GitHub — only
   # `success` does. Splitting the actual work from the required-context gate lets
   # the gate always report `success` on a legitimate skip while still reporting
@@ -1354,15 +1167,15 @@ jobs:
   # conclusion on every PR regardless of the lane.
   ui-e2e-gate:
     name: UI mock-mode (Playwright)
-    # Also gates the release-script job, which branch protection does not name,
-    # on every event: a failed or cancelled release-scripts run fails this
-    # context, and so does a skipped one when the change needs it. Nothing here
+    # A failed or cancelled heavy or release-scripts run fails this context,
+    # and so does a skipped one when the change needs it (`heavy` on a labelled
+    # PR). Nothing here
     # waits on Windows or macOS: those run in platform-tests.yml before a
     # release. scripts/ci/check-gates.sh decides, from the lane outputs of
     # `changes`: change detection must have succeeded, a draft fails with its own
     # message, every needed job must have concluded `success`, and a docs-only
     # change has no needed job.
-    needs: [changes, ui-e2e, ui-e2e-desktop-ui, release-scripts]
+    needs: [changes, heavy, release-scripts]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1378,6 +1191,7 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft == true }}
           EVENT: ${{ github.event_name }}
           QUEUE_COVERED: ${{ needs.changes.outputs.queue_covered }}
+          HEAVY_TIER: ${{ needs.changes.outputs.heavy_tier }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}

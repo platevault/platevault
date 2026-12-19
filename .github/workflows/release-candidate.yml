@@ -8,7 +8,10 @@ name: Release candidate
 #     Ubuntu and Windows, the window runtime checks and the macOS journeys
 #     (e2e.yml, suite `release`; macOS reports without blocking, #489), Rust
 #     coverage (coverage.yml), and the Windows and macOS Layer-1 suites
-#     (platform-tests.yml; ci.yml runs Linux only).
+#     (platform-tests.yml; ci.yml runs Linux only), and the heavy tier
+#     (heavy.yml: mock-mode Playwright, the perf baseline, the MCP bridge
+#     tests and the release desktop_shell check), which the merge queue no
+#     longer runs.
 #   - The installers are built the way the release will build them
 #     (build-installers.yml) and published on a GitHub prerelease for the tag.
 #     They are stamped with the candidate's version, X.Y.Z-rc.N, so an
@@ -83,6 +86,18 @@ jobs:
     with:
       suite: release
 
+  # The heavy tier, at the tagged commit. The merge queue does not run these
+  # suites, so this run is the one that blocks the release: the verdict and the
+  # updater manifest both need it. The Real-UI smoke subset is off, because the
+  # release suite above runs every journey. The gate is `heavy / heavy-gate`.
+  heavy:
+    needs: candidate
+    uses: ./.github/workflows/heavy.yml
+    permissions:
+      contents: read
+    with:
+      real-ui-smoke: false
+
   coverage:
     name: Coverage
     needs: candidate
@@ -154,7 +169,7 @@ jobs:
   # Announce an RC only after all suites and the candidate build succeed.
   publish-candidate-manifest:
     name: Publish candidate to stable updater manifest
-    needs: [candidate, e2e, coverage, platforms, real-volume-probe, build]
+    needs: [candidate, e2e, heavy, coverage, platforms, real-volume-probe, build]
     concurrency:
       group: updater-latest-json
       cancel-in-progress: false
@@ -162,6 +177,7 @@ jobs:
       ${{ !cancelled()
         && needs.candidate.result == 'success'
         && needs.e2e.result == 'success'
+        && needs.heavy.result == 'success'
         && needs.coverage.result == 'success'
         && needs.platforms.result == 'success'
         && needs.build.result == 'success' }}
@@ -219,7 +235,7 @@ jobs:
 
   verdict:
     name: Release candidate verdict
-    needs: [candidate, e2e, coverage, platforms, real-volume-probe, build]
+    needs: [candidate, e2e, heavy, coverage, platforms, real-volume-probe, build]
     if: ${{ always() && needs.candidate.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
@@ -231,6 +247,7 @@ jobs:
           TAG: ${{ needs.candidate.outputs.tag }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           E2E: ${{ needs.e2e.result }}
+          HEAVY: ${{ needs.heavy.result }}
           COVERAGE: ${{ needs.coverage.result }}
           PLATFORMS: ${{ needs.platforms.result }}
           REAL_VOLUME: ${{ needs.real-volume-probe.result }}
@@ -244,12 +261,13 @@ jobs:
             echo "| Part | Result |"
             echo "| --- | --- |"
             echo "| Release suite (e2e.yml) | ${E2E} |"
+            echo "| Heavy tier (heavy.yml) | ${HEAVY} |"
             echo "| Coverage | ${COVERAGE} |"
             echo "| Windows and macOS tests | ${PLATFORMS} |"
             echo "| Real volume probe (Linux) | ${REAL_VOLUME} |"
             echo "| Installers | ${BUILD} |"
           } >> "$GITHUB_STEP_SUMMARY"
-          for result in "$E2E" "$COVERAGE" "$PLATFORMS" "$REAL_VOLUME" "$BUILD"; do
+          for result in "$E2E" "$HEAVY" "$COVERAGE" "$PLATFORMS" "$REAL_VOLUME" "$BUILD"; do
             [ "$result" = success ] || state=failure
           done
           gh api "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \

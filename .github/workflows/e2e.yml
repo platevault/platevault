@@ -16,14 +16,18 @@
 #
 # Two-tier L3 strategy (see issue #1203 and the original full-matrix motivation):
 #
-#   Tier 1 — L3 smoke (per-PR): a small, fast subset runs on every pull_request
-#     and every merge_group queue entry, on ubuntu-latest only (the stable lane). Covers app boot + all top-level
+#   Tier 1 — L3 smoke (`suite: smoke`, the heavy tier): a small, fast subset on
+#     ubuntu-latest only (the stable lane). Covers app boot + all top-level
 #     routes, one inbox flow, and one targets flow — three journeys, serial,
-#     targeting <8 min wall-clock. The required branch-protection check
-#     "Real-UI smoke (L3) — ubuntu-latest" is published by the gate job
-#     e2e-smoke-gate-ubuntu; the worker publishes "… (L3) subset — …" so no
-#     two check runs share the required name. PRs get a real-UI signal without
-#     the ~25-min Windows full-suite cost or Windows L3 flake exposure.
+#     targeting <8 min wall-clock. It runs on a PR with the `ci:heavy` label
+#     (this workflow's own pull_request run), and wherever heavy.yml calls
+#     this workflow with `suite: smoke`: nightly when main moved, and on a
+#     nightly dispatch (nightly.yml). It ran in every merge_group entry until
+#     it moved to the heavy tier (2026-12). The required branch-protection
+#     check "Real-UI smoke (L3) — ubuntu-latest" is published by the gate job
+#     e2e-smoke-gate-ubuntu. It fails when a due smoke run fails, and passes on
+#     pull requests and queue entries without one; the worker publishes
+#     "… (L3) subset — …" so no two check runs share the required name.
 #
 #   Tier 2 — the release suite (`suite: release`): the full ubuntu (4 shards)
 #     + windows (3 shards) journey matrix, the window runtime checks on both
@@ -74,7 +78,7 @@
 # upstream fix is discoverable. Layer-1 `cargo test --workspace` (ci.yml) stays
 # required on macOS; only this real-UI WebDriver leg is affected.
 #
-# Job DAG — smoke (per-PR ubuntu only):
+# Job DAG — smoke (`suite: smoke`, ubuntu only):
 #
 #   changes ── build-frontend ── build-app-ubuntu ── smoke-ubuntu ── smoke-gate-ubuntu
 #
@@ -160,20 +164,20 @@ on:
   # dorny/paths-filter v4 diffs `merge_group.base_sha..head_sha` for this event,
   # so path gating scopes to the queued changes.
   #
-  # A queue entry runs the SMOKE tier — it is the required context, and the
-  # full matrix at ~25 min would make the queue the slowest path in the repo.
-  # A pull_request runs no smoke: its required gate reports at once there, and
-  # the queue runs the smoke before anything lands. The full matrix runs in the release suite. Every
-  # job `if:` below therefore names its events or suites positively instead of
-  # testing `!= 'pull_request'`, which would silently have put queue entries on
-  # the full-matrix side.
+  # A queue entry, and a pull_request without the `ci:heavy` label, runs no
+  # journey: the required gate reports at once. The smoke subset runs in the
+  # heavy tier (`suite: smoke`, or a `ci:heavy` PR),
+  # the full matrix in the release suite. Every job `if:` below therefore names
+  # its events or suites positively instead of testing `!= 'pull_request'`,
+  # which would silently have put queue entries on the full-matrix side.
   merge_group:
   # A release candidate (release-candidate.yml) runs the release suite through
-  # this trigger, at the candidate's tagged commit.
+  # this trigger, at the candidate's tagged commit. heavy.yml runs the smoke
+  # subset through it.
   workflow_call:
     inputs:
       suite:
-        description: Which suite to run; release-candidate.yml passes `release`.
+        description: Which suite to run; release-candidate.yml passes `release`, heavy.yml `smoke`.
         type: string
         required: true
   workflow_dispatch:
@@ -183,13 +187,16 @@ on:
           release = full journey matrix (Ubuntu + Windows), window runtime and
           macOS journeys, as for a release candidate. window-runtime = only the
           native window restore checks. macos = only the macOS journeys
-          (re-test of issue #489, as a genuine red/green signal).
+          (re-test of issue #489, as a genuine red/green signal). smoke = the
+          three-journey Real-UI smoke subset, as in the heavy tier.
         type: choice
-        options: [release, window-runtime, macos]
+        options: [release, window-runtime, macos, smoke]
         default: release
 
 concurrency:
-  group: e2e-${{ github.workflow }}-${{ github.ref }}
+  # A smoke call from heavy.yml gets a group of its own run: nightly.yml lets
+  # dispatches overlap, and a shared group would cancel one of their smoke runs.
+  group: e2e-${{ github.workflow }}-${{ inputs.suite == 'smoke' && github.run_id || github.ref }}
   # A newer run on the same branch or tag replaces the older one, but never on
   # main (#1208): each push's builders must finish to save their caches, and
   # with merges seconds apart a cancelling group would let none finish.
@@ -251,13 +258,18 @@ jobs:
   # (see the PR that introduced this comment: job 88177101061).
   changes:
     name: Detect changes (E2E)
+    # A chosen suite always runs. A PR with the `ci:heavy` label runs the
+    # smoke suite.
     if: >-
       ${{ !github.event.pull_request.draft
       && (github.event_name != 'pull_request'
+      || inputs.suite != ''
+      || contains(github.event.pull_request.labels.*.name, 'ci:heavy')
       || contains(github.event.pull_request.labels.*.name, 'run-e2e')) }}
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.decide.outputs.run }}
+      smoke: ${{ steps.suite.outputs.smoke }}
       full: ${{ steps.suite.outputs.full }}
       window_runtime: ${{ steps.suite.outputs.window_runtime }}
       macos: ${{ steps.suite.outputs.macos }}
@@ -269,7 +281,8 @@ jobs:
       # candidate) has no base commit to diff against.
       - uses: dorny/paths-filter@v4
         id: filter
-        if: inputs.suite == ''
+        # A `ci:heavy` PR runs the smoke suite whatever changed.
+        if: inputs.suite == '' && !contains(github.event.pull_request.labels.*.name, 'ci:heavy')
         with:
           filters: |
             # Deliberately NOT '.github/workflows/**': editing ci.yml or
@@ -302,7 +315,9 @@ jobs:
       - id: decide
         shell: bash
         env:
-          SUITE: ${{ inputs.suite }}
+          # A PR with the `ci:heavy` label runs the smoke suite (the heavy
+          # tier), so the required smoke gate below reports the smoke result.
+          SUITE: ${{ inputs.suite || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:heavy') && 'smoke') || '' }}
         run: |
           set -euo pipefail
           run=false
@@ -314,30 +329,32 @@ jobs:
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "e2e changes: run=$run"
-      # Which tier-2 chains run. PRs and queue entries pass no suite and run
-      # only the smoke tier. The macOS chain runs in the release suite (not
+      # Which chains run. Queue entries, and PRs without `ci:heavy`, pass no
+      # suite and run no journey. The macOS chain runs in the release suite (not
       # blocking, see the header and issue #489) or alone for `macos`.
       - id: suite
         shell: bash
         env:
-          SUITE: ${{ inputs.suite }}
+          SUITE: ${{ inputs.suite || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:heavy') && 'smoke') || '' }}
         run: |
           set -euo pipefail
           case "$SUITE" in
-            ''|release|window-runtime|macos) ;;
+            ''|release|window-runtime|macos|smoke) ;;
             *) echo "::error::unknown suite '$SUITE'"; exit 1 ;;
           esac
-          release=false; full=false; window_runtime=false; macos=false
+          release=false; full=false; window_runtime=false; macos=false; smoke=false
           [ "$SUITE" = release ] && release=true full=true window_runtime=true macos=true
           [ "$SUITE" = window-runtime ] && window_runtime=true
           [ "$SUITE" = macos ] && macos=true
+          [ "$SUITE" = smoke ] && smoke=true
           {
+            echo "smoke=$smoke"
             echo "release=$release"
             echo "full=$full"
             echo "window_runtime=$window_runtime"
             echo "macos=$macos"
           } >> "$GITHUB_OUTPUT"
-          echo "e2e suite '${SUITE:-smoke}': full=$full window_runtime=$window_runtime macos=$macos"
+          echo "e2e suite '${SUITE:-none}': smoke=$smoke full=$full window_runtime=$window_runtime macos=$macos"
 
   # Build the VITE_E2E frontend dist ONCE (it is OS-independent) and share it
   # with every test shard as an artifact. Content-keyed cache: a run whose
@@ -345,8 +362,12 @@ jobs:
   build-frontend:
     name: Build frontend (once)
     needs: changes
-    # Nothing on a PR consumes the dist: the smoke tier runs in the merge queue.
-    if: needs.changes.outputs.run == 'true' && github.event_name != 'pull_request'
+    # A chosen suite (or a `ci:heavy` PR's smoke) consumes the dist; a push to
+    # main builds it to keep the cache warm. Nothing else on a PR or a queue
+    # entry consumes it.
+    if: >-
+      needs.changes.outputs.run == 'true'
+      && (inputs.suite != '' || needs.changes.outputs.smoke == 'true' || github.event_name == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -401,8 +422,12 @@ jobs:
   build-app-ubuntu:
     name: Build app — ubuntu-latest
     needs: changes
-    # Nothing on a PR consumes the app: the smoke tier runs in the merge queue.
-    if: needs.changes.outputs.run == 'true' && github.event_name != 'pull_request'
+    # A chosen suite (or a `ci:heavy` PR's smoke) consumes the app; a push to
+    # main builds it to keep the cache warm. Nothing else on a PR or a queue
+    # entry consumes it.
+    if: >-
+      needs.changes.outputs.run == 'true'
+      && (inputs.suite != '' || needs.changes.outputs.smoke == 'true' || github.event_name == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -769,9 +794,10 @@ jobs:
           retention-days: 1
 
   # ---------------------------------------------------------------------------
-  # Tier-1 smoke (per-PR, ubuntu-latest only): a focused subset of real-UI
-  # journeys that boots the app and exercises the core surfaces. Runs on
-  # pull_request and merge_group ONLY — the full matrix (both OSes, all shards)
+  # Tier-1 smoke (`suite: smoke`, ubuntu-latest only): a focused subset of
+  # real-UI journeys that boots the app and exercises the core surfaces. Runs
+  # in the heavy tier ONLY (heavy.yml calls this workflow with `suite: smoke`)
+  # — the full matrix (both OSes, all shards)
   # runs in the release suite instead (see the two-tier strategy in the
   # header). No sharding: the filter selects 3 journeys, each serial, which
   # completes in < 8 min on ubuntu-latest.
@@ -793,12 +819,11 @@ jobs:
     # way the full matrix splits "shard" from its gate.
     name: Real-UI smoke (L3) subset — ubuntu-latest
     needs: [changes, build-frontend, build-app-ubuntu]
-    # Smoke subset runs in the merge queue only: every PR reaches main through
-    # the queue, so nothing lands without it. The release suite runs the full
-    # matrix (real-ui-e2e-ubuntu shards) instead.
+    # Smoke subset runs only in `suite: smoke` (heavy.yml). The release suite
+    # runs the full matrix (real-ui-e2e-ubuntu shards) instead.
     if: >-
       needs.changes.outputs.run == 'true'
-      && github.event_name == 'merge_group'
+      && needs.changes.outputs.smoke == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -985,9 +1010,11 @@ jobs:
   # "Real-UI smoke (L3) — ubuntu-latest"
   # — the context required by branch protection for PRs (replaces the old
   # full-matrix "Real-UI journeys (L3) — ubuntu-latest" and "— windows-latest"
-  # required contexts). Runs on pull_request and merge_group; skipped on main
-  # push/dispatch because the full e2e-gate-ubuntu/-windows gates cover those
-  # events.
+  # required contexts). Runs on pull_request and merge_group, where the smoke
+  # subset runs only for a PR with the `ci:heavy` label and otherwise the gate
+  # passes once the detector is sound, and in `suite: smoke`. Whenever the
+  # smoke subset is due, the smoke job must succeed. Skipped on main
+  # push and on the other suites, whose full gates cover those runs.
   #
   # `always()` alone (without `run == 'true'`) keeps this gate reporting a
   # definitive conclusion even on docs-only PRs where run='false' and the whole
@@ -1001,7 +1028,8 @@ jobs:
     needs: [changes, smoke-ubuntu]
     if: >-
       always()
-      && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+      && (github.event_name == 'pull_request' || github.event_name == 'merge_group'
+      || inputs.suite == 'smoke')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1011,19 +1039,32 @@ jobs:
           RUN: ${{ needs.changes.outputs.run }}
           CHANGES: ${{ needs.changes.result }}
           EVENT: ${{ github.event_name }}
+          # Computed as in the detector, from the event and not from its outputs.
+          SUITE: ${{ inputs.suite || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:heavy') && 'smoke') || '' }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
           LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'run-e2e') }}
         run: |
           echo "smoke-ubuntu result: $RESULT"
-          echo "e2e changes: $CHANGES, run: $RUN"
+          echo "e2e changes: $CHANGES, run: $RUN, suite: ${SUITE:-none}"
           if [ "$DRAFT" = true ]; then
             echo "::error::draft: CI did not run. Mark the PR ready."
             exit 1
           fi
+          # The heavy tier's smoke run (heavy.yml, a `smoke` dispatch, or a PR
+          # with the `ci:heavy` label): the detector and the three journeys
+          # must both have succeeded.
+          if [ "$SUITE" = smoke ]; then
+            if [ "$CHANGES" != success ]; then
+              echo "::error::Detect changes (E2E) concluded '$CHANGES'."
+              exit 1
+            fi
+            [ "$RESULT" = success ] || { echo "::error::The smoke subset concluded '$RESULT'."; exit 1; }
+            exit 0
+          fi
           # A PR without the `run-e2e` label skips the detector on purpose to
-          # spare the runner pool; the merge queue runs the smoke tier.
+          # spare the runner pool.
           if [ "$EVENT" = pull_request ] && [ "$LABELED" != true ]; then
-            echo "PR without run-e2e label: detector skipped; the merge queue gates."
+            echo "PR without run-e2e label: detector skipped. The smoke subset runs in the heavy tier (heavy.yml)."
             exit 0
           fi
           # Only an explicit run=false from a successful detector is idle; a
@@ -1036,15 +1077,13 @@ jobs:
             true|false) ;;
             *) echo "::error::Detect changes (E2E) gave run='$RUN', not true or false."; exit 1 ;;
           esac
-          if [ "$EVENT" = pull_request ]; then
-            echo "PR run: the smoke tier runs in the merge queue, not on pull requests."
-            exit 0
+          # Without `suite: smoke` the smoke job never runs, so any result but
+          # `skipped` means its `if:` drifted.
+          if [ "$RESULT" != skipped ]; then
+            echo "::error::smoke-ubuntu concluded '$RESULT' on a $EVENT run, where it must be skipped."
+            exit 1
           fi
-          if [ "$RUN" = false ]; then
-            echo "No E2E-relevant changes — smoke appropriately skipped."
-            exit 0
-          fi
-          [ "$RESULT" = "success" ] || exit 1
+          echo "$EVENT run: the smoke subset runs in the heavy tier (heavy.yml), not here."
 
   # ---------------------------------------------------------------------------
   # Per-OS test shards: download the prebuilt frontend + app/test-archive
@@ -1059,8 +1098,8 @@ jobs:
   real-ui-e2e-ubuntu:
     name: Real-UI journeys (L3) shard — ubuntu-latest ${{ matrix.shard }}/4
     needs: [changes, build-frontend, build-app-ubuntu]
-    # Full ubuntu matrix only in the release suite (not PRs). PRs run the
-    # lighter smoke-ubuntu job instead (see two-tier strategy above).
+    # Full ubuntu matrix only in the release suite (not PRs). The heavy tier
+    # runs the lighter smoke-ubuntu job instead (see two-tier strategy above).
     if: >-
       needs.changes.outputs.run == 'true'
       && needs.changes.outputs.full == 'true'
