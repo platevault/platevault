@@ -2313,3 +2313,211 @@ async fn a_version_needs_known_settings_and_one_camera() {
         "two cameras of one model are not one master: {refused:?}"
     );
 }
+
+// ── Move to Trash of a whole library master (CAL-FR-17, CAL-AC-20) ──────────
+
+/// A stand-in OS Trash: it moves an entry into a private bin, except one
+/// whose file name `refuse` names.
+#[cfg(unix)]
+struct BinTrash {
+    bin: PathBuf,
+    refuse: Option<&'static str>,
+    moved: std::sync::Mutex<Vec<PathBuf>>,
+}
+
+#[cfg(unix)]
+impl BinTrash {
+    fn new(dir: &Path, refuse: Option<&'static str>) -> Arc<Self> {
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        Arc::new(Self { bin, refuse, moved: std::sync::Mutex::default() })
+    }
+}
+
+#[cfg(unix)]
+impl platevault_core::custody::trash::OsTrash for BinTrash {
+    fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
+        TrashSupport::Supported
+    }
+
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+    ) -> Result<(), platevault_core::custody::trash::MoveRefused> {
+        if self.refuse.is_some_and(|name| entry.to_string_lossy().contains(name)) {
+            return Err("the Trash refused the item".into());
+        }
+        let mut moved = self.moved.lock().unwrap();
+        moved.push(entry.to_path_buf());
+        std::fs::rename(entry, self.bin.join(moved.len().to_string()))
+            .map_err(|error| error.to_string().into())
+    }
+}
+
+/// Two dated versions of one Ha flat master (`v1`, `v2`), each pinned on one
+/// session: `early` (3 Oct) on v1, `late` (6 Oct) on v2.
+#[cfg(unix)]
+async fn trash_world() -> (World, Uuid, Uuid, Session, Session) {
+    const EARLY: &str = "2026-10-03/Ha_001.fits";
+    const LATE: &str = "2026-10-06/Ha_001.fits";
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    let mut all = lights();
+    all.push((EARLY.into(), meta("LIGHT", Some("Ha"), 300.0, "2026-10-03")));
+    all.push((LATE.into(), meta("LIGHT", Some("Ha"), 300.0, "2026-10-06")));
+    world.ingest(false, &all).await;
+    let mut v1_meta = meta("FLAT", Some("Ha"), 2.0, "2026-10-02");
+    v1_meta.stack_count = Some(30);
+    let mut v2_meta = meta("FLAT", Some("Ha"), 2.0, "2026-10-06");
+    v2_meta.stack_count = Some(30);
+    let ids = Box::pin(adopt_masters(
+        &world,
+        &[
+            ("stacks/v1/MasterFlat_Ha.fits", "masters/v1/MasterFlat_Ha.fits", v1_meta),
+            ("stacks/v2/MasterFlat_Ha.fits", "masters/v2/MasterFlat_Ha.fits", v2_meta),
+        ],
+    ))
+    .await;
+    world.library.add_master_version(ids[0], ids[1]).await.unwrap();
+    let early = confirmed_session(&world, EARLY).await;
+    let late = confirmed_session(&world, LATE).await;
+    world.library.match_pending_calibration().await.unwrap();
+    assert_eq!(pinned_master(&world.flat_of(early.id).await), Some(ids[0]));
+    assert_eq!(pinned_master(&world.flat_of(late.id).await), Some(ids[1]));
+    (world, ids[0], ids[1], early, late)
+}
+
+#[cfg(unix)]
+fn master_file(world: &World, version: &str) -> PathBuf {
+    world.calibration.1.join(format!("masters/{version}/MasterFlat_Ha.fits"))
+}
+
+/// CAL-AC-20: a master with several version files, pinned only on sessions no
+/// Project holds, is reviewed (each file with identity and SHA-256, and the
+/// sessions) and confirmed: every file is in the OS Trash, the master is
+/// gone and its sessions need calibration again.
+#[cfg(unix)]
+#[tokio::test]
+async fn moving_a_whole_master_to_the_trash_releases_its_sessions() {
+    let (world, v1, v2, early, late) = trash_world().await;
+    let trash = BinTrash::new(world.db.parent().unwrap(), None);
+    let review = world.library.calibration_trash_master_review(v2, trash.clone()).await.unwrap();
+    assert_eq!(review.master_id, v1, "a version reviews the whole master");
+    let files: Vec<_> = review.files.iter().map(|file| file.master_id).collect();
+    assert_eq!(files, [v1, v2]);
+    assert!(review.files.iter().all(|file| file.sha256.len() == 64 && file.size_bytes > 0));
+    assert_eq!(
+        review.sessions.iter().copied().collect::<std::collections::BTreeSet<_>>(),
+        [early.id, late.id].into_iter().collect(),
+    );
+    assert!(master_file(&world, "v1").exists(), "the review moves nothing");
+
+    let report =
+        world.library.calibration_trash_master(v2, &review.digest, trash.clone()).await.unwrap();
+    assert_eq!(report.moved.len(), 2);
+    assert!(report.remaining.is_empty());
+    assert!(!master_file(&world, "v1").exists() && !master_file(&world, "v2").exists());
+    assert_eq!(trash.moved.lock().unwrap().len(), 2);
+    assert!(matches!(
+        world.library.master_versions(v1).await.unwrap_err(),
+        LibraryError::NotFound(_)
+    ));
+    for session in [early.id, late.id] {
+        assert_eq!(pinned_master(&world.flat_of(session).await), None, "needs calibration again");
+    }
+}
+
+/// CAL-AC-20: a Project that uses any version refuses the whole master and is
+/// named, at review and at commit; nothing moves.
+#[cfg(unix)]
+#[tokio::test]
+async fn moving_a_master_a_project_uses_is_refused_naming_the_project() {
+    use sqlx::Connection as _;
+    let (world, v1, v2, _, _) = trash_world().await;
+    let trash = BinTrash::new(world.db.parent().unwrap(), None);
+    let review = world.library.calibration_trash_master_review(v1, trash.clone()).await.unwrap();
+
+    let project = Uuid::new_v4();
+    let snapshot = serde_json::json!({
+        "projectId": project,
+        "appliedGeneration": null,
+        "sessions": [{ "flat": { "masterId": v2 } }],
+    });
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO projects (id, name, revision, created_at, updated_at) \
+         VALUES (?1, 'Late Ha', 1, '2026-10-20', '2026-10-20')",
+    )
+    .bind(project.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO project_snapshots (project_id, applied_generation, snapshot, taken_at) \
+         VALUES (?1, NULL, ?2, '2026-10-20')",
+    )
+    .bind(project.to_string())
+    .bind(snapshot.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+
+    let refused = world.library.calibration_trash_master_review(v1, trash.clone()).await;
+    assert!(
+        matches!(&refused, Err(LibraryError::MasterRefused { refusal, .. })
+            if refusal.projects == ["Late Ha"]),
+        "{refused:?}"
+    );
+    let refused = world.library.calibration_trash_master(v1, &review.digest, trash.clone()).await;
+    assert!(matches!(&refused, Err(LibraryError::MasterRefused { .. })), "{refused:?}");
+    assert!(master_file(&world, "v1").exists() && master_file(&world, "v2").exists());
+    assert!(trash.moved.lock().unwrap().is_empty());
+}
+
+/// D19: a file that changed after the review refuses the commit with nothing
+/// moved, and the master stays.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_master_file_changed_after_the_review_moves_nothing() {
+    let (world, v1, _, _, _) = trash_world().await;
+    let trash = BinTrash::new(world.db.parent().unwrap(), None);
+    let review = world.library.calibration_trash_master_review(v1, trash.clone()).await.unwrap();
+    let path = master_file(&world, "v2");
+    let size = std::fs::metadata(&path).unwrap().len();
+    std::fs::write(&path, vec![b'x'; usize::try_from(size).unwrap()]).unwrap();
+
+    let refused = world.library.calibration_trash_master(v1, &review.digest, trash.clone()).await;
+    assert!(matches!(&refused, Err(LibraryError::IdentityConflict(_))), "{refused:?}");
+    assert!(master_file(&world, "v1").exists() && path.exists());
+    assert!(trash.moved.lock().unwrap().is_empty());
+    assert_eq!(world.library.master_versions(v1).await.unwrap().len(), 2);
+}
+
+/// A file the OS Trash refuses stays with its record and its pins; the files
+/// that moved lose theirs, and the report names the one that remains.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_partial_trash_failure_keeps_the_record_and_the_pins_of_the_file_left() {
+    let (world, v1, v2, early, late) = trash_world().await;
+    let trash = BinTrash::new(world.db.parent().unwrap(), Some("/v1/"));
+    let review = world.library.calibration_trash_master_review(v1, trash.clone()).await.unwrap();
+    let report = world.library.calibration_trash_master(v1, &review.digest, trash).await.unwrap();
+    assert_eq!(report.moved.len(), 1);
+    let remaining: Vec<_> = report.remaining.iter().map(|file| file.master_id).collect();
+    assert_eq!(remaining, [v1]);
+    assert!(master_file(&world, "v1").exists() && !master_file(&world, "v2").exists());
+    let versions: Vec<_> =
+        world.library.master_versions(v1).await.unwrap().iter().map(|v| v.id).collect();
+    assert_eq!(versions, [v1], "v2 is gone, the record stays");
+    assert!(matches!(
+        world.library.master_versions(v2).await.unwrap_err(),
+        LibraryError::NotFound(_)
+    ));
+    assert_eq!(pinned_master(&world.flat_of(early.id).await), Some(v1), "its pin stays");
+    assert_ne!(pinned_master(&world.flat_of(late.id).await), Some(v2), "the moved file's pin goes");
+}
