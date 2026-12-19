@@ -601,7 +601,11 @@ pub struct MeasurementRecord {
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum FrameStateKind {
     Cached,
+    // Queued in a measurement run; only the run's own queue sets it.
     Pending,
+    // A hash of the current bytes is owed before its record can read valid;
+    // not a measurement run's membership (PIX-AC-10).
+    Verifying,
     Failed,
     Unavailable,
     NotMeasured,
@@ -1317,16 +1321,21 @@ pub struct ImportCandidate {
     pub sha256: Option<String>,
 }
 
-/// Whether a stored record applies to the asset's current evidence (R12).
+/// Whether a stored record applies to the asset's current content identity
+/// (R12, PIX-FR-01). Derived on read, never stored.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordValidity {
     /// No record for this asset and method name.
     Absent,
-    /// Not Retired, the method version is current and the fingerprint (and any
-    /// recorded digest) matches the record's basis.
+    /// Not Retired, the method version is current and the asset's verified
+    /// content identity equals the record's digest.
     Valid,
-    /// The record's basis or method version no longer applies.
+    /// As Valid, but the identity awaits a rehash of the current bytes: Review
+    /// frames opened, or a scan owes one. Never Valid until it completes.
+    Verifying,
+    /// The record's basis or method version no longer applies, or the asset's
+    /// current content identity is unknown or other bytes'.
     Stale,
 }
 
@@ -1407,6 +1416,8 @@ impl FrameState {
             state.reason = Some(availability_reason(asset.availability).to_owned());
         } else if pending {
             state.state = FrameStateKind::Pending;
+        } else if validity == RecordValidity::Verifying {
+            state.state = FrameStateKind::Verifying;
         }
         state
     }

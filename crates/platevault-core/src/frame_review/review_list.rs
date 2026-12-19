@@ -72,6 +72,20 @@ impl FrameReview {
         Ok(SessionReviewList { session_id, grouping_revision, filter, counts, frames })
     }
 
+    /// Review opened on the session: an observation of each of its live
+    /// frames (PIX-AC-10), which read Verifying until a background rehash of
+    /// their current bytes binds or invalidates their identity. Called once
+    /// per open, never by a listing or a poll.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown session; `InvalidInput` for a superseded
+    /// session; `PersistenceFailure` for a catalog error.
+    pub async fn open_session_review(&self, session_id: Uuid) -> Result<(), LibraryError> {
+        let basis = self.shared.catalog.session_review_basis(session_id).await?;
+        let ids: Vec<Uuid> = basis.captures.iter().map(|capture| capture.asset.id).collect();
+        super::Shared::mark_for_review(&self.shared, &ids).await
+    }
+
     /// Each frame's name under `names`, in request order, with its absolute
     /// path. Display only: no file and no record changes.
     ///

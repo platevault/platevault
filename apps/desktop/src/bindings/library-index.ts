@@ -1342,6 +1342,15 @@ export const commands = {
 /**  A naming-token template resolved with its fallbacks (STO-IMP-FR-07). */
 { kind: "tokens"; template: string } | null) => typedError<SessionReviewList_Serialize, ErrorResponse>(__TAURI_INVOKE("pix_session_review_list", { sessionId, filter, sort, names })),
 	/**
+	 *  Review opened on the session (PIX-AC-10): each of its live frames reads
+	 *  Verifying until a rehash of its current bytes settles it. Sent once per
+	 *  open; listings and polls observe nothing.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown session; `InvalidInput` for a superseded session.
+	 */
+	pixOpenSessionReview: (sessionId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("pix_open_session_review", { sessionId })),
+	/**
 	 *  One P, X or U library-quality mark from the session's intake Review; the
 	 *  asset must be a live frame of the session. Library-wide, like
 	 *  `pix_review_mark`.
@@ -6098,7 +6107,7 @@ export type FrameStars_Serialize = {
 export type FrameState = FrameState_Serialize | FrameState_Deserialize;
 
 /**  Derived frame state; never stored. */
-export type FrameStateKind = "cached" | "pending" | "failed" | "unavailable" | "not_measured";
+export type FrameStateKind = "cached" | "pending" | "verifying" | "failed" | "unavailable" | "not_measured";
 
 /**  One frame's measurement state with built-in and imported values. */
 export type FrameState_Deserialize = {

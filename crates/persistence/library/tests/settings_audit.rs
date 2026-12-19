@@ -468,6 +468,7 @@ const NOT_SETTINGS: &[&str] = &[
     "archive_move_refused_links",
     "archive_move_settlements",
     "archive_moves",
+    "asset_identity",
     "asset_trash_episodes",
     "assets",
     "associations",

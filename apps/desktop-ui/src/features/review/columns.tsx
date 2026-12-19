@@ -165,6 +165,8 @@ export function measurementWord(m: Messages, frame: Frame): string {
       return frame.state.verification === "last_observed" ? m.status_verifying() : m.status_measured()
     case "pending":
       return m.measure_measuring()
+    case "verifying":
+      return m.status_verifying()
     case "failed":
       return m.status_failed()
     case "unavailable":
