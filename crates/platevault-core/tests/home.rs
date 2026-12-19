@@ -23,10 +23,10 @@ mod support;
 
 use std::sync::atomic::Ordering;
 
-use apply_support::{world, Recorder, World, DARKS, HA, HA_GAIN_0};
+use apply_support::{frame, meta, world, Recorder, World, DARKS, HA, HA_GAIN_0};
 use cleanup_support::ScopedTrash;
 use home_support::{
-    default_site, ha_goal, indexed, quiet, running_import, running_project_operation,
+    default_site, ha_goal, indexed, reviewed, running_import, running_project_operation,
     running_storage, target, tonight,
 };
 use persistence_library::{SessionFilter, SessionQuery};
@@ -205,7 +205,7 @@ async fn next_rule1_review_new_frames_and_rule4_add_sessions() {
             (
                 "Summer nebulae",
                 &NextAction::ReviewNewFrames {
-                    frames: 1,
+                    sessions: 1,
                     context: ReviewContext::ProjectCandidates { project_id: indexed.nebulae.id },
                     filter: ReviewFilter::Unreviewed,
                 }
@@ -217,6 +217,83 @@ async fn next_rule1_review_new_frames_and_rule4_add_sessions() {
         let row = rows.iter().find(|row| row.project.id == home.project.id).unwrap();
         assert_eq!(row.work, Some(work_of(home)));
     }
+}
+
+/// A rescan of the Apply world with `count` gain 0 Ha lights on `night`.
+async fn add_gain0_lights(world: &World, night: &str, count: usize) {
+    let cards = ["IMAGETYP= 'LIGHT   '", "FILTER  = 'Ha      '", "EXPTIME =                300.0"];
+    let extra: Vec<_> = (0..count)
+        .map(|n| {
+            let path = format!("{night}/Ha_extra_{n}.fits");
+            let metadata = meta("LIGHT", Some("Ha"), 300.0, 0.0, night);
+            let bytes = frame(&path, true, &cards);
+            (path, metadata, bytes)
+        })
+        .collect();
+    world.add_lights(&extra).await;
+}
+
+/// Confirm the Project's Target and rig on the session holding `path`, which
+/// makes a session the rescan found one of the Project's candidates.
+async fn make_candidate(world: &World, path: &str) {
+    let expected = |session: &Session| ExpectedSession {
+        session_id: session.id,
+        grouping_revision: session.grouping_revision,
+        decision_revision: session.decision_revision,
+    };
+    let target = world.catalog().project(world.project).await.unwrap().subjects[0].target_id;
+    let session = world.session_of(&world.captures, path).await;
+    world.catalog().associate_target(&[expected(&session)], target).await.unwrap();
+    let session = world.session_of(&world.captures, path).await;
+    world.catalog().confirm_equipment(&[expected(&session)], world.rig).await.unwrap();
+}
+
+/// PRJ-FR-18 rule 1, PRJ-AC-19: Next counts the candidate sessions that still
+/// need review, not their Unreviewed frames: several frames of one session
+/// read 1, two sessions read 2, and a session stays counted after every frame
+/// is marked until Finish review.
+#[tokio::test]
+async fn next_rule1_counts_sessions_not_frames() {
+    let world = world(ViewMode::Symlinks).await;
+    let sessions = |project: HomeProject| match project.next {
+        NextAction::ReviewNewFrames { sessions, .. } => Some(sessions),
+        _ => None,
+    };
+
+    add_gain0_lights(&world, "2026-10-14", 2).await;
+    assert_eq!(
+        sessions(home_project(&world).await),
+        Some(1),
+        "three Unreviewed frames of one session are one session"
+    );
+
+    add_gain0_lights(&world, "2026-10-15", 2).await;
+    make_candidate(&world, "2026-10-15/Ha_extra_0.fits").await;
+    assert_eq!(
+        sessions(home_project(&world).await),
+        Some(2),
+        "five Unreviewed frames of two sessions are two sessions"
+    );
+
+    let first = world.session_of(&world.captures, HA_GAIN_0).await;
+    world.mark(&first, Quality::Usable).await;
+    assert_eq!(
+        sessions(home_project(&world).await),
+        Some(2),
+        "marking every frame keeps the session in the count until Finish review"
+    );
+    world.catalog().finish_session_review(first.id, first.grouping_revision).await.unwrap();
+    assert_eq!(
+        sessions(home_project(&world).await),
+        Some(1),
+        "Finish review takes the session out of the count"
+    );
+
+    let second = world.session_of(&world.captures, "2026-10-15/Ha_extra_0.fits").await;
+    world.mark(&second, Quality::Usable).await;
+    assert_eq!(sessions(home_project(&world).await), Some(1), "marked, not finished");
+    world.catalog().finish_session_review(second.id, second.grouping_revision).await.unwrap();
+    assert_eq!(sessions(home_project(&world).await), None, "nothing left to review");
 }
 
 /// PRJ-FR-18 rule 2 (provisional, spec 065 PRJ-FR-18), PRJ-AC-23: a
@@ -235,11 +312,13 @@ async fn next_rule2_waits_on_calibration_then_an_unfinished_apply() {
         operation_id: report.operation_id,
         outcome: ApplyOutcome::Canceled,
     };
-    quiet(&world).await;
-    assert_eq!(
+    // Rule 1 wins while the session still needs review, whatever its frames.
+    let suggested = world.session_of(&world.captures, HA_GAIN_0).await;
+    world.mark(&suggested, Quality::Usable).await;
+    assert!(matches!(
         home_project(&world).await.next,
-        NextAction::WaitsOnUser { step: ProjectStep::View, waits: vec![unfinished] }
-    );
+        NextAction::ReviewNewFrames { sessions: 1, .. }
+    ));
 
     let suggested = world.session_of(&world.captures, HA_GAIN_0).await;
     world.catalog().finish_session_review(suggested.id, suggested.grouping_revision).await.unwrap();
@@ -279,7 +358,7 @@ async fn next_rule2_waits_on_calibration_then_an_unfinished_apply() {
 #[tokio::test]
 async fn rule4_add_open_or_apply_then_rule2_previous_view_holds() {
     let world = world(ViewMode::Symlinks).await;
-    quiet(&world).await;
+    reviewed(&world).await;
     let project = home_project(&world).await;
     assert_eq!((project.pending_changes, project.next), (0, NextAction::AddSessions));
     world.apply().await;
@@ -320,7 +399,7 @@ async fn rule4_add_open_or_apply_then_rule2_previous_view_holds() {
 #[tokio::test]
 async fn next_rule3_plan_tonight_when_goal_unmet_and_window() {
     let world = world(ViewMode::Symlinks).await;
-    quiet(&world).await;
+    reviewed(&world).await;
     world.apply().await;
     ha_goal(&world, 50).await;
     assert_eq!(home_project(&world).await.next, NextAction::OpenView, "no default site");
@@ -372,7 +451,7 @@ fn counting(
 #[tokio::test]
 async fn a_removed_subjects_goals_count_nowhere_until_it_is_added_back() {
     let world = world(ViewMode::Symlinks).await;
-    quiet(&world).await;
+    reviewed(&world).await;
     world.apply().await;
     default_site(&world.library).await;
     let catalog = world.catalog();
@@ -425,7 +504,7 @@ async fn project_rows_follow_home_next_rules() {
             (
                 "Summer nebulae",
                 &NextAction::ReviewNewFrames {
-                    frames: 1,
+                    sessions: 1,
                     context: ReviewContext::ProjectCandidates { project_id: indexed.nebulae.id },
                     filter: ReviewFilter::Unreviewed,
                 }
@@ -435,7 +514,7 @@ async fn project_rows_follow_home_next_rules() {
     assert!(rows.iter().all(|row| row.work.as_ref().unwrap().pending_changes == 0));
 
     let world = world(ViewMode::Symlinks).await;
-    quiet(&world).await;
+    reviewed(&world).await;
     let next = || async {
         let rows = world.library.project_rows(&ProjectQuery::default()).await.unwrap();
         rows[0].work.clone().unwrap()

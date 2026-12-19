@@ -46,6 +46,7 @@ import { ListPage } from "@/components/templates/list-page"
 import { formatCount, formatDateTime, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { AddSessionsToProjectDialog, AddToProjectDialog, type NewProjectSheet } from "./add-to-project"
+import { EditSessionById } from "./edit-session"
 import { readError } from "./parts"
 import { LibraryCleanupDialog, useCleanupReport } from "./library-cleanup"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
@@ -164,6 +165,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const addUnread = addFailed ? readError(m, addFailed.error) : addReads.some((r) => r.isPending) ? m.home_reading() : undefined
   // The row's session is read from the list while the dialog is open, so a refresh after a refused add shows the row as it is now.
   const [addingOne, setAddingOne] = useState<{ id: string; name: string } | null>(null)
+  const [editingId, setEditingId] = useState<string | null>(null)
   const [report, setReport] = useState<ArchiveProgress | null>(null)
   const reportNotice = useArchiveReport(report, () => setReport(null))
   const [cleaning, setCleaning] = useState(false)
@@ -364,6 +366,13 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
             m,
             [
               { id: "details", label: m.session_details(), run: () => setParams({ open: s.session.id }) },
+              // Edit… and Confirm rig are for a live session: a Trashed or replaced one takes no write.
+              ...(s.availability !== "trashed" && s.successors.length === 0
+                ? [
+                    { id: "edit", label: m.session_edit(), opensDialog: true, run: () => setEditingId(s.session.id) },
+                    ...(s.rig == null ? [{ id: "confirm-rig", label: m.session_confirm_rig(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id }, search: { step: "rig" } }) }] : []),
+                  ]
+                : []),
 
               ...(filter === "needs-target" ? [{ id: "choose-target", label: m.session_choose_target(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id }, search: { step: "target" } }) }] : []),
               ...(filter === "not-in-project" ? [{ id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => addTo(s) }] : []),
@@ -419,6 +428,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
       detail={open.detail}
     />
     {open.dialogs}
+    {editingId ? <EditSessionById sessionId={editingId} onClose={() => setEditingId(null)} /> : null}
     {adding ? <AddSessionsToProjectDialog sessions={adding.map((sessionId, i) => {
       const read = addReads[i]?.data
       // The revision is the one the list row shows, never the detail read's: the Target comes from the detail, the decision seen is the row's.

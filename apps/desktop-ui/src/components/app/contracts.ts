@@ -40,6 +40,8 @@ export interface Action {
   shortcut?: string
   /** More input follows, so menus add "…". */
   opensDialog?: boolean
+  /** A menu item's tooltip: what the item prefills or acts on, shown on hover and focus. Ignored once `unavailable`, whose reason takes its place. */
+  hint?: string
   /** An owner-ticked action's two forms under the Quick actions mode (QuickActionModeProvider). Without it, the action runs the same in both modes. */
   quick?: QuickAction
 }

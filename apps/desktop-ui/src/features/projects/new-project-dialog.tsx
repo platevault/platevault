@@ -9,7 +9,9 @@
  * (`goal_template_list`), and Create sets them for every subject, each goal
  * with its own quality bar (D-W90). A
  * failed template read says so with Retry; the draft stays as it is.
- * Create Project opens the new Project.
+ * Create Project opens the new Project. A session's Create Project opens the
+ * sheet with its confirmed Target as the subject and its confirmed rig chosen
+ * (`initialSubjects`, `initialRigIds`); nothing is created until Create.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -31,23 +33,26 @@ import { projectWrite } from "./queries"
 import { type Subject, SubjectsField } from "./subjects-field"
 
 /** `onCreated` replaces opening the new Project: the caller continues with the Project it just got, at its revision, and closes the sheet when it is done. */
-export function NewProjectDialog({ open, onOpenChange, initialSubjects = [], onCreated }: { open: boolean; onOpenChange: (open: boolean) => void; initialSubjects?: Subject[]; onCreated?: (id: string, revision: number, name: string) => void }) {
-  return open ? <NewProjectForm initialSubjects={initialSubjects} onCreated={onCreated} onClose={() => onOpenChange(false)} /> : null
+export function NewProjectDialog({ open, onOpenChange, initialSubjects = [], initialRigIds = [], onCreated }: { open: boolean; onOpenChange: (open: boolean) => void; initialSubjects?: Subject[]; initialRigIds?: string[]; onCreated?: (id: string, revision: number, name: string) => void }) {
+  return open ? <NewProjectForm initialSubjects={initialSubjects} initialRigIds={initialRigIds} onCreated={onCreated} onClose={() => onOpenChange(false)} /> : null
 }
 
-function NewProjectForm({ initialSubjects, onCreated, onClose }: { initialSubjects: Subject[]; onCreated?: (id: string, revision: number, name: string) => void; onClose: () => void }) {
+function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: { initialSubjects: Subject[]; initialRigIds: string[]; onCreated?: (id: string, revision: number, name: string) => void; onClose: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const navigate = useNavigate()
   const [name, setName] = useState("")
   const [notes, setNotes] = useState("")
   const [subjects, setSubjects] = useState<Subject[]>(initialSubjects)
-  const [rigIds, setRigIds] = useState<string[]>([])
+  const [rigIds, setRigIds] = useState<string[]>(initialRigIds)
   const [asking, setAsking] = useState(false)
   // Once Create succeeds the draft is saved, never discarded: closing asks nothing, and a caller with `onCreated` closes the sheet itself.
   const created = useRef(false)
   const rigs = useQuery(equipmentQuery())
   const rigsFailure = rigs.error ? failureOf(rigs.error) : null
+  // One resolved selection feeds the picker, the required-field check and the payload: a rig that is not saved is none of them.
+  const savedRigs = rigs.data
+  const selectedRigIds = savedRigs ? rigIds.filter((id) => savedRigs.some((rig) => rig.id === id)) : []
   // Goals are set once for the sheet and copied to every subject on Create; a template copies its values in (PRJ-FR-01/03).
   const [goals, setGoals] = useState<GoalDraft>(NO_GOALS)
   const templates = useQuery(libraryQuery("goalTemplateList"))
@@ -59,9 +64,9 @@ function NewProjectForm({ initialSubjects, onCreated, onClose }: { initialSubjec
   const goalError = goals.values.map((goal) => goalKindsError(m, goal)).find(Boolean)
   const label = m.newproject_create()
   // The library refuses a Project without a subject or a rig (project_create), so Create says so first.
-  const missing = name.trim() === "" ? m.project_name_required() : subjects.length === 0 ? m.project_subject_required() : rigIds.length === 0 ? m.project_rig_required() : (goalError ?? null)
+  const missing = name.trim() === "" ? m.project_name_required() : subjects.length === 0 ? m.project_subject_required() : selectedRigIds.length === 0 ? m.project_rig_required() : (goalError ?? null)
   // Escape, an outside click or Cancel on a typed draft asks before it is thrown away.
-  const dirty = name.trim() !== "" || notes.trim() !== "" || rigIds.length > 0 || goals.values.length > 0 || subjects.length !== initialSubjects.length || subjects.some((s, i) => s.targetId !== initialSubjects[i]?.targetId)
+  const dirty = name.trim() !== "" || notes.trim() !== "" || rigIds.length !== initialRigIds.length || rigIds.some((id) => !initialRigIds.includes(id)) || goals.values.length > 0 || subjects.length !== initialSubjects.length || subjects.some((s, i) => s.targetId !== initialSubjects[i]?.targetId)
   const create: Action = {
     id: "create-project",
     label,
@@ -73,7 +78,7 @@ function NewProjectForm({ initialSubjects, onCreated, onClose }: { initialSubjec
           name.trim(),
           notes.trim() === "" ? null : notes.trim(),
           subjects.map((s) => ({ targetId: s.targetId })),
-          rigIds,
+          selectedRigIds,
           goalInputsOf(goals, subjects.map((s) => s.targetId)),
         ),
       )
@@ -95,7 +100,7 @@ function NewProjectForm({ initialSubjects, onCreated, onClose }: { initialSubjec
       ) : (
         <ChoiceListField
           label={m.project_rigs()}
-          value={rigIds}
+          value={selectedRigIds}
           options={(rigs.data ?? []).map((rig) => ({ value: rig.id, label: rig.colorKind ? `${rig.name} · ${rig.colorKind === "mono" ? m.equipment_mono() : m.equipment_osc()}` : rig.name }))}
           onChange={setRigIds}
           empty={rigs.isPending ? m.common_loading() : <NoSavedRigs />}

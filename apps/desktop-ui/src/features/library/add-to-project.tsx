@@ -22,11 +22,12 @@ import { ActionButton } from "@/components/app/actions"
 import { useFollowLink } from "@/components/app/links"
 import { SelectField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
-import { toast } from "@/components/app/feedback"
+import { ActionError, toast } from "@/components/app/feedback"
 import { failureMessage } from "@/components/app/run-result"
 import { addSelection } from "@/components/domain/add-selection"
 import { readError } from "./parts"
-import { homeWrite, sessionQuery } from "./queries"
+import { createProjectLink } from "./create-project"
+import { admissionQuery, homeWrite, sessionQuery } from "./queries"
 import { confirmedTarget } from "./session-intake"
 
 /** Open Projects by name: what Add to Project offers. */
@@ -71,6 +72,11 @@ export function AddToProjectDialog({
   const label = m.session_add_session()
   // No open Project to add to: say so and offer to create the first one.
   const noOpenProject = projects.isSuccess && openProjects.length === 0
+  // Create Project there opens New Project with this session's Target and confirmed rig.
+  const admission = useQuery({ ...admissionQuery(session.sessionId), enabled: open && noOpenProject })
+  // Create Project needs both reads: the latest read failing, even over cached data, keeps it unavailable; a successful read without a Target or rig still opens the sheet.
+  const createReadError = admission.error ?? (target === null ? read.error : null)
+  const retryCreateReads = () => void Promise.all([admission.refetch(), ...(target === null ? [read.refetch()] : [])])
   const ready = addition !== undefined && named !== null && !changed
   const reason = noOpenProject ? m.target_no_open_project() : preview.error ? readError(m, preview.error) : read.error ? readError(m, read.error) : changed ? m.session_target_changed() : m.home_reading()
   const unavailable = !ready ? { action: m.actions_blocked({ action: label }), reason, blockers: [] } : undefined
@@ -95,7 +101,8 @@ export function AddToProjectDialog({
       {noOpenProject ? (
         <>
           <p>{m.target_no_open_project()}</p>
-          <ActionButton action={{ id: "create-project", label: m.newproject_create(), opensDialog: true, run: () => { onOpenChange(false); follow({ to: "/projects", search: { new: "open" } }) } }} />
+          {createReadError ? <ActionError message={readError(m, createReadError)} onRetry={retryCreateReads} /> : null}
+          <ActionButton action={{ id: "create-project", label: m.newproject_create(), opensDialog: true, unavailable: createReadError ? { action: m.actions_blocked({ action: m.newproject_create() }), reason: readError(m, createReadError), blockers: [] } : admission.isPending || (read.isLoading && target === null) ? { action: m.actions_blocked({ action: m.newproject_create() }), reason: m.home_reading(), blockers: [] } : undefined, run: () => { onOpenChange(false); follow(createProjectLink(named, admission.data?.intake.rigId)) } }} />
         </>
       ) : (
         <SelectField label={m.nav_projects()} value={projectId} options={openProjects.map((p) => ({ value: p.id, label: p.name }))} onChange={(next) => set({ projectId: next })} />
