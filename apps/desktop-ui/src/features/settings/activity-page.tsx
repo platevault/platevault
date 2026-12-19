@@ -17,8 +17,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useEffect, useMemo, useRef, useState } from "react"
-import { useRefreshOnEvent } from "@/api/events"
-import { type ActivityOperation, type AdoptionOperation_Serialize, library, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type NativePathWire, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
+import { createRefresher, useLibraryEvent, useRefreshOnEvent } from "@/api/events"
+import { ACTIVITY_CHANGED_EVENT, type ActivityOperation, type AdoptionOperation_Serialize, library, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type NativePathWire, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
 import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column, StepLink } from "@/components/app/contracts"
@@ -29,7 +29,7 @@ import { useFollowLink } from "@/components/app/links"
 import { libraryCodeMessage } from "@/components/app/run-result"
 import { StatusBadge, type StatusValue, statusMeta } from "@/components/app/status"
 import { ListPage } from "@/components/templates/list-page"
-import { formatCount, formatNight } from "@/lib/format"
+import { formatBytes, formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { jobId, workTitle } from "@/components/domain/running-work"
 import { readError } from "./parts"
@@ -66,8 +66,13 @@ const ADOPTION_OUTCOME: Record<AdoptionOperation_Serialize["state"], Outcome> = 
 /** The archive and transfer operations of the common feed, with what became of each item (J28 S5, S6). */
 function archiveEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
   return feed
-    .filter((op) => op.kind === "project_archive" || op.kind === "transfer")
+    .filter((op) => op.kind === "project_archive" || op.kind === "transfer" || op.kind === "duplicate_scan")
     .map((op) => {
+      if (op.kind === "duplicate_scan") {
+        const found = op.duplicates
+        const detail = !found ? undefined : found.copies === 0 ? m.storage_no_duplicates() : m.issue_duplicates({ count: found.copies, bytes: formatBytes(found.bytes) })
+        return { id: `${op.kind}:${op.id}`, what: m.storage_scan(), outcome: op.status, startedAt: op.startedAt, finishedAt: op.settledAt, detail }
+      }
       const count = (outcome: string) => op.itemOutcomes.filter((i) => i.outcome === outcome).length
       const detail = op.itemOutcomes.length === 0 ? undefined : m.activity_item_counts({ done: formatCount(count("succeeded")), failed: formatCount(count("failed")), skipped: formatCount(count("skipped")) })
       const what = op.kind === "transfer" ? m.activity_transfer() : m.op_archive_title({ name: op.subject?.label ?? "–" })
@@ -275,6 +280,10 @@ export function ActivityPage() {
     }
   }
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListOperations"))
+  // The feed is read once on mount; attaching must not start a second read, so only events refresh it.
+  const refreshFeed = useMemo(() => createRefresher(client, () => libraryKey("activityListOperations")), [client])
+  useLibraryEvent(ACTIVITY_CHANGED_EVENT, () => void refreshFeed())
+  useRefreshOnEvent(ACTIVITY_CHANGED_EVENT, libraryKey("activityRunningOperations"))
   useRefreshOnEvent(MEASUREMENT_PROGRESS_EVENT, libraryKey("pixListMeasurementRuns"))
   const dashboard = useQuery({ ...dashboardQuery(), enabled: runningOnly })
   const reads = runningOnly ? [dashboard] : [scans, runs, adoptions, locations, feed, running, reminders]

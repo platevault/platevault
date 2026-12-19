@@ -26,10 +26,10 @@ use crate::targets::{
 };
 use crate::{
     AssetReference, AssociationKind, AssociationState, Availability, CorrectionInput,
-    ExpectedAsset, FileIdentity, FramingMargins, ImportHashProgress, LibraryError, Location,
-    LocationLifecycle, LocationRole, LookupProvider, NativePath, ObservationFingerprint,
-    ReferenceKind, RemapReview, RetireReview, Revision, ScanOperation, ScanOptions, ScanState,
-    StorageSettings, TargetCandidate,
+    DuplicateScanTrigger, ExpectedAsset, FileIdentity, FramingMargins, ImportHashProgress,
+    LibraryError, Location, LocationLifecycle, LocationRole, LookupProvider, NativePath,
+    ObservationFingerprint, ReferenceKind, RemapReview, RetireReview, Revision, ScanOperation,
+    ScanOptions, ScanState, StorageSettings, TargetCandidate,
 };
 use persistence_library::{
     Catalog, CorrectionOutcome, CorrectionPreview, LocationFailure, LocationReferences,
@@ -69,7 +69,11 @@ pub struct Library {
     launch_endpoint: bool,
     saved_targets: Mutex<Option<(u64, Arc<Vec<TargetCandidate>>)>>,
     scans: Mutex<HashMap<Uuid, ScanControl>>,
+    /// Held while a duplicate scan runs, so two never hash at once.
+    duplicate_scans: Mutex<()>,
     progress: broadcast::Sender<ScanOperation>,
+    /// The id of each duplicate scan whose start or settlement was saved.
+    activity_changes: broadcast::Sender<Uuid>,
     /// The id of each location whose registration, path or lifecycle changed
     /// through this library (register, reselect, remap, retire).
     location_changes: broadcast::Sender<Uuid>,
@@ -250,6 +254,7 @@ impl Library {
         let sesame = SesameTargetResolver::sesame(sesame)?;
         let (progress, _) = broadcast::channel(128);
         let (location_changes, _) = broadcast::channel(64);
+        let (activity_changes, _) = broadcast::channel(64);
         let (import_hashing, _) = broadcast::channel(256);
         let (recorded_paths, _) = broadcast::channel(64);
         let planning =
@@ -269,8 +274,10 @@ impl Library {
             sesame,
             launch_endpoint,
             scans: Mutex::new(HashMap::new()),
+            duplicate_scans: Mutex::new(()),
             saved_targets: Mutex::new(None),
             progress,
+            activity_changes,
             location_changes,
             import_hashing,
             recorded_paths,
@@ -319,6 +326,13 @@ impl Library {
     #[must_use]
     pub fn subscribe_scan_progress(&self) -> broadcast::Receiver<ScanOperation> {
         self.progress.subscribe()
+    }
+
+    /// The id of each duplicate scan whose start or settlement was saved from
+    /// now on. A lagged receiver has missed changes and re-reads Activity.
+    #[must_use]
+    pub fn subscribe_activity_changes(&self) -> broadcast::Receiver<Uuid> {
+        self.activity_changes.subscribe()
     }
 
     /// Each file an import preview or recheck hashes, as it is kept
@@ -567,7 +581,7 @@ impl Library {
         relative_scope: Option<NativePath>,
     ) -> Result<ScanOperation, LibraryError> {
         let operation = self.catalog.begin_scan(location_id, relative_scope.clone()).await?;
-        self.supervise_scan(&operation, relative_scope, None).await;
+        self.supervise_scan(&operation, relative_scope, None, true).await;
         Ok(operation)
     }
 
@@ -585,7 +599,7 @@ impl Library {
     ) -> Result<ScanOperation, LibraryError> {
         let operation =
             self.catalog.begin_content_verify_scan(location_id, relative_scope.clone()).await?;
-        self.supervise_scan(&operation, relative_scope, None).await;
+        self.supervise_scan(&operation, relative_scope, None, false).await;
         Ok(operation)
     }
 
@@ -599,7 +613,7 @@ impl Library {
         scope: NativePath,
     ) -> Result<ScanOperation, LibraryError> {
         let operation = self.catalog.retry_scope(location_id, scope.clone()).await?;
-        self.supervise_scan(&operation, Some(scope), None).await;
+        self.supervise_scan(&operation, Some(scope), None, false).await;
         Ok(operation)
     }
 
@@ -619,16 +633,20 @@ impl Library {
             None => self.catalog.begin_scan(location_id, None).await?,
             Some(scope) => self.catalog.retry_scope(location_id, scope.clone()).await?,
         };
-        self.supervise_scan(&operation, scope, Some(margins)).await;
+        // The Import runs its own duplicate scan once it completes.
+        self.supervise_scan(&operation, scope, Some(margins), false).await;
         Ok(operation)
     }
 
     /// `margins` split the sessions the scan forms; `None` reads the Settings.
+    /// With `duplicates`, an index that completes, partly or wholly, is
+    /// followed by a duplicate scan (LIB-AC-43).
     async fn supervise_scan(
         self: &Arc<Self>,
         operation: &ScanOperation,
         relative_scope: Option<NativePath>,
         margins: Option<FramingMargins>,
+        duplicates: bool,
     ) {
         let canceled = Arc::new(AtomicBool::new(false));
         self.catalog.watch_cancel(operation.id, Arc::clone(&canceled));
@@ -667,7 +685,40 @@ impl Library {
             if finished {
                 library.scans.lock().await.remove(&id);
             }
+            let indexed = matches!(
+                library.catalog.scan_status(id).await.map(|scan| scan.state),
+                Ok(ScanState::Completed | ScanState::Partial)
+            );
+            if duplicates && indexed && !canceled.load(Ordering::Acquire) {
+                library.scan_duplicates(DuplicateScanTrigger::Index).await;
+            }
         });
+    }
+
+    /// Run one duplicate scan over the registered library locations and
+    /// record it in Activity (LIB-AC-43). Scans run one at a time; one that
+    /// cannot finish is recorded Failed. Reads files only.
+    pub(crate) async fn scan_duplicates(&self, trigger: DuplicateScanTrigger) {
+        let _turn = self.duplicate_scans.lock().await;
+        let Ok(id) = self.catalog.begin_duplicate_scan(trigger).await else {
+            return;
+        };
+        let _ = self.activity_changes.send(id);
+        if self.hash_duplicates(id).await.is_err() {
+            let _ = self.catalog.fail_duplicate_scan(id).await;
+        }
+        let _ = self.activity_changes.send(id);
+    }
+
+    async fn hash_duplicates(&self, id: Uuid) -> Result<(), LibraryError> {
+        let work = self.catalog.duplicate_scan_work(id).await?;
+        // One run of reads: every chunk reuses the probe of each root's volume.
+        let probe = InventoryProbe::default();
+        for chunk in work.chunks(COPY_CHUNK) {
+            self.catalog.hash_duplicate_candidates(id, chunk, probe.clone()).await?;
+        }
+        self.catalog.finish_duplicate_scan(id).await?;
+        Ok(())
     }
 
     /// Request cancellation without claiming that the worker already stopped.
@@ -1739,6 +1790,20 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (library, locations, originals) = scanned_library(&temp, &["T7", "NAS"]).await;
         assert_eq!(scan_to_end(&library, locations[0].id).await.state, ScanState::Completed);
+        // The index's own duplicate scan (LIB-AC-43) settles before the second walk.
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let rows = library.catalog.activity_operations(None, 0, 100).await.unwrap();
+                if rows.iter().any(|row| {
+                    row.kind == crate::ActivityKind::DuplicateScan && row.status.is_terminal()
+                }) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
         let id = walk_without_finishing(&library, &locations[1]).await;
         let clear = Arc::new(AtomicBool::new(false));
         for state in [ScanState::Canceled, ScanState::Failed] {

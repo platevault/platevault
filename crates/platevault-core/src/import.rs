@@ -60,18 +60,19 @@ use crate::library::{blocking, root_failure, InventoryProbe, Library};
 use crate::naming::{names_no_folder, Rendered};
 use crate::{
     Availability, CalibrationRules, Camera, CameraChoiceState, CaptureMetadata, CorrectionInput,
-    EntryKind, EvidenceItem, ExpectedAsset, FieldPath, FileIdentity, FramingMargins,
-    ImageTypeEvidence, ImportBlock, ImportCalibrationChoice, ImportCalibrationInput, ImportChoice,
-    ImportDestination, ImportDraft, ImportDuplicate, ImportHashProgress, ImportItem,
-    ImportItemPhase, ImportItemRecord, ImportKindState, ImportListEntry, ImportListState,
-    ImportMode, ImportOperation, ImportRecord, ImportRepinOptIn, ImportRig, ImportSession,
-    ImportSessionTarget, ImportSourceSpec, ImportState, ImportSummary, ImportTargetChoice,
-    InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason, KeptCopy, LibraryError, Location,
-    LocationLifecycle, LocationRole, NamingFrameType, NamingMetadata, NativePath,
-    ObservationFingerprint, Provenance, ReasonCode, RigFilters, SavedSource, SavedSourceView,
-    ScanOperation, ScanState, SettleObservation, SourceEpoch, SplitLimits, StorageItem,
-    StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState, StorageRef,
-    TargetCandidate, TransferDestination, UnknownFilter, Writability, FRAMING_LABEL_FIELD,
+    DuplicateScanTrigger, EntryKind, EvidenceItem, ExpectedAsset, FieldPath, FileIdentity,
+    FramingMargins, ImageTypeEvidence, ImportBlock, ImportCalibrationChoice,
+    ImportCalibrationInput, ImportChoice, ImportDestination, ImportDraft, ImportDuplicate,
+    ImportHashProgress, ImportItem, ImportItemPhase, ImportItemRecord, ImportKindState,
+    ImportListEntry, ImportListState, ImportMode, ImportOperation, ImportRecord, ImportRepinOptIn,
+    ImportRig, ImportSession, ImportSessionTarget, ImportSourceSpec, ImportState, ImportSummary,
+    ImportTargetChoice, InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason, KeptCopy,
+    LibraryError, Location, LocationLifecycle, LocationRole, NamingFrameType, NamingMetadata,
+    NativePath, ObservationFingerprint, Provenance, ReasonCode, RigFilters, SavedSource,
+    SavedSourceView, ScanOperation, ScanState, SettleObservation, SourceEpoch, SplitLimits,
+    StorageItem, StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState,
+    StorageRef, TargetCandidate, TransferDestination, UnknownFilter, Writability,
+    FRAMING_LABEL_FIELD,
 };
 use persistence_library::{Rejoin, SessionWrite};
 use platevault_model::{
@@ -1266,6 +1267,13 @@ impl Library {
             ImportState::Settled
         };
         let record = self.catalog().set_import_state(id, state).await?;
+        if state == ImportState::Settled {
+            // LIB-AC-43: a completed Import is followed by a duplicate scan.
+            let library = Arc::clone(self);
+            tokio::spawn(
+                async move { library.scan_duplicates(DuplicateScanTrigger::Import).await },
+            );
+        }
         self.import_view(record).await
     }
 

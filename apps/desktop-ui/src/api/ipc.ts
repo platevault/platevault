@@ -53,6 +53,7 @@ export type * from "../../../desktop/src/bindings/library-index"
 // library-index.ts is regenerated with it.
 export type ErrorResponse = GeneratedErrorResponse & { refused: TrashRefusal[] }
 export {
+  ACTIVITY_CHANGED_EVENT,
   APPLY_WAITING_EVENT,
   BOOT_READY_EVENT,
   IMPORT_DEVICES_EVENT,

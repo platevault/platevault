@@ -113,6 +113,8 @@ pub enum ActivityKind {
     ViewRepoint,
     /// A settings save that committed a changed value.
     SettingsEdit,
+    /// The library-wide duplicate scan after an index or an Import (LIB-AC-43).
+    DuplicateScan,
 }
 
 impl From<ProjectOperationKind> for ActivityKind {
@@ -157,6 +159,9 @@ pub struct ActivityOperation {
     // Who performed an Activity store row (FR-133); `None` for operations,
     // whose source tables record no actor.
     pub actor: Option<ActivityActor>,
+    // What a settled duplicate scan found; `None` for every other row.
+    #[serde(default)]
+    pub duplicates: Option<DuplicateScanOutcome>,
 }
 
 /// The sessions a confirmed regroup replaced, the sessions that stand in for
@@ -210,6 +215,36 @@ impl ActivityActor {
 pub struct ActivityChange {
     pub before: String,
     pub after: String,
+}
+
+/// What a duplicate scan found over registered library locations (LIB-AC-43):
+/// the extra copies of contents held more than once, and their size.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct DuplicateScanOutcome {
+    pub copies: u64,
+    pub bytes: u64,
+}
+
+/// What started a duplicate scan.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicateScanTrigger {
+    Index,
+    Import,
+}
+
+/// Where a duplicate scan stands, as the catalog records it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicateScanState {
+    Running,
+    Completed,
+    /// Some candidate could not be read, so its digest stays unknown.
+    Partial,
+    Failed,
+    Interrupted,
 }
 
 /// Where an Import or transfer stands.
@@ -338,6 +373,7 @@ impl ActivityOperation {
             lineage: None,
             change: None,
             actor: None,
+            duplicates: None,
         }
     }
 
@@ -506,6 +542,41 @@ impl ActivityOperation {
         }
     }
 
+    /// A duplicate scan: its counters while it runs, what it found once settled.
+    #[must_use]
+    pub fn from_duplicate_scan(
+        id: Uuid,
+        state: DuplicateScanState,
+        candidates: u64,
+        verified: u64,
+        found: Option<DuplicateScanOutcome>,
+        started_at: String,
+        settled_at: Option<String>,
+    ) -> Self {
+        let status = match state {
+            DuplicateScanState::Running => OperationStatus::Running,
+            DuplicateScanState::Completed => OperationStatus::Succeeded,
+            DuplicateScanState::Partial => OperationStatus::Partial,
+            DuplicateScanState::Failed => OperationStatus::Failed,
+            DuplicateScanState::Interrupted => OperationStatus::Interrupted,
+        };
+        let mut row = Self::settled_row(
+            id,
+            ActivityKind::DuplicateScan,
+            status,
+            started_at,
+            settled_at,
+            Vec::new(),
+        );
+        row.progress = Some(ScanProgress {
+            duplicate_candidates: candidates,
+            duplicates_verified: verified,
+            ..ScanProgress::default()
+        });
+        row.duplicates = found.filter(|_| status.is_terminal());
+        row
+    }
+
     /// A refusal or failed save: it ended where it began, Failed.
     #[must_use]
     pub fn from_record(
@@ -532,6 +603,7 @@ impl ActivityOperation {
             lineage: None,
             change: None,
             actor: Some(actor),
+            duplicates: None,
         }
     }
 
@@ -577,6 +649,7 @@ impl ActivityOperation {
             lineage: None,
             change: Some(change),
             actor: Some(actor),
+            duplicates: None,
         }
     }
 
@@ -605,6 +678,7 @@ impl ActivityOperation {
             lineage: None,
             change: None,
             actor: None,
+            duplicates: None,
         }
     }
 
@@ -627,6 +701,7 @@ impl ActivityOperation {
             lineage: None,
             change: None,
             actor: None,
+            duplicates: None,
         })
     }
 }

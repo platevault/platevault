@@ -458,6 +458,7 @@ async fn the_archive_default_edit_names_the_old_and_new_location() {
 /// schema must be named here or in `SETTINGS_TABLES`.
 const NOT_SETTINGS: &[&str] = &[
     "activity_records",
+    "duplicate_scans",
     "adopted_master_versions",
     "adopted_masters",
     "master_camera_decisions",
