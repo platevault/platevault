@@ -3080,6 +3080,122 @@ async fn use_settings_and_its_undo_never_fail_after_they_commit() {
     assert_eq!((back.split_limits, back.split_overridden), (limits(10.0, 5.0), true));
 }
 
+/// r6 findings 1 and 2: every Undo writes the raw before-image of the column
+/// it changed, and an edit leaves a column it doesn't change byte for byte;
+/// choices merge by role, never by position.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one fixture walked through the four r6 cases in order
+async fn split_undo_restores_the_raw_column_and_choices_merge_by_role() {
+    use sqlx::Connection;
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let preview = fixture.preview().await;
+    let url = format!("sqlite://{}", fixture.temp.path().join("catalog.sqlite").display());
+    let column = |name: &'static str| {
+        let url = url.clone();
+        async move {
+            let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+            sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!(
+                "SELECT {name} FROM import_operations WHERE id = ?1"
+            )))
+            .bind(preview.id.to_string())
+            .fetch_one(&mut conn)
+            .await
+            .unwrap()
+        }
+    };
+    let set = |name: &'static str, text: String| {
+        let url = url.clone();
+        async move {
+            let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE import_operations SET {name} = ?2 WHERE id = ?1"
+            )))
+            .bind(preview.id.to_string())
+            .bind(text)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        }
+    };
+    let choices = || async {
+        serde_json::from_str::<Vec<serde_json::Value>>(&column("choices").await.unwrap()).unwrap()
+    };
+    let by_role = |all: &[serde_json::Value], role: &str| {
+        all.iter().find(|choice| choice["role"] == role).cloned().unwrap()
+    };
+
+    // Adding a role keeps the metadata on the role already chosen.
+    let calibration = fixture.calibration_id.unwrap();
+    let op = library
+        .choose_import_location(
+            preview.id,
+            preview.revision,
+            LocationRole::Captures,
+            fixture.captures_id,
+        )
+        .await
+        .unwrap();
+    let mut all = choices().await;
+    all[0]["future"] = serde_json::json!({"arr": [1, 2]});
+    set("choices", serde_json::Value::from(all).to_string()).await;
+    let op = library
+        .choose_import_location(preview.id, op.revision, LocationRole::Calibration, calibration)
+        .await
+        .unwrap();
+    let all = choices().await;
+    assert_eq!(by_role(&all, "captures")["future"]["arr"], serde_json::json!([1, 2]), "{all:?}");
+
+    // Choosing Captures again moves it from first to last (Astra's r6
+    // probe): its metadata stays on Captures, none moves to Calibration.
+    let op = library
+        .choose_import_location(
+            preview.id,
+            op.revision,
+            LocationRole::Captures,
+            fixture.captures_id,
+        )
+        .await
+        .unwrap();
+    let all = choices().await;
+    assert_eq!(all.last().unwrap()["role"], "captures", "{all:?}");
+    assert_eq!(by_role(&all, "captures")["future"]["arr"], serde_json::json!([1, 2]), "{all:?}");
+    assert!(by_role(&all, "calibration").get("future").is_none(), "{all:?}");
+
+    // Own limits with a newer build's member; an edit of something else
+    // leaves the column, and the source identity, byte for byte.
+    let own = library
+        .set_import_split_limits(preview.id, op.revision, Some(limits(10.0, 5.0)))
+        .await
+        .unwrap();
+    let mut split: serde_json::Value =
+        serde_json::from_str(&column("split_override").await.unwrap()).unwrap();
+    split["future"] = serde_json::json!({"arr": [1, 2]});
+    let raw = split.to_string();
+    set("split_override", raw.clone()).await;
+    let identity = column("source_identity").await;
+    let own = library
+        .choose_import_location(
+            preview.id,
+            own.revision,
+            LocationRole::Captures,
+            fixture.captures_id,
+        )
+        .await
+        .unwrap();
+    assert_eq!(column("split_override").await.as_deref(), Some(raw.as_str()));
+    assert_eq!(column("source_identity").await, identity);
+
+    // Use Settings clears it; its Undo puts the stored column back exactly.
+    let token = library.use_settings_split(preview.id, own.revision).await.unwrap().unwrap();
+    assert_eq!(column("split_override").await, None);
+    library.undo(&token).await.unwrap();
+    assert_eq!(column("split_override").await.as_deref(), Some(raw.as_str()));
+    let back = library.import_operation(preview.id).await.unwrap();
+    assert_eq!((back.split_limits, back.split_overridden), (limits(10.0, 5.0), true));
+}
+
 /// r5 findings 2 and the late-fault test: Use Settings and its Undo keep
 /// every stored key of the inputs they don't own (the source identity and the
 /// choices), checked on the raw row after each; and neither touches any

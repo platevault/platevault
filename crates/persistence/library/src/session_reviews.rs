@@ -10,8 +10,8 @@
 
 use platevault_model::{ApplicableQuality, Asset, LibraryError, Revision};
 use sqlx::sqlite::SqliteConnection;
+use sqlx::Acquire;
 use sqlx::Row;
-use sqlx::{Acquire, Connection};
 use uuid::Uuid;
 
 use super::review_lists::{absolute, reviewed_copy, ReviewCapture, Roots};

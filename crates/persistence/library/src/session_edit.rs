@@ -13,7 +13,6 @@ use std::collections::BTreeSet;
 
 use platevault_model::{Asset, LibraryError, Revision, Session};
 use sqlx::sqlite::SqliteConnection;
-use sqlx::Connection;
 use uuid::Uuid;
 
 use super::{

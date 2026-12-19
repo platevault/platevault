@@ -19,7 +19,7 @@ use persistence_library::Undo;
 use uuid::Uuid;
 
 use crate::library::Library;
-use crate::{LibraryError, SplitLimits, UndoStore, UndoToken};
+use crate::{LibraryError, UndoStore, UndoToken};
 
 /// Most entries kept; an older one is dropped, and its Undo is then refused.
 const KEPT: usize = 256;
@@ -28,11 +28,11 @@ const KEPT: usize = 256;
 #[derive(Clone, Debug)]
 pub enum Entry {
     Catalog(Undo),
-    /// The import's own split limits (`None`: the Settings default) before
-    /// the action, and the import revision it left.
+    /// The import's `split_override` column exactly as stored before the
+    /// action (`None`: the Settings default), and the import revision it left.
     ImportSplit {
         id: Uuid,
-        limits: Option<SplitLimits>,
+        stored: Option<String>,
         after: u64,
     },
 }
@@ -155,8 +155,8 @@ impl Library {
         }
         let result = match &entry {
             Entry::Catalog(undo) => self.catalog().undo(undo).await.map(|_| ()),
-            Entry::ImportSplit { id, limits, after } => {
-                self.restore_import_split(*id, *limits, *after).await.map(|_| ())
+            Entry::ImportSplit { id, stored, after } => {
+                self.restore_import_split(*id, stored.as_deref(), *after).await.map(|_| ())
             }
         };
         if matches!(result, Err(LibraryError::PersistenceFailure(_))) {
@@ -172,7 +172,7 @@ mod tests {
     use super::*;
 
     fn entry(after: u64) -> Entry {
-        Entry::ImportSplit { id: Uuid::nil(), limits: None, after }
+        Entry::ImportSplit { id: Uuid::nil(), stored: None, after }
     }
 
     #[test]

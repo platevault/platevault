@@ -20,7 +20,6 @@ use platevault_model::{
 };
 use serde_json::Value;
 use sqlx::sqlite::SqliteConnection;
-use sqlx::Connection;
 use uuid::Uuid;
 
 use super::activity_feed::RECORD_ACTOR;

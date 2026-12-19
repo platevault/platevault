@@ -30,6 +30,28 @@ use super::{
     path_key, revision, to_json, to_text, Catalog, Result,
 };
 
+/// How [`Catalog::revise_import`] writes the preview's own split limits.
+#[derive(Clone, Copy, Debug)]
+pub enum SplitWrite<'a> {
+    /// The limits this build decided (`None`: the Settings default). Equal
+    /// to the stored ones, the column stays byte for byte.
+    Limits(Option<&'a SplitLimits>),
+    /// A raw before-image an Undo puts back exactly (063 FR-029).
+    Stored(Option<&'a str>),
+}
+
+/// `value` as the column to store over `stored`: `stored` itself, byte for
+/// byte, while it decodes to `value`, else `value` merged onto it.
+fn patched<T>(stored: &str, value: &T) -> Result<String>
+where
+    T: Serialize + serde::de::DeserializeOwned + PartialEq,
+{
+    if from_json::<T>(stored).is_ok_and(|was| was == *value) {
+        return Ok(stored.to_owned());
+    }
+    merged_json(Some(stored), value)
+}
+
 /// The item fields kept in the `detail` column.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -219,22 +241,30 @@ impl Catalog {
     }
 
     /// Replace a preview's source identity, choices and items (a recheck
-    /// observes the source again and may add files).
+    /// observes the source again and may add files), and write its split
+    /// limits as `split` says. A column whose value this write leaves as it
+    /// was stays byte for byte; a changed one is merged onto the stored JSON
+    /// ([`crate::keep_unknown`]). Answers the record and the `split_override`
+    /// column exactly as it was stored before the write (`None`: none), the
+    /// raw before-image an Undo restores (063 FR-029).
     ///
     /// # Errors
     /// `Conflict` for a stale `expected` revision; `InvalidInput` once the
-    /// import has started or for items not numbered `0..n`.
+    /// import has started, for items not numbered `0..n` or for limits out
+    /// of range.
     pub async fn revise_import(
         &self,
         id: Uuid,
         expected: Revision,
         source_identity: &FileIdentity,
         choices: &[ImportChoice],
-        split_override: Option<&SplitLimits>,
+        split: SplitWrite<'_>,
         items: &[ImportItemRecord],
-    ) -> Result<ImportRecord> {
-        if let Some(limits) = split_override {
-            limits.validate()?;
+    ) -> Result<(ImportRecord, Option<String>)> {
+        match split {
+            SplitWrite::Limits(Some(limits)) => limits.validate()?,
+            SplitWrite::Stored(Some(raw)) => from_json::<SplitLimits>(raw)?.validate()?,
+            SplitWrite::Limits(None) | SplitWrite::Stored(None) => {}
         }
         check_sequence(items)?;
         let record = write_txn!(self, |conn| {
@@ -254,25 +284,41 @@ impl Catalog {
             for item in items {
                 insert_item(conn, id, item).await?;
             }
-            // The inputs this build doesn't own keep every stored key (063 FR-029).
-            let (stored_identity, stored_choices): (String, String) = sqlx::query_as(
-                "SELECT source_identity, choices FROM import_operations WHERE id = ?1",
-            )
-            .bind(id.to_string())
-            .fetch_one(&mut *conn)
-            .await?;
+            let (stored_identity, stored_choices, stored_split): (String, String, Option<String>) =
+                sqlx::query_as(
+                    "SELECT source_identity, choices, split_override FROM import_operations \
+                     WHERE id = ?1",
+                )
+                .bind(id.to_string())
+                .fetch_one(&mut *conn)
+                .await?;
+            let identity = patched(&stored_identity, source_identity)?;
+            let chosen = patched(&stored_choices, &choices.to_vec())?;
+            let split_override = match split {
+                SplitWrite::Stored(raw) => raw.map(str::to_owned),
+                SplitWrite::Limits(limits) => {
+                    let was = stored_split.as_deref().map(from_json::<SplitLimits>).transpose();
+                    match (limits, stored_split.as_deref()) {
+                        (Some(limits), Some(old)) if was.ok().flatten() == Some(*limits) => {
+                            Some(old.to_owned())
+                        }
+                        (Some(limits), old) => Some(merged_json(old, limits)?),
+                        (None, _) => None,
+                    }
+                }
+            };
             sqlx::query(
                 "UPDATE import_operations SET source_identity = ?2, choices = ?3, \
                  split_override = ?5, revision = revision + 1, updated_at = ?4 WHERE id = ?1",
             )
             .bind(id.to_string())
-            .bind(merged_json(Some(&stored_identity), source_identity)?)
-            .bind(merged_json(Some(&stored_choices), choices)?)
+            .bind(identity)
+            .bind(chosen)
             .bind(now()?)
-            .bind(split_override.map(to_json).transpose()?)
+            .bind(split_override)
             .execute(&mut *conn)
             .await?;
-            load_import(conn, id).await?
+            (load_import(conn, id).await?, stored_split)
         });
         Ok(record)
     }

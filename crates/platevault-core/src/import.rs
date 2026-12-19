@@ -209,14 +209,14 @@ impl Library {
         let margins = self.import_margins(&record).await?;
         let mut items = self.settle_source(&root, record.items, check).await?;
         self.route(record.source_id, id, &record.choices, &margins, &mut items).await?;
-        let record = self
+        let (record, _) = self
             .catalog()
             .revise_import(
                 id,
                 expected_revision,
                 &source_identity,
                 &record.choices,
-                record.split_override.as_ref(),
+                persistence_library::SplitWrite::Limits(record.split_override.as_ref()),
                 &items,
             )
             .await?;
@@ -533,42 +533,49 @@ impl Library {
         id: Uuid,
         expected_revision: u64,
     ) -> Result<Option<crate::UndoToken>, LibraryError> {
-        let mut dropped = None;
-        // The token comes from the committed record alone: no read after the
+        let mut dropped = false;
+        // The token comes from the committed write alone: no read after the
         // commit can turn a committed write into a reported failure.
-        let record = self
-            .revise_record(id, expected_revision, |record, _| {
-                dropped = record.split_override.take();
+        let (record, before) = self
+            .revise_record(id, expected_revision, None, |record, _| {
+                dropped = record.split_override.take().is_some();
                 Ok(())
             })
             .await?;
-        Ok(dropped.map(|limits| {
+        Ok(dropped.then(|| {
             self.issue_entry(
                 format!("import/{id}"),
                 record.revision,
-                crate::undo::Entry::ImportSplit {
-                    id,
-                    limits: Some(limits),
-                    after: record.revision,
-                },
+                crate::undo::Entry::ImportSplit { id, stored: before, after: record.revision },
             )
         }))
     }
 
-    /// Undo of [`Self::use_settings_split`]: put `limits` back while the import
-    /// is still at `after`, the revision the action left; the revision it
-    /// leaves. Ok only once committed, and nothing fallible follows the commit.
+    /// Undo of [`Self::use_settings_split`]: put the `split_override` column
+    /// back exactly as `stored` held it (063 FR-029), routing the lights with
+    /// the limits it decodes to, while the import is still at `after`, the
+    /// revision the action left; the revision it leaves. Ok only once
+    /// committed, and nothing fallible follows the commit.
     pub(crate) async fn restore_import_split(
         &self,
         id: Uuid,
-        limits: Option<SplitLimits>,
+        stored: Option<&str>,
         after: u64,
     ) -> Result<u64, LibraryError> {
-        let record = self
-            .revise_record(id, after, |record, _| {
-                record.split_override = limits;
-                Ok(())
-            })
+        let limits = stored
+            .map(serde_json::from_str::<SplitLimits>)
+            .transpose()
+            .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
+        let (record, _) = self
+            .revise_record(
+                id,
+                after,
+                Some(persistence_library::SplitWrite::Stored(stored)),
+                |record, _| {
+                    record.split_override = limits;
+                    Ok(())
+                },
+            )
             .await?;
         Ok(record.revision)
     }
@@ -1028,30 +1035,35 @@ impl Library {
         expected_revision: u64,
         change: impl FnOnce(&mut ImportRecord, &FramingMargins) -> Result<(), LibraryError>,
     ) -> Result<ImportOperation, LibraryError> {
-        let record = self.revise_record(id, expected_revision, change).await?;
+        let (record, _) = self.revise_record(id, expected_revision, None, change).await?;
         self.import_view(record).await
     }
 
-    /// [`Self::revise_preview`] without the view: the record as committed.
+    /// [`Self::revise_preview`] without the view: the record as committed and
+    /// the `split_override` column as it was stored before. `stored`, when
+    /// given, is the raw column an Undo writes back.
     async fn revise_record(
         &self,
         id: Uuid,
         expected_revision: u64,
+        stored: Option<persistence_library::SplitWrite<'_>>,
         change: impl FnOnce(&mut ImportRecord, &FramingMargins) -> Result<(), LibraryError>,
-    ) -> Result<ImportRecord, LibraryError> {
+    ) -> Result<(ImportRecord, Option<String>), LibraryError> {
         let mut record = self.preview_record(id, expected_revision).await?;
         let defaults = self.framing_margins().await?;
         let before = import_margins(&defaults, &record);
         change(&mut record, &before)?;
         let margins = import_margins(&defaults, &record);
         self.route(record.source_id, id, &record.choices, &margins, &mut record.items).await?;
+        let split = stored
+            .unwrap_or(persistence_library::SplitWrite::Limits(record.split_override.as_ref()));
         self.catalog()
             .revise_import(
                 id,
                 expected_revision,
                 &record.source_identity,
                 &record.choices,
-                record.split_override.as_ref(),
+                split,
                 &record.items,
             )
             .await

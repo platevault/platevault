@@ -8,7 +8,7 @@
 
 use platevault_model::{LibraryError, NamingFrameType};
 use sqlx::sqlite::SqliteConnection;
-use sqlx::{Connection, Row};
+use sqlx::Row;
 
 use super::{Catalog, Result};
 

@@ -10,7 +10,7 @@
 
 use platevault_model::{LibraryError, RigHiddenFilter};
 use sqlx::sqlite::SqliteConnection;
-use sqlx::{Connection, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::undo::{self, Preimage, Undo, RIG_FILTERS};

@@ -195,16 +195,14 @@ const HASH_BUFFER: usize = 1 << 20;
 
 /// Run one writer transaction: `BEGIN IMMEDIATE`, body, `COMMIT`. An early `?`
 /// drops the transaction, which queues its rollback before the writer is reused.
+/// The commit consumes the [`WriteTxn`] and the writer it holds, so no
+/// statement can follow it on that handle.
 macro_rules! write_txn {
     ($catalog:expr, |$conn:ident| $body:expr) => {{
-        let mut writer = $catalog.writer().await?;
-        let mut txn = writer.begin_with("BEGIN IMMEDIATE").await?;
-        let $conn: &mut SqliteConnection = &mut txn;
+        let mut txn = $crate::WriteTxn::begin($catalog.writer().await?).await?;
+        let $conn: &mut SqliteConnection = txn.conn();
         let value = $body;
-        txn.commit().await?;
-        $crate::committed_for_test();
-        drop(writer);
-        value
+        txn.commit_with(value).await?
     }};
 }
 
@@ -216,18 +214,98 @@ macro_rules! write_txn {
 macro_rules! audited_txn {
     ($catalog:expr, $audit:expr, $snapshot:path, |$conn:ident| $body:expr) => {{
         let audit: &$crate::settings_activity::Audit = $audit;
-        let mut writer = $catalog.writer().await?;
-        let mut txn = writer.begin_with("BEGIN IMMEDIATE").await?;
-        let $conn: &mut SqliteConnection = &mut txn;
+        let mut txn = $crate::WriteTxn::begin($catalog.writer().await?).await?;
+        let $conn: &mut SqliteConnection = txn.conn();
         let before = $snapshot(&mut *$conn).await?;
         let value = $body;
         let after = $snapshot(&mut *$conn).await?;
         let row = $crate::settings_audit::record_audited(&mut *$conn, audit, before, after).await?;
-        txn.commit().await?;
-        $crate::committed_for_test();
-        drop(writer);
-        (value, row)
+        txn.commit_with((value, row)).await?
     }};
+}
+
+/// One write transaction on the writer (063 FR-029): it holds the writer for
+/// its whole life, and [`Self::commit`] takes it by value, so no statement can
+/// run on the handle after the commit. Dropped open, it queues a rollback.
+///
+/// A statement on the handle after the commit does not compile:
+///
+/// ```compile_fail,E0382
+/// async fn late(mut txn: persistence_library::WriteTxn<'_>) {
+///     txn.commit().await.unwrap();
+///     let _ = sqlx::query("SELECT 1").execute(txn.conn()).await;
+/// }
+/// ```
+///
+/// while the same statement before it does:
+///
+/// ```no_run
+/// async fn early(mut txn: persistence_library::WriteTxn<'_>) {
+///     let _ = sqlx::query("SELECT 1").execute(txn.conn()).await;
+///     txn.commit().await.unwrap();
+/// }
+/// ```
+#[doc(hidden)]
+pub struct WriteTxn<'a> {
+    writer: Option<MutexGuard<'a, SqliteConnection>>,
+}
+
+impl<'a> WriteTxn<'a> {
+    /// `BEGIN IMMEDIATE` on `writer`.
+    async fn begin(mut writer: MutexGuard<'a, SqliteConnection>) -> Result<Self> {
+        use sqlx::SqlSafeStr as _;
+        use sqlx_core::transaction::TransactionManager as _;
+        sqlx::sqlite::SqliteTransactionManager::begin(
+            &mut writer,
+            Some("BEGIN IMMEDIATE".into_sql_str()),
+        )
+        .await?;
+        Ok(Self { writer: Some(writer) })
+    }
+
+    /// The connection the transaction runs on.
+    ///
+    /// # Panics
+    /// Never: only [`Self::commit`] takes the writer, and it consumes `self`.
+    pub fn conn(&mut self) -> &mut SqliteConnection {
+        self.writer.as_mut().expect("a write transaction holds its writer until commit")
+    }
+
+    /// `COMMIT`, then release the writer.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the commit fails; the transaction is then rolled back.
+    ///
+    /// # Panics
+    /// Never, as [`Self::conn`].
+    pub async fn commit(mut self) -> Result<()> {
+        use sqlx_core::transaction::TransactionManager as _;
+        let mut writer = self.writer.take().expect("a write transaction commits once");
+        if let Err(error) = sqlx::sqlite::SqliteTransactionManager::commit(&mut writer).await {
+            sqlx::sqlite::SqliteTransactionManager::start_rollback(&mut writer);
+            return Err(error.into());
+        }
+        committed_for_test();
+        Ok(())
+    }
+
+    /// [`Self::commit`], answering `value` once committed.
+    ///
+    /// # Errors
+    /// As [`Self::commit`].
+    pub async fn commit_with<T>(self, value: T) -> Result<T> {
+        self.commit().await?;
+        Ok(value)
+    }
+}
+
+impl Drop for WriteTxn<'_> {
+    fn drop(&mut self) {
+        use sqlx_core::transaction::TransactionManager as _;
+        if let Some(writer) = self.writer.as_mut() {
+            sqlx::sqlite::SqliteTransactionManager::start_rollback(writer);
+        }
+    }
 }
 
 /// [`audited_txn!`] whose committed row is announced to the catalog's edit
@@ -347,6 +425,7 @@ mod activity_feed;
 #[doc(hidden)]
 pub use activity_feed::RUNNING_IDS_SQL;
 mod import;
+pub use import::SplitWrite;
 mod session_filters;
 mod session_quality;
 mod sessions_browse;
@@ -9370,12 +9449,13 @@ fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<String> {
         .map_err(|error| LibraryError::PersistenceFailure(format!("encode catalog value: {error}")))
 }
 
-/// The one deep merge every Undo-able settings write and its restore goes
-/// through (063 FR-029): `next` is what this build writes, and every key of
-/// `old`, the stored value, that `next` lacks is kept, at every depth, so a
-/// newer build's fields survive this build's writes. Arrays of the same
-/// length merge element by element; a value of another type, or an array of
-/// another length, is replaced whole.
+/// The one deep merge every Undo-able settings write goes through (063
+/// FR-029): `next` is what this build writes, and every key of `old`, the
+/// stored value, that `next` lacks is kept, at every depth, so a newer
+/// build's fields survive this build's writes. An array element is matched
+/// by its stable key ([`ELEMENT_KEYS`], e.g. a choice's `role`), never by
+/// position; an element without one is an atomic value, written as it is.
+/// A value of another type is replaced whole.
 /// shortcut: a key this build leaves out when unset (`skip_serializing_if`)
 /// keeps its stored value; write it as `null` before relying on that.
 pub fn keep_unknown(old: &serde_json::Value, next: &mut serde_json::Value) {
@@ -9391,13 +9471,25 @@ pub fn keep_unknown(old: &serde_json::Value, next: &mut serde_json::Value) {
                 }
             }
         }
-        (Value::Array(old), Value::Array(next)) if old.len() == next.len() => {
-            for (value, written) in old.iter().zip(next) {
-                keep_unknown(value, written);
+        (Value::Array(old), Value::Array(next)) => {
+            for written in next {
+                let Some(key) = element_key(written) else { continue };
+                if let Some(stored) = old.iter().find(|stored| element_key(stored) == Some(key)) {
+                    keep_unknown(stored, written);
+                }
             }
         }
         _ => {}
     }
+}
+
+/// The fields that identify an array element across writes.
+pub const ELEMENT_KEYS: &[&str] = &["role"];
+
+/// An array element's stable key: its first [`ELEMENT_KEYS`] field.
+fn element_key(element: &serde_json::Value) -> Option<(&'static str, &serde_json::Value)> {
+    let element = element.as_object()?;
+    ELEMENT_KEYS.iter().find_map(|&name| element.get(name).map(|value| (name, value)))
 }
 
 /// `value` encoded over `stored` (the column's recorded JSON, if any) with

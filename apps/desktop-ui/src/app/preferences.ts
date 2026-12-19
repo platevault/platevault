@@ -115,17 +115,13 @@ let refetching = false
 /**
  * Render from the store (063 FR-029): `view` is shown only when its revision is at least the one this window has seen
  * and no change was made in this window after the request `mine` names, so a reply never repaints over a later edit.
- * An ordinary save's own reply is shown only when another writer moved the store in between, or after a skipped answer;
- * otherwise the window already shows what it saved. An answer not shown (skipped, or older than one already seen) is
- * never kept silently: the store is read again behind the queued saves. `keep` is laid over the store's answer: a
- * choice that failed to save still applies in this window.
+ * An answer not shown (skipped, or older than one already seen) is never kept silently: the store is read again behind
+ * the queued saves. `keep` is laid over the store's answer: a choice that failed to save still applies in this window.
  */
-function adopt(view: PreferencesView, mine: number, repaint: boolean, keep: Partial<Chosen> = {}): void {
+function adopt(view: PreferencesView, mine: number, keep: Partial<Chosen> = {}): void {
   const revision = view.revision ?? 0
   const fresh = revision >= seen
-  const jumped = revision > seen + 1
   seen = Math.max(seen, revision)
-  if (fresh && !repaint && !behind && !jumped) return
   if (fresh && mine === edits) {
     behind = false
     update({ ...chosen(view.preferences), ...keep })
@@ -144,7 +140,7 @@ function refetch(): void {
     if (!behind) return
     const mine = edits
     const read = await library.libraryPreferences()
-    if (read.ok) adopt(read.data, mine, true)
+    if (read.ok) adopt(read.data, mine)
   }, "reading the stored preferences again")
 }
 
@@ -161,13 +157,21 @@ function save(write: () => Promise<ActionResult<PreferencesView>>, what: string,
   if (!inShell()) return
   enqueue(async () => {
     const result = await write()
-    if (result.ok) return adopt(result.data, mine, false)
-    console.error(`PlateVault could not save the ${what} preference`, result.failure)
-    if (behind) {
-      // A skipped answer left this window on local values: show the store, with the unsaved choice over it.
-      const read = await library.libraryPreferences()
-      if (read.ok) adopt(read.data, mine, true, next)
+    if (result.ok) {
+      // The fast path: no later change in this window, no answer skipped, and the store moved by this save alone, so
+      // the window already shows what the store holds. Anything else reads the store again once the save settles.
+      const revision = result.data.revision ?? 0
+      const fast = mine === edits && !behind && revision === seen + 1
+      seen = Math.max(seen, revision)
+      if (fast) return
+      behind = true
+      return refetch()
     }
+    console.error(`PlateVault could not save the ${what} preference`, result.failure)
+    // Show the store, with the unsaved choice over it.
+    behind = true
+    const read = await library.libraryPreferences()
+    if (read.ok) adopt(read.data, mine, next)
     await reportUnsaved(result.failure)
   }, `saving the ${what} preference`)
 }
@@ -191,7 +195,7 @@ if (inShell()) {
   enqueue(async () => {
     const result = await library.libraryPreferences()
     // Shown unless a change was made since; then it counts as skipped and the next answer is shown.
-    if (result.ok) adopt(result.data, mine, true)
+    if (result.ok) adopt(result.data, mine)
   }, "reading the stored preferences")
 }
 
@@ -233,7 +237,7 @@ export async function restoreDefaultPreferences(): Promise<ActionResult<UndoToke
   const result = await new Promise<ActionResult<PreferencesReset>>((resolve) => {
     enqueue(async () => {
       const reset = await library.libraryRestoreDefaultPreferences()
-      if (reset.ok) adopt(reset.data.view, mine, true)
+      if (reset.ok) adopt(reset.data.view, mine)
       resolve(reset)
     }, "restoring the default preferences")
   })
@@ -253,7 +257,7 @@ export async function undoPreferences(token: UndoToken): Promise<ActionResult<Pr
       const result = await library.libraryUndo(token)
       resolve(result)
       const shown = result.ok ? result : await library.libraryPreferences()
-      if (shown.ok && shown.data) adopt(shown.data, mine, true)
+      if (shown.ok && shown.data) adopt(shown.data, mine)
     }, "undoing Restore defaults")
   })
 }
