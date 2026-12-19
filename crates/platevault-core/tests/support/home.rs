@@ -198,9 +198,17 @@ pub async fn indexed() -> Indexed {
 
 /// Mark the Apply world's unheld gain 0 session Usable without finishing
 /// its review: no candidate frame reads Unreviewed and nothing is suggested.
+/// The session still needs review, so Next rule 1 still holds ([`reviewed`]).
 pub async fn quiet(world: &World) {
     let session = world.session_of(&world.captures, HA_GAIN_0).await;
     world.mark(&session, Quality::Usable).await;
+}
+
+/// Make the Apply world's unheld gain 0 session admissible: Usable, its
+/// review finished and its calibration settled. It leaves the Needs review
+/// queue (PRJ-FR-18 rule 1) and is offered ready, with no blocker.
+pub async fn reviewed(world: &World) {
+    world.admissible(HA_GAIN_0).await;
 }
 
 /// One frame-count goal on the Ha channel of the Apply world's subject.

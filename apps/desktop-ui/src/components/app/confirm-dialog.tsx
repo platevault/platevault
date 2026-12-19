@@ -51,8 +51,8 @@ export interface ConfirmDialogProps extends DialogCommitOptions {
   trigger?: ReactElementLike
   /** Verb plus object: "Move 14 files to Trash?". */
   title: string
-  /** Totals on one line: "1.2 GB · 2 locations". */
-  summary?: string
+  /** Totals on one line: "1.2 GB · 2 locations". A function is read at each render, for a summary a failed run replaced. */
+  summary?: string | (() => string | undefined)
   /** The files the action touches, one fold-out per group. */
   groups?: ConfirmGroup[]
   /** The action: its label repeats the verb ("Move to Trash"); `kind: "destructive"` makes it red and puts initial focus on Cancel. */
@@ -79,7 +79,7 @@ export function ConfirmDialog({ trigger, title, summary, groups, onConfirm, conf
   const { isOpen, setOpen, commit, busy, error, finalFocus } = useDialogCommit(options)
   // Confirming usually changes the state the copy is derived from. Keep showing what was
   // confirmed while the dialog animates closed, never a re-derived empty scope.
-  const live: Shown = { title, summary, groups: groups ?? [], label: confirm.label, destructive: confirm.kind === "destructive", blocked }
+  const live: Shown = { title, summary: typeof summary === "function" ? summary() : summary, groups: groups ?? [], label: confirm.label, destructive: confirm.kind === "destructive", blocked }
   const frozen = useRef(live)
   if (isOpen) frozen.current = live
   const shown = isOpen ? live : frozen.current

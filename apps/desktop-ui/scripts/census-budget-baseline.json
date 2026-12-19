@@ -38,5 +38,23 @@
       "menus": 0,
       "overflowX": 0
     }
+  },
+  "fixtureNested": {
+    "expected": {
+      "btn": 0,
+      "combos": 0,
+      "dt": 2,
+      "raw": 0,
+      "sort": 0,
+      "headers": 2,
+      "dataHeaders": 0,
+      "ttl": 0,
+      "ttlTruncation": 0,
+      "tip": 0,
+      "pill": 0,
+      "handRolled": 0,
+      "menus": 0,
+      "overflowX": 0
+    }
   }
 }

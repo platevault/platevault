@@ -7,10 +7,10 @@
  * stands (Target, rig, review) as the library's admission reads it, the
  * session's darks, flats and bias pins
  * with the evidence each was matched on (session-calibration.tsx),
- * its frames and their effective values. The Session ▾ menu offers Correct
- * metadata… (correct-metadata.tsx), Add to Project… and Reveal (selects the
- * first frame). A session a
- * regroup replaced reads so, with links to its successors: it takes no
+ * its frames and their effective values. The Session ▾ menu offers Edit…,
+ * Correct metadata… (correct-metadata.tsx), Add to Project…, Create Project…
+ * (the New Project sheet prefilled with the session's confirmed Target and
+ * rig; the session is not added) and Reveal (selects the first frame). A session a * regroup replaced reads so, with links to its successors: it takes no
  * write, since every write names the revision it read.
  */
 import { useParams, useSearch } from "@tanstack/react-router"
@@ -29,9 +29,10 @@ import { useFollowLink, CurrentLink } from "@/components/app/links"
 import { StatusBadge } from "@/components/app/status"
 import { ReadinessBadge } from "@/components/domain/readiness-badge"
 import { DetailPage } from "@/components/templates/detail-page"
-import { fileName, formatCount, formatDateTime, formatExposure } from "@/lib/format"
+import { formatCount, formatDateTime, formatExposure } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog } from "./add-to-project"
+import { createProjectLink } from "./create-project"
 import { CorrectMetadataDialog } from "./correct-metadata"
 import { EditSessionDialog } from "./edit-session"
 import { readError } from "./parts"
@@ -42,6 +43,7 @@ import { SessionCalibration } from "./session-calibration"
 import { sessionFacts } from "./session-facts"
 import { admissionReadiness } from "./words"
 import { sessionLabel } from "@/components/domain/session-label"
+import { nameText, pathText } from "@/lib/path-text"
 
 function stepOf(value: string | undefined): IntakeStep | null {
   return INTAKE_STEPS.find((step) => step === value) ?? null
@@ -115,6 +117,7 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
       { id: "edit", label: m.session_edit(), icon: PencilLine, opensDialog: true, run: () => setEditing(true) },
       { id: "correct", label: m.session_correct_metadata(), icon: PencilLine, opensDialog: true, run: () => setCorrecting(true) },
       { id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setAdding(true) },
+      { id: "create-project", label: m.newproject_create(), hint: m.session_create_project_hint(), opensDialog: true, run: () => follow(createProjectLink(target, intake.rigId)) },
     ]),
     ...revealItems,
   ]
@@ -185,7 +188,7 @@ const QUALITY: Record<Asset_Serialize["quality"], "unreviewed" | "usable" | "unu
 function FramesTable({ assets }: { assets: Asset_Serialize[] }) {
   const m = useMessages()
   const columns: Column<Asset_Serialize>[] = [
-    { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (a) => a.relativePath.display, cell: (a) => fileName(a.relativePath.display) },
+    { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (a) => pathText(a.relativePath), cell: (a) => nameText(a.relativePath) },
     { id: "filter", header: m.run_field_filter(), sortValue: (a) => a.effective.filter, cell: (a) => a.effective.filter ?? "–" },
     { id: "exposure", header: m.session_column_exposure(), align: "right", sortValue: (a) => a.effective.exposureSeconds, cell: (a) => (a.effective.exposureSeconds !== null ? formatExposure(a.effective.exposureSeconds) : "–") },
     { id: "quality", header: m.session_column_quality(), sortValue: (a) => a.quality, cell: (a) => <StatusBadge kind="quality" value={QUALITY[a.quality]} /> },

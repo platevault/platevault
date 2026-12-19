@@ -40,6 +40,8 @@ export interface Action {
   shortcut?: string
   /** More input follows, so menus add "…". */
   opensDialog?: boolean
+  /** A menu item's tooltip: what the item prefills or acts on, shown on hover and focus. Ignored once `unavailable`, whose reason takes its place. */
+  hint?: string
   /** An owner-ticked action's two forms under the Quick actions mode (QuickActionModeProvider). Without it, the action runs the same in both modes. */
   quick?: QuickAction
 }
@@ -124,7 +126,7 @@ export interface ConfirmSpec {
   /** Verb plus object: "Move 14 files to Trash?". */
   title: string
   /** "1.2 GB · 2 locations". */
-  summary?: string
+  summary?: string | (() => string | undefined)
   /** File lists that fold out one level. */
   groups?: { label: string; rows: FileRow[]; defaultOpen?: boolean }[]
   confirm: { label: string; kind?: ActionKind }

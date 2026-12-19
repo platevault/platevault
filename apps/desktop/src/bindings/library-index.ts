@@ -327,12 +327,13 @@ export const commands = {
 	/**
 	 *  Durable Activity in one common status vocabulary, newest first: scans, measurement
 	 *  runs, Imports, transfers, refusals and failed saves, read in one snapshot. A
-	 *  location filter lists that location's scans only.
+	 *  location filter lists that location's scans only; a Project filter lists the
+	 *  rows that name that Project as their subject, cut before the page is taken.
 	 * 
 	 *  # Errors
 	 *  `PersistenceFailure` when the catalog cannot be read.
 	 */
-	activityListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit })),
+	activityListOperations: (locationId: string | null, offset: number, limit: number, projectId: string | null) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit, projectId })),
 	/**
 	 *  The transfers and archive moves running now, newest first: the cheap read
 	 *  the status bar polls, whose cost follows the running work, not the history.
@@ -1569,6 +1570,15 @@ export const commands = {
 	 *  `NotFound` for an unknown master.
 	 */
 	calibrationMasterVersions: (masterId: string) => typedError<AdoptedMaster_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_master_versions", { masterId })),
+	/**
+	 *  Who uses a library master with all its versions (CAL-FR-16): the Projects
+	 *  Hide refuses on and the sessions pinned to any version, which Hide would
+	 *  release. Read-only.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master.
+	 */
+	calibrationMasterUse: (masterId: string) => typedError<CalibrationInputUse, ErrorResponse>(__TAURI_INVOKE("calibration_master_use", { masterId })),
 	/**
 	 *  Every raw set's calibration process; one without a process gets one
 	 *  awaiting Stack.
@@ -3170,8 +3180,11 @@ export type ApplyBlocker =
  *  (VSEL-AC-31, STO-FR-08).
  */
 { blocker: "original_offline"; path: NativePathWire; locationId: string } | 
-/**  A light original is missing or no longer matches its recorded basis. */
-{ blocker: "original_changed"; path: NativePathWire; detail: string } | 
+/**
+ *  A light original is missing, can't be read or no longer matches its
+ *  recorded basis.
+ */
+{ blocker: "original_changed"; path: NativePathWire; change: OriginalChange } | 
 /**
  *  A pinned calibration file changed or went missing; the pin stays and
  *  the session links to Reassign (D-W113). `path` names the first such
@@ -3180,8 +3193,12 @@ export type ApplyBlocker =
 { blocker: "pin_drift"; sessionId: string; kind: InputKind; path: NativePathWire | null; health: PinHealth } | 
 /**  A held session's calibration is no longer settled. */
 { blocker: "calibration_unsettled"; sessionId: string; kinds: InputKind[] } | 
-/**  Two groups or two filter values would share one folder. */
-{ blocker: "folder_clash"; detail: string } | 
+/**
+ *  Two groups would share one folder, or a group or filter name leaves
+ *  no folder name. `name` is the group or filter; for a shared folder
+ *  `other` is the second group and `folder` the folder both would use.
+ */
+{ blocker: "folder_clash"; clash: FolderClashKind; name: string; other: string | null; folder: string | null } | 
 /**
  *  An original's file name is not an entry name on every platform, such
  *  as the Windows device name `CON.fits` (STO-IMP-AC-08). The original
@@ -4397,6 +4414,16 @@ export type CalibrationInputDetail_Serialize = {
 	excluded: InputMember_Serialize[],
 } & CalibrationInputSummary_Serialize;
 
+/**
+ *  A Project that holds a calibration input through its sessions or its
+ *  Closed snapshot.
+ */
+export type CalibrationInputProject = {
+	projectId: string,
+	name: string,
+	lifecycle: ProjectLifecycle,
+};
+
 /**  One listed input: a raw set, an adopted master or a detected candidate. */
 export type CalibrationInputSummary = CalibrationInputSummary_Serialize | CalibrationInputSummary_Deserialize;
 
@@ -4450,6 +4477,17 @@ export type CalibrationInputSummary_Serialize = {
 	ageDays: number | null,
 	/**  Whether this dark/bias master or candidate exceeds the configured CAL-FR-15 threshold. */
 	old: boolean,
+};
+
+/**
+ *  Who uses a master or raw set (CAL-FR-16/17, provisional): Hide and Move
+ *  to Trash are refused while any Project is listed, and otherwise their
+ *  confirmation lists the sessions pinned to it, which then need
+ *  calibration again.
+ */
+export type CalibrationInputUse = {
+	projects: CalibrationInputProject[],
+	sessions: string[],
 };
 
 /**
@@ -5817,6 +5855,15 @@ export type FlatRules = {
 	windowNights: number,
 };
 
+/**  Which folder name [`ApplyBlocker::FolderClash`] refuses. */
+export type FolderClashKind = 
+/**  Two groups' folders would read the same, compared without case. */
+"shared_folder" | 
+/**  A group's name leaves no folder name. */
+"group_name" | 
+/**  A filter value leaves no folder name. */
+"filter_name";
+
 /**  One entry directly inside a browsed folder. */
 export type FolderEntry = {
 	path: NativePathWire,
@@ -6249,6 +6296,11 @@ export type GoalGrade_Deserialize = {
 	 *  absent when the goal is not good or marginal.
 	 */
 	window: ObservingWindow_Deserialize | null,
+	/**
+	 *  The Moon's separation from the Target at the middle of `window`, in
+	 *  degrees; absent without a window.
+	 */
+	moonSeparationDeg: number | null,
 	/**  The subject's deadline seen from the graded night (PRJ-FR-23). */
 	deadline: DeadlineProgress_Deserialize | null,
 };
@@ -6275,6 +6327,11 @@ export type GoalGrade_Serialize = {
 	 *  absent when the goal is not good or marginal.
 	 */
 	window: ObservingWindow_Serialize | null,
+	/**
+	 *  The Moon's separation from the Target at the middle of `window`, in
+	 *  degrees; absent without a window.
+	 */
+	moonSeparationDeg: number | null,
 	/**  The subject's deadline seen from the graded night (PRJ-FR-23). */
 	deadline: DeadlineProgress_Serialize | null,
 };
@@ -8483,11 +8540,11 @@ export type NewSessions = {
 /**  A Project's one Next action: the first rule of PRJ-FR-18 that applies. */
 export type NextAction = 
 /**
- *  Rule 1, "Review N new frames": the Project's candidates hold `frames`
- *  Unreviewed frames; it opens frame review on them filtered to
- *  Unreviewed (PIX-FR-18).
+ *  Rule 1, "N sessions need review": `sessions` of the Project's
+ *  candidates hold Unreviewed frames; it opens frame review on them
+ *  filtered to Unreviewed (PIX-FR-18).
  */
-{ kind: "review_new_frames"; frames: number; context: ReviewContext; filter: ReviewFilter } | 
+{ kind: "review_new_frames"; sessions: number; context: ReviewContext; filter: ReviewFilter } | 
 /**
  *  Rule 2: the Project waits on the user and opens at `step`, the step of
  *  the first wait.
@@ -8815,6 +8872,17 @@ export type OpticsSignature = {
 	focalLengthMm: string | null,
 	reducerId: string | null,
 };
+
+/**  What [`ApplyBlocker::OriginalChanged`] found. */
+export type OriginalChange = 
+/**  The bytes no longer match the basis recorded when it was added. */
+"changed" | 
+/**  The file is missing or can't be read. */
+"unreadable" | 
+/**  Every copy of the capture is in the Trash. */
+"trashed" | 
+/**  Every copy of the capture is retired. */
+"retired";
 
 /**  One corner of a [`PanelOutline`], in ICRS degrees. */
 export type OutlineCorner = {
