@@ -16,9 +16,9 @@ use uuid::Uuid;
 
 use crate::{
     Availability, Camera, CameraResolution, CaptureKey, CaptureMetadata, DeclineOrigin,
-    EntryEvidence, FileIdentity, FramingMargins, InputKind, ItemReason, LocationRole, MatchCaution,
-    NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, PinState, Revision,
-    SplitLimits,
+    EntryEvidence, FileIdentity, FramingMargins, InputKind, ItemReason, LibraryErrorCode,
+    LocationRole, MatchCaution, NamingFallback, NamingFrameType, NativePath,
+    ObservationFingerprint, PinState, Revision, SplitLimits,
 };
 
 /// A source folder saved under a name, for Import new.
@@ -230,6 +230,9 @@ pub struct ImportItem {
     /// (LIB-FR-25, LIB-FR-29), each with the state the user reviewed.
     #[serde(default)]
     pub repin_opt_ins: Vec<ImportRepinOptIn>,
+    /// The answers about this item the catalog refused to write.
+    #[serde(default)]
+    pub answer_refusals: Vec<ImportAnswerRefusal>,
     /// The Target the light's session files under, as its route named
     /// `{target}` from it; `None` is Unclassified. Never OBJECT.
     #[serde(default)]
@@ -586,6 +589,30 @@ pub fn camera_question(
     Some(ImportCameraQuestion { model, choices, chosen })
 }
 
+/// One file's hash kept during an Import preview or recheck, the
+/// `import_hashing` event payload (STO-IMP-FR-06). Counts are of this pass, so
+/// a lost event loses no total. A file whose evidence an earlier pass kept is
+/// not hashed again unless its stats changed or the source was seen gone
+/// since: then it is read again after the remount.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportHashProgress {
+    /// The import being rechecked; `None` for a new preview, which has no
+    /// record yet.
+    pub import_id: Option<Uuid>,
+    /// The source file just hashed.
+    pub path: NativePath,
+    /// Files hashed so far in this pass, this one included.
+    pub hashed: u32,
+    /// Files this pass may hash, counted when it starts; it never grows.
+    pub total: u32,
+    /// Bytes hashed so far in this pass.
+    pub hashed_bytes: u64,
+    /// Bytes of the files counted in `total`.
+    pub total_bytes: u64,
+}
+
 /// The last settle check of a source file.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -621,6 +648,20 @@ pub struct ImportItemRecord {
     /// bytes is another asset.
     #[serde(default)]
     pub indexed_asset: Option<Uuid>,
+    /// The availability epoch of the source this evidence was read or last
+    /// confirmed under (STO-IMP-FR-06, [`SourceEpoch`]). The evidence stands
+    /// while that epoch is current and the source is there. After the epoch
+    /// moved, matching stats stand in for a read only with an unmoved
+    /// [`Self::change_ns`]; a Check again then confirms it in the new epoch.
+    #[serde(default)]
+    pub read_epoch: Option<u64>,
+    /// The file's change time when this evidence was read, in nanoseconds,
+    /// where its volume keeps one across a remount (STO-IMP-FR-06, plan
+    /// task 5): equal, with the stats, it shows a finished digest still
+    /// stands after the source went away and came back. `None` where the
+    /// volume keeps none; such a digest is read again after a loss.
+    #[serde(default)]
+    pub change_ns: Option<i64>,
     /// For a frame of a folder added to the import: that folder as the user
     /// approved it, so Start, transfer and retirement hold it to the same
     /// identity as the source. `None` for the source's own frames.
@@ -673,6 +714,58 @@ pub struct ImportRoot {
     pub identity: FileIdentity,
 }
 
+/// How often the folder at an import source path was seen to change
+/// (STO-IMP-FR-06): the epoch moves each time an observation finds it gone,
+/// or back after that, or a path leaves it for another folder. Every preview
+/// of the folder, through any spelling, shares it.
+///
+/// The availability model:
+///
+/// - **Root identity.** An epoch belongs to a folder, not to a path. A path
+///   is keyed by its components, so `card`, `card/` and `share/./card` are
+///   one path and `card`, `cardx` two; every path seen at a folder (matched
+///   by identity: a link, a folded case) keeps that folder while it is
+///   gone, so a loss seen through one spelling, the first or any later one,
+///   moves the epoch every other spelling reads. Epoch values come from one
+///   counter and are never reused.
+/// - **Observation.** A look at the folder and its record are two steps. A
+///   look is recorded, then the folder is looked at again; the epoch handed
+///   back is the one a look taken after its record agreed with, and what the
+///   user is shown (a preview's or a saved source's availability) is that
+///   same look. Every call that answers `SourceUnavailable`, a root that
+///   cannot be listed included, records the loss before it returns; any
+///   other failed call looks at the source first.
+/// - **Probe window.** A pass reads files between a confirmed look at its
+///   start and one at its end. Each digest is tagged with the epoch at the
+///   start; a pass whose end epoch differs reads again.
+/// - **Invariant.** A digest is shown only while its tag is the current epoch
+///   and the folder was there at the last look. The catalog write that keeps
+///   it compares the epoch in the same transaction (the CAS), so a loss
+///   recorded at any time before that write refuses it.
+/// - **Reuse.** Check again confirms a finished digest in the current epoch
+///   without reading the file when its stats and its change time are as
+///   read (plan task 5, LIB-FR-19), and reads it otherwise. Where the volume
+///   keeps no change time, a digest read under another epoch is read again.
+/// - **Limit.** A loss and return that both fall between two looks, with the
+///   folder's identity unchanged, is not seen; where the volume keeps no
+///   change time, a write keeping size and mtime is then not seen either,
+///   and execution re-verifies (STO-AC-15).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceEpoch {
+    pub epoch: u64,
+    /// Whether the latest observation found a folder there.
+    pub available: bool,
+}
+
+impl SourceEpoch {
+    /// Whether evidence read under `read_epoch` still stands.
+    #[must_use]
+    pub fn admits(self, read_epoch: Option<u64>) -> bool {
+        self.available && read_epoch == Some(self.epoch)
+    }
+}
+
 /// The location chosen for a role that has several.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -706,9 +799,98 @@ pub struct ImportRecord {
     pub started_margins: Option<FramingMargins>,
     pub revision: Revision,
     pub items: Vec<ImportItemRecord>,
+    /// Every answer the user gave in review, oldest first (LIB-FR-24). The
+    /// items' `calibration_choice` and `repin_opt_ins` are read from it.
+    pub answers: Vec<ImportAnswerRecord>,
     pub created_at: String,
     pub updated_at: String,
     pub settled_at: Option<String>,
+}
+
+/// One answer the user gave in review, as the catalog keeps it: appended,
+/// never changed or removed (LIB-FR-24). A later answer to the same question
+/// is a new record with a higher `seq`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportAnswerRecord {
+    pub seq: u64,
+    /// The frames the answer is about, by item `seq`: the lights of the
+    /// session for a calibration answer, the calibration set for a repin.
+    pub items: Vec<u32>,
+    pub answer: ImportAnswer,
+}
+
+/// What one review answer said.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ImportAnswer {
+    /// The answer for `kind` of the light session the items form; `None`
+    /// takes it back.
+    Calibration { kind: InputKind, given: Option<ImportKindChoice> },
+    /// Whether library session `session_id` takes the calibration set the
+    /// items form; `None` unticks it.
+    Repin { session_id: Uuid, given: Option<ImportRepinOptIn> },
+}
+
+impl ImportAnswer {
+    /// Two answers to the same question replace one another.
+    #[must_use]
+    pub fn same_question(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Calibration { kind: a, .. }, Self::Calibration { kind: b, .. }) => a == b,
+            (Self::Repin { session_id: a, .. }, Self::Repin { session_id: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// What became of one answer on one library session, kept as a durable fact.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ImportAnswerOutcome {
+    /// Written, or the session already read so.
+    Applied,
+    /// A later answer, or a change since review, decides the session.
+    Superseded,
+    /// The catalog refused the write for what it is: a Retry of the answer
+    /// tries it again.
+    Refused,
+}
+
+impl ImportAnswerOutcome {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::Superseded => "superseded",
+            Self::Refused => "refused",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Applied, Self::Superseded, Self::Refused]
+            .into_iter()
+            .find(|outcome| outcome.as_str() == text)
+    }
+}
+
+/// A review answer the catalog refused to write on a library session: the
+/// import settled, and Retry of this answer alone tries it again.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportAnswerRefusal {
+    /// The answer, by its seq.
+    pub answer_seq: u64,
+    pub session_id: Uuid,
+    /// The calibration kind the answer was about; `None` for a repin.
+    pub kind: Option<InputKind>,
+    /// The refusal's typed reason.
+    pub code: LibraryErrorCode,
+    pub reason: String,
+    /// The answer is still the target of the session's kind, so Retry of it
+    /// can still change the session; any other refusal is history.
+    pub retry: bool,
 }
 
 /// A new preview to record.

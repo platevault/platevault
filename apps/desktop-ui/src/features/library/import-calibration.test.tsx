@@ -98,6 +98,8 @@ describe("Import review missing Calibration location (STO-IMP-FR-02)", () => {
     const calls: { command: string; args: unknown }[] = []
     mockIPC((command, args) => {
       if (command === "import_status") return importOp([dark({ phase: registered ? "ready" : "blocked", block: registered ? null : { kind: "missing_role", role: "calibration" } })])
+      // The dialog's event listeners are not library commands.
+      if (command.startsWith("plugin:event|")) return command === "plugin:event|listen" ? (args as { handler: number }).handler : null
       calls.push({ command, args })
       if (command === "library_pick_folder") return encode("/data/Calibration")
       if (command === "library_register_location") {

@@ -71,6 +71,27 @@ CREATE TABLE IF NOT EXISTS import_items (
 -- Import new: frames imported earlier from the same saved source, by digest.
 CREATE INDEX IF NOT EXISTS import_items_sha256 ON import_items (sha256) WHERE sha256 IS NOT NULL;
 
+-- The availability epoch of each folder an import source path was seen at
+-- (STO-IMP-FR-06). It moves, to a value never used before, each time any path
+-- of the folder finds it gone, or back after that, and when a path leaves it
+-- for another folder. `identity` is the folder's identity (JSON), NULL for a
+-- path that never found a folder; `present` is the last look's answer.
+-- A preview's digest stands only while the epoch it was read under is current.
+CREATE TABLE IF NOT EXISTS import_source_folders (
+    id INTEGER PRIMARY KEY,
+    identity TEXT,
+    epoch INTEGER NOT NULL CHECK (epoch >= 0),
+    present INTEGER NOT NULL CHECK (present IN (0, 1))
+) STRICT;
+
+-- The folder each import source path (by its components) was last seen at.
+-- A path keeps its folder while the folder is gone, so every spelling of it
+-- shares the folder's epoch across a loss.
+CREATE TABLE IF NOT EXISTS import_source_paths (
+    path BLOB PRIMARY KEY NOT NULL,
+    folder INTEGER NOT NULL REFERENCES import_source_folders (id)
+) STRICT;
+
 -- The items still pointed at a transfer, for the backfill below.
 CREATE INDEX IF NOT EXISTS import_items_storage_op ON import_items (storage_op_id)
     WHERE storage_op_id IS NOT NULL;
@@ -103,6 +124,154 @@ END;
 INSERT OR IGNORE INTO import_transfers (storage_op_id, op_id)
     SELECT storage_op_id, op_id FROM import_items WHERE storage_op_id IS NOT NULL;
 
+-- Every answer the user gave in review (LIB-FR-24), appended and never
+-- changed or removed: a changed answer is a new row with a higher seq.
+-- `items` is the JSON array of item seqs the answer is about, `answer` the
+-- answer (JSON, `ImportAnswer`).
+CREATE TABLE IF NOT EXISTS import_answers (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    op_id TEXT NOT NULL REFERENCES import_operations (id),
+    items TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS import_answers_op ON import_answers (op_id, seq);
+
+CREATE TRIGGER IF NOT EXISTS import_answers_never_changed
+BEFORE UPDATE ON import_answers
+BEGIN
+    SELECT RAISE(ABORT, 'import answers are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS import_answers_never_removed
+BEFORE DELETE ON import_answers
+BEGIN
+    SELECT RAISE(ABORT, 'import answers are append-only');
+END;
+
+-- What became of each answer on each library session, by the answer's seq:
+-- applied (written, or already so), superseded (a later answer or a change
+-- since review decides the session) or refused (the catalog refused the
+-- write for what it is; `detail` says why). A Retry of a refused answer
+-- that then applies adds its applied row. Appended and never changed or
+-- removed.
+CREATE TABLE IF NOT EXISTS import_answer_outcomes (
+    answer_seq INTEGER NOT NULL REFERENCES import_answers (seq),
+    session_id TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('applied', 'superseded', 'refused')),
+    detail TEXT,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (answer_seq, session_id, outcome)
+) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS import_answer_outcomes_never_changed
+BEFORE UPDATE ON import_answer_outcomes
+BEGIN
+    SELECT RAISE(ABORT, 'import answer outcomes are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS import_answer_outcomes_never_removed
+BEFORE DELETE ON import_answer_outcomes
+BEGIN
+    SELECT RAISE(ABORT, 'import answer outcomes are append-only');
+END;
+
+-- #2407 r13, one sequence space: every import answer and every calibration
+-- decision the user makes on a session's kind (confirm, No, reassign) takes
+-- a seq from one counter, import_answers' AUTOINCREMENT sequence. The
+-- latest entry on a (session, kind) is its target. Additive tables, created
+-- at open like the rest of this file; nothing earlier changes.
+--
+-- A user's decision on a session's kind, with the seq it took.
+CREATE TABLE IF NOT EXISTS calibration_decisions (
+    seq INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('bias', 'dark', 'flat')),
+    decided_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS calibration_decisions_kind
+    ON calibration_decisions (session_id, kind, seq);
+
+CREATE TRIGGER IF NOT EXISTS calibration_decisions_never_changed
+BEFORE UPDATE ON calibration_decisions
+BEGIN
+    SELECT RAISE(ABORT, 'calibration decisions are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS calibration_decisions_never_removed
+BEFORE DELETE ON calibration_decisions
+BEGIN
+    SELECT RAISE(ABORT, 'calibration decisions are append-only');
+END;
+
+-- The (session, kind) each answer of a started import reached once its
+-- frames were in: an answer counts toward that kind's target from then on,
+-- whatever became of it. Appended and never changed or removed.
+CREATE TABLE IF NOT EXISTS import_answer_sessions (
+    answer_seq INTEGER NOT NULL REFERENCES import_answers (seq),
+    session_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('bias', 'dark', 'flat')),
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (answer_seq, session_id, kind)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS import_answer_sessions_kind
+    ON import_answer_sessions (session_id, kind, answer_seq);
+
+CREATE TRIGGER IF NOT EXISTS import_answer_sessions_never_changed
+BEFORE UPDATE ON import_answer_sessions
+BEGIN
+    SELECT RAISE(ABORT, 'import answer sessions are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS import_answer_sessions_never_removed
+BEFORE DELETE ON import_answer_sessions
+BEGIN
+    SELECT RAISE(ABORT, 'import answer sessions are append-only');
+END;
+
+-- A calibration answer with an outcome already reached its session.
+INSERT OR IGNORE INTO import_answer_sessions (answer_seq, session_id, kind, recorded_at)
+    SELECT p.answer_seq, p.session_id, json_extract(a.answer, '$.kind'), p.recorded_at
+    FROM import_answer_outcomes p JOIN import_answers a ON a.seq = p.answer_seq
+    WHERE json_extract(a.answer, '$.type') = 'calibration'
+        AND json_extract(a.answer, '$.kind') IN ('bias', 'dark', 'flat');
+
+-- A catalog written before the answers table kept each light's answers in
+-- its item detail: copy each one in once, as an answer about that item.
+-- Copied: the answers of items still to index, and those an indexed item
+-- still held as pending (`answersPending`) when its run stopped. The
+-- answers of an item indexed and applied are not copied: none is applied
+-- twice.
+INSERT INTO import_answers (op_id, items, answer, recorded_at)
+    SELECT i.op_id, json_array(i.seq),
+        json_object('type', 'calibration', 'kind', json_extract(c.value, '$.kind'),
+            'given', json(c.value)),
+        'before answers were kept'
+    FROM import_items i, json_each(i.detail, '$.calibrationChoice') c
+    WHERE (json_extract(i.detail, '$.indexed') = 0
+            OR json_extract(i.detail, '$.answersPending') = 1)
+        AND NOT EXISTS (
+        SELECT 1 FROM import_answers a WHERE a.op_id = i.op_id
+            AND a.items = json_array(i.seq)
+            AND a.answer = json_object('type', 'calibration',
+                'kind', json_extract(c.value, '$.kind'), 'given', json(c.value)));
+
+INSERT INTO import_answers (op_id, items, answer, recorded_at)
+    SELECT i.op_id, json_array(i.seq),
+        json_object('type', 'repin', 'sessionId', json_extract(r.value, '$.sessionId'),
+            'given', json(r.value)),
+        'before answers were kept'
+    FROM import_items i, json_each(i.detail, '$.repinOptIns') r
+    WHERE (json_extract(i.detail, '$.indexed') = 0
+            OR json_extract(i.detail, '$.answersPending') = 1)
+        AND NOT EXISTS (
+        SELECT 1 FROM import_answers a WHERE a.op_id = i.op_id
+            AND a.items = json_array(i.seq)
+            AND a.answer = json_object('type', 'repin',
+                'sessionId', json_extract(r.value, '$.sessionId'), 'given', json(r.value)));
 -- The library sessions a started import holds (spec 071, astro_plan-c3vln):
 -- each repin receiver Start froze, and each session its landed lights form,
 -- recorded in the transaction that makes the session visible. A hold is a
