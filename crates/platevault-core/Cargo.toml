@@ -67,18 +67,12 @@ wire = [
 # (`apply::pacing`, the shell's IPC tests). Off by default and enabled only on
 # `[dev-dependencies]` edges, so no release binary can stall a real Apply.
 test-pacing = []
-# Lets a test name the UUID of every volume (`PLATEVAULT_TEST_VOLUME_UUID`)
-# where the host has no `/dev/disk/by-uuid`, such as a container (run its
-# tests with `-e PLATEVAULT_TEST_VOLUME_UUID=0000-test`, on a bind-mounted
-# TMPDIR whose file system has stable folder IDs). Off by default and enabled
-# only on `[dev-dependencies]` edges or `--features`.
-test-volume-uuid = []
 # Replaces the OS volume probe with `testing::volumes::FakeVolumes`, which
 # qualifies every path as a local ext4 volume unless a test names another
 # with `testing::volumes::on`. The fake accepts any volume, so this feature
 # is enabled only on `[dev-dependencies]` edges; `scripts/check-dev-surface-absent.sh`
 # fails a release feature graph that carries it.
-test-volumes = []
+test-volumes = ["fs_file_handle_linux/test-volumes"]
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1.11"
@@ -99,6 +93,9 @@ fs_file_handle_linux = { path = "../fs/file-handle-linux" }
 
 [dev-dependencies]
 parking_lot = "0.12.5"
+# Turns on `test-volumes` for this crate's own unit and integration tests, so
+# a plain `cargo test -p platevault_core` runs on the fake volumes.
+platevault_core = { path = ".", features = ["test-volumes"] }
 persistence_library = { path = "../persistence/library", features = ["test-counters"] }
 platevault_pixels = { path = "../platevault-pixels", features = ["fixtures"] }
 proptest.workspace = true
