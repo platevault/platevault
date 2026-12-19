@@ -133,9 +133,7 @@ impl OutputObservation {
     pub fn validate(&self) -> Result<(), LibraryError> {
         let parts = relative_parts("path", &self.path)?;
         let shown = self.path.display();
-        if self.panel_group_id.is_some()
-            && (parts.len() < 3 || parts.first().map(String::as_str) != Some(OUTPUT_PANELS))
-        {
+        if self.panel_group_id.is_some() && (parts.len() < 3 || parts[0] != OUTPUT_PANELS) {
             return Err(LibraryError::invalid_field(
                 "panelGroupId",
                 format!("{shown} is not in a panel's Output/Panels/ folder"),

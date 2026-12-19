@@ -71,7 +71,6 @@ fn every_variant() -> Vec<LibraryError> {
             refusal: PatchRefusal::UnsupportedFormat,
         },
         LibraryError::SessionNotReady(text()),
-        LibraryError::InputWriteRisk(text()),
         LibraryError::ViewDrift {
             drift: Box::new(ViewDrift {
                 entries: vec![NativePath::from_path(Path::new("Ha/light_001.fits"))],
@@ -104,16 +103,15 @@ fn every_variant() -> Vec<LibraryError> {
         LibraryError::Context { .. } => 15,
         LibraryError::CorrectionUndeliverable { .. } => 16,
         LibraryError::SessionNotReady(_) => 17,
-        LibraryError::InputWriteRisk(_) => 18,
-        LibraryError::InvalidField { .. } => 19,
-        LibraryError::ViewDrift { .. } => 20,
-        LibraryError::ApprovalRefused { .. } => 21,
-        LibraryError::StalePrefill { .. } => 22,
-        LibraryError::OwnCopy { .. } => 23,
-        LibraryError::MasterRefused { .. } => 24,
+        LibraryError::InvalidField { .. } => 18,
+        LibraryError::ViewDrift { .. } => 19,
+        LibraryError::ApprovalRefused { .. } => 20,
+        LibraryError::StalePrefill { .. } => 21,
+        LibraryError::OwnCopy { .. } => 22,
+        LibraryError::MasterRefused { .. } => 23,
     };
     let seen: BTreeSet<usize> = errors.iter().map(variant).collect();
-    assert_eq!(seen, (0..=24).collect(), "one error per variant");
+    assert_eq!(seen, (0..=23).collect(), "one error per variant");
     errors
 }
 
@@ -137,8 +135,7 @@ const fn code_index(code: LibraryErrorCode) -> usize {
         LibraryErrorCode::CorrectionUnpatchable => 14,
         LibraryErrorCode::CorrectionFormatUnpatchable => 15,
         LibraryErrorCode::SessionNotReady => 16,
-        LibraryErrorCode::InputWriteRisk => 17,
-        LibraryErrorCode::OwnCopy => 18,
+        LibraryErrorCode::OwnCopy => 17,
     }
 }
 
@@ -222,7 +219,7 @@ fn every_library_error_has_a_code_every_catalogue_words() {
         );
         codes.insert(code_index(code));
     }
-    assert_eq!(codes, (0..=18).collect(), "every code is some variant's");
+    assert_eq!(codes, (0..=17).collect(), "every code is some variant's");
 }
 
 /// One stop per [`ApplyStop`] variant. The match makes a new variant fail to

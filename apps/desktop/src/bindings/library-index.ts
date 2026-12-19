@@ -805,7 +805,6 @@ export const commands = {
 	 * 
 	 *  # Errors
 	 *  `Conflict` when the Project or the Library moved since the sheet;
-	 *  `InputWriteRisk` when the Project's profile isn't evidenced read-only,
 	 *  `SymlinksUnavailable` when Windows Developer Mode is off and
 	 *  `LinksUnsupported` when the processing location holds no links, for a
 	 *  Symlinks View;
@@ -1685,10 +1684,11 @@ export const commands = {
 	 */
 	applyFrameTypeSuggestion: (sessionId: string, expected: ExpectedAsset_Deserialize[], choices: FrameTypeChoice[]) => typedError<ConfirmedCorrection_Serialize, ErrorResponse>(__TAURI_INVOKE("apply_frame_type_suggestion", { sessionId, expected, choices })),
 	/**
-	 *  Every handoff profile by name.
+	 *  Every handoff profile by name, the detected applications among them
+	 *  (PREP-FR-01): the list is complete whichever page reads it first.
 	 * 
 	 *  # Errors
-	 *  `PersistenceFailure` when the catalog cannot be read.
+	 *  `PersistenceFailure` when the catalog cannot be read or written.
 	 */
 	prepareProfiles: () => typedError<Profile[], ErrorResponse>(__TAURI_INVOKE("prepare_profiles")),
 	/**
@@ -1723,11 +1723,11 @@ export const commands = {
 	 */
 	prepareProfileCheck: (profileId: string) => typedError<ProfileCheck, ErrorResponse>(__TAURI_INVOKE("prepare_profile_check", { profileId })),
 	/**
-	 *  Applications installed in the standard places (PREP-FR-01). Records
-	 *  nothing; the user adds one as a profile.
+	 *  Applications installed in the standard places (PREP-FR-01), each recorded
+	 *  as a profile with no launch arguments unless a profile already covers it.
 	 * 
 	 *  # Errors
-	 *  None at runtime; the lookup reads the file system only.
+	 *  `PersistenceFailure` when the catalog cannot be written.
 	 */
 	prepareProfileDetect: () => typedError<DetectedApplication[], ErrorResponse>(__TAURI_INVOKE("prepare_profile_detect")),
 	/**
@@ -3283,17 +3283,6 @@ export type ApplyBlocker =
  */
 { blocker: "links_unsupported"; path: NativePathWire } | 
 /**
- *  Symlinks mode where the profile the Project's View opens in isn't
- *  evidenced to leave its inputs unchanged: its input behaviour is
- *  unknown, write-prone, or read-only without a recorded proof (D04).
- *  Through a symlink the application could change an original, so the
- *  input-write risk is named, Symlinks is refused, and the sheet offers
- *  Use copies for this Project without switching the mode
- *  (PREP-FR-02, PREP-AC-11; D-W81). A Project with no profile set meets
- *  no such refusal.
- */
-{ blocker: "input_write_risk"; profileId: string; inputBehavior: InputBehavior } | 
-/**
  *  An original the build needs is on a location that is offline now
  *  (VSEL-AC-31, STO-FR-08).
  */
@@ -4743,6 +4732,16 @@ export type CapabilityEvidence = {
 	 */
 	inputBehavior?: InputBehavior,
 	proofs?: CapabilityProof[],
+	/**
+	 *  How Apply delivers corrected header values to this application
+	 *  (PREP-FR-03). `Configuration` needs a recorded `Configuration` proof.
+	 */
+	correctionRoute?: CorrectionRoute,
+	/**
+	 *  Capabilities known not to work with this application, for the Apply
+	 *  sheet to name (PREP-AC-07). A capability with a proof is not here.
+	 */
+	unsupported?: Capability[],
 };
 
 /**  One recorded piece of capability evidence: what was observed, and where. */
@@ -5309,12 +5308,13 @@ export type CorrectionPreview_Serialize = {
 };
 
 /**
- *  How corrected header values reach an application (PREP-FR-03). Apply
- *  plans isolated patched copies for every profile: a Configuration proof
- *  only says the application can load the View, not that it takes corrected
- *  values from its settings.
+ *  How corrected header values reach an application (PREP-FR-03). Every
+ *  profile reports `PatchedCopies` until `Configuration` evidence is recorded
+ *  for it. Apply plans isolated patched copies on either route: no
+ *  configuration delivery is built, and a Configuration proof only says the
+ *  application can load the View.
  */
-export type CorrectionRoute = "patched_copies";
+export type CorrectionRoute = "patched_copies" | "configuration";
 
 /**  Coverage is split by session, location and availability, not just session. */
 export type CoverageContribution = {
@@ -8132,11 +8132,6 @@ export type LibraryErrorCode = "invalid_input" | "not_found" | "conflict" | "ide
 /**  A session the Project holds isn't Ready, so Apply waits. */
 "session_not_ready" | 
 /**
- *  The Project's profile isn't evidenced read-only, so Symlinks is
- *  refused and Copies offered.
- */
-"input_write_risk" | 
-/**
  *  Adoption met `PlateVault`'s own unregistered copy at the destination; a
  *  reviewed Move to Trash for that copy is offered.
  */
@@ -10064,8 +10059,8 @@ export type Profile = {
 	executable: NativePathWire | null,
 	args: string[],
 	/**
-	 *  How Apply delivers this profile's corrected values. Read by the
-	 *  Applications page; Apply matches on the same enum.
+	 *  How Apply delivers this profile's corrected values: the route in
+	 *  `capability_evidence`, read by the Applications page and by Apply.
 	 */
 	correctionRoute: CorrectionRoute,
 	capabilityEvidence: CapabilityEvidence,

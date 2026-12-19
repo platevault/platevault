@@ -12,6 +12,7 @@
 //! no Project state, so a failed launch leaves the Project as it was.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -19,6 +20,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use persistence_library::ApplyInputs;
 use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
+use workflow_profiles::{validate_executable, ExecutablePath};
 
 use crate::apply::files;
 use crate::custody::{link_reads, observe_entry, observe_source, same_identity};
@@ -27,16 +29,19 @@ use crate::layout::{self, VIEW_FOLDER};
 use crate::library::{blocking, Library};
 use crate::{
     DetectedApplication, EntryKind, EntryPlacement, EntrySource, ExecutableStatus, FileIdentity,
-    LibraryError, NativePath, ProfileCheck, ProfileKind, ViewDrift, ViewStatus,
+    LibraryError, NativePath, Profile, ProfileCheck, ProfileKind, ViewDrift, ViewStatus,
 };
 
 /// What an application is started with.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ViewLaunch {
     pub profile_id: Uuid,
-    pub executable: PathBuf,
-    /// One entry per launch argument, `{view}` already replaced.
-    pub args: Vec<String>,
+    /// Only [`workflow_profiles::validate_executable`] makes one: a stored
+    /// path is checked where it is read, never handed to the OS raw.
+    pub executable: ExecutablePath,
+    /// One entry per launch argument, `{view}` already replaced. Native
+    /// strings, so a path that isn't valid text reaches the application as is.
+    pub args: Vec<OsString>,
     pub view: PathBuf,
     /// The folder the application starts in: Siril's working sets in
     /// `Processing/Siril/`, so it never writes into `View/` (PREP-FR-07);
@@ -92,13 +97,25 @@ impl Stamp {
 /// How many changed entries a refusal names; the rest are counted.
 const NAMED: usize = 5;
 
+/// A profile's stored executable as the launcher takes it: its native path,
+/// through the one executable-path rule.
+///
+/// # Errors
+/// `InvalidField` on `profile` for a path that is not valid here or not a full
+/// path.
+pub(crate) fn launch_executable(stored: &NativePath) -> Result<ExecutablePath, LibraryError> {
+    validate_executable(stored.to_path_buf()?).map_err(|error| {
+        LibraryError::invalid_field("profile", format!("{}: {error}", error.code()))
+    })
+}
+
 fn executable_status(executable: Option<&NativePath>) -> ExecutableStatus {
     let Some(executable) = executable else { return ExecutableStatus::NotConfigured };
     let Ok(path) = executable.to_path_buf() else { return ExecutableStatus::Missing };
     // A relative name would resolve against whatever directory the caller
     // happens to be in, and the launcher starts in the View: check and launch
     // must name one program, so only a full path counts.
-    if !path.is_absolute() {
+    if validate_executable(&path).is_err() {
         return ExecutableStatus::Missing;
     }
     match fs::metadata(&path) {
@@ -142,6 +159,20 @@ fn source_id(source: &EntrySource) -> Uuid {
 }
 
 impl Library {
+    /// Every profile by name, once each application in `detected` is a
+    /// profile too (PREP-FR-01). Every read of the list goes through this, so
+    /// what a page shows never depends on which page was opened first.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be written or read.
+    pub async fn profiles_after_detection(
+        &self,
+        detected: &[DetectedApplication],
+    ) -> Result<Vec<Profile>, LibraryError> {
+        self.catalog().record_detected_applications(detected).await?;
+        self.catalog().profiles().await
+    }
+
     /// Whether profile `id`'s executable can be started (PREP-AC-10).
     ///
     /// # Errors
@@ -184,18 +215,6 @@ impl Library {
             return Err(LibraryError::invalid_field("profile", "no application is chosen")
                 .concerning(project_id));
         };
-        // The profile can change after Apply: a link still reads the original,
-        // so the application must still be evidenced to leave inputs alone.
-        if !profile.capability_evidence.inputs_read_only()
-            && installed.entries.iter().any(|entry| entry.placement == EntryPlacement::Symlink)
-        {
-            return Err(LibraryError::InputWriteRisk(format!(
-                "{}'s input behaviour is {}, not evidenced read-only, and this View still links \
-                 the originals; apply the View as copies to open it there",
-                profile.name, profile.capability_evidence.input_behavior
-            ))
-            .concerning(profile.id));
-        }
         let project = layout::project_folder(
             &inputs
                 .parent
@@ -212,7 +231,7 @@ impl Library {
         } else {
             view.clone()
         };
-        handed_over_safely(project_id, &profile, &view, inputs.installed_view.as_ref()).await?;
+        installed_view_proven(project_id, &view, inputs.installed_view.as_ref()).await?;
         let status = executable_status(profile.executable.as_ref());
         let Some(executable) =
             profile.executable.as_ref().filter(|_| status == ExecutableStatus::Ready)
@@ -239,7 +258,7 @@ impl Library {
             ))
             .concerning(profile.id));
         };
-        let executable = executable.to_path_buf()?;
+        let executable = launch_executable(executable)?;
 
         let originals = self.originals(project_id, &inputs, &installed).await?;
         let entries = installed.entries.clone();
@@ -264,7 +283,7 @@ impl Library {
             .concerning(project_id));
         }
         self.catalog().clear_view_drift(project_id, installed.generation).await?;
-        let args = view_args(&profile, &view).map_err(|error| error.concerning(project_id))?;
+        let args = view_args(&profile, &view);
         Ok((ViewLaunch { profile_id: profile.id, executable, args, view, working }, stamp))
     }
 
@@ -295,7 +314,7 @@ impl Library {
         launcher.launch(&launch).map_err(|error| {
             LibraryError::SourceUnavailable(format!(
                 "{} did not start: {error}",
-                launch.executable.display()
+                launch.executable.as_path().display()
             ))
             .concerning(launch.profile_id)
         })
@@ -467,21 +486,15 @@ impl Original {
     }
 }
 
-/// The View is safe to hand `profile`'s application: `View/` is the folder
-/// Apply installed, and for an application not evidenced read-only nothing
-/// inside it reaches an original.
+/// `View/` is the folder Apply installed, told apart from any other folder.
 ///
 /// # Errors
-/// `NotFound` when the installed folder is not proven; `InputWriteRisk` for
-/// an alias, or something not shown safe, inside it.
-async fn handed_over_safely(
+/// `NotFound` when the installed folder is not proven.
+async fn installed_view_proven(
     project_id: Uuid,
-    profile: &crate::Profile,
     view: &Path,
     installed_view: Option<&FileIdentity>,
 ) -> Result<(), LibraryError> {
-    // Every Open, whatever the evidence: the folder at `View/` must be
-    // the one Apply installed, told apart from any other folder.
     let (root, installed_view) = (view.to_path_buf(), installed_view.cloned());
     if let Err(why) = blocking(move || Ok(installed_root(&root, installed_view.as_ref()))).await? {
         return Err(LibraryError::NotFound(format!(
@@ -490,54 +503,7 @@ async fn handed_over_safely(
         ))
         .concerning(project_id));
     }
-    // The application is handed the whole `View/`, not only the entries
-    // the manifest names: a link anywhere in it reaches an original.
-    if !profile.capability_evidence.inputs_read_only() {
-        let tree = view.to_path_buf();
-        match blocking(move || Ok(first_alias(&tree))).await? {
-            None => {}
-            Some(found) => {
-                return Err(LibraryError::InputWriteRisk(refusal(
-                    &profile.name,
-                    &profile.capability_evidence.input_behavior,
-                    &found,
-                ))
-                .concerning(profile.id));
-            }
-        }
-    }
     Ok(())
-}
-
-/// Why Open won't hand a write-prone application this View, and what the
-/// user can safely do about `found`.
-fn refusal(app: &str, behaviour: &dyn std::fmt::Display, found: &Found) -> String {
-    let head = format!(
-        "{app}'s input behaviour is {behaviour}, not evidenced read-only, and the View holds"
-    );
-    match found {
-        Found::Alias(what, path) => {
-            format!("{head} {what} at {}; remove it to open the View there", path.display())
-        }
-        // Deleting a mounted folder's contents deletes the files on the
-        // mounted storage, which may be the originals.
-        Found::Mount(path) => format!(
-            "{head} a mounted folder at {}. Unmount this folder before opening the View. \
-             Do not delete its contents.",
-            path.display()
-        ),
-        // Windows marks a link, a junction and a mounted drive alike, so
-        // nothing is said about removing it.
-        Found::LinkOrMount(path) => format!(
-            "{head} a link or mounted folder at {}. It may be a mounted folder: \
-             do not delete its contents.",
-            path.display()
-        ),
-        Found::Unproven(what, path) => format!(
-            "{head} {what} at {}, so it can't be shown to reach no original",
-            path.display()
-        ),
-    }
 }
 
 /// Whether `root` is the folder Apply installed as `View/`: a real folder, not
@@ -563,214 +529,10 @@ fn installed_root(root: &Path, installed: Option<&FileIdentity>) -> Result<(), &
     Ok(())
 }
 
-/// What a write-prone application must not be handed inside a proven View.
-enum Found {
-    /// A second path to data elsewhere: removing it makes the View safe.
-    Alias(&'static str, PathBuf),
-    /// A mounted folder: removing its contents would delete what is on the
-    /// mounted storage, so the advice is to unmount it.
-    Mount(PathBuf),
-    /// A Windows reparse point: a link, a junction or a mounted drive,
-    /// which its attribute doesn't tell apart, so it may be a mount.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    LinkOrMount(PathBuf),
-    /// Something that can't be shown to be safe: it may be fine, so nothing
-    /// is said about removing it.
-    Unproven(&'static str, PathBuf),
-}
-
-/// The first thing inside the View a write could reach an original through,
-/// found without following any link: a link or junction, a mounted folder
-/// (another drive, or a bind mount of a folder on this one), or a file that
-/// shares its data with another name (a hard link). A folder or entry that
-/// can't be read, or a file whose link count can't be read, is unproven:
-/// nothing there is shown safe. Ordinary files and independent copies pass.
-/// The root itself is [`installed_root`]'s.
-fn first_alias(root: &Path) -> Option<Found> {
-    first_alias_given(root, mount_points())
-}
-
-/// [`first_alias`], given the mount table as read: one that can't be read
-/// leaves the View unproven.
-fn first_alias_given(root: &Path, mounts: std::io::Result<Vec<PathBuf>>) -> Option<Found> {
-    match mounts {
-        Ok(mounts) => first_alias_among(root, &mounts),
-        Err(_) => Some(Found::Unproven("a folder whose mounts can't be read", root.to_path_buf())),
-    }
-}
-
-/// [`first_alias`], given every mount point on the system.
-fn first_alias_among(root: &Path, mounts: &[PathBuf]) -> Option<Found> {
-    // A bind mount of a folder on the same drive keeps the device number
-    // and every file's link count: only the mount table shows it.
-    let real_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    if let Some(mount) = mounts
-        .iter()
-        .find(|mount| mount.starts_with(&real_root) && mount.as_path() != real_root.as_path())
-    {
-        let inside =
-            mount.strip_prefix(&real_root).map_or_else(|_| mount.clone(), |r| root.join(r));
-        return Some(Found::Mount(inside));
-    }
-    let Ok(root_meta) = fs::symlink_metadata(root) else {
-        return Some(Found::Unproven("a folder that can't be read", root.to_path_buf()));
-    };
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(folder) = pending.pop() {
-        let Ok(children) = fs::read_dir(&folder) else {
-            return Some(Found::Unproven("a folder that can't be read", folder));
-        };
-        for child in children {
-            let Ok(child) = child else {
-                return Some(Found::Unproven("a folder that can't be read", folder));
-            };
-            let path = child.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                return Some(Found::Unproven("an entry that can't be read", path));
-            };
-            if fs_pathsafe::is_link_or_junction_metadata(&meta) {
-                return Some(link_found(path));
-            }
-            if !same_device(&root_meta, &meta) {
-                return Some(Found::Mount(path));
-            }
-            if meta.is_dir() {
-                pending.push(path);
-            } else if meta.is_file() {
-                match link_count(&path, &meta) {
-                    Ok(1) => {}
-                    Ok(_) => return Some(Found::Alias("a hard link", path)),
-                    Err(_) => {
-                        return Some(Found::Unproven("a file whose link count can't be read", path))
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-/// A link found in the View. Windows gives links, junctions and drives
-/// mounted in a folder the same reparse-point mark, so there it may be a
-/// mount.
-#[cfg(windows)]
-fn link_found(path: PathBuf) -> Found {
-    Found::LinkOrMount(path)
-}
-
-#[cfg(not(windows))]
-fn link_found(path: PathBuf) -> Found {
-    Found::Alias("a link", path)
-}
-
-/// Whether two entries are on one drive. Windows mounts a drive in a folder
-/// as a reparse point, which [`first_alias`] already refuses.
-#[cfg(unix)]
-fn same_device(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    a.dev() == b.dev()
-}
-
-#[cfg(not(unix))]
-fn same_device(_: &fs::Metadata, _: &fs::Metadata) -> bool {
-    true
-}
-
-/// Every mount point on the system, from the kernel's mount table.
-///
-/// # Errors
-/// The table can't be read.
-#[cfg(target_os = "linux")]
-fn mount_points() -> std::io::Result<Vec<PathBuf>> {
-    mount_points_at(Path::new("/proc/self/mountinfo"))
-}
-
-/// The mount points in the mount table at `table`.
-///
-/// # Errors
-/// The table can't be read.
-#[cfg(target_os = "linux")]
-fn mount_points_at(table: &Path) -> std::io::Result<Vec<PathBuf>> {
-    // Bytes, not text: a mount path need not be UTF-8.
-    Ok(parse_mountinfo(&fs::read(table)?))
-}
-
-/// shortcut: outside Linux only a mount on another drive is seen, by its
-/// device number; macOS has no same-drive bind mount, add one if a BSD does.
-#[cfg(not(target_os = "linux"))]
-#[allow(clippy::unnecessary_wraps)]
-fn mount_points() -> std::io::Result<Vec<PathBuf>> {
-    Ok(Vec::new())
-}
-
-/// The mount point (fifth field) of each line of `/proc/self/mountinfo`,
-/// with the kernel's octal escapes (`\040` for a space) undone. The kernel
-/// writes other bytes as they are, so a field is native path bytes, not text.
-#[cfg(target_os = "linux")]
-fn parse_mountinfo(table: &[u8]) -> Vec<PathBuf> {
-    use std::os::unix::ffi::OsStringExt as _;
-    table
-        .split(|&b| b == b'\n')
-        .filter_map(|line| line.split(|&b| b == b' ').nth(4))
-        .map(|raw| {
-            let mut bytes = Vec::with_capacity(raw.len());
-            let mut i = 0;
-            while i < raw.len() {
-                let octal =
-                    raw.get(i + 1..i + 4).filter(|d| d.iter().all(|b| (b'0'..=b'7').contains(b)));
-                match (raw[i], octal) {
-                    (b'\\', Some(d)) => {
-                        bytes.push((d[0] - b'0') * 64 + (d[1] - b'0') * 8 + (d[2] - b'0'));
-                        i += 4;
-                    }
-                    (byte, _) => {
-                        bytes.push(byte);
-                        i += 1;
-                    }
-                }
-            }
-            PathBuf::from(std::ffi::OsString::from_vec(bytes))
-        })
-        .collect()
-}
-
-/// How many names the file at `path` has.
-// Only the Windows probe can fail; the shared signature keeps the caller uniform.
-#[cfg(unix)]
-#[allow(clippy::unnecessary_wraps)]
-fn link_count(_path: &Path, meta: &fs::Metadata) -> std::io::Result<u64> {
-    use std::os::unix::fs::MetadataExt as _;
-    Ok(meta.nlink())
-}
-
-/// How many names the file at `path` has, read from a handle on the file
-/// itself: `std` exposes no stable count on Windows.
-#[cfg(windows)]
-fn link_count(path: &Path, _meta: &fs::Metadata) -> std::io::Result<u64> {
-    crate::inventory::link_count(path)
-}
-
-/// No platform probe: the count is unknown, so the file is never handed to a
-/// write-prone application.
-#[cfg(not(any(unix, windows)))]
-fn link_count(_path: &Path, _meta: &fs::Metadata) -> std::io::Result<u64> {
-    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
-}
-
-/// `{view}` is one argument of text: a path that isn't valid text would be
-/// altered on the way, so the launch is refused instead.
-fn view_args(profile: &crate::Profile, view: &Path) -> Result<Vec<String>, LibraryError> {
-    if !profile.args.iter().any(|arg| arg.contains("{view}")) {
-        return Ok(profile.args.clone());
-    }
-    let text = view.to_str().ok_or_else(|| {
-        LibraryError::InvalidInput(format!(
-            "the View's path {} isn't valid text, so it can't be passed to {}",
-            view.display(),
-            profile.name
-        ))
-    })?;
-    Ok(profile.launch_args(text))
+/// `{view}` is spliced into its argument as the OS holds the path, so a View
+/// whose path isn't valid text still launches unaltered.
+fn view_args(profile: &crate::Profile, view: &Path) -> Vec<OsString> {
+    profile.launch_args(view.as_os_str())
 }
 
 /// A View entry that no longer matches its Apply snapshot.
@@ -828,7 +590,7 @@ struct Known {
     name: &'static str,
     kind: ProfileKind,
     /// Standard install places on this operating system.
-    fixed: Vec<String>,
+    fixed: Vec<PathBuf>,
     /// The program's file name, searched for on `PATH`.
     program: &'static str,
     /// The `App Paths` registry key (Windows) and the bundle's program and
@@ -858,8 +620,8 @@ const FIXED: [&[&str]; 3] = [
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 const FIXED: [&[&str]; 3] = [&[], &[], &[]];
 
-fn strings(paths: &[&str]) -> Vec<String> {
-    paths.iter().map(|path| (*path).to_owned()).collect()
+fn paths(candidates: &[&str]) -> Vec<PathBuf> {
+    candidates.iter().map(PathBuf::from).collect()
 }
 
 fn known() -> [Known; 3] {
@@ -867,7 +629,7 @@ fn known() -> [Known; 3] {
         Known {
             name: "PixInsight",
             kind: ProfileKind::Wbpp,
-            fixed: strings(FIXED[0]),
+            fixed: paths(FIXED[0]),
             program: "PixInsight",
             registry: "PixInsight.exe",
             bundle: "PixInsight",
@@ -875,7 +637,7 @@ fn known() -> [Known; 3] {
         Known {
             name: "Siril",
             kind: ProfileKind::Siril,
-            fixed: strings(FIXED[1]),
+            fixed: paths(FIXED[1]),
             program: "siril",
             registry: "siril.exe",
             bundle: "Siril",
@@ -883,7 +645,7 @@ fn known() -> [Known; 3] {
         Known {
             name: "SETI Astro Suite Pro",
             kind: ProfileKind::Seti,
-            fixed: strings(FIXED[2]),
+            fixed: paths(FIXED[2]),
             program: "SetiAstroSuitePro",
             registry: "SetiAstroSuitePro.exe",
             bundle: "SetiAstroSuitePro",
@@ -916,8 +678,8 @@ fn detect_in(
         let path = app
             .fixed
             .iter()
-            .map(PathBuf::from)
-            .find(usable)
+            .find(|path| usable(path))
+            .cloned()
             .or_else(|| registered(app).into_iter().find(usable));
         if let Some(path) = path {
             found.push(DetectedApplication {
@@ -988,12 +750,26 @@ fn system_registered(app: &Known) -> Vec<PathBuf> {
         "kMDItemKind == 'Application' && kMDItemDisplayName == '{}'",
         app.bundle.replace('\'', "")
     );
-    let Ok(out) = std::process::Command::new("mdfind").arg(query).output() else {
+    let Ok(out) = std::process::Command::new("mdfind").arg("-0").arg(query).output() else {
         return Vec::new();
     };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|bundle| Path::new(bundle).join("Contents/MacOS").join(app.program))
+    bundle_programs(&out.stdout, app.program)
+}
+
+/// The program inside each application bundle of `mdfind -0` output: paths
+/// separated by NUL, so a bundle path that holds a newline stays one path. They
+/// come back as bytes the OS wrote; a name that isn't valid text stays the path
+/// it is rather than a lossy copy.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn bundle_programs(stdout: &[u8], program: &str) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    stdout
+        .split(|byte| *byte == 0)
+        .filter(|bundle| !bundle.is_empty())
+        .map(|bundle| {
+            Path::new(std::ffi::OsStr::from_bytes(bundle)).join("Contents/MacOS").join(program)
+        })
         .collect()
 }
 
@@ -1017,8 +793,8 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_view_path_that_is_not_text_is_refused_not_altered() {
-        use std::os::unix::ffi::OsStrExt as _;
+    fn a_view_path_that_is_not_text_reaches_the_application_unaltered() {
+        use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
         let profile = |args: &[&str]| crate::Profile {
             id: Uuid::nil(),
             name: "Siril".into(),
@@ -1032,10 +808,20 @@ mod tests {
             updated_at: String::new(),
         };
         let odd = Path::new(std::ffi::OsStr::from_bytes(b"/work/Ast\xffro/View"));
-        assert!(view_args(&profile(&["-d", "{view}"]), odd).is_err());
-        assert_eq!(view_args(&profile(&["-d", "x"]), odd).unwrap(), ["-d", "x"]);
+        // Whole argument, embedded placeholder, and two placeholders: each stays
+        // one argument with the raw bytes spliced in.
         assert_eq!(
-            view_args(&profile(&["-d", "{view}"]), Path::new("/work/View")).unwrap(),
+            view_args(&profile(&["-d", "{view}", "--in={view}/x", "{view}:{view}"]), odd),
+            [
+                OsString::from("-d"),
+                OsString::from_vec(b"/work/Ast\xffro/View".to_vec()),
+                OsString::from_vec(b"--in=/work/Ast\xffro/View/x".to_vec()),
+                OsString::from_vec(b"/work/Ast\xffro/View:/work/Ast\xffro/View".to_vec()),
+            ]
+        );
+        assert_eq!(view_args(&profile(&["-d", "x"]), odd), ["-d", "x"]);
+        assert_eq!(
+            view_args(&profile(&["-d", "{view}"]), Path::new("/work/View")),
             ["-d", "/work/View"]
         );
     }
@@ -1058,11 +844,11 @@ mod tests {
     }
 
     #[cfg(any(unix, windows))]
-    fn app(name: &'static str, program: &'static str, fixed: &[&str]) -> Known {
+    fn app(name: &'static str, program: &'static str, fixed: &[&Path]) -> Known {
         Known {
             name,
             kind: ProfileKind::Siril,
-            fixed: strings(fixed),
+            fixed: fixed.iter().map(|path| path.to_path_buf()).collect(),
             program,
             registry: "",
             bundle: "",
@@ -1075,17 +861,49 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let first = script(dir.path(), "siril-a", 0o755);
         let plain = script(dir.path(), "pi", 0o644);
-        let (first, plain) = (first.to_str().unwrap(), plain.to_str().unwrap());
+        let (first, plain) = (first.as_path(), plain.as_path());
         let found = detect_in(
             &[
                 app("PixInsight", "pi", &[plain]),
                 app("Siril", "siril", &[first]),
-                app("SETI", "seti", &["/nowhere/seti"]),
+                app("SETI", "seti", &[Path::new("/nowhere/seti")]),
             ],
             &|_| Vec::new(),
         );
         assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].executable, NativePath::from_path(Path::new(&first)));
+        assert_eq!(found[0].executable, NativePath::from_path(first));
+    }
+
+    /// A standard place whose name isn't valid text is probed as the path it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_standard_place_that_is_not_text_is_detected_unaltered() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let odd = script(dir.path(), "siril-src", 0o755);
+        let odd_name = dir.path().join(std::ffi::OsStr::from_bytes(b"Ast\xffro-siril"));
+        fs::rename(&odd, &odd_name).unwrap();
+        assert!(odd_name.to_str().is_none());
+        let found = detect_in(&[app("Siril", "siril", &[odd_name.as_path()])], &|_| Vec::new());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].executable, NativePath::from_path(&odd_name));
+    }
+
+    /// `mdfind -0` output is split on NUL: a newline inside a bundle path is part
+    /// of the name, and a name that isn't valid text is kept byte for byte.
+    #[cfg(unix)]
+    #[test]
+    fn bundle_paths_are_split_on_nul_not_on_newline() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let out = b"/Apps/Odd\nName.app\0/Apps/Ast\xffro.app\0\0";
+        assert_eq!(
+            bundle_programs(out, "siril"),
+            [
+                PathBuf::from("/Apps/Odd\nName.app/Contents/MacOS/siril"),
+                Path::new(std::ffi::OsStr::from_bytes(b"/Apps/Ast\xffro.app"))
+                    .join("Contents/MacOS/siril"),
+            ]
+        );
     }
 
     /// An install outside every standard place is found where the system
@@ -1098,7 +916,7 @@ mod tests {
         let program = script(dir.path(), "siril", 0o755);
         let path_var = std::env::join_paths([Path::new("/nowhere"), dir.path()]).unwrap();
         let on_path = |app: &Known| search_path(app.program, Some(&path_var));
-        let siril = app("Siril", "siril", &["/nowhere/siril"]);
+        let siril = app("Siril", "siril", &[Path::new("/nowhere/siril")]);
 
         let found = detect_in(std::slice::from_ref(&siril), &on_path);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -1114,7 +932,7 @@ mod tests {
     fn a_working_standard_place_skips_the_system_search() {
         let dir = tempfile::tempdir().unwrap();
         let program = script(dir.path(), "siril", 0o755);
-        let siril = app("Siril", "siril", &[program.to_str().unwrap()]);
+        let siril = app("Siril", "siril", &[program.as_path()]);
         let asked = std::cell::Cell::new(0);
         let found = detect_in(&[siril], &|_| {
             asked.set(asked.get() + 1);
@@ -1167,149 +985,5 @@ mod tests {
         expected.push(0xD800);
         expected.extend("b.exe".encode_utf16());
         assert_eq!(stripped, expected);
-    }
-
-    /// The mount table's escapes are undone, so a mount point with a space
-    /// in its name is still recognised.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_mount_table_names_each_mount_point() {
-        let table = b"22 1 8:1 / / rw - xfs /dev/sda1 rw\n\
-                      40 22 8:1 /originals /work/My\\040Project/View/lights rw - xfs /dev/sda1 rw\n";
-        assert_eq!(
-            parse_mountinfo(table),
-            [PathBuf::from("/"), PathBuf::from("/work/My Project/View/lights")]
-        );
-    }
-
-    /// A folder mounted inside the View, even a bind mount on the same drive
-    /// whose files each have one name, is refused; the same tree with no
-    /// mount, ordinary copies only, passes.
-    #[cfg(unix)]
-    #[test]
-    fn a_mounted_folder_inside_the_view_is_an_alias_and_ordinary_copies_are_not() {
-        let temp = tempfile::tempdir().unwrap();
-        let view = temp.path().join("View");
-        fs::create_dir_all(view.join("lights")).unwrap();
-        fs::write(view.join("lights/a.fits"), b"copy").unwrap();
-        let real = fs::canonicalize(&view).unwrap();
-
-        let mounted = first_alias_among(&view, &[PathBuf::from("/"), real.join("lights")]);
-        match mounted {
-            Some(Found::Mount(path)) => assert_eq!(path, view.join("lights")),
-            _ => panic!("a bind mount inside the View was not refused"),
-        }
-        let elsewhere = [PathBuf::from("/"), real, temp.path().join("Other")];
-        assert!(
-            first_alias_among(&view, &elsewhere).is_none(),
-            "the View's own mount and others pass"
-        );
-        assert!(first_alias(&view).is_none(), "ordinary copies on one drive pass");
-    }
-
-    /// The user is told to unmount a mounted folder and not to delete its
-    /// contents, which may be the originals; a link is still to be removed.
-    #[cfg(unix)]
-    #[test]
-    fn a_mounted_folder_is_refused_with_advice_to_unmount_it() {
-        let temp = tempfile::tempdir().unwrap();
-        let view = temp.path().join("View");
-        fs::create_dir_all(view.join("lights")).unwrap();
-        let real = fs::canonicalize(&view).unwrap();
-        let found = first_alias_among(&view, &[real.join("lights")]).expect("mount refused");
-
-        let message = refusal("Siril", &"unknown", &found);
-
-        assert!(
-            message.ends_with(
-                "holds a mounted folder at {}. Unmount this folder before opening the View. \
-                 Do not delete its contents."
-                    .replace("{}", &view.join("lights").display().to_string())
-                    .as_str()
-            ),
-            "{message}"
-        );
-        assert!(!message.contains("remove it"), "{message}");
-        let link = refusal("Siril", &"unknown", &Found::Alias("a link", view.join("l")));
-        assert!(link.ends_with("; remove it to open the View there"), "{link}");
-    }
-
-    /// A Windows reparse point may be a mounted drive (a junction and a
-    /// mounted folder share one mark): Open refuses it and the user is told
-    /// not to delete its contents, never to remove it.
-    #[cfg(windows)]
-    #[test]
-    fn a_windows_reparse_point_is_refused_without_deletion_advice() {
-        let temp = tempfile::tempdir().unwrap();
-        let view = temp.path().join("View");
-        let outside = temp.path().join("Originals");
-        fs::create_dir_all(&view).unwrap();
-        fs::create_dir_all(&outside).unwrap();
-        let junction = view.join("lights");
-        let status = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J", junction.to_str().unwrap(), outside.to_str().unwrap()])
-            .status()
-            .expect("mklink invocation failed");
-        assert!(status.success(), "mklink /J failed to create the test junction");
-
-        let found = first_alias(&view).expect("reparse point refused");
-        assert!(matches!(&found, Found::LinkOrMount(path) if *path == junction));
-        let message = refusal("Siril", &"unknown", &found);
-
-        assert!(
-            message.ends_with(&format!(
-                "holds a link or mounted folder at {}. It may be a mounted folder: \
-                 do not delete its contents.",
-                junction.display()
-            )),
-            "{message}"
-        );
-        assert!(!message.contains("remove"), "{message}");
-    }
-
-    /// A mount path that is not UTF-8 is read as bytes: one elsewhere lets
-    /// ordinary copies open, one under the View is still refused, and a
-    /// table that can't be read still refuses.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_mount_path_that_is_not_text_is_still_read() {
-        use std::os::unix::ffi::OsStrExt as _;
-        let temp = tempfile::tempdir().unwrap();
-        let view = temp.path().join("View");
-        fs::create_dir_all(view.join("lights")).unwrap();
-        fs::write(view.join("lights/a.fits"), b"copy").unwrap();
-        let real = fs::canonicalize(&view).unwrap();
-        let line = |mount: &[u8]| {
-            let mut l = b"40 22 8:1 /x ".to_vec();
-            l.extend_from_slice(mount);
-            l.extend_from_slice(b" rw - xfs /dev/sda1 rw\n");
-            l
-        };
-        let mut elsewhere = line(b"/");
-        elsewhere.extend(line(b"/media/caf\xe9"));
-        let table = temp.path().join("mountinfo");
-        fs::write(&table, &elsewhere).unwrap();
-
-        assert!(
-            first_alias_given(&view, mount_points_at(&table)).is_none(),
-            "an unrelated mount that is not text stopped ordinary copies"
-        );
-
-        let mut inside = real.join("lights").as_os_str().as_bytes().to_vec();
-        inside.extend_from_slice(b"/\xff");
-        fs::create_dir(view.join(std::ffi::OsStr::from_bytes(b"lights/\xff"))).unwrap();
-        elsewhere.extend(line(&inside));
-        fs::write(&table, &elsewhere).unwrap();
-        match first_alias_given(&view, mount_points_at(&table)) {
-            Some(Found::Mount(path)) => {
-                assert_eq!(path, view.join(std::ffi::OsStr::from_bytes(b"lights/\xff")));
-            }
-            _ => panic!("a mount under the View that is not text was not refused"),
-        }
-
-        assert!(matches!(
-            first_alias_given(&view, mount_points_at(&temp.path().join("missing"))),
-            Some(Found::Unproven(..))
-        ));
     }
 }

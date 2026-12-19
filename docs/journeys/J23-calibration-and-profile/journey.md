@@ -150,7 +150,7 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 ### S9 — Choose an input mode in View {#S9}
 
 - **Do:** Configure a generic application in Settings › Applications, select it in View, and inspect **Symlinks** and **Copies**.
-- **Expect:** View offers only Symlinks and Copies. When the profile's input-write behavior is unknown or write-prone, the Symlinks risk is named and Symlinks is refused; Copies is offered.
+- **Expect:** View offers only Symlinks and Copies. The profile's input-write behavior, known or not, refuses neither mode: the chosen application opens the originals directly (PREP-AC-11).
 - **Expect (negative):** PlateVault does not silently change the mode or offer a third mode.
 - **Trace:** PREP-FR-01, PREP-FR-02, PREP-FR-04, PREP-AC-11 · D-W81, D-W83, D-W100
 
@@ -175,7 +175,7 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 - SC3: The reassignment appears as a pending Project change, and the existing View does not change before Apply (S7).
 - SC4: Dated versions are shown with no Latest label or Update notice, and the 148-day-old dark has `Old · 148 d` while flats have no badge (S7a).
 - SC5: Hiding a master pinned on the Project is refused with the Project named; hiding and restoring an unused master changes no file bytes (S7b, S7c).
-- SC6: Siril and the input mode are chosen in View; an unknown or write-prone profile cannot use Symlinks without a refusal and explicit mode choice (S8, S9).
+- SC6: Siril and the input mode are chosen in View; any profile can use Symlinks, whatever its input-write behavior (S8, S9; owner ruling, 2026-12-18).
 - SC7: Apply patches all 20 corrected 24 Sep FITS lights with `OBJECT = 'NGC 7000'`. PlateVault's FITS reader returns that object value from every patched copy, and all 20 original digests remain unchanged (S10, S11).
 - SC8: Apply patches all 56 corrected 28 Sep FITS lights with the RedCat rig values from J19/P2 and J15/S3. PlateVault's reader returns `TELESCOP = 'RedCat 51'`, `INSTRUME = 'ZWO ASI2600MM Pro'` and `FOCALLEN = 250 mm` from every patched copy. Where a source frame contains `FOCAL`, the patched value is 250 mm; where it contains `FLENGTH`, the patched value is 0.25 m. All 56 original digests remain unchanged (S10, S11).
 - SC9: Importing a closer dark lists exactly the four sessions it outranks under an unticked **Better for: …** choice. While unticked, it changes no pin, adds no pending change, and shows **Better match available** only on those sessions' darks rows (S7d).
@@ -189,7 +189,7 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 - G4: (dissolved 2026-10-12): answered by Round 6 "Calibration Off"; S7a now asserts that with **Auto-assign** off the 3 compatible masters read Suggested, none is assigned, and only an accepted one becomes a handoff input.
 - G5: (dissolved 2026-10-12): answered by Round 6 "Rename runs and Projects"; S7 now asserts that the run starts auto-named `NGC 7000 RedCat` and is renamed `24 Sep flat check` on the run header.
 - G6: (dissolved 2026-10-15): D-W101 matches calibration at ingestion and makes the Project's Calibrate step a read-only check, so no Calibrate row offers `Stack from <session>`. Raw sets wait as calibration processes in the Calibration library, which J36 stacks.
-- G7: (dissolved 2026-10-15): PREP-AC-11 (D-W81, D-W83) answers it: for a profile whose input-write behavior is unknown or write-prone, Symlinks is refused with the input-write risk named, and Copies is offered without a silent mode change. S9 asserts that refusal for a generic application.
+- G7: (dissolved 2026-10-15): PREP-AC-11 (D-W81, D-W83) answers it: amended by the owner ruling of 2026-12-18: no input-write behavior refuses Symlinks, and the chosen application opens the originals directly. S9 asserts no refusal for a generic application.
 - G8: Rests on provisional F4 items pending owner confirmation in PR #1804: D-W106's Hide refusal for a master an open Project uses through its sessions (S7b, SC5), and D-W102's flat ranking (P2, S3). Changes to either decision may change those steps.
 - G9: (dissolved 2026-10-17): PREP-FR-20 and provisional D-W123 map Target and rig corrections to FITS header keywords, and S10, S11 and SC8 read back those values.
 - G10: Open owner question (D-W123), partly answered on 2026-10-19 by the owner's answer in astro-plan-rzbzu.1: every present alias card of a corrected field is overwritten (`FOCAL` in millimetres, `FLENGTH` in metres) and none is added. Present `HIERARCH TELESCOPE` and `HIERARCH INSTRUMENT` cards are patched. A corrected XISF input is patched too. A value FITS cannot hold is refused at entry and again in the backend. Originals are never edited; only the copy's header changes. Apply reports only that "N corrected values written to patched copies". Still open: how Apply handles a corrected input in another non-FITS format that has no profile route (PREP-FR-20). Readiness stays blocked until the owner answers it.

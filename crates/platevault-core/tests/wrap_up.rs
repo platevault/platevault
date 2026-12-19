@@ -3356,6 +3356,7 @@ async fn a_repointed_kept_view_opens_and_a_link_replaced_since_does_not() {
                     capability: Capability::Input,
                     evidence: "opens View/ read-only".into(),
                 }],
+                ..CapabilityEvidence::default()
             },
         })
         .await
@@ -3429,6 +3430,7 @@ async fn clean_up_waits_until_a_pending_open_has_started_its_process() {
                     capability: Capability::Input,
                     evidence: "opens View/ read-only".into(),
                 }],
+                ..CapabilityEvidence::default()
             },
         })
         .await
@@ -3503,6 +3505,7 @@ async fn a_repointed_link_is_checked_against_the_archive_record_not_the_apply_di
                     capability: Capability::Input,
                     evidence: "opens View/ read-only".into(),
                 }],
+                ..CapabilityEvidence::default()
             },
         })
         .await
