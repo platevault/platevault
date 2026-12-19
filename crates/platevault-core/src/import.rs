@@ -1379,10 +1379,8 @@ impl Library {
         id: Uuid,
         expected_revision: u64,
         change: impl FnOnce(&mut ImportRecord, &decision::Token) -> Result<(), LibraryError>,
-    ) -> Result<
-        (ImportRecord, persistence_library::ImportBefore, decision::Inputs),
-        LibraryError,
-    > {
+    ) -> Result<(ImportRecord, persistence_library::ImportBefore, decision::Inputs), LibraryError>
+    {
         let mut record = self.preview_record(id, expected_revision).await?;
         let token = self.token_or_conflict(&mut record).await?;
         // Every decision held binds before the change, so the change's

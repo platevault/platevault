@@ -863,6 +863,12 @@ pub async fn disown(conn: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
+/// [`disown`], then commit and answer `value`: the end of every `write_txn!`.
+pub async fn disown_and_commit<T>(mut txn: crate::WriteTxn<'_>, value: T) -> Result<T> {
+    disown(txn.conn()).await?;
+    txn.commit_with(value).await
+}
+
 /// Opening the catalog turns every Running import Interrupted: no worker of
 /// this process runs it yet, so its owner is gone. Its holds stay, and
 /// Retry resumes it. A stray worker ownership is cleared.

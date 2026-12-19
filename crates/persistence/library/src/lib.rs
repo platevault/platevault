@@ -270,8 +270,7 @@ macro_rules! write_txn {
         let value = $body;
         // An import worker's ownership of its held sessions lasts one
         // transaction (`session_hold_owner`); it never outlives the commit.
-        $crate::import::disown(txn.conn()).await?;
-        txn.commit_with(value).await?
+        $crate::import::disown_and_commit(txn, value).await?
     }};
 }
 
