@@ -12,12 +12,14 @@ use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
 use uuid::Uuid;
 
-use super::project_inputs::read_desired;
+use super::project_inputs::read_desired_for_display;
 use super::{parse_uuid, read_availability, Catalog, Result};
 
 impl Catalog {
-    /// Project `id`'s intent and every copy it holds, read in one snapshot, so
-    /// the held copies are exactly the copies `desired.captures` names.
+    /// Project `id`'s intent and every copy its page lists, read in one
+    /// snapshot, so the held copies are exactly the copies `desired.captures`
+    /// names. A display read: an open Project's Trashed copies are left out
+    /// of both, though it still holds them.
     ///
     /// # Errors
     /// `NotFound` for an unknown Project; `PersistenceFailure` for a corrupt
@@ -28,10 +30,10 @@ impl Catalog {
     ) -> Result<(ProjectDesired, Vec<HeldFrame>)> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        let desired = read_desired(&mut snapshot, id).await?;
+        let desired = read_desired_for_display(&mut snapshot, id).await?;
         #[cfg(feature = "test-counters")]
         pause::between_reads(id).await;
-        let held = read_held_frames(&mut snapshot, id).await?;
+        let held = read_held_frames_for_display(&mut snapshot, id).await?;
         snapshot.rollback().await?;
         Ok((desired, held))
     }
@@ -112,11 +114,10 @@ pub async fn hidden_trashed_copies(
 }
 
 /// Every copy Project `id` holds in the caller's snapshot, in capture then
-/// asset order. A copy that reads Retired is `Unresolved` and one that reads
-/// Trashed is `Trashed` (LIB-FR-18); any other
+/// asset order, hidden or not. A copy that reads Retired is `Unresolved` and
+/// one that reads Trashed is `Trashed` (LIB-FR-18); any other
 /// availability (offline, missing and so on) is a live copy that is only
-/// unreachable. An open Project lists no Trashed copy
-/// ([`hidden_trashed_copies`]).
+/// unreachable. The page reads [`read_held_frames_for_display`].
 ///
 /// # Errors
 /// `PersistenceFailure` when the catalog cannot be read or holds a stored
@@ -132,7 +133,6 @@ pub async fn read_held_frames(conn: &mut SqliteConnection, id: Uuid) -> Result<V
     .bind(id.to_string())
     .fetch_all(&mut *conn)
     .await?;
-    let hidden = hidden_trashed_copies(conn, id).await?;
     let mut frames = Vec::with_capacity(rows.len());
     for row in &rows {
         let asset_id = parse_uuid(&row.try_get::<String, _>("asset_id")?)?;
@@ -142,14 +142,27 @@ pub async fn read_held_frames(conn: &mut SqliteConnection, id: Uuid) -> Result<V
             Availability::Trashed => HeldFrameState::Trashed,
             _ => HeldFrameState::Resolved,
         };
-        if hidden.contains(&asset_id) {
-            continue;
-        }
         frames.push(HeldFrame {
             capture_key: parse_uuid(&row.try_get::<String, _>("capture_key")?)?,
             asset_id,
             state,
         });
     }
+    Ok(frames)
+}
+
+/// [`read_held_frames`] as the open Project's page lists them: without the
+/// Trashed copies [`hidden_trashed_copies`] names (PRJ-AC-17). A display
+/// rule only; membership reads use [`read_held_frames`].
+///
+/// # Errors
+/// As [`read_held_frames`].
+pub async fn read_held_frames_for_display(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+) -> Result<Vec<HeldFrame>> {
+    let hidden = hidden_trashed_copies(conn, id).await?;
+    let mut frames = read_held_frames(conn, id).await?;
+    frames.retain(|frame| !hidden.contains(&frame.asset_id));
     Ok(frames)
 }

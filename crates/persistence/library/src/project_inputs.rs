@@ -121,7 +121,7 @@ impl Catalog {
             let next = begin_edit(conn, id, expected).await?;
             add_members(conn, id, groups, adds).await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -148,7 +148,7 @@ impl Catalog {
             }
             drop_empty_framing_groups(conn, id).await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -174,7 +174,7 @@ impl Catalog {
             move_sessions(conn, id, sessions, group_id).await?;
             drop_empty_framing_groups(conn, id).await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -199,7 +199,7 @@ impl Catalog {
             move_sessions(conn, id, sessions, group.id).await?;
             drop_empty_framing_groups(conn, id).await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -241,7 +241,7 @@ impl Catalog {
                 .execute(&mut *conn)
                 .await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -264,7 +264,7 @@ impl Catalog {
             require_group(conn, id, group_id).await?;
             rename(conn, id, group_id, name).await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -301,7 +301,7 @@ impl Catalog {
                 rename(conn, id, group_id, name).await?;
             }
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -342,7 +342,7 @@ impl Catalog {
                 write_inclusion(conn, id, *key, CaptureInclusion::chosen(choice, quality)).await?;
             }
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -394,7 +394,7 @@ impl Catalog {
             .execute(&mut *conn)
             .await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -438,7 +438,7 @@ impl Catalog {
             }
             restore_basis(conn, &desired, &applied).await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -487,7 +487,7 @@ impl Catalog {
             }
             discard_one(conn, &desired, &applied, change).await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -1391,7 +1391,9 @@ async fn carry_into(
 
 // ── Reads ────────────────────────────────────────────────────────────────────
 
-/// The desired state of Project `id` in the caller's snapshot.
+/// The desired state of Project `id` in the caller's snapshot, with every held
+/// copy: the membership reconciliation, Discard and Apply read. The page reads
+/// [`read_desired_for_display`].
 ///
 /// # Errors
 /// `NotFound` for an unknown Project; `PersistenceFailure` for a corrupt
@@ -1478,13 +1480,6 @@ pub async fn read_desired(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
             }
         }
     }
-    let hidden = hidden_trashed_copies(conn, id).await?;
-    let captures = read_captures(conn, id)
-        .await?
-        .into_values()
-        .flatten()
-        .filter_map(|capture| without_hidden(capture, &hidden))
-        .collect();
     Ok(ProjectDesired {
         project_id: id,
         revision: revision(row.try_get("revision")?)?,
@@ -1492,8 +1487,29 @@ pub async fn read_desired(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
         settings,
         groups,
         sessions,
-        captures,
+        captures: read_captures(conn, id).await?.into_values().flatten().collect(),
     })
+}
+
+/// [`read_desired`] as the open Project's page shows it: without the Trashed
+/// copies [`hidden_trashed_copies`] names (PRJ-AC-17). A display rule only.
+/// Never feed this to reconciliation, Discard, `restore_basis`, `Carried::of`
+/// or Apply: a hidden copy is still held, and dropping it from membership
+/// would change what Discard restores.
+///
+/// # Errors
+/// As [`read_desired`].
+pub async fn read_desired_for_display(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+) -> Result<ProjectDesired> {
+    let mut desired = read_desired(conn, id).await?;
+    let hidden = hidden_trashed_copies(conn, id).await?;
+    desired.captures = std::mem::take(&mut desired.captures)
+        .into_iter()
+        .filter_map(|capture| without_hidden(capture, &hidden))
+        .collect();
+    Ok(desired)
 }
 
 /// `capture` without the copies in `hidden`; `None` when that leaves it none,
