@@ -105,11 +105,13 @@ INSERT OR IGNORE INTO import_transfers (storage_op_id, op_id)
 
 -- The library sessions a started import holds (spec 071, astro_plan-c3vln):
 -- each repin receiver Start froze, and each session its landed lights form,
--- recorded in the transaction that makes the session visible. One holder per
--- session. Released when the import settles.
+-- recorded in the transaction that makes the session visible. A hold is a
+-- job's, one row per (session, job): two jobs whose lights land in one
+-- session each hold it, and it is free only once the last of them settles.
 CREATE TABLE IF NOT EXISTS session_holds (
-    session_id TEXT PRIMARY KEY NOT NULL,
-    op_id TEXT NOT NULL REFERENCES import_operations (id)
+    session_id TEXT NOT NULL,
+    op_id TEXT NOT NULL REFERENCES import_operations (id),
+    PRIMARY KEY (session_id, op_id)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS session_holds_op ON session_holds (op_id);
 
@@ -127,10 +129,10 @@ BEGIN
 END;
 
 -- Every table holding a decision a frozen import applies refuses a write on a
--- held session unless the holding import's worker makes it: calibration
--- kinds (pins, suggestions, Nos, defaults), associations (Target and rig),
--- the recorded camera and the recorded rig version. Names and notes are not
--- decisions and are not held.
+-- held session unless no other job holds it and the transaction is the worker
+-- of the job that does: calibration kinds (pins, suggestions, Nos, defaults),
+-- associations (Target and rig), the recorded camera and the recorded rig
+-- version. Names and notes are not decisions and are not held.
 CREATE TRIGGER IF NOT EXISTS session_calibration_kinds_held_insert
 BEFORE INSERT ON session_calibration_kinds
 WHEN EXISTS (SELECT 1 FROM session_holds h WHERE h.session_id = NEW.session_id

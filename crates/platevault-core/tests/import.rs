@@ -7241,7 +7241,7 @@ async fn redteam_control_a_scan_without_a_hold_matches_new_sessions() {
 /// An Interrupted job whose source never returns holds its receiver for
 /// good: it can't be dismissed, and nothing else releases the hold.
 #[tokio::test]
-#[ignore = "r12 open question: Dismiss refuses an interrupted import (owner's answer 2026-11-02); a give-up needs a ruling"]
+#[ignore = "F2, follow-up astro_plan-tb94w: Dismiss refuses an interrupted import (owner's rule 2026-11-02); release needs an explicit abandon operation"]
 async fn redteam_an_interrupted_job_whose_source_is_gone_can_release_its_holds() {
     let fixture = Fixture::new().await;
     let library = &fixture.library;
@@ -7308,4 +7308,152 @@ async fn redteam_control_a_scanned_session_gets_its_target_suggestion() {
     index_captures(&fixture).await;
     let rows = target_rows(&fixture).await;
     assert_eq!(rows, [(AssociationState::Unresolved, None)], "{rows:?}");
+}
+
+// ── r13: a hold belongs to a job ───────────────────────────────────────────────────
+//
+// The r12 review's three repros, each red on d53290ec4.
+
+/// A trash whose `nth` move takes `volume` offline right after it.
+fn trash_dropping(fixture: &Fixture, bin: &str, volume: &Path, nth: usize) -> Arc<FakeTrash> {
+    let mut trash = FakeTrash::new(&fixture.temp.path().join(bin));
+    let (volume, unmounted) = (volume.to_path_buf(), volume.with_extension("unmounted"));
+    let moves = std::sync::atomic::AtomicUsize::new(0);
+    trash.after_move = Some(Box::new(move |_| {
+        if moves.fetch_add(1, Ordering::SeqCst) + 1 == nth {
+            fs::rename(&volume, &unmounted).unwrap();
+        }
+    }));
+    Arc::new(trash)
+}
+
+/// Repro 1: two jobs whose lights land in one library session each hold it.
+/// Settling one leaves the other's hold: a user decision is a Conflict until
+/// the last holder settles.
+#[tokio::test]
+async fn a_session_two_jobs_landed_in_stays_held_until_the_last_settles() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let second_card = fixture.temp.path().join("share").join("card2");
+    fs::create_dir_all(&second_card).unwrap();
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    light(&second_card.join("ha_002.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:05:00");
+    let a = fixture.preview().await;
+    let b = preview_of(&fixture, &second_card).await;
+    let a = library.start_import(a.id, a.revision, ImportMode::Move).await.unwrap();
+    let b = library.start_import(b.id, b.revision, ImportMode::Move).await.unwrap();
+    // B lands, then its destination drops before indexing: Interrupted.
+    let b_trash = trash_dropping(&fixture, "bin-b", &fixture.captures, 1);
+    let b = library.run_import(b.id, as_dyn(&b_trash)).await.unwrap();
+    assert_eq!(b.state, ImportState::Interrupted, "premise: B landed, not indexed");
+    fs::rename(fixture.captures.with_extension("unmounted"), &fixture.captures).unwrap();
+
+    // A's scan indexes both landed lights into one session, and A settles.
+    let a = library.run_import(a.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(a.state, ImportState::Settled);
+    let sessions = light_sessions(&fixture).await;
+    assert_eq!((sessions.len(), sessions[0].asset_ids.len()), (1, 2), "premise: one session");
+    let (session_id, calibration) = session_flat(&fixture).await;
+    let at = [(session_id, calibration.generation)];
+    let refused = library.catalog().decline_calibration(&at, InputKind::Flat).await.map(drop);
+    assert!(matches!(refused, Err(LibraryError::Conflict { .. })), "B still holds: {refused:?}");
+
+    let b = library.run_import(b.id, as_dyn(&b_trash)).await.unwrap();
+    assert_eq!(b.state, ImportState::Settled);
+    let (_, after) = session_flat(&fixture).await;
+    let at = [(session_id, after.generation)];
+    let declined = library.catalog().decline_calibration(&at, InputKind::Flat).await;
+    assert!(declined.is_ok(), "released once the last holder settled: {declined:?}");
+}
+
+/// Repro 2: an ordinary Accept of a library raw set that gained a flat after
+/// Start is not confirmed: the set holds files the review never showed. The
+/// drift is recorded unapplied.
+#[tokio::test]
+async fn an_accept_never_confirms_a_raw_set_that_gained_a_flat_after_start() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+    index_captures(&fixture).await;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let shown = suggested_flat(&preview.sessions[0]);
+    let f1 = shown.input_id.expect("premise: a library raw set");
+    let accept = Some(ImportCalibrationChoice::Accept);
+    let accepted = library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            seq,
+            InputKind::Flat,
+            accept,
+            Some(&shown),
+        )
+        .await
+        .unwrap();
+    let started =
+        library.start_import(accepted.id, accepted.revision, ImportMode::Copy).await.unwrap();
+    // A second flat of the same night joins F1 after Start.
+    flat(&fixture.captures.join("flats/F1_002.fits"), "Ha", "2026-04-09T21:00:05");
+    index_captures(&fixture).await;
+    let set = library.catalog().session(f1).await.unwrap();
+    assert_eq!(set.assets.len(), 2, "premise: F1 gained the flat and kept its id");
+
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    let (_, calibration) = session_flat(&fixture).await;
+    assert!(
+        !matches!(calibration.flat, PinState::Pinned { origin: PinOrigin::Confirmed, .. }),
+        "F1 now holds a flat the review never showed: {:?}",
+        calibration.flat
+    );
+    let kind = ImportDecisionKind::Calibration { input: InputKind::Flat };
+    assert_eq!(unapplied(&fixture, done.id, "ha_001.fits").await, [kind]);
+}
+
+/// Repro 3: the incoming flat is indexed on the first pass while the lights'
+/// destination is offline; Retry still confirms the Accept of the raw set it
+/// formed, because the job's frozen decisions resolve from all its items.
+#[tokio::test]
+async fn retry_applies_an_accept_of_a_raw_set_indexed_on_an_earlier_pass() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    flat(&fixture.card.join("flat_Ha_001.fits"), "Ha", "2026-04-09T21:00:00");
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let session = preview.sessions.iter().find(|s| !s.calibration.is_empty()).unwrap();
+    let seq = session.items[0];
+    let shown = suggested_flat(session);
+    assert!(shown.input_id.is_none(), "premise: the import's own raw set");
+    let accept = Some(ImportCalibrationChoice::Accept);
+    let accepted = library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            seq,
+            InputKind::Flat,
+            accept,
+            Some(&shown),
+        )
+        .await
+        .unwrap();
+    let started =
+        library.start_import(accepted.id, accepted.revision, ImportMode::Move).await.unwrap();
+    let trash = trash_dropping(&fixture, "bin-r3", &fixture.captures, 2);
+    let interrupted = library.run_import(started.id, as_dyn(&trash)).await.unwrap();
+    assert_eq!(interrupted.state, ImportState::Interrupted, "premise: the light waits");
+    assert!(item(&interrupted, "flat_Ha_001.fits").indexed, "premise: the flat is indexed");
+    assert!(!item(&interrupted, "ha_001.fits").indexed, "premise: the light is not");
+    fs::rename(fixture.captures.with_extension("unmounted"), &fixture.captures).unwrap();
+
+    let done = library.run_import(started.id, as_dyn(&trash)).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    let (_, calibration) = session_flat(&fixture).await;
+    assert!(
+        matches!(calibration.flat, PinState::Pinned { .. }),
+        "the accepted raw set is pinned: {:?}",
+        calibration.flat
+    );
+    assert_eq!(unapplied(&fixture, done.id, "ha_001.fits").await, []);
 }

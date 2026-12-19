@@ -476,51 +476,64 @@ impl Library {
 
     /// Apply what the user answered in review on the sessions the import's
     /// indexed copies formed or rejoined, after matching ran: Accept confirms
-    /// a kind's suggestion only while it is the input review showed, No
+    /// a kind's suggestion only while it is the input review showed, holding
+    /// the files review showed, No
     /// declines it, Later leaves it waiting in "Needs calibration"; each
     /// ticked session is reassigned to the raw set the import's calibration
     /// frames formed, only while its kind is as the user reviewed it. A kind
     /// already settled by matching, a suggestion that changed, or a session
     /// changed since review is left as it is: import never fails on
-    /// calibration.
+    /// calibration. `indexed` are the items to apply; `assets` maps every
+    /// indexed item of the job to its frame, so a decision replayed on Retry
+    /// resolves its frozen inputs from all the job's items, never from the
+    /// subset still pending.
     // shortcut: sequential steps over one landed import; split when another step joins.
     #[allow(clippy::cognitive_complexity)]
     pub(super) async fn apply_import_calibration(
         &self,
         op: Uuid,
         indexed: &[(&ImportItemRecord, Uuid)],
+        assets: &HashMap<u32, Uuid>,
         reviewed: &HashMap<Uuid, BTreeSet<Uuid>>,
     ) -> Result<Vec<(u32, ImportDecisionKind)>, LibraryError> {
-        let assets: HashMap<u32, Uuid> =
-            indexed.iter().map(|(record, asset_id)| (record.item.seq, *asset_id)).collect();
         let mut unapplied = Vec::new();
         // Each choice, per session as the review showed it: its frozen
-        // members, and the items that answered it there.
-        let mut by_choice: Vec<(&BTreeSet<Uuid>, ImportKindChoice, Vec<u32>)> = Vec::new();
+        // members, the first item that answered it (its frozen inputs), and
+        // the items that answered it there.
+        let mut by_choice: Vec<(&BTreeSet<Uuid>, ImportKindChoice, &ImportItemRecord, Vec<u32>)> =
+            Vec::new();
         for (record, asset_id) in indexed {
             let Some(members) = reviewed.get(asset_id) else { continue };
             for choice in &record.item.calibration_choice {
                 match by_choice
                     .iter_mut()
-                    .find(|(held, known, _)| *held == members && known == choice)
+                    .find(|(held, known, _, _)| *held == members && known == choice)
                 {
-                    Some((_, _, seqs)) => seqs.push(record.item.seq),
-                    None => by_choice.push((members, choice.clone(), vec![record.item.seq])),
+                    Some((_, _, _, seqs)) => seqs.push(record.item.seq),
+                    None => {
+                        by_choice.push((members, choice.clone(), record, vec![record.item.seq]));
+                    }
                 }
             }
         }
-        for (members, choice, seqs) in by_choice {
+        for (members, choice, lead, seqs) in by_choice {
             let reviewed_input = match (&choice.choice, &choice.reviewed) {
                 (ImportCalibrationChoice::Accept, Some(input)) => {
-                    self.reviewed_input(input, &assets).await?
+                    self.reviewed_input(input, lead, assets).await?
                 }
                 _ => None,
             };
-            let write = SessionWrite::Frozen { op, members };
+            let write = match &reviewed_input {
+                Some((input, files)) => {
+                    SessionWrite::FrozenPin { op, members, input: *input, files: files.as_ref() }
+                }
+                None => SessionWrite::Frozen { op, members },
+            };
             let held = self.catalog().sessions_holding(members).await?;
             let outcome = match held.as_slice() {
                 [session] => {
-                    self.apply_choice(session.session_id, &choice, reviewed_input, write).await
+                    self.apply_choice(session.session_id, &choice, reviewed_input.as_ref(), write)
+                        .await
                 }
                 _ => Ok(false),
             };
@@ -561,23 +574,25 @@ impl Library {
     }
 
     /// One calibration choice on the one session holding exactly the
-    /// members the review showed (the guard checks them in the write).
-    /// Whether the session now holds the choice: a kind matching settled
-    /// otherwise since review (another suggestion, a pin) is not applied.
+    /// members the review showed (the guard checks them, and an Accept's
+    /// input and its files, in the write). Whether the session now holds
+    /// the choice: a kind matching settled otherwise since review (another
+    /// suggestion, a pin, a raw set holding other files) is not applied.
     async fn apply_choice(
         &self,
         session_id: Uuid,
         choice: &ImportKindChoice,
-        reviewed: Option<Uuid>,
+        reviewed: Option<&(Uuid, Option<BTreeSet<Uuid>>)>,
         write: SessionWrite<'_>,
     ) -> Result<bool, LibraryError> {
         let status =
             self.catalog().session_calibration(session_id, InventoryProbe::default()).await?;
         let current = status.calibration.kind(choice.kind);
         let generation = status.calibration.generation;
+        let reviewed_id = reviewed.map(|(input, _)| *input);
         match (choice.choice, current) {
             (ImportCalibrationChoice::Accept, PinState::Suggested { target, .. })
-                if reviewed == Some(target.input.id()) =>
+                if reviewed_id == Some(target.input.id()) =>
             {
                 self.catalog()
                     .confirm_calibration_as(
@@ -591,7 +606,22 @@ impl Library {
                 Ok(true)
             }
             (ImportCalibrationChoice::Accept, PinState::Pinned { target, .. }) => {
-                Ok(reviewed == Some(target.input.id()))
+                let Some((input, files)) = reviewed else { return Ok(false) };
+                if *input != target.input.id() {
+                    return Ok(false);
+                }
+                // Pinned by matching: applied only while the raw set holds
+                // the files review showed.
+                let Some(files) = files else { return Ok(true) };
+                let now: BTreeSet<Uuid> = self
+                    .catalog()
+                    .session(*input)
+                    .await?
+                    .assets
+                    .iter()
+                    .map(|asset| asset.id)
+                    .collect();
+                Ok(now == *files)
             }
             (ImportCalibrationChoice::No, PinState::Unresolved | PinState::Suggested { .. }) => {
                 self.catalog()
@@ -645,7 +675,12 @@ impl Library {
         }
         self.catalog()
             .reassign_calibration_as(
-                SessionWrite::FrozenPin { op, members: &frozen.members, input: set, files },
+                SessionWrite::FrozenPin {
+                    op,
+                    members: &frozen.members,
+                    input: set,
+                    files: Some(files),
+                },
                 opt.session_id,
                 kind,
                 input,
@@ -658,22 +693,29 @@ impl Library {
             .map(drop)
     }
 
-    /// The id of the input review showed: a library input's own, or that of
-    /// the raw set the import's indexed items formed. `None` when the items
-    /// formed none.
+    /// The input review showed, with the files a raw set held then: a
+    /// library raw set as Start froze it on `lead`, a library master (no
+    /// files), or the raw set the import's items formed, holding exactly
+    /// their frames. `None` when those items are not all indexed or formed
+    /// no raw set.
     async fn reviewed_input(
         &self,
         input: &ImportCalibrationInput,
+        lead: &ImportItemRecord,
         assets: &HashMap<u32, Uuid>,
-    ) -> Result<Option<Uuid>, LibraryError> {
+    ) -> Result<Option<(Uuid, Option<BTreeSet<Uuid>>)>, LibraryError> {
         if let Some(id) = input.input_id {
-            return Ok(Some(id));
+            let files = lead
+                .frozen
+                .iter()
+                .find(|frozen| frozen.session_id == id)
+                .map(|frozen| frozen.members.clone());
+            return Ok(Some((id, files)));
         }
-        let held: BTreeSet<Uuid> =
-            input.items.iter().filter_map(|seq| assets.get(seq).copied()).collect();
-        if held.is_empty() {
-            return Ok(None);
-        }
-        Ok(self.catalog().input_holding(&Rules, &held).await?.map(|(found, _)| found.id()))
+        let held: Option<BTreeSet<Uuid>> =
+            input.items.iter().map(|seq| assets.get(seq).copied()).collect();
+        let Some(held) = held.filter(|held| !held.is_empty()) else { return Ok(None) };
+        let found = self.catalog().input_holding(&Rules, &held).await?;
+        Ok(found.map(|(found, _)| (found.id(), Some(held))))
     }
 }

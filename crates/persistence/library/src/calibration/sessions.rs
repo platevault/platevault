@@ -528,6 +528,14 @@ impl Catalog {
                     kind.as_str()
                 )));
             };
+            // A frozen Accept confirms only the input its review showed.
+            if write.input().is_some_and(|input| input != target.input.id()) {
+                return Err(LibraryError::Conflict {
+                    id: session_id,
+                    current: calibration.generation,
+                    successors: Vec::new(),
+                });
+            }
             self.require_current_master(conn, &target.input, revision).await?;
             let state = PinState::Pinned { target: target.clone(), origin: PinOrigin::Confirmed };
             write_kind_as(conn, session_id, kind, &state, &now()?, "user").await?;
@@ -677,6 +685,13 @@ impl Catalog {
         }
         let reassigned = write_txn!(self, |conn| {
             require_generation(conn, session_id, expected, write).await?;
+            if write.input().is_some_and(|reviewed| reviewed != input.id()) {
+                return Err(LibraryError::Conflict {
+                    id: input.id(),
+                    current: input.revision(),
+                    successors: Vec::new(),
+                });
+            }
             self.require_current_master(conn, &input, revision).await?;
             let offer =
                 reassigned(conn, rules, session_id, kind, input, &digests, &checked).await?;

@@ -632,9 +632,11 @@ pub struct ImportItemRecord {
     /// did not see.
     #[serde(default)]
     pub shown: Option<DecisionBinding>,
-    /// Each library session a repin opt-in of this item reaches, as Start
-    /// froze it: the members and calibration generation the review showed.
-    /// Execution writes the repin only to that session as frozen.
+    /// Each library session a repin opt-in of this item reaches, and each
+    /// library raw set an Accept of this item reviewed, as Start froze it:
+    /// the members (and a receiver's calibration generation) the review
+    /// showed. Execution writes the repin or the confirmation only while the
+    /// session and the raw set are as frozen.
     #[serde(default)]
     pub frozen: Vec<FrozenSession>,
     /// Each decision execution did not apply because its library session

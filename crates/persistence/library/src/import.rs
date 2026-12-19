@@ -14,12 +14,12 @@ use std::collections::{BTreeSet, HashMap};
 use platevault_model::{
     camera_choice_state, camera_question, CameraChoiceState, CaptureMetadata, DecisionBinding,
     EntryEvidence, ExpectedSession, FileIdentity, FramingMargins, FrozenSession, ImportBlock,
-    ImportCameraQuestion, ImportChoice, ImportDecision, ImportDecisionKind, ImportDraft,
-    ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportKindChoice, ImportMode,
-    ImportRecord, ImportRepinOptIn, ImportRig, ImportRoot, ImportState, ImportTargetChoice,
-    IssueKind, ItemReason, LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
-    ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SplitLimits,
-    StorageRef, UnknownFilter,
+    ImportCalibrationChoice, ImportCameraQuestion, ImportChoice, ImportDecision,
+    ImportDecisionKind, ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase,
+    ImportItemRecord, ImportKindChoice, ImportMode, ImportRecord, ImportRepinOptIn, ImportRig,
+    ImportRoot, ImportState, ImportTargetChoice, IssueKind, ItemReason, LibraryError, LocationRole,
+    NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, ReasonCode, Revision,
+    SavedSource, SettleObservation, SplitLimits, StorageRef, UnknownFilter,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -592,17 +592,36 @@ pub enum SessionWrite<'a> {
     /// session with exactly these members, the ones the review showed. The
     /// write's transaction owns `op`'s held sessions ([`own`]).
     Frozen { op: Uuid, members: &'a BTreeSet<Uuid> },
-    /// [`Self::Frozen`] pinning raw set `input`: it must hold exactly the
-    /// calibration `files` the review showed, in the same transaction.
-    FrozenPin { op: Uuid, members: &'a BTreeSet<Uuid>, input: Uuid, files: &'a BTreeSet<Uuid> },
+    /// [`Self::Frozen`] confirming or pinning input `input`: the write
+    /// reaches only that input, and a raw set must hold exactly the
+    /// calibration `files` the review showed, checked in the same
+    /// transaction. `files` is `None` for a master, which has no members.
+    FrozenPin {
+        op: Uuid,
+        members: &'a BTreeSet<Uuid>,
+        input: Uuid,
+        files: Option<&'a BTreeSet<Uuid>>,
+    },
+}
+
+impl SessionWrite<'_> {
+    /// The input a frozen write may confirm or pin, if it names one.
+    #[must_use]
+    pub const fn input(&self) -> Option<Uuid> {
+        match self {
+            Self::FrozenPin { input, .. } => Some(*input),
+            Self::User | Self::Frozen { .. } => None,
+        }
+    }
 }
 
 /// The guard a write of a library session's decisions passes, in the write's
-/// transaction: `Conflict`, changing nothing, when a `User` write reaches a
-/// session an import holds (`session_holds`), or when a `Frozen` write's
-/// session no longer has exactly the frozen members. The storage triggers
-/// on every decision table refuse the same writes on their own; this names
-/// the session in the `Conflict`.
+/// transaction. One rule for every writer: the write is refused (`Conflict`,
+/// changing nothing) while any job other than the writer holds the session
+/// (`session_holds`, one row per holding job), and a frozen write also when
+/// the session or its input no longer is what the review showed. The
+/// storage triggers on every decision table refuse the same writes on their
+/// own; this names the session in the `Conflict`.
 pub async fn guard_session_write(
     conn: &mut SqliteConnection,
     session_id: Uuid,
@@ -626,39 +645,42 @@ pub async fn guard_session_write(
             own(conn, op).await?;
         }
         SessionWrite::FrozenPin { op, members, input, files } => {
-            if live_members(conn, session_id).await? != *members
-                || live_members(conn, input).await? != *files
-            {
+            if live_members(conn, session_id).await? != *members {
                 return Err(refused());
+            }
+            if let Some(files) = files {
+                if live_members(conn, input).await? != *files {
+                    return Err(refused());
+                }
             }
             own(conn, op).await?;
         }
-        SessionWrite::User => {
-            let owner: Option<String> =
-                sqlx::query_scalar("SELECT op_id FROM session_hold_owner WHERE id = 1")
-                    .fetch_optional(&mut *conn)
-                    .await?;
-            let owner = owner.as_deref().map(parse_uuid).transpose()?;
-            if holder(conn, session_id).await?.is_some_and(|op| Some(op) != owner) {
-                return Err(refused());
-            }
-        }
+        SessionWrite::User => {}
+    }
+    if held_by_another(conn, session_id).await? {
+        return Err(refused());
     }
     Ok(())
 }
 
-/// The import holding `session_id`, if any.
-async fn holder(conn: &mut SqliteConnection, session_id: Uuid) -> Result<Option<Uuid>> {
-    let op: Option<String> =
-        sqlx::query_scalar("SELECT op_id FROM session_holds WHERE session_id = ?1")
+/// Whether a job other than `op` holds `session_id`.
+async fn held_by_other_than(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    op: Uuid,
+) -> Result<bool> {
+    let held: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM session_holds WHERE session_id = ?1 AND op_id <> ?2")
             .bind(session_id.to_string())
+            .bind(op.to_string())
             .fetch_optional(&mut *conn)
             .await?;
-    op.as_deref().map(parse_uuid).transpose()
+    Ok(held.is_some())
 }
 
-/// Whether an import holds `session_id` and the current transaction is not
-/// that import's worker: the hold triggers refuse its decision writes.
+/// Whether a job other than the current transaction's worker holds
+/// `session_id` (any job, outside a worker): the hold triggers refuse its
+/// decision writes.
 pub async fn held_by_another(conn: &mut SqliteConnection, session_id: Uuid) -> Result<bool> {
     let held: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM session_holds WHERE session_id = ?1 \
@@ -709,9 +731,10 @@ pub async fn recover_imports(conn: &mut SqliteConnection) -> Result<()> {
 }
 
 /// Hold, in the transaction that makes them visible, the library sessions a
-/// started import's landed lights are in: one holder per session, so a
-/// session another import holds keeps that holder. Run where a regroup
-/// publishes membership (a scan's batch and its finish, a correction).
+/// started import's landed lights are in: one row per holding job, so two
+/// jobs whose lights land in one session both hold it until each settles.
+/// Run where a regroup publishes membership (a scan's batch and its finish,
+/// a correction).
 pub async fn publish_holds(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::query(
         "INSERT OR IGNORE INTO session_holds (session_id, op_id) \
@@ -757,9 +780,9 @@ async fn freeze_receivers(
             let (_, current) = operation_head(conn, id).await?;
             return Err(conflict(id, current));
         }
-        // One holder per receiver: a session another import holds is
-        // that import's until it settles.
-        if holder(conn, session.session_id).await?.is_some_and(|op| op != id) {
+        // A receiver another job holds is that job's until it settles: Start
+        // cannot freeze a decision it may never apply.
+        if held_by_other_than(conn, session.session_id, id).await? {
             let (_, current) = operation_head(conn, id).await?;
             return Err(conflict(id, current));
         }
@@ -771,7 +794,7 @@ async fn freeze_receivers(
     }
     let record = load_import(conn, id).await?;
     for mut item in record.items {
-        if item.item.repin_opt_ins.is_empty() || item.item.excluded {
+        if item.item.excluded {
             continue;
         }
         let mut reached = Vec::new();
@@ -780,6 +803,31 @@ async fn freeze_receivers(
                 return Err(conflict(id, record.revision));
             };
             reached.push(session.clone());
+        }
+        // Each library raw set an Accept reviewed, as it is now: execution
+        // confirms it only while it holds these files.
+        for choice in &item.item.calibration_choice {
+            let accepted = match (&choice.choice, &choice.reviewed) {
+                (ImportCalibrationChoice::Accept, Some(reviewed)) => reviewed.input_id,
+                _ => None,
+            };
+            let Some(set) = accepted else { continue };
+            let grouping: Option<i64> =
+                sqlx::query_scalar("SELECT grouping_revision FROM sessions WHERE id = ?1")
+                    .bind(set.to_string())
+                    .fetch_optional(&mut *conn)
+                    .await?;
+            let Some(grouping) = grouping else { continue };
+            if reached.iter().all(|frozen| frozen.session_id != set) {
+                reached.push(FrozenSession {
+                    session_id: set,
+                    generation: revision(grouping)?,
+                    members: live_members(conn, set).await?,
+                });
+            }
+        }
+        if reached.is_empty() {
+            continue;
         }
         item.frozen = reached;
         update_item(conn, id, &item).await?;

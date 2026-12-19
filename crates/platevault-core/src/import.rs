@@ -2212,15 +2212,25 @@ impl Library {
     /// session still waits on a light is left to the pass that indexes it.
     async fn apply_pending(&self, id: Uuid, offline: &HashSet<Uuid>) -> Result<(), LibraryError> {
         let record = self.catalog().import_record(id).await?;
+        // An Accept of the import's own raw set waits while a frame of it
+        // still waits for its destination: Retry applies it once indexed.
+        let deferred = accepts_waiting(&record.items, offline);
         let pending: Vec<(&ImportItemRecord, Uuid)> = record
             .items
             .iter()
-            .filter(|item| !item.decided)
+            .filter(|item| !item.decided && !deferred.contains(&item.item.seq))
             .filter_map(|item| item.indexed_asset.map(|asset| (item, asset)))
             .collect();
         if pending.is_empty() {
             return Ok(());
         }
+        // Every indexed frame of the job: the frozen decisions resolve their
+        // inputs from all of them, whichever pass indexed them.
+        let assets: HashMap<u32, Uuid> = record
+            .items
+            .iter()
+            .filter_map(|item| item.indexed_asset.map(|asset| (item.item.seq, asset)))
+            .collect();
         // Each indexed light's session as the review showed it: the assets of
         // every light it was shown with (its `shown` binding). A decision
         // reaches only a library session holding exactly these, once all of
@@ -2237,7 +2247,7 @@ impl Library {
         unapplied.extend(members.never.into_iter().filter(|(seq, _)| seqs.contains(seq)));
         // What the user answered in review: confirmations, Nos and the
         // ticked repins. Import never fails on calibration.
-        match self.apply_import_calibration(id, &pending, &members.complete).await {
+        match self.apply_import_calibration(id, &pending, &assets, &members.complete).await {
             Ok(refused) => unapplied.extend(refused),
             Err(error) => tracing::warn!(%error, "import calibration choices not applied"),
         }
@@ -3183,6 +3193,34 @@ struct Reviewed {
 /// left to the pass that indexes it (`waiting`). One a light will never join
 /// (it failed, or its copy changed) is not applied: each decision its
 /// indexed lights carry is `never`, never a decision on the subset.
+/// The items holding an Accept of the import's own raw set one of whose
+/// frames is not indexed yet and still waits (Pending, or landed on an
+/// offline destination): their decisions are left for the pass that indexes
+/// it, never recorded as unapplied.
+fn accepts_waiting(items: &[ImportItemRecord], offline: &HashSet<Uuid>) -> HashSet<u32> {
+    let waits = |seq: &u32| {
+        items.iter().find(|record| record.item.seq == *seq).is_some_and(|record| {
+            record.indexed_asset.is_none()
+                && (record.item.phase == ImportItemPhase::Pending
+                    || (record.item.landed
+                        && record
+                            .item
+                            .destination_location_id
+                            .is_some_and(|at| offline.contains(&at))))
+        })
+    };
+    items
+        .iter()
+        .filter(|record| {
+            record.item.calibration_choice.iter().any(|choice| {
+                choice.choice == ImportCalibrationChoice::Accept
+                    && choice.reviewed.as_ref().is_some_and(|input| input.items.iter().any(waits))
+            })
+        })
+        .map(|record| record.item.seq)
+        .collect()
+}
+
 fn reviewed_members(items: &[ImportItemRecord], offline: &HashSet<Uuid>) -> Reviewed {
     #[derive(Default)]
     struct Group {
