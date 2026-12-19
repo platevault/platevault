@@ -20,9 +20,9 @@ name: Release Gate
 #
 # "Release Gate" is a required check on main (scripts/branch-protection-main.sh),
 # published by the `release-gate-result` job, which always runs. A PR that is
-# not a release PR, and every merge-queue entry, passes it at once: the
-# `scope` job finds nothing to check and the heavy `release-gate` job (named
-# "Release Gate checks") is skipped. On a release PR the result is the checks'
+# not a release PR, and every merge-queue entry, passes it at once: the heavy
+# `release-gate` job (named "Release Gate checks") is skipped. On a release PR
+# the result is the checks'
 # verdict: green = safe to merge; red = a HARD invariant failed (see the table
 # in the run summary). SOFT warnings surface in the summary table (status:
 # warn) without blocking, so a release can still be cut with visible,
@@ -31,8 +31,7 @@ name: Release Gate
 on:
   pull_request:
     branches: [main]
-    # `labeled` lets the `run-e2e` label start the scope job on a PR.
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [opened, synchronize, reopened, ready_for_review]
   # A queue entry waits on every required context, so this workflow must
   # publish "Release Gate" for it too.
   merge_group:
@@ -60,31 +59,14 @@ env:
   POLICY_CHANGELOG: soft
 
 jobs:
-  scope:
-    name: Release Gate scope
-    # A plain PR skips the scope job to spare the runner pool; the result job
-    # below still reports. The merge queue, tags and dispatch always run it.
-    if: >-
-      ${{ github.event_name != 'pull_request'
-      || startsWith(github.head_ref, 'release-please--')
-      || contains(github.event.pull_request.labels.*.name, 'run-e2e') }}
-    runs-on: ubuntu-latest
-    outputs:
-      release: ${{ steps.scope.outputs.release }}
-    steps:
-      - id: scope
-        env:
-          RELEASE: >-
-            ${{ github.event_name == 'workflow_dispatch'
-              || github.event_name == 'push'
-              || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--')) }}
-        run: echo "release=${RELEASE}" >> "$GITHUB_OUTPUT"
-
   release-gate:
     name: Release Gate checks
-    needs: scope
     # Only meaningful on release-please PRs, release tags, or manual dispatch.
-    if: needs.scope.outputs.release == 'true'
+    # `release-gate-result` repeats this predicate, so keep the two in step.
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch'
+      || github.event_name == 'push'
+      || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -325,26 +307,19 @@ jobs:
   # (scripts/branch-protection-main.sh, "do not rely on a skipped conclusion").
   release-gate-result:
     name: Release Gate
-    needs: [scope, release-gate]
+    needs: release-gate
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Report the gate's result
         env:
-          RELEASE: ${{ needs.scope.outputs.release }}
-          SCOPE_RESULT: ${{ needs.scope.result }}
-          EVENT: ${{ github.event_name }}
+          RELEASE: >-
+            ${{ github.event_name == 'workflow_dispatch'
+              || github.event_name == 'push'
+              || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--')) }}
           CHECKS: ${{ needs.release-gate.result }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" = pull_request ] && [ "$SCOPE_RESULT" = skipped ]; then
-            echo "PR without run-e2e label: scope skipped; the merge queue gates."
-            exit 0
-          fi
-          if [ "$SCOPE_RESULT" != success ]; then
-            echo "Release Gate could not decide its scope (scope job: $SCOPE_RESULT)."
-            exit 1
-          fi
           if [ "$RELEASE" != true ]; then
             echo "Not a release PR, tag or dispatch: nothing to gate."
             exit 0

@@ -20,6 +20,7 @@ import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { catalog, nativePath, refusal, settingsHost } from "./__fixtures__/settings-host"
 import { correctionsText, executableName } from "./applications-page"
+import { nativeWire, textWire } from "@/lib/native-path"
 
 const TEST_MS = 30_000
 
@@ -245,8 +246,15 @@ describe("Settings › Applications", () => {
 
 describe("executableName", () => {
   it("drops the folders and an .app or .exe suffix", () => {
-    expect(executableName("/Applications/PixInsight.app")).toBe("PixInsight")
-    expect(executableName("C:\\Program Files\\Siril\\siril.exe")).toBe("siril")
-    expect(executableName("/opt/seti/setiastrosuite")).toBe("setiastrosuite")
+    expect(executableName(textWire("unix-bytes", "/Applications/PixInsight.app"))).toBe("PixInsight")
+    expect(executableName(textWire("windows-utf16", "C:\\Program Files\\Siril\\siril.exe"))).toBe("siril")
+    expect(executableName(textWire("unix-bytes", "/opt/seti/setiastrosuite"))).toBe("setiastrosuite")
+  })
+
+  it("names a byte FE folder's file and a literal `\\xFE` file apart", () => {
+    const fe = nativeWire("unix-bytes", [...new TextEncoder().encode("/opt/"), 0xfe])
+    const literal = textWire("unix-bytes", "/opt/\\xFE")
+    expect(executableName(fe)).toBe("\\xFE")
+    expect(executableName(literal)).toBe("\\\\xFE")
   })
 })

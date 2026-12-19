@@ -4735,6 +4735,7 @@ dependencies = [
  "parking_lot",
  "platevault_model",
  "proc-macro2",
+ "proptest",
  "quote",
  "schemars 1.2.1",
  "serde",
