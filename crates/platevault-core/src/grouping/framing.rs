@@ -208,8 +208,15 @@ fn verdict(
 /// pairs only shrink. A session after hiding is a component that is still
 /// all Certified; with full evidence it was then a component too (its links
 /// were all there, and nothing linked it further), so it was a session
-/// already. Removing or hiding an input splits sessions or leaves them; it
-/// never merges two.
+/// already. So hiding a sky angle or a rotator (an input that turns a
+/// verdict into Unknown) splits sessions or leaves them; it never merges two.
+///
+/// A frame that leaves the pool (removed, moved to another key, or its
+/// centre hidden) is not such an input: no rule that joins two frames which
+/// certify each other can keep that monotone. With A–B and B–C certified
+/// and A–C rejected, dropping C must leave {A, B} and dropping A must leave
+/// {B, C}, so the full set would have to hold both pairs, and A and C cannot
+/// share a session.
 fn certified_sessions(
     pool: &[usize],
     evidence: &[Evidence<'_>],
