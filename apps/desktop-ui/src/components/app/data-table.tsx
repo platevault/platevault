@@ -1052,7 +1052,8 @@ export function DataTable<T>({
         <TableBody>
           <TableRow kind="state">
             <td colSpan={columnCount} className="px-4 py-1.5">
-              <div className={stateFit}>{empty ?? <p className="text-sm text-muted-foreground">{m.table_no_rows()}</p>}</div>
+              {/* This block wrapper is the empty state's room for the rendered census (data-census-room); a table cell is not a measurable room. */}
+              <div data-census-room="" className={stateFit}>{empty ?? <p className="text-sm text-muted-foreground">{m.table_no_rows()}</p>}</div>
             </td>
           </TableRow>
         </TableBody>

@@ -91,6 +91,14 @@ export const allMastersQuery = (client: QueryClient) => ({
   queryKey: ["library", "calibrationListInputs", "all-master-pages"] as const,
   queryFn: () => readAllPages((offset) => client.fetchQuery({ ...mastersPageQuery(offset), staleTime: 0 })),
 })
+/** Every hidden master (CAL-FR-16), all pages: the library lists hidden and shown masters together under `showHidden`, so the hidden ones are picked out here. */
+export const allHiddenMastersQuery = (client: QueryClient) => ({
+  queryKey: ["library", "calibrationListInputs", "hidden-master-pages"] as const,
+  queryFn: async () => {
+    const rows = await readAllPages((offset) => client.fetchQuery({ ...libraryQuery("calibrationListInputs", null, "master", null, true, offset, SESSION_PAGE), staleTime: 0 }))
+    return rows.filter((row) => row.state.hidden)
+  },
+})
 /** A session's Duplicates review: its verified duplicate groups, each with every copy (LIB-FR-22). */
 export const sessionDuplicatesQuery = (sessionId: string) => libraryQuery("librarySessionDuplicates", sessionId)
 export const admissionQuery = (sessionId: string) => libraryQuery("pixSessionIntake", sessionId)
@@ -125,6 +133,8 @@ const LIBRARY_READS: readonly LibraryCommand[] = [
   "libraryListOperations",
   "calibrationNeeds",
   "calibrationListInputs",
+  // Hide's usage read: every version's Projects and pinned sessions, which any calibration write moves.
+  "calibrationMasterUse",
   // A session's Calibration box: what matching offers each kind, and the inputs ranked above a pin.
   "calibrationCandidates",
   "calibrationBetterMatches",
