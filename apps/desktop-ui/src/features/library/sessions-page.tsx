@@ -53,6 +53,7 @@ import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { pendingSessionIds } from "./pending-work"
 import { allSessionsBrowseQuery, dashboardQuery, lastScanQuery, locationsQuery, type SessionsBrowse, sessionsBrowseQuery, sessionQuery, trashedFramesQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
+import { pathText } from "@/lib/path-text"
 import { useSessionDetail } from "./session-dock"
 import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
 
@@ -120,7 +121,7 @@ function TrashedFrames({ sessionId, label }: { sessionId: string; label: string 
   const read = useInfiniteQuery(trashedFramesQuery(sessionId))
   const frames = read.data?.pages.flatMap((page) => page.rows) ?? []
   const columns: Column<TrashedAsset_Serialize>[] = [
-    { id: "file", header: m.sessions_trashed_file(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (t) => t.asset.relativePath.display, cell: (t) => t.asset.relativePath.display },
+    { id: "file", header: m.sessions_trashed_file(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (t) => pathText(t.asset.relativePath), cell: (t) => pathText(t.asset.relativePath) },
     { id: "filter", header: m.run_field_filter(), sortValue: (t) => t.asset.observed.filter ?? "", cell: (t) => t.asset.observed.filter ?? "–" },
     { id: "exposure", header: m.run_field_exposure(), align: "right", sortValue: (t) => t.asset.observed.exposureSeconds ?? 0, cell: (t) => (t.asset.observed.exposureSeconds !== null ? formatExposure(t.asset.observed.exposureSeconds) : "–") },
     { id: "observed", header: m.sessions_trashed_observed(), sortValue: (t) => t.asset.lastObservedAt, cell: (t) => formatDateTime(t.asset.lastObservedAt) },

@@ -24,7 +24,7 @@ afterEach(() => {
   setLocale(DEFAULT_LOCALE)
 })
 
-const asset = (id: string, name: string, imageType?: string) => ({ id, decisionRevision: 1, fingerprint: { id }, availability: "available", relativePath: { encoding: "unix-bytes", payload: [], display: `night/${name}` }, effective: { imageType: imageType ?? null } }) as unknown as Asset_Serialize
+const asset = (id: string, name: string, imageType?: string) => ({ id, decisionRevision: 1, fingerprint: { id }, availability: "available", relativePath: { encoding: "unix-bytes", payload: [...new TextEncoder().encode(`night/${name}`)], display: `night/${name}` }, effective: { imageType: imageType ?? null } }) as unknown as Asset_Serialize
 
 const ASSETS = [asset("a1", "flat_001.fits", "LIGHT"), asset("a2", "light_001.fits", "LIGHT"), asset("a3", "dwarf_001.fits"), asset("a4", "broken.fits", "SKY"), asset("a5", "unlabelled_flat.fits")]
 

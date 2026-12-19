@@ -72,6 +72,7 @@ import { operationText } from "./apply-words"
 import type { Messages } from "@/lib/i18n"
 import { applyPreviewQuery, closeStatusQuery, invalidateProjectReads, isLocked, type ProjectHeader, projectWrite, wrapUpStatusQuery } from "./queries"
 import { pathText, reasonText } from "./words"
+import { pathKey } from "@/lib/native-path"
 
 /** Why no menu item can run now, with where it is resolved; null while Wrap up opens. */
 function wrapUpGate(m: Messages, status: WrapUpStatus, viewLink: StepLink): { reason: string; blockers: Blocker[] } | null {
@@ -218,7 +219,8 @@ function entryKind(m: Messages, entry: CleanUpEntry): string {
   return entry.kind.placement.kind === "symlink" ? m.wrapup_cleanup_link() : m.wrapup_cleanup_copy()
 }
 
-const entryId = (e: CleanUpEntry) => pathText(e.path)
+const entryId = (e: CleanUpEntry) => pathKey(e.path)
+const entryText = (e: CleanUpEntry) => pathText(e.path)
 
 /** The other open Projects that still reference the entry's original, by count and name (STO-FR-02); null when none do. */
 function usedByText(m: Messages, entry: CleanUpEntry): string | null {
@@ -272,7 +274,7 @@ function OriginalCell({ m, entry }: { m: Messages; entry: CleanUpEntry }) {
 /** What a screen reader hears with the row's checkbox: its path and why it needs a look, when it does. */
 function entryLabel(m: Messages, entry: CleanUpEntry): string {
   const detail = usedByText(m, entry) ?? (entry.retainedOriginal.evidence === "missing" ? m.wrapup_cleanup_original_missing() : entry.action.action === "blocked" ? reasonText(m, entry.action.reason.code) : null)
-  return detail ? m.wrapup_cleanup_row_label({ path: entryId(entry), detail }) : entryId(entry)
+  return detail ? m.wrapup_cleanup_row_label({ path: entryText(entry), detail }) : entryText(entry)
 }
 
 function cleanUpSummary(m: Messages, report: CleanUpReport): string {
@@ -297,7 +299,7 @@ function reviewRow(m: Messages, entry: CleanUpEntry, action: FileRow["action"]):
       : action === "keep"
         ? undefined
         : { label: original.evidence === "missing" ? m.wrapup_cleanup_original_missing() : m.wrapup_cleanup_original_path({ path: pathText(original.path) }) }
-  return { file: entryId(entry), from: entryId(entry), action, size: entry.sizeBytes, status }
+  return { file: entryText(entry), from: entryText(entry), action, size: entry.sizeBytes, status }
 }
 
 /** The final review under the selection: what goes to the Trash, which links are deleted, and what stays (STO-FR-04, J27 S7). */
@@ -314,11 +316,11 @@ function cleanUpReview(m: Messages, entries: CleanUpEntry[], selected: string[])
 /** The Project-relative folder (`View` or `View (previous)`) a kept entry sits in, under the Project folder, in its encoding. */
 function keptFolder(project: NativePathWire, entry: NativePathWire): NativePathWire {
   // The first segment is `View` or `View (previous)` (ASCII), appended to the Project folder's own units.
-  const top = entry.display.split(/[\\/]/)[0] ?? ""
+  const top = entry.display.split(/[\\/]/)[0] ?? "" // pathtext-ok: names the first segment of a wire it builds
   const units = (text: string) => (project.encoding === "windows-utf16" ? Array.from(text, (c) => c.charCodeAt(0)) : [...new TextEncoder().encode(text)])
   const sep = project.encoding === "windows-utf16" ? "\\" : "/"
-  const base = project.display.endsWith(sep) ? project.payload : [...project.payload, ...units(sep)]
-  return { ...project, payload: [...base, ...units(top)], display: `${project.display.replace(/[\\/]+$/, "")}${sep}${top}` }
+  const base = project.display.endsWith(sep) ? project.payload : [...project.payload, ...units(sep)] // pathtext-ok: builds a wire
+  return { ...project, payload: [...base, ...units(top)], display: `${project.display.replace(/[\\/]+$/, "")}${sep}${top}` } // pathtext-ok: builds a wire
 }
 
 /** Each processed entry once Clean up ran: its path and what happened to it, kept ones with why (STO-FR-05, J27 S8). */
@@ -398,7 +400,7 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
         },
       }
   const columns: Column<CleanUpEntry>[] = [
-    { id: "file", header: m.dialog_col_file(), cell: entryId, sortValue: entryId, rowHeader: true, truncate: true },
+    { id: "file", header: m.dialog_col_file(), cell: entryText, sortValue: entryText, rowHeader: true, truncate: true },
     { id: "kind", header: m.project_col_kind(), cell: (e) => entryKind(m, e), sortValue: (e) => entryKind(m, e) },
     {
       id: "references",
@@ -529,7 +531,7 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
               <Notice tone="info" title={m.wrapup_protected_masters({ count: data.protectedMasters.length })}>
                 <ul>
                   {data.protectedMasters.map((p, i) => (
-                    <li key={i}>{p.display}</li>
+                    <li key={i}>{pathText(p)}</li>
                   ))}
                 </ul>
               </Notice>
