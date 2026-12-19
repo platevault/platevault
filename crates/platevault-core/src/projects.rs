@@ -420,10 +420,10 @@ impl Library {
         })
     }
 
-    /// Confirm the rig `equipment_id` for sessions, then split each on that
-    /// rig's field: a frame whose coverage with its framing's anchor is
-    /// rejected leaves the session (PRJ-FR-31). A rig whose field is unknown
-    /// moves no frame.
+    /// Confirm the rig `equipment_id` for sessions, then recompute each on
+    /// that rig's field from scratch: its frames share a session only when
+    /// every pair of them is certified (PRJ-FR-31). A rig whose field is
+    /// unknown moves no frame.
     ///
     /// # Errors
     /// As `Catalog::confirm_equipment` and `Catalog::regroup_on_rig`.

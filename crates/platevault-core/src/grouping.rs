@@ -215,12 +215,16 @@ pub(crate) fn group_frames<'a>(
             let standing = standing_in(&key, &local, standing, rig);
             // A frame already on a confirmed rig keeps that rig's field even
             // when its session no longer stands (every member changed); a
-            // frame new to the catalog takes the key's one rig field.
+            // frame new to the catalog takes the key's field when the key's
+            // standing sessions and mapped frames know exactly one.
             let new_fields: Vec<Option<FieldOfView>> = match rig {
                 Rig::None => vec![None; local.len()],
                 Rig::All(field) => vec![Some(field); local.len()],
                 Rig::Known(known) => {
-                    let mut fields = standing.iter().filter_map(|session| session.field);
+                    let mut fields = standing
+                        .iter()
+                        .filter_map(|session| session.field)
+                        .chain(local.iter().filter_map(|frame| known.get(&frame.id).copied()));
                     let key_field =
                         fields.next().filter(|first| fields.all(|field| field == *first));
                     local.iter().map(|frame| known.get(&frame.id).copied().or(key_field)).collect()
