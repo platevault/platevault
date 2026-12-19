@@ -44,6 +44,7 @@ import { cautionKey } from "@/components/domain/calibration-from-library"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 import { ListPage } from "@/components/templates/list-page"
 import { formatCount } from "@/lib/format"
+import { nameText } from "@/lib/path-text"
 import { type Messages, msg, verbatim } from "@/lib/i18n"
 import { readError } from "./parts"
 import { admissionQuery, allHiddenMastersQuery, allMastersQuery, allSessionsQuery, homeWrite, invalidateLibraryReads } from "./queries"
@@ -61,9 +62,9 @@ function holdersOf(use: { sessions: string[]; projects: { projectId: string; nam
 
 /** The master's file name; the id stands in while the library records no origin. */
 function masterName(master: Master): string {
-  const path = master.provenance?.origin.relativePath.display
-  const name = path?.split(/[\\/]/).filter(Boolean).at(-1)
-  return name ?? (master.input.form === "master" ? master.input.masterId : "")
+  const origin = master.provenance?.origin.relativePath
+  const name = origin ? nameText(origin) : undefined
+  return name || (master.input.form === "master" ? master.input.masterId : "")
 }
 
 const masterId = (master: Master) => (master.input.form === "master" ? master.input.masterId : "")

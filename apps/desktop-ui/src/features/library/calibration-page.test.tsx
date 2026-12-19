@@ -13,7 +13,7 @@ import { m } from "@/lib/i18n"
 import { routeSearch } from "@/lib/route-contract"
 import { CalibrationPage } from "./calibration-page"
 
-const path = (display: string) => ({ encoding: "unix-bytes", payload: [], display })
+const path = (display: string) => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
 const master = (id: string, name: string, kind: string, hidden = false) => ({
   input: { form: "master", masterId: id, revision: 2 },
   kind,

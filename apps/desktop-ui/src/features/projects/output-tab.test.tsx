@@ -14,6 +14,7 @@ import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
 import { m } from "@/lib/i18n"
+import { nativeWire } from "@/lib/native-path"
 import { formatBytes } from "@/lib/format"
 import { createShellRouter } from "@/routes"
 import { resetApplyRuns } from "./apply-run"
@@ -262,9 +263,11 @@ describe("Output Kind and channel", { timeout: TEST_MS }, () => {
 
   it("saves only its own row when two names display alike, and a later list wins", async () => {
     const user = userEvent.setup()
-    const shown = "\uFFFD.fit"
-    const first: NativePathWire = { encoding: "unix-bytes", payload: [0x80, 0x2e, 0x66, 0x69, 0x74], display: shown }
-    const second: NativePathWire = { encoding: "unix-bytes", payload: [0x81, 0x2e, 0x66, 0x69, 0x74], display: shown }
+    // The library displays both as U+FFFD; the rows spell each byte, so they read apart.
+    const display = "\uFFFD.fit"
+    const shown = ["\\x80.fit", "\\x81.fit"] as const
+    const first: NativePathWire = { encoding: "unix-bytes", payload: [0x80, 0x2e, 0x66, 0x69, 0x74], display }
+    const second: NativePathWire = { encoding: "unix-bytes", payload: [0x81, 0x2e, 0x66, 0x69, 0x74], display }
     const rows = [file("x", { path: first, sizeBytes: 100 }), file("x", { path: second, sizeBytes: 100 })]
     const { sent } = host(
       {
@@ -278,11 +281,11 @@ describe("Output Kind and channel", { timeout: TEST_MS }, () => {
       rows,
     )
     renderOutput()
-    const rowsShown = () => screen.getAllByRole("rowheader", { name: shown }).map((h) => h.closest("tr")!)
+    const rowsShown = () => shown.map((name) => screen.getByRole("rowheader", { name }).closest("tr")!)
     await waitFor(() => expect(rowsShown()).toHaveLength(2))
     await user.click(within(rowsShown()[0]!).getByRole("button", { name: `${m.output_kind_channel()}…` }))
     let dialog = await screen.findByRole("dialog")
-    await pick(user, dialog, m.output_label_kind({ name: shown }), m.domain_result_final_image())
+    await pick(user, dialog, m.output_label_kind({ name: shown[0] }), m.domain_result_final_image())
     await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     expect(sent("project_output_set_details")[0]!.args.path).toEqual(first)
@@ -291,7 +294,7 @@ describe("Output Kind and channel", { timeout: TEST_MS }, () => {
     const other = rowsShown().find((r) => within(r).queryByText(m.domain_result_final_image()) === null)!
     await user.click(within(other).getByRole("button", { name: `${m.output_kind_channel()}…` }))
     dialog = await screen.findByRole("dialog")
-    await pick(user, dialog, m.output_label_kind({ name: shown }), m.domain_result_linear_integration())
+    await pick(user, dialog, m.output_label_kind({ name: shown[1] }), m.domain_result_linear_integration())
     await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
     await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(2))
     expect(sent("project_output_set_details")[1]!.args.path).toEqual(second)
@@ -390,6 +393,23 @@ describe("Output listing (RES-AC-01, 02, 11, 23, 27)", { timeout: TEST_MS }, () 
     expect(sent("project_copy_to_output")[1]!.args).toEqual({ projectId: P, source, name: path("masterLight-v2.xisf") })
     expect(screen.getAllByRole("rowheader", { name: "masterLight.xisf" })).toHaveLength(1)
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  })
+
+  it("copies under the picked file's own native name when its suggestion starts with a space and is left as it is", async () => {
+    const user = userEvent.setup()
+    const own = [0x20, ...new TextEncoder().encode("M31"), 0xfe, ...new TextEncoder().encode(".fits")]
+    const source = nativeWire("unix-bytes", [...new TextEncoder().encode("/p/Processing/"), ...own])
+    const rows = [file("masterLight.xisf")]
+    const { sent } = host({ library_pick_file_in: () => source, project_copy_to_output: (args) => file("copied", { path: args.name as NativePathWire, origin: "copied" }) }, rows)
+    renderOutput()
+    await user.click(await screen.findByRole("button", { name: `${m.project_copy_to_output()}…` }))
+    const dialog = await screen.findByRole("dialog")
+    await user.click(within(dialog).getByRole("button", { name: `${m.verb_choose()}…` }))
+    const nameField = within(dialog).getByLabelText(m.output_name_in_output()) as HTMLInputElement
+    await waitFor(() => expect(nameField.value).not.toBe(""))
+    await user.click(within(dialog).getByRole("button", { name: m.project_copy_to_output() }))
+    await waitFor(() => expect(sent("project_copy_to_output")).toHaveLength(1))
+    expect((sent("project_copy_to_output")[0]!.args.name as NativePathWire).payload).toEqual(own)
   })
 })
 
