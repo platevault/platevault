@@ -21,9 +21,10 @@ import { ActionError, Notice } from "@/components/app/feedback"
 import { ChoiceListField, TextField } from "@/components/app/fields"
 import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
+import { undoable } from "@/components/app/reversible"
 import { formatCount, formatList } from "@/lib/format"
 import { readError } from "./parts"
-import { mayHaveCommitted, settingsWrite } from "./queries"
+import { invalidateSettingsReads, mayHaveCommitted, settingsWrite } from "./queries"
 
 /** Every band, in `Band` order. */
 const BANDS: readonly Band[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
@@ -70,7 +71,9 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
   if (!unknown.data || !hidden.data) return null
   const hiddenRows: RigHiddenFilter[] = hidden.data
   const isHidden = (rig: string, value: string) => hiddenRows.some((h) => h.equipmentId === rig && h.value === value)
-  const setHidden = (rig: string, value: string, on: boolean) => settingsWrite(client, () => library.rigFilterSetHidden(rig, value, on))
+  // A rig's hidden values are one entity (063 FR-029): one write hides or shows a batch, all or none, and the library keeps the rows it replaced for the Undo.
+  const setHidden = (rig: string, values: string[], on: boolean) => settingsWrite(client, () => library.rigFiltersSetHidden(rig, values, on))
+  const reread = () => invalidateSettingsReads(client)
   const rigOf = (id: string) => rigs.find((r) => r.equipment.id === id)
   const addingRig = adding ? rigOf(adding.rig) : undefined
   return (
@@ -88,7 +91,12 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
                 actions={
                   <>
                     <ActionButton action={{ id: "add-unknown-filter", label: m.equipment_add_filter(), kind: "primary", opensDialog: true, run: () => setAdding({ rig: observed.equipmentId, value: v.value }) }} />
-                    <ActionButton action={{ id: "hide-unknown-filter", label: m.equipment_not_now(), run: () => setHidden(observed.equipmentId, v.value, true) }} />
+                    <ActionButton
+                      action={undoable({ id: "hide-unknown-filter", label: m.equipment_not_now() }, () => setHidden(observed.equipmentId, [v.value], true), {
+                        message: m.equipment_hidden_notice({ value: v.value }),
+                        reread,
+                      })}
+                    />
                   </>
                 }
               />
@@ -99,17 +107,16 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
                 title={m.equipment_hidden()}
                 actions={
                   <ActionButton
-                    action={{
-                      id: "show-unknown-filters",
-                      label: m.equipment_show(),
-                      run: async () => {
-                        for (const v of set) {
-                          const result = await setHidden(observed.equipmentId, v.value, false)
-                          if (!result.ok) return result
-                        }
-                        return { ok: true as const, data: null }
-                      },
-                    }}
+                    action={undoable(
+                      { id: "show-unknown-filters", label: m.equipment_show() },
+                      () =>
+                        setHidden(
+                          observed.equipmentId,
+                          set.map((v) => v.value),
+                          false,
+                        ),
+                      { message: m.equipment_shown_notice({ value: formatList(set.map((v) => v.value)) }), reread },
+                    )}
                   />
                 }
               >

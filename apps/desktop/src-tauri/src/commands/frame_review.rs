@@ -478,12 +478,25 @@ pub async fn pix_finish_review(
         .map_err(fail(Some(session_id)))
 }
 
-/// Reopen Review for a Ready session; only its review record goes.
+/// Reopen Review for a Ready session; only its review record goes. Answers
+/// the Undo that puts the record back (063 FR-029), `None` when there was none.
+///
+/// The session must still be at the grouping revision the caller saw: a
+/// session regrouped and finished again since refuses with `Conflict` and
+/// keeps its newer record.
 ///
 /// # Errors
-/// `NotFound` for an unknown session; `InvalidInput` unless the session is Ready.
+/// `NotFound` for an unknown session; `Conflict` for a stale grouping
+/// revision; `InvalidInput` unless the session is Ready.
 #[tauri::command]
 #[specta::specta]
-pub async fn pix_reopen_review(library: State<'_, Arc<Library>>, session_id: Uuid) -> Reply<()> {
-    library.frame_review().reopen_review(session_id).await.map_err(fail(Some(session_id)))
+pub async fn pix_reopen_review(
+    library: State<'_, Arc<Library>>,
+    session_id: Uuid,
+    expected_grouping_revision: Revision,
+) -> Reply<Option<platevault_core::UndoToken>> {
+    library
+        .reopen_review_undoable(session_id, expected_grouping_revision)
+        .await
+        .map_err(fail(Some(session_id)))
 }

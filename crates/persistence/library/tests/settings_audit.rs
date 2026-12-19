@@ -478,6 +478,7 @@ const NOT_SETTINGS: &[&str] = &[
     "correction_previews",
     "corrections",
     "deleted_equipment_records",
+    "entity_versions",
     "equipment_submissions",
     "frame_thumbnails",
     "import_items",
@@ -595,10 +596,14 @@ async fn every_table_is_classified_as_a_setting_or_not() {
 /// audited save (`audited_*!`, `insert_settings_edit`) or be listed here.
 const ROW_WRITERS: &[(&str, &str)] = &[
     ("write_workflow_settings", "row writer under audited saves of the workflow settings"),
+    ("restore_stored", "row writer under the audited Undo of a workflow settings save"),
     ("clear_default_archive", "runs inside the audited retirement"),
     ("write_lead_time", "row writer under both reminder lead time saves"),
     ("write_lookup_settings", "row writer under both lookup provider saves"),
     ("write_override", "row writer under both naming saves"),
+    ("clear_overrides", "row writer under both audited naming clears"),
+    ("write_hidden", "row writer under the audited hide and show of rig FILTER values"),
+    ("replace_hidden_rows", "row writer under the audited Undo of a hide or show"),
     ("write_library", "row writer under the audited plan criteria saves"),
     ("insert_location", "row writer under the audited registration"),
     ("apply_remap_rows", "row writer under the audited remap"),

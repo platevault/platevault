@@ -235,7 +235,7 @@ describe("Settings › Applications", () => {
       expect(within(field).getByRole("button", { name: m.domain_mode_symlink(), pressed: true })).toBeInTheDocument()
       await user.click(within(field).getByRole("button", { name: m.domain_mode_copy() }))
       await waitFor(() => expect(host.state.workflow.settings.viewMode).toBe("copies"))
-      expect(host.sent("workflow_settings_save")).toEqual([expect.objectContaining({ expectedRevision: 5, settings: expect.objectContaining({ viewMode: "copies" }) })])
+      expect(host.sent("workflow_settings_save_undoable")).toEqual([expect.objectContaining({ expectedRevision: 5, settings: expect.objectContaining({ viewMode: "copies" }) })])
       await waitFor(() => expect(within(field).getByRole("button", { name: m.domain_mode_copy(), pressed: true })).toBeInTheDocument())
       // Existing Projects are not touched.
       expect(host.calls.some((c) => c.command.startsWith("project"))).toBe(false)

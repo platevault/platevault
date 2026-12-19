@@ -61,6 +61,35 @@ pub async fn naming_save(
     }
 }
 
+/// Use default (063 FR-029): drop the frame type's override and answer the
+/// Undo that puts it back, refused after any later save of that frame type;
+/// `None` when it had none.
+///
+/// # Errors
+/// `PersistenceFailure` when the write or its record cannot commit.
+#[tauri::command]
+#[specta::specta]
+pub async fn naming_use_default(
+    library: State<'_, Arc<Library>>,
+    events: State<'_, ActivityEvents>,
+    frame_type: NamingFrameType,
+) -> Reply<Option<platevault_core::UndoToken>> {
+    // Activity words it as the naming save it is.
+    let attempt = attempt("naming_save", None);
+    match library.use_default_naming(frame_type, &attempt).await {
+        Ok((undo, row)) => {
+            if let Some(row) = row {
+                events.announce(&row);
+            }
+            Ok(undo)
+        }
+        Err(error) => {
+            record_error(&library, &events, &attempt, &error).await;
+            Err(fail(None)(error))
+        }
+    }
+}
+
 /// Delete every override and return the per-type defaults.
 ///
 /// # Errors

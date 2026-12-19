@@ -220,7 +220,7 @@ impl Library {
         let margins = self.import_margins(&record).await?;
         let mut items = self.settle_source(&root, record.items, check).await?;
         self.replan(record.source_id, id, &record.choices, &margins, &mut items).await?;
-        let record = self
+        let (record, _) = self
             .catalog()
             .revise_import(
                 id,
@@ -290,7 +290,7 @@ impl Library {
         }
         let mut items = self.settle_source(&root, items, check).await?;
         self.replan(record.source_id, id, &record.choices, &margins, &mut items).await?;
-        let record = self
+        let (record, _) = self
             .catalog()
             .revise_import(
                 id,
@@ -634,6 +634,51 @@ impl Library {
         .await
     }
 
+    /// Use Settings (063 FR-029): drop this import's own limits over
+    /// `expected_revision`, so it splits with the Settings default again.
+    /// Answers the Undo, holding the limits it dropped as recorded at that
+    /// revision; `None` when the import had none.
+    ///
+    /// # Errors
+    /// As [`Self::set_import_split_limits`].
+    pub async fn use_settings_split(
+        &self,
+        id: Uuid,
+        expected_revision: u64,
+    ) -> Result<Option<crate::UndoToken>, LibraryError> {
+        let mut dropped = false;
+        // The token comes from the committed write alone: no read after the
+        // commit can turn a committed write into a reported failure.
+        let (record, before, _) = self
+            .revise_record(id, expected_revision, |record, _| {
+                dropped = record.split_override.take().is_some();
+                Ok(())
+            })
+            .await?;
+        Ok(dropped.then(|| {
+            self.issue_entry(
+                format!("import/{id}"),
+                record.revision,
+                crate::undo::Entry::ImportSplit { id, before, after: record.revision },
+            )
+        }))
+    }
+
+    /// Undo of [`Self::use_settings_split`]: put the preview's raw
+    /// before-image (`split_override` and every item row) back exactly, with
+    /// no rebuild from typed values or the library's current state, while the
+    /// import is still at `after`, the revision the action left; the revision
+    /// it leaves (063 FR-029). Ok only once committed, and nothing fallible
+    /// follows the commit.
+    pub(crate) async fn restore_import_split(
+        &self,
+        id: Uuid,
+        before: &persistence_library::ImportBefore,
+        after: u64,
+    ) -> Result<u64, LibraryError> {
+        self.catalog().restore_import(id, after, before).await
+    }
+
     /// The sessions the import's lights would form with `limits`, for import
     /// review to recalculate live as its sliders move (CF2). Reads the
     /// recorded preview and saves nothing.
@@ -781,7 +826,7 @@ impl Library {
         if same {
             return Ok(());
         }
-        let revised = self
+        let (revised, _) = self
             .catalog()
             .revise_import(
                 shown.id,
@@ -1162,6 +1207,7 @@ impl Library {
                 &record.items,
             )
             .await
+            .map(|(record, _)| record)
     }
 
     /// The token of `record`, or `Conflict` with the new revision when its
@@ -1322,6 +1368,21 @@ impl Library {
         expected_revision: u64,
         change: impl FnOnce(&mut ImportRecord, &decision::Token) -> Result<(), LibraryError>,
     ) -> Result<ImportOperation, LibraryError> {
+        let (record, _, inputs) = self.revise_record(id, expected_revision, change).await?;
+        self.saved_view(record, inputs).await
+    }
+
+    /// [`Self::revise_preview`] without the view: the record as committed, the
+    /// preview's raw before-image and the inputs the review read.
+    async fn revise_record(
+        &self,
+        id: Uuid,
+        expected_revision: u64,
+        change: impl FnOnce(&mut ImportRecord, &decision::Token) -> Result<(), LibraryError>,
+    ) -> Result<
+        (ImportRecord, persistence_library::ImportBefore, decision::Inputs),
+        LibraryError,
+    > {
         let mut record = self.preview_record(id, expected_revision).await?;
         let token = self.token_or_conflict(&mut record).await?;
         // Every decision held binds before the change, so the change's
@@ -1343,7 +1404,7 @@ impl Library {
             &mut record.items,
         )
         .await?;
-        let record = self
+        let (record, before) = self
             .catalog()
             .revise_import(
                 id,
@@ -1354,7 +1415,7 @@ impl Library {
                 &record.items,
             )
             .await?;
-        self.saved_view(record, inputs).await
+        Ok((record, before, inputs))
     }
 
     /// Route `items` again with the saved Targets and cameras of now, and

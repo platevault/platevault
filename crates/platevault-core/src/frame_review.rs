@@ -190,11 +190,18 @@ impl FrameReview {
     }
 
     /// Reopen Review for a Ready session, deleting only its session review row.
+    /// The session must still be at `expected_grouping_revision`. The removed
+    /// row is the Undo's to put back (063 FR-029), held by `library`.
     ///
     /// # Errors
-    /// `NotFound` for an unknown session; `InvalidInput` unless the session is Ready.
-    pub async fn reopen_review(&self, session_id: Uuid) -> Result<(), LibraryError> {
-        self.shared.catalog.reopen_session_review(session_id).await
+    /// `NotFound` for an unknown session; `Conflict` for a stale grouping
+    /// revision; `InvalidInput` unless the session is Ready.
+    pub async fn reopen_review(
+        &self,
+        session_id: Uuid,
+        expected_grouping_revision: platevault_model::Revision,
+    ) -> Result<Option<persistence_library::Undo>, LibraryError> {
+        self.shared.catalog.reopen_session_review(session_id, expected_grouping_revision).await
     }
 
     /// The Running run, if any.

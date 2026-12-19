@@ -79,6 +79,8 @@ pub struct Library {
     references: tokio::sync::RwLock<Vec<Arc<dyn AssetReferences>>>,
     pub(crate) planning: Mutex<crate::observing_plans::PlanningRuntime>,
     frame_review: FrameReview,
+    /// The issued Undo entries (063 FR-029).
+    undo: crate::undo::Journal,
     /// Test-only: the next N assessments are refused as if a concurrent writer
     /// had committed between the session read and the record.
     /// Test-only counters for patched-copy entry-check I/O boundaries.
@@ -250,6 +252,7 @@ impl Library {
             planning,
             references: tokio::sync::RwLock::new(vec![projects, calibration, views]),
             frame_review,
+            undo: crate::undo::Journal::default(),
             #[cfg(test)]
             patched_entry_header_reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -267,6 +270,10 @@ impl Library {
     #[must_use]
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    pub(crate) fn undo_journal(&self) -> &crate::undo::Journal {
+        &self.undo
     }
 
     /// The catalog, shared, for work that must outlive its caller.

@@ -81,6 +81,8 @@ mod issues;
 pub use issues::*;
 mod preferences;
 pub use preferences::*;
+mod undo;
+pub use undo::*;
 mod home;
 pub use home::*;
 mod lookup_provider;

@@ -647,7 +647,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       const row = (await screen.findByRole("rowheader", { name: "Cold" })).closest("tr") as HTMLElement
       await user.click(within(row).getByRole("button", { name: new RegExp("Cold") }))
       await user.click(await screen.findByRole("menuitem", { name: named(m.settings_make_default()) }))
-      await waitFor(() => expect(host.sent("archive_default_set")).toEqual([{ location: "loc-2", expectedRevision: 5 }]))
+      await waitFor(() => expect(host.sent("archive_default_make")).toEqual([{ location: "loc-2", expectedRevision: 5 }]))
       await waitFor(() => expect(within(section).getByText("Cold")).toBeInTheDocument())
       // The new Default offers no Make default.
       const cold = (await screen.findByRole("rowheader", { name: "Cold" })).closest("tr") as HTMLElement
@@ -1317,8 +1317,8 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       await user.click(toggle)
       await waitFor(() => expect(toggle).not.toBeChecked())
       await user.click(screen.getByRole("button", { name: named(m.settings_restore_defaults()) }))
-      const confirm = await screen.findByRole("alertdialog")
-      await user.click(within(confirm).getByRole("button", { name: m.settings_restore_defaults() }))
+      // Reversible (063 FR-029): no confirmation.
+      expect(screen.queryByRole("alertdialog")).toBeNull()
       await waitFor(() => expect(screen.getByRole("switch", { name: m.shortcuts_single_key() })).toBeChecked())
     },
     TEST_MS,
