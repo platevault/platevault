@@ -13,6 +13,7 @@ mod adoption;
 mod contained_write;
 mod custody;
 pub use custody::{pinned_assets, pinned_calibration_kinds};
+mod import_match;
 mod inventory;
 pub use inventory::{MasterChecks, MasterChecksState};
 mod process;
@@ -39,8 +40,9 @@ use super::{
 };
 
 pub use adoption::{
-    recover_adoptions, upgrade_from_37, OfferRead, OwnCopyBasis, OwnCopyTrashAttempt,
+    recover_adoptions, upgrade_from_37, ImportRead, OfferRead, OwnCopyBasis, OwnCopyTrashAttempt,
 };
+pub use import_match::{ImportMatch, ImportVerdict};
 pub use process::StoredMaster;
 pub use sessions::camera_conflict;
 pub use sessions::{

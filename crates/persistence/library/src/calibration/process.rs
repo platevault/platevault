@@ -291,6 +291,7 @@ impl Catalog {
                     asset_id: None,
                     location_id: Some(stored.location_id),
                     offer: None,
+                    import: None,
                     relative_path: stored.relative_path.clone(),
                     fingerprint: stored.fingerprint.clone(),
                     sha256: sha256.clone(),

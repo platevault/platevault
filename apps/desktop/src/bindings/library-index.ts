@@ -1451,6 +1451,36 @@ export const commands = {
 	 */
 	calibrationAdopt: (reviewId: string, expectedRevision: number) => typedError<AdoptionOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_adopt", { reviewId, expectedRevision })),
 	/**
+	 *  Preview the picked master files (CAL-FR-13, CAL-AC-15): each file's kind,
+	 *  camera, gain, offset, temperature and exposure from its headers and its
+	 *  match against the library (New, New version, Duplicate), or why it is no
+	 *  master. Writes and imports nothing.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read; `InvalidInput` for a
+	 *  chosen camera no rig holds.
+	 */
+	calibrationImportMastersPreview: (picks: MasterImportPick[]) => typedError<MasterImportRow[], ErrorResponse>(__TAURI_INVOKE("calibration_import_masters_preview", { picks })),
+	/**
+	 *  Confirm an import: copy each new or new-version master into the
+	 *  Calibration location `location_id` under the adoption custody rules,
+	 *  skipping a Duplicate and naming what is not imported. One file failing
+	 *  leaves the others to run.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	calibrationImportMastersConfirm: (locationId: string, picks: MasterImportPick[]) => typedError<MasterImportResult[], ErrorResponse>(__TAURI_INVOKE("calibration_import_masters_confirm", { locationId, picks })),
+	/**
+	 *  Pick several master files at once with the native dialog (CAL-FR-13). An
+	 *  empty list is a cancel. The picker writes and imports nothing.
+	 * 
+	 *  # Errors
+	 *  `SourceUnavailable` when the picker could not run; `InvalidInput` when it
+	 *  answered something other than local paths.
+	 */
+	calibrationImportMastersPick: () => typedError<NativePathWire[], ErrorResponse>(__TAURI_INVOKE("calibration_import_masters_pick")),
+	/**
 	 *  The review of moving `PlateVault`'s own unregistered copy at an adoption
 	 *  destination to the OS Trash (CAL-FR-07, STO-FR-04/05), for the adoption
 	 *  operation an `own_copy` refusal names. Moves nothing.
@@ -7848,6 +7878,17 @@ export type ImportTargetChoice = { kind: "unclassified" } | { kind: "target"; ta
 /**  Imported values are never verified. */
 export type ImportVerification = "unverified";
 
+/**
+ *  A picked file a review read (CAL-FR-13): the folder it lies in, with the
+ *  identity that folder had at review, so a confirmation reads the same
+ *  folder or refuses.
+ */
+export type ImportedSource = {
+	/**  The absolute folder `relative_path` is below. */
+	folder: NativePathWire,
+	folderIdentity: FileIdentity,
+};
+
 /**  One confirmed imported value, kept apart from built-in values. */
 export type ImportedValue = {
 	importId: string,
@@ -8446,6 +8487,56 @@ export type MasterEvidence = {
 	detector: string,
 };
 
+/**  What confirming did with one picked file. */
+export type MasterImportOutcome = 
+/**  Imported as a new library master. */
+{ outcome: "imported"; masterId: string } | 
+/**  Imported and added as a version of `of` (CAL-FR-14). */
+{ outcome: "imported_version"; masterId: string; of: string } | 
+/**  Its bytes are already a library master's: skipped. */
+{ outcome: "skipped_duplicate"; masterId: string } | 
+/**  The rigs hold several cameras of its model and none was chosen: not imported. */
+{ outcome: "camera_needed" } | 
+/**  Not a master: named and not imported. */
+{ outcome: "not_imported"; status: MasterImportStatus } | 
+/**  The copy or the registration failed; the library names why. */
+{ outcome: "failed"; message: string };
+
+/**
+ *  One picked file, and the camera the user named for it when the rigs hold
+ *  several of its model.
+ */
+export type MasterImportPick = {
+	path: NativePathWire,
+	cameraId?: string | null,
+};
+
+export type MasterImportResult = {
+	path: NativePathWire,
+	outcome: MasterImportOutcome,
+};
+
+/**  One preview row: the headers read from the file and its match. */
+export type MasterImportRow = {
+	path: NativePathWire,
+	fileName: string,
+	kind: InputKind | null,
+	camera: string | null,
+	gain: number | null,
+	offset: number | null,
+	setTemperatureC: number | null,
+	exposureSeconds: number | null,
+	status: MasterImportStatus,
+	/**
+	 *  The cameras of the file's model, when the rigs hold two or more and
+	 *  none is chosen (LIB-FR-26); empty otherwise.
+	 */
+	chooseCamera: CameraChoice[],
+};
+
+/**  How one picked file stands. */
+export type MasterImportStatus = { status: "new" } | { status: "new_version"; masterId: string } | { status: "duplicate"; masterId: string } | { status: "not_master"; reason: NotMasterReason } | { status: "unreadable"; message: string };
+
 /**
  *  The verified kept copy of a retained generated source: the adopted master
  *  that holds the same bytes. Distinct from the storage journal's `KeptCopy`.
@@ -8488,7 +8579,12 @@ export type MasterOfferState = "offered" |
  */
 export type MasterOrigin = { kind: "location"; locationId: string; locationName: string; relativePath: NativePathWire } | 
 /**  `relative_path` is below the Project's `Processing/`. */
-{ kind: "processing"; projectId: string; projectName: string; offerId: string; relativePath: NativePathWire };
+{ kind: "processing"; projectId: string; projectName: string; offerId: string; relativePath: NativePathWire } | 
+/**
+ *  A file the user picked outside the library (CAL-FR-13);
+ *  `relative_path` is below `folder`.
+ */
+{ kind: "import"; folder: NativePathWire; relativePath: NativePathWire };
 
 export type MasterProvenance = MasterProvenance_Serialize | MasterProvenance_Deserialize;
 
@@ -9078,6 +9174,15 @@ export type NoWindowReason = "never_dark" | "target_never_above" | "moon_exclude
 
 /**  The strings [`serialize`] writes for NaN and the infinities. */
 export type NonFinite = "NaN" | "Infinity" | "-Infinity";
+
+/**  Why a picked file is named and not imported. */
+export type NotMasterReason = 
+/**  Neither a FITS nor an XISF file. */
+"not_an_image" | 
+/**  Its headers and name identify no calibration file. */
+"not_calibration" | 
+/**  A raw calibration frame, which Import masters does not take. */
+"raw_frame";
 
 /**
  *  The `snake_case` strings `simbad_resolver::ObjectType` (a foreign type the
@@ -11827,6 +11932,8 @@ export type ReviewedSource_Deserialize = {
 	assetId?: string | null,
 	locationId?: string | null,
 	offer?: OfferedSource | null,
+	/**  A file the user picked outside the library (CAL-FR-13). */
+	import?: ImportedSource | null,
 	relativePath: NativePathWire,
 	fingerprint: ObservationFingerprint_Deserialize,
 	sha256: string,
@@ -11842,6 +11949,8 @@ export type ReviewedSource_Serialize = {
 	assetId?: string | null,
 	locationId?: string | null,
 	offer?: OfferedSource | null,
+	/**  A file the user picked outside the library (CAL-FR-13). */
+	import?: ImportedSource | null,
 	relativePath: NativePathWire,
 	fingerprint: ObservationFingerprint_Serialize,
 	sha256: string,

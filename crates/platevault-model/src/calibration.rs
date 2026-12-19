@@ -539,6 +539,12 @@ pub enum MasterOrigin {
         offer_id: Uuid,
         relative_path: NativePath,
     },
+    /// A file the user picked outside the library (CAL-FR-13);
+    /// `relative_path` is below `folder`.
+    Import {
+        folder: NativePath,
+        relative_path: NativePath,
+    },
 }
 
 /// Current availability of an input's files, counted per logical capture.
@@ -667,6 +673,9 @@ pub struct ReviewedSource {
     pub location_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offer: Option<OfferedSource>,
+    /// A file the user picked outside the library (CAL-FR-13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import: Option<ImportedSource>,
     pub relative_path: NativePath,
     pub fingerprint: ObservationFingerprint,
     pub sha256: String,
@@ -677,6 +686,7 @@ pub struct ReviewedSource {
 pub enum SourcePlace<'a> {
     Location(Uuid),
     Offer(&'a OfferedSource),
+    Import(&'a ImportedSource),
 }
 
 impl ReviewedSource {
@@ -686,14 +696,27 @@ impl ReviewedSource {
     /// `PersistenceFailure` for a record naming both a location and an
     /// offer, or neither.
     pub fn place(&self) -> Result<SourcePlace<'_>, LibraryError> {
-        match (self.location_id, &self.offer) {
-            (Some(location), None) => Ok(SourcePlace::Location(location)),
-            (None, Some(offer)) => Ok(SourcePlace::Offer(offer)),
+        match (self.location_id, &self.offer, &self.import) {
+            (Some(location), None, None) => Ok(SourcePlace::Location(location)),
+            (None, Some(offer), None) => Ok(SourcePlace::Offer(offer)),
+            (None, None, Some(import)) => Ok(SourcePlace::Import(import)),
             _ => Err(LibraryError::PersistenceFailure(
-                "a reviewed source names exactly one of a location and an offer".into(),
+                "a reviewed source names exactly one of a location, an offer and an import".into(),
             )),
         }
     }
+}
+
+/// A picked file a review read (CAL-FR-13): the folder it lies in, with the
+/// identity that folder had at review, so a confirmation reads the same
+/// folder or refuses.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportedSource {
+    /// The absolute folder `relative_path` is below.
+    pub folder: NativePath,
+    pub folder_identity: FileIdentity,
 }
 
 /// A Processing offer a review read (CAL-FR-06/07): the offer, its Project,

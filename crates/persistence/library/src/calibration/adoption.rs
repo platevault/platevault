@@ -14,10 +14,11 @@ use std::sync::Arc;
 use platevault_model::{
     AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionPhase, AdoptionReview,
     AdoptionSource, AdoptionState, Availability, CalibrationRules, CandidateRef, CaptureMetadata,
-    Classification, CreatedFile, FileIdentity, ItemReason, LibraryError, LibraryErrorCode,
-    Location, LocationLifecycle, LocationRole, MasterOfferState, MasterOrigin, MasterProvenance,
-    NativePath, ObservationFingerprint, OfferedSource, OwnCopyTrashOutcome, ProcessingMasterOffer,
-    ReasonCode, RetryAction, ReviewState, ReviewedSource, Revision, SourcePlace, VolumeKind,
+    Classification, CreatedFile, FileIdentity, ImportedSource, ItemReason, LibraryError,
+    LibraryErrorCode, Location, LocationLifecycle, LocationRole, MasterOfferState, MasterOrigin,
+    MasterProvenance, NativePath, ObservationFingerprint, OfferedSource, OwnCopyTrashOutcome,
+    ProcessingMasterOffer, ReasonCode, RetryAction, ReviewState, ReviewedSource, Revision,
+    SourcePlace, VolumeKind,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -49,6 +50,7 @@ impl Catalog {
     /// for a stale source; `NotFound` for a missing folder; `SourceUnavailable`
     /// for an offline location; `IdentityConflict` scoped to an existing
     /// destination entry or a source that changed.
+    #[allow(clippy::too_many_lines)]
     pub async fn review_adoption<R, P>(
         &self,
         source: &AdoptionSource,
@@ -139,6 +141,7 @@ impl Catalog {
                 asset_id: Some(asset.id),
                 location_id: Some(asset.location_id),
                 offer: None,
+                import: None,
                 relative_path: asset.relative_path.clone(),
                 fingerprint,
                 sha256,
@@ -252,6 +255,7 @@ impl Catalog {
                     folder: NativePath::from_path(&read.folder),
                     folder_identity: read.folder_identity.clone(),
                 }),
+                import: None,
                 relative_path: offer.path.clone(),
                 fingerprint,
                 sha256: read.sha256.clone(),
@@ -274,6 +278,144 @@ impl Catalog {
             insert_review(conn, &review).await?;
         });
         Ok(review)
+    }
+
+    /// Durably review importing a master file the user picked outside the
+    /// library (CAL-FR-13), as itself: never through an asset. The caller
+    /// read the file once (`read`), hashing it and classifying its header
+    /// from the same bytes. Here the folder's identity is recorded and the
+    /// file is re-hashed through it at the read fingerprint, so the review
+    /// binds the folder, the file's identity and its SHA-256. The destination
+    /// must be vacant. No file is written.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a file that is not a master or a destination that is
+    /// not a Calibration location; `IdentityConflict` scoped to a source that
+    /// changed since it was read or an occupied destination;
+    /// `SourceUnavailable` for an offline destination.
+    pub async fn review_import_adoption<P: SourceProbe>(
+        &self,
+        read: &ImportRead,
+        destination: &AdoptionDestination,
+        probe: P,
+    ) -> Result<AdoptionReview> {
+        contained_write::require_supported()?;
+        let relative = destination.validate()?;
+        if read.classification.master.is_none() {
+            return Err(scoped(
+                LibraryError::InvalidInput("only masters are imported".into()),
+                read.relative_path.clone(),
+                None,
+            ));
+        }
+        let (target, leftovers) = {
+            let mut conn = self.reader().await?;
+            let mut snapshot = conn.begin().await?;
+            let target = load_location(&mut snapshot, destination.location_id).await?;
+            let leftovers = leftover_copies(&mut snapshot, destination).await?;
+            snapshot.rollback().await?;
+            (target, leftovers)
+        };
+        require_destination(&target)?;
+        let source_relative = read.relative_path.relative_path()?;
+        let target_root = SourceRoot::new(target)?;
+        let (folder, fingerprint, sha256) =
+            (read.folder.clone(), read.fingerprint.clone(), read.sha256.clone());
+        let identity = read.folder_identity.clone();
+        blocking(move || {
+            verify_online(&target_root, &probe)?;
+            contained_write::require_vacant(&target_root, &relative).map_err(|occupied| {
+                own_copy_refusal(&target_root, &relative, &probe, &leftovers).unwrap_or(occupied)
+            })?;
+            let root = SourceRoot::new(processing_location(&folder, Uuid::nil(), identity))?;
+            root.verify(&probe)?;
+            let now = current_digest(&root, &source_relative, &fingerprint, &probe)
+                .map_err(|error| scoped(error, root.source(&source_relative), None))?;
+            root.verify(&probe)?;
+            if now != sha256 {
+                return Err(scoped(
+                    LibraryError::IdentityConflict(
+                        "the picked master changed since it was read".into(),
+                    ),
+                    root.source(&source_relative),
+                    None,
+                ));
+            }
+            Ok(())
+        })
+        .await?;
+        let mut fingerprint = read.fingerprint.clone();
+        fingerprint.content_sha256 = Some(read.sha256.clone());
+        let review = AdoptionReview {
+            id: Uuid::new_v4(),
+            revision: 1,
+            state: ReviewState::Open,
+            source: ReviewedSource {
+                asset_id: None,
+                location_id: None,
+                offer: None,
+                import: Some(ImportedSource {
+                    folder: NativePath::from_path(&read.folder),
+                    folder_identity: read.folder_identity.clone(),
+                }),
+                relative_path: read.relative_path.clone(),
+                fingerprint,
+                sha256: read.sha256.clone(),
+            },
+            classification: read.classification.clone(),
+            observed: read.observed.clone(),
+            origin: MasterOrigin::Import {
+                folder: NativePath::from_path(&read.folder),
+                relative_path: read.relative_path.clone(),
+            },
+            destination: destination.clone(),
+            created_at: now()?,
+        };
+        write_txn!(self, |conn| {
+            require_destination(&load_location(conn, destination.location_id).await?)?;
+            require_unregistered(conn, destination).await?;
+            insert_review(conn, &review).await?;
+        });
+        Ok(review)
+    }
+
+    /// Every adopted master, versions included, hidden ones too: what an
+    /// import preview compares a picked file against (CAL-FR-13).
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn library_masters(&self) -> Result<Vec<AdoptedMaster>> {
+        let mut conn = self.reader().await?;
+        super::load_masters(&mut conn).await
+    }
+
+    /// Record that the bytes `sha256` were taken with `camera`, before an
+    /// import adopts them (CAL-FR-13, LIB-FR-26): a decision that answers no
+    /// earlier record, so a master of these bytes registers on that camera.
+    ///
+    /// # Errors
+    /// `NotFound` for a camera no rig holds; `PersistenceFailure`.
+    pub async fn choose_import_camera(&self, sha256: &str, camera: Uuid) -> Result<()> {
+        write_txn!(self, |conn| {
+            let known: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM cameras WHERE id = ?1)")
+                    .bind(camera.to_string())
+                    .fetch_one(&mut *conn)
+                    .await?;
+            if !known {
+                return Err(LibraryError::NotFound(format!("camera {camera}")));
+            }
+            sqlx::query(
+                "INSERT INTO master_camera_decisions (content_sha256, camera_id, answered, decided_at) \
+                 VALUES (?1, ?2, '[]', ?3)",
+            )
+            .bind(sha256)
+            .bind(camera.to_string())
+            .bind(now()?)
+            .execute(&mut *conn)
+            .await?;
+        });
+        Ok(())
     }
 
     /// Confirm a review: copy, install, re-read and register the master.
@@ -323,6 +465,11 @@ impl Catalog {
                         offered.folder_identity.clone(),
                     ))?
                 }
+                SourcePlace::Import(picked) => SourceRoot::new(processing_location(
+                    &picked.folder.to_path_buf()?,
+                    Uuid::nil(),
+                    picked.folder_identity.clone(),
+                ))?,
             };
             let target = load_location(&mut snapshot, review.destination.location_id).await?;
             snapshot.rollback().await?;
@@ -1215,6 +1362,22 @@ pub struct OfferRead {
     pub observed: CaptureMetadata,
 }
 
+/// What the caller read of a picked master file, once (CAL-FR-13): the
+/// folder and its identity, and the file below it with the fingerprint and
+/// digest of that read and the header classified from the same bytes.
+#[derive(Clone, Debug)]
+pub struct ImportRead {
+    /// The absolute folder of the picked file.
+    pub folder: PathBuf,
+    pub folder_identity: FileIdentity,
+    /// The picked file, below `folder`.
+    pub relative_path: NativePath,
+    pub fingerprint: ObservationFingerprint,
+    pub sha256: String,
+    pub classification: Classification,
+    pub observed: CaptureMetadata,
+}
+
 /// A Project's `Processing/` folder as a root to read below: never a
 /// registered location, only its path and the identity recorded at review.
 fn processing_location(folder: &Path, project_id: Uuid, identity: FileIdentity) -> Location {
@@ -2041,7 +2204,8 @@ mod tests {
             .await
             .unwrap();
         set_hook(Hook::CorruptInstalled);
-        let operation = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        let operation =
+            Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap();
 
         let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
         assert_eq!(
@@ -2057,7 +2221,9 @@ mod tests {
         assert_eq!(masters(&lib.catalog).await, 0, "nothing is registered");
 
         let corrupted = std::fs::read(&copy).unwrap();
-        let retry = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let retry = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(retry.code(), LibraryErrorCode::IdentityConflict, "{retry}");
         assert!(retry.to_string().contains("no longer hashes"), "{retry}");
         assert_eq!(std::fs::read(&copy).unwrap(), corrupted, "the retry replaced nothing");
@@ -2076,8 +2242,9 @@ mod tests {
             .await
             .unwrap();
         set_hook(Hook::InterruptAfterInstalled);
-        let stopped =
-            lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let stopped = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe))
+            .await
+            .unwrap_err();
         assert!(matches!(stopped, LibraryError::Canceled), "{stopped}");
 
         let lib = reopen(lib).await;
@@ -2089,7 +2256,8 @@ mod tests {
             interrupted[0].installed.clone().expect("the installed identity is recorded");
         assert!(interrupted[0].finished_at.is_some());
 
-        let operation = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        let operation =
+            Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap();
         assert_eq!(
             (operation.state, operation.phase),
             (AdoptionState::Completed, AdoptionPhase::Registered)
@@ -2117,7 +2285,7 @@ mod tests {
             .await
             .unwrap();
         set_hook(Hook::InterruptAfterInstalled);
-        lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap_err();
         let lib = reopen(lib).await;
         let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
         let bytes = std::fs::read(&copy).unwrap();
@@ -2127,7 +2295,9 @@ mod tests {
         std::fs::remove_file(&copy).unwrap();
         std::fs::write(&copy, &bytes).unwrap();
 
-        let error = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let error = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), LibraryErrorCode::IdentityConflict, "{error}");
         assert_eq!(error.response(None, None).scope, Some(NativePath::from_path(&copy)));
         assert_eq!(std::fs::read(&copy).unwrap(), bytes, "the other file is left as it was");
@@ -2147,7 +2317,9 @@ mod tests {
             .unwrap();
         assert!(!handled(&lib.catalog, &sha).await, "never handled before the adoption");
         set_hook(Hook::FullBeforeRegister);
-        let error = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let error = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), LibraryErrorCode::PersistenceFailure, "{error}");
 
         let lib = reopen(lib).await;
@@ -2162,7 +2334,8 @@ mod tests {
         // would record them failed: no handling record and no master row.
         assert!(!handled(&lib.catalog, &sha).await, "no handling record without its row");
 
-        let retried = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        let retried =
+            Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap();
         assert_eq!(
             retried.state,
             AdoptionState::Completed,
@@ -2188,7 +2361,8 @@ mod tests {
             .await
             .unwrap();
         set_hook(Hook::ChangeSourceBeforeRegister);
-        let operation = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        let operation =
+            Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap();
         assert_eq!(
             (operation.state, operation.phase),
             (AdoptionState::Failed, AdoptionPhase::Verified),
@@ -2209,8 +2383,9 @@ mod tests {
             "no copy is offered for reuse"
         );
 
-        let retried =
-            lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let retried = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(
             retried.code(),
             LibraryErrorCode::Conflict,
@@ -2237,7 +2412,8 @@ mod tests {
             .await
             .unwrap();
         set_hook(Hook::ChangeSourceBeforeRegister);
-        let failed = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        let failed =
+            Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap();
         assert_eq!(failed.state, AdoptionState::Failed, "{failed:?}");
         std::fs::write(&source_path, &original).unwrap();
         std::fs::File::options()
@@ -2248,7 +2424,9 @@ mod tests {
             .unwrap();
 
         let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
-        let retry = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let retry = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(retry.code(), LibraryErrorCode::Conflict, "{retry}");
         assert_eq!(retry.response(None, None).scope, Some(NativePath::from_path(&copy)));
         assert_eq!(masters(&lib.catalog).await, 0, "nothing is registered");
@@ -2276,7 +2454,8 @@ mod tests {
             .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
             .await
             .unwrap();
-        let adopted = lib.catalog.adopt_master(fresh.id, fresh.revision, Probe).await.unwrap();
+        let adopted =
+            Box::pin(lib.catalog.adopt_master(fresh.id, fresh.revision, Probe)).await.unwrap();
         assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:?}");
         assert_eq!(masters(&lib.catalog).await, 1);
         assert_eq!(sha_of(&copy), sha_of(&source_path));
@@ -2302,12 +2481,14 @@ mod tests {
             .await
             .unwrap();
         set_hook(Hook::ChangeSourceBeforeRegister);
-        let failed = lib.catalog.adopt_master(first.id, first.revision, Probe).await.unwrap();
+        let failed =
+            Box::pin(lib.catalog.adopt_master(first.id, first.revision, Probe)).await.unwrap();
         let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
         let bytes = std::fs::read(&copy).unwrap();
 
-        let refused =
-            lib.catalog.adopt_master(second.id, second.revision, Probe).await.unwrap_err();
+        let refused = Box::pin(lib.catalog.adopt_master(second.id, second.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(refused.code(), LibraryErrorCode::OwnCopy, "{refused}");
         assert_eq!(refused.response(None, None).identity, Some(failed.id));
         assert_eq!(std::fs::read(&copy).unwrap(), bytes, "the copy is never overwritten");
@@ -2315,7 +2496,9 @@ mod tests {
 
         std::fs::remove_file(&copy).unwrap();
         std::fs::write(&copy, b"someone else's master").unwrap();
-        let other = lib.catalog.adopt_master(second.id, second.revision, Probe).await.unwrap_err();
+        let other = Box::pin(lib.catalog.adopt_master(second.id, second.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(other.code(), LibraryErrorCode::IdentityConflict, "{other}");
         assert_eq!(std::fs::read(&copy).unwrap(), b"someone else's master");
     }
@@ -2343,7 +2526,7 @@ mod tests {
             .await
             .unwrap();
         set_hook(Hook::InterruptAfterInstalled);
-        lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap_err();
         let lib = reopen(lib).await;
         let operation =
             lib.catalog.list_adoptions(Some(AdoptionState::Interrupted), 0, 0).await.unwrap();
@@ -2379,7 +2562,8 @@ mod tests {
         hold(&gate, &mut late).await;
 
         set_hook(Hook::ChangeSourceBeforeRegister);
-        let drifted = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        let drifted =
+            Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap();
         assert_eq!(drifted.state, AdoptionState::Failed, "{drifted:?}");
 
         gate.release.notify_one();
@@ -2404,7 +2588,8 @@ mod tests {
         let (lib, review, _) = Box::pin(interrupted(lib)).await;
 
         set_hook(Hook::ChangeSourceBeforeRegister);
-        let resumed = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        let resumed =
+            Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap();
         assert_eq!(resumed.state, AdoptionState::Failed, "the resume ran, then drift: {resumed:?}");
         assert!(resumed.temporary.is_none(), "it resumed the installed copy");
 
@@ -2416,7 +2601,9 @@ mod tests {
             .unwrap()
             .set_modified(modified)
             .unwrap();
-        let retry = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let retry = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(retry.code(), LibraryErrorCode::Conflict, "{retry}");
         assert_eq!(lib.catalog.list_adoptions(None, 0, 0).await.unwrap().len(), 2);
         assert_eq!(masters(&lib.catalog).await, 0);
@@ -2433,7 +2620,9 @@ mod tests {
         let (attempt, basis) = lib.catalog.begin_own_copy_trash(operation).await.unwrap();
         assert_eq!(basis.operation_id, operation);
 
-        let resume = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let resume = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(resume.code(), LibraryErrorCode::Conflict, "{resume}");
         assert_eq!(lib.catalog.list_adoptions(None, 0, 0).await.unwrap().len(), 1);
         let second = lib.catalog.begin_own_copy_trash(operation).await.unwrap_err();
@@ -2447,7 +2636,8 @@ mod tests {
         assert_eq!(reason_code(attempts[1].outcome.as_ref()), Some(ReasonCode::Protected));
         assert!(attempts.iter().all(|attempt| attempt.finished_at.is_some()));
 
-        let adopted = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        let adopted =
+            Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap();
         assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:?}");
         assert!(adopted.temporary.is_some(), "copied afresh, not resumed");
         assert_eq!(sha_of(&copy), review.source.sha256, "the registered file exists");
