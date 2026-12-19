@@ -35,6 +35,9 @@ export function ProcessingTools() {
   const [detecting, setDetecting] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<Record<string, string>>({});
+  // Tools whose path field the user changed since the last save: blur and
+  // Enter write only these, so an untouched field never rewrites the setting.
+  const [edited, setEdited] = useState<Record<string, boolean>>({});
 
   // Load profiles on mount.
   useEffect(() => {
@@ -60,6 +63,7 @@ export function ProcessingTools() {
 
   const saveToolPath = useCallback(
     async (toolId: string, path: string) => {
+      setEdited((e) => ({ ...e, [toolId]: false }));
       setSaving((s) => ({ ...s, [toolId]: true }));
       setSaveError((e) => {
         if (!(toolId in e)) return e;
@@ -151,16 +155,19 @@ export function ProcessingTools() {
     try {
       const resp = await toolDiscover({ toolId: null });
       if (resp.entries.length === 0) return;
+      const filled: Record<string, boolean> = {};
       setPathDraft((prev) => {
         const next = { ...prev };
         for (const entry of resp.entries) {
           // Only pre-fill when path is currently empty.
           if (!next[entry.toolId]) {
             next[entry.toolId] = entry.path;
+            filled[entry.toolId] = true;
           }
         }
         return next;
       });
+      setEdited((prev) => ({ ...prev, ...filled }));
       // Mark tools with detected paths as auto_detected in local state.
       setTools((prev) =>
         prev.map((t) => {
@@ -226,34 +233,47 @@ export function ProcessingTools() {
           </span>
         );
 
+        // A single-line input drops CR and LF, so a stored path holding one
+        // can't be shown or edited exactly: it is shown read-only, escaped.
+        const unshowable = /[\r\n]/.test(tool.executablePath ?? '');
+
         return (
           <SettingsRow key={tool.id} label={label}>
             <div className="pv-proc-tools__tool-controls">
-              <input
-                type="text"
-                className="pv-input pv-proc-tools__path-input"
-                value={pathDraft[tool.id] ?? ''}
-                placeholder={m.settings_tools_path_placeholder()}
-                aria-label={m.settings_tools_path_aria({ name: tool.name })}
-                onChange={(e) =>
-                  setPathDraft((prev) => ({
-                    ...prev,
-                    [tool.id]: e.target.value,
-                  }))
-                }
-                onBlur={(e) => {
-                  const val = e.target.value;
-                  if (val !== (tool.executablePath ?? '')) {
-                    void saveToolPath(tool.id, val);
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    const val = (e.target as HTMLInputElement).value;
-                    void saveToolPath(tool.id, val);
-                  }
-                }}
-              />
+              {unshowable ? (
+                <input
+                  type="text"
+                  className="pv-input pv-proc-tools__path-input"
+                  value={JSON.stringify(tool.executablePath)}
+                  readOnly
+                  aria-invalid
+                  aria-label={m.settings_tools_path_aria({ name: tool.name })}
+                />
+              ) : (
+                <input
+                  type="text"
+                  className="pv-input pv-proc-tools__path-input"
+                  value={pathDraft[tool.id] ?? ''}
+                  placeholder={m.settings_tools_path_placeholder()}
+                  aria-label={m.settings_tools_path_aria({ name: tool.name })}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setPathDraft((prev) => ({ ...prev, [tool.id]: val }));
+                    setEdited((prev) => ({ ...prev, [tool.id]: true }));
+                  }}
+                  onBlur={(e) => {
+                    if (edited[tool.id]) {
+                      void saveToolPath(tool.id, e.target.value);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && edited[tool.id]) {
+                      const val = (e.target as HTMLInputElement).value;
+                      void saveToolPath(tool.id, val);
+                    }
+                  }}
+                />
+              )}
               {(saving[tool.id] || validating[tool.id]) && (
                 <span className="pv-proc-tools__status">
                   {saving[tool.id]
@@ -269,6 +289,15 @@ export function ProcessingTools() {
                 aria-label={m.settings_tools_enable_aria({ name: tool.name })}
               />
             </div>
+            {unshowable && (
+              <div
+                className="pv-settings__error"
+                role="alert"
+                data-code="tool.path_multiline"
+              >
+                {m.settings_tools_path_multiline()}
+              </div>
+            )}
             {saveError[tool.id] && (
               <div className="pv-settings__error" role="alert">
                 {m.settings_tools_save_error({

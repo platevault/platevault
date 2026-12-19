@@ -1684,6 +1684,27 @@ async fn a_refused_launch_removes_its_attempt_folder() {
     assert!(fx.raws_untouched(), "the raws are unchanged");
 }
 
+/// Review r12, blocker 1: a relative executable already in the catalog
+/// never reaches the launcher, and no attempt folder is made for it.
+#[tokio::test]
+async fn a_stored_relative_executable_makes_no_launch() {
+    let fx = fixture().await;
+    let relative = serde_json::to_string(&NativePath::from_path(Path::new("siril"))).unwrap();
+    let id = fx.profile.to_string();
+    fx.world.sql("UPDATE profiles SET executable = ?1 WHERE id = ?2", &[&relative, &id]).await;
+    let process = fx.dark_process().await;
+    let output = NativePath::from_path(&fx.output);
+    let error = fx
+        .library()
+        .calibration_stack(process.id, fx.profile, output, &fx.host)
+        .await
+        .expect_err("a relative executable is refused");
+    assert!(error.to_string().contains("tool.path_not_absolute"), "{error}");
+    assert!(fx.launcher.0.lock().unwrap().is_empty(), "the launcher was never called");
+    let left: Vec<_> = fs::read_dir(&fx.output).map(Iterator::collect).unwrap_or_default();
+    assert!(left.is_empty(), "no attempt folder is made: {left:?}");
+}
+
 /// Puts another file in the attempt folder, then refuses the launch.
 struct ReplacingRefuser;
 

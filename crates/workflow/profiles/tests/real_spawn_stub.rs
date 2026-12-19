@@ -43,7 +43,8 @@ fn spawn_with(
 
     RealSpawner
         .spawn(SpawnRequest {
-            executable: executable.to_path_buf(),
+            executable: workflow_profiles::validate_executable(executable)
+                .expect("the stub binary path is absolute"),
             args,
             working_dir: working_dir.to_path_buf(),
             bundle_id: None,

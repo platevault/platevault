@@ -136,7 +136,7 @@ async fn a_ready_view_opens_in_the_chosen_application() {
     let seen = launcher.launches.lock().unwrap();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].profile_id, profile.id);
-    assert_eq!(seen[0].executable, program);
+    assert_eq!(seen[0].executable.as_path(), program);
     assert_eq!(seen[0].view, world.view());
     let view = world.view().to_string_lossy().into_owned();
     assert_eq!(seen[0].args, ["--dir", view.as_str(), "two words"]);

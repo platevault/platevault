@@ -621,13 +621,10 @@ impl ProcessEffects for Effects<'_> {
     async fn launch(&self, process: &CalibrationProcess) -> Result<(), LaunchRefusal> {
         let profile_id = process.profile_id.unwrap_or_default();
         let profile = self.library.catalog().profile(profile_id).await?;
-        let executable = profile
-            .executable
-            .as_ref()
-            .ok_or_else(|| {
+        let executable =
+            crate::handoff::launch_executable(profile.executable.as_ref().ok_or_else(|| {
                 LibraryError::invalid_field("profile", "the application has no executable")
-            })?
-            .to_path_buf()?;
+            })?)?;
         let folder = process.output_folder.as_ref().map(NativePath::to_path_buf).transpose()?;
         let folder = folder.unwrap_or_default();
         // The application the user chose reads the raw frames where they are.

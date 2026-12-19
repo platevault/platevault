@@ -4970,6 +4970,7 @@ dependencies = [
  "winapi-util",
  "winreg 0.56.0",
  "workflow_artifacts",
+ "workflow_profiles",
 ]
 
 [[package]]

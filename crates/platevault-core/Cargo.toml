@@ -13,6 +13,9 @@ metadata_core = { path = "../metadata/core" }
 metadata_fits = { path = "../metadata/fits" }
 metadata_xisf = { path = "../metadata/xisf" }
 fs_pathsafe = { path = "../fs/pathsafe" }
+# The one executable-path rule: every application launch takes its
+# `ExecutablePath`, so a stored path is checked where it is read.
+workflow_profiles = { path = "../workflow/profiles" }
 # The Output watcher and the new-captures watcher (bead astro-plan-ef440)
 # reuse the folder watcher (RAII guard, overflow flag, rescan signal); the
 # Output watcher also reuses the stable-size rule (spec 070 RES-FR-01, F4 OUTPUT).

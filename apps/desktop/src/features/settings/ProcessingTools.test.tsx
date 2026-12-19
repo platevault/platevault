@@ -83,8 +83,46 @@ describe('ProcessingTools — path-edit side effects', () => {
     expect(mockValidate).toHaveBeenCalledWith('/opt/siril ');
   });
 
+  it('never writes a field the user did not change (r13)', async () => {
+    render(<ProcessingTools />);
+
+    const input = await screen.findByLabelText('Executable path for Siril');
+    fireEvent.focus(input);
+    fireEvent.blur(input);
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  it('shows a stored path with a line break read-only and never rewrites it (r13)', async () => {
+    const stored = '/opt/odd\nname/siril';
+    mockList.mockResolvedValue({
+      tools: [{ ...SIRIL, executablePath: stored }],
+    });
+    render(<ProcessingTools />);
+
+    const input = await screen.findByLabelText('Executable path for Siril');
+    fireEvent.focus(input);
+    fireEvent.blur(input);
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mockUpdate).not.toHaveBeenCalled();
+    expect(input).toHaveAttribute('readonly');
+    expect(input).toHaveValue(JSON.stringify(stored));
+    expect(screen.getByRole('alert')).toHaveAttribute(
+      'data-code',
+      'tool.path_multiline',
+    );
+  });
+
   it('clears the saved path when the field is emptied (r12)', async () => {
-    mockUpdate.mockResolvedValue({ ...SIRIL, executablePath: null, configured: false });
+    mockUpdate.mockResolvedValue({
+      ...SIRIL,
+      executablePath: null,
+      configured: false,
+    });
     render(<ProcessingTools />);
 
     const input = await screen.findByLabelText('Executable path for Siril');
@@ -101,7 +139,9 @@ describe('ProcessingTools — path-edit side effects', () => {
     mockUpdate.mockResolvedValue({ ...SIRIL, enabled: true });
     render(<ProcessingTools />);
 
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Enable Siril' }));
+    fireEvent.click(
+      await screen.findByRole('checkbox', { name: 'Enable Siril' }),
+    );
 
     await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
     expect(mockUpdate).toHaveBeenCalledWith(

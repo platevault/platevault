@@ -6,10 +6,11 @@
 //! A saved executable path is the user's exact text: never trimmed or
 //! rewritten, and absolute, so the saved setting (not the OS search path or
 //! the current directory) decides which program runs. Every write and read of
-//! a saved path goes through [`validate_executable`]; spawn preparation takes
-//! only the [`ExecutablePath`] it returns.
+//! a saved path goes through [`validate_executable`]; every launcher takes
+//! only the [`ExecutablePath`] it returns, so the compiler refuses a raw path.
 
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 /// Why a text is not a usable executable path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,39 +43,35 @@ impl std::fmt::Display for ExecutablePathError {
 
 impl std::error::Error for ExecutablePathError {}
 
-/// An executable path that passed [`validate_executable`]: the exact text it
-/// was given, absolute.
+/// An executable path that passed [`validate_executable`]: the exact native
+/// path it was given, absolute. Only [`validate_executable`] constructs one.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExecutablePath(String);
+pub struct ExecutablePath(PathBuf);
 
 impl ExecutablePath {
-    /// The exact text, unaltered.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// The exact text as a native path.
+    /// The exact path, unaltered.
     #[must_use]
     pub fn as_path(&self) -> &Path {
-        Path::new(&self.0)
+        &self.0
     }
 }
 
-/// Accept `text` as an executable path, byte for byte, or say why not.
+/// Accept `path` as an executable path, byte for byte, or say why not. Native
+/// paths that are not valid text pass unchanged.
 ///
 /// # Errors
 ///
-/// [`ExecutablePathError::Empty`] for `""`, [`ExecutablePathError::NotAbsolute`]
-/// for any relative text.
-pub fn validate_executable(text: &str) -> Result<ExecutablePath, ExecutablePathError> {
-    if text.is_empty() {
+/// [`ExecutablePathError::Empty`] for an empty path,
+/// [`ExecutablePathError::NotAbsolute`] for any relative one.
+pub fn validate_executable(path: impl AsRef<OsStr>) -> Result<ExecutablePath, ExecutablePathError> {
+    let path = Path::new(path.as_ref());
+    if path.as_os_str().is_empty() {
         return Err(ExecutablePathError::Empty);
     }
-    if !Path::new(text).is_absolute() {
+    if !path.is_absolute() {
         return Err(ExecutablePathError::NotAbsolute);
     }
-    Ok(ExecutablePath(text.to_owned()))
+    Ok(ExecutablePath(path.to_path_buf()))
 }
 
 #[cfg(test)]
@@ -92,7 +89,19 @@ mod tests {
     #[test]
     fn keeps_the_exact_text_including_a_trailing_space() {
         let text = abs("opt/tool ");
-        assert_eq!(validate_executable(&text).unwrap().as_str(), text);
+        assert_eq!(validate_executable(&text).unwrap().as_path(), Path::new(&text));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_a_native_path_that_is_not_text() {
+        use std::os::unix::ffi::OsStrExt;
+        let raw = OsStr::from_bytes(b"/opt/t\xffool");
+        assert_eq!(validate_executable(raw).unwrap().as_path().as_os_str(), raw);
+        assert_eq!(
+            validate_executable(OsStr::from_bytes(b"t\xffool")),
+            Err(ExecutablePathError::NotAbsolute)
+        );
     }
 
     #[test]

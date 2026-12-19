@@ -1116,6 +1116,7 @@
   "settings_tools_missing": "Ausente",
   "settings_tools_path_aria": "Caminho do executável para {name}",
   "settings_tools_path_placeholder": "Caminho do executável…",
+  "settings_tools_path_multiline": "O caminho tem uma quebra de linha",
   "settings_tools_redetect_aria": "Executar nova detecção automática para todas as ferramentas",
   "settings_tools_save_error": "Não foi possível salvar o caminho de {name}: {error}",
   "settings_tools_title": "Fluxos de trabalho de ferramentas",

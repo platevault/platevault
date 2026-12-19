@@ -354,7 +354,7 @@ async fn spawn_and_record(
     bundle_id: Option<String>,
 ) -> Result<ToolLaunchResponse, String> {
     let spawn_req = SpawnRequest {
-        executable: executable_path.as_path().to_path_buf(),
+        executable: executable_path.clone(),
         args: argv,
         working_dir: working_dir.to_path_buf(),
         bundle_id,
@@ -518,7 +518,7 @@ pub async fn launch(
         Ok(argv) => argv,
         Err(e) => return Ok(error_response("args.operand_not_absolute", e)),
     };
-    let args_hash = compute_args_hash(config.executable_path.as_str(), &argv);
+    let args_hash = compute_args_hash(&config.executable_path.as_path().to_string_lossy(), &argv);
 
     // bundle_id from Settings (override) or seeded default
     let bundle_id_key = format!("tools.{}.bundle_id", req.tool_id);
@@ -588,9 +588,9 @@ pub async fn update_tool(
         let value = if path.is_empty() {
             serde_json::Value::Null
         } else {
-            let path = validate_executable(path)
+            validate_executable(path)
                 .map_err(|e| format!("{}: {e} for '{}'; got {path:?}", e.code(), req.id))?;
-            serde_json::Value::String(path.as_str().to_owned())
+            serde_json::Value::String(path.clone())
         };
         settings_repo::set_raw(pool, &key_executable_path(&req.id), &value)
             .await
@@ -934,7 +934,10 @@ mod tests {
         assert!(resp.launch_id.is_some());
         let calls = spawner.drain();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].executable, std::path::PathBuf::from(abs("/usr/bin/pixinsight")));
+        assert_eq!(
+            calls[0].executable.as_path(),
+            std::path::Path::new(&abs("/usr/bin/pixinsight"))
+        );
     }
 
     /// r11: the working directory is checked and spawned as the same native

@@ -20,6 +20,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use persistence_library::ApplyInputs;
 use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
+use workflow_profiles::{validate_executable, ExecutablePath};
 
 use crate::apply::files;
 use crate::custody::{link_reads, observe_entry, observe_source, same_identity};
@@ -35,7 +36,9 @@ use crate::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ViewLaunch {
     pub profile_id: Uuid,
-    pub executable: PathBuf,
+    /// Only [`workflow_profiles::validate_executable`] makes one: a stored
+    /// path is checked where it is read, never handed to the OS raw.
+    pub executable: ExecutablePath,
     /// One entry per launch argument, `{view}` already replaced. Native
     /// strings, so a path that isn't valid text reaches the application as is.
     pub args: Vec<OsString>,
@@ -94,13 +97,25 @@ impl Stamp {
 /// How many changed entries a refusal names; the rest are counted.
 const NAMED: usize = 5;
 
+/// A profile's stored executable as the launcher takes it: its native path,
+/// through the one executable-path rule.
+///
+/// # Errors
+/// `InvalidField` on `profile` for a path that is not valid here or not a full
+/// path.
+pub(crate) fn launch_executable(stored: &NativePath) -> Result<ExecutablePath, LibraryError> {
+    validate_executable(stored.to_path_buf()?).map_err(|error| {
+        LibraryError::invalid_field("profile", format!("{}: {error}", error.code()))
+    })
+}
+
 fn executable_status(executable: Option<&NativePath>) -> ExecutableStatus {
     let Some(executable) = executable else { return ExecutableStatus::NotConfigured };
     let Ok(path) = executable.to_path_buf() else { return ExecutableStatus::Missing };
     // A relative name would resolve against whatever directory the caller
     // happens to be in, and the launcher starts in the View: check and launch
     // must name one program, so only a full path counts.
-    if !path.is_absolute() {
+    if validate_executable(&path).is_err() {
         return ExecutableStatus::Missing;
     }
     match fs::metadata(&path) {
@@ -243,7 +258,7 @@ impl Library {
             ))
             .concerning(profile.id));
         };
-        let executable = executable.to_path_buf()?;
+        let executable = launch_executable(executable)?;
 
         let originals = self.originals(project_id, &inputs, &installed).await?;
         let entries = installed.entries.clone();
@@ -299,7 +314,7 @@ impl Library {
         launcher.launch(&launch).map_err(|error| {
             LibraryError::SourceUnavailable(format!(
                 "{} did not start: {error}",
-                launch.executable.display()
+                launch.executable.as_path().display()
             ))
             .concerning(launch.profile_id)
         })

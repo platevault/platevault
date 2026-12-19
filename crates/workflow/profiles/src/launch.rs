@@ -21,6 +21,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use crate::ExecutablePath;
+
 // ── NonUtf8Path ───────────────────────────────────────────────────────────────
 
 /// A path that must cross a text boundary (configuration, IPC, the launch
@@ -74,10 +76,12 @@ impl std::fmt::Display for LaunchError {
 
 /// Everything needed to spawn a single child process.
 ///
-/// Paths and argv are native OS values, passed to `Command` unchanged.
+/// Paths and argv are native OS values, passed to `Command` unchanged. The
+/// executable is an [`ExecutablePath`]: only [`crate::validate_executable`]
+/// makes one, so no caller can hand the spawner an unchecked path.
 #[derive(Clone, Debug)]
 pub struct SpawnRequest {
-    pub executable: PathBuf,
+    pub executable: ExecutablePath,
     pub args: Vec<OsString>,
     pub working_dir: PathBuf,
     /// macOS bundle ID for `open -b` dispatch (may be `None`).
@@ -171,7 +175,7 @@ fn spawn_platform(req: SpawnRequest) -> Result<SpawnResult, LaunchError> {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    let mut cmd = std::process::Command::new(&req.executable);
+    let mut cmd = std::process::Command::new(req.executable.as_path());
     cmd.args(&req.args)
         .current_dir(&req.working_dir)
         .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
@@ -211,7 +215,7 @@ fn spawn_platform(req: SpawnRequest) -> Result<SpawnResult, LaunchError> {
     }
 
     // Plain binary: process_group(0) acts as setsid-style detach (safe API since Rust 1.64).
-    let mut cmd = std::process::Command::new(&req.executable);
+    let mut cmd = std::process::Command::new(req.executable.as_path());
     cmd.args(&req.args).current_dir(&req.working_dir).process_group(0);
     let child = cmd.spawn().map_err(|e| LaunchError::SpawnFailed(e.kind().to_string()))?;
     Ok(SpawnResult { pid: Some(child.id()) })
@@ -222,7 +226,7 @@ fn spawn_platform(req: SpawnRequest) -> Result<SpawnResult, LaunchError> {
 fn spawn_platform(req: SpawnRequest) -> Result<SpawnResult, LaunchError> {
     use std::os::unix::process::CommandExt;
     // process_group(0) is a safe stable API since Rust 1.64 (setsid-equivalent).
-    let mut cmd = std::process::Command::new(&req.executable);
+    let mut cmd = std::process::Command::new(req.executable.as_path());
     cmd.args(&req.args).current_dir(&req.working_dir).process_group(0);
     let child = cmd.spawn().map_err(|e| LaunchError::SpawnFailed(e.kind().to_string()))?;
     Ok(SpawnResult { pid: Some(child.id()) })
@@ -295,7 +299,10 @@ mod tests {
 
     fn sample_req() -> SpawnRequest {
         SpawnRequest {
-            executable: PathBuf::from("/usr/bin/pixinsight"),
+            executable: crate::validate_executable(fs_pathsafe::test_support::abs_path(
+                "/usr/bin/pixinsight",
+            ))
+            .unwrap(),
             args: vec![OsString::from("/mnt/library/project")],
             working_dir: PathBuf::from("/mnt/library/project"),
             bundle_id: None,
