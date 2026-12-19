@@ -17,7 +17,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useEffect, useMemo, useRef, useState } from "react"
-import { useRefreshOnEvent } from "@/api/events"
+import { createRefresher, useLibraryEvent, useRefreshOnEvent } from "@/api/events"
 import { ACTIVITY_CHANGED_EVENT, type ActivityOperation, type AdoptionOperation_Serialize, library, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type NativePathWire, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
 import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -280,7 +280,9 @@ export function ActivityPage() {
     }
   }
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListOperations"))
-  useRefreshOnEvent(ACTIVITY_CHANGED_EVENT, libraryKey("activityListOperations"))
+  // The feed is read once on mount; attaching must not start a second read, so only events refresh it.
+  const refreshFeed = useMemo(() => createRefresher(client, () => libraryKey("activityListOperations")), [client])
+  useLibraryEvent(ACTIVITY_CHANGED_EVENT, () => void refreshFeed())
   useRefreshOnEvent(ACTIVITY_CHANGED_EVENT, libraryKey("activityRunningOperations"))
   useRefreshOnEvent(MEASUREMENT_PROGRESS_EVENT, libraryKey("pixListMeasurementRuns"))
   const dashboard = useQuery({ ...dashboardQuery(), enabled: runningOnly })
