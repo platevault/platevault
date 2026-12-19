@@ -5085,6 +5085,21 @@ async fn managed_copy(fixture: &Fixture, from: &Path, root: &Path, relative: &st
     assert_eq!(done.items[0].outcome, Some(ItemOutcome::Copied), "{done:#?}");
 }
 
+/// A volume UUID for the tmpfs, named by the test itself: a workspace run
+/// (`cargo nextest run --workspace`, as the merge queue does) enables
+/// `test-volume-uuid` through the desktop shell's dev-dependency without
+/// setting the variable, and a runner has no `/dev/disk/by-uuid` link for
+/// `/dev/shm`. Reads the variable per call, so setting it before the first
+/// fixture is enough.
+// shortcut: sets process-wide env; nextest runs each test in its own process, but plain
+// `cargo test` threads share it. Move to a per-test hook when volume UUIDs are injectable.
+#[cfg(all(target_os = "linux", feature = "test-volume-uuid"))]
+fn name_the_tmpfs_volume() {
+    if std::env::var_os("PLATEVAULT_TEST_VOLUME_UUID").is_none() {
+        std::env::set_var("PLATEVAULT_TEST_VOLUME_UUID", "0000-test");
+    }
+}
+
 /// astro_plan-00yon round 4: a master imported on A, copied by a managed
 /// Copy to X on a tmpfs (no stable file IDs), X hard-linked or renamed to Z,
 /// and Z copied by a second managed Copy into the Calibration location.
@@ -5097,6 +5112,7 @@ async fn managed_copy(fixture: &Fixture, from: &Path, root: &Path, relative: &st
 #[cfg(all(target_os = "linux", feature = "test-volume-uuid"))]
 #[tokio::test]
 async fn a_managed_copy_through_a_link_or_rename_on_tmpfs_is_adopted_on_a() {
+    name_the_tmpfs_volume();
     for link in [true, false] {
         let fixture = Fixture::new().await;
         let library = Arc::clone(&fixture.library);
