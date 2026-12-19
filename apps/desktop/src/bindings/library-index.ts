@@ -1863,6 +1863,16 @@ export const commands = {
 	 */
 	importRecheck: (id: string, expectedRevision: number) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_recheck", { id, expectedRevision })),
 	/**
+	 *  Add the frames of another folder to a preview, so missing calibration
+	 *  can come from outside the source.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a folder inside the source or one with no new frame;
+	 *  `Conflict` for a stale revision; `SourceUnavailable` while either folder is
+	 *  offline.
+	 */
+	importAddFolder: (id: string, expectedRevision: number, path: NativePathWire) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_add_folder", { id, expectedRevision, path })),
+	/**
 	 *  Set or clear a preview item's frame type.
 	 * 
 	 *  # Errors
@@ -1888,8 +1898,8 @@ export const commands = {
 	 *  background; poll [`import_status`] for progress and outcomes.
 	 * 
 	 *  # Errors
-	 *  `Conflict` when the preview changed since it was shown; `InvalidInput`
-	 *  when nothing is Ready or the import already started.
+	 *  `Conflict` when the preview changed since it was shown or the import
+	 *  already started; `InvalidInput` when nothing is Ready.
 	 */
 	importStart: (id: string, expectedRevision: number, mode: ImportMode) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_start", { id, expectedRevision, mode })),
 	/**
@@ -2003,6 +2013,12 @@ export const commands = {
 	/**  The import's items forming it; empty for a library input. */
 	items: number[],
 	captured?: string | null,
+	/**
+	 *  The library input's revision the review showed (a raw set's
+	 *  grouping revision); `None` for a raw set of this import. Start is a
+	 *  `Conflict` once the input moved on, and execution confirms only it.
+	 */
+	revision?: number | null,
 } | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_calibration", { id, expectedRevision, seq, kind, choice, shown })),
 	/**
 	 *  Tick or untick one library session to repin to the raw set that
@@ -6800,7 +6816,12 @@ export type ImportBlock =
 /**  The file is no longer in the source. */
 { kind: "source_missing" } | 
 /**  A library frame may hold these bytes but could not be hashed to prove it. */
-{ kind: "duplicate_unproven"; assetId: string; detail: string };
+{ kind: "duplicate_unproven"; assetId: string; detail: string } | 
+/**
+ *  The file was left out and has changed since: left out again or taken
+ *  in, it is answered for the file as it is now.
+ */
+{ kind: "changed_since_left_out" };
 
 /**
  *  What the user chose for one calibration kind of a new light session in
@@ -6825,6 +6846,12 @@ export type ImportCalibrationInput_Deserialize = {
 	/**  The import's items forming it; empty for a library input. */
 	items: number[],
 	captured?: string | null,
+	/**
+	 *  The library input's revision the review showed (a raw set's
+	 *  grouping revision); `None` for a raw set of this import. Start is a
+	 *  `Conflict` once the input moved on, and execution confirms only it.
+	 */
+	revision?: number | null,
 };
 
 /**
@@ -6837,6 +6864,12 @@ export type ImportCalibrationInput_Serialize = {
 	/**  The import's items forming it; empty for a library input. */
 	items: number[],
 	captured: string | null,
+	/**
+	 *  The library input's revision the review showed (a raw set's
+	 *  grouping revision); `None` for a raw set of this import. Start is a
+	 *  `Conflict` once the input moved on, and execution confirms only it.
+	 */
+	revision: number | null,
 };
 
 /**  A camera import review offers, named by its alias. */
@@ -7448,6 +7481,12 @@ export type ImportReview_Serialize = {
 export type ImportRig = {
 	equipmentId: string,
 	name: string,
+	/**
+	 *  The rig version the light's night reads, as routing resolved it.
+	 *  Start freezes it: matching after Start reads this version, whatever
+	 *  versions are added since. `None` on records written before it.
+	 */
+	versionId?: string | null,
 };
 
 /**  One CSV data row. */
