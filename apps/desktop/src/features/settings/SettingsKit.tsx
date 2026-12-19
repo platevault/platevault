@@ -22,15 +22,17 @@ export interface SettingsSectionProps {
   /** Optional right-aligned action (e.g. a primary "+ Add…" button). */
   action?: ReactNode;
   children: ReactNode;
+  'data-testid'?: string;
 }
 
 export function SettingsSection({
   title,
   action,
   children,
+  'data-testid': testId,
 }: SettingsSectionProps) {
   return (
-    <div className="pv-settings__group">
+    <div className="pv-settings__group" data-testid={testId}>
       {action ? (
         <div className="pv-settings__group-header pv-settings__group-header--ruled">
           <div
@@ -103,7 +105,7 @@ export function SettingsFormShell({
   children,
 }: SettingsFormShellProps) {
   return (
-    <div className="pv-equipment__form">
+    <div className="pv-equipment__form" data-testid="settings-form-shell">
       <div className="pv-equipment__form-grid">{children}</div>
       {error && <span className="pv-field-error">{error}</span>}
       <div className="pv-equipment__form-actions">

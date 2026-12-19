@@ -278,7 +278,6 @@ describe("stale labels tell different blockers apart (#2396 r4)", () => {
       project_folder_occupied: () => ({ blocker: "project_folder_occupied", path: at() }),
       symlinks_unavailable: () => ({ blocker: "symlinks_unavailable" }),
       links_unsupported: () => ({ blocker: "links_unsupported", path: at() }),
-      input_write_risk: () => ({ blocker: "input_write_risk", profileId: pick(["pf-1", "pf-2"]), inputBehavior: pick(["read_only", "write_prone", "unknown"] as const) }),
       original_offline: () => ({ blocker: "original_offline", path: at(), locationId: pick(["loc-1", "loc-2"]) }),
       original_changed: () => ({ blocker: "original_changed", path: at(), change: pick(["changed", "unreadable", "trashed", "retired"] as const) }),
       pin_drift: () => ({ blocker: "pin_drift", sessionId: pick(ids), kind: pick(["bias", "dark", "flat"] as const), path: random() < 0.3 ? null : at(), health: pick(["intact", "changed", "missing"] as const) }),

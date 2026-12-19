@@ -185,7 +185,10 @@ export function ProcessingTools() {
 
   if (loadError) {
     return (
-      <SettingsSection title={m.settings_tools_title()}>
+      <SettingsSection
+        title={m.settings_tools_title()}
+        data-testid="processing-tools"
+      >
         <p className="pv-proc-tools__error">
           {m.settings_tools_load_error({ error: loadError })}
         </p>
@@ -206,7 +209,11 @@ export function ProcessingTools() {
   );
 
   return (
-    <SettingsSection title={m.settings_tools_title()} action={reDetectBtn}>
+    <SettingsSection
+      title={m.settings_tools_title()}
+      action={reDetectBtn}
+      data-testid="processing-tools"
+    >
       {tools.length === 0 && !loadError && (
         <p className="pv-proc-tools__loading">{m.common_loading()}</p>
       )}
