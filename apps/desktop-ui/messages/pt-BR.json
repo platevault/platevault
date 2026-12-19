@@ -1810,6 +1810,7 @@
   "target_no_available_session": "Nenhuma sessão disponível: todas as cópias estão offline",
   "target_select_session": "Selecione uma sessão",
   "target_session_moved": "Uma sessão escolhida não está mais neste alvo. Escolha de novo.",
+  "target_refresh_previews": "Atualizar",
   "target_subject_added": "Adicionado a {project}",
   "target_add_sessions": [
     {

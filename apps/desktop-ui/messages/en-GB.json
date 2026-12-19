@@ -1684,6 +1684,7 @@
   "target_no_available_session": "No session is available: every copy is offline",
   "target_select_session": "Select a session",
   "target_session_moved": "A picked session is no longer on this Target. Pick again.",
+  "target_refresh_previews": "Refresh",
   "target_subject_added": "Added to {project}",
   "target_add_sessions": [
     {

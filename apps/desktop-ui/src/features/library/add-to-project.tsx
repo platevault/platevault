@@ -24,6 +24,7 @@ import { SelectField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { toast } from "@/components/app/feedback"
 import { failureMessage } from "@/components/app/run-result"
+import { addSelection } from "@/components/domain/add-selection"
 import { readError } from "./parts"
 import { homeWrite, sessionQuery } from "./queries"
 import { confirmedTarget } from "./session-intake"
@@ -145,10 +146,18 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
   const isNew = projectId === NEW_PROJECT
   // The sessions and Targets Add was confirmed on: New Project… hands over to a sheet, and reads that refresh meanwhile must not drop a session from the write.
   const committed = useRef<AddedSession[]>([])
+  // The shared selection model: the chosen sessions are the ones the Sessions page passed, each available once it has a Target. The Project revision comes from one read here (the Projects list), so the reads never mix revisions.
+  const selection = addSelection(
+    sessions.map((s) => s.sessionId),
+    (id) => {
+      const s = sessions.find((x) => x.sessionId === id)!
+      return s.targetId === null ? { available: false, revision: 0 } : s.decisionRevision === null ? undefined : { available: true, revision: 0 }
+    },
+  )
   const commit = () => {
-    const added = sessions.flatMap((s) => (s.targetId === null || s.decisionRevision === null ? [] : [{ sessionId: s.sessionId, expected: null, decisionRevision: s.decisionRevision, targetId: s.targetId }]))
-    committed.current = added
-    return added.length === sessions.length
+    if (selection.state !== "ready") return false
+    committed.current = sessions.map((s) => ({ sessionId: s.sessionId, expected: null, decisionRevision: s.decisionRevision!, targetId: s.targetId! }))
+    return true
   }
   const addTo = async (id: string, revision: number, name: string, added: AddedSession[]) => {
     const result = await homeWrite(client, () => library.projectAddSessions(id, revision, added, null))
@@ -166,7 +175,8 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
         onOpenChange={(open) => !open && onClose()}
         onCreated={(id, revision, name) => {
           void addTo(id, revision, name, committed.current).then((result) => {
-            if (result.ok) return
+            // Both writes succeeded: the handoff and the sheet close, nothing to discard.
+            if (result.ok) return onClose()
             // The Project exists: back to the choice with it selected and the reads refreshed, so Add retries on what is shown now.
             toast({ message: failureMessage(m, result.failure) })
             handingOver.current = false
@@ -188,9 +198,9 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
         opensDialog: isNew,
         unavailable: unread !== undefined
           ? { action: m.actions_blocked({ action: label }), reason: unread, blockers: [] }
-          : sessions.some((s) => s.targetId === null)
+          : selection.state === "unavailable"
             ? { action: m.actions_blocked({ action: label }), reason: m.session_no_target(), blockers: [] }
-            : sessions.some((s) => s.decisionRevision === null)
+            : selection.state !== "ready"
               ? { action: m.actions_blocked({ action: label }), reason: m.home_reading(), blockers: [] }
               : projects.isError
                 ? { action: m.actions_blocked({ action: label }), reason: m.projects_read_failed(), blockers: [] }
