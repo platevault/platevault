@@ -234,18 +234,25 @@ PY
 }
 
 # The ruleset is the one layer that gates a merge to main. Read only. The ruleset is
-# compared with the file as context + app id (no integration_id reads as -1). A
+# compared with the file as context + app id (no integration_id reads as -1), and
+# on `strict`. A
 # classic protection layer is drift: GitHub requires a check to pass in every layer
 # that names it, so a second layer changes what gates a merge.
 RULESET_ID="${RULESET_ID:-29349839}"
 verify_live() {
-  local want got classic rc=0
+  local want want_strict live got got_strict classic rc=0
   want=$(read_checks | sort -u) || return $?
-  got=$(gh api "repos/$REPO/rulesets/$RULESET_ID" \
-    --jq '.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[] | "\(.context)\t\(.integration_id // -1)"' | sort -u) || {
+  want_strict=$(jq -r '.required_status_checks.strict' "$CONFIG") || return 2
+  live=$(gh api "repos/$REPO/rulesets/$RULESET_ID") || {
     echo "  WARN: could not read ruleset $RULESET_ID of $REPO" >&2
     return 2
   }
+  got=$(jq -r '.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[] | "\(.context)\t\(.integration_id // -1)"' <<<"$live" | sort -u) || return 2
+  got_strict=$(jq -r '[.rules[] | select(.type == "required_status_checks") | .parameters.strict_required_status_checks_policy] | if length == 0 then "absent" else (.[0] | tostring) end' <<<"$live") || return 2
+  if [ "$got_strict" != "$want_strict" ]; then
+    echo "  WARN: ruleset strict is $got_strict, the file says $want_strict" >&2
+    rc=1
+  fi
   if [ "$got" = "$want" ]; then
     echo "  ruleset: matches the file ($(printf '%s\n' "$want" | grep -c .) checks)"
   else
@@ -266,20 +273,21 @@ verify_live() {
   return $rc
 }
 
-# Write the file's checks into the ruleset's required_status_checks rule and keep
-# every other rule, the conditions and the bypass list as they are live.
+# Write the file's checks into the ruleset's required_status_checks rule (adding
+# the rule when the ruleset has none) and keep every other rule, the conditions
+# and the bypass list as they are live.
 put_ruleset_checks() {
   local live
   live=$(gh api "repos/$REPO/rulesets/$RULESET_ID") || return 2
   jq --slurpfile cfg "$CONFIG" '
     ($cfg[0].required_status_checks) as $rsc
+    | {type: "required_status_checks",
+       parameters: {strict_required_status_checks_policy: $rsc.strict,
+                    do_not_enforce_on_create: false,
+                    required_status_checks: ($rsc.checks | map(
+                      if .app_id == -1 then {context} else {context, integration_id: .app_id} end))}} as $rule
     | {name, target, enforcement, conditions, bypass_actors,
-       rules: (.rules | map(
-         if .type == "required_status_checks" then
-           .parameters.strict_required_status_checks_policy = $rsc.strict
-           | .parameters.required_status_checks = ($rsc.checks | map(
-               if .app_id == -1 then {context} else {context, integration_id: .app_id} end))
-         else . end))}' <<<"$live" |
+       rules: ((.rules | map(select(.type != "required_status_checks"))) + [$rule])}' <<<"$live" |
     gh api -X PUT "repos/$REPO/rulesets/$RULESET_ID" --input - >/dev/null
 }
 

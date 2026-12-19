@@ -104,9 +104,9 @@ teardown() {
   [ ! -f "$TEST_ROOT/gh.log" ]
 }
 
-# A gh stub that serves the ruleset, and the classic protection when $1 is "classic"
+# A gh stub that serves the ruleset, and the classic protection when $2 is "classic"
 # (otherwise the 404 GitHub returns for an unprotected branch). A PUT to the ruleset
-# is saved to put.json.
+# is saved to put.json, and later reads of the ruleset serve put.json.
 live_stub() {
   local ruleset_extra="$1" classic="${2:-none}"
   mkdir -p "$TEST_ROOT/bin"
@@ -126,7 +126,8 @@ case "\$2" in
   *branches/*/protection)
     if [ -f "$TEST_ROOT/classic.json" ]; then f="$TEST_ROOT/classic.json"
     else echo '{"message":"Branch not protected","status":"404"}'; echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1; fi ;;
-  *rulesets/*) f="$TEST_ROOT/ruleset.json" ;;
+  *rulesets/*)
+    if [ -f "$TEST_ROOT/put.json" ]; then f="$TEST_ROOT/put.json"; else f="$TEST_ROOT/ruleset.json"; fi ;;
   *) exit 2 ;;
 esac
 shift 2
@@ -163,14 +164,39 @@ STUB
   [[ "$output" == *"classic protection is set"* ]]
 }
 
+@test "verify-live fails when only the ruleset's strict setting differs" {
+  live_stub '[]'
+  jq '(.rules[] | select(.type == "required_status_checks") | .parameters.strict_required_status_checks_policy) = true' \
+    "$TEST_ROOT/ruleset.json" >"$TEST_ROOT/ruleset.new"
+  mv "$TEST_ROOT/ruleset.new" "$TEST_ROOT/ruleset.json"
+  PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" verify-live
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"ruleset strict is true, the file says false"* ]]
+}
+
 @test "apply writes the file's checks into the ruleset and keeps its other rules" {
   live_stub '[{"context": "Unit + integration (L1+L2) — windows-latest", "integration_id": 15368}]'
   PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" apply
-  [ -f "$TEST_ROOT/put.json" ]
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"ruleset: matches the file (7 checks)"* ]]
   run jq -e '(.rules | map(.type)) == ["deletion", "required_status_checks"]
     and (.rules[1].parameters.required_status_checks | length) == 7
+    and .rules[1].parameters.strict_required_status_checks_policy == false
     and (.rules[1].parameters.required_status_checks | map(select(.context == "license/cla"))[0].integration_id) == 128106
     and (.rules[1].parameters.required_status_checks | map(select(.context == "Real-UI smoke (L3) — ubuntu-latest"))[0] | has("integration_id") | not)
     and .bypass_actors == [] and has("conditions")' "$TEST_ROOT/put.json"
+  [ "$status" -eq 0 ]
+}
+
+@test "apply adds the required checks rule when the ruleset has none" {
+  live_stub '[]'
+  jq '.rules |= map(select(.type != "required_status_checks"))' "$TEST_ROOT/ruleset.json" >"$TEST_ROOT/ruleset.new"
+  mv "$TEST_ROOT/ruleset.new" "$TEST_ROOT/ruleset.json"
+  PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" verify-live
+  [ "$status" -ne 0 ]
+  PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"ruleset: matches the file (7 checks)"* ]]
+  run jq -e '(.rules | map(.type)) == ["deletion", "required_status_checks"]' "$TEST_ROOT/put.json"
   [ "$status" -eq 0 ]
 }
