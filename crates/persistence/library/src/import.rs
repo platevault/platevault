@@ -22,13 +22,107 @@ use platevault_model::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use sqlx::{Connection, Row};
+use sqlx::{Column, Connection, Row, TypeInfo, ValueRef};
 use uuid::Uuid;
 
 use super::{
     conflict, db_size, from_json, from_text, issues, now, parse_uuid, path_from_key, path_key,
     revision, to_json, to_text, Catalog, Result,
 };
+
+/// `value` as the column to store over `stored`: the one pass-through writer
+/// ([`crate::patch_stored`]), so every key the write leaves alone, a newer
+/// build's included, keeps its stored bytes.
+fn patched<T: Serialize + ?Sized>(stored: &str, value: &T) -> Result<String> {
+    crate::patch_stored(Some(stored), value, &[])
+}
+
+/// `value` as a nullable column over `stored`: `None` clears it.
+fn patched_opt<T: Serialize>(stored: Option<&str>, value: Option<&T>) -> Result<Option<String>> {
+    value.map(|value| crate::patch_stored(stored, value, &[])).transpose()
+}
+
+/// One SQLite value as stored, for a raw before-image.
+#[derive(Clone, Debug, PartialEq)]
+enum Raw {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+/// A preview's rows as stored, column names with each row's values: what an
+/// Undo writes back exactly (063 FR-029), columns a newer build added included.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RawRows {
+    columns: Vec<String>,
+    rows: Vec<Vec<Raw>>,
+}
+
+impl RawRows {
+    async fn read(conn: &mut SqliteConnection, id: Uuid) -> Result<Self> {
+        let rows = sqlx::query("SELECT * FROM import_items WHERE op_id = ?1 ORDER BY seq")
+            .bind(id.to_string())
+            .fetch_all(&mut *conn)
+            .await?;
+        let mut raw = Self::default();
+        if let Some(first) = rows.first() {
+            raw.columns = first.columns().iter().map(|column| column.name().to_owned()).collect();
+        }
+        for row in &rows {
+            let mut values = Vec::with_capacity(raw.columns.len());
+            for index in 0..raw.columns.len() {
+                let value = row.try_get_raw(index)?;
+                values.push(if value.is_null() {
+                    Raw::Null
+                } else {
+                    match value.type_info().name() {
+                        "INTEGER" => Raw::Integer(row.try_get(index)?),
+                        "REAL" => Raw::Real(row.try_get(index)?),
+                        "BLOB" => Raw::Blob(row.try_get(index)?),
+                        _ => Raw::Text(row.try_get(index)?),
+                    }
+                });
+            }
+            raw.rows.push(values);
+        }
+        Ok(raw)
+    }
+
+    async fn write(&self, conn: &mut SqliteConnection) -> Result<()> {
+        let names = self.columns.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>();
+        let slots = (1..=names.len()).map(|at| format!("?{at}")).collect::<Vec<_>>();
+        let sql = format!(
+            "INSERT INTO import_items ({}) VALUES ({})",
+            names.join(", "),
+            slots.join(", ")
+        );
+        for row in &self.rows {
+            // The names are the table's own, as SQLite reported them.
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.clone()));
+            for value in row {
+                query = match value {
+                    Raw::Null => query.bind(None::<String>),
+                    Raw::Integer(value) => query.bind(*value),
+                    Raw::Real(value) => query.bind(*value),
+                    Raw::Text(value) => query.bind(value.clone()),
+                    Raw::Blob(value) => query.bind(value.clone()),
+                };
+            }
+            query.execute(&mut *conn).await?;
+        }
+        Ok(())
+    }
+}
+
+/// A preview as stored before a [`Catalog::revise_import`]: the raw
+/// `split_override` column and item rows an Undo puts back.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportBefore {
+    pub split_override: Option<String>,
+    pub items: RawRows,
+}
 
 /// The item fields kept in the `detail` column.
 #[derive(Serialize, Deserialize)]
@@ -218,12 +312,17 @@ impl Catalog {
         Ok(records)
     }
 
-    /// Replace a preview's source identity, choices and items (a recheck
-    /// observes the source again and may add files).
+    /// Replace a preview's source identity, choices, split limits and items
+    /// (a recheck observes the source again and may add files). A column
+    /// whose value this write leaves as it was stays byte for byte; a
+    /// changed one is merged onto the stored JSON ([`crate::keep_unknown`]).
+    /// Answers the record and the preview's raw before-image, which an Undo
+    /// restores with [`Self::restore_import`] (063 FR-029).
     ///
     /// # Errors
     /// `Conflict` for a stale `expected` revision; `InvalidInput` once the
-    /// import has started or for items not numbered `0..n`.
+    /// import has started, for items not numbered `0..n` or for limits out
+    /// of range.
     pub async fn revise_import(
         &self,
         id: Uuid,
@@ -232,42 +331,83 @@ impl Catalog {
         choices: &[ImportChoice],
         split_override: Option<&SplitLimits>,
         items: &[ImportItemRecord],
-    ) -> Result<ImportRecord> {
+    ) -> Result<(ImportRecord, ImportBefore)> {
         if let Some(limits) = split_override {
             limits.validate()?;
         }
         check_sequence(items)?;
         let record = write_txn!(self, |conn| {
-            let (state, current) = operation_head(conn, id).await?;
-            if current != expected {
-                return Err(conflict(id, current));
-            }
-            if state != ImportState::Previewed {
-                return Err(LibraryError::InvalidInput(
-                    "an import that has started is no longer a preview".into(),
-                ));
-            }
-            sqlx::query("DELETE FROM import_items WHERE op_id = ?1")
+            require_preview(conn, id, expected).await?;
+            let before_items = RawRows::read(conn, id).await?;
+            // Surviving items are updated in place, so the columns this build
+            // doesn't name keep their values; only removed items are deleted.
+            let last = items.last().map_or(-1, |item| i64::from(item.item.seq));
+            sqlx::query("DELETE FROM import_items WHERE op_id = ?1 AND seq > ?2")
                 .bind(id.to_string())
+                .bind(last)
                 .execute(&mut *conn)
                 .await?;
             for item in items {
-                insert_item(conn, id, item).await?;
+                write_item(conn, id, item).await?;
             }
+            let (stored_identity, stored_choices, stored_split): (String, String, Option<String>) =
+                sqlx::query_as(
+                    "SELECT source_identity, choices, split_override FROM import_operations \
+                     WHERE id = ?1",
+                )
+                .bind(id.to_string())
+                .fetch_one(&mut *conn)
+                .await?;
+            let identity = patched(&stored_identity, source_identity)?;
+            let chosen = patched(&stored_choices, &choices)?;
+            let split = patched_opt(stored_split.as_deref(), split_override)?;
             sqlx::query(
                 "UPDATE import_operations SET source_identity = ?2, choices = ?3, \
                  split_override = ?5, revision = revision + 1, updated_at = ?4 WHERE id = ?1",
             )
             .bind(id.to_string())
-            .bind(to_json(source_identity)?)
-            .bind(to_json(choices)?)
+            .bind(identity)
+            .bind(chosen)
             .bind(now()?)
-            .bind(split_override.map(to_json).transpose()?)
+            .bind(split)
             .execute(&mut *conn)
             .await?;
-            load_import(conn, id).await?
+            let before = ImportBefore { split_override: stored_split, items: before_items };
+            (load_import(conn, id).await?, before)
         });
         Ok(record)
+    }
+
+    /// Undo of a [`Self::revise_import`]: write `before`, the raw
+    /// `split_override` column and item rows it answered, back exactly, while
+    /// the preview is still at `after`; the revision it leaves (063 FR-029).
+    ///
+    /// # Errors
+    /// `Conflict` for a stale `after`; `InvalidInput` once the import has started.
+    pub async fn restore_import(
+        &self,
+        id: Uuid,
+        after: Revision,
+        before: &ImportBefore,
+    ) -> Result<Revision> {
+        Ok(write_txn!(self, |conn| {
+            require_preview(conn, id, after).await?;
+            sqlx::query("DELETE FROM import_items WHERE op_id = ?1")
+                .bind(id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            before.items.write(conn).await?;
+            sqlx::query(
+                "UPDATE import_operations SET split_override = ?2, revision = revision + 1, \
+                 updated_at = ?3 WHERE id = ?1",
+            )
+            .bind(id.to_string())
+            .bind(before.split_override.as_deref())
+            .bind(now()?)
+            .execute(&mut *conn)
+            .await?;
+            after + 1
+        }))
     }
 
     /// Start a previewed import: record its mode and approve exactly its
@@ -689,12 +829,101 @@ fn frame_type_text(frame_type: Option<NamingFrameType>) -> Option<&'static str> 
     frame_type.map(NamingFrameType::as_str)
 }
 
+// The stored `reason` and `detail` of item `seq`, when its row holds `source`.
+async fn stored_item(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    item: &ImportItemRecord,
+) -> Result<Option<(bool, Option<String>, String)>> {
+    let row: Option<(Vec<u8>, Option<String>, String)> = sqlx::query_as(
+        "SELECT source_path, reason, detail FROM import_items WHERE op_id = ?1 AND seq = ?2",
+    )
+    .bind(id.to_string())
+    .bind(i64::from(item.item.seq))
+    .fetch_optional(&mut *conn)
+    .await?;
+    let source = path_key(&item.item.source_path);
+    Ok(row.map(|(path, reason, detail)| (path == source, reason, detail)))
+}
+
+// Write a preview item: in place over the stored row of the same file, so
+// every column this build doesn't name keeps its value (063 FR-029); a
+// row of another file is replaced.
+async fn write_item(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    record: &ImportItemRecord,
+) -> Result<()> {
+    match stored_item(conn, id, record).await? {
+        Some((true, reason, detail)) => {
+            set_item(conn, id, record, reason.as_deref(), &detail, true).await
+        }
+        Some((false, ..)) => {
+            sqlx::query("DELETE FROM import_items WHERE op_id = ?1 AND seq = ?2")
+                .bind(id.to_string())
+                .bind(i64::from(record.item.seq))
+                .execute(&mut *conn)
+                .await?;
+            insert_item(conn, id, record).await
+        }
+        None => insert_item(conn, id, record).await,
+    }
+}
+
+// Update the named columns of a stored item row, `reason` and `detail`
+// patched over the stored text; `all` also sets the preview's columns.
+async fn set_item(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    record: &ImportItemRecord,
+    reason: Option<&str>,
+    detail: &str,
+    all: bool,
+) -> Result<()> {
+    let item = &record.item;
+    let reason = patched_opt(reason, item.reason.as_ref())?;
+    let detail = patched(detail, &detail_of(record))?;
+    let sql = if all {
+        "UPDATE import_items SET phase = ?3, reason = ?4, detail = ?5, storage_op_id = ?6, \
+         storage_seq = ?7, sha256 = ?9, classification = ?10, user_type = ?11, \
+         destination_location_id = ?12, destination_path = ?13 \
+         WHERE op_id = ?1 AND seq = ?2 AND source_path = ?8"
+    } else {
+        "UPDATE import_items SET phase = ?3, reason = ?4, detail = ?5, storage_op_id = ?6, \
+         storage_seq = ?7 WHERE op_id = ?1 AND seq = ?2 AND source_path = ?8"
+    };
+    let mut query = sqlx::query(sql)
+        .bind(id.to_string())
+        .bind(i64::from(item.seq))
+        .bind(to_text(&item.phase)?)
+        .bind(reason)
+        .bind(detail)
+        .bind(record.storage.map(|storage| storage.operation_id.to_string()))
+        .bind(record.storage.map(|storage| i64::from(storage.seq)))
+        .bind(path_key(&item.source_path));
+    if all {
+        query = query
+            .bind(item.sha256.as_deref())
+            .bind(frame_type_text(item.classification))
+            .bind(frame_type_text(item.user_type))
+            .bind(item.destination_location_id.map(|location| location.to_string()))
+            .bind(item.destination_path.as_ref().map(path_key));
+    }
+    let updated = query.execute(&mut *conn).await?.rows_affected();
+    if updated == 0 {
+        return Err(LibraryError::NotFound(format!("import {id} item {}", item.seq)));
+    }
+    Ok(())
+}
+
 async fn insert_item(
     conn: &mut SqliteConnection,
     id: Uuid,
     record: &ImportItemRecord,
 ) -> Result<()> {
     let item = &record.item;
+    let reason = item.reason.as_ref().map(to_json).transpose()?;
+    let detail = to_json(&detail_of(record))?;
     sqlx::query(
         "INSERT INTO import_items (op_id, seq, source_path, sha256, classification, user_type, \
          destination_location_id, destination_path, phase, reason, detail, storage_op_id, \
@@ -709,12 +938,26 @@ async fn insert_item(
     .bind(item.destination_location_id.map(|location| location.to_string()))
     .bind(item.destination_path.as_ref().map(path_key))
     .bind(to_text(&item.phase)?)
-    .bind(item.reason.as_ref().map(to_json).transpose()?)
-    .bind(to_json(&detail_of(record))?)
+    .bind(reason)
+    .bind(detail)
     .bind(record.storage.map(|storage| storage.operation_id.to_string()))
     .bind(record.storage.map(|storage| i64::from(storage.seq)))
     .execute(&mut *conn)
     .await?;
+    Ok(())
+}
+
+/// Refuse unless `id` is a preview at `expected`.
+async fn require_preview(conn: &mut SqliteConnection, id: Uuid, expected: Revision) -> Result<()> {
+    let (state, current) = operation_head(conn, id).await?;
+    if current != expected {
+        return Err(conflict(id, current));
+    }
+    if state != ImportState::Previewed {
+        return Err(LibraryError::InvalidInput(
+            "an import that has started is no longer a preview".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -723,26 +966,11 @@ async fn update_item(
     id: Uuid,
     record: &ImportItemRecord,
 ) -> Result<()> {
-    let item = &record.item;
-    let updated = sqlx::query(
-        "UPDATE import_items SET phase = ?3, reason = ?4, detail = ?5, storage_op_id = ?6, \
-         storage_seq = ?7 WHERE op_id = ?1 AND seq = ?2 AND source_path = ?8",
-    )
-    .bind(id.to_string())
-    .bind(i64::from(item.seq))
-    .bind(to_text(&item.phase)?)
-    .bind(item.reason.as_ref().map(to_json).transpose()?)
-    .bind(to_json(&detail_of(record))?)
-    .bind(record.storage.map(|storage| storage.operation_id.to_string()))
-    .bind(record.storage.map(|storage| i64::from(storage.seq)))
-    .bind(path_key(&item.source_path))
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
-    if updated == 0 {
-        return Err(LibraryError::NotFound(format!("import {id} item {}", item.seq)));
-    }
-    Ok(())
+    // Progress patches the stored columns as a preview edit does (063 FR-029).
+    let Some((true, reason, detail)) = stored_item(conn, id, record).await? else {
+        return Err(LibraryError::NotFound(format!("import {id} item {}", record.item.seq)));
+    };
+    set_item(conn, id, record, reason.as_deref(), &detail, false).await
 }
 
 // One import read in its own read transaction, so a commit between its row

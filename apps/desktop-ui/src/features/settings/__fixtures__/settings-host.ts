@@ -5,7 +5,7 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Band, Camera, ErrorResponse, GoalTemplate, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, UndoToken, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import { filterKey, normalizeValues } from "./writer-model"
 
 
@@ -198,6 +198,11 @@ export function refusal(code: ErrorResponse["code"], retry: ErrorResponse["retry
   return { code, identity: null, scope: null, retry, currentRevision, successors: [], window: null, correction: null, field, drift: null, masterRefusal: null, refused: [] }
 }
 
+/** An Undo token as the library answers an undoable write with one. */
+export function undoToken(entity: string, afterVersion: number): UndoToken {
+  return { id: `00000000-0000-4000-8000-${String(afterVersion).padStart(12, "0")}`, store: "library", entity, afterVersion }
+}
+
 /**
  * The stateful host over `state`; a test installs `handler` with `mockIPC`.
  * `fold` plays a writer whose Unicode tables fold characters this runtime
@@ -331,9 +336,11 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
           .filter((l) => l.location.role === "captures" && l.location.lifecycle === "active")
           .map((l) => ({ location: l.location, isDefault: l.location.id === state.workflow.settings.storage.defaultArchive }))
       case "archive_default_set":
+      case "archive_default_make":
         if (a.expectedRevision !== state.workflow.revision) throw refusal("conflict", "review", state.workflow.revision)
         state.workflow = { settings: { ...state.workflow.settings, storage: { ...state.workflow.settings.storage, defaultArchive: a.location as string | null } }, revision: state.workflow.revision + 1 }
-        return state.workflow
+        // The undoable write answers an Undo token instead of the record.
+        return command === "archive_default_make" ? undoToken("workflow-settings", state.workflow.revision) : state.workflow
       case "planning_library_criteria":
         return state.libraryCriteria
       case "planning_save_library_criteria":
@@ -341,9 +348,10 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         state.libraryCriteria = { criteria: a.criteria as PlanCriteriaValues, revision: state.libraryCriteria.revision + 1 }
         return state.libraryCriteria
       case "workflow_settings_save":
+      case "workflow_settings_save_undoable":
         if (a.expectedRevision !== state.workflow.revision) throw refusal("conflict", "review", state.workflow.revision)
         state.workflow = { settings: a.settings as WorkflowSettingsRecord_Serialize["settings"], revision: state.workflow.revision + 1 }
-        return state.workflow
+        return command === "workflow_settings_save_undoable" ? undoToken("workflow-settings", state.workflow.revision) : state.workflow
       case "library_list_rig_filters":
         return state.rigs
       case "library_list_cameras":

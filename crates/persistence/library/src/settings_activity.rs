@@ -20,11 +20,11 @@ use platevault_model::{
 };
 use serde_json::Value;
 use sqlx::sqlite::SqliteConnection;
-use sqlx::Connection;
 use uuid::Uuid;
 
 use super::activity_feed::RECORD_ACTOR;
-use super::naming::{read_overrides, write_override};
+use super::naming::{clear_overrides, read_overrides, write_override};
+use super::undo::{Preimage, Undo};
 use super::{now, Catalog, Result};
 
 /// The subject kind every settings record carries.
@@ -169,33 +169,44 @@ impl Catalog {
         change: NamingChange<'_>,
         attempt: &SettingsAttempt,
         render: impl Fn(&[(NamingFrameType, String)]) -> Value + Send,
-    ) -> Result<Option<ActivityOperation>> {
+    ) -> Result<(Option<ActivityOperation>, Option<Undo>)> {
         let subject = ActivitySubject {
             kind: SETTINGS_SUBJECT.into(),
             id: attempt.subject_id,
             label: attempt.label.clone(),
         };
-        let row = write_txn!(self, |conn| {
+        let saved = write_txn!(self, |conn| {
             let before = read_overrides(conn).await?;
-            match change {
+            let stored_before = |frame_type: NamingFrameType| {
+                before.iter().find(|(held, _)| *held == frame_type).map(|(_, t)| t.clone())
+            };
+            let undo = match change {
                 NamingChange::Set(frame_type, template) => {
-                    write_override(conn, frame_type, template).await?;
+                    let replaced = stored_before(frame_type);
+                    let after = write_override(conn, frame_type, template).await?;
+                    // Undo only for a change: a save of the value already stored offers none.
+                    (replaced.as_deref() != template).then_some(Undo {
+                        preimage: Preimage::Naming { frame_type, stored: replaced },
+                        after,
+                    })
                 }
                 NamingChange::ClearAll => {
-                    sqlx::query("DELETE FROM naming_templates").execute(&mut *conn).await?;
+                    clear_overrides(conn).await?;
+                    None
                 }
-            }
+            };
             let after = read_overrides(conn).await?;
             let (before, after) = (render(&before), render(&after));
-            if before == after {
+            let row = if before == after {
                 None
             } else {
                 let change =
                     ActivityChange { before: before.to_string(), after: after.to_string() };
                 Some(insert_settings_edit(conn, &attempt.action, subject, change).await?)
-            }
+            };
+            (row, undo)
         });
-        Ok(row)
+        Ok(saved)
     }
 }
 

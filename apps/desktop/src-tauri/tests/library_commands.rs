@@ -309,6 +309,7 @@ fn project_inputs_family_takes_its_arguments() {
                 "sessionId": session,
                 "targetId": Uuid::new_v4(),
                 "expected": { "groupingRevision": 1, "calibrationGeneration": 1 },
+                "decisionRevision": 0,
                 "targetId": Uuid::new_v4(),
             }],
             "groupId": null,
@@ -563,7 +564,12 @@ fn intake_family_takes_its_arguments() {
         NOT_FOUND,
         asset,
     );
-    shell.refuses("pix_reopen_review", &asked, NOT_FOUND, session);
+    shell.refuses(
+        "pix_reopen_review",
+        &json!({ "sessionId": session, "expectedGroupingRevision": 1 }),
+        NOT_FOUND,
+        session,
+    );
 }
 
 #[test]

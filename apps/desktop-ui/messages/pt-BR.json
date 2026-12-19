@@ -1815,7 +1815,7 @@
   "target_no_available_session": "Nenhuma sessão disponível: todas as cópias estão offline",
   "target_select_session": "Selecione uma sessão",
   "target_session_moved": "Uma sessão escolhida não está mais neste alvo. Escolha de novo.",
-  "target_sessions_partial": "Adicionadas: {added}. Não adicionadas: {remaining}.",
+  "target_refresh_previews": "Atualizar",
   "target_subject_added": "Adicionado a {project}",
   "target_add_sessions": [
     {
@@ -8739,6 +8739,12 @@
   "settings_locations_with_issues": "Mostrando os locais que precisam de atenção",
   "settings_old_master_after": "Marcar darks e bias como antigos após",
   "settings_restore_naming_title": "Restaurar os modelos de pasta padrão?",
+  "appearance_restored_notice": "Aparência restaurada ao padrão",
+  "equipment_hidden_notice": "{value} ocultado",
+  "equipment_shown_notice": "{value} exibido",
+  "session_review_reopened_notice": "Revisão reaberta",
+  "settings_view_mode_notice": "Modo de visualização padrão: {mode}",
+  "import_split_settings_notice": "Limites de divisão das Configurações",
   "settings_retire_files": "Arquivos no disco",
   "settings_symlinks_in": "Symlinks em {name}",
   "settings_developer_mode_check": "Verificar agora",

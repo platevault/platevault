@@ -10,7 +10,7 @@
 mod support;
 
 use persistence_library::{
-    Catalog, NamingChange, SettingsAttempt, SettingsOutcome, LOOKUP_PROVIDER_ID,
+    Catalog, NamingChange, Preimage, SettingsAttempt, SettingsOutcome, LOOKUP_PROVIDER_ID,
     REMINDER_LEAD_TIME_ID, WORKFLOW_SETTINGS_ID,
 };
 use platevault_model::{
@@ -128,8 +128,47 @@ async fn save_light(
     template: Option<&str>,
 ) -> Result<Option<String>, LibraryError> {
     let change = NamingChange::Set(NamingFrameType::Light, template);
-    let row = catalog.save_naming_recorded(change, &naming_attempt(), light_value).await?;
+    let (row, _) = catalog.save_naming_recorded(change, &naming_attempt(), light_value).await?;
     Ok(row.and_then(|row| row.change).map(|change| format!("{}>{}", change.before, change.after)))
+}
+
+/// Use default's Undo restores the override its own transaction replaced
+/// (r3 finding 2), and is refused after any later save of that frame type.
+#[tokio::test]
+async fn a_naming_undo_restores_what_its_save_replaced_and_refuses_after_a_later_save() {
+    async fn use_default(catalog: &Catalog) -> Option<persistence_library::Undo> {
+        let change = NamingChange::Set(NamingFrameType::Light, None);
+        catalog.save_naming_recorded(change, &naming_attempt(), light_value).await.unwrap().1
+    }
+    let fx = Fixture::new();
+    let first = Catalog::open(&fx.db).await.unwrap();
+    let second = Catalog::open(&fx.db).await.unwrap();
+    let light = NamingFrameType::Light;
+    // The page showed x, another window saved y, then x again before Use default:
+    // the Undo holds x, the value the write replaced, never a separate read.
+    save_light(&first, Some("x/{filter}")).await.unwrap();
+    save_light(&second, Some("y/{filter}")).await.unwrap();
+    save_light(&second, Some("x/{filter}")).await.unwrap();
+    let undo = use_default(&first).await.unwrap();
+    assert_eq!(
+        undo.preimage,
+        Preimage::Naming { frame_type: light, stored: Some("x/{filter}".into()) }
+    );
+    first.undo(&undo).await.unwrap();
+    assert_eq!(first.naming_overrides().await.unwrap(), vec![(light, "x/{filter}".to_owned())]);
+    // Double Undo: the first moved the version.
+    assert!(matches!(first.undo(&undo).await, Err(LibraryError::Conflict { .. })));
+
+    // Stale: another window saved C after Use default; Undo writes nothing.
+    let undo = use_default(&first).await.unwrap();
+    save_light(&second, Some("C")).await.unwrap();
+    let refused = first.undo(&undo).await;
+    assert!(matches!(refused, Err(LibraryError::Conflict { .. })), "{refused:?}");
+    assert_eq!(first.naming_overrides().await.unwrap(), vec![(light, "C".to_owned())]);
+
+    // A save of the value already stored offers no Undo.
+    assert!(use_default(&first).await.is_some());
+    assert!(use_default(&first).await.is_none());
 }
 
 /// Two connections open on one catalog file, both started from the default
@@ -420,6 +459,114 @@ fn workflow_attempt() -> SettingsAttempt {
         label: "Workflow settings".into(),
         retry: None,
     }
+}
+
+/// The workflow settings' Undo (063 FR-029): the settings the save replaced,
+/// read in its transaction, go back while the revision is still the one it
+/// left; a later save, a used Undo or a failed write leave them as they are.
+#[tokio::test]
+async fn a_workflow_settings_undo_is_one_versioned_write() {
+    use sqlx::{Connection, Executor};
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let default = WorkflowSettings::default();
+    let mut changed = default.clone();
+    changed.calibration.keep_raw_frames = !default.calibration.keep_raw_frames;
+    let save = |expected, settings: WorkflowSettings| {
+        let catalog = &catalog;
+        async move {
+            catalog
+                .save_workflow_settings_undoable(expected, &settings, &workflow_attempt())
+                .await
+                .unwrap()
+        }
+    };
+
+    // Clean Undo, then double Undo.
+    let (next, _, undo) = save(0, changed.clone()).await;
+    let undo = undo.unwrap();
+    assert_eq!(
+        (undo.after, &undo.preimage),
+        (next, &Preimage::Workflow { settings: default.clone(), stored: None, archive: false })
+    );
+    assert_eq!(catalog.undo(&undo).await.unwrap(), next + 1);
+    assert_eq!(catalog.workflow_settings().await.unwrap(), (default.clone(), next + 1));
+    // The save replaced no stored document: its Undo writes the absent
+    // marker, which the previous build's reader (plain decode) accepts as the
+    // defaults, never a bare `null` (r7 F3).
+    let mut raw = sqlx::sqlite::SqliteConnection::connect(&format!("sqlite://{}", fx.db.display()))
+        .await
+        .unwrap();
+    let document: String =
+        sqlx::query_scalar("SELECT settings FROM workflow_settings WHERE id = 1")
+            .fetch_one(&mut raw)
+            .await
+            .unwrap();
+    assert_ne!(document, "null");
+    let previous: WorkflowSettings = serde_json::from_str(&document).unwrap();
+    assert_eq!(previous, default);
+    assert_eq!(document, persistence_library::absent_document().unwrap());
+    raw.close().await.unwrap();
+    assert!(matches!(catalog.undo(&undo).await, Err(LibraryError::Conflict { .. })));
+
+    // Stale: another window saved since; its settings stay.
+    let (_, _, undo) = save(2, changed.clone()).await;
+    let (later, _, _) = save(3, default.clone()).await;
+    assert!(matches!(catalog.undo(&undo.unwrap()).await, Err(LibraryError::Conflict { .. })));
+    assert_eq!(catalog.workflow_settings().await.unwrap(), (default.clone(), later));
+
+    // A save of the settings already stored offers no Undo.
+    assert!(save(later, default.clone()).await.2.is_none());
+
+    // Failure mid-restore: the Undo's write cannot commit, so nothing changes and it can run again.
+    let (next, _, undo) = save(later + 1, changed.clone()).await;
+    let undo = undo.unwrap();
+    let mut raw = sqlx::sqlite::SqliteConnection::connect(&format!("sqlite://{}", fx.db.display()))
+        .await
+        .unwrap();
+    raw.execute(
+        "CREATE TRIGGER refuse_edit BEFORE INSERT ON activity_records \
+         WHEN NEW.kind = 'settings_edit' \
+         BEGIN SELECT RAISE(ABORT, 'audit refused'); END",
+    )
+    .await
+    .unwrap();
+    assert!(matches!(catalog.undo(&undo).await, Err(LibraryError::PersistenceFailure(_))));
+    assert_eq!(catalog.workflow_settings().await.unwrap(), (changed.clone(), next));
+    raw.execute("DROP TRIGGER refuse_edit").await.unwrap();
+    catalog.undo(&undo).await.unwrap();
+    assert_eq!(catalog.workflow_settings().await.unwrap().0, default);
+
+    // Unknown stored keys (a newer build's): a save keeps them, and its Undo
+    // writes the document back byte for byte.
+    let stored = || async {
+        let mut conn =
+            sqlx::sqlite::SqliteConnection::connect(&format!("sqlite://{}", fx.db.display()))
+                .await
+                .unwrap();
+        sqlx::query_scalar::<_, String>("SELECT settings FROM workflow_settings WHERE id = 1")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap()
+    };
+    let mut doc: serde_json::Value = serde_json::from_str(&stored().await).unwrap();
+    doc["newerSection"] = serde_json::json!({"x": 1});
+    doc["calibration"]["newerField"] = serde_json::json!(true);
+    let text = format!("{doc}");
+    sqlx::query("UPDATE workflow_settings SET settings = ?1 WHERE id = 1")
+        .bind(&text)
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    let at = catalog.workflow_settings().await.unwrap().1;
+    let (_, _, undo) = save(at, changed.clone()).await;
+    let kept: serde_json::Value = serde_json::from_str(&stored().await).unwrap();
+    assert_eq!(
+        (&kept["newerSection"], &kept["calibration"]["newerField"]),
+        (&doc["newerSection"], &serde_json::json!(true))
+    );
+    catalog.undo(&undo.unwrap()).await.unwrap();
+    assert_eq!(stored().await, text, "the Undo wrote the stored document back exactly");
 }
 
 /// One workflow settings save is one edit holding the whole document before

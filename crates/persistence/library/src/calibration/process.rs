@@ -14,7 +14,7 @@ use platevault_model::{
     ObservationFingerprint, ReviewState, ReviewedSource, ToolOutput,
 };
 use sqlx::sqlite::SqliteConnection;
-use sqlx::{Connection, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use super::adoption::register_stored;

@@ -3666,6 +3666,304 @@ async fn the_import_override_changes_only_that_import() {
 
 // ── Imports rejoining sessions already in the catalog (D-W107) ──────────────
 
+/// Use Settings' Undo (063 FR-029): the limits it dropped, as recorded at the
+/// revision it checked, come back while the import is still at the revision it
+/// left; a later write, a used token or a restart refuse it and change nothing.
+#[tokio::test]
+async fn use_settings_undo_restores_the_dropped_limits_only_at_the_revision_it_left() {
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let preview = fixture.preview().await;
+    let own = library
+        .set_import_split_limits(preview.id, preview.revision, Some(limits(10.0, 5.0)))
+        .await
+        .unwrap();
+    let token = library.use_settings_split(preview.id, own.revision).await.unwrap().unwrap();
+    let dropped = library.import_operation(preview.id).await.unwrap();
+    assert!(!dropped.split_overridden);
+    assert_eq!(token.after_version, dropped.revision);
+    // Clean Undo, then double Undo.
+    library.undo(&token).await.unwrap();
+    let back = library.import_operation(preview.id).await.unwrap();
+    assert_eq!((back.split_limits, back.split_overridden), (limits(10.0, 5.0), true));
+    assert!(matches!(library.undo(&token).await, Err(LibraryError::Conflict { .. })));
+    // Nothing to drop: no Undo.
+    let token = library.use_settings_split(preview.id, back.revision).await.unwrap().unwrap();
+    let none = library.import_operation(preview.id).await.unwrap();
+    assert!(library.use_settings_split(preview.id, none.revision).await.unwrap().is_none());
+    // Stale: the import was written since (the refused write above moved nothing, the empty one did).
+    assert!(matches!(library.undo(&token).await, Err(LibraryError::Conflict { .. })));
+    let still = library.import_operation(preview.id).await.unwrap();
+    assert!(!still.split_overridden, "the later write stands");
+}
+
+/// r4 finding 2: a failed read must never leave Use Settings or its Undo
+/// reported as failed over a committed write. Nothing reads after the commit
+/// (`revise_record`); a read that fails before it refuses with nothing written,
+/// and the Undo's token then stays good.
+#[tokio::test]
+async fn use_settings_and_its_undo_never_fail_after_they_commit() {
+    use sqlx::{Connection, Executor};
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let preview = fixture.preview().await;
+    let own = library
+        .set_import_split_limits(preview.id, preview.revision, Some(limits(10.0, 5.0)))
+        .await
+        .unwrap();
+    let url = format!("sqlite://{}", fixture.temp.path().join("catalog.sqlite").display());
+    let mut raw = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+    raw.execute("ALTER TABLE cameras RENAME TO cameras_away").await.unwrap();
+    let revision = || async {
+        let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+        let row: i64 = sqlx::query_scalar("SELECT revision FROM import_operations WHERE id = ?1")
+            .bind(preview.id.to_string())
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        u64::try_from(row).unwrap()
+    };
+    let forward = library.use_settings_split(preview.id, own.revision).await;
+    // This fixture's routing reads cameras before the write, so the forward
+    // write is refused before it commits and must leave the revision as it was.
+    assert!(forward.is_err(), "{forward:?}");
+    assert_eq!(revision().await, own.revision, "a refused write moved nothing");
+    raw.execute("ALTER TABLE cameras_away RENAME TO cameras").await.unwrap();
+    let token = library.use_settings_split(preview.id, own.revision).await.unwrap().unwrap();
+    let moved = revision().await;
+    assert_eq!(token.after_version, moved);
+    // The Undo fails before it commits (it writes the item rows back): nothing
+    // committed, so the token stays good.
+    raw.execute("ALTER TABLE import_items RENAME TO import_items_away").await.unwrap();
+    let failed = library.undo(&token).await;
+    assert!(matches!(failed, Err(LibraryError::PersistenceFailure(_))), "{failed:?}");
+    assert_eq!(revision().await, moved, "a failed Undo moved nothing");
+    raw.execute("ALTER TABLE import_items_away RENAME TO import_items").await.unwrap();
+    library.undo(&token).await.unwrap();
+    assert_eq!(revision().await, moved + 1);
+    let back = library.import_operation(preview.id).await.unwrap();
+    assert_eq!((back.split_limits, back.split_overridden), (limits(10.0, 5.0), true));
+}
+
+/// r6 findings 1 and 2: every Undo writes the raw before-image of the column
+/// it changed, and an edit leaves a column it doesn't change byte for byte;
+/// choices merge by role, never by position.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one fixture walked through the four r6 cases in order
+async fn split_undo_restores_the_raw_column_and_choices_merge_by_role() {
+    use sqlx::Connection;
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let preview = fixture.preview().await;
+    let url = format!("sqlite://{}", fixture.temp.path().join("catalog.sqlite").display());
+    let column = |name: &'static str| {
+        let url = url.clone();
+        async move {
+            let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+            sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!(
+                "SELECT {name} FROM import_operations WHERE id = ?1"
+            )))
+            .bind(preview.id.to_string())
+            .fetch_one(&mut conn)
+            .await
+            .unwrap()
+        }
+    };
+    let set = |name: &'static str, text: String| {
+        let url = url.clone();
+        async move {
+            let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE import_operations SET {name} = ?2 WHERE id = ?1"
+            )))
+            .bind(preview.id.to_string())
+            .bind(text)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        }
+    };
+    let choices = || async {
+        serde_json::from_str::<Vec<serde_json::Value>>(&column("choices").await.unwrap()).unwrap()
+    };
+    let by_role = |all: &[serde_json::Value], role: &str| {
+        all.iter().find(|choice| choice["role"] == role).cloned().unwrap()
+    };
+
+    // Adding a role keeps the metadata on the role already chosen.
+    let calibration = fixture.calibration_id.unwrap();
+    let op = library
+        .choose_import_location(
+            preview.id,
+            preview.revision,
+            LocationRole::Captures,
+            fixture.captures_id,
+        )
+        .await
+        .unwrap();
+    let mut all = choices().await;
+    all[0]["future"] = serde_json::json!({"arr": [1, 2]});
+    set("choices", serde_json::Value::from(all).to_string()).await;
+    let op = library
+        .choose_import_location(preview.id, op.revision, LocationRole::Calibration, calibration)
+        .await
+        .unwrap();
+    let all = choices().await;
+    assert_eq!(by_role(&all, "captures")["future"]["arr"], serde_json::json!([1, 2]), "{all:?}");
+
+    // Choosing Captures again moves it from first to last (Astra's r6
+    // probe): its metadata stays on Captures, none moves to Calibration.
+    let op = library
+        .choose_import_location(
+            preview.id,
+            op.revision,
+            LocationRole::Captures,
+            fixture.captures_id,
+        )
+        .await
+        .unwrap();
+    let all = choices().await;
+    assert_eq!(all.last().unwrap()["role"], "captures", "{all:?}");
+    assert_eq!(by_role(&all, "captures")["future"]["arr"], serde_json::json!([1, 2]), "{all:?}");
+    assert!(by_role(&all, "calibration").get("future").is_none(), "{all:?}");
+
+    // Own limits with a newer build's member; an edit of something else
+    // leaves the column, and the source identity, byte for byte.
+    let own = library
+        .set_import_split_limits(preview.id, op.revision, Some(limits(10.0, 5.0)))
+        .await
+        .unwrap();
+    let mut split: serde_json::Value =
+        serde_json::from_str(&column("split_override").await.unwrap()).unwrap();
+    split["future"] = serde_json::json!({"arr": [1, 2]});
+    let raw = split.to_string();
+    set("split_override", raw.clone()).await;
+    // An item row a newer build extended: the edit below leaves it byte for
+    // byte, and Use Settings' Undo writes every row back exactly (break-it F1).
+    let items = || {
+        let url = url.clone();
+        async move {
+            let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+            sqlx::query_as::<_, (i64, Option<String>, String, Option<String>, Option<Vec<u8>>)>(
+                "SELECT seq, destination_location_id, detail, reason, destination_path \
+                 FROM import_items WHERE op_id = ?1 ORDER BY seq",
+            )
+            .bind(preview.id.to_string())
+            .fetch_all(&mut conn)
+            .await
+            .unwrap()
+        }
+    };
+    {
+        let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+        sqlx::query(
+            "UPDATE import_items SET detail = json_set(detail, '$.future', json('{\"arr\":[1,2]}')) \
+             WHERE op_id = ?1",
+        )
+        .bind(preview.id.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    let rows = items().await;
+    assert!(!rows.is_empty() && rows.iter().all(|row| row.2.contains("future")), "{rows:?}");
+    let identity = column("source_identity").await;
+    let own = library
+        .choose_import_location(
+            preview.id,
+            own.revision,
+            LocationRole::Captures,
+            fixture.captures_id,
+        )
+        .await
+        .unwrap();
+    assert_eq!(column("split_override").await.as_deref(), Some(raw.as_str()));
+    assert_eq!(column("source_identity").await, identity);
+    assert_eq!(items().await, rows, "an edit that changes no item leaves each row byte for byte");
+
+    // Use Settings clears it; its Undo puts the stored column and rows back exactly.
+    let token = library.use_settings_split(preview.id, own.revision).await.unwrap().unwrap();
+    assert_eq!(column("split_override").await, None);
+    library.undo(&token).await.unwrap();
+    assert_eq!(column("split_override").await.as_deref(), Some(raw.as_str()));
+    assert_eq!(items().await, rows);
+    let back = library.import_operation(preview.id).await.unwrap();
+    assert_eq!((back.split_limits, back.split_overridden), (limits(10.0, 5.0), true));
+}
+
+/// r5 findings 2 and the late-fault test: Use Settings and its Undo keep
+/// every stored key of the inputs they don't own (the source identity and the
+/// choices), checked on the raw row after each; and neither touches any
+/// catalog after its write commits.
+#[tokio::test]
+async fn use_settings_and_its_undo_keep_unknown_input_and_end_at_the_commit() {
+    use sqlx::Connection;
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let preview = fixture.preview().await;
+    let own = library
+        .set_import_split_limits(preview.id, preview.revision, Some(limits(10.0, 5.0)))
+        .await
+        .unwrap();
+    let url = format!("sqlite://{}", fixture.temp.path().join("catalog.sqlite").display());
+    let mut raw = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+    sqlx::query(
+        "UPDATE import_operations SET \
+         source_identity = json_set(source_identity, '$.futureField', 'unchanged'), \
+         choices = CASE WHEN json_array_length(choices) > 0 \
+           THEN json_set(choices, '$[0].futureChoice', 1) ELSE choices END \
+         WHERE id = ?1",
+    )
+    .bind(preview.id.to_string())
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    let stored = || async {
+        let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+        let (identity, choices): (String, String) =
+            sqlx::query_as("SELECT source_identity, choices FROM import_operations WHERE id = ?1")
+                .bind(preview.id.to_string())
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+        (
+            serde_json::from_str::<serde_json::Value>(&identity).unwrap(),
+            serde_json::from_str::<serde_json::Value>(&choices).unwrap(),
+        )
+    };
+    let (identity, choices) = stored().await;
+    let has_choice = choices.as_array().is_some_and(|all| !all.is_empty());
+    let kept = |identity: &serde_json::Value, choices: &serde_json::Value| {
+        assert_eq!(identity["futureField"], "unchanged", "{identity}");
+        if has_choice {
+            assert_eq!(choices[0]["futureChoice"], 1, "{choices}");
+        }
+    };
+    kept(&identity, &choices);
+
+    let (token, late) = Box::pin(persistence_library::Catalog::fence_after_commit_for_test(
+        Box::pin(library.use_settings_split(preview.id, own.revision)),
+    ))
+    .await;
+    let token = token.unwrap().unwrap();
+    assert_eq!(late, 0, "Use Settings touched the catalog after its commit");
+    let (identity, choices) = stored().await;
+    kept(&identity, &choices);
+
+    let (undone, late) = Box::pin(persistence_library::Catalog::fence_after_commit_for_test(
+        Box::pin(library.undo(&token)),
+    ))
+    .await;
+    undone.unwrap();
+    assert_eq!(late, 0, "Undo touched the catalog after its commit");
+    let (identity, choices) = stored().await;
+    kept(&identity, &choices);
+}
+
 /// A second import source with `shots` named `{prefix}_{index}.fits`.
 fn card_with(fixture: &Fixture, name: &str, shots: &[Pointed]) -> PathBuf {
     let card = fixture.temp.path().join("share").join(name);
@@ -4791,6 +5089,88 @@ async fn a_content_verify_scan_drops_the_import_camera_of_a_stat_preserving_rewr
     assert_eq!(raw_set_cameras(library).await, [a.id], "stats alone keep the stale answer");
     scan_support::verify_to_end(library, calibration).await;
     assert_eq!(raw_set_cameras(library).await, Vec::<Uuid>::new(), "the rewritten bytes lose it");
+}
+
+/// r7 F1 and F2 (PR #2428 r8): every item write is a patch over the stored
+/// row. Use Settings and its Undo keep a column this build doesn't name on
+/// every item, and a Copy import's progress keeps a `detail` member it
+/// doesn't know, byte for byte.
+#[tokio::test]
+async fn item_writes_keep_extra_columns_and_unknown_detail() {
+    use sqlx::Connection;
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let url = format!("sqlite://{}", fixture.temp.path().join("catalog.sqlite").display());
+    // A newer build's column, added before any statement reads the table.
+    {
+        let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+        sqlx::query("ALTER TABLE import_items ADD COLUMN future TEXT")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    let preview = fixture.preview().await;
+    let op = library
+        .choose_import_location(
+            preview.id,
+            preview.revision,
+            LocationRole::Captures,
+            fixture.captures_id,
+        )
+        .await
+        .unwrap();
+    let op = library
+        .set_import_split_limits(preview.id, op.revision, Some(limits(10.0, 5.0)))
+        .await
+        .unwrap();
+    {
+        let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+        sqlx::query(
+            "UPDATE import_items SET future = '{\"v\": 1.2300e2}', \
+             detail = substr(detail, 1, length(detail) - 1) || ',\"future\":  1.70e1}' \
+             WHERE op_id = ?1",
+        )
+        .bind(preview.id.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    let rows = || {
+        let url = url.clone();
+        async move {
+            let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+            sqlx::query_as::<_, (Option<String>, String)>(
+                "SELECT future, detail FROM import_items WHERE op_id = ?1 ORDER BY seq",
+            )
+            .bind(preview.id.to_string())
+            .fetch_all(&mut conn)
+            .await
+            .unwrap()
+        }
+    };
+    let kept = |rows: &[(Option<String>, String)]| {
+        !rows.is_empty()
+            && rows.iter().all(|(future, detail)| {
+                future.as_deref() == Some("{\"v\": 1.2300e2}")
+                    && detail.contains(",\"future\":  1.70e1}")
+            })
+    };
+    let seeded = rows().await;
+    assert!(kept(&seeded), "{seeded:?}");
+
+    let token = library.use_settings_split(preview.id, op.revision).await.unwrap().unwrap();
+    let after = rows().await;
+    assert!(kept(&after), "Use Settings kept every extra column: {after:?}");
+    library.undo(&token).await.unwrap();
+    assert_eq!(rows().await, seeded, "its Undo wrote every row back exactly");
+
+    let op = library.import_operation(preview.id).await.unwrap();
+    let trash = fixture.trash();
+    let done = fixture.run(&op, ImportMode::Copy, &trash).await;
+    assert_eq!(done.state, ImportState::Settled);
+    let settled = rows().await;
+    assert!(kept(&settled), "Copy progress kept the unknown detail: {settled:?}");
 }
 
 /// Red-team r5 M1 (CAL-FR-06): an Import only previewed and a Copy only

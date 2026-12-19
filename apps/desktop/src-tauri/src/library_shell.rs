@@ -249,6 +249,7 @@ macro_rules! library_commands {
             // archive destinations and the Default (071 STO-FR-06, J28 S1a)
             crate::commands::archive_destinations::archive_destinations,
             crate::commands::archive_destinations::archive_default_set,
+            crate::commands::archive_destinations::archive_default_make,
             // sessions archive (064 LIB-FR-17, 071 STO-FR-13)
             crate::commands::sessions_archive::sessions_archive_review,
             crate::commands::sessions_archive::sessions_archive,
@@ -333,6 +334,7 @@ macro_rules! library_commands {
             // import
             crate::commands::naming::naming_get,
             crate::commands::naming::naming_save,
+            crate::commands::naming::naming_use_default,
             crate::commands::naming::naming_restore_defaults,
             crate::commands::naming::naming_preview,
             crate::commands::import::import_sources_list,
@@ -351,6 +353,7 @@ macro_rules! library_commands {
             crate::commands::import::import_resplit_session,
             crate::commands::import::import_split_preview,
             crate::commands::import::import_set_split_limits,
+            crate::commands::import::import_use_settings_split,
             crate::commands::import::import_choose_target,
             crate::commands::import::import_choose_calibration,
             crate::commands::import::import_choose_repin,
@@ -363,6 +366,7 @@ macro_rules! library_commands {
             crate::commands::rigs::rig_unknown_filters,
             crate::commands::rigs::rig_hidden_filters,
             crate::commands::rigs::rig_filter_set_hidden,
+            crate::commands::rigs::rig_filters_set_hidden,
             crate::commands::rigs::library_list_rig_filters,
             crate::commands::rigs::library_list_cameras,
             crate::commands::rigs::library_save_camera,
@@ -422,6 +426,7 @@ macro_rules! library_commands {
             crate::commands::appearance::library_preferences,
             crate::commands::appearance::library_change_preference,
             crate::commands::appearance::library_restore_default_preferences,
+            crate::commands::appearance::library_undo,
             // first-run setup state: the shell's route guard (064 LIB-FR-01, LIB-FR-27)
             crate::commands::setup::library_setup_state,
             crate::commands::setup::library_leave_setup,
@@ -429,6 +434,7 @@ macro_rules! library_commands {
             // (D-W114; 068 CAL-FR-15/20/21, J36 S8, 072 PLAN-FR-02)
             crate::commands::workflow_settings::workflow_settings_get,
             crate::commands::workflow_settings::workflow_settings_save,
+            crate::commands::workflow_settings::workflow_settings_save_undoable,
             // Target lookup provider (064 LIB-FR-13)
             crate::commands::lookup_provider::lookup_provider_get,
             crate::commands::lookup_provider::lookup_provider_save,

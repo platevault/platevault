@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 use platevault_model::{CameraBasis, CameraLink, CaptureKey, LibraryError, RigVersion};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use sqlx::{Connection, Row};
+use sqlx::Row;
 use time::Date;
 use uuid::Uuid;
 

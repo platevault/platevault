@@ -351,7 +351,9 @@ async fn add_to(world: &World, project: Uuid, sessions: &[Uuid]) -> ProjectDesir
     let mut adds = Vec::new();
     for id in sessions {
         let target_id = world.catalog().session_current_target(*id).await.unwrap().unwrap();
-        adds.push(SessionToAdd { session_id: *id, expected: None, target_id });
+        let decision_revision =
+            world.catalog().session(*id).await.unwrap().summary.session.decision_revision;
+        adds.push(SessionToAdd { session_id: *id, expected: None, decision_revision, target_id });
     }
     world.library.add_project_sessions(project, revision, &adds, None).await.unwrap()
 }
@@ -936,6 +938,13 @@ async fn other_project_in(world: &World, name: &str, light: &str, mode: ViewMode
     let adds = [SessionToAdd {
         session_id: session,
         expected: None,
+        decision_revision: catalog
+            .session(session)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: catalog.session_current_target(session).await.unwrap().unwrap(),
     }];
     world.library.add_project_sessions(other.id, expected, &adds, None).await.unwrap();
@@ -1065,6 +1074,14 @@ async fn rejected_fixture() -> RejectedFixture {
     let adds = [SessionToAdd {
         session_id: oiii.id,
         expected: None,
+        decision_revision: world
+            .catalog()
+            .session(oiii.id)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: world.catalog().session_current_target(oiii.id).await.unwrap().unwrap(),
     }];
     world.library.add_project_sessions(world.project, expected, &adds, None).await.unwrap();

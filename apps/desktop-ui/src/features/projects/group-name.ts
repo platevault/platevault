@@ -45,4 +45,3 @@ export function defaultGroupName(kind: "new-group" | "split", rigName: string, g
   const first = groupsOnRig === 0 ? [rigName] : []
   return firstFree(taken, [...first, ...numbered(Math.max(groupsOnRig, 1) + 1, (n) => `${rigName} · Framing ${n}`)])
 }
-

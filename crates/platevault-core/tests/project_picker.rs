@@ -112,6 +112,7 @@ async fn suggestions_come_first_and_a_session_without_pointing_has_no_distance()
     let add = [SessionToAdd {
         session_id: ha.id,
         expected: Some(suggested.basis),
+        decision_revision: suggested.decision_revision,
         target_id: suggested.target_id,
     }];
     world.library.add_project_sessions(world.project, revision, &add, None).await.unwrap();

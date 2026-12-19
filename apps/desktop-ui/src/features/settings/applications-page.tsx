@@ -30,6 +30,7 @@ import { type ReactNode, useId, useState } from "react"
 import { type DetectedApplication, library, type NativePathWire, type Profile, type ProfileInput, type ProfileKind, type ViewMode } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
+import { undoable } from "@/components/app/reversible"
 import { ActionButton, useAction } from "@/components/app/actions"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { PathText } from "@/components/app/data"
@@ -41,7 +42,7 @@ import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import type { Messages } from "@/lib/i18n"
 import { DeveloperModeSection } from "./developer-mode"
 import { Read } from "./parts"
-import { profilesQuery, scopeKey, settingsWrite, workflowQuery } from "./queries"
+import { invalidateSettingsReads, profilesQuery, scopeKey, settingsWrite, workflowQuery } from "./queries"
 import { nameText, pathText } from "@/lib/path-text"
 
 const KINDS: readonly ProfileKind[] = ["wbpp", "siril", "seti", "generic"]
@@ -215,7 +216,15 @@ function ProjectDefaultsSection() {
                 { value: "symlinks", label: m.domain_mode_symlink() },
                 { value: "copies", label: m.domain_mode_copy() },
               ]}
-              onChange={(viewMode) => runner.run({ id: "default-view-mode", label, run: () => settingsWrite(client, () => library.workflowSettingsSave({ ...record.settings, viewMode }, record.revision)) })}
+              onChange={(viewMode) =>
+                runner.run(
+                  // Reversible (063 FR-029): saved over the revision this page shows; the library keeps what it replaced for the Undo.
+                  undoable({ id: "default-view-mode", label }, () => settingsWrite(client, () => library.workflowSettingsSaveUndoable({ ...record.settings, viewMode }, record.revision)), {
+                    message: m.settings_view_mode_notice({ mode: viewMode === "symlinks" ? m.domain_mode_symlink() : m.domain_mode_copy() }),
+                    reread: () => invalidateSettingsReads(client),
+                  }),
+                )
+              }
             />
             {runner.feedback}
           </>

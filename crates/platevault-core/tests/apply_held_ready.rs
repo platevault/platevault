@@ -65,6 +65,14 @@ async fn project_holding(world: &World, name: &str, session: Uuid) -> Uuid {
             &[SessionToAdd {
                 session_id: session,
                 expected: None,
+                decision_revision: world
+                    .catalog()
+                    .session(session)
+                    .await
+                    .unwrap()
+                    .summary
+                    .session
+                    .decision_revision,
                 target_id: world
                     .library
                     .catalog()
@@ -187,7 +195,8 @@ async fn a_reopened_review_reaches_every_open_project_and_apply_waits_until_read
     let sheet = preview(&world, world.project).await;
     assert!(sheet.blockers.is_empty(), "{:#?}", sheet.blockers);
 
-    world.catalog().reopen_session_review(ha.id).await.unwrap();
+    let grouping = world.catalog().session(ha.id).await.unwrap().summary.session.grouping_revision;
+    world.catalog().reopen_session_review(ha.id, grouping).await.unwrap();
     mark(&world, HA[0], Quality::Unreviewed).await;
     assert_eq!(readiness(&world, ha.id).await, SessionReadiness::NeedsReview);
 

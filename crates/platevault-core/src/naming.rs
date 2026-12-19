@@ -69,13 +69,33 @@ impl Library {
         attempt: &SettingsAttempt,
     ) -> Result<(NamingTemplate, Option<ActivityOperation>), LibraryError> {
         let (saved, stored) = prepare_save(frame_type, template)?;
-        let row = self
+        let (row, _) = self
             .catalog()
             .save_naming_recorded(NamingChange::Set(frame_type, stored), attempt, |overrides| {
                 template_value(&template_of(frame_type, overrides))
             })
             .await?;
         Ok((saved, row))
+    }
+
+    /// Use default (063 FR-029): drop the frame type's override, recording the
+    /// edit, and answer the Undo holding the override it dropped, read in the
+    /// same transaction; `None` when there was none.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the write or the record cannot commit.
+    pub async fn use_default_naming(
+        &self,
+        frame_type: NamingFrameType,
+        attempt: &SettingsAttempt,
+    ) -> Result<(Option<crate::UndoToken>, Option<ActivityOperation>), LibraryError> {
+        let (row, undo) = self
+            .catalog()
+            .save_naming_recorded(NamingChange::Set(frame_type, None), attempt, |overrides| {
+                template_value(&template_of(frame_type, overrides))
+            })
+            .await?;
+        Ok((self.issue(undo), row))
     }
 
     /// Delete every override and return the per-type defaults.
@@ -105,7 +125,7 @@ impl Library {
                     .into()
             })
             .await?;
-        Ok((NamingFrameType::ALL.map(|class| template_of(class, &[])).to_vec(), row))
+        Ok((NamingFrameType::ALL.map(|class| template_of(class, &[])).to_vec(), row.0))
     }
 
     /// Live preview: validate an unsaved template and resolve it against
