@@ -567,17 +567,29 @@ fn sessions_group_by_the_coverage_setting() {
     assert_eq!(groups(&pair(4.9), &coverage(70.0)), 1, "a 70 % setting merges the 80 % pair");
     assert_eq!(groups(&pair(1.25), &coverage(97.0)), 2, "a 97 % setting splits the 95 % pair");
 
-    // Without a sky angle the field has no orientation: the rule must hold
-    // at every orientation.
-    let unoriented = |shift: f64| FramingEvidence { sky_angle_deg: None, ..small(shift) };
+    // Without a sky angle the offset's direction across the field is unknown:
+    // coverage joins only on its proven lower bound. With one ROTATANG a
+    // 1.25′ shift is at least 1 - 1.25·2√2/25 ≈ 92.9 %; 4.9′ cannot be
+    // certified; without ROTATANG only the inscribed disks are known (π/4).
+    let unoriented = |shift: f64| FramingEvidence {
+        sky_angle_deg: None,
+        rotator_deg: Some(12.4),
+        ..small(shift)
+    };
     let pair_unoriented = |shift: f64| {
         [
             to_place(12, redcat, optics(250.0), Some(unoriented(0.0))),
             to_place(13, redcat, optics(250.0), Some(unoriented(shift))),
         ]
     };
-    assert_eq!(groups(&pair_unoriented(4.9), &coverage(90.0)), 2, "80 % on the worst axis");
-    assert_eq!(groups(&pair_unoriented(1.25), &coverage(90.0)), 1, "95 % on the worst axis");
+    assert_eq!(groups(&pair_unoriented(4.9), &coverage(90.0)), 2, "not certified");
+    assert_eq!(groups(&pair_unoriented(1.25), &coverage(90.0)), 1, "92.9 % proven");
+    let unrotated = |shift: f64| FramingEvidence { rotator_deg: None, ..unoriented(shift) };
+    let sessions = [
+        to_place(24, redcat, optics(250.0), Some(unrotated(0.0))),
+        to_place(25, redcat, optics(250.0), Some(unrotated(0.0))),
+    ];
+    assert_eq!(groups(&sessions, &coverage(90.0)), 2, "one centre, rotation unknown");
 
     // Fields that cannot overlap at any orientation never join: two 0.6′
     // squares 1.2′ apart, one rotation.

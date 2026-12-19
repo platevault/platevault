@@ -25,14 +25,11 @@ use platevault_core::library::Library;
 use platevault_core::*;
 use uuid::Uuid;
 
-/// The fixture writer has 4×4 pixels, so a pixel is made large for the
-/// field to be a wide-field frame's: 3.76 mm behind 250 mm is a 3.4° side.
-const PIXEL_UM: f64 = 3760.0;
-
-/// The field diagonal, in degrees, of 4×4 pixels of `pixel_um` behind 250 mm.
-/// The centre limit is an angle, so the field never narrows it.
-fn diagonal_deg(pixel_um: f64) -> f64 {
-    let pixel_arcsec = 206.264_806 * pixel_um / 250.0;
+/// The fixture writer's 4×4 pixels at 3.76 µm behind 250 mm: the field
+/// diagonal, in degrees. The centre limit is an angle, so this tiny field
+/// never narrows it.
+fn diagonal_deg() -> f64 {
+    let pixel_arcsec = 206.264_806 * 3.76 / 250.0;
     4.0 * pixel_arcsec * std::f64::consts::SQRT_2 / 3600.0
 }
 
@@ -48,24 +45,11 @@ struct Shot {
     rotatang: Option<f64>,
     sky_angle: Option<f64>,
     exposure: u32,
-    pixel_um: f64,
 }
 
 impl Shot {
     const fn at(minute: u32) -> Self {
-        Self {
-            minute,
-            offset: Some(0.0),
-            rotatang: Some(12.4),
-            sky_angle: None,
-            exposure: 300,
-            pixel_um: PIXEL_UM,
-        }
-    }
-
-    /// A field of `pixel_um` pixels, to give coverage a small field to bite on.
-    const fn pixel_um(self, pixel_um: f64) -> Self {
-        Self { pixel_um, ..self }
+        Self { minute, offset: Some(0.0), rotatang: Some(12.4), sky_angle: None, exposure: 300 }
     }
 
     const fn offset(self, offset: f64) -> Self {
@@ -99,7 +83,7 @@ impl Shot {
             ("INSTRUME", "'ASI2600MM'".into()),
             ("TELESCOP", "'RedCat 51'".into()),
             ("FOCALLEN", "250".into()),
-            ("XPIXSZ", self.pixel_um.to_string()),
+            ("XPIXSZ", "3.76".into()),
             ("SET-TEMP", "-10".into()),
             ("OBJECT", "'NGC 7000'".into()),
             ("DATE-OBS", format!("'2026-10-14T{hour:02}:{minute:02}:00'")),
@@ -226,11 +210,7 @@ fn a_night_splits_by_framing_and_a_meridian_flip_does_not() {
     assert_eq!(first.rotator_deg, Some(12.4));
     let field = first.field.expect("the header optics give the field");
     let diagonal = field.width_deg.hypot(field.height_deg);
-    assert!(
-        (diagonal - diagonal_deg(PIXEL_UM)).abs() < 1e-6,
-        "{diagonal} vs {}",
-        diagonal_deg(PIXEL_UM)
-    );
+    assert!((diagonal - diagonal_deg()).abs() < 1e-9, "{diagonal} vs {}", diagonal_deg());
     assert_eq!(first.label, None);
 }
 
@@ -394,7 +374,7 @@ fn the_margins_come_from_the_caller() {
 }
 
 /// CF2 (owner, 2026-10-20): the centre limit is an angle, 5′ by default,
-/// not a share of the field: on this fixture's 3.4° field, 4′ is one framing
+/// not a share of the field: on this fixture's 17″ field, 4′ is one framing
 /// and 6′ is two, as on any other field.
 #[test]
 fn the_centre_limit_is_an_angle_whatever_the_field() {
@@ -403,71 +383,6 @@ fn the_centre_limit_is_an_angle_whatever_the_field() {
 
     assert_eq!(group(&near).sessions.len(), 1, "4′ is within the 5′ default");
     assert_eq!(group(&far).sessions.len(), 2, "6′ is beyond it");
-}
-
-/// A 25′ square field, which a 4.9′ northward shift covers 80 % of (1 - 4.9 / 25)
-/// and a 1.25′ shift 95 % of.
-const SMALL_PIXEL_UM: f64 = 454.5;
-
-fn small(minute: u32, offset: f64) -> Shot {
-    Shot::at(minute).pixel_um(SMALL_PIXEL_UM).sky_angle(0.0).offset(offset)
-}
-
-fn with_coverage(min_overlap_percent: f64) -> FramingMargins {
-    FramingMargins { min_overlap_percent, ..FramingMargins::default() }
-}
-
-/// PRJ-FR-31, PV-PRJ-SC-07: within the 5′ and 5° limits, two framings are one
-/// only when their fields cover each other by the Settings coverage.
-#[test]
-fn intake_splits_a_framing_the_fields_cover_by_less_than_the_setting() {
-    let by_80 = lights(&[small(0, 0.0), small(1, 4.9)]);
-    let by_95 = lights(&[small(0, 0.0), small(1, 1.25)]);
-
-    assert_eq!(group(&by_80).sessions.len(), 2, "80 % is under the 90 % default");
-    assert_eq!(group(&by_95).sessions.len(), 1, "95 % is over it");
-    assert_eq!(
-        grouping::regroup_assets(&by_80, &[], &with_coverage(70.0)).sessions.len(),
-        1,
-        "a 70 % setting merges the 80 % pair"
-    );
-    assert_eq!(
-        grouping::regroup_assets(&by_95, &[], &with_coverage(97.0)).sessions.len(),
-        2,
-        "a 97 % setting splits the 95 % pair"
-    );
-}
-
-/// Without a sky angle the fields have no orientation: they join only when
-/// the coverage holds at every orientation (a 4.9′ shift on a 25′ field covers
-/// 80 % on its worst axis, 1.25′ covers 95 %), and fields that cannot overlap
-/// at any orientation never join, however alike their rotation reads.
-#[test]
-fn without_a_sky_angle_fields_join_only_when_coverage_holds_at_every_orientation() {
-    let unoriented = |offset: f64| {
-        lights(&[
-            Shot::at(0).pixel_um(SMALL_PIXEL_UM),
-            Shot::at(1).pixel_um(SMALL_PIXEL_UM).offset(offset),
-        ])
-    };
-
-    assert_eq!(group(&unoriented(4.9)).sessions.len(), 2, "80 % at the worst orientation");
-    assert_eq!(group(&unoriented(1.25)).sessions.len(), 1, "95 % at the worst orientation");
-}
-
-/// 4 pixels of 10.9 µm behind 250 mm: a 0.6′ square field.
-const TINY_PIXEL_UM: f64 = 10.9;
-
-/// Two 0.6′ squares with centres 1.2′ apart and one ROTATANG cannot overlap at
-/// any orientation (their corner reach sums to under 0.85′): two sessions.
-#[test]
-fn disjoint_fields_without_a_sky_angle_are_two_framings() {
-    let assets = lights(&[
-        Shot::at(0).pixel_um(TINY_PIXEL_UM),
-        Shot::at(1).pixel_um(TINY_PIXEL_UM).offset(1.2),
-    ]);
-
-    assert_eq!(group(&assets).sessions.len(), 2);
 }
 
 // ── Intake: real scans of a Captures location ────────────────────────────────

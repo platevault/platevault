@@ -15,8 +15,10 @@
 //! identity beside the key. A session the catalog already holds keeps its
 //! frames and its own limits whatever the margins now ([`Intake`]).
 
+pub mod coverage;
 mod framing;
 
+pub use coverage::{coverage_certified, Coverage, CoverageSide};
 pub(crate) use framing::framing_offset;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

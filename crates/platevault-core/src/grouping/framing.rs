@@ -26,35 +26,24 @@
 //!
 //! A frame is the anchor's framing when its centre lies within the centre
 //! limit, an angle on the sky (5′ by default, whatever the field; CF2, owner
-//! 2026-10-20), its rotation within the rotation limit (5° by default):
+//! 2026-10-20), and its rotation within the rotation limit (5° by default):
 //! ROTATANG when both record it (a meridian flip leaves it unchanged), else
-//! the sky angle modulo 180°, and the two fields cover each other by at least
-//! the Settings coverage (90 % by default; PRJ-FR-31). Coverage is the
-//! share of the smaller field footprint the other one covers. Project
-//! placement measures it on the rig's field (PLAN-EQ-FR-05); intake groups
-//! frames before any rig is confirmed, so it measures the frames' own header
-//! field.
-//! shortcut: PLAN-EQ-FR-05 leaves a field unknown without a rig; intake has
-//! no rig to read, so the header field stands in; take the rig's once a
-//! session's rig is known at intake.
-//! Without a sky angle on both sides the fields have no orientation, and
-//! they join only when the rule holds at every orientation; fields that
-//! cannot overlap at any never join. A field missing on either side leaves
-//! the centre and rotation limits to decide. A rotation whose evidence is
-//! missing never splits. Lights without pointing stay in one session with no
-//! framing (record §9), and lights the user labelled form one framing per
-//! label whatever their pointing.
+//! the sky angle modulo 180°. A rotation whose evidence is missing never
+//! splits. Intake never measures coverage: it is measured on the rig's field
+//! of view (PRJ-FR-31, PLAN-EQ-FR-05), which intake does not know, so Project
+//! placement decides it ([`super::coverage_certified`]). Lights without
+//! pointing stay in one session with no framing (record §9), and lights the
+//! user labelled form one framing per label whatever their pointing.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use target_match::skymath as sky;
-use target_match::{compare_footprints, Field, Optics};
-use targeting::matching::PANEL_OVERLAP_TOLERANCE_PERCENT;
+use target_match::{Field, Optics};
 use uuid::Uuid;
 
+use super::coverage::{coverage_certified, Coverage, CoverageSide};
 use super::{capture_instant, Frame};
-use crate::project_groups::framing_footprint;
 use crate::{FieldOfView, FramingEvidence, FramingMargins, SessionFraming, SplitLimits};
 
 const NO_POINTING: &str =
@@ -99,14 +88,9 @@ impl<'a> Evidence<'a> {
         }
     }
 
-    /// How far `frame` lies from this anchor when it lies within the split
-    /// limits and covers at least `min_coverage_percent` of it.
-    fn offset(
-        &self,
-        frame: &Self,
-        limits: &SplitLimits,
-        min_coverage_percent: f64,
-    ) -> Option<Offset> {
+    /// How far `frame` lies from this anchor when it lies within the centre
+    /// and rotation limits.
+    fn offset(&self, frame: &Self, limits: &SplitLimits) -> Option<Offset> {
         let separation = sky::separation(self.centre?, frame.centre?).degrees();
         if separation * 60.0 > limits.max_centre_offset_arcmin {
             return None;
@@ -121,127 +105,8 @@ impl<'a> Evidence<'a> {
         if rotation.is_some_and(|difference| difference > limits.max_rotation_deg) {
             return None;
         }
-        if self.coverage(frame, rotation, min_coverage_percent) == Coverage::Short {
-            return None;
-        }
         Some(Offset { separation, rotation })
     }
-
-    /// Whether the two framings cover each other by `min_percent` of the
-    /// smaller field (PRJ-FR-31): the one coverage rule intake splits sessions
-    /// and Project placement group them by. [`Coverage::Unmeasured`] without a
-    /// centre or field on both sides, which leaves the centre and rotation
-    /// limits to decide.
-    ///
-    /// With a sky angle on both sides the fields are measured as they lie.
-    /// Without one the fields have no orientation on the sky, so the verdict
-    /// is the worst case over every orientation the pair could have: they are
-    /// [`Coverage::Met`] only when the rule holds at each, and fields that
-    /// cannot overlap at any orientation are [`Coverage::Short`]. `rotation`
-    /// is the rotation between the frames, 0° when unrecorded.
-    /// shortcut: the worst case samples the direction of the offset every
-    /// 3° (`SWEEP_DIRECTIONS`); a pair within that sampling error of the setting may
-    /// read as Met. Refine the sweep if such a pair matters.
-    fn coverage(&self, other: &Self, rotation: Option<f64>, min_percent: f64) -> Coverage {
-        let (Some(left), Some(right), Some(left_field), Some(right_field)) =
-            (self.centre, other.centre, self.field, other.field)
-        else {
-            return Coverage::Unmeasured;
-        };
-        let meets = |percent: f64| percent + PANEL_OVERLAP_TOLERANCE_PERCENT >= min_percent;
-        let known = self.sky_angle_deg.zip(other.sky_angle_deg);
-        let met = if let Some((left_angle, right_angle)) = known {
-            footprint_at(Uuid::nil(), left, left_angle, left_field)
-                .zip(footprint_at(Uuid::from_u128(1), right, right_angle, right_field))
-                .and_then(|(left, right)| compare_footprints(&left, &right).ok())
-                .map(|comparison| meets(comparison.normalized_coverage * 100.0))
-        } else {
-            worst_case_meets(
-                (left, left_field),
-                (right, right_field),
-                rotation.unwrap_or(0.0),
-                meets,
-            )
-        };
-        match met {
-            Some(true) => Coverage::Met,
-            Some(false) => Coverage::Short,
-            None => Coverage::Unmeasured,
-        }
-    }
-}
-
-/// Whether two framings cover each other by the Settings coverage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Coverage {
-    Met,
-    Short,
-    Unmeasured,
-}
-
-/// How many offset directions, evenly over a half turn, an unoriented pair
-/// is tried at: every 3°.
-const SWEEP_DIRECTIONS: u32 = 60;
-
-/// The footprint of `field` centred on `centre` at a sky position angle.
-fn footprint_at(
-    id: Uuid,
-    centre: sky::Equatorial,
-    sky_angle_deg: f64,
-    field: Field,
-) -> Option<target_match::SkyFootprint> {
-    framing_footprint(
-        id,
-        &FramingEvidence {
-            ra_deg: centre.ra().degrees(),
-            dec_deg: centre.dec().degrees(),
-            rotator_deg: None,
-            sky_angle_deg: Some(sky_angle_deg),
-            field: Some(FieldOfView {
-                width_deg: field.width().degrees(),
-                height_deg: field.height().degrees(),
-            }),
-        },
-    )
-}
-
-/// The angular distance from a field's centre to its corner.
-fn reach_deg(field: Field) -> f64 {
-    let half = |side: sky::Angle| (side.degrees().to_radians() / 2.0).tan();
-    half(field.width()).hypot(half(field.height())).atan().to_degrees()
-}
-
-/// Whether `meets` holds for the coverage of two unoriented fields at every
-/// orientation of the pair: `rotation` apart, the second offset from the
-/// first in any direction. `None` when a footprint cannot be built.
-fn worst_case_meets(
-    (left, left_field): (sky::Equatorial, Field),
-    (right, right_field): (sky::Equatorial, Field),
-    rotation: f64,
-    meets: impl Fn(f64) -> bool,
-) -> Option<bool> {
-    let separation = sky::separation(left, right).degrees();
-    if separation >= reach_deg(left_field) + reach_deg(right_field) {
-        // No orientation overlaps them at all.
-        return Some(meets(0.0));
-    }
-    let anchor = footprint_at(Uuid::nil(), left, 0.0, left_field)?;
-    let offset = separation.to_radians().tan();
-    // A pair on one centre has no direction to try.
-    let directions = if offset == 0.0 { 1 } else { SWEEP_DIRECTIONS };
-    for step in 0..directions {
-        let direction = (f64::from(step) * 180.0 / f64::from(SWEEP_DIRECTIONS)).to_radians();
-        let centre = sky::gnomonic_unproject(
-            left,
-            sky::GnomonicPoint { east: offset * direction.sin(), north: offset * direction.cos() },
-        )?;
-        let shifted = footprint_at(Uuid::from_u128(1), centre, rotation, right_field)?;
-        let comparison = compare_footprints(&anchor, &shifted).ok()?;
-        if !meets(comparison.normalized_coverage * 100.0) {
-            return Some(false);
-        }
-    }
-    Some(true)
 }
 
 /// How far a frame lies from an anchor within its limits: the centre
@@ -265,51 +130,38 @@ impl Offset {
 
 impl Evidence<'_> {
     /// A recorded framing as evidence: a session's anchor or a Project
-    /// group's.
+    /// group's. Its recorded header field is never read: coverage uses the
+    /// rig's.
     fn of_record(framing: &FramingEvidence) -> Self {
         Self {
             centre: centre(Some(framing.ra_deg), Some(framing.dec_deg)),
             rotator_deg: angle(framing.rotator_deg),
             sky_angle_deg: angle(framing.sky_angle_deg),
-            field: framing.field.and_then(|field| {
-                Field::from_fov(
-                    sky::Angle::from_degrees(field.width_deg),
-                    sky::Angle::from_degrees(field.height_deg),
-                )
-                .ok()
-            }),
+            field: None,
             label: None,
         }
     }
 }
 
 /// The angular distance of `other` from the `anchor` framing when it lies
-/// within the split limits and covers at least the Settings coverage, by the
-/// same rule intake splits sessions with: a Project groups its sessions by
-/// framing with the limits the night was split with (PRJ-FR-31, LIB-FR-04).
+/// within the centre and rotation limits intake splits sessions by and
+/// [`coverage_certified`] certifies the Settings coverage on the rig's
+/// `field` (PRJ-FR-31, PLAN-EQ-FR-05, LIB-FR-04). Both sessions are on one
+/// rig's optics, so `field` is the field of both. An unknown or uncertified
+/// coverage never joins.
 pub fn framing_offset(
     anchor: &FramingEvidence,
     other: &FramingEvidence,
     field: Option<FieldOfView>,
     margins: &FramingMargins,
 ) -> Option<f64> {
-    // Both sessions are on one rig's optics, so the rig's `field`
-    // (PLAN-EQ-FR-05) is the field of both; the header field the framings
-    // recorded is never used for coverage.
-    let field = field.and_then(|field| {
-        Field::from_fov(
-            sky::Angle::from_degrees(field.width_deg),
-            sky::Angle::from_degrees(field.height_deg),
-        )
-        .ok()
-    });
-    let mut anchor = Evidence::of_record(anchor);
-    let mut other = Evidence::of_record(other);
-    anchor.field = field;
-    other.field = field;
-    anchor
-        .offset(&other, &margins.split, margins.min_overlap_percent)
-        .map(|offset| offset.separation)
+    let offset = Evidence::of_record(anchor).offset(&Evidence::of_record(other), &margins.split)?;
+    let verdict = coverage_certified(
+        CoverageSide { framing: anchor, rig_field: field },
+        CoverageSide { framing: other, rig_field: field },
+        margins.min_overlap_percent,
+    );
+    matches!(verdict, Coverage::Certified { .. }).then_some(offset.separation)
 }
 
 fn centre(ra_deg: Option<f64>, dec_deg: Option<f64>) -> Option<sky::Equatorial> {
@@ -378,11 +230,6 @@ struct Framing<'a> {
     /// The limits a frame joins it within: a standing session's own, else
     /// those of this intake.
     limits: SplitLimits,
-    /// The least coverage, in percent, a frame joins it with.
-    /// shortcut: a session records its split limits but not its coverage, so
-    /// a standing session's later frames use the Settings coverage of the
-    /// intake bringing them in; record it with the limits to settle this.
-    min_coverage_percent: f64,
 }
 
 /// Split the lights of one night and capture key into sessions by framing.
@@ -427,7 +274,6 @@ pub(super) fn split<'a>(
                     anchor: pointed.then_some(index),
                     members: vec![index],
                     limits: margins.split,
-                    min_coverage_percent: margins.min_overlap_percent,
                 }),
             }
         } else if !pointed {
@@ -440,7 +286,6 @@ pub(super) fn split<'a>(
                 anchor: Some(index),
                 members: vec![index],
                 limits: margins.split,
-                min_coverage_percent: margins.min_overlap_percent,
             });
         }
     }
@@ -492,7 +337,6 @@ fn seeded<'a>(
         anchor,
         members: session.members.clone(),
         limits: recorded.map_or(margins.split, |framing| framing.split_limits),
-        min_coverage_percent: margins.min_overlap_percent,
     })
 }
 
@@ -508,9 +352,7 @@ fn nearest<'f, 'a>(
     let mut best: Option<(Offset, usize, &'f mut Framing<'a>)> = None;
     for framing in framings {
         let Some((offset, anchor)) = framing.anchor.and_then(|anchor| {
-            evidence[anchor]
-                .offset(frame, &framing.limits, framing.min_coverage_percent)
-                .map(|offset| (offset, rank[anchor]))
+            evidence[anchor].offset(frame, &framing.limits).map(|offset| (offset, rank[anchor]))
         }) else {
             continue;
         };

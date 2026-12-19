@@ -33,9 +33,9 @@ use crate::project_groups::{
 };
 use crate::rig::rig_field_of_view;
 use crate::{
-    AdmissionBasis, AdmissionRefusal, ExpectedSession, FieldOfView, FramingEvidence, GroupKeywords,
-    GroupName, GroupOrigin, HeldFrame, LibraryError, OpticsSignature, PendingChange, Project,
-    ProjectAdded, ProjectDesired, ProjectGroup, ProjectInput, ProjectSuggestion,
+    AdmissionBasis, AdmissionRefusal, Equipment, ExpectedSession, FieldOfView, FramingEvidence,
+    GroupKeywords, GroupName, GroupOrigin, HeldFrame, LibraryError, OpticsSignature, PendingChange,
+    Project, ProjectAdded, ProjectDesired, ProjectGroup, ProjectInput, ProjectSuggestion,
     ProjectViewSettings, ReferenceKind, Revision, SessionPlacement,
 };
 
@@ -400,16 +400,15 @@ impl Library {
             }
             .into());
         };
-        let optics = catalog
-            .session_rig_version(add.session_id)
-            .await?
-            .map_or(UNKNOWN_OPTICS, |version| version.optics);
-        let field = self.rig_field(&optics).await?;
+        let version = catalog.session_rig_version(add.session_id).await?.map(|v| v.optics);
+        let equipment = catalog.equipment(rig_id).await?;
+        let field = self.rig_field(version.as_ref(), &equipment).await?;
+        let optics = version.unwrap_or(UNKNOWN_OPTICS);
         let detail = catalog.session(add.session_id).await?;
         Ok(SessionToPlace {
             session_id: add.session_id,
             rig_id,
-            rig_name: catalog.equipment(rig_id).await?.name,
+            rig_name: equipment.name,
             optics,
             field,
             framing: detail.summary.session.framing.as_ref().map(FramingEvidence::from),
@@ -418,14 +417,19 @@ impl Library {
         })
     }
 
-    /// The field of view of `optics` (PRJ-FR-31, PLAN-EQ-FR-05): its camera's
-    /// sensor at the telescope's focal length times the reducer's factor;
-    /// `None` when any is unknown. Placement and the picker measure coverage
-    /// on it.
+    /// The field of view of a session's rig (PRJ-FR-31, PLAN-EQ-FR-05): with
+    /// a rig version, its camera's sensor at the telescope's focal length
+    /// times the reducer's factor; a rig without versions selects no
+    /// reducer, so its equipment record's sensor at its focal length. `None`
+    /// when any is unknown. Placement and the picker measure coverage on it.
     pub(crate) async fn rig_field(
         &self,
-        optics: &OpticsSignature,
+        version: Option<&OpticsSignature>,
+        equipment: &Equipment,
     ) -> Result<Option<FieldOfView>, LibraryError> {
+        let Some(optics) = version else {
+            return Ok(crate::rig::field_of_view(equipment));
+        };
         let catalog = self.catalog();
         let camera = match optics.camera_id {
             Some(id) => match catalog.camera(id).await {

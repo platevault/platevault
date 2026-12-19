@@ -14,7 +14,9 @@
 //! exactly one Target and that is the session's; a group of none or of
 //! several (a user's move can make one) is never chosen. A new session joins the framing group of its rig,
 //! optics and subject whose anchor framing lies nearest
-//! within the margins (centre, rotation and the Settings coverage), compared with the rule intake splits sessions by;
+//! within the margins (centre and rotation, and the Settings coverage
+//! certified on the rig's field: [`crate::grouping::coverage_certified`]);
+//! a session whose coverage is unknown never joins one;
 //! anchors are compared non-transitively, so drift never chains groups
 //! together. Otherwise it anchors a new group. A session without pointing
 //! joins its rig's first group of that optics and subject flagged "Framing unknown"
@@ -51,8 +53,8 @@ pub struct SessionToPlace {
     pub framing: Option<FramingEvidence>,
     /// The field of view of the rig version's optics (PLAN-EQ-FR-05): what
     /// coverage is measured on, whatever field the framing's header recorded;
-    /// `None` when unknown, which leaves the centre and rotation limits to
-    /// decide.
+    /// `None` when unknown, which leaves coverage unknown, so a session with
+    /// pointing anchors its own group.
     pub field: Option<FieldOfView>,
     /// The basis the user reviewed, carried to the add.
     pub expected: Option<AdmissionBasis>,

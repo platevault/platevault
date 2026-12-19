@@ -4,19 +4,22 @@
 //! The Add sessions… picker (spec 066 VSEL-FR-03, VSEL-FR-04, VSEL-AC-01,
 //! VSEL-AC-02, VSEL-AC-08, VSEL-AC-18): the Ready sessions a Project could
 //! take with their evidence, in order. The Project's suggestions come first;
-//! within each tier a session with geometry evidence sorts by overlap, then
-//! by angular separation, and a session without it sorts after them. Unknown
-//! geometry is `None`, never zero, and never removes a session.
+//! within each tier a session with a certified coverage of the group it
+//! joins sorts by that coverage, then a session with pointing by angular
+//! separation, and a session without either after them. The coverage is the
+//! one placement joined on ([`crate::grouping::coverage_certified`], on the
+//! rig's field); unknown geometry is `None`, never zero, and never removes a
+//! session.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use skymath::{separation, Angle, Equatorial};
-use target_match::compare_footprints;
 use uuid::Uuid;
 
+use crate::grouping::{coverage_certified, Coverage, CoverageSide};
 use crate::library::Library;
-use crate::project_groups::{framing_footprint, place_sessions, SessionToPlace};
+use crate::project_groups::{place_sessions, SessionToPlace};
 use crate::rig::field_of_view;
 use crate::{
     FieldOfView, FovProvenance, FramingEvidence, FramingMargins, LibraryError, OpticsSignature,
@@ -32,7 +35,8 @@ pub struct PickerSession {
     pub rig_name: String,
     /// The confirmed rig's field of view, when its equipment gives one.
     pub equipment_field: Option<FieldOfView>,
-    /// The optics' field of view, which coverage is measured on.
+    /// The optics' field of view, which coverage is measured on; the
+    /// framing's header field is only the exposure's own fact.
     pub field: Option<FieldOfView>,
     pub optics: OpticsSignature,
     /// `None` for a session without pointing.
@@ -59,20 +63,21 @@ pub fn picker_rows(
 ) -> Result<Vec<PickerRow>, LibraryError> {
     let mut rows = Vec::with_capacity(sessions.len());
     let mut dates = BTreeMap::new();
-    let mut footprints = BTreeMap::new();
+    let mut evidences = BTreeMap::new();
     for session in sessions {
         dates.insert(session.candidate.session_id, session.candidate.date_basis.clone());
-        // Footprint, then pointing only, then no geometry (VSEL-AC-02).
+        // A footprint (the rig's field, pointing and a sky angle), then
+        // pointing only, then no geometry (VSEL-FR-04, VSEL-AC-02).
         let evidence: u8 = match session.framing.as_ref() {
-            Some(framing) if framing_footprint(Uuid::nil(), framing).is_some() => 2,
+            Some(framing) if session.field.is_some() && framing.sky_angle_deg.is_some() => 2,
             Some(_) => 1,
             None => 0,
         };
-        footprints.insert(session.candidate.session_id, evidence);
+        evidences.insert(session.candidate.session_id, evidence);
         rows.push(row(project, session, margins)?);
     }
     rows.sort_by(|left, right| {
-        order(left, right, footprints[&left.session_id], footprints[&right.session_id]).then_with(
+        order(left, right, evidences[&left.session_id], evidences[&right.session_id]).then_with(
             || {
                 dates[&left.session_id]
                     .cmp(&dates[&right.session_id])
@@ -118,7 +123,17 @@ fn row(
         (None, Some(created)) => created.name.clone(),
         (None, None) => unreachable!("a placement names an existing or a planned group"),
     };
-    let overlap_percent = joined.and_then(|group| overlap(&group.framing?, framing.as_ref()?));
+    let overlap_percent = joined.and_then(|group| {
+        let verdict = coverage_certified(
+            CoverageSide { framing: group.framing.as_ref()?, rig_field: field },
+            CoverageSide { framing: framing.as_ref()?, rig_field: field },
+            margins.min_overlap_percent,
+        );
+        match verdict {
+            Coverage::Certified { percent } => Some(percent),
+            Coverage::Rejected | Coverage::Unknown => None,
+        }
+    });
     // The exposure's own header field carries its pixel dimensions (a crop
     // included) and capture-time optics; the rig's full-sensor field is the fallback.
     let fov = framing
@@ -171,15 +186,8 @@ fn nearest_subject(project: &PickerProject, framing: &FramingEvidence) -> Option
         .min_by(f64::total_cmp)
 }
 
-/// Percent of footprint the two framings share; needs a field and a sky angle on both.
-fn overlap(group: &FramingEvidence, session: &FramingEvidence) -> Option<f64> {
-    let left = framing_footprint(Uuid::nil(), group)?;
-    let right = framing_footprint(Uuid::from_u128(1), session)?;
-    let comparison = compare_footprints(&left, &right).ok()?;
-    Some(comparison.normalized_coverage * 100.0)
-}
-
-/// Suggestions first; then more overlap, then less separation; unknown last.
+/// Suggestions first; then a footprint, a certified coverage (more first),
+/// pointing, less separation first; unknown last (VSEL-FR-04, VSEL-AC-02).
 fn order(left: &PickerRow, right: &PickerRow, left_evidence: u8, right_evidence: u8) -> Ordering {
     right
         .suggested
@@ -227,10 +235,10 @@ impl Library {
         let mut sessions = Vec::new();
         for candidate in catalog.project_picker_candidates(id).await? {
             let equipment = catalog.equipment(candidate.rig_id).await?;
-            let optics = catalog
-                .session_rig_version(candidate.session_id)
-                .await?
-                .map_or(crate::projects::UNKNOWN_OPTICS, |version| version.optics);
+            let version =
+                catalog.session_rig_version(candidate.session_id).await?.map(|v| v.optics);
+            let field = self.rig_field(version.as_ref(), &equipment).await?;
+            let optics = version.unwrap_or(crate::projects::UNKNOWN_OPTICS);
             let framing = catalog
                 .session(candidate.session_id)
                 .await?
@@ -247,7 +255,7 @@ impl Library {
                     .designation,
                 rig_name: equipment.name.clone(),
                 equipment_field: field_of_view(&equipment),
-                field: self.rig_field(&optics).await?,
+                field,
                 optics,
                 framing,
                 candidate,
