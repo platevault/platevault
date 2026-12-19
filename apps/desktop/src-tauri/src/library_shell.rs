@@ -306,6 +306,7 @@ macro_rules! library_commands {
             crate::commands::session_calibration::calibration_restore_master,
             crate::commands::session_calibration::calibration_add_master_version,
             crate::commands::session_calibration::calibration_master_versions,
+            crate::commands::session_calibration::calibration_master_use,
             // calibration process (J36 P-CAL3, PRJ-FR-17 §3)
             crate::commands::calibration_process::calibration_processes,
             crate::commands::calibration_process::calibration_open_work,

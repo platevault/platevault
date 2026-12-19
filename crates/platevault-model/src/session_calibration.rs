@@ -471,6 +471,7 @@ pub struct SessionNeeds {
 /// Closed snapshot.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct CalibrationInputProject {
     pub project_id: Uuid,
     pub name: String,
@@ -483,6 +484,7 @@ pub struct CalibrationInputProject {
 /// calibration again.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct CalibrationInputUse {
     pub projects: Vec<CalibrationInputProject>,
     pub sessions: Vec<Uuid>,
