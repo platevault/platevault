@@ -180,6 +180,7 @@ async fn an_upgrade_from_version_36_keeps_every_row_and_value() {
          ALTER TABLE corrections DROP COLUMN confidence; \
          ALTER TABLE corrections DROP COLUMN source; \
          ALTER TABLE adoption_reviews DROP COLUMN spent_at; \
+         ALTER TABLE import_operations DROP COLUMN started_margins; \
          UPDATE catalog_meta SET value = 36 WHERE key = 'schema_version'",
     )
     .execute(&mut conn)

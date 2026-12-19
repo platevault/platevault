@@ -163,14 +163,17 @@ const SCHEMA: &str = schema_modules![
 /// confidence. Version 40 records who changed a calibration pin
 /// (`session_calibration_history.actor`, J11 S6); a version 39 catalog's saved
 /// history rows are kept, marked "legacy" (`calibration::upgrade_from_39`).
-/// Every schema
+/// Version 41 records the framing margins an import started with
+/// (`import_operations.started_margins`, LIB-FR-24); a version 40 catalog is
+/// upgraded to it (`import::upgrade_from_40`), its started imports keeping
+/// none. Every schema
 /// change takes the next version, and an older catalog is upgraded one
 /// version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 40;
+pub const SCHEMA_VERSION: i64 = 41;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -265,7 +268,9 @@ macro_rules! write_txn {
         let mut txn = $crate::WriteTxn::begin($catalog.writer().await?).await?;
         let $conn: &mut SqliteConnection = txn.conn();
         let value = $body;
-        txn.commit_with(value).await?
+        // An import worker's ownership of its held sessions lasts one
+        // transaction (`session_hold_owner`); it never outlives the commit.
+        $crate::import::disown_and_commit(txn, value).await?
     }};
 }
 
@@ -488,6 +493,7 @@ mod activity_feed;
 #[doc(hidden)]
 pub use activity_feed::RUNNING_IDS_SQL;
 mod import;
+pub use import::SessionWrite;
 mod json_patch;
 pub use import::{ImportBefore, RawRows};
 pub use json_patch::patch_text;
@@ -2047,6 +2053,23 @@ impl Catalog {
         &self,
         expected: &[ExpectedAsset],
         corrections: &[CorrectionInput],
+        grouping: G,
+    ) -> Result<CorrectionPreview>
+    where
+        G: Grouping,
+    {
+        self.preview_correction_as(None, expected, corrections, grouping).await
+    }
+
+    /// [`Self::preview_correction`] in import `owner`'s worker transaction.
+    ///
+    /// # Errors
+    /// As for [`Self::preview_correction`].
+    pub async fn preview_correction_as<G>(
+        &self,
+        owner: Option<Uuid>,
+        expected: &[ExpectedAsset],
+        corrections: &[CorrectionInput],
         mut grouping: G,
     ) -> Result<CorrectionPreview>
     where
@@ -2056,6 +2079,9 @@ impl Catalog {
         let proposal = {
             let mut writer = self.writer().await?;
             let mut txn = writer.begin_with("BEGIN IMMEDIATE").await?;
+            if let Some(op) = owner {
+                import::own(&mut txn, op).await?;
+            }
             let proposal = correct_in_txn(
                 &mut txn,
                 expected,
@@ -2110,6 +2136,25 @@ impl Catalog {
         &self,
         preview_id: Uuid,
         expected: &[ExpectedAsset],
+        grouping: G,
+    ) -> Result<CorrectionOutcome>
+    where
+        G: Grouping,
+    {
+        self.confirm_correction_as(None, preview_id, expected, grouping).await
+    }
+
+    /// [`Self::confirm_correction`] in import `owner`'s worker transaction
+    /// ([`import::own`]): the review's own frame types reach the sessions
+    /// that import holds.
+    ///
+    /// # Errors
+    /// As for [`Self::confirm_correction`].
+    pub async fn confirm_correction_as<G>(
+        &self,
+        owner: Option<Uuid>,
+        preview_id: Uuid,
+        expected: &[ExpectedAsset],
         mut grouping: G,
     ) -> Result<CorrectionOutcome>
     where
@@ -2117,6 +2162,9 @@ impl Catalog {
     {
         let correction_id = Uuid::new_v4();
         let outcome = write_txn!(self, |conn| {
+            if let Some(op) = owner {
+                import::own(conn, op).await?;
+            }
             let preview = load_preview(conn, preview_id).await?;
             if preview.confirmed_correction.is_some() {
                 return Err(LibraryError::InvalidInput(
@@ -2591,7 +2639,22 @@ impl Catalog {
         expected: &[ExpectedSession],
         target_id: Uuid,
     ) -> Result<Vec<Association>> {
-        self.confirm_association(expected, AssociationKind::Target, target_id).await
+        self.confirm_association(expected, AssociationKind::Target, target_id, SessionWrite::User)
+            .await
+    }
+
+    /// [`Self::associate_target`] by `write`: an import job's frozen Target
+    /// reaches only sessions with exactly its members.
+    ///
+    /// # Errors
+    /// As for [`Self::associate_target`]; `Conflict` from the session guard.
+    pub async fn associate_target_as(
+        &self,
+        write: SessionWrite<'_>,
+        expected: &[ExpectedSession],
+        target_id: Uuid,
+    ) -> Result<Vec<Association>> {
+        self.confirm_association(expected, AssociationKind::Target, target_id, write).await
     }
 
     /// [`Self::save_equipment_as`] with no submission.
@@ -2656,7 +2719,13 @@ impl Catalog {
         expected: &[ExpectedSession],
         equipment_id: Uuid,
     ) -> Result<Vec<Association>> {
-        self.confirm_association(expected, AssociationKind::Equipment, equipment_id).await
+        self.confirm_association(
+            expected,
+            AssociationKind::Equipment,
+            equipment_id,
+            SessionWrite::User,
+        )
+        .await
     }
 
     /// Regroup a current session's frames with `grouping`, every member
@@ -2768,10 +2837,14 @@ impl Catalog {
         expected: &[ExpectedSession],
         kind: AssociationKind,
         subject: Uuid,
+        write: SessionWrite<'_>,
     ) -> Result<Vec<Association>> {
         let confirmed = write_txn!(self, |conn| {
             require_subject(conn, kind, subject).await?;
             let sessions = check_expected_sessions(conn, expected).await?;
+            for session in expected {
+                import::guard_session_write(conn, session.session_id, write).await?;
+            }
             let updated_at = now()?;
             let mut confirmed = Vec::with_capacity(sessions.len());
             for session in &sessions {
@@ -3545,6 +3618,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         37 => calibration::upgrade_from_37(conn).await?,
         38 => upgrade_from_38(conn).await?,
         39 => calibration::upgrade_from_39(conn).await?,
+        40 => import::upgrade_from_40(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
@@ -3583,6 +3657,7 @@ async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
             .await?;
     }
     calibration::recover_adoptions(&mut txn).await?;
+    import::recover_imports(&mut txn).await?;
     txn.commit().await?;
     Ok(())
 }
@@ -7055,6 +7130,26 @@ async fn effective_metadata(
     apply_corrections(observed, &corrections)
 }
 
+/// A correction is the user's write: the sessions its frames are in keep
+/// their decisions while an import job holds them ([`SessionWrite::User`]).
+async fn guard_corrected_sessions(
+    conn: &mut SqliteConnection,
+    corrections: &[CorrectionInput],
+) -> Result<()> {
+    for correction in corrections {
+        let session: Option<String> =
+            sqlx::query_scalar("SELECT session_id FROM assets WHERE id = ?1")
+                .bind(correction.asset_id.to_string())
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten();
+        if let Some(session) = session {
+            import::guard_session_write(conn, parse_uuid(&session)?, SessionWrite::User).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn correct_in_txn<G>(
     conn: &mut SqliteConnection,
     expected: &[ExpectedAsset],
@@ -7067,6 +7162,7 @@ where
     G: Grouping,
 {
     check_expected_assets(conn, expected).await?;
+    guard_corrected_sessions(conn, corrections).await?;
     let created_at = now()?;
     let mut by_asset: BTreeMap<Uuid, Vec<(usize, &CorrectionInput)>> = BTreeMap::new();
     for (index, correction) in corrections.iter().enumerate() {
@@ -7187,12 +7283,20 @@ async fn invalidate_inferences(
     conn: &mut SqliteConnection,
     changed: &BTreeSet<Uuid>,
 ) -> Result<()> {
+    // Every regroup ends here: hold the sessions it made visible for the
+    // started imports their landed lights belong to, in its transaction.
+    import::publish_holds(conn).await?;
     if changed.is_empty() {
         return Ok(());
     }
     let sessions: BTreeSet<Uuid> = current_session_of(conn, changed).await?.into_values().collect();
     let updated_at = now()?;
     for session in sessions {
+        // shortcut: a session another import holds keeps its suggestions;
+        // the refresh after that import settles reassesses its Target.
+        if import::held_by_another(conn, session).await? {
+            continue;
+        }
         for mut association in load_associations(conn, session).await? {
             if matches!(
                 association.state,

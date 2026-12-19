@@ -18,8 +18,36 @@
 //! PID liveness uses `std::fs::metadata("/proc/<pid>")` on Linux and a
 //! best-effort path on other Unix platforms (no libc).
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
+use crate::ExecutablePath;
+
+// ── NonUtf8Path ───────────────────────────────────────────────────────────────
+
+/// A path that must cross a text boundary (configuration, IPC, the launch
+/// record) but is not valid UTF-8. It is refused, never converted lossily: a
+/// lossy spelling names a different path.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NonUtf8Path(pub PathBuf);
+
+impl std::fmt::Display for NonUtf8Path {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Display only: the path itself is carried unchanged in `self.0`.
+        write!(f, "path is not valid UTF-8: {}", self.0.display())
+    }
+}
+
+impl std::error::Error for NonUtf8Path {}
+
+/// The path as UTF-8 text, for a text boundary.
+///
+/// # Errors
+///
+/// Returns [`NonUtf8Path`] when the path is not valid UTF-8.
+pub fn path_text(path: &Path) -> Result<&str, NonUtf8Path> {
+    path.to_str().ok_or_else(|| NonUtf8Path(path.to_path_buf()))
+}
 // ── Error type ────────────────────────────────────────────────────────────────
 
 /// Errors that can occur during a spawn attempt.
@@ -47,11 +75,15 @@ impl std::fmt::Display for LaunchError {
 // ── SpawnRequest ──────────────────────────────────────────────────────────────
 
 /// Everything needed to spawn a single child process.
+///
+/// Paths and argv are native OS values, passed to `Command` unchanged. The
+/// executable is an [`ExecutablePath`]: only [`crate::validate_executable`]
+/// makes one, so no caller can hand the spawner an unchecked path.
 #[derive(Clone, Debug)]
 pub struct SpawnRequest {
-    pub executable: String,
-    pub args: Vec<String>,
-    pub working_dir: String,
+    pub executable: ExecutablePath,
+    pub args: Vec<OsString>,
+    pub working_dir: PathBuf,
     /// macOS bundle ID for `open -b` dispatch (may be `None`).
     pub bundle_id: Option<String>,
 }
@@ -143,7 +175,7 @@ fn spawn_platform(req: SpawnRequest) -> Result<SpawnResult, LaunchError> {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    let mut cmd = std::process::Command::new(&req.executable);
+    let mut cmd = std::process::Command::new(req.executable.as_path());
     cmd.args(&req.args)
         .current_dir(&req.working_dir)
         .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
@@ -183,7 +215,7 @@ fn spawn_platform(req: SpawnRequest) -> Result<SpawnResult, LaunchError> {
     }
 
     // Plain binary: process_group(0) acts as setsid-style detach (safe API since Rust 1.64).
-    let mut cmd = std::process::Command::new(&req.executable);
+    let mut cmd = std::process::Command::new(req.executable.as_path());
     cmd.args(&req.args).current_dir(&req.working_dir).process_group(0);
     let child = cmd.spawn().map_err(|e| LaunchError::SpawnFailed(e.kind().to_string()))?;
     Ok(SpawnResult { pid: Some(child.id()) })
@@ -194,7 +226,7 @@ fn spawn_platform(req: SpawnRequest) -> Result<SpawnResult, LaunchError> {
 fn spawn_platform(req: SpawnRequest) -> Result<SpawnResult, LaunchError> {
     use std::os::unix::process::CommandExt;
     // process_group(0) is a safe stable API since Rust 1.64 (setsid-equivalent).
-    let mut cmd = std::process::Command::new(&req.executable);
+    let mut cmd = std::process::Command::new(req.executable.as_path());
     cmd.args(&req.args).current_dir(&req.working_dir).process_group(0);
     let child = cmd.spawn().map_err(|e| LaunchError::SpawnFailed(e.kind().to_string()))?;
     Ok(SpawnResult { pid: Some(child.id()) })
@@ -267,9 +299,12 @@ mod tests {
 
     fn sample_req() -> SpawnRequest {
         SpawnRequest {
-            executable: "/usr/bin/pixinsight".to_owned(),
-            args: vec!["/mnt/library/project".to_owned()],
-            working_dir: "/mnt/library/project".to_owned(),
+            executable: crate::validate_executable(fs_pathsafe::test_support::abs_path(
+                "/usr/bin/pixinsight",
+            ))
+            .unwrap(),
+            args: vec![OsString::from("/mnt/library/project")],
+            working_dir: PathBuf::from("/mnt/library/project"),
             bundle_id: None,
         }
     }

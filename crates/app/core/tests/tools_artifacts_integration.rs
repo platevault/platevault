@@ -275,7 +275,11 @@ async fn launch_wiring_with_fake_spawner_persists_row() {
     // FakeSpawner must have recorded exactly one spawn call.
     let calls = spawner.drain();
     assert_eq!(calls.len(), 1, "FakeSpawner should record exactly 1 spawn call");
-    assert_eq!(calls[0].executable, fake_exe_str, "spawned executable must match configured path");
+    assert_eq!(
+        calls[0].executable.as_path(),
+        std::path::Path::new(&fake_exe_str),
+        "spawned executable must match configured path"
+    );
 
     // The tool_launches row must be persisted.
     let launch_id = resp.launch_id.unwrap();

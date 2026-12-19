@@ -227,6 +227,7 @@ async fn with_siril(world: &World) {
                 capability: Capability::Input,
                 evidence: "opens View/ read-only".into(),
             }],
+            ..CapabilityEvidence::default()
         },
     };
     let profile = world.catalog().create_profile(&profile).await.unwrap();
@@ -2031,13 +2032,11 @@ fn generic_profile(evidence: CapabilityEvidence) -> ProfileInput {
     }
 }
 
-/// PREP-AC-11 against the catalog: Apply reads the profile the Project
-/// names. While its input behaviour is unknown, the Symlinks sheet names
-/// the input-write risk with the profile, Apply refuses with its own code
-/// and builds nothing, and the mode stays Symlinks. Once the profile
-/// records read-only input with its proof, the same Project applies.
+/// PREP-AC-11 (owner ruling 2026-12-18): Apply reads the profile the Project
+/// names, and none refuses a Symlinks View, whatever input behaviour it
+/// records. The mode stays Symlinks.
 #[tokio::test]
-async fn a_symlinks_apply_is_refused_until_its_profile_is_evidenced_read_only() {
+async fn a_symlinks_apply_takes_a_profile_whose_input_behaviour_is_unknown() {
     let world = world(ViewMode::Symlinks).await;
     let unknown = generic_profile(CapabilityEvidence::default());
     let profile = world.catalog().create_profile(&unknown).await.unwrap();
@@ -2048,27 +2047,9 @@ async fn a_symlinks_apply_is_refused_until_its_profile_is_evidenced_read_only() 
         )
         .await;
 
-    let preview = world.preview().await;
-    let risk = ApplyBlocker::InputWriteRisk {
-        profile_id: profile.id,
-        input_behavior: InputBehavior::Unknown,
-    };
-    assert_eq!(preview.blockers, [risk]);
-    let refused = world.library.apply(&World::request(&preview), &Unattended).await.unwrap_err();
-    assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
-    assert_eq!(refused.response(None, None).identity, Some(profile.id));
-    nothing_built(&world);
-    assert_eq!(world.preview().await.mode, ViewMode::Symlinks, "the mode never changes");
-
-    let read_only = generic_profile(CapabilityEvidence {
-        input_behavior: InputBehavior::ReadOnly,
-        proofs: vec![CapabilityProof {
-            capability: Capability::Input,
-            evidence: "opens View/ read-only".into(),
-        }],
-    });
-    world.catalog().update_profile(profile.id, profile.revision, &read_only).await.unwrap();
+    assert_eq!(world.preview().await.blockers, []);
     assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    assert_eq!(world.preview().await.mode, ViewMode::Symlinks, "the mode never changes");
 }
 
 /// D-W123 owner decisions and the FITS limits: a corrected value no patched

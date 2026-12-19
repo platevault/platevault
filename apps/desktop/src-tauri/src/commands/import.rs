@@ -98,6 +98,27 @@ pub async fn import_recheck(
         .map_err(fail(Some(id)))
 }
 
+/// Add the frames of another folder to a preview, so missing calibration
+/// can come from outside the source.
+///
+/// # Errors
+/// `InvalidInput` for a folder inside the source or one with no new frame;
+/// `Conflict` for a stale revision; `SourceUnavailable` while either folder is
+/// offline.
+#[tauri::command]
+#[specta::specta]
+pub async fn import_add_folder(
+    library: State<'_, Arc<Library>>,
+    id: Uuid,
+    expected_revision: u64,
+    path: NativePath,
+) -> Reply<ImportOperation> {
+    library
+        .add_import_folder(id, expected_revision, path, ImportCheck::default())
+        .await
+        .map_err(fail(Some(id)))
+}
+
 /// Set or clear a preview item's frame type.
 ///
 /// # Errors
@@ -321,8 +342,8 @@ pub async fn import_choose_camera(
 /// background; poll [`import_status`] for progress and outcomes.
 ///
 /// # Errors
-/// `Conflict` when the preview changed since it was shown; `InvalidInput`
-/// when nothing is Ready or the import already started.
+/// `Conflict` when the preview changed since it was shown or the import
+/// already started; `InvalidInput` when nothing is Ready.
 #[tauri::command]
 #[specta::specta]
 pub async fn import_start(

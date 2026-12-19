@@ -55,8 +55,15 @@ pub fn validate_value(key: &str, value: &Value) -> Result<(), ContractError> {
             }
         }
         _ if is_tools_executable_path_key(key) => {
-            if !value.is_null() && !value.is_string() {
-                return Err(invalid("must be a string or null"));
+            // null clears; a string is the user's exact path and must pass
+            // the one executable-path rule, unaltered.
+            match value {
+                Value::Null => {}
+                Value::String(text) => {
+                    workflow_profiles::validate_executable(text)
+                        .map_err(|e| invalid(&e.to_string()))?;
+                }
+                _ => return Err(invalid("must be a string or null")),
             }
         }
         _ if is_tools_enabled_key(key) => {

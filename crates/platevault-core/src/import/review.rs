@@ -12,22 +12,23 @@
 
 use std::collections::{HashMap, HashSet};
 
+use platevault_model::{DecisionBinding, ImportDecisionKind};
 use uuid::Uuid;
 
-use super::image_type_text;
+use super::{decision, image_type_text};
 use crate::grouping::{file_name, group_frames, observing_night, Frame};
 use crate::{
-    CaptureMetadata, FramingMargins, ImportCalibrationChoice, ImportCalibrationInput,
+    CaptureMetadata, FramingMargins, ImportCalibrationChoice, ImportCalibrationInput, ImportItem,
     ImportItemPhase, ImportItemRecord, ImportKindChoice, ImportSession, ImportTargetChoice,
     InputKind, LibraryError, NamingFrameType,
 };
 
 /// A light this import brings in, as intake will read it once indexed.
-struct Light {
+struct Light<'a> {
     seq: u32,
     name: String,
     metadata: CaptureMetadata,
-    choice: Option<ImportTargetChoice>,
+    record: &'a ImportItemRecord,
 }
 
 /// A session the lights form, with what decides its Target: its lights'
@@ -36,6 +37,24 @@ pub(super) struct Formed {
     pub session: ImportSession,
     pub frames: Vec<CaptureMetadata>,
     pub choice: Option<ImportTargetChoice>,
+    /// The Target routing filed its lead light under.
+    pub filed: Option<Uuid>,
+    /// What an answer for this session binds to: its lights' seqs, content
+    /// SHA-256 and rig versions ([`decision::session_of`]).
+    pub binding: String,
+    /// The light whose Target choice `choice` is, with its binding.
+    chooser: Option<(ImportItem, Option<DecisionBinding>)>,
+}
+
+impl Formed {
+    /// The user's Target choice, while it binds to this session at the
+    /// saved-Target `generation`: a Target saved, edited or removed since,
+    /// or another session, asks again.
+    pub fn choice_at(&self, generation: u64) -> Option<ImportTargetChoice> {
+        let (item, recorded) = self.chooser.as_ref()?;
+        let now = decision::target_binding(item, &self.binding, generation)?;
+        self.choice.filter(|_| recorded.as_ref() == Some(&now))
+    }
 }
 
 /// The phases of a light that is, or once started will be, imported.
@@ -59,7 +78,10 @@ pub(super) fn effective_metadata(record: &ImportItemRecord) -> Option<CaptureMet
     Some(metadata)
 }
 
-fn lights(items: &[ImportItemRecord], include: impl Fn(&ImportItemRecord) -> bool) -> Vec<Light> {
+fn lights(
+    items: &[ImportItemRecord],
+    include: impl Fn(&ImportItemRecord) -> bool,
+) -> Vec<Light<'_>> {
     items
         .iter()
         .filter(|record| {
@@ -69,12 +91,7 @@ fn lights(items: &[ImportItemRecord], include: impl Fn(&ImportItemRecord) -> boo
             let item = &record.item;
             let mut metadata = effective_metadata(record)?;
             metadata.framing_label.clone_from(&item.framing_label);
-            Some(Light {
-                seq: item.seq,
-                name: file_name(&item.relative_path),
-                metadata,
-                choice: item.target_choice,
-            })
+            Some(Light { seq: item.seq, name: file_name(&item.relative_path), metadata, record })
         })
         .collect()
 }
@@ -113,9 +130,11 @@ pub(super) fn sessions(
                 .and_then(|framing| by_id.get(&framing.anchor_asset_id).copied())
                 .or_else(|| members.first().copied())?;
             let metadata = &lead.metadata;
+            let items: Vec<u32> = members.iter().map(|light| light.seq).collect();
+            let binding = decision::session_of(members.iter().map(|light| light.record));
             let session = ImportSession {
                 key: candidate.key,
-                items: members.iter().map(|light| light.seq).collect(),
+                items,
                 framing: candidate.framing.as_ref().map(|framing| framing.ordinal),
                 merged: members.iter().any(|light| light.metadata.framing_label.is_some()),
                 object: metadata.object.clone(),
@@ -127,10 +146,24 @@ pub(super) fn sessions(
                 recommended: None,
                 calibration: Vec::new(),
             };
+            let chooser = members.iter().find(|light| light.record.item.target_choice.is_some());
+            let choice = chooser.and_then(|light| light.record.item.target_choice);
+            let chooser = chooser.map(|light| {
+                let recorded = light
+                    .record
+                    .decisions
+                    .iter()
+                    .find(|decision| decision.kind == ImportDecisionKind::Target)
+                    .map(|decision| decision.binding.clone());
+                (light.record.item.clone(), recorded)
+            });
             Some(Formed {
                 session,
                 frames: members.iter().map(|light| light.metadata.clone()).collect(),
-                choice: members.iter().find_map(|light| light.choice),
+                choice,
+                filed: lead.record.item.target_id,
+                binding,
+                chooser,
             })
         })
         .collect()
@@ -166,6 +199,7 @@ fn members_of(sessions: &[&ImportSession]) -> HashSet<u32> {
 fn label_items(items: &mut [ImportItemRecord], members: &HashSet<u32>, label: Option<&str>) {
     for record in items.iter_mut().filter(|record| members.contains(&record.item.seq)) {
         record.item.framing_label = label.map(str::to_owned);
+        decision::answered(record, &ImportDecisionKind::Merge);
     }
 }
 
@@ -215,6 +249,23 @@ pub(super) fn resplit(
     Ok(())
 }
 
+/// The lights of the session holding `seq`.
+fn answered_session(
+    items: &[ImportItemRecord],
+    seq: u32,
+    margins: &FramingMargins,
+) -> Result<HashSet<u32>, LibraryError> {
+    sessions(items, margins, imported_light)
+        .into_iter()
+        .find(|formed| formed.session.items.contains(&seq))
+        .map(|formed| formed.session.items.into_iter().collect())
+        .ok_or_else(|| {
+            LibraryError::InvalidInput(format!(
+                "item {seq} is in no session of the import's lights"
+            ))
+        })
+}
+
 /// Record `choice` on every light of the session holding `seq`, so that
 /// choice alone files the session (D-W129).
 pub(super) fn choose_target(
@@ -223,10 +274,10 @@ pub(super) fn choose_target(
     margins: &FramingMargins,
     choice: ImportTargetChoice,
 ) -> Result<(), LibraryError> {
-    let sessions = sessions(items, margins, imported_light);
-    let members = members_of(&chosen(&sessions, &[seq])?);
+    let members = answered_session(items, seq, margins)?;
     for record in items.iter_mut().filter(|record| members.contains(&record.item.seq)) {
         record.item.target_choice = Some(choice);
+        decision::answered(record, &ImportDecisionKind::Target);
     }
     Ok(())
 }
@@ -242,14 +293,14 @@ pub(super) fn choose_calibration(
     choice: Option<ImportCalibrationChoice>,
     reviewed: Option<&ImportCalibrationInput>,
 ) -> Result<(), LibraryError> {
-    let sessions = sessions(items, margins, imported_light);
-    let members = members_of(&chosen(&sessions, &[seq])?);
+    let members = answered_session(items, seq, margins)?;
     for record in items.iter_mut().filter(|record| members.contains(&record.item.seq)) {
         let answers = &mut record.item.calibration_choice;
         answers.retain(|answered| answered.kind != kind);
         if let Some(choice) = choice {
             answers.push(ImportKindChoice { kind, choice, reviewed: reviewed.cloned() });
         }
+        decision::answered(record, &ImportDecisionKind::Calibration { input: kind });
     }
     Ok(())
 }
