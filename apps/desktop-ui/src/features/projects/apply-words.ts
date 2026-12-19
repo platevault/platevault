@@ -4,7 +4,7 @@
  * Library or calibration links to where it is fixed), each way a build
  * stops, and each pending change with its source.
  */
-import type { ApplyBlocker, ApplyPreview_Serialize, ApplyStop, InputBehavior, InputKind, NativePathWire, OriginalChange, PatchRefusal, PendingChange_Serialize, PinHealth, ProjectCapture_Serialize, ProjectGroup, ProjectLifecycle, ProjectOperationKind, SessionReadiness, ViewPlanEntry } from "@/api/ipc"
+import type { ApplyBlocker, ApplyPreview_Serialize, ApplyStop, InputKind, NativePathWire, OriginalChange, PatchRefusal, PendingChange_Serialize, PinHealth, ProjectCapture_Serialize, ProjectGroup, ProjectLifecycle, ProjectOperationKind, SessionReadiness, ViewPlanEntry } from "@/api/ipc"
 import type { Blocker, StepLink } from "@/components/app/contracts"
 import { formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -61,8 +61,6 @@ export function applyBlocker(m: Messages, blocker: ApplyBlocker, sessionName: (i
       return { label: m.apply_refused_developer_mode() }
     case "links_unsupported":
       return { label: m.apply_refused_no_symlinks({ name: pathText(blocker.path) }), link: viewLink }
-    case "input_write_risk":
-      return { label: m.apply_blocker_input_write_risk(), link: viewLink }
     case "original_offline":
       return { label: m.apply_blocker_original_offline({ path: pathText(blocker.path) }), link: LOCATIONS }
     case "original_changed":
@@ -247,11 +245,6 @@ const LIFECYCLE: Record<ProjectLifecycle, (m: Messages) => string> = {
   closed: (m) => m.status_closed(),
   archived: (m) => m.status_archived(),
 }
-const INPUT_BEHAVIOR: Record<InputBehavior, (m: Messages) => string> = {
-  read_only: (m) => m.apps_badge_read_only(),
-  write_prone: (m) => m.apps_badge_write_prone(),
-  unknown: (m) => m.apps_badge_writes_unknown(),
-}
 const HEALTH: Record<PinHealth, (m: Messages) => string> = {
   intact: (m) => m.status_unchanged(),
   changed: (m) => m.status_drifted(),
@@ -280,7 +273,6 @@ const BLOCKER_FACTS = everyField([
   fact("sessionId", (_, id, __, sessionDate) => sessionDate(id)),
   fact("readiness", (m, readiness) => READINESS[readiness](m)),
   fact("lifecycle", (m, lifecycle) => LIFECYCLE[lifecycle](m)),
-  fact("inputBehavior", (m, behavior) => INPUT_BEHAVIOR[behavior](m)),
   fact("health", (m, health) => HEALTH[health](m)),
   fact("kind", (m, kind, blocker) => (blocker.blocker === "operation_running" ? operationText(m, kind as ProjectOperationKind) : kindText(m, kind as InputKind))),
   fact("kinds", (m, kinds) => formatList(kinds.map((k) => kindText(m, k)))),
@@ -298,7 +290,6 @@ const BLOCKER_FACTS = everyField([
   fact("detail", () => null),
   fact("sessionId", (_, id) => id),
   fact("operationId", (_, id) => id),
-  fact("profileId", (_, id) => id),
   fact("locationId", (_, id) => id),
   fact("path", (_, path) => rawPath(path)),
 ])

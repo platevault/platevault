@@ -518,35 +518,23 @@ fn unchanged_length(meta: &Metadata, handle_len: u64) -> std::io::Result<()> {
     Err(std::io::Error::new(CHANGED_WHILE_READ, "entry changed while its file ID was read"))
 }
 
-/// A failed file-ID read as a probe reports it. A link or junction is invalid
-/// input. An entry that changed while it was read is an identity conflict, so
-/// its reader observes it again rather than refusing it as unreadable: a
-/// capture still being written keeps settling. Anything else keeps its I/O
-/// error kind.
-/// How many names the file at `path` has on Windows: the link count
-/// `GetFileInformationByHandle` reports for the entry itself, never a reparse
-/// target. A count above one is a hard link that writes through to another
-/// name (astro-plan-fnxx3).
-///
-/// # Errors
-/// The handle could not be opened or queried, or the entry is a reparse
-/// point: the count is then unknown.
-#[cfg(windows)]
-pub(crate) fn link_count(path: &Path) -> std::io::Result<u64> {
-    windows_handle::information(path).map(|info| info.number_of_links())
-}
-
 /// The file at `path` on Windows, whatever its names: its volume serial,
 /// file index and link count, from one handle on the entry itself.
 ///
 /// # Errors
-/// As [`link_count`].
+/// The handle could not be opened or queried, or the entry is a reparse
+/// point: the node is then unknown.
 #[cfg(windows)]
 pub(crate) fn file_node(path: &Path) -> std::io::Result<(u64, u64, u64)> {
     windows_handle::information(path)
         .map(|info| (info.volume_serial_number(), info.file_index(), info.number_of_links()))
 }
 
+/// A failed file-ID read as a probe reports it. A link or junction is invalid
+/// input. An entry that changed while it was read is an identity conflict, so
+/// its reader observes it again rather than refusing it as unreadable: a
+/// capture still being written keeps settling. Anything else keeps its I/O
+/// error kind.
 pub(super) fn file_id_error(path: &Path, error: &std::io::Error) -> LibraryError {
     match error.kind() {
         std::io::ErrorKind::InvalidInput => {

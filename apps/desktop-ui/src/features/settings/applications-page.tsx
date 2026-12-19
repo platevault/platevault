@@ -99,6 +99,8 @@ export function parseArgs(line: string): string[] {
 export function correctionsText(m: Messages, profile: Profile): string {
   switch (profile.correctionRoute) {
     case "patched_copies":
+    // Apply plans patched copies on either route, so both read as copies.
+    case "configuration":
       return m.apps_corrections_copies()
   }
 }
@@ -164,7 +166,8 @@ export function ApplicationsPage() {
   const [editing, setEditing] = useState<Editing | null>(null)
   const edited = editing?.kind === "edit" ? profiles.data?.find((p) => p.id === editing.id) : undefined
   const rowActions = (p: Profile): MenuItem[] => [{ id: "edit-profile", label: m.settings_edit(), opensDialog: true, run: () => setEditing({ kind: "edit", id: p.id }) }]
-  const detectedActions = (d: Detection): MenuItem[] => (d.profile ? [] : [{ id: "add-detected", label: m.apps_add(), opensDialog: true, run: () => setEditing({ kind: "new", seed: d.app }) }])
+  // No Add until a list read has confirmed the application is not already a profile.
+  const detectedActions = (d: Detection): MenuItem[] => (d.profile || profiles.data === undefined ? [] : [{ id: "add-detected", label: m.apps_add(), opensDialog: true, run: () => setEditing({ kind: "new", seed: d.app }) }])
   return (
     <SettingsPage title={m.settings_applications()}>
       <ListRead query={profiles} title={m.apps_list_title()}>

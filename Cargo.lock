@@ -4971,6 +4971,7 @@ dependencies = [
  "winapi-util",
  "winreg 0.56.0",
  "workflow_artifacts",
+ "workflow_profiles",
 ]
 
 [[package]]
@@ -9066,6 +9067,7 @@ dependencies = [
  "itertools 0.14.0",
  "project_structure",
  "tempfile",
+ "tracing",
  "winreg 0.56.0",
 ]
 

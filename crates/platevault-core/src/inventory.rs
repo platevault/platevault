@@ -63,12 +63,12 @@ use crate::{
 
 #[cfg(unix)]
 pub(crate) use identity::file_id;
+#[cfg(windows)]
+pub(crate) use identity::file_node;
 #[cfg(target_os = "macos")]
 pub(crate) use identity::run_bounded;
 pub use identity::FolderId;
 use identity::Stamp;
-#[cfg(windows)]
-pub(crate) use identity::{file_node, link_count};
 #[cfg(any(test, feature = "test-volumes"))]
 pub(crate) use identity::{HandleVolume, Probed};
 pub(crate) use identity::{OsVolumes, VolumeCache, VolumeProbe};

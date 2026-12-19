@@ -5,6 +5,7 @@
 //! View is opened in, its arguments and its verified capabilities, and the
 //! corrected header fields a patched copy carries (PREP-FR-03).
 
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -102,17 +103,35 @@ pub struct CapabilityEvidence {
     pub input_behavior: InputBehavior,
     #[serde(default)]
     pub proofs: Vec<CapabilityProof>,
+    /// How Apply delivers corrected header values to this application
+    /// (PREP-FR-03). `Configuration` needs a recorded `Configuration` proof.
+    #[serde(default)]
+    pub correction_route: CorrectionRoute,
+    /// Capabilities known not to work with this application, for the Apply
+    /// sheet to name (PREP-AC-07). A capability with a proof is not here.
+    #[serde(default)]
+    pub unsupported: Vec<Capability>,
 }
 
 impl CapabilityEvidence {
+    /// The route Apply delivers corrected values by, and the Applications
+    /// page reports: the one place that decides it.
+    // shortcut: no configuration delivery is built, so every profile gets
+    // patched copies whatever it claims; return `Configuration` here once an
+    // application's settings can take corrected values.
+    #[must_use]
+    pub fn delivered_route(&self) -> CorrectionRoute {
+        CorrectionRoute::PatchedCopies
+    }
+
     fn proves(&self, capability: Capability) -> bool {
         self.proofs.iter().any(|proof| proof.capability == capability)
     }
 
     /// Whether the application is evidenced to leave its inputs unchanged:
-    /// read-only input with a recorded `Input` proof (D04). Anything else,
-    /// unknown or write-prone, is the input-write risk a Symlinks View
-    /// refuses (PREP-AC-11).
+    /// read-only input with a recorded `Input` proof (D04). Recorded for the
+    /// user; it refuses no mode and no launch (PREP-AC-11, owner ruling
+    /// 2026-12-18).
     #[must_use]
     pub fn inputs_read_only(&self) -> bool {
         self.input_behavior == InputBehavior::ReadOnly && self.proves(Capability::Input)
@@ -131,6 +150,21 @@ impl CapabilityEvidence {
             return Err(LibraryError::invalid_field(
                 "inputBehavior",
                 "read-only input needs recorded input-behaviour evidence",
+            ));
+        }
+        if self.correction_route == CorrectionRoute::Configuration
+            && !self.proves(Capability::Configuration)
+        {
+            return Err(LibraryError::invalid_field(
+                "correctionRoute",
+                "the configuration route needs recorded configuration evidence",
+            ));
+        }
+        if let Some(index) = self.unsupported.iter().position(|capability| self.proves(*capability))
+        {
+            return Err(LibraryError::invalid_field(
+                &format!("unsupported.{index}"),
+                "a capability with recorded evidence is not unsupported",
             ));
         }
         Ok(())
@@ -212,16 +246,18 @@ impl ProfileInput {
     }
 }
 
-/// How corrected header values reach an application (PREP-FR-03). Apply
-/// plans isolated patched copies for every profile: a Configuration proof
-/// only says the application can load the View, not that it takes corrected
-/// values from its settings.
+/// How corrected header values reach an application (PREP-FR-03). Every
+/// profile reports `PatchedCopies` until `Configuration` evidence is recorded
+/// for it. Apply plans isolated patched copies on either route: no
+/// configuration delivery is built, and a Configuration proof only says the
+/// application can load the View.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum CorrectionRoute {
     #[default]
     PatchedCopies,
+    Configuration,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -233,8 +269,8 @@ pub struct Profile {
     pub kind: ProfileKind,
     pub executable: Option<NativePath>,
     pub args: Vec<String>,
-    /// How Apply delivers this profile's corrected values. Read by the
-    /// Applications page; Apply matches on the same enum.
+    /// How Apply delivers this profile's corrected values: the route in
+    /// `capability_evidence`, read by the Applications page and by Apply.
     pub correction_route: CorrectionRoute,
     pub capability_evidence: CapabilityEvidence,
     pub revision: Revision,
@@ -245,10 +281,24 @@ pub struct Profile {
 impl Profile {
     /// The arguments a launch hands the application: every launch argument
     /// stays one argument (never re-split on spaces) with `{view}` replaced
-    /// by the Project's View folder (PREP-FR-02, PREP-FR-13).
+    /// by the Project's View folder (PREP-FR-02, PREP-FR-13). The folder is
+    /// spliced in as the OS holds it: a path that isn't valid text reaches the
+    /// application unaltered.
     #[must_use]
-    pub fn launch_args(&self, view: &str) -> Vec<String> {
-        self.args.iter().map(|arg| arg.replace("{view}", view)).collect()
+    pub fn launch_args(&self, view: &OsStr) -> Vec<OsString> {
+        self.args
+            .iter()
+            .map(|arg| {
+                let mut out = OsString::new();
+                for (index, part) in arg.split("{view}").enumerate() {
+                    if index > 0 {
+                        out.push(view);
+                    }
+                    out.push(part);
+                }
+                out
+            })
+            .collect()
     }
 }
 

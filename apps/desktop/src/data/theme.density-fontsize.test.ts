@@ -38,6 +38,8 @@ vi.mock('@/bindings/index', () => ({
   },
 }));
 
+// The write-through loads its modules afresh after `vi.resetModules()`, which
+// can outlast a fixed number of ticks under load; wait on the call itself.
 async function waitForCall(fn: ReturnType<typeof vi.fn>): Promise<void> {
   await vi.waitFor(() => expect(fn).toHaveBeenCalled(), { timeout: 5000 });
 }
