@@ -94,7 +94,7 @@ pub(super) fn incoming(
         .collect();
     let by_id: HashMap<Uuid, usize> =
         frames.iter().enumerate().map(|(index, frame)| (frame.id, index)).collect();
-    group_frames(&frames, &[], margins)
+    group_frames(&frames, &[], margins, crate::grouping::Rig::None)
         .sessions
         .into_iter()
         .flat_map(|candidate| {

@@ -15,9 +15,12 @@
 //! identity beside the key. A session the catalog already holds keeps its
 //! frames and its own limits whatever the margins now ([`Intake`]).
 
+pub mod coverage;
 mod framing;
 
+pub use coverage::{coverage_certified, Coverage, CoverageSide};
 pub(crate) use framing::framing_offset;
+pub use framing::PairMemo;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -26,8 +29,8 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::{
-    Asset, CaptureKey, CaptureMetadata, FramingMargins, GroupingResult, ImageTypeEvidence,
-    NativePath, SessionCandidate, StandingSession,
+    Asset, CaptureKey, CaptureMetadata, FieldOfView, FramingMargins, GroupingResult,
+    ImageTypeEvidence, NativePath, SessionCandidate, StandingSession,
 };
 
 /// Version prefix of the canonical key encoding.
@@ -60,7 +63,51 @@ pub fn regroup_assets(
     margins: &FramingMargins,
 ) -> GroupingResult {
     let names = file_names(assets.iter());
-    group_frames(&frames(assets.iter(), &names), standing, margins)
+    group_frames(&frames(assets.iter(), &names), standing, margins, Rig::None)
+}
+
+/// [`regroup_assets`] once a rig is confirmed for the sessions holding
+/// `assets`: their membership is recomputed from scratch on the rig's
+/// `field`, so frames share a session only when every pair of them is
+/// certified to cover each other (PRJ-FR-31).
+#[must_use]
+pub fn regroup_on_rig(
+    assets: &[Asset],
+    standing: &[StandingSession],
+    margins: &FramingMargins,
+    field: FieldOfView,
+) -> GroupingResult {
+    let names = file_names(assets.iter());
+    group_frames(&frames(assets.iter(), &names), standing, margins, Rig::All(field))
+}
+
+/// [`regroup_assets`] where some standing sessions have a confirmed rig:
+/// `fields` maps each of their assets to that rig's field. Such a session's
+/// membership is recomputed from scratch on its field, and a new frame of its
+/// capture key is grouped on that field when the key's standing sessions
+/// know one field only (PRJ-FR-31).
+#[must_use]
+pub(crate) fn regroup_on_rigs(
+    assets: &[Asset],
+    standing: &[StandingSession],
+    margins: &FramingMargins,
+    fields: &HashMap<Uuid, FieldOfView>,
+    memo: Option<&PairMemo>,
+) -> GroupingResult {
+    let names = file_names(assets.iter());
+    group_frames(&frames(assets.iter(), &names), standing, margins, Rig::Known(fields, memo))
+}
+
+/// The rig fields a grouping knows.
+#[derive(Clone, Copy)]
+pub(crate) enum Rig<'f> {
+    /// Intake without a rig: no coverage is measured.
+    None,
+    /// Every session and new frame is on this field.
+    All(FieldOfView),
+    /// The field of a standing session's assets, by asset id, and the pair
+    /// verdicts one scan measured so far.
+    Known(&'f HashMap<Uuid, FieldOfView>, Option<&'f PairMemo>),
 }
 
 fn file_names<'a>(assets: impl Iterator<Item = &'a Asset>) -> Vec<String> {
@@ -91,6 +138,45 @@ impl persistence_library::Grouping for Intake<'_> {
     }
 }
 
+/// The regroup of a session whose rig was just confirmed, on that rig's field
+/// ([`regroup_on_rig`]).
+#[derive(Clone, Copy)]
+pub struct OnRig<'a> {
+    pub margins: &'a FramingMargins,
+    pub field: FieldOfView,
+}
+
+impl persistence_library::Grouping for OnRig<'_> {
+    fn group(&mut self, assets: &[Asset], standing: &[StandingSession]) -> GroupingResult {
+        regroup_on_rig(assets, standing, self.margins, self.field)
+    }
+
+    fn capture_order(&self, assets: &[&Asset]) -> Vec<usize> {
+        Intake(self.margins).capture_order(assets)
+    }
+}
+
+/// Intake where the catalog's sessions with a confirmed rig are grouped on
+/// that rig's field ([`regroup_on_rigs`]).
+#[derive(Clone, Copy)]
+pub struct OnRigs<'a> {
+    pub margins: &'a FramingMargins,
+    pub fields: &'a HashMap<Uuid, FieldOfView>,
+    /// The pair verdicts one scan measured, shared by its batches; `None`
+    /// measures every pair again.
+    pub memo: Option<&'a PairMemo>,
+}
+
+impl persistence_library::Grouping for OnRigs<'_> {
+    fn group(&mut self, assets: &[Asset], standing: &[StandingSession]) -> GroupingResult {
+        regroup_on_rigs(assets, standing, self.margins, self.fields, self.memo)
+    }
+
+    fn capture_order(&self, assets: &[&Asset]) -> Vec<usize> {
+        Intake(self.margins).capture_order(assets)
+    }
+}
+
 /// One frame as grouping reads it: a catalogued asset, or an import item the
 /// import review groups before anything is written.
 #[derive(Clone, Copy)]
@@ -114,6 +200,7 @@ pub(crate) fn group_frames<'a>(
     frames: &[Frame<'a>],
     standing: &'a [StandingSession],
     margins: &FramingMargins,
+    rig: Rig<'_>,
 ) -> GroupingResult {
     let mut buckets: BTreeMap<CaptureKey, Bucket> = BTreeMap::new();
     for (index, frame) in frames.iter().enumerate() {
@@ -131,7 +218,29 @@ pub(crate) fn group_frames<'a>(
     for (key, bucket) in buckets {
         let local: Vec<Frame<'a>> = bucket.members.iter().map(|&index| frames[index]).collect();
         let splits = if bucket.lights {
-            framing::split(&local, &standing_in(&key, &local, standing), margins)
+            let standing = standing_in(&key, &local, standing, rig);
+            // A frame already on a confirmed rig keeps that rig's field even
+            // when its session no longer stands (every member changed); a
+            // frame new to the catalog takes the key's field when the key's
+            // standing sessions and mapped frames know exactly one.
+            let new_fields: Vec<Option<FieldOfView>> = match rig {
+                Rig::None => vec![None; local.len()],
+                Rig::All(field) => vec![Some(field); local.len()],
+                Rig::Known(known, _) => {
+                    let mut fields = standing
+                        .iter()
+                        .filter_map(|session| session.field)
+                        .chain(local.iter().filter_map(|frame| known.get(&frame.id).copied()));
+                    let key_field =
+                        fields.next().filter(|first| fields.all(|field| field == *first));
+                    local.iter().map(|frame| known.get(&frame.id).copied().or(key_field)).collect()
+                }
+            };
+            let memo = match rig {
+                Rig::Known(_, memo) => memo,
+                Rig::None | Rig::All(_) => None,
+            };
+            framing::split(&local, &standing, margins, &new_fields, memo)
         } else {
             vec![framing::Split {
                 members: (0..local.len()).collect(),
@@ -175,6 +284,7 @@ fn standing_in<'a>(
     key: &CaptureKey,
     local: &[Frame<'_>],
     standing: &'a [StandingSession],
+    rig: Rig<'_>,
 ) -> Vec<framing::Standing<'a>> {
     let position: HashMap<Uuid, usize> =
         local.iter().enumerate().map(|(index, frame)| (frame.id, index)).collect();
@@ -187,7 +297,14 @@ fn standing_in<'a>(
                 .iter()
                 .map(|id| position.get(id).copied())
                 .collect::<Option<Vec<usize>>>()?;
-            Some(framing::Standing { members, framing: session.framing.as_ref() })
+            let field = match rig {
+                Rig::None => None,
+                Rig::All(field) => Some(field),
+                Rig::Known(fields, _) => {
+                    session.asset_ids.iter().find_map(|id| fields.get(id).copied())
+                }
+            };
+            Some(framing::Standing { members, framing: session.framing.as_ref(), field })
         })
         .collect()
 }

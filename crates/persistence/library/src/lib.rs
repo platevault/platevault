@@ -2752,6 +2752,42 @@ impl Catalog {
         .await
     }
 
+    /// Regroup a current session's frames with `grouping`, every member
+    /// standing, after its rig was confirmed: the grouping may let members
+    /// leave it (PRJ-FR-31). Successors inherit its associations and its
+    /// Project memberships follow its lineage. `None` when nothing moved or
+    /// the session is no longer current.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown session; `InvalidInput` for a grouping that
+    /// loses or duplicates a frame.
+    pub async fn regroup_on_rig<G: Grouping>(
+        &self,
+        session_id: Uuid,
+        mut grouping: G,
+    ) -> Result<Option<SessionLineage>> {
+        let lineage = write_txn!(self, |conn| {
+            if load_session_row(conn, session_id).await?.superseded_by.is_some() {
+                None
+            } else {
+                // shortcut: recorded as a correction with its own id; give the
+                // rig regroup its own lineage cause when the schema next changes.
+                let cause = Cause::Correction(Uuid::new_v4());
+                regroup_sessions(
+                    conn,
+                    &BTreeSet::from([session_id]),
+                    &BTreeSet::new(),
+                    &BTreeMap::new(),
+                    &mut grouping,
+                    cause,
+                )
+                .await?
+                .map(|regrouped| regrouped.lineage)
+            }
+        });
+        Ok(lineage)
+    }
+
     /// Record automatic association evidence. Confirmed associations and the
     /// regroup conflicts between confirmations that wait for the user's review are
     /// preserved: automatic suggestions replace only automatic rows.
@@ -6032,10 +6068,26 @@ where
     for candidate in &first.sessions {
         affected.extend(current_sessions_with_key(conn, &candidate.key).await?);
     }
+    regroup_sessions(conn, &affected, changed, before, grouping, cause).await
+}
+
+/// Regroup the `affected` sessions with the `changed` assets: each keeps, as
+/// standing, its members this change did not touch.
+async fn regroup_sessions<G>(
+    conn: &mut SqliteConnection,
+    affected: &BTreeSet<Uuid>,
+    changed: &BTreeSet<Uuid>,
+    before: &BTreeMap<Uuid, Asset>,
+    grouping: &mut G,
+    cause: Cause,
+) -> Result<Option<Regrouped>>
+where
+    G: Grouping,
+{
     let mut prior = BTreeMap::new();
     let mut standing = Vec::new();
     let mut closure = changed.clone();
-    for id in &affected {
+    for id in affected {
         let row = load_session_row(conn, *id).await?;
         let members = current_members(conn, *id).await?;
         closure.extend(members.iter().copied());
