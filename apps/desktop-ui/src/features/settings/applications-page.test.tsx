@@ -83,6 +83,15 @@ function renderAt(url: string) {
 
 const named = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}…?$`)
 
+/** Opens a detected row's menu and says whether it offers Add; Escape closes it. */
+async function offersAdd(user: ReturnType<typeof userEvent.setup>, row: HTMLElement) {
+  await user.click(within(row).getAllByRole("button").at(-1)!)
+  await screen.findByRole("menuitem", { name: named(m.settings_edit()) })
+  const add = screen.queryByRole("menuitem", { name: named(m.apps_add()) }) !== null
+  await user.keyboard("{Escape}")
+  return add
+}
+
 async function openAdd(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole("button", { name: named(m.apps_add()) }))
   return screen.findByRole("dialog", { name: m.apps_add() })
@@ -98,7 +107,7 @@ describe("Settings › Applications", () => {
       const saved = within(detected).getByRole("row", { name: /PixInsight/ })
       // The detected PixInsight is the saved profile: it names it and offers nothing to add.
       expect(within(saved).getAllByText("PixInsight")).toHaveLength(2)
-      expect(within(saved).queryByRole("button")).not.toBeInTheDocument()
+      expect(await offersAdd(user, saved)).toBe(false)
       const siril = within(detected).getByRole("row", { name: /Siril/ })
       await user.click(within(siril).getAllByRole("button").at(-1)!)
       await user.click(await screen.findByRole("menuitem", { name: named(m.apps_add()) }))
@@ -110,16 +119,33 @@ describe("Settings › Applications", () => {
   )
 
   it(
+    "edits the launch arguments of a detected application a profile already records, with no Add",
+    async () => {
+      const siril: Profile = { ...catalog().profiles[0]!, id: "prof-siril", name: "Siril", kind: "siril", executable: SIRIL.executable, args: [] }
+      serve({ detect: [SIRIL], profiles: [siril] })
+      const user = renderAt("/settings/applications")
+      const detected = await screen.findByRole("table", { name: m.apps_detected() })
+      const row = within(detected).getByRole("row", { name: /Siril/ })
+      await user.click(within(row).getAllByRole("button").at(-1)!)
+      expect(screen.queryByRole("menuitem", { name: named(m.apps_add()) })).not.toBeInTheDocument()
+      await user.click(await screen.findByRole("menuitem", { name: named(m.settings_edit()) }))
+      const dialog = await screen.findByRole("dialog", { name: m.settings_edit_title({ name: "Siril" }) })
+      expect(within(dialog).getByRole("textbox", { name: m.apps_launch_arguments() })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
     "offers no Add for an application the profile list already holds when it is read before the detection answers",
     async () => {
       // The backend records detected applications before it answers the list, so the list read leads.
       const siril: Profile = { ...catalog().profiles[0]!, id: "prof-siril", name: "Siril", kind: "siril", executable: SIRIL.executable, args: [] }
       serve({ detect: [SIRIL], profiles: [siril], detectAfterMs: 150 })
-      renderAt("/settings/applications")
+      const user = renderAt("/settings/applications")
       await screen.findByRole("table", { name: m.apps_list_title() })
       const detected = await screen.findByRole("table", { name: m.apps_detected() })
       const row = within(detected).getByRole("row", { name: /Siril/ })
-      expect(within(row).queryByRole("button")).not.toBeInTheDocument()
+      expect(await offersAdd(user, row)).toBe(false)
     },
     TEST_MS,
   )
@@ -130,12 +156,12 @@ describe("Settings › Applications", () => {
       // Detection answers first; the list that holds the application is still pending.
       const siril: Profile = { ...catalog().profiles[0]!, id: "prof-siril", name: "Siril", kind: "siril", executable: SIRIL.executable, args: [] }
       serve({ detect: [SIRIL], profiles: [siril], profilesAfterMs: 400 })
-      renderAt("/settings/applications")
+      const user = renderAt("/settings/applications")
       const detected = await screen.findByRole("table", { name: m.apps_detected() })
       const row = within(detected).getByRole("row", { name: /Siril/ })
       expect(within(row).queryByRole("button")).not.toBeInTheDocument()
       await screen.findByRole("table", { name: m.apps_list_title() })
-      expect(within(within(await screen.findByRole("table", { name: m.apps_detected() })).getByRole("row", { name: /Siril/ })).queryByRole("button")).not.toBeInTheDocument()
+      expect(await offersAdd(user, within(await screen.findByRole("table", { name: m.apps_detected() })).getByRole("row", { name: /Siril/ }))).toBe(false)
     },
     TEST_MS,
   )

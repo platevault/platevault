@@ -273,6 +273,34 @@ impl Library {
             )
             .await
     }
+
+    /// [`Self::reassign_calibration`] as `decided` carries it out.
+    ///
+    /// # Errors
+    /// See [`persistence_library::Catalog::reassign_calibration`].
+    pub async fn reassign_calibration_by(
+        &self,
+        write: persistence_library::SessionWrite<'_>,
+        session_id: Uuid,
+        kind: InputKind,
+        input: InputRef,
+        expected: Revision,
+        decided: persistence_library::DecidedBy,
+    ) -> Result<SessionCalibration, LibraryError> {
+        self.catalog()
+            .reassign_calibration_as(
+                write,
+                session_id,
+                kind,
+                input,
+                expected,
+                None,
+                &Rules,
+                InventoryProbe::default(),
+                decided,
+            )
+            .await
+    }
 }
 
 /// Matching after a committed change never fails that change (LIB-FR-24).

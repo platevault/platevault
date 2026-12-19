@@ -29,6 +29,10 @@
 //! Import review shows the sessions the lights form, split by framing, and
 //! the user can merge or re-split them before the import starts.
 
+mod answers;
+pub use answers::{
+    plan, target, AnswerState, AnswerStatus, Decision, Entry, SessionAnswer, Step, Write,
+};
 mod calibration;
 mod decision;
 pub mod devices;
@@ -58,18 +62,18 @@ use crate::{
     Availability, CalibrationRules, Camera, CameraChoiceState, CaptureMetadata, CorrectionInput,
     EntryKind, EvidenceItem, ExpectedAsset, FieldPath, FileIdentity, FramingMargins,
     ImageTypeEvidence, ImportBlock, ImportCalibrationChoice, ImportCalibrationInput, ImportChoice,
-    ImportDestination, ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord,
-    ImportKindState, ImportListEntry, ImportListState, ImportMode, ImportOperation, ImportRecord,
-    ImportRepinOptIn, ImportRig, ImportSession, ImportSessionTarget, ImportSourceSpec, ImportState,
-    ImportSummary, ImportTargetChoice, InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason,
-    KeptCopy, LibraryError, Location, LocationLifecycle, LocationRole, NamingFrameType,
-    NamingMetadata, NativePath, ObservationFingerprint, Provenance, ReasonCode, RigFilters,
-    SavedSource, SavedSourceView, ScanOperation, ScanState, SettleObservation, SplitLimits,
-    StorageItem, StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState,
-    StorageRef, TargetCandidate, TransferDestination, UnknownFilter, Writability,
-    FRAMING_LABEL_FIELD,
+    ImportDestination, ImportDraft, ImportDuplicate, ImportHashProgress, ImportItem,
+    ImportItemPhase, ImportItemRecord, ImportKindState, ImportListEntry, ImportListState,
+    ImportMode, ImportOperation, ImportRecord, ImportRepinOptIn, ImportRig, ImportSession,
+    ImportSessionTarget, ImportSourceSpec, ImportState, ImportSummary, ImportTargetChoice,
+    InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason, KeptCopy, LibraryError, Location,
+    LocationLifecycle, LocationRole, NamingFrameType, NamingMetadata, NativePath,
+    ObservationFingerprint, Provenance, ReasonCode, RigFilters, SavedSource, SavedSourceView,
+    ScanOperation, ScanState, SettleObservation, SourceEpoch, SplitLimits, StorageItem,
+    StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState, StorageRef,
+    TargetCandidate, TransferDestination, UnknownFilter, Writability, FRAMING_LABEL_FIELD,
 };
-use persistence_library::SessionWrite;
+use persistence_library::{Rejoin, SessionWrite};
 use platevault_model::{
     camera_choice_state, camera_question, DecisionBinding, ImportDecisionKind, ImportRoot,
 };
@@ -92,13 +96,100 @@ pub struct ImportCheck {
     /// of a file and before the settle wait, so a test can change the source
     /// at a fixed point instead of racing a writer thread against the wait.
     pub between_checks: Option<fn(&Path)>,
+    /// Test seam: called with the source folder right after a file's hash is
+    /// kept, so a test can drop the source at a fixed file of the pass.
+    pub after_hash: Option<fn(&Path)>,
+    /// Test seam: called with the source folder right before it is listed,
+    /// so a test can drop the source between the look and the listing.
+    pub before_listing: Option<fn(&Path)>,
+    /// Test seam: reads a file's change time in place of the OS, so a test
+    /// can stand for a volume that keeps none (`|_| None`).
+    pub change_time: Option<fn(&Path) -> Option<i64>>,
+    /// Test seam: called after a run's look found the source or a
+    /// destination offline and before the run records it, so a test can
+    /// bring the source back in between.
+    pub after_offline: Option<fn(&Path)>,
+    /// Test seam: called with the step's name after each durable step of a
+    /// run, a pause or a recovery, so a test can stop the process there.
+    pub after_step: Option<fn(&str)>,
+    /// Test seam: called with the step's name before each durable write of
+    /// a run, a pause or a recovery; `true` fails that write, as a write the
+    /// catalog refuses would, with nothing written.
+    pub fail_write: Option<fn(&str) -> bool>,
 }
 
 impl Default for ImportCheck {
     fn default() -> Self {
-        Self { settle_interval: DEFAULT_SETTLE_INTERVAL, between_checks: None }
+        Self {
+            settle_interval: DEFAULT_SETTLE_INTERVAL,
+            between_checks: None,
+            after_hash: None,
+            before_listing: None,
+            change_time: None,
+            after_offline: None,
+            after_step: None,
+            fail_write: None,
+        }
     }
 }
+
+impl ImportCheck {
+    fn stepped(&self, step: &str) {
+        if let Some(hook) = self.after_step {
+            hook(step);
+        }
+    }
+
+    /// Before the write of `step`: a failure the seam injects.
+    fn writing(&self, step: &str) -> Result<(), LibraryError> {
+        match self.fail_write {
+            Some(fail) if fail(step) => {
+                Err(LibraryError::PersistenceFailure(format!("the {step} write failed")))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The change time of the file at `path`, through the seam when set.
+    fn change_time(&self, path: &Path) -> Option<i64> {
+        self.change_time.map_or_else(|| change_time(path), |seam| seam(path))
+    }
+}
+
+/// What one settle pass has hashed, for [`ImportHashProgress`] and the seam.
+struct HashPass<'a> {
+    root: &'a Path,
+    import_id: Option<Uuid>,
+    /// The source's availability epoch the pass reads under.
+    epoch: u64,
+    check: ImportCheck,
+    hashed: u32,
+    /// Files the pass may hash, fixed when it starts.
+    total: u32,
+    hashed_bytes: u64,
+    total_bytes: u64,
+    /// Per item seq, the digest and camera answer a file held for a read had:
+    /// the answer stands when the read gives the same digest.
+    returning: HashMap<u32, (Option<String>, Option<Uuid>)>,
+    /// A file read failed since the source was last looked at.
+    failed: bool,
+}
+
+/// What the first check of a pass found for one file.
+enum FirstCheck {
+    /// Kept on its evidence: nothing to hash.
+    Skip,
+    /// It could not be read: nothing to hash, and the source is looked at.
+    Failed,
+    /// Held still since an earlier observation: hash it now.
+    Read,
+    /// Observed now: hash it once a second check agrees.
+    Settle,
+}
+
+/// Settle passes run again while the source's epoch moves under them; the
+/// last one's digests stay tagged with the epoch they were read under.
+const PASS_ATTEMPTS: usize = 4;
 
 /// Imports a runner of this process is executing right now.
 static RUNNING: LazyLock<Mutex<HashSet<Uuid>>> = LazyLock::new(Mutex::default);
@@ -144,25 +235,21 @@ impl Library {
         self.catalog().save_import_source(&name, &path).await
     }
 
-    /// Every saved source with whether its folder can be read now.
+    /// Every saved source with whether its folder can be read now. Each
+    /// look moves the source's availability epoch when it finds the folder
+    /// gone or back (STO-IMP-FR-06), so every preview of it reads again.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog.
     pub async fn import_sources(&self) -> Result<Vec<SavedSourceView>, LibraryError> {
         let sources = self.catalog().import_sources().await?;
-        blocking(move || {
-            Ok(sources
-                .into_iter()
-                .map(|source| {
-                    let availability = source
-                        .path
-                        .to_path_buf()
-                        .map_or(Availability::Unreadable, |root| folder_availability(&root));
-                    SavedSourceView { source, availability }
-                })
-                .collect())
-        })
-        .await
+        let mut views = Vec::with_capacity(sources.len());
+        for source in sources {
+            // The availability listed is the look recorded (STO-IMP-FR-06).
+            let (_, seen) = self.observe(&source.path).await?;
+            views.push(SavedSourceView { source, availability: seen.availability });
+        }
+        Ok(views)
     }
 
     /// Preview an import of every frame below a source folder. Nothing is
@@ -183,20 +270,28 @@ impl Library {
             }
             ImportSourceSpec::Folder { path } => (None, path),
         };
-        let (root, source_identity) = observe_source(&source_path).await?;
-        let mut items = self.settle_source(&root, Vec::new(), check).await?;
-        // One read of the inputs: the preview is routed, recorded and shown
-        // with them (a Settings write after this read is not in the view).
-        let defaults = self.framing_margins().await?;
-        let (generation, saved) = self.saved_targets_at().await?;
-        let cameras = self.catalog().cameras().await?;
-        let margins = defaults;
-        self.route(source_id, Uuid::nil(), &[], &margins, (generation, &saved), &mut items).await?;
-        let receiving = self.receiving_subjects(&items, &margins, &cameras, false).await?;
-        let inputs = decision::Inputs { defaults, generation, saved, cameras, receiving };
-        decision::mark_shown(&mut items, &inputs.snapshot(&margins));
-        let draft = ImportDraft { source_id, source_path, source_identity, items };
-        let record = self.catalog().record_import(&draft).await?;
+        let result = async {
+            let start = self.source_epoch(&source_path).await?;
+            let (root, source_identity) = observe_source(&source_path).await?;
+            let (mut items, _) =
+                self.settled_pass(&source_path, &root, None, start, Vec::new(), check).await?;
+            // One read of the inputs: the preview is routed, recorded and shown
+            // with them (a Settings write after this read is not in the view).
+            let defaults = self.framing_margins().await?;
+            let (generation, saved) = self.saved_targets_at().await?;
+            let cameras = self.catalog().cameras().await?;
+            let margins = defaults;
+            self.route(source_id, Uuid::nil(), &[], &margins, (generation, &saved), &mut items)
+                .await?;
+            let receiving = self.receiving_subjects(&items, &margins, &cameras, false).await?;
+            let inputs = decision::Inputs { defaults, generation, saved, cameras, receiving };
+            decision::mark_shown(&mut items, &inputs.snapshot(&margins));
+            let draft =
+                ImportDraft { source_id, source_path: source_path.clone(), source_identity, items };
+            Ok((self.catalog().record_import(&draft).await?, inputs))
+        }
+        .await;
+        let (record, inputs) = self.recording_loss(&source_path, result).await?;
         self.saved_view(record, inputs).await
     }
 
@@ -205,9 +300,13 @@ impl Library {
     /// routed again (a saved naming template or a new location takes effect).
     /// The source's identity is recorded again with them: a file whose
     /// reviewed evidence came from another folder at this path settles again.
+    /// A file is kept on its evidence only while the source's availability
+    /// epoch is the one it was read under (STO-IMP-FR-06); the write needs
+    /// the epoch the pass ended in to be current.
     ///
     /// # Errors
-    /// `Conflict` for a stale revision; `InvalidInput` once started;
+    /// `Conflict` for a stale revision or an epoch moved by a loss seen
+    /// during the write; `InvalidInput` once started;
     /// `SourceUnavailable` while the source folder is offline.
     pub async fn recheck_import(
         &self,
@@ -216,21 +315,31 @@ impl Library {
         check: ImportCheck,
     ) -> Result<ImportOperation, LibraryError> {
         let record = self.preview_record(id, expected_revision).await?;
-        let (root, source_identity) = observe_source(&record.source_path).await?;
-        let margins = self.import_margins(&record).await?;
-        let mut items = self.settle_source(&root, record.items, check).await?;
-        self.replan(record.source_id, id, &record.choices, &margins, &mut items).await?;
-        let (record, _) = self
-            .catalog()
-            .revise_import(
-                id,
-                expected_revision,
-                &source_identity,
-                &record.choices,
-                record.split_override.as_ref(),
-                &items,
-            )
-            .await?;
+        let path = record.source_path.clone();
+        let result = async {
+            let start = self.source_epoch(&record.source_path).await?;
+            let (root, source_identity) = observe_source(&record.source_path).await?;
+            let margins = self.import_margins(&record).await?;
+            let (mut items, epoch) = self
+                .settled_pass(&record.source_path, &root, Some(id), start, record.items, check)
+                .await?;
+            self.replan(record.source_id, id, &record.choices, &margins, &mut items).await?;
+            let (record, _) = self
+                .catalog()
+                .revise_import(
+                    id,
+                    expected_revision,
+                    Some(epoch.epoch),
+                    &source_identity,
+                    &record.choices,
+                    record.split_override.as_ref(),
+                    &items,
+                )
+                .await?;
+            Ok(record)
+        }
+        .await;
+        let record = self.recording_loss(&path, result).await?;
         self.import_view(record).await
     }
 
@@ -256,51 +365,61 @@ impl Library {
         check: ImportCheck,
     ) -> Result<ImportOperation, LibraryError> {
         let record = self.preview_record(id, expected_revision).await?;
-        let (root, source_identity) = observe_source(&record.source_path).await?;
-        let (extra, extra_identity) = observe_source(&folder).await?;
-        let reselected = record
-            .items
-            .iter()
-            .filter_map(|item| item.added_root.as_ref())
-            .find(|added| added.path == folder);
-        let approved = match reselected {
-            Some(added) if same_identity(&extra_identity, &added.identity) => added.clone(),
-            Some(_) => {
+        let path = record.source_path.clone();
+        let result = async {
+            let start = self.source_epoch(&record.source_path).await?;
+            let (root, source_identity) = observe_source(&record.source_path).await?;
+            let (extra, extra_identity) = observe_source(&folder).await?;
+            let reselected = record
+                .items
+                .iter()
+                .filter_map(|item| item.added_root.as_ref())
+                .find(|added| added.path == folder);
+            let approved = match reselected {
+                Some(added) if same_identity(&extra_identity, &added.identity) => added.clone(),
+                Some(_) => {
+                    return Err(LibraryError::InvalidInput(format!(
+                        "{} is another folder than the one added to the import",
+                        folder.display()
+                    )));
+                }
+                None => {
+                    refuse_included(&record, &root, &extra, &folder).await?;
+                    ImportRoot { path: folder.clone(), identity: extra_identity }
+                }
+            };
+            let listing = extra.clone();
+            let listed = blocking(move || list_frames(&listing)).await?;
+            let margins = self.import_margins(&record).await?;
+            let mut items = record.items;
+            let known = items.len();
+            add_listed(&mut items, &extra, &listed, Some(&approved))?;
+            if items.len() == known {
                 return Err(LibraryError::InvalidInput(format!(
-                    "{} is another folder than the one added to the import",
+                    "{} holds no frame the import does not have",
                     folder.display()
                 )));
             }
-            None => {
-                refuse_included(&record, &root, &extra, &folder).await?;
-                ImportRoot { path: folder.clone(), identity: extra_identity }
-            }
-        };
-        let listing = extra.clone();
-        let listed = blocking(move || list_frames(&listing)).await?;
-        let margins = self.import_margins(&record).await?;
-        let mut items = record.items;
-        let known = items.len();
-        add_listed(&mut items, &extra, &listed, Some(&approved))?;
-        if items.len() == known {
-            return Err(LibraryError::InvalidInput(format!(
-                "{} holds no frame the import does not have",
-                folder.display()
-            )));
+            let (mut items, epoch) = self
+                .settled_pass(&record.source_path, &root, Some(id), start, items, check)
+                .await?;
+            self.replan(record.source_id, id, &record.choices, &margins, &mut items).await?;
+            let (record, _) = self
+                .catalog()
+                .revise_import(
+                    id,
+                    expected_revision,
+                    Some(epoch.epoch),
+                    &source_identity,
+                    &record.choices,
+                    record.split_override.as_ref(),
+                    &items,
+                )
+                .await?;
+            Ok(record)
         }
-        let mut items = self.settle_source(&root, items, check).await?;
-        self.replan(record.source_id, id, &record.choices, &margins, &mut items).await?;
-        let (record, _) = self
-            .catalog()
-            .revise_import(
-                id,
-                expected_revision,
-                &source_identity,
-                &record.choices,
-                record.split_override.as_ref(),
-                &items,
-            )
-            .await?;
+        .await;
+        let record = self.recording_loss(&path, result).await?;
         self.import_view(record).await
     }
 
@@ -489,6 +608,11 @@ impl Library {
         } else {
             None
         };
+        // The answer binds to its subject as the review showed it, and the
+        // revision appends it to the answer log in the same transaction
+        // (`revise_import`). It is applied by `answers::settle_answers` once
+        // its frames are indexed: the one path that writes a review answer
+        // to the library.
         self.revise_preview(id, expected_revision, |record, token| {
             review::choose_calibration(
                 &mut record.items,
@@ -536,7 +660,6 @@ impl Library {
                 "session {session_id} is not offered this calibration set"
             )));
         }
-        let lead = set.items[0];
         let reviewed = if ticked {
             let status =
                 self.catalog().session_calibration(session_id, InventoryProbe::default()).await?;
@@ -544,18 +667,18 @@ impl Library {
         } else {
             None
         };
+        // The tick is an answer about every frame of the set (LIB-FR-24), as
+        // for a calibration answer: bound and logged by the revision.
+        let items = set.items.clone();
         self.revise_preview(id, expected_revision, |record, _| {
-            let record = record
-                .items
-                .iter_mut()
-                .find(|record| record.item.seq == lead)
-                .ok_or_else(|| LibraryError::InvalidInput(format!("item {lead}")))?;
-            let item = &mut record.item;
-            item.repin_opt_ins.retain(|known| known.session_id != session_id);
-            if let Some(reviewed) = reviewed.clone() {
-                item.repin_opt_ins.push(ImportRepinOptIn { session_id, reviewed });
+            for record in record.items.iter_mut().filter(|r| items.contains(&r.item.seq)) {
+                let item = &mut record.item;
+                item.repin_opt_ins.retain(|known| known.session_id != session_id);
+                if let Some(reviewed) = reviewed.clone() {
+                    item.repin_opt_ins.push(ImportRepinOptIn { session_id, reviewed });
+                }
+                decision::answered(record, &ImportDecisionKind::Repin { session_id });
             }
-            decision::answered(record, &ImportDecisionKind::Repin { session_id });
             Ok(())
         })
         .await
@@ -745,10 +868,13 @@ impl Library {
 
     /// Start a previewed import: record Copy or Move and approve exactly the
     /// Ready items of `expected_revision`, each with its recorded identity and
-    /// SHA-256. Nothing is written until [`Self::run_import`].
+    /// SHA-256. Nothing is written until [`Self::run_import`]. Each Ready
+    /// item's digest must have been read under the source's availability
+    /// epoch now, with the source there (STO-IMP-FR-06).
     ///
     /// # Errors
-    /// `Conflict` when the preview changed since it was shown, or once
+    /// `Conflict` when the preview changed since it was shown, a loss or
+    /// return of its source was seen since a digest was read, or once
     /// started; `InvalidInput` when nothing is Ready.
     pub async fn start_import(
         &self,
@@ -776,9 +902,10 @@ impl Library {
         // decision on the items (already recorded), and each library session
         // a repin reaches as the token showed it. Execution reads only these.
         let frozen = self.frozen_receivers(&shown, &token).await?;
+        let epoch = self.source_epoch(&shown.source_path).await?;
         let record = self
             .catalog()
-            .start_import(id, expected_revision, mode, token.margins(), &frozen)
+            .start_import(id, expected_revision, epoch.epoch, mode, token.margins(), &frozen)
             .await?;
         self.import_view(record).await
     }
@@ -831,6 +958,7 @@ impl Library {
             .revise_import(
                 shown.id,
                 shown.revision,
+                None,
                 &shown.source_identity,
                 &shown.choices,
                 shown.split_override.as_ref(),
@@ -939,6 +1067,19 @@ impl Library {
         id: Uuid,
         trash: Arc<dyn OsTrash>,
     ) -> Result<ImportOperation, LibraryError> {
+        self.run_import_checked(id, trash, ImportCheck::default()).await
+    }
+
+    /// [`Self::run_import`] with the test seams of `check`.
+    ///
+    /// # Errors
+    /// As [`Self::run_import`].
+    pub async fn run_import_checked(
+        self: &Arc<Self>,
+        id: Uuid,
+        trash: Arc<dyn OsTrash>,
+        check: ImportCheck,
+    ) -> Result<ImportOperation, LibraryError> {
         let _runner = Runner::claim(id)?;
         let record = self.catalog().import_record(id).await?;
         let mode = match (record.state, record.mode) {
@@ -955,7 +1096,7 @@ impl Library {
                 )));
             }
         };
-        match self.drive_import(id, mode, &record, &trash).await {
+        match self.drive_import(id, mode, &record, &trash, check).await {
             Ok(view) => {
                 if view.state == ImportState::Settled {
                     self.after_release(id).await;
@@ -1004,6 +1145,20 @@ impl Library {
             return;
         };
         if record.state != ImportState::Running {
+            return;
+        }
+        // An import holding a review answer a transient fault left unwritten
+        // is never settled short: it waits for Retry as it is, so the answer
+        // still applies (LIB-FR-24). A refused answer holds nothing.
+        let outstanding = match self.import_answer_statuses(id).await {
+            Ok(statuses) => statuses.iter().any(answers::AnswerStatus::outstanding),
+            // Unreadable: a fault, so any answer standing on an item holds.
+            Err(_) => record.items.iter().any(|item| {
+                !item.item.calibration_choice.is_empty() || !item.item.repin_opt_ins.is_empty()
+            }),
+        };
+        if outstanding {
+            let _ = self.catalog().set_import_state(id, ImportState::Interrupted).await;
             return;
         }
         let _ = self.settle_unfinished(id, &record, &why).await;
@@ -1087,22 +1242,25 @@ impl Library {
         mode: ImportMode,
         record: &ImportRecord,
         trash: &Arc<dyn OsTrash>,
+        check: ImportCheck,
     ) -> Result<ImportOperation, LibraryError> {
         let roots = self.roots(record).await?;
-        if !roots.online(record).await? {
-            return self.interrupt(id).await;
+        let sighting = roots.online(record).await?;
+        if !sighting.online {
+            self.sighted(&record.source_path, &sighting, check).await?;
+            return self.interrupt(id, check).await;
         }
         if record.state == ImportState::Interrupted {
             self.catalog().set_import_state(id, ImportState::Running).await?;
         }
         loop {
-            match self.advance_import(id, mode, &roots, trash).await? {
+            match self.advance_import(id, mode, &roots, trash, check).await? {
                 Advance::Continue => {}
-                Advance::Offline => return self.interrupt(id).await,
+                Advance::Offline => return self.interrupt(id, check).await,
                 Advance::Done => break,
             }
         }
-        let state = if self.index_landed(id, &roots).await? {
+        let state = if self.index_landed(id, &roots, check).await? {
             ImportState::Interrupted
         } else {
             ImportState::Settled
@@ -1119,14 +1277,26 @@ impl Library {
         mode: ImportMode,
         roots: &Roots,
         trash: &Arc<dyn OsTrash>,
+        check: ImportCheck,
     ) -> Result<Advance, LibraryError> {
         let record = self.catalog().import_record(id).await?;
-        let online = roots.online(&record).await?;
+        let sighting = roots.online(&record).await?;
+        let online = sighting.online;
+        if !online {
+            // Recorded before anything acts on it: the journal step below
+            // can go on without stopping, and a later look may find the
+            // source back (R19).
+            check.writing("sighting")?;
+            self.sighted(&record.source_path, &sighting, check).await?;
+            check.stepped("sighting");
+        }
         if let Some(storage_id) = record.items.iter().find_map(|item| item.storage) {
             let operation = self.catalog().storage_operation(storage_id.operation_id).await?;
             let changes = journal_changes(&record, &operation, online)?;
             if !changes.is_empty() {
+                check.writing("journal")?;
                 self.catalog().record_import_progress(id, &changes).await?;
+                check.stepped("journal");
             }
             if operation.state == StorageOperationState::Settled {
                 return Ok(Advance::Continue);
@@ -1134,7 +1304,9 @@ impl Library {
             if !online {
                 return Ok(Advance::Offline);
             }
+            check.writing("storage")?;
             self.step_storage_operation(storage_id.operation_id, Arc::clone(trash)).await?;
+            check.stepped("storage");
             return Ok(Advance::Continue);
         }
         let phase = |phase| move |item: &&ImportItemRecord| item.item.phase == phase;
@@ -1151,7 +1323,9 @@ impl Library {
         if transfers.is_empty() {
             self.queue_retirements(id, &retirements, roots).await?;
         } else {
+            check.writing("cameras")?;
             let transfers = self.refuse_held_cameras(id, transfers).await?;
+            check.stepped("cameras");
             if transfers.is_empty() {
                 return Ok(Advance::Continue);
             }
@@ -1163,8 +1337,10 @@ impl Library {
                 .iter()
                 .map(|item| transfer_draft(item, roots))
                 .collect::<Result<Vec<_>, _>>()?;
+            check.writing("queue")?;
             self.queue(id, kind, &transfers, &drafts).await?;
         }
+        check.stepped("queue");
         Ok(Advance::Continue)
     }
 
@@ -1237,6 +1413,7 @@ impl Library {
             .revise_import(
                 record.id,
                 record.revision,
+                None,
                 &record.source_identity,
                 &record.choices,
                 record.split_override.as_ref(),
@@ -1363,6 +1540,85 @@ impl Library {
         self.catalog().dismiss_issue(&issue.fingerprint).await
     }
 
+    /// Look at the folder at import source `path` and record it
+    /// (STO-IMP-FR-06): the epoch moves when it is gone, back, or another
+    /// folder since the last look.
+    ///
+    /// A look and its record are two steps, and the folder can change
+    /// between them (another writer holds the catalog, say). So the folder is
+    /// looked at again once the record is in, and recorded again until a
+    /// look after the record agrees with it: the epoch returned was current
+    /// at a look taken after it was written. A folder that changes under
+    /// every attempt is recorded gone.
+    async fn source_epoch(&self, path: &NativePath) -> Result<SourceEpoch, LibraryError> {
+        Ok(self.observe(path).await?.0)
+    }
+
+    /// [`Self::source_epoch`] with the look it confirmed, so an answer shown
+    /// to the user comes from the same observation as the epoch that admits
+    /// the evidence beside it.
+    async fn observe(&self, path: &NativePath) -> Result<(SourceEpoch, Look), LibraryError> {
+        let mut seen = look(path).await?;
+        for _ in 0..PASS_ATTEMPTS {
+            let epoch = self.catalog().observe_import_source(path, seen.seen.as_ref()).await?;
+            let again = look(path).await?;
+            if same_folder(seen.seen.as_ref(), again.seen.as_ref()) {
+                return Ok((epoch, again));
+            }
+            seen = again;
+        }
+        let gone = Look { availability: Availability::Offline, seen: None };
+        Ok((self.catalog().observe_import_source(path, None).await?, gone))
+    }
+
+    /// Record the loss `result` reports before the caller hears of it
+    /// (STO-IMP-FR-06): a call that answers `SourceUnavailable` has seen the
+    /// source gone, so every digest read through it before then stops
+    /// standing, whatever the next look finds. Any other failure may be the
+    /// source going away under a read (a folder below the root, a file):
+    /// the source is looked at then, and a loss found is recorded.
+    async fn recording_loss<T>(
+        &self,
+        path: &NativePath,
+        result: Result<T, LibraryError>,
+    ) -> Result<T, LibraryError> {
+        if let Err(error) = &result {
+            if reports_loss(error) {
+                self.catalog().observe_import_source(path, None).await?;
+            } else {
+                self.source_epoch(path).await?;
+            }
+        }
+        result
+    }
+
+    /// Settle passes over the source, from availability epoch `start`, until
+    /// one ends in the epoch it started in or with the source gone
+    /// (STO-IMP-FR-06). A pass the epoch moved under while the source stayed
+    /// or came back is read again: its digests were read under an epoch that
+    /// is no longer current. Returns the items and the epoch the last pass
+    /// ended in, which the write compares and sets.
+    async fn settled_pass(
+        &self,
+        path: &NativePath,
+        root: &Path,
+        import_id: Option<Uuid>,
+        mut start: SourceEpoch,
+        mut items: Vec<ImportItemRecord>,
+        check: ImportCheck,
+    ) -> Result<(Vec<ImportItemRecord>, SourceEpoch), LibraryError> {
+        let mut passes = 0;
+        loop {
+            items = self.settle_source(path, root, import_id, start.epoch, items, check).await?;
+            passes += 1;
+            let end = self.source_epoch(path).await?;
+            if end == start || !end.available || passes == PASS_ATTEMPTS {
+                return Ok((items, end));
+            }
+            start = end;
+        }
+    }
+
     async fn preview_record(
         &self,
         id: Uuid,
@@ -1443,6 +1699,7 @@ impl Library {
             .revise_import(
                 id,
                 expected_revision,
+                None,
                 &record.source_identity,
                 &record.choices,
                 record.split_override.as_ref(),
@@ -1649,32 +1906,72 @@ impl Library {
     /// List the source and run the settle checks: every file not proven
     /// unchanged by its recorded evidence is observed twice at least
     /// `settle_interval` apart, and reviewed only when both observations agree.
+    /// The pass counts the files it may hash before it hashes any, and
+    /// tags each digest it reads with availability epoch `epoch`; a file
+    /// whose evidence was read under another epoch is read again unless its
+    /// stats and its change time are as read (STO-IMP-FR-06, plan task 5).
+    ///
+    /// A file read that fails may be the source going away: the source at
+    /// `path` is looked at then and there, so a loss it finds is recorded and
+    /// the pass ends in another epoch than it started in.
     async fn settle_source(
         &self,
+        path: &NativePath,
         root: &Path,
+        import_id: Option<Uuid>,
+        epoch: u64,
         mut items: Vec<ImportItemRecord>,
         check: ImportCheck,
     ) -> Result<Vec<ImportItemRecord>, LibraryError> {
         let listing = root.to_path_buf();
+        if let Some(hook) = check.before_listing {
+            hook(root);
+        }
         let listed = blocking(move || list_frames(&listing)).await?;
-        let listed_paths: HashSet<NativePath> =
-            listed.iter().map(|relative| NativePath::from_path(&root.join(relative))).collect();
+        let present: HashSet<NativePath> = listed
+            .iter()
+            .map(|(relative, _)| NativePath::from_path(&root.join(relative)))
+            .collect();
         add_listed(&mut items, root, &listed, None)?;
         let started = Instant::now();
-        let mut second = Vec::new();
+        let mut returning = HashMap::new();
+        let (mut read, mut second) = (Vec::new(), Vec::new());
         for (index, record) in items.iter_mut().enumerate() {
             // A file added from another folder is not in this listing; its
             // own probe finds it missing.
             let elsewhere =
                 record.item.source_path.to_path_buf().is_ok_and(|path| !path.starts_with(root));
-            if !elsewhere && !listed_paths.contains(&record.item.source_path) {
+            if !elsewhere && !present.contains(&record.item.source_path) {
                 forget_evidence(record);
                 record.item.block = Some(ImportBlock::SourceMissing);
                 continue;
             }
-            if self.first_check(record, check).await? {
-                second.push(index);
+            match first_check(record, &check, epoch, &mut returning).await? {
+                FirstCheck::Skip => {}
+                FirstCheck::Failed => {
+                    self.source_epoch(path).await?;
+                }
+                FirstCheck::Read => read.push(index),
+                FirstCheck::Settle => second.push(index),
             }
+        }
+        let total_bytes =
+            read.iter().chain(&second).map(|&index| items[index].item.size_bytes).sum();
+        let mut pass = HashPass {
+            root,
+            import_id,
+            epoch,
+            check,
+            hashed: 0,
+            total: u32::try_from(read.len() + second.len()).unwrap_or(u32::MAX),
+            hashed_bytes: 0,
+            total_bytes,
+            returning,
+            failed: false,
+        };
+        for index in read {
+            self.capture(&mut items[index], &mut pass).await?;
+            self.look_after_failure(path, &mut pass).await?;
         }
         if !second.is_empty() {
             if let Some(hook) = check.between_checks {
@@ -1683,56 +1980,40 @@ impl Library {
             tokio::time::sleep(check.settle_interval.saturating_sub(started.elapsed())).await;
         }
         for index in second {
-            self.second_check(&mut items[index]).await?;
+            self.second_check(&mut items[index], &mut pass).await?;
+            self.look_after_failure(path, &mut pass).await?;
         }
         Ok(items)
     }
 
-    /// Returns whether the file needs a second check in this call.
-    async fn first_check(
+    /// Look at the source after a failed file read of `pass`
+    /// (STO-IMP-FR-06): a loss found is recorded now, not at the pass's end.
+    async fn look_after_failure(
         &self,
-        record: &mut ImportItemRecord,
-        check: ImportCheck,
-    ) -> Result<bool, LibraryError> {
-        let Some(observed) = probe(record).await? else { return Ok(false) };
-        record.item.size_bytes = observed.size_bytes;
-        let proven = record
-            .evidence
-            .as_ref()
-            .is_some_and(|evidence| same_observation(&evidence.fingerprint, &observed));
-        if proven && record.metadata.is_some() {
-            record.item.block = None;
-            return Ok(false);
+        path: &NativePath,
+        pass: &mut HashPass<'_>,
+    ) -> Result<(), LibraryError> {
+        if std::mem::take(&mut pass.failed) {
+            self.source_epoch(path).await?;
         }
-        forget_evidence(record);
-        let interval = i64::try_from(check.settle_interval.as_millis()).unwrap_or(i64::MAX);
-        let held = record
-            .observation
-            .as_ref()
-            .filter(|previous| same_observation(&previous.fingerprint, &observed))
-            .map(|previous| previous.checked_at_ms);
-        match held {
-            Some(since) if now_ms().saturating_sub(since) >= interval => {
-                self.capture(record).await?;
-                Ok(false)
-            }
-            Some(_) => Ok(true),
-            None => {
-                record.observation =
-                    Some(SettleObservation { fingerprint: observed, checked_at_ms: now_ms() });
-                Ok(true)
-            }
-        }
+        Ok(())
     }
 
-    async fn second_check(&self, record: &mut ImportItemRecord) -> Result<(), LibraryError> {
-        let Some(observed) = probe(record).await? else { return Ok(()) };
+    async fn second_check(
+        &self,
+        record: &mut ImportItemRecord,
+        pass: &mut HashPass<'_>,
+    ) -> Result<(), LibraryError> {
+        let Some((observed, _)) = probe(record, &pass.check).await? else {
+            pass.failed = true;
+            return Ok(());
+        };
         let held = record
             .observation
             .as_ref()
             .is_some_and(|previous| same_observation(&previous.fingerprint, &observed));
         if held {
-            self.capture(record).await
+            self.capture(record, pass).await
         } else {
             record.observation =
                 Some(SettleObservation { fingerprint: observed, checked_at_ms: now_ms() });
@@ -1742,11 +2023,19 @@ impl Library {
 
     /// Review a settled file (fingerprint and SHA-256 through custody) and
     /// read its header; any change while it was read leaves it settling.
-    async fn capture(&self, record: &mut ImportItemRecord) -> Result<(), LibraryError> {
+    async fn capture(
+        &self,
+        record: &mut ImportItemRecord,
+        pass: &mut HashPass<'_>,
+    ) -> Result<(), LibraryError> {
+        let stamped = record.item.source_path.to_path_buf()?;
+        let check = pass.check;
+        let before = blocking(move || Ok(check.change_time(&stamped))).await?;
         let evidence = match self.review_storage_entry(record.item.source_path.clone()).await {
             Ok(evidence) => evidence,
             Err(error) => {
                 intake_failure(record, &error);
+                pass.failed = true;
                 return Ok(());
             }
         };
@@ -1769,12 +2058,15 @@ impl Library {
         let path = record.item.source_path.to_path_buf()?;
         let header = blocking(move || {
             let header = read_header(&path);
-            Ok((header, inventory::probe_fingerprint(&path)))
+            let after = inventory::probe_fingerprint(&path);
+            Ok((header, after, check.change_time(&path)))
         })
         .await?;
-        let (header, after) = header;
+        let (header, after, changed) = header;
         match after {
-            Ok(after) if same_observation(&after, &evidence.fingerprint) => {}
+            // A write while it was read moves the change time even when it
+            // keeps the size and mtime: the file settles again (R16).
+            Ok(after) if same_observation(&after, &evidence.fingerprint) && changed == before => {}
             Ok(after) => {
                 record.observation =
                     Some(SettleObservation { fingerprint: after, checked_at_ms: now_ms() });
@@ -1782,6 +2074,7 @@ impl Library {
             }
             Err(error) => {
                 intake_failure(record, &error);
+                pass.failed = true;
                 return Ok(());
             }
         }
@@ -1799,6 +2092,29 @@ impl Library {
         record.item.block = None;
         record.evidence = Some(evidence);
         record.metadata = Some(metadata);
+        record.read_epoch = Some(pass.epoch);
+        record.change_ns = record
+            .evidence
+            .as_ref()
+            .and_then(|evidence| kept_change_time(&evidence.fingerprint, before));
+        if let Some((digest, camera)) = pass.returning.remove(&record.item.seq) {
+            if digest == record.item.sha256 {
+                record.item.camera_choice = camera;
+            }
+        }
+        pass.hashed += 1;
+        pass.hashed_bytes += record.item.size_bytes;
+        let _ = self.import_hashing.send(ImportHashProgress {
+            import_id: pass.import_id,
+            path: record.item.source_path.clone(),
+            hashed: pass.hashed,
+            total: pass.total,
+            hashed_bytes: pass.hashed_bytes,
+            total_bytes: pass.total_bytes,
+        });
+        if let Some(hook) = pass.check.after_hash {
+            hook(pass.root);
+        }
         Ok(())
     }
 
@@ -2128,12 +2444,95 @@ impl Library {
         })
     }
 
-    async fn interrupt(self: &Arc<Self>, id: Uuid) -> Result<ImportOperation, LibraryError> {
+    /// Record the source look of a run's `sighting` that found it offline,
+    /// before the run acts on it (STO-IMP-FR-06, R19): that look, not a later
+    /// one, so a source that is back by then still leaves its loss for every
+    /// preview. A sighting stopped by a destination alone records the source
+    /// as it saw it there, which keeps its epoch.
+    async fn sighted(
+        &self,
+        path: &NativePath,
+        sighting: &Sighting,
+        check: ImportCheck,
+    ) -> Result<(), LibraryError> {
+        if let Some(hook) = check.after_offline {
+            hook(&path.to_path_buf()?);
+        }
+        if let Some(look) = &sighting.source {
+            self.catalog().observe_import_source(path, look.seen.as_ref()).await?;
+        }
+        Ok(())
+    }
+
+    async fn interrupt(
+        self: &Arc<Self>,
+        id: Uuid,
+        check: ImportCheck,
+    ) -> Result<ImportOperation, LibraryError> {
+        let record = self.pause(id, check).await?;
+        self.import_view(record).await
+    }
+
+    /// Stop a started import so it waits for Retry: index what landed and
+    /// apply its stored review answers, then read Interrupted. The one
+    /// transition both a run that stops and the recovery of a run an earlier
+    /// process left take. It advances only from what is recorded and never
+    /// rewrites a user's decision, so running it again, after a stop at any
+    /// of its steps, reaches the same state.
+    async fn pause(
+        self: &Arc<Self>,
+        id: Uuid,
+        check: ImportCheck,
+    ) -> Result<ImportRecord, LibraryError> {
         let record = self.catalog().import_record(id).await?;
         let roots = self.roots(&record).await?;
-        self.index_landed(id, &roots).await?;
+        self.index_landed(id, &roots, check).await?;
+        check.writing("interrupted")?;
         let record = self.catalog().set_import_state(id, ImportState::Interrupted).await?;
-        self.import_view(record).await
+        check.stepped("interrupted");
+        Ok(record)
+    }
+
+    /// Recover every import an earlier process left Running: its run stopped
+    /// with the process, at any step. What its source did after the last
+    /// record is unknown, so the source is recorded as seen gone and every
+    /// digest read through it stops standing (STO-IMP-FR-06); then it is
+    /// paused as a run that stops is, and reads Interrupted with Retry.
+    /// An import a run of this process holds is left alone.
+    ///
+    /// shortcut: one process owns a catalog; a second process opening it
+    /// while the first runs an import would pause that import too.
+    pub(crate) async fn recover_imports(self: &Arc<Self>, check: ImportCheck) {
+        // Opening the catalog already turned each Running import Interrupted
+        // (#2404) and named them; a recovery an earlier open left unfinished
+        // reads Interrupted too, so every Interrupted import is paused again
+        // (pause is idempotent).
+        // shortcut: a stop between the catalog's open and the source record
+        // below leaves that source unmarked; record the look in the catalog's
+        // open if that window matters.
+        let crashed = self.catalog().take_recovered_imports();
+        let Ok(records) = self
+            .catalog()
+            .import_records(&[ImportState::Running, ImportState::Interrupted], false)
+            .await
+        else {
+            return;
+        };
+        for record in records {
+            let Ok(_runner) = Runner::claim(record.id) else { continue };
+            if crashed.contains(&record.id) || record.state == ImportState::Running {
+                if check.writing("uncertain source").is_err() {
+                    continue;
+                }
+                if self.catalog().observe_import_source(&record.source_path, None).await.is_err() {
+                    continue;
+                }
+                check.stepped("uncertain source");
+            }
+            let _ = self.pause(record.id, check).await;
+        }
+        // Answers other imports left deferred or due settle now too.
+        self.settle_answers(None, check).await;
     }
 
     async fn queue(
@@ -2219,7 +2618,12 @@ impl Library {
     /// it and record what the user set (STO-IMP-FR-08).
     // shortcut: sequential steps over one landed import; split when another step joins.
     #[allow(clippy::cognitive_complexity)]
-    async fn index_landed(self: &Arc<Self>, id: Uuid, roots: &Roots) -> Result<bool, LibraryError> {
+    async fn index_landed(
+        self: &Arc<Self>,
+        id: Uuid,
+        roots: &Roots,
+        check: ImportCheck,
+    ) -> Result<bool, LibraryError> {
         let record = self.catalog().import_record(id).await?;
         let landed: Vec<&ImportItemRecord> =
             record.items.iter().filter(|item| item.item.landed && !item.item.indexed).collect();
@@ -2284,8 +2688,12 @@ impl Library {
             next.indexed_asset = Some(asset_id);
             indexed.push(next);
         }
+        check.writing("decisions")?;
         self.record_decisions(id, &decisions, &margins).await?;
+        check.stepped("decisions");
+        check.writing("indexed")?;
         self.record_indexed(id, &indexed, skipped, &decisions).await?;
+        check.stepped("indexed");
         // The review's frame types regroup the frames: match the sessions
         // that regroup made, as this import's worker (it holds them). Import
         // never waits on it.
@@ -2296,10 +2704,17 @@ impl Library {
         {
             tracing::warn!(%error, "calibration matching failed; the sessions stay pending");
         }
-        // Then every decision of an indexed item not yet settled, from this
-        // pass or one a crash or an interruption cut short.
+        check.stepped("matching");
+        // Then every Target filing of an indexed item not yet settled, from
+        // this pass or one a crash or an interruption cut short.
         self.apply_pending(id, &offline).await?;
-        Ok(waiting)
+        // Then what the user answered in review, each answer as derive reads
+        // it from the answers and the catalog now (LIB-FR-24). Calibration
+        // and repin answers are applied only here, through the frozen-session
+        // write guard; an answer still outstanding keeps the import from
+        // settling.
+        let outstanding = self.settle_answers(Some(id), check).await;
+        Ok(waiting || outstanding)
     }
 
     /// Apply each indexed item's decisions not yet settled (`decided`), and
@@ -2319,13 +2734,6 @@ impl Library {
         if pending.is_empty() {
             return Ok(());
         }
-        // Every indexed frame of the job: the frozen decisions resolve their
-        // inputs from all of them, whichever pass indexed them.
-        let assets: HashMap<u32, Uuid> = record
-            .items
-            .iter()
-            .filter_map(|item| item.indexed_asset.map(|asset| (item.item.seq, asset)))
-            .collect();
         // Each indexed light's session as the review showed it: the assets of
         // every light it was shown with (its `shown` binding). A decision
         // reaches only a library session holding exactly these, once all of
@@ -2340,12 +2748,8 @@ impl Library {
         }
         let mut unapplied = self.file_under_targets(id, &filed, &members.complete).await?;
         unapplied.extend(members.never.into_iter().filter(|(seq, _)| seqs.contains(seq)));
-        // What the user answered in review: confirmations, Nos and the
-        // ticked repins. Import never fails on calibration.
-        match self.apply_import_calibration(id, &pending, &assets, &members.complete).await {
-            Ok(refused) => unapplied.extend(refused),
-            Err(error) => tracing::warn!(%error, "import calibration choices not applied"),
-        }
+        // Calibration answers and repins are not applied here: `answers.rs`
+        // owns them (`settle_answers`), through the same frozen-session guard.
         let decided: HashSet<u32> = pending
             .iter()
             .filter(|(_, asset)| !members.waiting.contains(asset))
@@ -2473,7 +2877,7 @@ impl Library {
         }
         self.catalog()
             .associate_target_as(
-                SessionWrite::Frozen { op, members },
+                SessionWrite::Frozen { op, members, rejoin: Rejoin::Exact },
                 std::slice::from_ref(session),
                 target.id,
             )
@@ -2765,28 +3169,46 @@ impl Library {
 
     async fn render(
         &self,
-        record: ImportRecord,
+        mut record: ImportRecord,
         view: &ViewInputs<'_>,
     ) -> Result<(ImportOperation, HashMap<u32, String>), LibraryError> {
+        let previewed = record.state == ImportState::Previewed;
+        let source_availability = if previewed {
+            // One observation gives both the availability shown and the
+            // epoch that admits the digests beside it (STO-IMP-FR-06).
+            let (epoch, seen) = self.observe(&record.source_path).await?;
+            if hold_stale(&mut record.items, epoch) {
+                let (source_id, id) = (record.source_id, record.id);
+                self.route(
+                    source_id,
+                    id,
+                    &record.choices,
+                    view.margins,
+                    view.targets,
+                    &mut record.items,
+                )
+                .await?;
+            }
+            seen.against(&record.source_identity)
+        } else {
+            // A started import's look is recorded too: a loss it sees stops
+            // the digests every preview of the folder read before it (R3').
+            // Its own items keep what Start recorded; execution re-verifies.
+            self.observe(&record.source_path).await?.1.against(&record.source_identity)
+        };
         let locations = self.active_locations().await?;
         let margins = *view.margins;
-        let previewed = record.state == ImportState::Previewed;
         let (sessions, shown) = self.reviewed_sessions(&record.items, view, !previewed).await?;
         let (receiving, receivers) = (shown.receiving, shown.receivers);
-        let source = record.source_path.to_path_buf();
-        let identity = record.source_identity.clone();
         let probes = locations.clone();
-        let (source_availability, volumes) = blocking(move || {
-            let availability =
-                source.map_or(Availability::Unreadable, |root| source_state(&root, &identity));
-            let volumes = probes
+        let volumes = blocking(move || {
+            Ok(probes
                 .iter()
                 .map(|location| match mounted_root(location) {
                     Ok(root) => (fs4::available_space(&root).ok(), writability(&root)),
                     Err(error) => (None, Writability::NotWritable { detail: error.to_string() }),
                 })
-                .collect::<Vec<_>>();
-            Ok((availability, volumes))
+                .collect::<Vec<_>>())
         })
         .await?;
         let cameras = view.cameras;
@@ -2910,8 +3332,8 @@ impl Roots {
     /// preview observed, each folder added to the import is the one the user
     /// approved, and each such item's destination is its location's
     /// registered folder. With nothing left to transfer or retire, the
-    /// sources are not needed.
-    async fn online(&self, record: &ImportRecord) -> Result<bool, LibraryError> {
+    /// sources are not needed and not looked at.
+    async fn online(&self, record: &ImportRecord) -> Result<Sighting, LibraryError> {
         let mut unsettled = false;
         let mut destinations: Vec<Location> = Vec::new();
         let mut added: Vec<ImportRoot> = Vec::new();
@@ -2932,19 +3354,28 @@ impl Roots {
         }
         let source = unsettled.then(|| (self.source.clone(), self.source_identity.clone()));
         blocking(move || {
+            let source = source.map(|(root, identity)| (look_at(&root), identity));
             let added_online = added.iter().all(|root| {
                 root.path.to_path_buf().is_ok_and(|path| {
-                    source_state(&path, &root.identity) == Availability::Available
+                    look_at(&path).against(&root.identity) == Availability::Available
                 })
             });
-            Ok(added_online
-                && source.is_none_or(|(root, identity)| {
-                    source_state(&root, &identity) == Availability::Available
+            let online = added_online
+                && source.as_ref().is_none_or(|(look, identity)| {
+                    look.against(identity) == Availability::Available
                 })
-                && destinations.iter().all(|location| mounted_root(location).is_ok()))
+                && destinations.iter().all(|location| mounted_root(location).is_ok());
+            Ok(Sighting { online, source: source.map(|(look, _)| look) })
         })
         .await
     }
+}
+
+/// What one look of a run saw: whether it can go on, and the source look
+/// that decided it (none when the source was not needed).
+struct Sighting {
+    online: bool,
+    source: Option<Look>,
 }
 
 /// What one execution step left to do.
@@ -2972,6 +3403,138 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// The first check of a pass reading under availability epoch `epoch`: keep
+/// a file on evidence its stats (size, mtime, file ID) still match. Where the
+/// volume keeps a change time, that time must also be as it was read: one
+/// that moved reads the file again, whatever its size and mtime say
+/// (STO-AC-15), and so does evidence read before change times were kept.
+/// Where the volume keeps none, matching stats keep the finished digest
+/// across an unmount and return, as LIB-AC-20 (064:54) states: hashing
+/// resumes and "does not rehash completed ones"; execution verifies the
+/// bytes against it before anything moves (STO-AC-15, STO-IMP-FR-04). A kept
+/// digest is confirmed under `epoch`.
+async fn first_check(
+    record: &mut ImportItemRecord,
+    check: &ImportCheck,
+    epoch: u64,
+    returning: &mut HashMap<u32, (Option<String>, Option<Uuid>)>,
+) -> Result<FirstCheck, LibraryError> {
+    let Some((observed, changed)) = probe(record, check).await? else {
+        return Ok(FirstCheck::Failed);
+    };
+    record.item.size_bytes = observed.size_bytes;
+    let proven = record
+        .evidence
+        .as_ref()
+        .is_some_and(|evidence| same_observation(&evidence.fingerprint, &observed));
+    let current = record.read_epoch == Some(epoch);
+    let unchanged = match (record.change_ns, kept_change_time(&observed, changed)) {
+        (Some(read), Some(now)) => read == now,
+        (None, Some(_)) => false,
+        (_, None) => true,
+    };
+    if proven && record.metadata.is_some() && unchanged {
+        record.read_epoch = Some(epoch);
+        record.item.block = None;
+        return Ok(FirstCheck::Skip);
+    }
+    if record.evidence.is_some() && !current {
+        returning.insert(record.item.seq, (record.item.sha256.clone(), record.item.camera_choice));
+    }
+    forget_evidence(record);
+    let interval = i64::try_from(check.settle_interval.as_millis()).unwrap_or(i64::MAX);
+    let held = record
+        .observation
+        .as_ref()
+        .filter(|previous| same_observation(&previous.fingerprint, &observed))
+        .map(|previous| previous.checked_at_ms);
+    match held {
+        Some(since) if now_ms().saturating_sub(since) >= interval => Ok(FirstCheck::Read),
+        Some(_) => Ok(FirstCheck::Settle),
+        None => {
+            record.observation =
+                Some(SettleObservation { fingerprint: observed, checked_at_ms: now_ms() });
+            Ok(FirstCheck::Settle)
+        }
+    }
+}
+
+/// Hold every file whose evidence epoch `now` does not admit
+/// (STO-IMP-FR-06): the source was seen gone, back or replaced since it was
+/// read. Returns whether any file is held.
+fn hold_stale(items: &mut [ImportItemRecord], now: SourceEpoch) -> bool {
+    let mut held = false;
+    for record in items.iter_mut() {
+        if record.evidence.is_some() && !now.admits(record.read_epoch) {
+            record.item.block = Some(ImportBlock::SourceMissing);
+            held = true;
+        }
+    }
+    held
+}
+
+/// One look at the folder at import source `path` (STO-IMP-FR-06).
+async fn look(path: &NativePath) -> Result<Look, LibraryError> {
+    match path.to_path_buf() {
+        Ok(root) => blocking(move || Ok(look_at(&root))).await,
+        Err(_) => Ok(Look { availability: Availability::Unreadable, seen: None }),
+    }
+}
+
+/// What one look at an import source folder found: how it reads and, while
+/// a folder can be read there, its identity (the epoch's observation).
+#[derive(Clone, Debug)]
+struct Look {
+    availability: Availability,
+    seen: Option<FileIdentity>,
+}
+
+impl Look {
+    /// The availability of the source a preview recorded at `recorded`
+    /// (LIB-FR-19), from this look alone. The mount point an unmounted share
+    /// leaves is on another volume and reads Offline; another folder on the
+    /// same volume reads as an identity conflict.
+    fn against(&self, recorded: &FileIdentity) -> Availability {
+        match &self.seen {
+            None => self.availability,
+            Some(seen) if same_identity(seen, recorded) => Availability::Available,
+            Some(seen) if seen.volume == recorded.volume => Availability::IdentityConflict,
+            Some(_) => Availability::Offline,
+        }
+    }
+}
+
+fn look_at(root: &Path) -> Look {
+    match folder_availability(root) {
+        Availability::Available => match inventory::observe_folder_identity(root) {
+            Ok(seen) => Look { availability: Availability::Available, seen: Some(seen) },
+            Err(error) => Look {
+                availability: root_failure(&error).unwrap_or(Availability::Offline),
+                seen: None,
+            },
+        },
+        availability => Look { availability, seen: None },
+    }
+}
+
+/// Whether two looks found the same folder, or both found none.
+fn same_folder(left: Option<&FileIdentity>, right: Option<&FileIdentity>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => left.is_recorded(right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Whether `error` says the source was seen gone.
+fn reports_loss(error: &LibraryError) -> bool {
+    match error {
+        LibraryError::Context { error, .. } => reports_loss(error),
+        LibraryError::SourceUnavailable(_) => true,
+        _ => false,
+    }
 }
 
 fn same_observation(left: &ObservationFingerprint, right: &ObservationFingerprint) -> bool {
@@ -3023,12 +3586,12 @@ async fn refuse_included(
 fn add_listed(
     items: &mut Vec<ImportItemRecord>,
     root: &Path,
-    listed: &[PathBuf],
+    listed: &[(PathBuf, u64)],
     added: Option<&ImportRoot>,
 ) -> Result<(), LibraryError> {
     let known: HashSet<NativePath> =
         items.iter().map(|record| record.item.source_path.clone()).collect();
-    for relative in listed {
+    for (relative, _) in listed {
         let source_path = NativePath::from_path(&root.join(relative));
         if !known.contains(&source_path) {
             let seq = u32::try_from(items.len())
@@ -3056,6 +3619,7 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
             target_choice: None,
             calibration_choice: Vec::new(),
             repin_opt_ins: Vec::new(),
+            answer_refusals: Vec::new(),
             camera_choice: None,
             camera: None,
             target_id: None,
@@ -3080,6 +3644,8 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
         storage: None,
         written: None,
         indexed_asset: None,
+        read_epoch: None,
+        change_ns: None,
         added_root: None,
         decisions: Vec::new(),
         shown: None,
@@ -3093,6 +3659,8 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
 fn forget_evidence(record: &mut ImportItemRecord) {
     record.evidence = None;
     record.metadata = None;
+    record.read_epoch = None;
+    record.change_ns = None;
     record.item.sha256 = None;
     record.item.image_type = None;
     record.item.classification = None;
@@ -3116,22 +3684,55 @@ fn intake_failure(record: &mut ImportItemRecord, error: &LibraryError) {
     });
 }
 
-/// Observe a listed file; a failure is recorded on the item.
+/// Observe a listed file, with its change time; a failure is recorded on the
+/// item.
 async fn probe(
     record: &mut ImportItemRecord,
-) -> Result<Option<ObservationFingerprint>, LibraryError> {
+    check: &ImportCheck,
+) -> Result<Option<(ObservationFingerprint, Option<i64>)>, LibraryError> {
     let path = record.item.source_path.to_path_buf()?;
-    let probed = blocking(move || Ok(inventory::probe_fingerprint(&path))).await?;
+    let check = *check;
+    let probed =
+        blocking(move || Ok((inventory::probe_fingerprint(&path), check.change_time(&path))))
+            .await?;
     match probed {
-        Ok(observed) => {
+        (Ok(observed), changed) => {
             record.item.block = None;
-            Ok(Some(observed))
+            Ok(Some((observed, changed)))
         }
-        Err(error) => {
+        (Err(error), _) => {
             intake_failure(record, &error);
             Ok(None)
         }
     }
+}
+
+/// The change time of the entry at `path`, in nanoseconds since the epoch: a
+/// write or a metadata change moves it, and no call sets it back, so a write
+/// that keeps the size and mtime still shows (STO-AC-15).
+#[cfg(unix)]
+fn change_time(path: &Path) -> Option<i64> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(path).ok()?;
+    meta.ctime().checked_mul(1_000_000_000)?.checked_add(meta.ctime_nsec())
+}
+
+/// shortcut: std exposes no change time off Unix, so a digest there is kept
+/// on its stats alone (LIB-AC-20) and a write that keeps size and mtime
+/// shows only at execution; read `ChangeTime` through
+/// `GetFileInformationByHandleEx` to see it on Check again too.
+#[cfg(not(unix))]
+fn change_time(_path: &Path) -> Option<i64> {
+    None
+}
+
+/// `changed` where the file's volume keeps its change time across a remount:
+/// a volume whose file IDs are stable (ext4, xfs, btrfs, APFS, NFS, SMB with
+/// server file IDs). FAT, exFAT and `WebDAV` keep none worth trusting (FAT
+/// reports the creation time), so there a digest stands on its stats alone
+/// (LIB-AC-20).
+fn kept_change_time(fingerprint: &ObservationFingerprint, changed: Option<i64>) -> Option<i64> {
+    changed.filter(|_| fingerprint.identity.volume.file_ids_stable)
 }
 
 fn preview_item(
@@ -3481,23 +4082,6 @@ fn folder_availability(root: &Path) -> Availability {
     }
 }
 
-/// Whether the folder at the source path is the source the preview observed
-/// (LIB-FR-19). The mount point an unmounted share leaves is on another volume
-/// and reads Offline; another folder on the same volume reads as an identity
-/// conflict.
-fn source_state(root: &Path, recorded: &FileIdentity) -> Availability {
-    match folder_availability(root) {
-        Availability::Available => {}
-        availability => return availability,
-    }
-    match inventory::observe_folder_identity(root) {
-        Ok(observed) if same_identity(&observed, recorded) => Availability::Available,
-        Ok(observed) if observed.volume == recorded.volume => Availability::IdentityConflict,
-        Ok(_) => Availability::Offline,
-        Err(error) => root_failure(&error).unwrap_or(Availability::Offline),
-    }
-}
-
 /// A location's folder, only while it is the registered volume and folder
 /// (LIB-FR-19): the mount point an unmounted share leaves, or another folder
 /// at the path, is refused.
@@ -3604,15 +4188,29 @@ fn platform_writability(root: &Path) -> Writability {
 
 /// Every FITS/XISF frame below `root`, relative and sorted. Links are not
 /// followed and dot-files (such as macOS `._` companion files) are skipped.
-fn list_frames(root: &Path) -> Result<Vec<PathBuf>, LibraryError> {
+/// A failure to list `root` itself is the source going away
+/// (`SourceUnavailable`, STO-IMP-FR-06); one below it is that folder's own.
+fn list_frames(root: &Path) -> Result<Vec<(PathBuf, u64)>, LibraryError> {
+    let failure = |folder: &Path, error: &std::io::Error| {
+        if folder == root {
+            LibraryError::Context {
+                error: Box::new(LibraryError::SourceUnavailable(format!(
+                    "the import source could not be listed: {error}"
+                ))),
+                scope: Some(NativePath::from_path(root)),
+                identity: None,
+            }
+        } else {
+            LibraryError::from_io(folder, error)
+        }
+    };
     let mut frames = Vec::new();
     let mut folders = vec![PathBuf::new()];
     while let Some(relative) = folders.pop() {
         let folder = root.join(&relative);
-        let entries =
-            fs::read_dir(&folder).map_err(|error| LibraryError::from_io(&folder, &error))?;
+        let entries = fs::read_dir(&folder).map_err(|error| failure(&folder, &error))?;
         for entry in entries {
-            let entry = entry.map_err(|error| LibraryError::from_io(&folder, &error))?;
+            let entry = entry.map_err(|error| failure(&folder, &error))?;
             let name = entry.file_name();
             if name.as_encoded_bytes().first() == Some(&b'.') {
                 continue;
@@ -3626,7 +4224,7 @@ fn list_frames(root: &Path) -> Result<Vec<PathBuf>, LibraryError> {
             if metadata.is_dir() {
                 folders.push(relative.join(&name));
             } else if metadata.is_file() && extractor_for(&path).is_some() {
-                frames.push(relative.join(&name));
+                frames.push((relative.join(&name), metadata.len()));
             }
         }
     }

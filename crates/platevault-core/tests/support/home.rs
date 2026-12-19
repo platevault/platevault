@@ -259,7 +259,16 @@ pub async fn running_import(world: &World) -> ImportOperation {
         ],
     )
     .unwrap();
-    let check = ImportCheck { settle_interval: Duration::from_millis(40), between_checks: None };
+    let check = ImportCheck {
+        settle_interval: Duration::from_millis(40),
+        between_checks: None,
+        after_hash: None,
+        before_listing: None,
+        change_time: None,
+        after_offline: None,
+        after_step: None,
+        fail_write: None,
+    };
     let preview = world
         .library
         .preview_import(ImportSourceSpec::Folder { path: NativePath::from_path(&card) }, check)

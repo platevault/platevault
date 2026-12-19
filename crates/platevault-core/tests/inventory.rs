@@ -771,6 +771,7 @@ fn retry_scope_is_bounded_and_refuses_escape_or_links() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "needs the real probe; test-volumes swaps in FakeVolumes. Real probes: real_volume_* in identity.rs"]
 fn volume_identity_qualifies_the_host_volume_and_fails_closed_elsewhere() {
     let dir = tempfile::tempdir().unwrap();
     let identity = inventory::observe_root_identity(dir.path()).unwrap();

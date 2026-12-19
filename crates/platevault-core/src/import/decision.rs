@@ -136,6 +136,7 @@ pub(super) fn held(item: &ImportItem) -> Vec<ImportDecisionKind> {
         reason: _,
         landed: _,
         indexed: _,
+        answer_refusals: _,
     } = item;
     let mut kinds = Vec::new();
     if user_type.is_some() {

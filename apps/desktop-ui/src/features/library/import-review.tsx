@@ -24,9 +24,9 @@ import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { FolderPlus } from "lucide-react"
 import { useState } from "react"
-import { type ActionResult, type ImportCameraOption, type ImportDestination, type ImportItem, type ImportMode, type ImportOperation_Serialize, type ImportSession_Serialize, library, type NamingFrameType } from "@/api/ipc"
+import { type ActionResult, type ImportCalibrationInput_Serialize, type ImportCameraOption, type ImportDestination, type ImportItem, type ImportKindReview_Serialize, type ImportMode, type ImportOperation_Serialize, type ImportSession_Serialize, type InputKind, library, type NamingFrameType } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
-import { ActionBar } from "@/components/app/actions"
+import { ActionBar, ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
@@ -69,11 +69,15 @@ export function startAction(m: Messages, op: ImportOperation_Serialize, mode: Im
   }
 }
 
-export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation_Serialize; mode: ImportMode; onMode: (mode: ImportMode) => void; editable: boolean }) {
+/** Runs a recheck as one hashing pass, so the dialog shows its progress. */
+type Track = <T>(call: () => Promise<T>) => Promise<T>
+
+export function ReviewStep({ op, mode, onMode, editable, track = (call) => call() }: { op: ImportOperation_Serialize; mode: ImportMode; onMode: (mode: ImportMode) => void; editable: boolean; track?: Track }) {
   const m = useMessages()
   const client = useQueryClient()
   const navigate = useNavigate()
   const write = <T,>(call: () => Promise<ActionResult<T>>) => importWrite(client, op.id, call)
+  const recheck = () => write(() => track(() => library.importRecheck(op.id, op.revision)))
   const locationName = (id: string) => op.destinations.find((d) => d.locationId === id)?.name ?? "–"
   const s = op.summary
   // STO-IMP-FR-02: a missing Calibration location blocks only the calibration items; register one here and the preview rechecks.
@@ -89,7 +93,7 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
       const registered = await library.libraryRegisterLocation(picked.data, folderName(picked.data), "calibration")
       if (!registered.ok) return registered
       await client.invalidateQueries({ queryKey: ["library"] })
-      return write(() => library.importRecheck(op.id, op.revision))
+      return recheck()
     },
   }
   return (
@@ -97,7 +101,7 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
       {op.sourceAvailability !== "available" ? <Notice tone="offline" title={m.import_source_disconnected({ name: pathText(op.sourcePath) })} /> : null}
       <Section
         title={m.import_preview()}
-        actions={editable ? <ActionBar actions={[{ id: "recheck", label: m.apps_check_again(), run: () => write(() => library.importRecheck(op.id, op.revision)) }]} /> : undefined}
+        actions={editable ? <ActionBar actions={[{ id: "recheck", label: m.apps_check_again(), run: recheck }]} /> : undefined}
       >
         <KeyValueList
           columns={2}
@@ -126,7 +130,7 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
               editable ? (
                 <ActionBar
                   actions={[
-                    { id: "camera-recheck", label: m.apps_check_again(), run: () => write(() => library.importRecheck(op.id, op.revision)) },
+                    { id: "camera-recheck", label: m.apps_check_again(), run: recheck },
                     ...(op.items.some((i) => needsCamera(i) && i.camera!.choices.length === 0) ? [{ id: "camera-add", label: m.equipment_add_camera(), run: () => void navigate({ to: "/equipment" }) }] : []),
                   ]}
                 />
@@ -191,8 +195,24 @@ function sessionName(m: Messages, s: ImportSession_Serialize): string {
   return [s.object ?? m.session_no_object(), s.filter ?? "–", ...(s.exposureSeconds !== null ? [formatExposure(s.exposureSeconds)] : []), ...(s.night ? [formatNight(s.night)] : [])].join(" · ")
 }
 
+const kindName = (m: Messages, k: InputKind) => (k === "dark" ? m.calibration_kind_dark() : k === "flat" ? m.calibration_kind_flat() : m.calibration_kind_bias())
+const noKind = (m: Messages, k: InputKind) => (k === "dark" ? m.calibration_no_darks() : k === "flat" ? m.calibration_no_flats() : m.calibration_no_bias())
+
+/** How one kind of a new light session reads (STO-IMP-AC-11): the user's answer first, else what matching found. */
+function kindStateText(m: Messages, r: ImportKindReview_Serialize): string {
+  if (r.choice === "no") return m.calibration_choice_none()
+  if (r.choice === "later") return m.calibration_choice_waiting()
+  if (r.state.state === "declined") return m.calibration_choice_none()
+  if (r.state.state === "not_found") return m.status_not_found()
+  if (r.state.state === "suggested") return r.choice === "accept" ? m.calibration_choice_pinned() : m.calibration_choice_suggested()
+  return m.calibration_choice_pinned_auto()
+}
+
+const calibrationText = (m: Messages, s: ImportSession_Serialize) => s.calibration.map((r) => `${kindName(m, r.kind)}: ${kindStateText(m, r)}`).join(" · ")
+
 function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; editable: boolean; write: Write }) {
   const m = useMessages()
+  const navigate = useNavigate()
   const [selected, setSelected] = useState<string[]>([])
   const split = useSplitDraft(op)
   // A preview's sessions are not the import's: no session choice applies to them until the limits are applied.
@@ -205,7 +225,22 @@ function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; edit
     { id: "frames", header: m.sessions_column_frames(), align: "right", sortValue: (s) => s.items.length, cell: (s) => formatCount(s.items.length) },
     { id: "framing", header: m.project_col_framing(), sortValue: (s) => s.framing, cell: (s) => (s.merged ? m.import_framings_merged({ count: 1 }) : s.framing !== null ? m.domain_session_framing({ n: s.framing }) : m.project_framing_unknown()) },
     { id: "target", header: m.sessions_column_target(), sortValue: targetText, cell: (s) => (s.targetChosen || s.target ? targetText(s) : s.recommended ? m.import_target_recommended({ name: s.recommended.designation }) : targetText(s)) },
+    { id: "calibration", header: m.import_column_calibration(), truncate: true, sortValue: (s) => calibrationText(m, s), cell: (s) => calibrationText(m, s) },
   ]
+  // STO-IMP-FR-03: a FILTER no filter of the light's rig matches; the prompt holds nothing back.
+  const unknown = [...new Map(op.items.flatMap((i) => (i.unknownFilter ? [[`${i.unknownFilter.equipmentId}:${i.unknownFilter.value}`, i.unknownFilter] as const] : []))).values()]
+  // One answer per kind: confirm a suggestion, or No / later for a kind with nothing pinned.
+  const calibrationActions = (s: ImportSession_Serialize, seq: number): MenuItem[] =>
+    s.calibration.flatMap((r): MenuItem[] => {
+      const choose = (choice: "accept" | "no" | "later", shown: ImportCalibrationInput_Serialize | null) => write(() => library.importChooseCalibration(op.id, op.revision, seq, r.kind, choice, shown))
+      const suggested = r.state.state === "suggested" ? r.state.input : null
+      if (r.state.state !== "not_found" && !suggested) return []
+      return [
+        ...(suggested && r.choice !== "accept" ? [{ id: `accept-${r.kind}`, label: m.import_calibration_use_suggested({ kind: kindName(m, r.kind) }), run: () => choose("accept", suggested) }] : []),
+        { id: `no-${r.kind}`, label: noKind(m, r.kind), run: () => choose("no", null) },
+        { id: `later-${r.kind}`, label: m.import_calibration_later({ kind: kindName(m, r.kind) }), run: () => choose("later", null) },
+      ]
+    })
   const rowActions = (s: ImportSession_Serialize): MenuItem[] => {
     if (!choosing) return []
     const seq = s.items[0]
@@ -213,12 +248,21 @@ function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; edit
     return [
       ...(s.recommended && s.target?.id !== s.recommended.id ? [{ id: "use-recommended", label: m.import_use_named_target({ name: s.recommended.designation }), run: () => write(() => library.importChooseTarget(op.id, op.revision, seq, s.recommended!.id)) }] : []),
       ...(s.target ? [{ id: "unclassified", label: m.import_file_unclassified(), run: () => write(() => library.importChooseTarget(op.id, op.revision, seq, null)) }] : []),
+      ...calibrationActions(s, seq),
       ...(s.merged ? [{ id: "resplit", label: m.import_resplit_framings(), run: () => write(() => library.importResplitSession(op.id, op.revision, seq)) }] : []),
     ]
   }
   return (
     <>
       <SplitLimitsFields op={op} editable={editable} write={write} split={split} />
+      {unknown.map((u) => (
+        <Notice
+          key={`${u.equipmentId}:${u.value}`}
+          tone="warning"
+          title={m.session_unknown_filter({ value: u.value })}
+          actions={<ActionButton action={{ id: "add-unknown-filter", label: m.equipment_add_value_to_rig({ value: u.value, rig: u.rigName }), run: () => void navigate({ to: "/equipment" }) }} />}
+        />
+      ))}
       <DataTable
         label={m.import_review_sessions()}
         rows={split.sessions ?? op.sessions}

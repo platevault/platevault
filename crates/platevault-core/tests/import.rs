@@ -30,8 +30,16 @@ use uuid::Uuid;
 
 /// Settle checks a few tens of milliseconds apart keep the suite fast; the
 /// growing-file test writes faster than that.
-const CHECK: ImportCheck =
-    ImportCheck { settle_interval: Duration::from_millis(40), between_checks: None };
+const CHECK: ImportCheck = ImportCheck {
+    settle_interval: Duration::from_millis(40),
+    between_checks: None,
+    after_hash: None,
+    before_listing: None,
+    change_time: None,
+    after_offline: None,
+    after_step: None,
+    fail_write: None,
+};
 
 type Hook = Box<dyn Fn(&Path) + Send + Sync>;
 
@@ -491,8 +499,16 @@ async fn growing_file_waits_to_settle() {
     let growing = light(&card.join("light_002.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:05:00");
     // The file grows at a fixed point between the two observations, from this
     // thread, so no scheduler delay can make it look settled.
-    let growing_check =
-        ImportCheck { settle_interval: Duration::from_millis(20), between_checks: Some(grow) };
+    let growing_check = ImportCheck {
+        settle_interval: Duration::from_millis(20),
+        between_checks: Some(grow),
+        after_hash: None,
+        before_listing: None,
+        change_time: None,
+        after_offline: None,
+        after_step: None,
+        fail_write: None,
+    };
     let check = growing_check;
 
     let preview = fixture
@@ -881,6 +897,667 @@ async fn network_source_unmount_resumes() {
     assert_eq!(trash.moved(), sources.to_vec());
     let landed = files_below(&fixture.captures);
     assert_eq!(landed.len(), 3, "one copy each and no partial copy left behind: {landed:?}");
+}
+
+/// Bring the share back, once it was dropped.
+#[cfg(unix)]
+fn return_card(root: &Path) {
+    let away = root.with_file_name("card (unmounted)");
+    if away.exists() {
+        fs::rename(away, root).unwrap();
+    }
+}
+
+/// #2407 r8 (R19), from the subagent's path: the share drops mid-Move and the
+/// run's next step looks and finds it gone; the share is back before that
+/// look's stop is recorded. The loss that look saw still reaches another
+/// preview of the folder, which then holds its digests.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_loss_the_runs_journal_step_saw_is_recorded() {
+    let fixture = Fixture::new().await;
+    let card = fixture.card.clone();
+    for (name, at) in [("light_001", "22:00"), ("light_002", "22:05"), ("light_003", "22:10")] {
+        light(
+            &card.join(format!("{name}.fits")),
+            Some("NGC7000"),
+            "Ha",
+            &format!("2026-04-12T{at}:00"),
+        );
+    }
+    let unmounted = card.with_file_name("card (unmounted)");
+    let mut trash = FakeTrash::new(&fixture.temp.path().join("bin"));
+    {
+        let (card, unmounted) = (card.clone(), unmounted.clone());
+        let dropped = AtomicBool::new(false);
+        trash.after_move = Some(Box::new(move |_| {
+            if !dropped.swap(true, Ordering::AcqRel) {
+                fs::rename(&card, &unmounted).unwrap();
+            }
+        }));
+    }
+    let trash = Arc::new(trash);
+    let preview = fixture.preview().await;
+    let other = fixture.preview().await;
+    let started =
+        fixture.library.start_import(preview.id, preview.revision, ImportMode::Move).await.unwrap();
+    let returning = ImportCheck { after_offline: Some(return_card), ..CHECK };
+
+    let ran =
+        fixture.library.run_import_checked(started.id, as_dyn(&trash), returning).await.unwrap();
+
+    assert!(!unmounted.exists(), "the share is back");
+    assert_eq!(ran.state, ImportState::Interrupted, "stopped on the look that saw it gone");
+    let shown = fixture.library.import_operation(other.id).await.unwrap();
+    for relative in ["light_001.fits", "light_002.fits", "light_003.fits"] {
+        assert_eq!(
+            item(&shown, relative).block,
+            Some(ImportBlock::SourceMissing),
+            "{relative}: the loss the run saw is recorded"
+        );
+    }
+    let resumed = fixture.library.run_import(started.id, as_dyn(&trash)).await.unwrap();
+    assert_eq!(resumed.state, ImportState::Settled, "{:?}", resumed.summary);
+}
+
+#[cfg(unix)]
+static STEPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(unix)]
+static CRASH_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Count a run's durable steps; stop the run (as a process that dies would)
+/// right after step `CRASH_AT`.
+#[cfg(unix)]
+fn crash_after_step(_: &str) {
+    let step = STEPS.fetch_add(1, Ordering::AcqRel) + 1;
+    assert_ne!(step, CRASH_AT.load(Ordering::Acquire), "crash after step {step}");
+}
+
+/// #2407 r8 review: a run stopped at any step boundary of `advance_import`
+/// (k = 1..N), then the catalog opened again by a new `Library`, reads as a
+/// run that returned normally does (k = 0): Interrupted, so Retry is
+/// offered; every item of the sibling preview held; and Retry then moves
+/// each file once. The run is the journal-loss Move: the share drops after
+/// the first Trash move and is back before the run records it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_stopped_at_any_step_reopens_as_a_normal_return_does() {
+    const FILES: [&str; 3] = ["light_001.fits", "light_002.fits", "light_003.fits"];
+    let mut steps = None;
+    let mut k = 0;
+    while steps.is_none_or(|steps| k <= steps) {
+        let fixture = Fixture::new().await;
+        let card = fixture.card.clone();
+        for (name, at) in FILES.iter().zip(["22:00", "22:05", "22:10"]) {
+            light(&card.join(name), Some("NGC7000"), "Ha", &format!("2026-04-12T{at}:00"));
+        }
+        let unmounted = card.with_file_name("card (unmounted)");
+        let mut trash = FakeTrash::new(&fixture.temp.path().join("bin"));
+        {
+            let (card, unmounted) = (card.clone(), unmounted.clone());
+            let dropped = AtomicBool::new(false);
+            trash.after_move = Some(Box::new(move |_| {
+                if !dropped.swap(true, Ordering::AcqRel) {
+                    fs::rename(&card, &unmounted).unwrap();
+                }
+            }));
+        }
+        let trash = Arc::new(trash);
+        let preview = fixture.preview().await;
+        let other = fixture.preview().await;
+        let started = fixture
+            .library
+            .start_import(preview.id, preview.revision, ImportMode::Move)
+            .await
+            .unwrap();
+        let check = ImportCheck {
+            after_offline: Some(return_card),
+            after_step: Some(crash_after_step),
+            ..CHECK
+        };
+        STEPS.store(0, Ordering::Release);
+        CRASH_AT.store(k, Ordering::Release);
+        let library = Arc::clone(&fixture.library);
+        let dyn_trash = as_dyn(&trash);
+        let ran =
+            tokio::spawn(
+                async move { library.run_import_checked(started.id, dyn_trash, check).await },
+            )
+            .await;
+        match (k, ran) {
+            (0, Ok(Ok(ran))) => {
+                assert_eq!(ran.state, ImportState::Interrupted);
+                steps = Some(STEPS.load(Ordering::Acquire));
+            }
+            (0, other) => panic!("the normal run: {other:?}"),
+            (_, Err(stopped)) => assert!(stopped.is_panic(), "k {k}: {stopped:?}"),
+            (_, Ok(ran)) => panic!("k {k}: the run did not stop: {:?}", ran.map(|ran| ran.state)),
+        }
+        // The share is mounted when the app starts again.
+        return_card(&card);
+        let reopened =
+            Library::open(&fixture.temp.path().join("catalog.sqlite"), None).await.unwrap();
+        let shown = reopened.import_operation(started.id).await.unwrap();
+        assert_eq!(shown.state, ImportState::Interrupted, "k {k}: Retry is offered");
+        let sibling = reopened.import_operation(other.id).await.unwrap();
+        for relative in FILES {
+            assert_eq!(
+                item(&sibling, relative).block,
+                Some(ImportBlock::SourceMissing),
+                "k {k}: {relative} held"
+            );
+        }
+        let retry = Arc::new(FakeTrash::new(&fixture.temp.path().join("bin-retry")));
+        let resumed = reopened.run_import(started.id, as_dyn(&retry)).await.unwrap();
+        assert_eq!(resumed.state, ImportState::Settled, "k {k}: {:?}", resumed.summary);
+        for relative in FILES {
+            assert_eq!(item(&resumed, relative).phase, ImportItemPhase::Moved, "k {k}: {relative}");
+        }
+        assert_eq!(trash.moved().len() + retry.moved().len(), 3, "k {k}: each source trashed once");
+        let landed = files_below(&fixture.captures);
+        assert_eq!(landed.len(), 3, "k {k}: one copy each: {landed:?}");
+        k += 1;
+    }
+    assert!(steps.is_some_and(|steps| steps >= 4), "the run has its steps: {steps:?}");
+}
+
+#[cfg(unix)]
+static HASHED_BEFORE_DROP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(unix)]
+static HASHED_BEFORE_IDENTICAL_DROP: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+/// Drop the share after the second file of the pass was hashed.
+#[cfg(unix)]
+fn drop_share_after_second_hash(root: &Path) {
+    if HASHED_BEFORE_DROP.fetch_add(1, Ordering::AcqRel) + 1 == 2 {
+        fs::rename(root, root.with_file_name("card (unmounted)")).unwrap();
+    }
+}
+
+/// As [`drop_share_after_second_hash`], for the test that returns the share
+/// unchanged (each test counts its own pass).
+#[cfg(unix)]
+fn drop_identical_share_after_second_hash(root: &Path) {
+    if HASHED_BEFORE_IDENTICAL_DROP.fetch_add(1, Ordering::AcqRel) + 1 == 2 {
+        fs::rename(root, root.with_file_name("card (unmounted)")).unwrap();
+    }
+}
+
+/// Flip the last byte and restore the modification time, so only a read of
+/// the bytes can tell (as #2393's content-verify test does).
+#[cfg(unix)]
+fn rewrite_keeping_size_and_mtime(path: &Path) {
+    let modified = fs::metadata(path).unwrap().modified().unwrap();
+    let mut bytes = fs::read(path).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x5a;
+    fs::write(path, &bytes).unwrap();
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
+    assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), modified);
+}
+
+/// STO-IMP-FR-06, plan task 5: hashing a source reports each file as it is
+/// kept, and a share dropped mid-hash resumes after the remount without
+/// rehashing finished files: the cut-off file is read, and a finished file is
+/// read again only when its change time moved (here: rewritten while away,
+/// size and mtime kept).
+#[cfg(unix)]
+#[tokio::test]
+async fn network_source_unmount_mid_hash_resumes_and_rereads_only_changed_files() {
+    let reread = unmount_mid_hash(drop_share_after_second_hash, true).await;
+    assert_eq!(reread, ["light_001.fits", "light_003.fits"], "the changed and the cut-off file");
+}
+
+/// The same, with the share back unchanged: only the cut-off file is read.
+#[cfg(unix)]
+#[tokio::test]
+async fn network_source_unmount_mid_hash_resumes_without_rehashing_finished_files() {
+    let reread = unmount_mid_hash(drop_identical_share_after_second_hash, false).await;
+    assert_eq!(reread, ["light_003.fits"], "only the cut-off file");
+}
+
+/// Preview three files, the share dropping after the second is hashed; return
+/// with the first rewritten (size and mtime kept) when `rewrite`; Check
+/// again. Returns the files that Check again read, in order.
+#[cfg(unix)]
+async fn unmount_mid_hash(drop: fn(&Path), rewrite: bool) -> Vec<String> {
+    let fixture = Fixture::new().await;
+    let card = fixture.card.clone();
+    for (name, start) in [
+        ("light_001.fits", "2026-04-12T22:00:00"),
+        ("light_002.fits", "2026-04-12T22:05:00"),
+        ("light_003.fits", "2026-04-12T22:10:00"),
+    ] {
+        light(&card.join(name), Some("NGC7000"), "Ha", start);
+    }
+    let unmounted = card.with_file_name("card (unmounted)");
+    let mut hashing = fixture.library.subscribe_import_hashing();
+    let dropping = ImportCheck { after_hash: Some(drop), ..CHECK };
+
+    let preview = fixture
+        .library
+        .preview_import(ImportSourceSpec::Folder { path: native(&card) }, dropping)
+        .await
+        .unwrap();
+
+    let reported: Vec<_> = std::iter::from_fn(|| hashing.try_recv().ok()).collect();
+    assert_eq!(
+        reported.iter().map(|progress| (progress.hashed, progress.total)).collect::<Vec<_>>(),
+        [(1, 3), (2, 3)],
+        "each hashed file is reported against the pass: {reported:?}"
+    );
+    let total_bytes = reported[0].total_bytes;
+    assert!(reported[1].hashed_bytes > reported[0].hashed_bytes, "{reported:?}");
+    assert!(reported[1].hashed_bytes < total_bytes, "{reported:?}");
+    for relative in ["light_001.fits", "light_002.fits", "light_003.fits"] {
+        let offline = item(&preview, relative);
+        assert_eq!(offline.phase, ImportItemPhase::Blocked, "{relative}: {offline:?}");
+    }
+    let old_first = item(&preview, "light_001.fits").sha256.clone().unwrap();
+
+    let offline = fixture.library.recheck_import(preview.id, preview.revision, CHECK).await;
+    assert!(offline.is_err(), "a dropped source is not rechecked: {offline:?}");
+    assert!(std::iter::from_fn(|| hashing.try_recv().ok()).next().is_none());
+
+    if rewrite {
+        rewrite_keeping_size_and_mtime(&unmounted.join("light_001.fits"));
+    }
+    fs::rename(&unmounted, &card).unwrap();
+    let resumed =
+        fixture.library.recheck_import(preview.id, preview.revision, CHECK).await.unwrap();
+
+    let reread: Vec<_> = std::iter::from_fn(|| hashing.try_recv().ok()).collect();
+    let count = u32::try_from(reread.len()).unwrap();
+    assert_eq!(
+        reread.iter().map(|progress| (progress.hashed, progress.total)).collect::<Vec<_>>(),
+        (1..=count).map(|hashed| (hashed, count)).collect::<Vec<_>>(),
+        "each file read after the remount is reported against the pass: {reread:?}"
+    );
+    let first = item(&resumed, "light_001.fits");
+    assert_eq!(
+        first.sha256.as_deref() == Some(old_first.as_str()),
+        !rewrite,
+        "the finished digest is kept exactly when the file is unchanged: {first:?}"
+    );
+    for relative in ["light_001.fits", "light_002.fits", "light_003.fits"] {
+        let held = item(&resumed, relative);
+        assert_eq!(
+            held.sha256.as_deref(),
+            Some(digest(&card.join(relative)).as_str()),
+            "{relative}: {held:?}"
+        );
+        assert!(held.block.is_none(), "{relative}: {held:?}");
+    }
+    reread
+        .iter()
+        .map(|progress| {
+            progress.path.to_path_buf().unwrap().file_name().unwrap().to_string_lossy().into()
+        })
+        .collect()
+}
+
+/// Where a loss of the source falls against the preview (pass 1) and the
+/// recheck after the remount (pass 2).
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Loss {
+    /// The source never goes away: the control row.
+    Never,
+    /// After the 2nd file of pass 1 is hashed.
+    MidPass,
+    /// After the last file of pass 1 is hashed, before the pass ends.
+    EndOfPass,
+    /// Between the passes, seen by a recheck refused offline.
+    AtRecheck,
+    /// Between the passes, seen by reading the preview.
+    SeenByView,
+    /// Between the passes, seen by listing the saved sources.
+    SeenBySourceList,
+}
+
+/// What happens to the files between the passes, while any loss lasts.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    Unchanged,
+    /// `light_001` rewritten with its size and mtime kept.
+    RewriteKeepingStat,
+    /// `light_001` and `light_002` grow by one FITS block.
+    Grow,
+}
+
+/// Files hashed so far per source root, for the drop hooks below.
+#[cfg(unix)]
+static HASHED_PER_ROOT: Mutex<std::collections::BTreeMap<PathBuf, u32>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(unix)]
+fn drop_share_at(root: &Path, at: u32) {
+    let mut seen = HASHED_PER_ROOT.lock();
+    let count = seen.entry(root.to_path_buf()).or_default();
+    *count += 1;
+    let hashed = *count;
+    drop(seen);
+    if hashed == at {
+        fs::rename(root, root.with_file_name("card (unmounted)")).unwrap();
+    }
+}
+
+#[cfg(unix)]
+fn drop_share_at_second(root: &Path) {
+    drop_share_at(root, 2);
+}
+
+#[cfg(unix)]
+fn drop_share_at_third(root: &Path) {
+    drop_share_at(root, 3);
+}
+
+#[cfg(unix)]
+fn grow_by_a_block(path: &Path) {
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    file.write_all(&[0; 2880]).unwrap();
+}
+
+/// The progress events received so far.
+#[cfg(unix)]
+fn progress_of(
+    hashing: &mut tokio::sync::broadcast::Receiver<ImportHashProgress>,
+) -> Vec<ImportHashProgress> {
+    std::iter::from_fn(|| hashing.try_recv().ok()).collect()
+}
+
+/// Every pass counts the files it hashes before the first one: `total` and
+/// `total_bytes` hold, `hashed` runs 1..=total, and the bytes add up.
+#[cfg(unix)]
+fn assert_fixed_total(events: &[ImportHashProgress], total: u32, cell: &str) {
+    let counts: Vec<_> = events.iter().map(|event| (event.hashed, event.total)).collect();
+    let expected: Vec<_> = (1..=u32::try_from(events.len()).unwrap()).map(|k| (k, total)).collect();
+    assert_eq!(counts, expected, "{cell}: {events:?}");
+    if let Some(first) = events.first() {
+        assert!(
+            events.iter().all(|event| event.total_bytes == first.total_bytes),
+            "{cell}: {events:?}"
+        );
+        assert!(events.windows(2).all(|pair| pair[0].hashed_bytes < pair[1].hashed_bytes));
+        assert!(events.iter().all(|event| event.hashed_bytes <= event.total_bytes));
+    }
+}
+
+#[cfg(unix)]
+const MATRIX_FILES: [&str; 3] = ["light_001.fits", "light_002.fits", "light_003.fits"];
+
+/// STO-IMP-FR-06, one cell of the loss x change matrix: any loss of the source
+/// that `PlateVault` sees, at any point, holds every kept digest until a
+/// Check again after the remount confirms or reads it again, and nothing kept
+/// before the loss can be started on. That Check again reads exactly the files
+/// that changed (their change time moved: a stat-keeping rewrite included,
+/// loss or not) and those never finished; an unchanged finished file is not
+/// rehashed (plan task 5, LIB-AC-20).
+#[cfg(unix)]
+async fn loss_cell(loss: Loss, change: Change) {
+    let cell = format!("{loss:?} x {change:?}");
+    let fixture = Fixture::new().await;
+    let card = fixture.card.clone();
+    let unmounted = card.with_file_name("card (unmounted)");
+    let mut hashing = fixture.library.subscribe_import_hashing();
+    let preview = first_pass(&fixture, loss, &mut hashing, &cell).await;
+    let before: Vec<Option<String>> =
+        MATRIX_FILES.iter().map(|name| item(&preview, name).sha256.clone()).collect();
+
+    let between = matches!(loss, Loss::AtRecheck | Loss::SeenByView | Loss::SeenBySourceList);
+    if between {
+        fs::rename(&card, &unmounted).unwrap();
+        see_loss(&fixture, &preview, loss, &cell).await;
+    }
+    let gone = loss != Loss::Never;
+    change_files(if gone { &unmounted } else { &card }, change);
+    if gone {
+        fs::rename(&unmounted, &card).unwrap();
+    }
+
+    let current = fixture.library.import_operation(preview.id).await.unwrap();
+    if gone {
+        for (name, digest) in MATRIX_FILES.iter().zip(&before) {
+            if digest.is_some() {
+                let held = item(&current, name);
+                assert_eq!(held.phase, ImportItemPhase::Blocked, "{cell} {name}: {held:?}");
+            }
+        }
+    }
+    if between {
+        let stale =
+            fixture.library.start_import(preview.id, preview.revision, ImportMode::Copy).await;
+        assert!(stale.is_err(), "{cell}: Start on the revision shown before the loss: {stale:?}");
+    }
+    let _ = progress_of(&mut hashing);
+    let resumed =
+        fixture.library.recheck_import(preview.id, current.revision, CHECK).await.unwrap();
+    assert_second_pass(&progress_of(&mut hashing), &card, loss, change, &cell);
+    assert_provenance(&resumed, &card, &cell);
+}
+
+/// Each digest is the file's bytes now: a stat-keeping rewrite moves the
+/// change time, so it is read again whether or not a loss was seen.
+#[cfg(unix)]
+fn assert_provenance(resumed: &ImportOperation, card: &Path, cell: &str) {
+    for name in MATRIX_FILES {
+        let now = item(resumed, name);
+        let bytes = support::digest(&card.join(name));
+        assert_eq!(now.sha256.as_deref(), Some(bytes.as_str()), "{cell} {name}: {now:?}");
+        assert!(now.block.is_none(), "{cell} {name}: {now:?}");
+    }
+}
+
+/// The preview of three lights from a saved source, dropped where `loss`
+/// says; its progress counts all three up front.
+#[cfg(unix)]
+async fn first_pass(
+    fixture: &Fixture,
+    loss: Loss,
+    hashing: &mut tokio::sync::broadcast::Receiver<ImportHashProgress>,
+    cell: &str,
+) -> ImportOperation {
+    let card = &fixture.card;
+    for (name, start) in MATRIX_FILES.iter().zip([
+        "2026-04-12T22:00:00",
+        "2026-04-12T22:05:00",
+        "2026-04-12T22:10:00",
+    ]) {
+        light(&card.join(name), Some("NGC7000"), "Ha", start);
+    }
+    let saved = fixture.library.save_import_source("Card".into(), native(card)).await.unwrap();
+    let after_hash = match loss {
+        Loss::MidPass => Some(drop_share_at_second as fn(&Path)),
+        Loss::EndOfPass => Some(drop_share_at_third as fn(&Path)),
+        _ => None,
+    };
+    let preview = fixture
+        .library
+        .preview_import(
+            ImportSourceSpec::Saved { id: saved.id },
+            ImportCheck { after_hash, ..CHECK },
+        )
+        .await
+        .unwrap();
+    let events = progress_of(hashing);
+    assert_fixed_total(&events, 3, cell);
+    assert_eq!(events.len(), if loss == Loss::MidPass { 2 } else { 3 }, "{cell}: {events:?}");
+    preview
+}
+
+/// Observe the offline source between the passes the way `loss` names.
+#[cfg(unix)]
+async fn see_loss(fixture: &Fixture, preview: &ImportOperation, loss: Loss, cell: &str) {
+    match loss {
+        Loss::AtRecheck => {
+            let refused = fixture.library.recheck_import(preview.id, preview.revision, CHECK).await;
+            assert!(refused.is_err(), "{cell}: {refused:?}");
+        }
+        Loss::SeenByView => {
+            let seen = fixture.library.import_operation(preview.id).await.unwrap();
+            assert_ne!(seen.source_availability, Availability::Available, "{cell}");
+        }
+        _ => {
+            let sources = fixture.library.import_sources().await.unwrap();
+            assert_ne!(sources[0].availability, Availability::Available, "{cell}");
+        }
+    }
+}
+
+#[cfg(unix)]
+fn change_files(root: &Path, change: Change) {
+    match change {
+        Change::Unchanged => {}
+        Change::RewriteKeepingStat => rewrite_keeping_size_and_mtime(&root.join("light_001.fits")),
+        Change::Grow => {
+            grow_by_a_block(&root.join("light_001.fits"));
+            grow_by_a_block(&root.join("light_002.fits"));
+        }
+    }
+}
+
+/// Check again after the remount reads the changed files and the one the
+/// mid-pass drop cut off, and no other (R13, R14).
+#[cfg(unix)]
+fn assert_second_pass(
+    events: &[ImportHashProgress],
+    card: &Path,
+    loss: Loss,
+    change: Change,
+    cell: &str,
+) {
+    let changed: &[&str] = match change {
+        Change::Unchanged => &[],
+        Change::RewriteKeepingStat => &["light_001.fits"],
+        Change::Grow => &["light_001.fits", "light_002.fits"],
+    };
+    let cut_off: &[&str] = if loss == Loss::MidPass { &["light_003.fits"] } else { &[] };
+    let expected: BTreeSet<NativePath> =
+        changed.iter().chain(cut_off).map(|name| native(&card.join(name))).collect();
+    assert_eq!(events.len(), expected.len(), "{cell}: {events:?}");
+    assert_fixed_total(events, u32::try_from(expected.len()).unwrap(), cell);
+    if let Some(last) = events.last() {
+        assert_eq!(last.hashed_bytes, last.total_bytes, "{cell}: {events:?}");
+    }
+    let read: BTreeSet<NativePath> = events.iter().map(|event| event.path.clone()).collect();
+    assert_eq!(read, expected, "{cell}: exactly the changed and cut-off files are read");
+}
+
+macro_rules! loss_matrix {
+    ($($name:ident: $loss:ident x $change:ident,)*) => {$(
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn $name() {
+            loss_cell(Loss::$loss, Change::$change).await;
+        }
+    )*};
+}
+
+loss_matrix! {
+    loss_never_unchanged: Never x Unchanged,
+    loss_never_rewrite_keeping_stat: Never x RewriteKeepingStat,
+    loss_never_grow: Never x Grow,
+    loss_mid_pass_unchanged: MidPass x Unchanged,
+    loss_mid_pass_rewrite_keeping_stat: MidPass x RewriteKeepingStat,
+    loss_mid_pass_grow: MidPass x Grow,
+    loss_end_of_pass_unchanged: EndOfPass x Unchanged,
+    loss_end_of_pass_rewrite_keeping_stat: EndOfPass x RewriteKeepingStat,
+    loss_end_of_pass_grow: EndOfPass x Grow,
+    loss_at_recheck_unchanged: AtRecheck x Unchanged,
+    loss_at_recheck_rewrite_keeping_stat: AtRecheck x RewriteKeepingStat,
+    loss_at_recheck_grow: AtRecheck x Grow,
+    loss_seen_by_view_unchanged: SeenByView x Unchanged,
+    loss_seen_by_view_rewrite_keeping_stat: SeenByView x RewriteKeepingStat,
+    loss_seen_by_view_grow: SeenByView x Grow,
+    loss_seen_by_source_list_unchanged: SeenBySourceList x Unchanged,
+    loss_seen_by_source_list_rewrite_keeping_stat: SeenBySourceList x RewriteKeepingStat,
+    loss_seen_by_source_list_grow: SeenBySourceList x Grow,
+}
+
+/// Review r1 of #2407 replayed: the share drops mid-hash, a kept file is
+/// rewritten with its stats kept while it is gone, and the share returns.
+#[cfg(unix)]
+#[tokio::test]
+async fn r1_probe_mid_hash_drop_then_rewrite_rereads() {
+    let fixture = Fixture::new().await;
+    let card = fixture.card.clone();
+    let unmounted = card.with_file_name("card (unmounted)");
+    for (name, start) in [
+        ("light_001.fits", "2026-04-12T22:00:00"),
+        ("light_002.fits", "2026-04-12T22:05:00"),
+        ("light_003.fits", "2026-04-12T22:10:00"),
+    ] {
+        light(&card.join(name), Some("NGC7000"), "Ha", start);
+    }
+    let dropping = ImportCheck { after_hash: Some(drop_share_at_second), ..CHECK };
+    let preview = fixture
+        .library
+        .preview_import(ImportSourceSpec::Folder { path: native(&card) }, dropping)
+        .await
+        .unwrap();
+    rewrite_keeping_size_and_mtime(&unmounted.join("light_001.fits"));
+    fs::rename(&unmounted, &card).unwrap();
+    let current = fixture.library.import_operation(preview.id).await.unwrap();
+    let resumed =
+        fixture.library.recheck_import(preview.id, current.revision, CHECK).await.unwrap();
+    for name in ["light_001.fits", "light_002.fits", "light_003.fits"] {
+        let now = item(&resumed, name);
+        let bytes = support::digest(&card.join(name));
+        assert_eq!(now.sha256.as_deref(), Some(bytes.as_str()), "{name}: {now:?}");
+    }
+}
+
+/// Review r2 of #2407, finding 1, replayed: a completed preview, a recheck
+/// refused offline, `light_001` rewritten with its stats kept, the remount.
+#[cfg(unix)]
+#[tokio::test]
+async fn r2_probe_offline_recheck_then_rewrite_rereads() {
+    let fixture = Fixture::new().await;
+    let card = fixture.card.clone();
+    let unmounted = card.with_file_name("card (unmounted)");
+    light(&card.join("light_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    light(&card.join("light_002.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:05:00");
+    let preview = fixture.preview().await;
+    fs::rename(&card, &unmounted).unwrap();
+    let offline = fixture.library.recheck_import(preview.id, preview.revision, CHECK).await;
+    assert!(offline.is_err(), "{offline:?}");
+    rewrite_keeping_size_and_mtime(&unmounted.join("light_001.fits"));
+    fs::rename(&unmounted, &card).unwrap();
+    let current = fixture.library.import_operation(preview.id).await.unwrap();
+    let resumed =
+        fixture.library.recheck_import(preview.id, current.revision, CHECK).await.unwrap();
+    assert_eq!(
+        item(&resumed, "light_001.fits").sha256.as_deref(),
+        Some(support::digest(&card.join("light_001.fits")).as_str())
+    );
+}
+
+/// Review r2 of #2407, finding 2, replayed: both files of a preview change
+/// their mtime, and Check again counts both before it hashes either.
+#[cfg(unix)]
+#[tokio::test]
+async fn r2_probe_recheck_counts_changed_files_up_front() {
+    let fixture = Fixture::new().await;
+    let card = fixture.card.clone();
+    let files = [
+        light(&card.join("light_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00"),
+        light(&card.join("light_002.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:05:00"),
+    ];
+    let preview = fixture.preview().await;
+    for path in &files {
+        let modified = fs::metadata(path).unwrap().modified().unwrap() + Duration::from_secs(5);
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
+    }
+    let mut hashing = fixture.library.subscribe_import_hashing();
+    fixture.library.recheck_import(preview.id, preview.revision, CHECK).await.unwrap();
+    let events = progress_of(&mut hashing);
+    let counts: Vec<_> = events.iter().map(|event| (event.hashed, event.total)).collect();
+    assert_eq!(counts, [(1, 2), (2, 2)], "{events:?}");
+    assert_eq!(events[0].total_bytes, events[1].hashed_bytes, "{events:?}");
 }
 
 #[tokio::test]
@@ -1927,11 +2604,13 @@ async fn the_catalog_start_refuses_a_saved_answer_whose_camera_was_deleted() {
     library.catalog().delete_camera(a.id, a.revision).await.unwrap();
     let rechecked = library.recheck_import(chosen.id, chosen.revision, CHECK).await.unwrap();
 
+    let epoch = library.catalog().import_record(rechecked.id).await.unwrap().items[0].read_epoch;
     let start = library
         .catalog()
         .start_import(
             rechecked.id,
             rechecked.revision,
+            epoch.unwrap(),
             ImportMode::Move,
             &FramingMargins::default(),
             &[],
@@ -4999,6 +5678,91 @@ async fn accept_refuses_a_suggestion_that_changed_after_review() {
     }
 }
 
+/// The user-actor writes the catalog's history holds for `session`'s flats.
+async fn flat_writes(fixture: &Fixture, session: Uuid) -> i64 {
+    use sqlx::Connection;
+    let url = format!("sqlite://{}", fixture.temp.path().join("catalog.sqlite").display());
+    let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+    sqlx::query_scalar(
+        "SELECT count(*) FROM session_calibration_history \
+         WHERE session_id = ?1 AND kind = 'flat' AND actor = 'user'",
+    )
+    .bind(session.to_string())
+    .fetch_one(&mut conn)
+    .await
+    .unwrap()
+}
+
+/// #2407 against #2404: one path applies a review answer (`answers.rs`), so
+/// an Accept is written once, and a Retry of it and a second run write
+/// nothing more; and a No whose session gained a light after Start (so it
+/// is not the frozen session) never writes it and is recorded unapplied.
+#[tokio::test]
+async fn a_review_answer_applies_exactly_once_and_never_to_a_changed_frozen_session() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+    index_captures(&fixture).await;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let accepted = library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            preview.sessions[0].items[0],
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::Accept),
+            Some(&suggested_flat(&preview.sessions[0])),
+        )
+        .await
+        .unwrap();
+    let done = fixture.run(&accepted, ImportMode::Copy, &fixture.trash()).await;
+    assert_eq!(done.state, ImportState::Settled);
+    let (session, calibration) = session_flat(&fixture).await;
+    assert!(
+        matches!(&calibration.flat, PinState::Pinned { origin: PinOrigin::Confirmed, .. }),
+        "{:?}",
+        calibration.flat
+    );
+    assert_eq!(flat_writes(&fixture, session).await, 1, "the Accept is written once");
+    let answers = library.catalog().import_record(done.id).await.unwrap().answers;
+    assert_eq!(answers.len(), 1, "one answer: {answers:?}");
+    library.retry_import_answer(done.id, answers[0].seq).await.unwrap();
+    library.run_import(done.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(flat_writes(&fixture, session).await, 1, "Retry and a second run write nothing");
+
+    // A No for a light session that is no longer the one Start froze.
+    light(&fixture.card.join("ha_101.fits"), Some("NGC7000"), "Ha", "2026-04-20T22:00:00");
+    let second = fixture.preview().await;
+    let no = Some(ImportCalibrationChoice::No);
+    let answered = library
+        .choose_import_calibration(
+            second.id,
+            second.revision,
+            item(&second, "ha_101.fits").seq,
+            InputKind::Flat,
+            no,
+            None,
+        )
+        .await
+        .unwrap();
+    let started =
+        library.start_import(answered.id, answered.revision, ImportMode::Copy).await.unwrap();
+    let landing = fixture.destination(item(&started, "ha_101.fits"));
+    light(&landing.with_file_name("late.fits"), Some("NGC7000"), "Ha", "2026-04-20T22:05:00");
+    index_captures(&fixture).await;
+    let ran = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(ran.state, ImportState::Settled);
+    for listed in light_sessions(&fixture).await {
+        let status =
+            library.catalog().session_calibration(listed.id, InventoryProbe::default()).await;
+        let flat = status.unwrap().calibration.flat;
+        assert!(!matches!(flat, PinState::Declined { .. }), "no session is declined: {flat:?}");
+    }
+    let kind = ImportDecisionKind::Calibration { input: InputKind::Flat };
+    assert_eq!(unapplied(&fixture, ran.id, "ha_101.fits").await, [kind]);
+}
+
 /// The flat input `session` suggests in review.
 fn suggested_flat(session: &ImportSession) -> ImportCalibrationInput {
     match &kind_review(session, InputKind::Flat).state {
@@ -5035,6 +5799,194 @@ async fn start_confirms_the_reviewed_suggestion() {
         "the reviewed F1 is confirmed: {:?}",
         calibration.flat
     );
+}
+
+#[cfg(unix)]
+static RECOVERY_STEPS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+#[cfg(unix)]
+static RECOVERY_CRASH_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Record each step's name; stop (as a process that dies would) right after
+/// step `RECOVERY_CRASH_AT`, counted from 1. 0 never stops.
+#[cfg(unix)]
+fn recovery_step(step: &str) {
+    let taken = {
+        let mut steps = RECOVERY_STEPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        steps.push(step.to_owned());
+        steps.len()
+    };
+    assert_ne!(taken, RECOVERY_CRASH_AT.load(Ordering::Acquire), "crash after {step}");
+}
+
+#[cfg(unix)]
+fn recorded_steps(crash_at: usize) -> ImportCheck {
+    RECOVERY_STEPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    RECOVERY_CRASH_AT.store(crash_at, Ordering::Release);
+    ImportCheck { after_step: Some(recovery_step), ..CHECK }
+}
+
+#[cfg(unix)]
+fn steps_taken() -> Vec<String> {
+    RECOVERY_STEPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+/// What the user sees of the accepted-flat import: its state (Interrupted
+/// offers Retry), each item's phase, hold and indexing, and each session's
+/// dark, flat and bias decision, with F1 named.
+#[derive(Debug, PartialEq, Eq)]
+struct Seen {
+    state: ImportState,
+    items: Vec<(String, ImportItemPhase, Option<ImportBlock>, bool, bool)>,
+    sessions: Vec<[String; 3]>,
+}
+
+async fn seen(library: &Library, import: Uuid, f1: Uuid) -> Seen {
+    let shown = library.import_operation(import).await.unwrap();
+    let items = shown
+        .items
+        .iter()
+        .map(|item| {
+            (
+                item.relative_path.to_path_buf().unwrap().display().to_string(),
+                item.phase,
+                item.block.clone(),
+                item.landed,
+                item.indexed,
+            )
+        })
+        .collect();
+    let pin = |state: &PinState| match state {
+        PinState::Unresolved => "unresolved".to_owned(),
+        PinState::Suggested { target, .. } => {
+            format!("suggested {}", if target.input.id() == f1 { "F1" } else { "other" })
+        }
+        PinState::Pinned { target, origin } => {
+            format!("pinned {origin:?} {}", if target.input.id() == f1 { "F1" } else { "other" })
+        }
+        PinState::Declined { origin } => format!("declined {origin:?}"),
+    };
+    let mut sessions = Vec::new();
+    for summary in library.catalog().list_sessions(&SessionQuery::default()).await.unwrap() {
+        let status = library
+            .catalog()
+            .session_calibration(summary.session.id, InventoryProbe::default())
+            .await
+            .unwrap();
+        let calibration = status.calibration;
+        sessions.push([pin(&calibration.dark), pin(&calibration.flat), pin(&calibration.bias)]);
+    }
+    sessions.sort();
+    Seen { state: shown.state, items, sessions }
+}
+
+/// The accepted-flat Copy, stopped after the copy landed and before it was
+/// indexed (after step `stop_at` of the run; 0 runs it to the end). Returns
+/// the fixture, the import, F1 and the run's step names.
+#[cfg(unix)]
+async fn accepted_flat_copy(stop_at: usize) -> (Fixture, Uuid, Uuid, Vec<String>) {
+    let fixture = Fixture::new().await;
+    flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+    index_captures(&fixture).await;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let shown = suggested_flat(&preview.sessions[0]);
+    let f1 = shown.input_id.expect("a library input");
+    let accepted = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            preview.sessions[0].items[0],
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::Accept),
+            Some(&shown),
+        )
+        .await
+        .unwrap();
+    let started = fixture
+        .library
+        .start_import(accepted.id, accepted.revision, ImportMode::Copy)
+        .await
+        .unwrap();
+    let check = recorded_steps(stop_at);
+    let library = Arc::clone(&fixture.library);
+    let trash = as_dyn(&fixture.trash());
+    let ran =
+        tokio::spawn(async move { library.run_import_checked(started.id, trash, check).await })
+            .await;
+    match (stop_at, ran) {
+        (0, Ok(Ok(ran))) => assert_eq!(ran.state, ImportState::Settled),
+        (0, other) => panic!("the run without a stop: {other:?}"),
+        (_, ran) => assert!(ran.is_err_and(|stopped| stopped.is_panic()), "stopped at {stop_at}"),
+    }
+    (fixture, started.id, f1, steps_taken())
+}
+
+/// #2407 r9 review, and the class: recovery advances only from what is
+/// recorded and never rewrites a user decision, so it is idempotent. The
+/// accepted-flat Copy stops after its copy landed, before indexing. Then
+/// recovery (the next `Library::open`) stops after each of its steps in
+/// turn, and the catalog is opened twice more. Each arm must read, after
+/// each open and after Retry, exactly as the arm whose recovery ran without
+/// a stop; and after Retry, as the Copy that never stopped: Settled, F1
+/// Pinned by the user (Confirmed).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recovery_stopped_at_any_step_keeps_every_user_decision() {
+    // The Copy that never stops, and the step it indexes at.
+    let (whole, import, f1, steps) = accepted_flat_copy(0).await;
+    let never_stopped = seen(&whole.library, import, f1).await;
+    assert_eq!(never_stopped.sessions[0][1], "pinned Confirmed F1", "{never_stopped:?}");
+    let indexing = steps.iter().position(|step| step == "decisions").expect("indexing");
+    assert!(indexing > 0, "steps: {steps:?}");
+
+    // Control: recovery runs to the end, then two more opens.
+    let (fixture, import, f1, _) = accepted_flat_copy(indexing).await;
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let recovered = Library::open_checked(&catalog, recorded_steps(0)).await.unwrap();
+    let recovery = steps_taken();
+    let control = seen(&recovered, import, f1).await;
+    assert_eq!(control.state, ImportState::Interrupted, "Retry is offered");
+    assert_eq!(control.sessions, never_stopped.sessions, "the decision stands at once");
+    for again in 0..2 {
+        let reopened = Library::open(&catalog, None).await.unwrap();
+        assert_eq!(seen(&reopened, import, f1).await, control, "open {again}: idempotent");
+    }
+    let retried = recovered.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(retried.state, ImportState::Settled);
+    let control_retried = seen(&recovered, import, f1).await;
+    assert_eq!(control_retried, never_stopped, "after Retry, as if it never stopped");
+    assert!(recovery.len() >= 6, "recovery has its steps: {recovery:?}");
+    eprintln!("run stopped after step {indexing} of {steps:?}; recovery steps {recovery:?}");
+
+    // Each arm: recovery stops after step k.
+    for k in 1..=recovery.len() {
+        let (fixture, import, f1, _) = accepted_flat_copy(indexing).await;
+        let catalog = fixture.temp.path().join("catalog.sqlite");
+        let check = recorded_steps(k);
+        let path = catalog.clone();
+        let opened = tokio::spawn(async move { Library::open_checked(&path, check).await }).await;
+        let step = &recovery[k - 1];
+        assert!(opened.is_err_and(|stopped| stopped.is_panic()), "k {k} ({step}): stopped");
+        let mut last = None;
+        for again in 0..2 {
+            let reopened = Library::open(&catalog, None).await.unwrap();
+            assert_eq!(
+                seen(&reopened, import, f1).await,
+                control,
+                "k {k} ({step}), open {again}: as the recovery that ran through"
+            );
+            last = Some(reopened);
+        }
+        let reopened = last.unwrap();
+        let retried = reopened.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+        assert_eq!(retried.state, ImportState::Settled, "k {k} ({step})");
+        assert_eq!(
+            seen(&reopened, import, f1).await,
+            never_stopped,
+            "k {k} ({step}): after Retry, as if it never stopped"
+        );
+    }
 }
 
 #[tokio::test]
@@ -6880,7 +7832,7 @@ enum Step {
     Relink(usize),
 }
 
-const STEPS: [Step; 16] = [
+const EDIT_STEPS: [Step; 16] = [
     Step::NoFlats(0),
     Step::NoFlats(3),
     Step::Unclassified(0),
@@ -7315,12 +8267,12 @@ async fn check_sequence(steps: Vec<Step>) {
 
 /// Every sequence of `depth` steps.
 fn sequences(depth: u32) -> Vec<Vec<Step>> {
-    (0..STEPS.len().pow(depth))
+    (0..EDIT_STEPS.len().pow(depth))
         .map(|mut index| {
             (0..depth)
                 .map(|_| {
-                    let step = STEPS[index % STEPS.len()];
-                    index /= STEPS.len();
+                    let step = EDIT_STEPS[index % EDIT_STEPS.len()];
+                    index /= EDIT_STEPS.len();
                     step
                 })
                 .collect()
@@ -8470,6 +9422,20 @@ async fn a_crash_after_the_indexed_checkpoint_recovers_and_retry_replays_the_dec
         .execute(&mut conn)
         .await
         .unwrap();
+    // The answer log has no outcome for the No yet (#2407): the open below
+    // recreates the append-only trigger.
+    sqlx::query("DROP TRIGGER import_answer_outcomes_never_removed")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query(
+        "DELETE FROM import_answer_outcomes WHERE answer_seq IN \
+         (SELECT seq FROM import_answers WHERE op_id = ?1)",
+    )
+    .bind(&id)
+    .execute(&mut conn)
+    .await
+    .unwrap();
     sqlx::query("UPDATE import_operations SET state = 'running', settled_at = NULL WHERE id = ?1")
         .bind(&id)
         .execute(&mut conn)
@@ -9364,7 +10330,7 @@ async fn master_matrix_cell(records: Records, place: Place, changed: bool, cell:
     let fixture = Fixture::new().await;
     let library = Arc::clone(&fixture.library);
     let (a, b) = two_cameras(&library).await;
-    let original = matrix_import(&fixture, records, a.id).await;
+    let original = Box::pin(matrix_import(&fixture, records, a.id)).await;
     if matches!(records, Records::Conflict) {
         second_choice(&fixture, &digest(&original), b.id).await;
     }
@@ -9447,4 +10413,1547 @@ async fn matrix_import(fixture: &Fixture, records: Records, a: Uuid) -> PathBuf 
         .find(|asset| asset.relative_path.display().ends_with("master_dark_300s.fits"))
         .expect("the master is indexed");
     fixture.calibration.join(imported.relative_path.relative_path().unwrap())
+}
+
+// ── #2407 r10 review findings (self-contained, so they also run on r10) ──
+
+#[cfg(unix)]
+thread_local! {
+    static REGRESSION_STEPS: std::cell::RefCell<(Vec<String>, usize)> =
+        const { std::cell::RefCell::new((Vec::new(), 0)) };
+}
+
+/// Record each step; stop right after step `stop` of the plan (1-based).
+#[cfg(unix)]
+fn regression_step(step: &str) {
+    let halt = REGRESSION_STEPS.with(|plan| {
+        let mut plan = plan.borrow_mut();
+        plan.0.push(step.to_owned());
+        plan.0.len() == plan.1
+    });
+    assert!(!halt, "crash after {step}");
+}
+
+#[cfg(unix)]
+fn regression_check(stop: usize) -> ImportCheck {
+    REGRESSION_STEPS.with(|plan| *plan.borrow_mut() = (Vec::new(), stop));
+    ImportCheck { after_step: Some(regression_step), ..CHECK }
+}
+
+#[cfg(unix)]
+fn regression_steps() -> Vec<String> {
+    REGRESSION_STEPS.with(|plan| plan.borrow().0.clone())
+}
+
+/// A started Copy whose review accepted a suggested flat for its light:
+/// F1 in the library (`library`), or a flat the import brings in. Returns
+/// the fixture and the import.
+#[cfg(unix)]
+async fn started_with_accepted_flat(library: bool) -> (Fixture, Uuid) {
+    let fixture = Fixture::new().await;
+    if library {
+        flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+        index_captures(&fixture).await;
+    } else {
+        flat(&fixture.card.join("flat_Ha_001.fits"), "Ha", "2026-04-09T21:00:00");
+    }
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let session = preview
+        .sessions
+        .iter()
+        .find(|session| item(&preview, "ha_001.fits").seq == session.items[0])
+        .expect("the light session");
+    let shown = suggested_flat(session);
+    assert_eq!(shown.input_id.is_some(), library, "the premise: {shown:?}");
+    let accepted = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            session.items[0],
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::Accept),
+            Some(&shown),
+        )
+        .await
+        .unwrap();
+    let started = fixture
+        .library
+        .start_import(accepted.id, accepted.revision, ImportMode::Copy)
+        .await
+        .unwrap();
+    (fixture, started.id)
+}
+
+/// The flat decision of the session holding the import's light.
+#[cfg(unix)]
+async fn light_flat(library: &Library) -> PinState {
+    let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+    let summary = sessions.first().expect("a light session");
+    let status = library
+        .catalog()
+        .session_calibration(summary.session.id, InventoryProbe::default())
+        .await
+        .unwrap();
+    status.calibration.flat
+}
+
+/// Run `import` on `library` with `check` until the hook stops it.
+#[cfg(unix)]
+async fn stopped_run(fixture: &Fixture, import: Uuid, check: ImportCheck) {
+    let library = Arc::clone(&fixture.library);
+    let trash = as_dyn(&fixture.trash());
+    let ran =
+        tokio::spawn(async move { library.run_import_checked(import, trash, check).await }).await;
+    assert!(ran.is_err_and(|stopped| stopped.is_panic()), "the run stopped");
+}
+
+/// The step the run indexes at, read from a run that never stops.
+#[cfg(unix)]
+async fn indexing_step(library: bool) -> usize {
+    let (fixture, import) = started_with_accepted_flat(library).await;
+    let ran = fixture
+        .library
+        .run_import_checked(import, as_dyn(&fixture.trash()), regression_check(0))
+        .await
+        .unwrap();
+    assert_eq!(ran.state, ImportState::Settled);
+    assert!(
+        matches!(light_flat(&fixture.library).await, PinState::Pinned { .. }),
+        "the control confirms the flat"
+    );
+    regression_steps().iter().position(|step| step == "decisions").expect("indexing")
+}
+
+/// r10 review finding 1: a flat the import itself brings, accepted in
+/// review, keeps its confirmation when recovery stops right after indexing
+/// was recorded, through two more opens and two Retries.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_accepted_imported_flat_survives_recovery_stopped_after_indexing() {
+    let indexing = indexing_step(false).await;
+    let (fixture, import) = started_with_accepted_flat(false).await;
+    stopped_run(&fixture, import, regression_check(indexing)).await;
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    // A recovery that runs through, to find the step after indexing.
+    let (probe, probe_import) = started_with_accepted_flat(false).await;
+    stopped_run(&probe, probe_import, regression_check(indexing)).await;
+    Library::open_checked(&probe.temp.path().join("catalog.sqlite"), regression_check(0))
+        .await
+        .unwrap();
+    let recovery = regression_steps();
+    let after_indexed = 1 + recovery.iter().position(|step| step == "indexed").expect("indexed");
+    let path = catalog.clone();
+    let check = regression_check(after_indexed);
+    let opened = tokio::spawn(async move { Library::open_checked(&path, check).await }).await;
+    assert!(opened.is_err_and(|stopped| stopped.is_panic()), "recovery stopped");
+    let mut reopened = Library::open(&catalog, None).await.unwrap();
+    reopened = {
+        drop(reopened);
+        Library::open(&catalog, None).await.unwrap()
+    };
+    for _ in 0..2 {
+        reopened.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+    }
+    let flat = light_flat(&reopened).await;
+    assert!(
+        matches!(flat, PinState::Pinned { origin: PinOrigin::Confirmed, .. }),
+        "the accepted imported flat stays confirmed: {flat:?}"
+    );
+}
+
+/// r10 review finding 2: a confirmation the catalog refuses to write during
+/// recovery is not treated as applied; Retry applies it once the catalog
+/// takes writes again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_confirmation_write_leaves_the_answer_to_retry() {
+    let indexing = indexing_step(true).await;
+    let (fixture, import) = started_with_accepted_flat(true).await;
+    stopped_run(&fixture, import, regression_check(indexing)).await;
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", catalog.display())).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TRIGGER refuse_pinned_insert BEFORE INSERT ON session_calibration_kinds \
+         WHEN NEW.state = 'pinned' BEGIN SELECT RAISE(ABORT, 'refused'); END; \
+         CREATE TRIGGER refuse_pinned_update BEFORE UPDATE ON session_calibration_kinds \
+         WHEN NEW.state = 'pinned' BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .execute(&raw)
+    .await
+    .unwrap();
+    let recovered = Library::open(&catalog, None).await.unwrap();
+    assert!(
+        !matches!(light_flat(&recovered).await, PinState::Pinned { .. }),
+        "the premise: the confirmation write was refused"
+    );
+    sqlx::raw_sql("DROP TRIGGER refuse_pinned_insert; DROP TRIGGER refuse_pinned_update;")
+        .execute(&raw)
+        .await
+        .unwrap();
+    raw.close().await;
+    // The refusal is a settled outcome: the import settles, and Retry of
+    // the answer applies it (r12 ruling 3).
+    for _ in 0..2 {
+        let state = recovered.import_operation(import).await.unwrap().state;
+        if state == ImportState::Interrupted {
+            recovered.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+        }
+    }
+    let settled = recovered.import_operation(import).await.unwrap();
+    assert_eq!(settled.state, ImportState::Settled);
+    let refusal = item(&settled, "ha_001.fits").answer_refusals.clone();
+    assert_eq!(refusal.len(), 1, "{refusal:?}");
+    recovered.retry_import_answer(import, refusal[0].answer_seq).await.unwrap();
+    let flat = light_flat(&recovered).await;
+    assert!(
+        matches!(flat, PinState::Pinned { origin: PinOrigin::Confirmed, .. }),
+        "the refused confirmation applies on its Retry: {flat:?}"
+    );
+}
+
+// ── #2407 r11: answers are records; every fault leaves them to Retry ──
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    /// The process stops right after the step.
+    Crash,
+    /// The step's write fails, with nothing written.
+    FailedWrite,
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct Plan {
+    steps: Vec<String>,
+    writes: Vec<String>,
+    crash_after: usize,
+    fail_write: usize,
+}
+
+#[cfg(unix)]
+thread_local! {
+    static PLAN: std::cell::RefCell<Plan> = std::cell::RefCell::new(Plan::default());
+}
+
+#[cfg(unix)]
+fn planned_step(step: &str) {
+    let halt = PLAN.with(|plan| {
+        let mut plan = plan.borrow_mut();
+        plan.steps.push(step.to_owned());
+        plan.steps.len() == plan.crash_after
+    });
+    assert!(!halt, "crash after {step}");
+}
+
+#[cfg(unix)]
+fn planned_write(step: &str) -> bool {
+    PLAN.with(|plan| {
+        let mut plan = plan.borrow_mut();
+        plan.writes.push(step.to_owned());
+        plan.writes.len() == plan.fail_write
+    })
+}
+
+/// A check that faults as `fault` says (step or write `k`, 1-based), and
+/// records the steps and writes it saw.
+#[cfg(unix)]
+fn planned(fault: Option<(Fault, usize)>) -> ImportCheck {
+    PLAN.with(|plan| {
+        *plan.borrow_mut() = match fault {
+            None => Plan::default(),
+            Some((Fault::Crash, k)) => Plan { crash_after: k, ..Plan::default() },
+            Some((Fault::FailedWrite, k)) => Plan { fail_write: k, ..Plan::default() },
+        };
+    });
+    ImportCheck { after_step: Some(planned_step), fail_write: Some(planned_write), ..CHECK }
+}
+
+#[cfg(unix)]
+fn plan_seen() -> (Vec<String>, Vec<String>) {
+    PLAN.with(|plan| {
+        let plan = plan.borrow();
+        (plan.steps.clone(), plan.writes.clone())
+    })
+}
+
+/// What the user sees of an import, and what `derive` reads of its answers.
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+struct Outcome {
+    seen: Seen,
+    reasons: Vec<Option<ReasonCode>>,
+    answers: Vec<(u64, bool, Vec<String>)>,
+}
+
+#[cfg(unix)]
+async fn outcome(library: &Library, import: Uuid, f1: Uuid) -> Outcome {
+    use platevault_core::import::AnswerState;
+    let shown = library.import_operation(import).await.unwrap();
+    let reasons = shown.items.iter().map(|item| item.reason.as_ref().map(|r| r.code)).collect();
+    let answers = library
+        .import_answer_statuses(import)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|status| {
+            let states = status
+                .sessions
+                .iter()
+                .map(|session| match session.state {
+                    AnswerState::Applied => "applied".to_owned(),
+                    AnswerState::Superseded => "superseded".to_owned(),
+                    AnswerState::Waiting => "waiting".to_owned(),
+                    AnswerState::Refused => "refused".to_owned(),
+                    AnswerState::Due => format!("due {:?}", session.kind),
+                })
+                .collect();
+            (status.seq, status.waiting, states)
+        })
+        .collect();
+    Outcome { seen: seen(library, import, f1).await, reasons, answers }
+}
+
+/// The accepted-flat Copy of `library` (see [`started_with_accepted_flat`])
+/// and the id F1 reads as: the library flat's, else none.
+#[cfg(unix)]
+async fn accepted_flat(library: bool) -> (Fixture, Uuid, Uuid) {
+    let (fixture, import) = started_with_accepted_flat(library).await;
+    let f1 = if library {
+        let inputs = fixture.library.import_operation(import).await.unwrap();
+        inputs
+            .items
+            .iter()
+            .flat_map(|item| &item.calibration_choice)
+            .find_map(|choice| choice.reviewed.as_ref()?.input_id)
+            .expect("the reviewed library flat")
+    } else {
+        Uuid::nil()
+    };
+    (fixture, import, f1)
+}
+
+/// Run `import` with `check` in a task, as a process the check can stop.
+#[cfg(unix)]
+async fn run_faulted(
+    fixture: &Fixture,
+    import: Uuid,
+    check: ImportCheck,
+) -> Result<Result<ImportOperation, LibraryError>, tokio::task::JoinError> {
+    let library = Arc::clone(&fixture.library);
+    let trash = as_dyn(&fixture.trash());
+    tokio::spawn(async move { library.run_import_checked(import, trash, check).await }).await
+}
+
+/// Open the catalog, then Retry twice; returns what the user then sees.
+#[cfg(unix)]
+async fn reopen_and_retry_twice(fixture: &Fixture, import: Uuid, label: &str) -> Arc<Library> {
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let reopened = Library::open(&catalog, None).await.unwrap();
+    let state = reopened.import_operation(import).await.unwrap().state;
+    assert!(
+        matches!(state, ImportState::Interrupted | ImportState::Settled),
+        "{label}: Retry is offered or nothing is left: {state:?}"
+    );
+    for retry in 0..2 {
+        let ran = reopened.run_import(import, as_dyn(&fixture.trash())).await;
+        assert!(ran.is_ok(), "{label}: Retry {retry}: {ran:?}");
+    }
+    reopened
+}
+
+/// The Copy run with no fault: what every arm must end as.
+#[cfg(unix)]
+async fn no_fault(library: bool) -> (Outcome, Vec<String>, Vec<String>) {
+    let (fixture, import, f1) = accepted_flat(library).await;
+    let ran = fixture
+        .library
+        .run_import_checked(import, as_dyn(&fixture.trash()), planned(None))
+        .await
+        .unwrap();
+    assert_eq!(ran.state, ImportState::Settled);
+    let (steps, writes) = plan_seen();
+    let control = outcome(&fixture.library, import, f1).await;
+    assert!(
+        control.seen.sessions.iter().any(|kinds| kinds[1].starts_with("pinned Confirmed")),
+        "the control confirms the accepted flat: {control:?}"
+    );
+    assert_eq!(control.answers, [(1, false, vec!["applied".to_owned()])], "{control:?}");
+    (control, steps, writes)
+}
+
+/// #2407 r11: a crash after, or a failed write at, every step of the run
+/// (transfer, indexing, applying the answer), then an open and two Retries,
+/// ends as the run with no fault did: the same statuses, decisions and
+/// derived answers.
+#[cfg(unix)]
+async fn every_run_fault_ends_as_no_fault(library: bool) {
+    let (control, steps, writes) = no_fault(library).await;
+    assert!(steps.iter().any(|step| step == "answer"), "the run applies the answer: {steps:?}");
+    for (fault, names) in [(Fault::Crash, &steps), (Fault::FailedWrite, &writes)] {
+        for (k, name) in names.iter().enumerate().map(|(at, name)| (at + 1, name)) {
+            let label = format!("{fault:?} at run step {k} ({name})");
+            let (fixture, import, f1) = accepted_flat(library).await;
+            let ran = run_faulted(&fixture, import, planned(Some((fault, k)))).await;
+            match fault {
+                Fault::Crash => {
+                    assert!(ran.is_err_and(|stopped| stopped.is_panic()), "{label}: stopped");
+                }
+                Fault::FailedWrite => assert!(ran.is_ok(), "{label}: no panic"),
+            }
+            let reopened = reopen_and_retry_twice(&fixture, import, &label).await;
+            assert_eq!(outcome(&reopened, import, f1).await, control, "{label}");
+        }
+    }
+}
+
+/// #2407 r11: the run stops before indexing; then a crash after, or a
+/// failed write at, every step of the recovery the next open runs, then two
+/// more opens and two Retries, ends as the run with no fault did.
+#[cfg(unix)]
+async fn every_recovery_fault_ends_as_no_fault(library: bool) {
+    let (control, steps, _) = no_fault(library).await;
+    let indexing = steps.iter().position(|step| step == "decisions").expect("indexing");
+    let stopped = || async move {
+        let (fixture, import, f1) = accepted_flat(library).await;
+        let ran = run_faulted(&fixture, import, planned(Some((Fault::Crash, indexing)))).await;
+        assert!(ran.is_err_and(|stopped| stopped.is_panic()), "stopped before indexing");
+        (fixture, import, f1)
+    };
+    let (fixture, _, _) = stopped().await;
+    Library::open_checked(&fixture.temp.path().join("catalog.sqlite"), planned(None))
+        .await
+        .unwrap();
+    let (recovery, recovery_writes) = plan_seen();
+    assert!(recovery.iter().any(|step| step == "answer"), "recovery applies: {recovery:?}");
+    for (fault, names) in [(Fault::Crash, &recovery), (Fault::FailedWrite, &recovery_writes)] {
+        for (k, name) in names.iter().enumerate().map(|(at, name)| (at + 1, name)) {
+            let label = format!("{fault:?} at recovery step {k} ({name})");
+            let (fixture, import, f1) = stopped().await;
+            let catalog = fixture.temp.path().join("catalog.sqlite");
+            let check = planned(Some((fault, k)));
+            let opened =
+                tokio::spawn(async move { Library::open_checked(&catalog, check).await }).await;
+            match fault {
+                Fault::Crash => {
+                    assert!(opened.is_err_and(|stopped| stopped.is_panic()), "{label}: stopped");
+                }
+                Fault::FailedWrite => assert!(opened.is_ok_and(|opened| opened.is_ok()), "{label}"),
+            }
+            // A second recovery, then the open Retry runs from.
+            Library::open(&fixture.temp.path().join("catalog.sqlite"), None).await.unwrap();
+            let reopened = reopen_and_retry_twice(&fixture, import, &label).await;
+            assert_eq!(outcome(&reopened, import, f1).await, control, "{label}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn every_run_fault_keeps_an_accepted_library_flat() {
+    Box::pin(every_run_fault_ends_as_no_fault(true)).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn every_run_fault_keeps_an_accepted_imported_flat() {
+    Box::pin(every_run_fault_ends_as_no_fault(false)).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn every_recovery_fault_keeps_an_accepted_library_flat() {
+    Box::pin(every_recovery_fault_ends_as_no_fault(true)).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn every_recovery_fault_keeps_an_accepted_imported_flat() {
+    Box::pin(every_recovery_fault_ends_as_no_fault(false)).await;
+}
+
+/// An answer the catalog cannot write is refused with its error; the
+/// earlier answer and the preview stay as they were (LIB-FR-24).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_answer_write_keeps_the_earlier_answer() {
+    let fixture = Fixture::new().await;
+    flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+    index_captures(&fixture).await;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let shown = suggested_flat(&preview.sessions[0]);
+    let accepted = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            seq,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::Accept),
+            Some(&shown),
+        )
+        .await
+        .unwrap();
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", catalog.display())).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TRIGGER refuse_answers BEFORE INSERT ON import_answers \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .execute(&raw)
+    .await
+    .unwrap();
+    let refused = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            accepted.revision,
+            seq,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::No),
+            None,
+        )
+        .await;
+    assert!(refused.is_err(), "the failed write is the answer: {refused:?}");
+    let now = fixture.library.import_operation(preview.id).await.unwrap();
+    assert_eq!(now.revision, accepted.revision, "nothing else changed");
+    assert_eq!(
+        item(&now, "ha_001.fits").calibration_choice,
+        item(&accepted, "ha_001.fits").calibration_choice,
+        "the earlier Accept stands"
+    );
+    for change in ["UPDATE import_answers SET items = '[]'", "DELETE FROM import_answers"] {
+        assert!(sqlx::query(change).execute(&raw).await.is_err(), "{change}: append-only");
+    }
+    sqlx::raw_sql("DROP TRIGGER refuse_answers;").execute(&raw).await.unwrap();
+    raw.close().await;
+    let declined = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            accepted.revision,
+            seq,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::No),
+            None,
+        )
+        .await
+        .unwrap();
+    let answers = fixture.library.catalog().import_record(preview.id).await.unwrap().answers;
+    assert_eq!(answers.iter().map(|answer| answer.seq).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(
+        item(&declined, "ha_001.fits").calibration_choice[0].choice,
+        ImportCalibrationChoice::No,
+        "a change is a new record"
+    );
+    let settings = fixture.library.catalog().writer_settings().await.unwrap();
+    assert_eq!(settings.synchronous, 2, "an answer commits with the catalog writer, at FULL");
+}
+
+/// An answer a catalog written before the answers table kept in an item's
+/// detail is copied in once, at open, and reads as before.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_answer_kept_in_item_detail_is_copied_in_once() {
+    let fixture = Fixture::new().await;
+    flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+    index_captures(&fixture).await;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let legacy = ImportKindChoice {
+        kind: InputKind::Flat,
+        choice: ImportCalibrationChoice::Accept,
+        reviewed: Some(suggested_flat(&preview.sessions[0])),
+    };
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", catalog.display())).await.unwrap();
+    sqlx::query(
+        "UPDATE import_items SET detail = json_set(detail, '$.calibrationChoice', json(?1)) \
+         WHERE op_id = ?2 AND seq = ?3",
+    )
+    .bind(serde_json::to_string(&[&legacy]).unwrap())
+    .bind(preview.id.to_string())
+    .bind(i64::from(seq))
+    .execute(&raw)
+    .await
+    .unwrap();
+    raw.close().await;
+    for open in 0..2 {
+        let reopened = Library::open(&catalog, None).await.unwrap();
+        let record = reopened.catalog().import_record(preview.id).await.unwrap();
+        assert_eq!(record.answers.len(), 1, "open {open}: copied in once");
+        let item = record.items.iter().find(|item| item.item.seq == seq).unwrap();
+        assert_eq!(item.item.calibration_choice, std::slice::from_ref(&legacy), "open {open}");
+    }
+}
+
+// ── #2407 r11 review findings (on f983cb0fb's APIs, so they run there too) ──
+
+/// A standing light session, then a Move of two lights a 1′ review limit
+/// splits but the standing session's 5′ rejoins: No flats on the first,
+/// Later on the second. With `pause`, the share drops once the first source
+/// is in the Trash, comes back, and the import is retried. Returns the flat
+/// decision of the one session the four frames form.
+#[cfg(unix)]
+async fn no_then_later_rejoining_one_session(pause: bool) -> PinState {
+    let fixture = Fixture::new().await;
+    let first = card_with(&fixture, "dusk", &[Pointed::at(0), Pointed::at(1)]);
+    let preview = preview_of(&fixture, &first).await;
+    fixture.run(&preview, ImportMode::Copy, &fixture.trash()).await;
+    let card = card_with(&fixture, "late", &[Pointed::at(10), Pointed::at(11).offset(2.0)]);
+    let preview = preview_of(&fixture, &card).await;
+    let narrow = fixture
+        .library
+        .set_import_split_limits(preview.id, preview.revision, Some(limits(1.0, 3.0)))
+        .await
+        .unwrap();
+    assert_eq!(sizes(&narrow.sessions), [1, 1], "review splits them");
+    let library = &fixture.library;
+    let (first_seq, second_seq) = (narrow.sessions[0].items[0], narrow.sessions[1].items[0]);
+    let (first_seq, second_seq) = (first_seq.min(second_seq), first_seq.max(second_seq));
+    let no = library
+        .choose_import_calibration(
+            narrow.id,
+            narrow.revision,
+            first_seq,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::No),
+            None,
+        )
+        .await
+        .unwrap();
+    let later = library
+        .choose_import_calibration(
+            no.id,
+            no.revision,
+            second_seq,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::Later),
+            None,
+        )
+        .await
+        .unwrap();
+    let away = card.with_file_name("late (unmounted)");
+    let mut trash = FakeTrash::new(&fixture.temp.path().join("bin"));
+    if pause {
+        let (card, away) = (card.clone(), away.clone());
+        let dropped = AtomicBool::new(false);
+        trash.after_move = Some(Box::new(move |_| {
+            if !dropped.swap(true, Ordering::AcqRel) {
+                fs::rename(&card, &away).unwrap();
+            }
+        }));
+    }
+    let trash = Arc::new(trash);
+    let ran = fixture.run(&later, ImportMode::Move, &trash).await;
+    if pause {
+        assert_eq!(ran.state, ImportState::Interrupted, "the share dropped");
+        fs::rename(&away, &card).unwrap();
+        let retried = library.run_import(ran.id, as_dyn(&trash)).await.unwrap();
+        assert_eq!(retried.state, ImportState::Settled);
+    } else {
+        assert_eq!(ran.state, ImportState::Settled);
+    }
+    let sessions = light_sessions(&fixture).await;
+    assert_eq!(sessions.len(), 1, "the four frames form one session");
+    assert_eq!(sessions[0].asset_ids.len(), 4);
+    light_flat(library).await
+}
+
+/// r11 review finding 1: the latest answer decides, so a pause between the
+/// two lights leaves the session as the Move with no pause does.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_pause_between_a_no_and_a_later_answer_changes_nothing() {
+    let whole = Box::pin(no_then_later_rejoining_one_session(false)).await;
+    assert_eq!(whole, PinState::Unresolved, "Later, the latest answer, decides");
+    let paused = Box::pin(no_then_later_rejoining_one_session(true)).await;
+    assert_eq!(paused, whole, "the pause changes nothing");
+}
+
+/// r11 review finding 2: a catalog an r10 process left stopped right after
+/// indexing an accepted flat, its answer still pending in the item detail
+/// (r10 kept no answers table), keeps that Accept: upgrade copies it in
+/// once and recovery applies it.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_answer_an_r10_run_left_pending_after_indexing_is_kept() {
+    // The step after indexing was recorded, from a run that never stops.
+    let (fixture, import) = started_with_accepted_flat(true).await;
+    let ran = fixture
+        .library
+        .run_import_checked(import, as_dyn(&fixture.trash()), regression_check(0))
+        .await
+        .unwrap();
+    assert_eq!(ran.state, ImportState::Settled);
+    let indexed = 1 + regression_steps().iter().position(|step| step == "indexed").unwrap();
+
+    let (fixture, import) = started_with_accepted_flat(true).await;
+    let shown = fixture.library.import_operation(import).await.unwrap();
+    let light = item(&shown, "ha_001.fits");
+    let (seq, choice) = (light.seq, light.calibration_choice.clone());
+    assert_eq!(choice.len(), 1, "the Accept");
+    stopped_run(&fixture, import, regression_check(indexed)).await;
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    // The catalog as r10 left it: no answers table; the answer in the
+    // item's detail, marked pending.
+    let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", catalog.display())).await.unwrap();
+    sqlx::raw_sql(
+        "DROP TRIGGER IF EXISTS import_answer_outcomes_never_changed; \
+         DROP TRIGGER IF EXISTS import_answer_outcomes_never_removed; \
+         DROP TRIGGER IF EXISTS import_answers_applied_never_changed; \
+         DROP TRIGGER IF EXISTS import_answers_applied_never_removed; \
+         DROP TRIGGER IF EXISTS import_answers_never_changed; \
+         DROP TRIGGER IF EXISTS import_answers_never_removed; \
+         DROP TABLE IF EXISTS import_answer_outcomes; \
+         DROP TABLE IF EXISTS import_answers_applied; \
+         DROP TABLE import_answers;",
+    )
+    .execute(&raw)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE import_items SET detail = json_set(detail, '$.calibrationChoice', json(?1), \
+         '$.answersPending', json('true')) WHERE op_id = ?2 AND seq = ?3",
+    )
+    .bind(serde_json::to_string(&choice).unwrap())
+    .bind(import.to_string())
+    .bind(i64::from(seq))
+    .execute(&raw)
+    .await
+    .unwrap();
+    let (state, indexed): (String, bool) = sqlx::query_as(
+        "SELECT o.state, json_extract(i.detail, '$.indexed') FROM import_operations o \
+         JOIN import_items i ON i.op_id = o.id WHERE o.id = ?1 AND i.seq = ?2",
+    )
+    .bind(import.to_string())
+    .bind(i64::from(seq))
+    .fetch_one(&raw)
+    .await
+    .unwrap();
+    assert_eq!((state.as_str(), indexed), ("running", true), "the r10 boundary");
+    raw.close().await;
+
+    let upgraded = Library::open(&catalog, None).await.unwrap();
+    for _ in 0..2 {
+        upgraded.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+    }
+    let settled = upgraded.import_operation(import).await.unwrap();
+    assert_eq!(settled.state, ImportState::Settled);
+    let flat = light_flat(&upgraded).await;
+    assert!(
+        matches!(flat, PinState::Pinned { origin: PinOrigin::Confirmed, .. }),
+        "the pending Accept stands: {flat:?}"
+    );
+    drop(upgraded);
+    for open in 0..2 {
+        let reopened = Library::open(&catalog, None).await.unwrap();
+        let record = reopened.catalog().import_record(import).await.unwrap();
+        assert_eq!(record.answers.len(), 1, "open {open}: copied in once");
+    }
+}
+
+/// Refuse every pinned calibration write in the catalog, as a write the
+/// catalog refuses for what it is.
+#[cfg(unix)]
+async fn refuse_pins(catalog: &Path) -> sqlx::SqlitePool {
+    let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", catalog.display())).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TRIGGER refuse_pinned_insert BEFORE INSERT ON session_calibration_kinds \
+         WHEN NEW.state = 'pinned' BEGIN SELECT RAISE(ABORT, 'refused'); END; \
+         CREATE TRIGGER refuse_pinned_update BEFORE UPDATE ON session_calibration_kinds \
+         WHEN NEW.state = 'pinned' BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .execute(&raw)
+    .await
+    .unwrap();
+    raw
+}
+
+/// r11 review finding 1, across imports: two started imports bring lights
+/// that rejoin one standing session, No in the older answer and Later in the
+/// newer. Whichever runs first, the latest answer decides.
+#[cfg(unix)]
+async fn two_started_imports_answering_one_session(newer_first: bool) -> PinState {
+    let fixture = Fixture::new().await;
+    let dusk = card_with(&fixture, "dusk", &[Pointed::at(0), Pointed::at(1)]);
+    let preview = preview_of(&fixture, &dusk).await;
+    fixture.run(&preview, ImportMode::Copy, &fixture.trash()).await;
+    let library = &fixture.library;
+    let mut started = Vec::new();
+    for (name, minute, choice) in
+        [("older", 10, ImportCalibrationChoice::No), ("newer", 12, ImportCalibrationChoice::Later)]
+    {
+        let card = card_with(&fixture, name, &[Pointed::at(minute)]);
+        let preview = preview_of(&fixture, &card).await;
+        let answered = library
+            .choose_import_calibration(
+                preview.id,
+                preview.revision,
+                preview.sessions[0].items[0],
+                InputKind::Flat,
+                Some(choice),
+                None,
+            )
+            .await
+            .unwrap();
+        let run = library.start_import(answered.id, answered.revision, ImportMode::Copy);
+        started.push(run.await.unwrap().id);
+    }
+    if newer_first {
+        started.reverse();
+    }
+    for import in started {
+        let ran = library.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+        assert_eq!(ran.state, ImportState::Settled, "a deferred answer holds nothing");
+    }
+    let sessions = light_sessions(&fixture).await;
+    assert_eq!(sessions.len(), 1, "the four frames form one session");
+    light_flat(library).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_order_two_started_imports_run_in_changes_nothing() {
+    let older_first = Box::pin(two_started_imports_answering_one_session(false)).await;
+    assert_eq!(older_first, PinState::Unresolved, "Later, the latest answer, decides");
+    assert_eq!(Box::pin(two_started_imports_answering_one_session(true)).await, older_first);
+}
+
+/// r11 review finding 3: a calibration write the catalog keeps refusing is
+/// a settled outcome: every file indexed, the import settles (LIB-FR-24,
+/// "Import never waits for calibration"), through any Retry.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_calibration_write_never_holds_the_import() {
+    let (fixture, import) = started_with_accepted_flat(true).await;
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let raw = refuse_pins(&catalog).await;
+    let ran = fixture.library.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+    assert!(ran.items.iter().all(|item| item.indexed || item.excluded), "every file is in");
+    let mut state = ran.state;
+    for _ in 0..3 {
+        if state != ImportState::Interrupted {
+            break;
+        }
+        state = fixture.library.run_import(import, as_dyn(&fixture.trash())).await.unwrap().state;
+    }
+    assert_eq!(state, ImportState::Settled, "the refusal does not hold the import");
+    assert!(
+        !matches!(light_flat(&fixture.library).await, PinState::Pinned { .. }),
+        "the premise: the write was refused"
+    );
+    raw.close().await;
+}
+
+/// r12 ruling 3: the refusal shows on its answer, recorded once; Retry of
+/// that answer alone, once the catalog takes the write, applies it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_answer_shows_on_it_and_its_retry_applies_it() {
+    let (fixture, import) = started_with_accepted_flat(true).await;
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let raw = refuse_pins(&catalog).await;
+    let ran = fixture.library.run_import(import, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(ran.state, ImportState::Settled);
+    let refusals = item(&ran, "ha_001.fits").answer_refusals.clone();
+    assert_eq!(refusals.len(), 1, "the refusal shows on its answer: {refusals:?}");
+    assert!(refusals[0].reason.contains("refused"), "{refusals:?}");
+    assert_eq!(refusals[0].kind, Some(InputKind::Flat));
+    assert_eq!(refusals[0].code, LibraryErrorCode::PersistenceFailure, "typed: {refusals:?}");
+    // Refused again: still one refusal, still settled.
+    let again = fixture.library.retry_import_answer(import, refusals[0].answer_seq).await.unwrap();
+    assert_eq!(item(&again, "ha_001.fits").answer_refusals, refusals);
+    assert_eq!(again.state, ImportState::Settled);
+    sqlx::raw_sql("DROP TRIGGER refuse_pinned_insert; DROP TRIGGER refuse_pinned_update;")
+        .execute(&raw)
+        .await
+        .unwrap();
+    raw.close().await;
+    let retried =
+        fixture.library.retry_import_answer(import, refusals[0].answer_seq).await.unwrap();
+    assert!(item(&retried, "ha_001.fits").answer_refusals.is_empty(), "applied now");
+    let flat = light_flat(&fixture.library).await;
+    assert!(
+        matches!(flat, PinState::Pinned { origin: PinOrigin::Confirmed, .. }),
+        "the Retry applies the answer: {flat:?}"
+    );
+    let statuses = fixture.library.import_answer_statuses(import).await.unwrap();
+    assert!(statuses.iter().all(|status| !status.outstanding()));
+}
+
+/// The refusal row shows a Retry: only on the answer still the target.
+#[cfg(unix)]
+fn offers_retry(refusal: &ImportAnswerRefusal) -> bool {
+    refusal.retry
+}
+
+// ── #2407 r13: one convergence rule. Every schedule ends at the target ──
+
+/// The answers a schedule pairs, older first.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum Pair {
+    NoLater,
+    NoAccept,
+    LaterAccept,
+}
+
+#[cfg(unix)]
+impl Pair {
+    const fn choices(self) -> [ImportCalibrationChoice; 2] {
+        match self {
+            Self::NoLater => [ImportCalibrationChoice::No, ImportCalibrationChoice::Later],
+            Self::NoAccept => [ImportCalibrationChoice::No, ImportCalibrationChoice::Accept],
+            Self::LaterAccept => [ImportCalibrationChoice::Later, ImportCalibrationChoice::Accept],
+        }
+    }
+}
+
+/// One step of a schedule. The catalog refuses every decision written to a
+/// session's kind (a pin or a No) until `Lift`.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RaceStep {
+    StartA,
+    StartB,
+    RunA,
+    RunB,
+    Lift,
+    Retry,
+}
+
+/// Every order of the six steps in which each import starts before it runs.
+#[cfg(unix)]
+fn schedules() -> Vec<Vec<RaceStep>> {
+    fn extend(prefix: &mut Vec<RaceStep>, left: &mut Vec<RaceStep>, out: &mut Vec<Vec<RaceStep>>) {
+        if left.is_empty() {
+            out.push(prefix.clone());
+            return;
+        }
+        for at in 0..left.len() {
+            let step = left[at];
+            let blocked = (step == RaceStep::RunA && !prefix.contains(&RaceStep::StartA))
+                || (step == RaceStep::RunB && !prefix.contains(&RaceStep::StartB));
+            if blocked {
+                continue;
+            }
+            left.remove(at);
+            prefix.push(step);
+            extend(prefix, left, out);
+            prefix.pop();
+            left.insert(at, step);
+        }
+    }
+    let mut out = Vec::new();
+    let mut left = vec![
+        RaceStep::StartA,
+        RaceStep::StartB,
+        RaceStep::RunA,
+        RaceStep::RunB,
+        RaceStep::Lift,
+        RaceStep::Retry,
+    ];
+    extend(&mut Vec::new(), &mut left, &mut out);
+    out
+}
+
+/// What a calibration answer, as the target, leaves the flat at, with
+/// library flat F1 suggested to the session.
+#[cfg(unix)]
+fn implied(choice: ImportCalibrationChoice, flat: &PinState) -> bool {
+    match choice {
+        ImportCalibrationChoice::No => {
+            matches!(flat, PinState::Declined { origin: DeclineOrigin::User })
+        }
+        ImportCalibrationChoice::Later => matches!(flat, PinState::Suggested { .. }),
+        ImportCalibrationChoice::Accept => matches!(
+            flat,
+            PinState::Pinned { origin: PinOrigin::Confirmed | PinOrigin::Reassigned, .. }
+        ),
+    }
+}
+
+/// Refuse every decision on a session's kind: a pin or a No.
+#[cfg(unix)]
+async fn refuse_decisions(catalog: &Path) -> sqlx::SqlitePool {
+    let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", catalog.display())).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TRIGGER refuse_decided_insert BEFORE INSERT ON session_calibration_kinds \
+         WHEN NEW.state IN ('pinned', 'declined') BEGIN SELECT RAISE(ABORT, 'refused'); END; \
+         CREATE TRIGGER refuse_decided_update BEFORE UPDATE ON session_calibration_kinds \
+         WHEN NEW.state IN ('pinned', 'declined') BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .execute(&raw)
+    .await
+    .unwrap();
+    raw
+}
+
+#[cfg(unix)]
+async fn lift_refusal(raw: &sqlx::SqlitePool) {
+    sqlx::raw_sql("DROP TRIGGER refuse_decided_insert; DROP TRIGGER refuse_decided_update;")
+        .execute(raw)
+        .await
+        .unwrap();
+}
+
+/// Retry each refusal shown with a Retry, on either import.
+#[cfg(unix)]
+async fn retry_shown(library: &Library, imports: &[Uuid]) {
+    for import in imports {
+        let shown = library.import_operation(*import).await.unwrap();
+        let seqs: BTreeSet<u64> = shown
+            .items
+            .iter()
+            .flat_map(|item| &item.answer_refusals)
+            .filter(|refusal| offers_retry(refusal))
+            .map(|refusal| refusal.answer_seq)
+            .collect();
+        for seq in seqs {
+            library.retry_import_answer(*import, seq).await.unwrap();
+        }
+    }
+}
+
+/// Library flat F1, then A's and B's previews each with one light of one
+/// night, answered in that order (A the older seq), neither started. Also
+/// returns F1 as an input.
+#[cfg(unix)]
+async fn answer_both(pair: Pair) -> (Fixture, Vec<ImportOperation>, Option<InputRef>) {
+    let fixture = Fixture::new().await;
+    flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+    index_captures(&fixture).await;
+    let library = Arc::clone(&fixture.library);
+    let mut answered = Vec::new();
+    let mut f1 = None;
+    for (name, start, choice) in [
+        ("a", "2026-04-12T22:00:00", pair.choices()[0]),
+        ("b", "2026-04-12T22:10:00", pair.choices()[1]),
+    ] {
+        let card = fixture.temp.path().join("share").join(name);
+        light(&card.join(format!("ha_{name}.fits")), Some("NGC7000"), "Ha", start);
+        let preview = preview_of(&fixture, &card).await;
+        let session = &preview.sessions[0];
+        let shown = suggested_flat(session);
+        if let Some(id) = shown.input_id {
+            f1 = library.catalog().current_input(id).await.unwrap();
+        }
+        let shown = (choice == ImportCalibrationChoice::Accept).then_some(shown);
+        let answer = library
+            .choose_import_calibration(
+                preview.id,
+                preview.revision,
+                session.items[0],
+                InputKind::Flat,
+                Some(choice),
+                shown.as_ref(),
+            )
+            .await
+            .unwrap();
+        answered.push(answer);
+    }
+    (fixture, answered, f1)
+}
+
+/// Start or run A or B; any other step is the caller's.
+#[cfg(unix)]
+async fn take_step(
+    fixture: &Fixture,
+    answered: &[ImportOperation],
+    ids: &mut [Uuid; 2],
+    step: RaceStep,
+) -> Result<(), String> {
+    let library = &fixture.library;
+    match step {
+        RaceStep::StartA | RaceStep::StartB => {
+            let at = usize::from(step == RaceStep::StartB);
+            let preview = &answered[at];
+            let started =
+                library.start_import(preview.id, preview.revision, ImportMode::Copy).await;
+            ids[at] = started.map_err(|error| format!("{step:?}: {error}"))?.id;
+        }
+        RaceStep::RunA | RaceStep::RunB => {
+            let at = usize::from(step == RaceStep::RunB);
+            let ran = library.run_import(ids[at], as_dyn(&fixture.trash())).await;
+            let state = ran.map_err(|error| format!("{step:?}: {error}"))?.state;
+            if state != ImportState::Settled {
+                return Err(format!("{step:?} left the import {state:?}"));
+            }
+        }
+        RaceStep::Lift | RaceStep::Retry => {}
+    }
+    Ok(())
+}
+
+/// Two imports each bring one light of one night, so both form one
+/// session; library flat F1 is suggested to it. A answers first (the older
+/// seq), B second, both before either starts. Runs `schedule`, then checks
+/// the flat against B's answer, the target: at its end (unless B's write is
+/// still refused) and once a closing lift and Retry are done.
+#[cfg(unix)]
+async fn run_schedule(pair: Pair, schedule: Vec<RaceStep>) -> Result<(), String> {
+    let (fixture, answered, _) = Box::pin(answer_both(pair)).await;
+    let library = Arc::clone(&fixture.library);
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let raw = refuse_decisions(&catalog).await;
+    let mut lifted = false;
+    let mut ids = [answered[0].id, answered[1].id];
+    for step in &schedule {
+        match step {
+            RaceStep::Lift => {
+                lift_refusal(&raw).await;
+                lifted = true;
+            }
+            RaceStep::Retry => retry_shown(&library, &ids).await,
+            _ => Box::pin(take_step(&fixture, &answered, &mut ids, *step)).await?,
+        }
+    }
+    let sessions = light_sessions(&fixture).await;
+    if sessions.len() != 1 || sessions[0].asset_ids.len() != 2 {
+        return Err(format!("the premise: one session of both lights: {}", sessions.len()));
+    }
+    let target = pair.choices()[1];
+    let flat_now = light_flat(&library).await;
+    let shown = library.import_operation(ids[1]).await.unwrap();
+    let held = shown.items.iter().flat_map(|item| &item.answer_refusals).any(offers_retry);
+    if !held && !implied(target, &flat_now) {
+        return Err(format!("{target:?} is the target, the flat reads {flat_now:?}"));
+    }
+    // A Later leaves the kind as it was, so only a No or an Accept older
+    // than the refused target can be seen to decide in its place.
+    let older = pair.choices()[0];
+    let decides = older != ImportCalibrationChoice::Later;
+    if held && decides && implied(older, &flat_now) && !implied(target, &flat_now) {
+        return Err(format!("the older answer decided while the target is refused: {flat_now:?}"));
+    }
+    if !lifted {
+        lift_refusal(&raw).await;
+    }
+    raw.close().await;
+    retry_shown(&library, &ids).await;
+    let flat_now = light_flat(&library).await;
+    if !implied(target, &flat_now) {
+        return Err(format!("closed: {target:?} is the target, the flat reads {flat_now:?}"));
+    }
+    // Only the target's refusal can ever be retried.
+    for import in &ids[..1] {
+        let shown = library.import_operation(*import).await.unwrap();
+        if shown.items.iter().flat_map(|item| &item.answer_refusals).any(offers_retry) {
+            return Err("the older answer offers a Retry".to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// #2407 r13 proof: every order of start A, start B, run A, run B, lift the
+/// refusal and Retry, for (No, Later), (No, Accept) and (Later, Accept),
+/// ends at the newer answer, the target.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn every_schedule_of_two_answers_ends_at_the_newer_one() {
+    let mut runs = tokio::task::JoinSet::new();
+    let gate = Arc::new(tokio::sync::Semaphore::new(8));
+    let mut count = 0;
+    for pair in [Pair::NoLater, Pair::NoAccept, Pair::LaterAccept] {
+        for schedule in schedules() {
+            count += 1;
+            let gate = Arc::clone(&gate);
+            runs.spawn(async move {
+                let _permit = gate.acquire_owned().await.unwrap();
+                let shown = format!("{pair:?} {schedule:?}");
+                (shown, Box::pin(run_schedule(pair, schedule)).await)
+            });
+        }
+    }
+    assert_eq!(count, 3 * 180, "every schedule of the six steps");
+    let mut failed = Vec::new();
+    while let Some(done) = runs.join_next().await {
+        let (shown, result) = done.unwrap();
+        if let Err(why) = result {
+            failed.push(format!("{shown}: {why}"));
+        }
+    }
+    failed.sort();
+    assert!(failed.is_empty(), "{} of {count} schedules:\n{}", failed.len(), failed.join("\n"));
+}
+
+// ── Astra's r12 probes (review-2407-r12.md), as schedules ──
+
+/// r12 finding 1: an older No never overrides a newer refused Accept.
+#[cfg(unix)]
+#[tokio::test]
+async fn astra_r12_an_older_no_never_overrides_a_newer_refused_accept() {
+    use RaceStep::{Lift, Retry, RunA, RunB, StartA, StartB};
+    let ran = Box::pin(run_schedule(Pair::NoAccept, vec![StartA, StartB, RunB, RunA, Lift, Retry]));
+    ran.await.unwrap();
+}
+
+/// r12 finding 2: once both finish, the later answer decides, whenever
+/// either import started.
+#[cfg(unix)]
+#[tokio::test]
+async fn astra_r12_start_timing_never_decides_no_versus_later() {
+    use RaceStep::{Lift, Retry, RunA, RunB, StartA, StartB};
+    for schedule in [
+        vec![Lift, StartA, StartB, RunA, RunB, Retry],
+        vec![Lift, StartA, RunA, StartB, RunB, Retry],
+    ] {
+        Box::pin(run_schedule(Pair::NoLater, schedule)).await.unwrap();
+    }
+}
+
+/// r12 finding 3: a refusal a later answer outranks offers no Retry.
+#[cfg(unix)]
+#[tokio::test]
+async fn astra_r12_an_outranked_refusal_offers_no_retry() {
+    use RaceStep::{Lift, Retry, RunA, RunB, StartA, StartB};
+    let ran = Box::pin(run_schedule(Pair::NoLater, vec![StartA, RunA, StartB, RunB, Lift, Retry]));
+    ran.await.unwrap();
+}
+
+// ── #2407 r13: a user's decision is in the one sequence space ──
+
+/// The decision the user makes on the flat in a decided schedule, and what
+/// the flat reads once it is the target.
+#[cfg(unix)]
+async fn user_decides(library: &Library, pair: Pair, f1: Option<InputRef>) -> Result<(), String> {
+    let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+    let session = sessions.first().ok_or("a light session")?.session.id;
+    let status =
+        library.catalog().session_calibration(session, InventoryProbe::default()).await.unwrap();
+    let generation = status.calibration.generation;
+    let done = match (pair, f1) {
+        (Pair::NoLater, Some(input)) => library
+            .reassign_calibration(session, InputKind::Flat, input, generation, None)
+            .await
+            .map(drop),
+        _ => library
+            .catalog()
+            .decline_calibration(&[(session, generation)], InputKind::Flat)
+            .await
+            .map(drop),
+    };
+    done.map_err(|error| format!("Decide: {error}"))
+}
+
+#[cfg(unix)]
+fn user_implied(pair: Pair, flat: &PinState) -> bool {
+    match pair {
+        Pair::NoLater => matches!(flat, PinState::Pinned { origin: PinOrigin::Reassigned, .. }),
+        Pair::NoAccept | Pair::LaterAccept => {
+            matches!(flat, PinState::Declined { origin: DeclineOrigin::User })
+        }
+    }
+}
+
+/// Two answered imports and the user's own decision on the session, made
+/// once either import has run: the decision is the newest entry, so every
+/// order of the steps ends at it.
+#[cfg(unix)]
+async fn run_decided(pair: Pair, schedule: Vec<RaceStep>) -> Result<(), String> {
+    let (fixture, answered, f1) = Box::pin(answer_both(pair)).await;
+    let library = Arc::clone(&fixture.library);
+    let mut ids = [answered[0].id, answered[1].id];
+    for step in &schedule {
+        match step {
+            // `Retry` stands for the user's decision here.
+            RaceStep::Retry => user_decides(&library, pair, f1).await?,
+            _ => Box::pin(take_step(&fixture, &answered, &mut ids, *step)).await?,
+        }
+    }
+    let flat_now = light_flat(&library).await;
+    if !user_implied(pair, &flat_now) {
+        return Err(format!("the user's decision is the target, the flat reads {flat_now:?}"));
+    }
+    Ok(())
+}
+
+/// #2407 r13 proof, rule 2: a user's decision newer than both answers ends
+/// every order of start A, start B, run A, run B and the decision (made once
+/// a run has formed the session), for each pair of answers.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_newer_user_decision_ends_every_schedule() {
+    let orders: Vec<Vec<RaceStep>> = schedules()
+        .into_iter()
+        .filter(|order| order[0] == RaceStep::Lift)
+        .map(|order| order.into_iter().filter(|step| *step != RaceStep::Lift).collect::<Vec<_>>())
+        .filter(|order| {
+            let decided = order.iter().position(|step| *step == RaceStep::Retry).unwrap();
+            order[..decided].iter().any(|step| matches!(step, RaceStep::RunA | RaceStep::RunB))
+        })
+        .collect();
+    let mut runs = tokio::task::JoinSet::new();
+    // Each run holds a catalog and its files open: a few at a time.
+    let gate = Arc::new(tokio::sync::Semaphore::new(4));
+    let mut count = 0;
+    for pair in [Pair::NoLater, Pair::NoAccept, Pair::LaterAccept] {
+        for order in &orders {
+            count += 1;
+            let order = order.clone();
+            let gate = Arc::clone(&gate);
+            runs.spawn(async move {
+                let _permit = gate.acquire_owned().await.unwrap();
+                let shown = format!("{pair:?} {order:?}");
+                (shown, Box::pin(run_decided(pair, order)).await)
+            });
+        }
+    }
+    let mut failed = Vec::new();
+    while let Some(done) = runs.join_next().await {
+        let (shown, result) = done.unwrap();
+        if let Err(why) = result {
+            failed.push(format!("{shown}: {why}"));
+        }
+    }
+    failed.sort();
+    assert!(failed.is_empty(), "{} of {count} schedules:\n{}", failed.len(), failed.join("\n"));
+}
+
+/// #2407 r13 proof, rule 2 the other way: an answer given after the user's
+/// decision outranks it, whatever it asks.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_newer_answer_outranks_an_older_user_decision() {
+    for choice in [
+        ImportCalibrationChoice::No,
+        ImportCalibrationChoice::Later,
+        ImportCalibrationChoice::Accept,
+    ] {
+        let fixture = Fixture::new().await;
+        flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+        index_captures(&fixture).await;
+        let library = Arc::clone(&fixture.library);
+        let trash = fixture.trash();
+        // A first import forms the session; the user then reassigns its
+        // flat (for a later No) or declines it (for a Later or an Accept).
+        let card = fixture.temp.path().join("share").join("a");
+        light(&card.join("ha_a.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+        let preview = preview_of(&fixture, &card).await;
+        let f1 = suggested_flat(&preview.sessions[0]).input_id.unwrap();
+        let f1 = library.catalog().current_input(f1).await.unwrap();
+        let started = library.start_import(preview.id, preview.revision, ImportMode::Copy).await;
+        library.run_import(started.unwrap().id, as_dyn(&trash)).await.unwrap();
+        let pair =
+            if choice == ImportCalibrationChoice::No { Pair::NoLater } else { Pair::NoAccept };
+        user_decides(&library, pair, f1).await.unwrap();
+        // Then an answer in a second import's review, given after it.
+        let card = fixture.temp.path().join("share").join("b");
+        light(&card.join("ha_b.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:10:00");
+        let preview = preview_of(&fixture, &card).await;
+        let session = &preview.sessions[0];
+        let shown = (choice == ImportCalibrationChoice::Accept).then(|| suggested_flat(session));
+        let answered = library
+            .choose_import_calibration(
+                preview.id,
+                preview.revision,
+                session.items[0],
+                InputKind::Flat,
+                Some(choice),
+                shown.as_ref(),
+            )
+            .await
+            .unwrap();
+        let started = library.start_import(answered.id, answered.revision, ImportMode::Copy).await;
+        let ran = library.run_import(started.unwrap().id, as_dyn(&trash)).await.unwrap();
+        assert_eq!(ran.state, ImportState::Settled, "{choice:?}");
+        let flat_now = light_flat(&library).await;
+        let ends = match choice {
+            ImportCalibrationChoice::No => {
+                matches!(flat_now, PinState::Declined { origin: DeclineOrigin::User })
+            }
+            ImportCalibrationChoice::Later => !matches!(
+                flat_now,
+                PinState::Declined { .. } | PinState::Pinned { origin: PinOrigin::Reassigned, .. }
+            ),
+            ImportCalibrationChoice::Accept => matches!(flat_now, PinState::Pinned { .. }),
+        };
+        assert!(ends, "{choice:?} after the user's decision: the flat reads {flat_now:?}");
+    }
+}
+
+/// #2407 r2 merge with #2404, the guard's one loosening: an answer reaches a
+/// library session its lights rejoined only while this import holds it. The
+/// second import's No on the session its light rejoined, replayed once the
+/// import no longer holds it, is refused and left unapplied on its item;
+/// the session's flat is not written.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_answer_on_a_rejoined_session_this_import_does_not_hold_is_refused() {
+    use platevault_core::import::AnswerState;
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let trash = fixture.trash();
+    // A first import forms the session, with no answer.
+    let card = fixture.temp.path().join("share").join("a");
+    light(&card.join("ha_a.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = preview_of(&fixture, &card).await;
+    let started = library.start_import(preview.id, preview.revision, ImportMode::Copy).await;
+    library.run_import(started.unwrap().id, as_dyn(&trash)).await.unwrap();
+    // A second import's light rejoins it, with No flats.
+    let card = fixture.temp.path().join("share").join("b");
+    light(&card.join("ha_b.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:10:00");
+    let preview = preview_of(&fixture, &card).await;
+    let no = Some(ImportCalibrationChoice::No);
+    let seq = preview.sessions[0].items[0];
+    let answered = library
+        .choose_import_calibration(preview.id, preview.revision, seq, InputKind::Flat, no, None)
+        .await
+        .unwrap();
+    let started = library.start_import(answered.id, answered.revision, ImportMode::Copy).await;
+    let done = library.run_import(started.unwrap().id, as_dyn(&trash)).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    let (session_id, applied) = session_flat(&fixture).await;
+    assert!(
+        matches!(applied.flat, PinState::Declined { .. }),
+        "premise: held while it ran, the No reached the rejoined session: {:?}",
+        applied.flat
+    );
+
+    // The No not applied yet, the import Interrupted and holding nothing.
+    let mut conn = raw_catalog(&fixture).await;
+    let id = done.id.to_string();
+    sqlx::query(
+        "UPDATE session_calibration_kinds SET state = 'unresolved', input_session_id = NULL, \
+         input_master_id = NULL, input_revision = NULL, pin = '{\"state\":\"unresolved\"}' \
+         WHERE session_id = ?1 AND kind = 'flat'",
+    )
+    .bind(session_id.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query("DROP TRIGGER import_answer_outcomes_never_removed")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query(
+        "DELETE FROM import_answer_outcomes WHERE answer_seq IN \
+         (SELECT seq FROM import_answers WHERE op_id = ?1)",
+    )
+    .bind(&id)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM session_holds WHERE op_id = ?1")
+        .bind(&id)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE import_operations SET state = 'interrupted', settled_at = NULL WHERE id = ?1",
+    )
+    .bind(&id)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::Connection::close(conn).await.unwrap();
+
+    let reopened = Library::open(&fixture.temp.path().join("catalog.sqlite"), None).await.unwrap();
+    let (_, now) = session_flat(&fixture).await;
+    assert!(matches!(now.flat, PinState::Unresolved), "not written: {:?}", now.flat);
+    let statuses = reopened.import_answer_statuses(done.id).await.unwrap();
+    let states: Vec<AnswerState> =
+        statuses.iter().flat_map(|status| status.sessions.iter().map(|s| s.state)).collect();
+    assert_eq!(states, [AnswerState::Refused], "{statuses:?}");
+    assert_eq!(
+        unapplied(&fixture, done.id, "ha_b.fits").await,
+        [ImportDecisionKind::Calibration { input: InputKind::Flat }]
+    );
+}
+
+/// #2407 r2 merge with #2404, ruling C: the user's Retry of a settled
+/// import's refused answer reaches the session its light rejoined, but never
+/// while another job holds it. B's Accept is refused, both imports settle,
+/// the refusal lifts; with another job holding the session the Retry is
+/// refused again and the flat is not written; once that hold is gone the
+/// same Retry applies.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_retry_on_a_rejoined_session_another_job_holds_is_refused() {
+    use RaceStep::{RunA, RunB, StartA, StartB};
+    let (fixture, answered, _) = Box::pin(answer_both(Pair::NoAccept)).await;
+    let library = Arc::clone(&fixture.library);
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let raw = refuse_decisions(&catalog).await;
+    let mut ids = [answered[0].id, answered[1].id];
+    for step in [StartA, RunA, StartB, RunB] {
+        Box::pin(take_step(&fixture, &answered, &mut ids, step)).await.unwrap();
+    }
+    lift_refusal(&raw).await;
+    let refused = |library: Arc<Library>, id: Uuid| async move {
+        let shown = library.import_operation(id).await.unwrap();
+        shown.items.iter().flat_map(|item| &item.answer_refusals).any(offers_retry)
+    };
+    assert!(refused(Arc::clone(&library), ids[1]).await, "premise: B's Accept is refused");
+    let sessions = light_sessions(&fixture).await;
+    assert_eq!(sessions.len(), 1, "premise: B's light rejoined A's session");
+    let session = sessions[0].id.to_string();
+
+    // Another job holds the session.
+    sqlx::query("INSERT INTO session_holds (session_id, op_id) VALUES (?1, ?2)")
+        .bind(&session)
+        .bind(ids[0].to_string())
+        .execute(&raw)
+        .await
+        .unwrap();
+    retry_shown(&library, &ids[1..]).await;
+    let flat_now = light_flat(&library).await;
+    assert!(!matches!(flat_now, PinState::Pinned { .. }), "not written: {flat_now:?}");
+    assert!(refused(Arc::clone(&library), ids[1]).await, "still refused, Retry offered");
+
+    // Control: the hold gone, the same Retry applies.
+    sqlx::query("DELETE FROM session_holds WHERE session_id = ?1")
+        .bind(&session)
+        .execute(&raw)
+        .await
+        .unwrap();
+    raw.close().await;
+    retry_shown(&library, &ids[1..]).await;
+    let flat_now = light_flat(&library).await;
+    assert!(matches!(flat_now, PinState::Pinned { .. }), "applied: {flat_now:?}");
+}
+
+/// #2407 r2 merge with #2404, ruling G: an answer reaches a session its
+/// lights rejoined only when every other member is a frame another import
+/// indexed. A session a scan formed is refused, fail closed: the import's No
+/// leaves its flat as it was and is recorded unapplied on the item.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_answer_on_a_rejoined_scan_formed_session_is_refused() {
+    use platevault_core::import::AnswerState;
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    light(&fixture.captures.join("ha_scan.fits"), Some("NGC7000"), "Ha", "2026-04-12T21:50:00");
+    index_captures(&fixture).await;
+    assert_eq!(light_sessions(&fixture).await.len(), 1, "premise: a scan formed the session");
+    let card = fixture.temp.path().join("share").join("b");
+    light(&card.join("ha_b.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:10:00");
+    let preview = preview_of(&fixture, &card).await;
+    let no = Some(ImportCalibrationChoice::No);
+    let seq = preview.sessions[0].items[0];
+    let answered = library
+        .choose_import_calibration(preview.id, preview.revision, seq, InputKind::Flat, no, None)
+        .await
+        .unwrap();
+    let started = library.start_import(answered.id, answered.revision, ImportMode::Copy).await;
+    let done = library.run_import(started.unwrap().id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    let sessions = light_sessions(&fixture).await;
+    assert_eq!(sessions.len(), 1, "premise: the light rejoined the scan's session");
+    let (_, now) = session_flat(&fixture).await;
+    assert!(!matches!(now.flat, PinState::Declined { .. }), "not written: {:?}", now.flat);
+    let statuses = library.import_answer_statuses(done.id).await.unwrap();
+    let states: Vec<AnswerState> =
+        statuses.iter().flat_map(|status| status.sessions.iter().map(|s| s.state)).collect();
+    assert_eq!(states, [AnswerState::Refused], "{statuses:?}");
+    assert_eq!(
+        unapplied(&fixture, done.id, "ha_b.fits").await,
+        [ImportDecisionKind::Calibration { input: InputKind::Flat }]
+    );
 }

@@ -77,7 +77,7 @@ fi
 # (`platevault_core::testing::volumes`), so it may sit only on a
 # `[dev-dependencies]` edge. `-e normal,build,features` leaves dev edges out;
 # the default `-e features` above lists them and would flag the dev-only use.
-TEST_FEATURES='test-volumes|test-volume-uuid'
+TEST_FEATURES='test-volumes'
 RELEASE_TREE=$(cargo tree -p desktop_shell -e normal,build,features -f '{p} {f}' 2>&1) || {
   fail "cargo tree could not resolve the desktop_shell release feature graph"
   RELEASE_TREE=""

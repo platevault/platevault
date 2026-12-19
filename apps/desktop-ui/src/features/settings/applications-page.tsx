@@ -167,7 +167,12 @@ export function ApplicationsPage() {
   const edited = editing?.kind === "edit" ? profiles.data?.find((p) => p.id === editing.id) : undefined
   const rowActions = (p: Profile): MenuItem[] => [{ id: "edit-profile", label: m.settings_edit(), opensDialog: true, run: () => setEditing({ kind: "edit", id: p.id }) }]
   // No Add until a list read has confirmed the application is not already a profile.
-  const detectedActions = (d: Detection): MenuItem[] => (d.profile || profiles.data === undefined ? [] : [{ id: "add-detected", label: m.apps_add(), opensDialog: true, run: () => setEditing({ kind: "new", seed: d.app }) }])
+  // A detected application a profile already uses offers that profile's own Edit (its launch arguments), never a second Add.
+  const detectedActions = (d: Detection): MenuItem[] => {
+    const profile = d.profile
+    if (profile) return [{ id: "edit-detected", label: m.settings_edit(), opensDialog: true, run: () => setEditing({ kind: "edit", id: profile.id }) }]
+    return profiles.data === undefined ? [] : [{ id: "add-detected", label: m.apps_add(), opensDialog: true, run: () => setEditing({ kind: "new", seed: d.app }) }]
+  }
   return (
     <SettingsPage title={m.settings_applications()}>
       <ListRead query={profiles} title={m.apps_list_title()}>
