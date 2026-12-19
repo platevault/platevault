@@ -17,7 +17,7 @@ import { useParams, useSearch } from "@tanstack/react-router"
 import { useQuery } from "@tanstack/react-query"
 import { Layers, ListChecks, PencilLine } from "lucide-react"
 import { type ReactNode, useState } from "react"
-import { type Asset_Serialize, failureOf, library, type LibrarySession_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
+import { type ApplicableQuality, type Asset_Serialize, failureOf, library, type LibrarySession_Serialize, type SessionAdmission_Serialize, type SessionMember } from "@/api/ipc"
 import type { SessionIntakeProps } from "@/app/shell-contract"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -173,7 +173,7 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
           },
           { id: "notes", title: m.newproject_notes(), content: summary.session.notes ?? "–" },
           { id: "calibration", title: m.nav_calibration(), flush: true, content: <SessionCalibration session={session} admission={admission} label={label} /> },
-          { id: "frames", title: m.sessions_column_frames(), count: assets.length, flush: true, content: <FramesTable assets={assets} /> },
+          { id: "frames", title: m.sessions_column_frames(), count: assets.length, flush: true, content: <FramesTable assets={assets} members={session.detail.members} /> },
         ]}
       />
       {editing ? <EditSessionDialog session={session} onClose={() => setEditing(false)} /> : null}
@@ -185,13 +185,40 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
 
 const QUALITY: Record<Asset_Serialize["quality"], "unreviewed" | "usable" | "unusable"> = { unreviewed: "unreviewed", usable: "usable", unusable: "unusable" }
 
-function FramesTable({ assets }: { assets: Asset_Serialize[] }) {
+type FrameQuality = { value: "unreviewed" | "usable" | "unusable" | "changed-content" | "verification-pending"; previous: Asset_Serialize["quality"] | null }
+
+/** The frame's applicable quality from its own copy (Asset::applicable_quality): a decision whose bytes changed or whose rehash is unfinished reads so, with the decision it held. */
+function frameQuality(asset: Asset_Serialize, applicable: ApplicableQuality | undefined): FrameQuality {
+  if (typeof applicable === "object" && applicable !== null) {
+    if (applicable.changed_content) return { value: "changed-content", previous: applicable.changed_content.previous }
+    if (applicable.verification_pending) return { value: "verification-pending", previous: applicable.verification_pending.previous }
+  }
+  return { value: QUALITY[asset.quality], previous: null }
+}
+
+function FramesTable({ assets, members }: { assets: Asset_Serialize[]; members: SessionMember[] }) {
   const m = useMessages()
+  const applicable = new Map<string, ApplicableQuality>()
+  for (const member of members) for (const [id, quality] of Object.entries(member.copyQualities)) applicable.set(id, quality)
+  const qualityWord = (q: Asset_Serialize["quality"]) => (q === "usable" ? m.status_usable() : q === "unusable" ? m.status_unusable() : m.status_unreviewed())
+  const frameWord = (v: FrameQuality["value"]) => (v === "changed-content" ? m.status_changed_content() : v === "verification-pending" ? m.status_verification_pending() : qualityWord(v))
   const columns: Column<Asset_Serialize>[] = [
     { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (a) => pathText(a.relativePath), cell: (a) => nameText(a.relativePath) },
     { id: "filter", header: m.run_field_filter(), sortValue: (a) => a.effective.filter, cell: (a) => a.effective.filter ?? "–" },
     { id: "exposure", header: m.session_column_exposure(), align: "right", sortValue: (a) => a.effective.exposureSeconds, cell: (a) => (a.effective.exposureSeconds !== null ? formatExposure(a.effective.exposureSeconds) : "–") },
-    { id: "quality", header: m.session_column_quality(), sortValue: (a) => a.quality, cell: (a) => <StatusBadge kind="quality" value={QUALITY[a.quality]} /> },
+    {
+      id: "quality",
+      header: m.session_column_quality(),
+      sortValue: (a) => frameQuality(a, applicable.get(a.id)).value,
+      cell: (a) => {
+        const q = frameQuality(a, applicable.get(a.id))
+        // LIB-FR-09: a frame that is not readable now shows its decision as last observed.
+        const label = a.availability === "available" ? undefined : m.session_quality_last_observed({ quality: frameWord(q.value) })
+        return <StatusBadge kind="quality" value={q.value} label={label} tip={q.previous ? m.session_quality_was({ quality: qualityWord(q.previous) }) : undefined} />
+      },
+    },
+    { id: "last-observed", header: m.sessions_trashed_observed(), sortValue: (a) => a.lastObservedAt, cell: (a) => (a.lastObservedAt ? formatDateTime(a.lastObservedAt) : "–") },
+    { id: "last-verified", header: m.session_column_last_verified(), sortValue: (a) => a.lastVerifiedAt ?? null, cell: (a) => (a.lastVerifiedAt ? formatDateTime(a.lastVerifiedAt) : "–") },
     {
       id: "availability",
       header: m.session_column_availability(),
