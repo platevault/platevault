@@ -30,7 +30,7 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { EyeOff, SlidersHorizontal } from "lucide-react"
-import { type ActionResult, type CalibrationInputSummary_Serialize, type InputKind, type InputRef, library, type MatchOffer_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
+import { type ActionResult, type CalibrationInputSummary_Serialize, type ErrorResponse, type InputKind, type InputRef, library, type MatchOffer_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column } from "@/components/app/contracts"
@@ -50,6 +50,14 @@ import { admissionQuery, allHiddenMastersQuery, allMastersQuery, allSessionsQuer
 import { goneOffer, inputKey, offerChoices } from "./session-calibration"
 
 type Master = CalibrationInputSummary_Serialize
+
+/** What the Hide dialog's fresh read found that it had not shown: reviewed in the dialog, then confirmed again. */
+const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
+
+/** The sessions pinned on, and the Projects using, a master across its versions, by key for comparison and by name for the dialog. */
+function holdersOf(use: { sessions: string[]; projects: { projectId: string; name: string }[] }, labels: Map<string, string>): Map<string, string> {
+  return new Map([...use.sessions.map((id) => [`session:${id}`, labels.get(id) ?? id] as const), ...use.projects.map((p) => [`project:${p.projectId}`, p.name] as const)])
+}
 
 /** The master's file name; the id stands in while the library records no origin. */
 function masterName(master: Master): string {
@@ -96,20 +104,28 @@ export function CalibrationPage() {
     setRefusal(null)
     void navigate({ to: "/calibration", search: id ? { master: id } : {}, replace: true })
   }
-  const hide = (master: Master): Action => ({
-    id: "hide-master",
-    label: m.calibration_hide_master(),
-    // Hide waits for the backend's usage of every version, so the confirmation names every session it releases.
-    unavailable: usage.ready ? undefined : { action: m.calibration_hide_master(), reason: usage.error ? readError(m, usage.error) : m.common_loading(), blockers: [] },
-    confirm: { title: m.calibration_hide_master_title({ name: masterName(master) }), summary: usage.pinned.length ? usage.pinned.join(", ") : undefined, confirm: { label: m.calibration_hide_master() } },
-    run: async () => {
-      // The dialog keeps this action from when it opened, so Confirm and Retry read the usage again and write only on a read that succeeded: a failed read rejects, the dialog shows the error, and nothing is written.
-      await client.fetchQuery({ ...libraryQuery("calibrationMasterUse", masterId(master)), staleTime: 0 })
-      const result = await settle(() => library.calibrationHideMaster(masterId(master)))
-      setRefusal(!result.ok && result.failure.source === "library" ? (result.failure.error.masterRefusal?.projects.join(", ") ?? null) : null)
-      return result
-    },
-  })
+  const hide = (master: Master): Action => {
+    // What this dialog shows, kept from when it opened and replaced by each fresh read; the sessions and Projects the user has seen.
+    const shown = { current: usage.holders }
+    return {
+      id: "hide-master",
+      label: m.calibration_hide_master(),
+      // Hide waits for the backend's usage of every version, so the confirmation names every session it releases.
+      unavailable: usage.ready ? undefined : { action: m.calibration_hide_master(), reason: usage.error ? readError(m, usage.error) : m.common_loading(), blockers: [] },
+      confirm: { title: m.calibration_hide_master_title({ name: masterName(master) }), summary: () => (shown.current.size ? [...shown.current.values()].join(", ") : undefined), confirm: { label: m.calibration_hide_master() } },
+      run: async () => {
+        // The dialog keeps this action from when it opened, so Confirm and Retry read the usage again. A failed read rejects and writes nothing. A holder the dialog did not show is added to the dialog and nothing is written until the next Confirm.
+        const [fresh, sessions] = await Promise.all([client.fetchQuery({ ...libraryQuery("calibrationMasterUse", masterId(master)), staleTime: 0 }), client.fetchQuery({ ...allSessionsQuery(null), staleTime: 0 })])
+        const held = holdersOf(fresh, new Map(sessions.map((s) => [s.session.id, sessionLabel(m, s.session)])))
+        const unseen = [...held.keys()].some((key) => !shown.current.has(key))
+        shown.current = held
+        if (unseen) return { ok: false, failure: { source: "library", command: "calibrationMasterUse", error: CHANGED_ELSEWHERE } }
+        const result = await settle(() => library.calibrationHideMaster(masterId(master)))
+        setRefusal(!result.ok && result.failure.source === "library" ? (result.failure.error.masterRefusal?.projects.join(", ") ?? null) : null)
+        return result
+      },
+    }
+  }
   const restore = (row: Master): Action => ({ id: `restore-${masterId(row)}`, label: m.verb_restore(), run: () => settle(() => library.calibrationRestoreMaster(masterId(row))) })
   const notice: PageNotice | null = refusal ? { tone: "warning", title: m.calibration_hide_refused({ projects: refusal }) } : usage.error ? { tone: "warning", title: readError(m, usage.error) } : null
   const columns: Column<Master>[] = [
@@ -195,8 +211,8 @@ function useMasterUsage(master: Master | undefined) {
   const labels = new Map(rows.map((row) => [row.id, row.label]))
   // Hide is offered once both reads settled and neither is being read again, so its confirmation never shows a partial or older answer.
   const ready = use.isSuccess && !use.isFetching && sessions.isSuccess
-  const pinned = ready ? use.data.sessions.map((id) => labels.get(id) ?? id) : []
-  return { sessions, error: use.error ?? sessions.error, ready, pinned, rows, pinOf, usesThis, usedBy: rows.filter(usesThis) }
+  const pinned = ready ? holdersOf(use.data, labels) : new Map<string, string>()
+  return { sessions, error: use.error ?? sessions.error, ready, holders: pinned, rows, pinOf, usesThis, usedBy: rows.filter(usesThis) }
 }
 type MasterUsage = ReturnType<typeof useMasterUsage>
 

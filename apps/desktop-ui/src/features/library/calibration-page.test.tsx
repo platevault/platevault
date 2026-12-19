@@ -361,6 +361,23 @@ describe("Calibration masters", () => {
     expect(calls).toHaveLength(1)
   })
 
+  // r3: a fresh read that holds a session the dialog did not show writes nothing, shows it, and needs another Confirm.
+  it("shows a session pinned after the dialog opened and writes only on the next Confirm", async () => {
+    const calls: Record<string, unknown>[] = []
+    const world = { pinned: false }
+    open(calls, { use: () => ({ projects: [], sessions: world.pinned ? [SESSION] : [] }) })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    await userEvent.click(await within(panel).findByRole("button", { name: `${m.calibration_hide_master()}…` }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(within(dialog).queryByText(/OIII/)).not.toBeInTheDocument()
+    world.pinned = true
+    await userEvent.click(within(dialog).getByRole("button", { name: m.calibration_hide_master() }))
+    expect(await within(dialog).findByText(/OIII/)).toBeInTheDocument()
+    expect(calls).toEqual([])
+    await userEvent.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+    await waitFor(() => expect(calls).toEqual([{ command: "calibration_hide_master", masterId: "m-new" }]))
+  })
+
   // r1 (c): a refused repeat reads the lists again, so the row shows what the library holds.
   it("reads the lists again when Hide is refused as already hidden", async () => {
     const masters = [master("m-old", "old-dark.fits", "dark"), master("m-new", "right-dark.fits", "dark")]
