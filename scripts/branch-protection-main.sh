@@ -26,7 +26,9 @@
 #                                                published for idle lanes too
 #   UI mock-mode (Playwright)                    ci.yml `ui-e2e-gate`
 #   Real-UI smoke (L3) — ubuntu-latest           e2e.yml `e2e-smoke-gate-ubuntu`
-#   Supply chain (cargo-deny)                    ci.yml `supply-chain`
+#   Supply chain (cargo-deny)                    ci.yml `supply-chain`, a wrapper
+#                                                over the shared supply-chain
+#                                                audit (`supply-chain-audit`)
 #   Release Gate                                 release-gate.yml `release-gate-result`
 #                                                (passes at once unless the PR is
 #                                                a release PR; docs/release/release-candidates.md)
@@ -83,8 +85,9 @@
 # their step whether there was work, so they always publish a definitive
 # result (see the comments on those jobs). Keep required gates in that shape;
 # do not move their condition back to a job-level `if:`. The one exception
-# today is `Supply chain (cargo-deny)`, which still skips at job level on PRs
-# that leave the Rust lane idle.
+# today is `Supply chain (cargo-deny)`, which skips at job level when
+# `changes` did not succeed (a draft) and on push to main. It runs on every
+# other PR and merge group, and passes only when the shared audit succeeded.
 #
 # Usage:
 #   scripts/branch-protection-main.sh show     # current protection (or 404)

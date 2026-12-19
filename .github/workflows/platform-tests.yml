@@ -1,4 +1,5 @@
 name: Platform tests (Windows + macOS)
+# Stays local: Windows and macOS tests and the hosted real_volume_* probes for the release candidate; no shared block covers them.
 
 # The Windows and macOS legs of the Layer-1 suite. ci.yml runs Linux only on
 # pull requests, in the merge queue and on main (owner ruling 2026-12-17): the
