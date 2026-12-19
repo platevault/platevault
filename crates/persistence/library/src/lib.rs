@@ -488,7 +488,9 @@ mod activity_feed;
 #[doc(hidden)]
 pub use activity_feed::RUNNING_IDS_SQL;
 mod import;
+mod json_patch;
 pub use import::{ImportBefore, RawRows};
+pub use json_patch::patch_text;
 mod session_filters;
 mod session_quality;
 mod sessions_browse;
@@ -559,7 +561,7 @@ pub use plan_criteria::{LIBRARY_CRITERIA_ID, UPGRADE_FROM};
 mod undo;
 pub use undo::{Preimage, Undo};
 mod workflow_settings;
-pub use workflow_settings::WORKFLOW_SETTINGS_ID;
+pub use workflow_settings::{absent_document, ABSENT_KEY, WORKFLOW_SETTINGS_ID};
 // First-run setup: not started, finished or deferred (setup.sql).
 mod setup;
 // Wrap up's catalog side: step records, Clean up removals, Trash and archive
@@ -9558,21 +9560,41 @@ pub fn keep_unknown(old: &serde_json::Value, next: &mut serde_json::Value) {
 pub const ELEMENT_KEYS: &[&str] = &["role"];
 
 /// An array element's stable key: its first [`ELEMENT_KEYS`] field.
-fn element_key(element: &serde_json::Value) -> Option<(&'static str, &serde_json::Value)> {
+pub(crate) fn element_key(
+    element: &serde_json::Value,
+) -> Option<(&'static str, &serde_json::Value)> {
     let element = element.as_object()?;
     ELEMENT_KEYS.iter().find_map(|&name| element.get(name).map(|value| (name, value)))
 }
 
-/// `value` encoded over `stored` (the column's recorded JSON, if any) with
-/// [`keep_unknown`]; a `stored` that isn't JSON is replaced.
-fn merged_json<T: Serialize + ?Sized>(stored: Option<&str>, value: &T) -> Result<String> {
+/// The one writer of every stored JSON document (063 FR-029): `value`
+/// patched over `stored`, the raw recorded text ([`patch_text`]), after the
+/// [`keep_unknown`] merge, so every key and value the edit leaves alone keeps
+/// its stored bytes. `retired` top-level keys are dropped. A `stored` that
+/// isn't JSON, or none, is replaced with `value`.
+///
+/// # Errors
+/// `PersistenceFailure` when `value` cannot be encoded.
+pub fn patch_stored<T: Serialize + ?Sized>(
+    stored: Option<&str>,
+    value: &T,
+    retired: &[&str],
+) -> Result<String> {
     let mut next = serde_json::to_value(value).map_err(|error| {
         LibraryError::PersistenceFailure(format!("encode catalog value: {error}"))
     })?;
-    if let Some(Ok(old)) = stored.map(serde_json::from_str::<serde_json::Value>) {
-        keep_unknown(&old, &mut next);
+    let Some((text, Ok(mut old))) =
+        stored.map(|text| (text, serde_json::from_str::<serde_json::Value>(text)))
+    else {
+        return to_json(&next);
+    };
+    if let serde_json::Value::Object(old) = &mut old {
+        for key in retired {
+            old.remove(*key);
+        }
     }
-    to_json(&next)
+    keep_unknown(&old, &mut next);
+    Ok(patch_text(text, &next))
 }
 
 fn from_json<T: DeserializeOwned>(text: &str) -> Result<T> {

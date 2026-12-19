@@ -475,3 +475,53 @@ fn themes_and_languages_match_the_frontend() {
     assert_eq!(inlang["locales"], json!(languages));
     assert_eq!(inlang["baseLocale"], Language::default().as_str());
 }
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+    /// r7 F4 (PR #2428 r8): the file's text is patched, never reformatted. A
+    /// change keeps every untouched key's bytes, a newer build's number
+    /// spelling included, and Restore defaults' Undo writes the file back
+    /// byte for byte.
+    #[test]
+    fn saves_and_undo_pass_the_file_bytes_through(
+        number in proptest::sample::select(&["1.2300e2", "123.0", "1E2", "-0.0", "0.10"][..]),
+        key in "zz[a-z]{1,5}",
+        pretty in proptest::prelude::any::<bool>(),
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(PREFERENCES_FILE);
+        let sep = if pretty { ",\n  " } else { "," };
+        let future = format!("\"{key}\":   {{\"v\": {number}, \"w\" : [ 1 ,2 ]}}");
+        let slot = format!("\"futureSlot\" :  {number}");
+        let text = format!(
+            "{{\n  \"theme\": {{\"mode\": \"system\"}}{sep}\"systemThemes\": {{\"dark\": \"nord\", \"light\": \"solarized-light\", {slot}}}{sep}{future}\n}}\n"
+        );
+        fs::write(&path, &text).unwrap();
+        let store = PreferenceStore::open(&path);
+        store
+            .change(PreferenceChange::SingleKeyShortcuts { enabled: false })
+            .unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        proptest::prop_assert!(saved.contains(&future), "{saved}");
+        proptest::prop_assert!(saved.contains(&slot), "{saved}");
+        let reset = store.restore_defaults_undoable().unwrap();
+        store.undo(&reset.undo.unwrap()).unwrap();
+        proptest::prop_assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+    }
+}
+
+/// r8 break-it: a file that isn't UTF-8 is kept as read, and the Undo of the
+/// Restore that replaced it writes its bytes back.
+#[test]
+fn restore_defaults_undo_restores_bytes_that_are_not_utf8() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(PREFERENCES_FILE);
+    let bytes = b"{\"theme\":\"dark\",\"x\":\"\xE9\"}".to_vec();
+    fs::write(&path, &bytes).unwrap();
+    let store = PreferenceStore::open(&path);
+    let reset = store.restore_defaults_undoable().unwrap();
+    assert_ne!(fs::read(&path).unwrap(), bytes);
+    store.undo(&reset.undo.unwrap()).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}

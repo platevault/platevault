@@ -4424,3 +4424,85 @@ async fn a_content_verify_scan_drops_the_import_camera_of_a_stat_preserving_rewr
     scan_support::verify_to_end(library, calibration).await;
     assert_eq!(raw_set_cameras(library).await, Vec::<Uuid>::new(), "the rewritten bytes lose it");
 }
+
+/// r7 F1 and F2 (PR #2428 r8): every item write is a patch over the stored
+/// row. Use Settings and its Undo keep a column this build doesn't name on
+/// every item, and a Copy import's progress keeps a `detail` member it
+/// doesn't know, byte for byte.
+#[tokio::test]
+async fn item_writes_keep_extra_columns_and_unknown_detail() {
+    use sqlx::Connection;
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let url = format!("sqlite://{}", fixture.temp.path().join("catalog.sqlite").display());
+    // A newer build's column, added before any statement reads the table.
+    {
+        let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+        sqlx::query("ALTER TABLE import_items ADD COLUMN future TEXT")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    let preview = fixture.preview().await;
+    let op = library
+        .choose_import_location(
+            preview.id,
+            preview.revision,
+            LocationRole::Captures,
+            fixture.captures_id,
+        )
+        .await
+        .unwrap();
+    let op = library
+        .set_import_split_limits(preview.id, op.revision, Some(limits(10.0, 5.0)))
+        .await
+        .unwrap();
+    {
+        let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+        sqlx::query(
+            "UPDATE import_items SET future = '{\"v\": 1.2300e2}', \
+             detail = substr(detail, 1, length(detail) - 1) || ',\"future\":  1.70e1}' \
+             WHERE op_id = ?1",
+        )
+        .bind(preview.id.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    let rows = || {
+        let url = url.clone();
+        async move {
+            let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+            sqlx::query_as::<_, (Option<String>, String)>(
+                "SELECT future, detail FROM import_items WHERE op_id = ?1 ORDER BY seq",
+            )
+            .bind(preview.id.to_string())
+            .fetch_all(&mut conn)
+            .await
+            .unwrap()
+        }
+    };
+    let kept = |rows: &[(Option<String>, String)]| {
+        !rows.is_empty()
+            && rows.iter().all(|(future, detail)| {
+                future.as_deref() == Some("{\"v\": 1.2300e2}")
+                    && detail.contains(",\"future\":  1.70e1}")
+            })
+    };
+    let seeded = rows().await;
+    assert!(kept(&seeded), "{seeded:?}");
+
+    let token = library.use_settings_split(preview.id, op.revision).await.unwrap().unwrap();
+    let after = rows().await;
+    assert!(kept(&after), "Use Settings kept every extra column: {after:?}");
+    library.undo(&token).await.unwrap();
+    assert_eq!(rows().await, seeded, "its Undo wrote every row back exactly");
+
+    let op = library.import_operation(preview.id).await.unwrap();
+    let trash = fixture.trash();
+    let done = fixture.run(&op, ImportMode::Copy, &trash).await;
+    assert_eq!(done.state, ImportState::Settled);
+    let settled = rows().await;
+    assert!(kept(&settled), "Copy progress kept the unknown detail: {settled:?}");
+}

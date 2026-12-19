@@ -491,8 +491,9 @@ async fn a_workflow_settings_undo_is_one_versioned_write() {
     );
     assert_eq!(catalog.undo(&undo).await.unwrap(), next + 1);
     assert_eq!(catalog.workflow_settings().await.unwrap(), (default.clone(), next + 1));
-    // The save replaced no stored document: its Undo writes none back, only
-    // the `null` document that reads as the defaults (break-it F4).
+    // The save replaced no stored document: its Undo writes the absent
+    // marker, which the previous build's reader (plain decode) accepts as the
+    // defaults, never a bare `null` (r7 F3).
     let mut raw = sqlx::sqlite::SqliteConnection::connect(&format!("sqlite://{}", fx.db.display()))
         .await
         .unwrap();
@@ -501,7 +502,10 @@ async fn a_workflow_settings_undo_is_one_versioned_write() {
             .fetch_one(&mut raw)
             .await
             .unwrap();
-    assert_eq!(document, "null");
+    assert_ne!(document, "null");
+    let previous: WorkflowSettings = serde_json::from_str(&document).unwrap();
+    assert_eq!(previous, default);
+    assert_eq!(document, persistence_library::absent_document().unwrap());
     raw.close().await.unwrap();
     assert!(matches!(catalog.undo(&undo).await, Err(LibraryError::Conflict { .. })));
 

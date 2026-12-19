@@ -90,9 +90,11 @@ describe("stale reasons (VSEL-FR-21)", () => {
     const changedTime = performance.now() - start
     expect(replaced).toMatchObject([{ reason: "members", part: "entries", from: 10_000, to: 10_000 }])
     expect((replaced[0] as Extract<StaleReason, { reason: "members" }>).came).toHaveLength(5_000)
-    // The quadratic scan took 2.8 to 3.0 s at this size; the Set pass takes a few milliseconds.
-    expect(unchanged).toBeLessThan(100)
-    expect(changedTime).toBeLessThan(100)
+    // The quadratic scan took 2.8 to 3.0 s at this size; the Set pass takes a few milliseconds. The
+    // budget sits well below the quadratic time and well above a loaded worker's pauses: under a
+    // full parallel run, 100 ms failed on a busy host with the Set pass unchanged (PR #2428 r7).
+    expect(unchanged).toBeLessThan(1_000)
+    expect(changedTime).toBeLessThan(1_000)
   })
 })
 

@@ -26,8 +26,8 @@ use uuid::Uuid;
 use super::settings_activity::{insert_settings_edit, SettingsAttempt, SETTINGS_SUBJECT};
 use super::undo::{Preimage, Undo};
 use super::{
-    conflict, db_revision, from_json, load_location, location_from_row, merged_json, now, revision,
-    Catalog, Result,
+    conflict, db_revision, from_json, load_location, location_from_row, now, revision, Catalog,
+    Result,
 };
 
 /// The settings row's id: there is one at most.
@@ -245,9 +245,10 @@ async fn restore_stored(
     stored: Option<&str>,
 ) -> Result<Revision> {
     // The raw before-image goes back as stored, after the checks any save of
-    // it makes. "No row" is written as the JSON `null` document, which reads
-    // as the defaults, so the revision keeps counting up and no older save
-    // can match it again (063 FR-029).
+    // it makes. "No row" is written as the absent marker, the defaults with
+    // [`ABSENT_KEY`], which every reader reads as the defaults, so the
+    // revision keeps counting up and no older save can match it again
+    // (063 FR-029).
     let (_, current) = read_workflow_settings(conn).await?;
     if current != after {
         return Err(conflict(WORKFLOW_SETTINGS_ID, current));
@@ -259,7 +260,10 @@ async fn restore_stored(
     sqlx::query(
         "UPDATE workflow_settings SET settings = ?1, revision = ?2, updated_at = ?3 WHERE id = ?4",
     )
-    .bind(stored.unwrap_or(NO_DOCUMENT))
+    .bind(match stored {
+        Some(stored) => stored.to_owned(),
+        None => absent_document()?,
+    })
     .bind(db_revision(next)?)
     .bind(now()?)
     .bind(SETTINGS_ROW)
@@ -268,14 +272,34 @@ async fn restore_stored(
     Ok(next)
 }
 
-/// The stored document of a row whose settings were never saved: an Undo
-/// back to "no row" keeps the row, so its revision keeps counting up.
-pub const NO_DOCUMENT: &str = "null";
+/// The marker key of a row whose settings were never saved: an Undo back to
+/// "no row" keeps the row, so its revision keeps counting up. A save drops it.
+pub const ABSENT_KEY: &str = "noDocument";
 
-/// A stored settings document as the settings it holds ([`NO_DOCUMENT`]: the defaults).
+/// The absent marker: the default settings with [`ABSENT_KEY`], a document
+/// every build's reader accepts as the defaults.
+///
+/// # Errors
+/// `PersistenceFailure` when the defaults cannot be encoded.
+pub fn absent_document() -> Result<String> {
+    let mut document = to_value(&WorkflowSettings::default())?;
+    if let Value::Object(map) = &mut document {
+        map.insert(ABSENT_KEY.to_owned(), Value::Bool(true));
+    }
+    Ok(document.to_string())
+}
+
+/// A stored settings document as the settings it holds: the absent marker
+/// ([`ABSENT_KEY`]) and `null`, which an unreleased build wrote for "no
+/// row", read as this build's defaults.
 pub fn decode_document(text: &str) -> Result<WorkflowSettings> {
-    if text == NO_DOCUMENT {
+    if text == "null" {
         return Ok(WorkflowSettings::default());
+    }
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) {
+        if map.get(ABSENT_KEY) == Some(&Value::Bool(true)) {
+            return Ok(WorkflowSettings::default());
+        }
     }
     from_json(text)
 }
@@ -323,20 +347,15 @@ async fn stored_workflow_settings(conn: &mut SqliteConnection) -> Result<Option<
         .await?)
 }
 
-/// Top-level keys no build writes again: the next save drops them (the
-/// Moon curves moved to the library's planning criteria, D-W175).
-const RETIRED: &[&str] = &["moonAvoidance"];
+/// Top-level keys no save writes again: the next save drops them (the
+/// Moon curves moved to the library's planning criteria, D-W175; the
+/// absent marker, [`ABSENT_KEY`]).
+const RETIRED: &[&str] = &["moonAvoidance", ABSENT_KEY];
 
-/// `settings` as the document to store over `stored` with the shared
-/// [`keep_unknown`] merge, except the [`RETIRED`] keys (063 FR-029).
+/// `settings` as the document to store over `stored`: the one pass-through
+/// writer ([`crate::patch_stored`]), dropping the [`RETIRED`] keys (063 FR-029).
 fn merged(stored: Option<&str>, settings: &WorkflowSettings) -> Result<String> {
-    let mut old = stored.map(serde_json::from_str::<Value>).and_then(std::result::Result::ok);
-    if let Some(Value::Object(old)) = &mut old {
-        for key in RETIRED {
-            old.remove(*key);
-        }
-    }
-    merged_json(old.map(|old| old.to_string()).as_deref(), settings)
+    crate::patch_stored(stored, settings, RETIRED)
 }
 
 /// [`Catalog::workflow_settings`] in the caller's transaction.

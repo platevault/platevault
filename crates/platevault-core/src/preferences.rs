@@ -60,13 +60,27 @@ struct State {
     view: PreferencesView,
     /// The file's object as last read or written.
     file: Map<String, Value>,
+    /// The file as last read or written, which a save patches
+    /// ([`persistence_library::patch_text`]) and an Undo restores.
+    stored: Stored,
     /// Moves with every save, from any window (063 FR-029): an Undo applies
     /// only while it is still the revision its action left.
     revision: u64,
-    /// Issued, unused Undo entries: every key the action rewrote as it was
-    /// stored (`None`: absent), and the revision it left. Memory only, so a
-    /// restart refuses every older token.
-    undo: Vec<(Uuid, Vec<(String, Option<Value>)>, u64)>,
+    /// Issued, unused Undo entries: the file before the action, as stored
+    /// (never [`Stored::Unreadable`]), and the revision it left. Memory only,
+    /// so a restart refuses every older token.
+    undo: Vec<(Uuid, Stored, u64)>,
+}
+
+/// The preferences file as stored.
+#[derive(Clone, Debug)]
+enum Stored {
+    /// No file: an Undo back to it removes the file.
+    Absent,
+    /// The file's bytes, exactly as read or written.
+    Bytes(Vec<u8>),
+    /// A file that could not be read: no before-image, so no Undo.
+    Unreadable,
 }
 
 impl PreferenceStore {
@@ -74,7 +88,7 @@ impl PreferenceStore {
     #[must_use]
     pub fn open(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        let (view, file) = read(&path);
+        let (view, file, stored) = read(&path);
         for fallback in &view.fallbacks {
             tracing::warn!(
                 path = %path.display(),
@@ -84,7 +98,10 @@ impl PreferenceStore {
                 "stored preference read as its default"
             );
         }
-        Self { path, state: Mutex::new(State { view, file, revision: 0, undo: Vec::new() }) }
+        Self {
+            path,
+            state: Mutex::new(State { view, file, stored, revision: 0, undo: Vec::new() }),
+        }
     }
 
     /// The preferences in effect.
@@ -126,6 +143,7 @@ impl PreferenceStore {
     pub fn restore_defaults_undoable(&self) -> Result<PreferencesReset, LibraryError> {
         let mut state = self.lock();
         let before = stored_fields(&state.file);
+        let before_stored = state.stored.clone();
         let view = self.save_locked(&mut state, |next| {
             *next = AppearancePreferences::default();
             Ok(&FIELDS)
@@ -134,12 +152,14 @@ impl PreferenceStore {
         // default is still a change when Restore rewrites it. The format
         // version alone is no change the user made.
         let written = stored_fields(&state.file);
-        if before.iter().zip(&written).all(|(old, new)| old.0 == VERSION_KEY || old == new) {
+        if matches!(before_stored, Stored::Unreadable)
+            || before.iter().zip(&written).all(|(old, new)| old.0 == VERSION_KEY || old == new)
+        {
             return Ok(PreferencesReset { view, undo: None });
         }
         let id = Uuid::new_v4();
         let after = state.revision;
-        state.undo.push((id, before, after));
+        state.undo.push((id, before_stored, after));
         if state.undo.len() > KEPT_UNDO {
             state.undo.remove(0);
         }
@@ -154,10 +174,9 @@ impl PreferenceStore {
     }
 
     /// Undo (063 FR-029): under the store's one lock, while no save from any
-    /// window has moved the revision since the action, write back every key
-    /// the action rewrote exactly as it was stored (a value this build does
-    /// not know, or no key at all, included) in one file write; returns the
-    /// preferences in effect.
+    /// window has moved the revision since the action, write back the file's
+    /// text exactly as it was stored before the action (no file: removed);
+    /// returns the preferences in effect.
     ///
     /// # Errors
     /// `Conflict` for a token that is unknown, used or stale, with nothing
@@ -175,14 +194,12 @@ impl PreferenceStore {
         {
             return Err(refused());
         }
-        let mut file = state.file.clone();
-        for (key, value) in &before {
-            match value {
-                Some(value) => file.insert(key.clone(), value.clone()),
-                None => file.remove(key),
-            };
-        }
-        if let Err(error) = self.write(&file) {
+        let (file, written) = match &before {
+            Stored::Bytes(bytes) => (parse_object(bytes), self.write(bytes)),
+            Stored::Absent => (Map::new(), self.remove()),
+            Stored::Unreadable => return Err(refused()),
+        };
+        if let Err(error) = written {
             state.undo.push((kept, before, after));
             return Err(error);
         }
@@ -190,6 +207,7 @@ impl PreferenceStore {
         // The fallbacks are those of the session's start (module docs).
         view.fallbacks.clone_from(&state.view.fallbacks);
         state.file = file;
+        state.stored = before;
         state.revision += 1;
         view.revision = state.revision;
         state.view = view.clone();
@@ -238,8 +256,20 @@ impl PreferenceStore {
         }
         let version = file.get(VERSION_KEY).and_then(Value::as_u64).unwrap_or(0).max(VERSION);
         file.insert(VERSION_KEY.to_owned(), version.into());
-        self.write(&file)?;
+        // The one pass-through rule (063 FR-029): the save patches the file's
+        // text, so every key and value it leaves alone keeps its bytes.
+        let object = Value::Object(file.clone());
+        let text = match &state.stored {
+            Stored::Bytes(bytes) => match std::str::from_utf8(bytes) {
+                Ok(stored) => persistence_library::patch_text(stored, &object),
+                Err(_) => object.to_string(),
+            },
+            Stored::Absent | Stored::Unreadable => serde_json::to_string_pretty(&object)
+                .expect("appearance preferences serialize to JSON"),
+        };
+        self.write(text.as_bytes())?;
         state.file = file;
+        state.stored = Stored::Bytes(text.into_bytes());
         state.view.preferences = preferences;
         state.revision += 1;
         state.view.revision = state.revision;
@@ -248,7 +278,20 @@ impl PreferenceStore {
 
     /// Replace the file in one rename, so a crash leaves the old or the new
     /// one, then make the rename durable on Unix by syncing the directory.
-    fn write(&self, file: &Map<String, Value>) -> Result<(), LibraryError> {
+    /// Remove the file: an Undo back to "no file", which reads as the defaults.
+    fn remove(&self) -> Result<(), LibraryError> {
+        match fs::remove_file(&self.path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                Err(LibraryError::PersistenceFailure(format!(
+                    "cannot save preferences {}: {error}",
+                    self.path.display()
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn write(&self, text: &[u8]) -> Result<(), LibraryError> {
         let failed = |error: io::Error| {
             LibraryError::PersistenceFailure(format!(
                 "cannot save preferences {}: {error}",
@@ -259,8 +302,7 @@ impl PreferenceStore {
         let dir = dir.unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(dir).map_err(failed)?;
         let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
-        let text = serde_json::to_vec_pretty(file).map_err(io::Error::from).map_err(failed)?;
-        temp.write_all(&text).map_err(failed)?;
+        temp.write_all(text).map_err(failed)?;
         temp.as_file().sync_all().map_err(failed)?;
         temp.persist(&self.path).map_err(|error| failed(error.error))?;
         // The new file is already the one every read sees, so a failed sync
@@ -356,33 +398,41 @@ fn stored_fields(file: &Map<String, Value>) -> Vec<(String, Option<Value>)> {
         .collect()
 }
 
-fn read(path: &Path) -> (PreferencesView, Map<String, Value>) {
-    let unreadable = || {
-        let view = PreferencesView {
-            preferences: AppearancePreferences::default(),
-            fallbacks: vec![PreferenceFallback {
-                field: None,
-                stored: None,
-                reason: FallbackReason::Unreadable,
-            }],
-            revision: 0,
-        };
-        (view, Map::new())
+fn read(path: &Path) -> (PreferencesView, Map<String, Value>, Stored) {
+    let unreadable = || PreferencesView {
+        preferences: AppearancePreferences::default(),
+        fallbacks: vec![PreferenceFallback {
+            field: None,
+            stored: None,
+            reason: FallbackReason::Unreadable,
+        }],
+        revision: 0,
     };
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return (PreferencesView::default(), Map::new())
+            return (PreferencesView::default(), Map::new(), Stored::Absent)
         }
         Err(error) => {
             tracing::warn!(path = %path.display(), %error, "preferences file unreadable");
-            return unreadable();
+            return (unreadable(), Map::new(), Stored::Unreadable);
         }
     };
-    let Ok(Value::Object(stored)) = serde_json::from_str::<Value>(&text) else {
-        return unreadable();
+    // Bytes that aren't a JSON object are kept as read, so the Undo of the
+    // save that replaces them restores them.
+    let parsed = std::str::from_utf8(&bytes).ok().and_then(|text| serde_json::from_str(text).ok());
+    let Some(Value::Object(object)) = parsed else {
+        return (unreadable(), Map::new(), Stored::Bytes(bytes));
     };
-    (decode(&stored), stored)
+    (decode(&object), object, Stored::Bytes(bytes))
+}
+
+/// The object stored bytes hold; any other bytes are an empty object.
+fn parse_object(bytes: &[u8]) -> Map<String, Value> {
+    match serde_json::from_slice::<Value>(bytes) {
+        Ok(Value::Object(object)) => object,
+        _ => Map::new(),
+    }
 }
 
 /// The preferences `stored` holds, with a fallback for each value this build doesn't know.
