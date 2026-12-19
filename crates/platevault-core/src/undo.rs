@@ -28,11 +28,11 @@ const KEPT: usize = 256;
 #[derive(Clone, Debug)]
 pub enum Entry {
     Catalog(Undo),
-    /// The import's `split_override` column exactly as stored before the
-    /// action (`None`: the Settings default), and the import revision it left.
+    /// The preview as stored before the action (its raw `split_override`
+    /// and item rows), and the import revision it left.
     ImportSplit {
         id: Uuid,
-        stored: Option<String>,
+        before: persistence_library::ImportBefore,
         after: u64,
     },
 }
@@ -155,8 +155,8 @@ impl Library {
         }
         let result = match &entry {
             Entry::Catalog(undo) => self.catalog().undo(undo).await.map(|_| ()),
-            Entry::ImportSplit { id, stored, after } => {
-                self.restore_import_split(*id, stored.as_deref(), *after).await.map(|_| ())
+            Entry::ImportSplit { id, before, after } => {
+                self.restore_import_split(*id, before, *after).await.map(|_| ())
             }
         };
         if matches!(result, Err(LibraryError::PersistenceFailure(_))) {
@@ -172,7 +172,7 @@ mod tests {
     use super::*;
 
     fn entry(after: u64) -> Entry {
-        Entry::ImportSplit { id: Uuid::nil(), stored: None, after }
+        Entry::ImportSplit { id: Uuid::nil(), before: Default::default(), after }
     }
 
     #[test]

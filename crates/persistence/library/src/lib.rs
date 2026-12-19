@@ -343,11 +343,11 @@ impl<'a> WriteTxn<'a> {
     /// Never, as [`Self::conn`].
     pub async fn commit(mut self) -> Result<()> {
         use sqlx_core::transaction::TransactionManager as _;
-        let mut writer = self.writer.take().expect("a write transaction commits once");
-        if let Err(error) = sqlx::sqlite::SqliteTransactionManager::commit(&mut writer).await {
-            sqlx::sqlite::SqliteTransactionManager::start_rollback(&mut writer);
-            return Err(error.into());
-        }
+        // The writer stays held until COMMIT is acknowledged: a failed or
+        // cancelled commit then queues its rollback on drop, as sqlx's own
+        // `Transaction` does.
+        sqlx::sqlite::SqliteTransactionManager::commit(self.conn()).await?;
+        drop(self.writer.take());
         committed_for_test();
         Ok(())
     }
@@ -488,7 +488,7 @@ mod activity_feed;
 #[doc(hidden)]
 pub use activity_feed::RUNNING_IDS_SQL;
 mod import;
-pub use import::SplitWrite;
+pub use import::{ImportBefore, RawRows};
 mod session_filters;
 mod session_quality;
 mod sessions_browse;
@@ -9536,9 +9536,16 @@ pub fn keep_unknown(old: &serde_json::Value, next: &mut serde_json::Value) {
             }
         }
         (Value::Array(old), Value::Array(next)) => {
+            // The n-th element with a key meets the n-th stored one with it.
+            let mut used = vec![false; old.len()];
             for written in next {
                 let Some(key) = element_key(written) else { continue };
-                if let Some(stored) = old.iter().find(|stored| element_key(stored) == Some(key)) {
+                let stored = old
+                    .iter()
+                    .enumerate()
+                    .find(|(at, stored)| !used[*at] && element_key(stored) == Some(key));
+                if let Some((at, stored)) = stored {
+                    used[at] = true;
                     keep_unknown(stored, written);
                 }
             }

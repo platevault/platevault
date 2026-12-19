@@ -239,6 +239,32 @@ describe("preferences", () => {
     await vi.waitFor(() => expect(getPreferences()).toMatchObject({ theme: "nord", locale: "en-GB", singleKeyShortcuts: true }))
   })
 
+  it("a choice that failed to save survives a later refetch (r7 break-it F3)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    let held: AppearancePreferences = { ...stored, language: "en-GB" }
+    let revision = 4
+    const calls = inShell(async (command, args) => {
+      if (command === "library_change_preference") {
+        const change = (args as { change: { field: string; language?: string } }).change
+        if (change.field === "theme") throw UNSAVED
+        if (change.language) held = { ...held, language: change.language as AppearancePreferences["language"] }
+        // Another window saved in between: this reply is two revisions on, so the store is read again.
+        revision += 2
+      }
+      return { preferences: { ...held }, fallbacks: [], revision }
+    })
+    window.__PLATEVAULT_PREFERENCES__ = { preferences: { ...held }, fallbacks: [], revision: 4 }
+    const { getPreferences, setLocale, setTheme } = await load()
+    setTheme("nord")
+    await vi.waitFor(() => expect(toast).toHaveBeenCalled())
+    setLocale("pt-BR")
+    await vi.waitFor(() => expect(revision).toBe(6))
+    // The locale save's reply is two revisions on: the store is read again after it.
+    await vi.waitFor(() => expect(calls.filter(([command]) => command === "library_preferences").length).toBeGreaterThanOrEqual(3))
+    await vi.waitFor(() => expect(getPreferences().locale).toBe("pt-BR"))
+    expect(getPreferences()).toMatchObject({ theme: "nord", locale: "pt-BR" })
+  })
+
   it("a skipped save reply then a failed save still shows another window's change (r6 finding 3)", async () => {
     let held: AppearancePreferences = { ...stored, language: "en-GB" }
     let revision = 4

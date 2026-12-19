@@ -244,15 +244,40 @@ async fn restore_stored(
     before: &WorkflowSettings,
     stored: Option<&str>,
 ) -> Result<Revision> {
-    let (_, next) = write_workflow_settings(conn, after, before).await?;
-    if let Some(stored) = stored {
-        sqlx::query("UPDATE workflow_settings SET settings = ?1 WHERE id = ?2")
-            .bind(stored)
-            .bind(SETTINGS_ROW)
-            .execute(&mut *conn)
-            .await?;
+    // The raw before-image goes back as stored, after the checks any save of
+    // it makes. "No row" is written as the JSON `null` document, which reads
+    // as the defaults, so the revision keeps counting up and no older save
+    // can match it again (063 FR-029).
+    let (_, current) = read_workflow_settings(conn).await?;
+    if current != after {
+        return Err(conflict(WORKFLOW_SETTINGS_ID, current));
     }
+    if let Some(id) = before.storage.default_archive {
+        require_archive_destination(conn, id).await?;
+    }
+    let next = current + 1;
+    sqlx::query(
+        "UPDATE workflow_settings SET settings = ?1, revision = ?2, updated_at = ?3 WHERE id = ?4",
+    )
+    .bind(stored.unwrap_or(NO_DOCUMENT))
+    .bind(db_revision(next)?)
+    .bind(now()?)
+    .bind(SETTINGS_ROW)
+    .execute(&mut *conn)
+    .await?;
     Ok(next)
+}
+
+/// The stored document of a row whose settings were never saved: an Undo
+/// back to "no row" keeps the row, so its revision keeps counting up.
+pub(crate) const NO_DOCUMENT: &str = "null";
+
+/// A stored settings document as the settings it holds ([`NO_DOCUMENT`]: the defaults).
+pub(crate) fn decode_document(text: &str) -> Result<WorkflowSettings> {
+    if text == NO_DOCUMENT {
+        return Ok(WorkflowSettings::default());
+    }
+    from_json(text)
 }
 
 // Store `settings` over revision `expected`, returning the settings it
@@ -328,7 +353,7 @@ pub async fn read_workflow_settings(
     else {
         return Ok((WorkflowSettings::default(), 0));
     };
-    let settings: WorkflowSettings = from_json(&row.try_get::<String, _>("settings")?)?;
+    let settings = decode_document(&row.try_get::<String, _>("settings")?)?;
     settings.validate().map_err(|error| {
         LibraryError::PersistenceFailure(format!("recorded workflow settings: {error}"))
     })?;

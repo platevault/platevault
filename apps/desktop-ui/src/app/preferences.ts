@@ -112,19 +112,22 @@ let behind = false
 /** A re-read of the store is queued. */
 let refetching = false
 
+/** Choices whose save failed: they still apply in this window, over the store's answers, until PlateVault restarts. */
+const unsaved: Partial<Chosen> = {}
+
 /**
  * Render from the store (063 FR-029): `view` is shown only when its revision is at least the one this window has seen
  * and no change was made in this window after the request `mine` names, so a reply never repaints over a later edit.
  * An answer not shown (skipped, or older than one already seen) is never kept silently: the store is read again behind
- * the queued saves. `keep` is laid over the store's answer: a choice that failed to save still applies in this window.
+ * the queued saves. A choice whose save failed ([`unsaved`]) is laid over every answer.
  */
-function adopt(view: PreferencesView, mine: number, keep: Partial<Chosen> = {}): void {
+function adopt(view: PreferencesView, mine: number): void {
   const revision = view.revision ?? 0
   const fresh = revision >= seen
   seen = Math.max(seen, revision)
   if (fresh && mine === edits) {
     behind = false
-    update({ ...chosen(view.preferences), ...keep })
+    update({ ...chosen(view.preferences), ...unsaved })
   } else {
     behind = true
     refetch()
@@ -158,6 +161,8 @@ function save(write: () => Promise<ActionResult<PreferencesView>>, what: string,
   enqueue(async () => {
     const result = await write()
     if (result.ok) {
+      // This window's choice reached the store: it no longer rides over it.
+      for (const key of Object.keys(next) as (keyof Chosen)[]) delete unsaved[key]
       // The fast path: no later change in this window, no answer skipped, and the store moved by this save alone, so
       // the window already shows what the store holds. Anything else reads the store again once the save settles.
       const revision = result.data.revision ?? 0
@@ -168,10 +173,10 @@ function save(write: () => Promise<ActionResult<PreferencesView>>, what: string,
       return refetch()
     }
     console.error(`PlateVault could not save the ${what} preference`, result.failure)
-    // Show the store, with the unsaved choice over it.
+    // The unsaved choice still applies in this window, over every later answer of the store.
+    Object.assign(unsaved, next)
     behind = true
-    const read = await library.libraryPreferences()
-    if (read.ok) adopt(read.data, mine, next)
+    refetch()
     await reportUnsaved(result.failure)
   }, `saving the ${what} preference`)
 }
@@ -237,7 +242,10 @@ export async function restoreDefaultPreferences(): Promise<ActionResult<UndoToke
   const result = await new Promise<ActionResult<PreferencesReset>>((resolve) => {
     enqueue(async () => {
       const reset = await library.libraryRestoreDefaultPreferences()
-      if (reset.ok) adopt(reset.data.view, mine)
+      if (reset.ok) {
+        for (const key of Object.keys(unsaved) as (keyof Chosen)[]) delete unsaved[key]
+        adopt(reset.data.view, mine)
+      }
       resolve(reset)
     }, "restoring the default preferences")
   })

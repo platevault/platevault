@@ -3068,12 +3068,13 @@ async fn use_settings_and_its_undo_never_fail_after_they_commit() {
     let token = library.use_settings_split(preview.id, own.revision).await.unwrap().unwrap();
     let moved = revision().await;
     assert_eq!(token.after_version, moved);
-    // The Undo fails the same way: nothing committed, so the token stays good.
-    raw.execute("ALTER TABLE cameras RENAME TO cameras_away").await.unwrap();
+    // The Undo fails before it commits (it writes the item rows back): nothing
+    // committed, so the token stays good.
+    raw.execute("ALTER TABLE import_items RENAME TO import_items_away").await.unwrap();
     let failed = library.undo(&token).await;
     assert!(matches!(failed, Err(LibraryError::PersistenceFailure(_))), "{failed:?}");
     assert_eq!(revision().await, moved, "a failed Undo moved nothing");
-    raw.execute("ALTER TABLE cameras_away RENAME TO cameras").await.unwrap();
+    raw.execute("ALTER TABLE import_items_away RENAME TO import_items").await.unwrap();
     library.undo(&token).await.unwrap();
     assert_eq!(revision().await, moved + 1);
     let back = library.import_operation(preview.id).await.unwrap();
@@ -3174,6 +3175,35 @@ async fn split_undo_restores_the_raw_column_and_choices_merge_by_role() {
     split["future"] = serde_json::json!({"arr": [1, 2]});
     let raw = split.to_string();
     set("split_override", raw.clone()).await;
+    // An item row a newer build extended: the edit below leaves it byte for
+    // byte, and Use Settings' Undo writes every row back exactly (break-it F1).
+    let items = || {
+        let url = url.clone();
+        async move {
+            let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+            sqlx::query_as::<_, (i64, Option<String>, String, Option<String>, Option<Vec<u8>>)>(
+                "SELECT seq, destination_location_id, detail, reason, destination_path \
+                 FROM import_items WHERE op_id = ?1 ORDER BY seq",
+            )
+            .bind(preview.id.to_string())
+            .fetch_all(&mut conn)
+            .await
+            .unwrap()
+        }
+    };
+    {
+        let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+        sqlx::query(
+            "UPDATE import_items SET detail = json_set(detail, '$.future', json('{\"arr\":[1,2]}')) \
+             WHERE op_id = ?1",
+        )
+        .bind(preview.id.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    let rows = items().await;
+    assert!(!rows.is_empty() && rows.iter().all(|row| row.2.contains("future")), "{rows:?}");
     let identity = column("source_identity").await;
     let own = library
         .choose_import_location(
@@ -3186,12 +3216,14 @@ async fn split_undo_restores_the_raw_column_and_choices_merge_by_role() {
         .unwrap();
     assert_eq!(column("split_override").await.as_deref(), Some(raw.as_str()));
     assert_eq!(column("source_identity").await, identity);
+    assert_eq!(items().await, rows, "an edit that changes no item leaves each row byte for byte");
 
-    // Use Settings clears it; its Undo puts the stored column back exactly.
+    // Use Settings clears it; its Undo puts the stored column and rows back exactly.
     let token = library.use_settings_split(preview.id, own.revision).await.unwrap().unwrap();
     assert_eq!(column("split_override").await, None);
     library.undo(&token).await.unwrap();
     assert_eq!(column("split_override").await.as_deref(), Some(raw.as_str()));
+    assert_eq!(items().await, rows);
     let back = library.import_operation(preview.id).await.unwrap();
     assert_eq!((back.split_limits, back.split_overridden), (limits(10.0, 5.0), true));
 }

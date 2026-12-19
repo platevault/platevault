@@ -216,7 +216,7 @@ impl Library {
                 expected_revision,
                 &source_identity,
                 &record.choices,
-                persistence_library::SplitWrite::Limits(record.split_override.as_ref()),
+                record.split_override.as_ref(),
                 &items,
             )
             .await?;
@@ -537,7 +537,7 @@ impl Library {
         // The token comes from the committed write alone: no read after the
         // commit can turn a committed write into a reported failure.
         let (record, before) = self
-            .revise_record(id, expected_revision, None, |record, _| {
+            .revise_record(id, expected_revision, |record, _| {
                 dropped = record.split_override.take().is_some();
                 Ok(())
             })
@@ -546,38 +546,24 @@ impl Library {
             self.issue_entry(
                 format!("import/{id}"),
                 record.revision,
-                crate::undo::Entry::ImportSplit { id, stored: before, after: record.revision },
+                crate::undo::Entry::ImportSplit { id, before, after: record.revision },
             )
         }))
     }
 
-    /// Undo of [`Self::use_settings_split`]: put the `split_override` column
-    /// back exactly as `stored` held it (063 FR-029), routing the lights with
-    /// the limits it decodes to, while the import is still at `after`, the
-    /// revision the action left; the revision it leaves. Ok only once
-    /// committed, and nothing fallible follows the commit.
+    /// Undo of [`Self::use_settings_split`]: put the preview's raw
+    /// before-image (`split_override` and every item row) back exactly, with
+    /// no rebuild from typed values or the library's current state, while the
+    /// import is still at `after`, the revision the action left; the revision
+    /// it leaves (063 FR-029). Ok only once committed, and nothing fallible
+    /// follows the commit.
     pub(crate) async fn restore_import_split(
         &self,
         id: Uuid,
-        stored: Option<&str>,
+        before: &persistence_library::ImportBefore,
         after: u64,
     ) -> Result<u64, LibraryError> {
-        let limits = stored
-            .map(serde_json::from_str::<SplitLimits>)
-            .transpose()
-            .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
-        let (record, _) = self
-            .revise_record(
-                id,
-                after,
-                Some(persistence_library::SplitWrite::Stored(stored)),
-                |record, _| {
-                    record.split_override = limits;
-                    Ok(())
-                },
-            )
-            .await?;
-        Ok(record.revision)
+        self.catalog().restore_import(id, after, before).await
     }
 
     /// The sessions the import's lights would form with `limits`, for import
@@ -1035,35 +1021,31 @@ impl Library {
         expected_revision: u64,
         change: impl FnOnce(&mut ImportRecord, &FramingMargins) -> Result<(), LibraryError>,
     ) -> Result<ImportOperation, LibraryError> {
-        let (record, _) = self.revise_record(id, expected_revision, None, change).await?;
+        let (record, _) = self.revise_record(id, expected_revision, change).await?;
         self.import_view(record).await
     }
 
     /// [`Self::revise_preview`] without the view: the record as committed and
-    /// the `split_override` column as it was stored before. `stored`, when
-    /// given, is the raw column an Undo writes back.
+    /// the preview's raw before-image.
     async fn revise_record(
         &self,
         id: Uuid,
         expected_revision: u64,
-        stored: Option<persistence_library::SplitWrite<'_>>,
         change: impl FnOnce(&mut ImportRecord, &FramingMargins) -> Result<(), LibraryError>,
-    ) -> Result<(ImportRecord, Option<String>), LibraryError> {
+    ) -> Result<(ImportRecord, persistence_library::ImportBefore), LibraryError> {
         let mut record = self.preview_record(id, expected_revision).await?;
         let defaults = self.framing_margins().await?;
         let before = import_margins(&defaults, &record);
         change(&mut record, &before)?;
         let margins = import_margins(&defaults, &record);
         self.route(record.source_id, id, &record.choices, &margins, &mut record.items).await?;
-        let split = stored
-            .unwrap_or(persistence_library::SplitWrite::Limits(record.split_override.as_ref()));
         self.catalog()
             .revise_import(
                 id,
                 expected_revision,
                 &record.source_identity,
                 &record.choices,
-                split,
+                record.split_override.as_ref(),
                 &record.items,
             )
             .await

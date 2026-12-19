@@ -491,6 +491,18 @@ async fn a_workflow_settings_undo_is_one_versioned_write() {
     );
     assert_eq!(catalog.undo(&undo).await.unwrap(), next + 1);
     assert_eq!(catalog.workflow_settings().await.unwrap(), (default.clone(), next + 1));
+    // The save replaced no stored document: its Undo writes none back, only
+    // the `null` document that reads as the defaults (break-it F4).
+    let mut raw = sqlx::sqlite::SqliteConnection::connect(&format!("sqlite://{}", fx.db.display()))
+        .await
+        .unwrap();
+    let document: String =
+        sqlx::query_scalar("SELECT settings FROM workflow_settings WHERE id = 1")
+            .fetch_one(&mut raw)
+            .await
+            .unwrap();
+    assert_eq!(document, "null");
+    raw.close().await.unwrap();
     assert!(matches!(catalog.undo(&undo).await, Err(LibraryError::Conflict { .. })));
 
     // Stale: another window saved since; its settings stay.
