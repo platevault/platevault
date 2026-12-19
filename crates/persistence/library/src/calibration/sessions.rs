@@ -28,11 +28,11 @@ use platevault_model::{
     pin_matches, Asset, Availability, CalibrationHealth, CalibrationInputProject,
     CalibrationInputUse, CalibrationNeed, CalibrationRules, Camera, CameraBasis, CameraLink,
     CameraResolution, CaptureEvidence, CaptureKey, DeclineOrigin, InputForm, InputKind, InputRef,
-    LibraryError, LibraryErrorCode, LightRig, MasterRefusal, MasterRefusalReason, MatchCamera,
-    MatchCaution, MatchOffer, ObservationFingerprint, PendingChange, PinHealth, PinOrigin,
-    PinState, PinTarget, PinnedFile, ProcessingMasterOffer, ProjectBasis, ProjectLifecycle,
-    Revision, SessionCalibration, SessionCalibrationStatus, SessionInput, SessionLight,
-    SessionNeeds, WorkflowSettings,
+    LibraryError, LibraryErrorCode, LightRig, MasterOrigin, MasterRefusal, MasterRefusalReason,
+    MatchCamera, MatchCaution, MatchOffer, ObservationFingerprint, PendingChange, PinHealth,
+    PinOrigin, PinState, PinTarget, PinnedFile, ProcessingMasterOffer, ProjectBasis,
+    ProjectLifecycle, Revision, SessionCalibration, SessionCalibrationStatus, SessionInput,
+    SessionLight, SessionNeeds, WorkflowSettings,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -887,6 +887,7 @@ impl Catalog {
                 ));
             }
             let record = record_of(conn, master_id).await?;
+            refuse_locked_project(conn, master_id, record).await?;
             let input = InputRef::Master { master_id, revision: master.revision };
             let used = record_input_use(conn, &input).await?;
             if !used.projects.is_empty() {
@@ -935,6 +936,7 @@ impl Catalog {
                 )));
             }
             let record = record_of(conn, master_id).await?;
+            refuse_locked_project(conn, master_id, record).await?;
             sqlx::query(
                 "UPDATE adopted_masters SET hidden_at = NULL WHERE id = ?1 OR id IN \
                  (SELECT version_id FROM adopted_master_versions WHERE master_id = ?1)",
@@ -1087,6 +1089,34 @@ impl Catalog {
         .await?;
         offers.iter().map(|offer| from_json(offer)).collect()
     }
+}
+
+/// Hide and Restore refuse a master a Project generated once that Project
+/// is no longer open (RES-FR-07, CAL-FR-16): the link is the master's
+/// provenance, `MasterOrigin::Processing`, so no extra record exists. Every
+/// version of the record is checked; a master with another origin, or one
+/// whose Project is gone, stays hideable.
+async fn refuse_locked_project(
+    conn: &mut SqliteConnection,
+    master_id: Uuid,
+    record: Uuid,
+) -> Result<()> {
+    for version in record_versions(conn, record).await? {
+        let MasterOrigin::Processing { project_id, .. } = &version.provenance.origin else {
+            continue;
+        };
+        let project: Option<(String, String)> =
+            sqlx::query_as("SELECT name, lifecycle FROM projects WHERE id = ?1")
+                .bind(project_id.to_string())
+                .fetch_optional(&mut *conn)
+                .await?;
+        let Some((name, lifecycle)) = project else { continue };
+        let lifecycle: ProjectLifecycle = from_text(&lifecycle)?;
+        if !lifecycle.is_open() {
+            return Err(MasterRefusal::project_locked(master_id, lifecycle, &name));
+        }
+    }
+    Ok(())
 }
 
 // ── Ingestion hooks ──────────────────────────────────────────────────────────

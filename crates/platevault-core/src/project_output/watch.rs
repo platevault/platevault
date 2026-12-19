@@ -235,7 +235,7 @@ impl Run {
     }
 
     async fn rescan(&mut self, project_id: Uuid) -> Result<Vec<OutputObservation>, LibraryError> {
-        open_place(&self.library, project_id).await?;
+        open_place(&self.library, project_id, None).await?;
         self.projects.entry(project_id).or_default();
         for _ in 0..RESCAN_ATTEMPTS {
             if let Some(listing) = self.pass(project_id).await? {

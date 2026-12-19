@@ -8238,7 +8238,14 @@ export type MasterRefusalReason =
 /**  Hide of a master that is already hidden. */
 "already_hidden" | 
 /**  Hide of a master a Project uses; `projects` names them. */
-"used_by_project";
+"used_by_project" | 
+/**
+ *  Hide or Restore of a master a Closed (or Closing) Project generated
+ *  (RES-FR-07, CAL-FR-16); `projects` names it.
+ */
+"project_closed" | 
+/**  As `ProjectClosed`, for an Archived Project. */
+"project_archived";
 
 /**  Why an offered input is not pinned automatically. */
 export type MatchCaution = 
