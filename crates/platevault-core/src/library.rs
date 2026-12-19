@@ -26,10 +26,10 @@ use crate::targets::{
 };
 use crate::{
     AssetReference, AssociationKind, AssociationState, Availability, CorrectionInput,
-    DuplicateScanTrigger, ExpectedAsset, FileIdentity, FramingMargins, LibraryError, Location,
-    LocationLifecycle, LocationRole, LookupProvider, NativePath, ObservationFingerprint,
-    ReferenceKind, RemapReview, RetireReview, Revision, ScanOperation, ScanOptions, ScanState,
-    StorageSettings, TargetCandidate,
+    DuplicateScanTrigger, ExpectedAsset, FileIdentity, FramingMargins, ImportHashProgress,
+    LibraryError, Location, LocationLifecycle, LocationRole, LookupProvider, NativePath,
+    ObservationFingerprint, ReferenceKind, RemapReview, RetireReview, Revision, ScanOperation,
+    ScanOptions, ScanState, StorageSettings, TargetCandidate,
 };
 use persistence_library::{
     Catalog, CorrectionOutcome, CorrectionPreview, LocationFailure, LocationReferences,
@@ -77,6 +77,8 @@ pub struct Library {
     /// The id of each location whose registration, path or lifecycle changed
     /// through this library (register, reselect, remap, retire).
     location_changes: broadcast::Sender<Uuid>,
+    /// Each file an import preview or recheck hashed (STO-IMP-FR-06).
+    pub(crate) import_hashing: broadcast::Sender<ImportHashProgress>,
     /// The id of each location whose recorded paths changed through this
     /// library outside a scan ([`Library::subscribe_recorded_paths`]).
     recorded_paths: broadcast::Sender<Uuid>,
@@ -212,6 +214,17 @@ impl Library {
         Self::open_with_lookup(path, provider, None).await
     }
 
+    /// [`Self::open`] with the test seams of `check` in import recovery.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub async fn open_checked(
+        path: &Path,
+        check: crate::import::ImportCheck,
+    ) -> Result<Arc<Self>, LibraryError> {
+        Box::pin(Self::open_inner(path, None, None, check)).await
+    }
+
     /// [`Self::open`] with the CDS Sesame endpoint as well; `None` keeps the
     /// default CDS endpoint.
     ///
@@ -221,6 +234,16 @@ impl Library {
         path: &Path,
         provider: Option<&SimbadConfig>,
         sesame: Option<&SimbadConfig>,
+    ) -> Result<Arc<Self>, LibraryError> {
+        Box::pin(Self::open_inner(path, provider, sesame, crate::import::ImportCheck::default()))
+            .await
+    }
+
+    async fn open_inner(
+        path: &Path,
+        provider: Option<&SimbadConfig>,
+        sesame: Option<&SimbadConfig>,
+        check: crate::import::ImportCheck,
     ) -> Result<Arc<Self>, LibraryError> {
         let catalog = Arc::new(Catalog::open(path).await?);
         let targets = blocking(TargetIndex::bundled).await?;
@@ -232,6 +255,7 @@ impl Library {
         let (progress, _) = broadcast::channel(128);
         let (location_changes, _) = broadcast::channel(64);
         let (activity_changes, _) = broadcast::channel(64);
+        let (import_hashing, _) = broadcast::channel(256);
         let (recorded_paths, _) = broadcast::channel(64);
         let planning =
             Mutex::new(crate::observing_plans::PlanningRuntime::new(Arc::clone(&catalog)));
@@ -255,6 +279,7 @@ impl Library {
             progress,
             activity_changes,
             location_changes,
+            import_hashing,
             recorded_paths,
             planning,
             references: tokio::sync::RwLock::new(vec![projects, calibration, views]),
@@ -268,6 +293,9 @@ impl Library {
         // APPLY (069, F4): restore the old View or finish installing the new
         // one for every Apply an earlier run left unsettled.
         crate::apply::reconcile(&library).await;
+        // IMP (071, STO-IMP-FR-06): an import an earlier run left Running
+        // reads Interrupted with Retry, as a run that stops leaves it.
+        Box::pin(library.recover_imports(check)).await;
         // CAL (068, F4): match the sessions whose calibration matching an
         // earlier run left pending (LIB-FR-23, LIB-FR-25).
         library.match_calibration_after_commit().await;
@@ -305,6 +333,13 @@ impl Library {
     #[must_use]
     pub fn subscribe_activity_changes(&self) -> broadcast::Receiver<Uuid> {
         self.activity_changes.subscribe()
+    }
+
+    /// Each file an import preview or recheck hashes, as it is kept
+    /// (STO-IMP-FR-06). A lagged receiver has missed files, not the total.
+    #[must_use]
+    pub fn subscribe_import_hashing(&self) -> broadcast::Receiver<ImportHashProgress> {
+        self.import_hashing.subscribe()
     }
 
     /// The id of each location registered, reselected, remapped or retired

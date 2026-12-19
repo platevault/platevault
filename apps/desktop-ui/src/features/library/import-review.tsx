@@ -69,11 +69,15 @@ export function startAction(m: Messages, op: ImportOperation_Serialize, mode: Im
   }
 }
 
-export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation_Serialize; mode: ImportMode; onMode: (mode: ImportMode) => void; editable: boolean }) {
+/** Runs a recheck as one hashing pass, so the dialog shows its progress. */
+type Track = <T>(call: () => Promise<T>) => Promise<T>
+
+export function ReviewStep({ op, mode, onMode, editable, track = (call) => call() }: { op: ImportOperation_Serialize; mode: ImportMode; onMode: (mode: ImportMode) => void; editable: boolean; track?: Track }) {
   const m = useMessages()
   const client = useQueryClient()
   const navigate = useNavigate()
   const write = <T,>(call: () => Promise<ActionResult<T>>) => importWrite(client, op.id, call)
+  const recheck = () => write(() => track(() => library.importRecheck(op.id, op.revision)))
   const locationName = (id: string) => op.destinations.find((d) => d.locationId === id)?.name ?? "–"
   const s = op.summary
   // STO-IMP-FR-02: a missing Calibration location blocks only the calibration items; register one here and the preview rechecks.
@@ -89,7 +93,7 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
       const registered = await library.libraryRegisterLocation(picked.data, folderName(picked.data), "calibration")
       if (!registered.ok) return registered
       await client.invalidateQueries({ queryKey: ["library"] })
-      return write(() => library.importRecheck(op.id, op.revision))
+      return recheck()
     },
   }
   return (
@@ -97,7 +101,7 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
       {op.sourceAvailability !== "available" ? <Notice tone="offline" title={m.import_source_disconnected({ name: pathText(op.sourcePath) })} /> : null}
       <Section
         title={m.import_preview()}
-        actions={editable ? <ActionBar actions={[{ id: "recheck", label: m.apps_check_again(), run: () => write(() => library.importRecheck(op.id, op.revision)) }]} /> : undefined}
+        actions={editable ? <ActionBar actions={[{ id: "recheck", label: m.apps_check_again(), run: recheck }]} /> : undefined}
       >
         <KeyValueList
           columns={2}
@@ -126,7 +130,7 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
               editable ? (
                 <ActionBar
                   actions={[
-                    { id: "camera-recheck", label: m.apps_check_again(), run: () => write(() => library.importRecheck(op.id, op.revision)) },
+                    { id: "camera-recheck", label: m.apps_check_again(), run: recheck },
                     ...(op.items.some((i) => needsCamera(i) && i.camera!.choices.length === 0) ? [{ id: "camera-add", label: m.equipment_add_camera(), run: () => void navigate({ to: "/equipment" }) }] : []),
                   ]}
                 />
