@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS measurement_run_issues (
     PRIMARY KEY (run_id, position)
 ) STRICT;
 
--- The latest record per asset and method name replaces the previous one.
+-- One row per asset and method name holds its latest record; the record JSON
+-- keeps the latest earlier record of each other content digest (`earlier`).
 CREATE TABLE IF NOT EXISTS measurement_records (
     id TEXT PRIMARY KEY NOT NULL,
     asset_id TEXT NOT NULL REFERENCES assets (id),
@@ -64,6 +65,55 @@ CREATE TABLE IF NOT EXISTS measurement_records (
     measured_at TEXT NOT NULL,
     UNIQUE (asset_id, method_name)
 ) STRICT;
+
+-- Each asset's current content identity (PIX-FR-01): `current_digest` is the
+-- SHA-256 of its current bytes, NULL when unknown. Every observation that the
+-- bytes may have changed bumps `epoch` and clears the digest in one write; a
+-- hasher binds its digest only while `epoch` still equals the epoch it read
+-- before hashing, so a later invalidation always wins. `pending` marks a hash
+-- owed (Review showed the frame): Verifying, durably. An asset with no row is
+-- at epoch 0 with no digest. Measurement validity is derived from this row.
+CREATE TABLE IF NOT EXISTS asset_identity (
+    asset_id TEXT PRIMARY KEY NOT NULL REFERENCES assets (id),
+    epoch INTEGER NOT NULL CHECK (epoch >= 0),
+    current_digest TEXT,
+    pending INTEGER NOT NULL CHECK (pending IN (0, 1))
+) STRICT;
+
+-- Every write of an asset's fingerprint is an observation (PIX-FR-01): when it
+-- changes the size, mtime or recorded digest, the identity takes a new epoch
+-- with no digest in the same write, unless the digest it records is already the
+-- bound current digest under unchanged stats (a bind writing its own digest).
+-- It covers each writer of the row: a scan, a quality decision, a remap, and a
+-- binary that predates this table, which writes the row but not the identity.
+CREATE TRIGGER IF NOT EXISTS asset_identity_observes_fingerprint
+AFTER UPDATE OF fingerprint ON assets
+WHEN json_extract(OLD.fingerprint, '$.sizeBytes') IS NOT json_extract(NEW.fingerprint, '$.sizeBytes')
+    OR json_extract(OLD.fingerprint, '$.modifiedNs') IS NOT json_extract(NEW.fingerprint, '$.modifiedNs')
+    OR json_extract(OLD.fingerprint, '$.contentSha256') IS NOT json_extract(NEW.fingerprint, '$.contentSha256')
+BEGIN
+    INSERT INTO asset_identity (asset_id, epoch, current_digest, pending)
+    VALUES (NEW.id, 1, NULL, 0)
+    ON CONFLICT (asset_id) DO UPDATE SET epoch = epoch + 1, current_digest = NULL
+    WHERE NOT (
+        json_extract(OLD.fingerprint, '$.sizeBytes') IS json_extract(NEW.fingerprint, '$.sizeBytes')
+        AND json_extract(OLD.fingerprint, '$.modifiedNs') IS json_extract(NEW.fingerprint, '$.modifiedNs')
+        AND current_digest IS NOT NULL
+        AND current_digest IS json_extract(NEW.fingerprint, '$.contentSha256')
+    );
+END;
+
+-- A completed hash moves `last_verified_at`. A hash whose row digest is not the
+-- bound current digest is an observation that the binding is wrong, also from
+-- a binary that predates this table and rehashes without an epoch.
+CREATE TRIGGER IF NOT EXISTS asset_identity_observes_verification
+AFTER UPDATE OF last_verified_at ON assets
+WHEN NEW.last_verified_at IS NOT OLD.last_verified_at
+BEGIN
+    UPDATE asset_identity SET epoch = epoch + 1, current_digest = NULL
+    WHERE asset_id = NEW.id AND current_digest IS NOT NULL
+        AND current_digest IS NOT json_extract(NEW.fingerprint, '$.contentSha256');
+END;
 
 CREATE TABLE IF NOT EXISTS measurement_imports (
     id TEXT PRIMARY KEY NOT NULL,

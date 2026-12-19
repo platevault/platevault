@@ -461,7 +461,10 @@ impl Catalog {
     /// Live frames of active locations that hold, or may hold, these bytes: a
     /// frame whose recorded digest is `sha256`, and an unhashed frame of the
     /// same size and observed DATE-OBS (identical bytes share both), each with
-    /// its recorded digest. Missing frames are left out.
+    /// its proven current digest: the durable identity's, with no rehash owed
+    /// (PIX-FR-01). A recorded digest is history, never proof: a frame whose
+    /// identity was invalidated since reads `None` and must be hashed. Missing
+    /// frames are left out.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog.
@@ -473,12 +476,16 @@ impl Catalog {
     ) -> Result<Vec<(Uuid, Option<String>)>> {
         let mut conn = self.reader().await?;
         let rows = sqlx::query(
-            "SELECT a.id, a.content_sha256 FROM live_assets a \
+            "SELECT a.id, CASE WHEN a.verification_pending <> 0 THEN NULL \
+             WHEN i.asset_id IS NULL THEN a.content_sha256 ELSE i.current_digest END AS proven \
+             FROM live_assets a \
              JOIN locations l ON l.id = a.location_id \
+             LEFT JOIN asset_identity i ON i.asset_id = a.id \
              WHERE l.lifecycle = 'active' AND a.availability <> 'missing' \
-             AND (a.content_sha256 = ?1 OR (a.content_sha256 IS NULL AND a.size_bytes = ?2 \
+             AND (a.content_sha256 = ?1 OR i.current_digest = ?1 \
+             OR ((a.content_sha256 IS NULL OR proven IS NULL) AND a.size_bytes = ?2 \
              AND json_extract(a.observed, '$.dateObs') IS ?3)) \
-             ORDER BY a.content_sha256 IS NULL, a.id",
+             ORDER BY proven IS NULL, a.id",
         )
         .bind(sha256)
         .bind(db_size(size_bytes)?)
@@ -486,9 +493,7 @@ impl Catalog {
         .fetch_all(&mut *conn)
         .await?;
         rows.iter()
-            .map(|row| {
-                Ok((parse_uuid(&row.try_get::<String, _>("id")?)?, row.try_get("content_sha256")?))
-            })
+            .map(|row| Ok((parse_uuid(&row.try_get::<String, _>("id")?)?, row.try_get("proven")?)))
             .collect()
     }
 

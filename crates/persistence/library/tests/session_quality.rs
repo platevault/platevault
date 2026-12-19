@@ -15,7 +15,7 @@ use platevault_model::{
     Asset, ImageFormat, InputBasis, Location, MeasurementMethod, MeasurementOutcome,
     MeasurementRecord, MetricId, MetricValue, Quality, RunState, Units,
 };
-use support::{expected, scan, DiskProbe, Fixture};
+use support::{expected, scan, sha_of, DiskProbe, Fixture};
 use uuid::Uuid;
 
 /// Two Ha frames of night 1 (one session) and one OIII frame of night 2.
@@ -57,6 +57,9 @@ impl World {
         let method = MeasurementMethod::new("platevault.stars", 1);
         let asset = &self.assets[index];
         let ids = [asset.id].into_iter().collect::<Vec<_>>();
+        // The measuring read's digest of the current bytes, as a worker's.
+        let mut read = asset.fingerprint.clone();
+        read.content_sha256 = Some(sha_of(&self.fx.root.join(FRAMES[index])));
         let run = self.catalog.begin_measurement_run(&method, &ids, 0).await.unwrap();
         let record = MeasurementRecord {
             id: Uuid::new_v4(),
@@ -64,11 +67,7 @@ impl World {
             run_id: run.operation_id,
             method: method.clone(),
             dequeue_sequence: 1,
-            basis: InputBasis {
-                fingerprint: asset.fingerprint.clone(),
-                container: ImageFormat::Fits,
-                decoded: None,
-            },
+            basis: InputBasis { fingerprint: read, container: ImageFormat::Fits, decoded: None },
             outcome: MeasurementOutcome::Measured {
                 metrics: vec![MetricValue::measured(MetricId::FwhmMedian, units, fwhm, &method)],
                 stars: Vec::new(),
@@ -77,7 +76,8 @@ impl World {
             },
             measured_at: "2026-10-05T10:00:00Z".into(),
         };
-        self.catalog.record_measurement(run.operation_id, &record).await.unwrap();
+        let epoch = self.catalog.content_identity(asset.id).await.unwrap().epoch;
+        self.catalog.record_measurement_read(run.operation_id, &record, epoch).await.unwrap();
         self.catalog.finish_measurement_run(run.operation_id, RunState::Completed).await.unwrap();
     }
 
@@ -256,4 +256,34 @@ async fn a_units_tie_always_picks_the_same_units() {
             "a tie takes the units declared first"
         );
     }
+}
+
+/// Astra fix4 repro 4: restoring bytes brings back their own measurement in
+/// Sessions too. A measured at 4 px, B at 8 px, then A restored and its digest
+/// bound: the session detail reads 4 px, as Review does.
+#[tokio::test]
+async fn sessions_read_the_record_of_restored_bytes() {
+    let w = world().await;
+    let path = w.fx.root.join(FRAMES[2]);
+    let original = std::fs::read(&path).unwrap();
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let rewrite = |bytes: &[u8]| {
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+    };
+    let id = w.assets[2].id;
+    w.measure(2, 4.0, Units::Px).await;
+    let mut other = original.clone();
+    other[0] ^= 0x01;
+    rewrite(&other);
+    w.catalog.open_contained(id, DiskProbe, |_| Ok(())).await.unwrap();
+    w.measure(2, 8.0, Units::Px).await;
+    assert_eq!(night_two(&w.browse(None).await).measurements.fwhm.median, Some(8.0));
+    rewrite(&original);
+    w.catalog.open_contained(id, DiskProbe, |_| Ok(())).await.unwrap();
+    let browse = w.browse(None).await;
+    let row = night_two(&browse);
+    assert_eq!(row.measurements.fwhm.median, Some(4.0), "the restored bytes' record");
+    let detail = w.catalog.session(row.session.id).await.unwrap();
+    assert_eq!(detail.summary.measurements.fwhm.median, Some(4.0));
 }

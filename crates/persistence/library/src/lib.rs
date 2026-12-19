@@ -396,7 +396,7 @@ mod projects;
 pub use projects::ProgressBasis;
 
 pub use frame_thumbnails::{StoredThumbnail, ThumbnailBasis};
-pub use measurements::{FrameRecordBasis, ImportReviewInput};
+pub use measurements::{validity, ContentIdentity, FrameRecordBasis, ImportReviewInput};
 mod review_lists;
 pub use review_lists::{CorrectionEntryAsset, ReviewAsset, ReviewBasis, ReviewCapture};
 mod activity_feed;
@@ -2280,6 +2280,10 @@ impl Catalog {
     }
 
     /// Hash one asset's current source and bind the digest to its observation.
+    /// The digest becomes the asset's durable current digest only by a
+    /// compare-and-set on the identity epoch read before hashing, so a later
+    /// invalidation always wins; a source that differs from its observation
+    /// invalidates the identity (PIX-FR-01).
     ///
     /// # Errors
     /// Source access errors; `IdentityConflict` when bytes changed since observation.
@@ -2287,36 +2291,55 @@ impl Catalog {
     where
         P: SourceProbe,
     {
-        let expected = {
+        let (expected, read_epoch) = {
             let mut conn = self.reader().await?;
             let asset = load_asset(&mut conn, asset_id).await?;
-            ExpectedAsset {
+            let epoch = measurements::identity(&mut conn, asset_id).await?.epoch;
+            let expected = ExpectedAsset {
                 asset_id,
                 decision_revision: asset.decision_revision,
                 fingerprint: asset.fingerprint,
-            }
+            };
+            (expected, epoch)
         };
-        let digests = self.current_digests(std::slice::from_ref(&expected), probe).await?;
-        let evidence = write_txn!(self, |conn| {
+        let digests =
+            match Box::pin(self.current_digests(std::slice::from_ref(&expected), probe)).await {
+                Err(error) if error.code() == LibraryErrorCode::IdentityConflict => {
+                    self.invalidate_content(asset_id).await?;
+                    return Err(error);
+                }
+                digests => digests?,
+            };
+        write_txn!(self, |conn| {
             let asset = load_asset(conn, asset_id).await?;
             let (sha256, hashed) = digests
                 .get(&asset_id)
                 .cloned()
                 .ok_or_else(|| LibraryError::NoByteProof(format!("asset {asset_id}")))?;
             if !fingerprint_matches(&asset.fingerprint, &hashed) {
+                // A newer write of the row since the read was itself an
+                // observation and already invalidated the identity.
                 return Err(conflict(asset.id, asset.decision_revision));
             }
-            let mut fingerprint = asset.fingerprint.clone();
-            fingerprint.content_sha256 = Some(sha256.clone());
-            sqlx::query("UPDATE assets SET fingerprint = ?1, last_verified_at = ?2 WHERE id = ?3")
-                .bind(to_json(&fingerprint)?)
-                .bind(now()?)
-                .bind(asset_id.to_string())
-                .execute(&mut *conn)
-                .await?;
-            DigestEvidence { sha256, fingerprint }
-        });
-        Ok(evidence)
+            // A bind only by compare-and-set on the read's own epoch. A lost
+            // bind writes no digest; its disagreement, when there is one, is
+            // committed before the conflict is returned.
+            let bound = measurements::bind_identity(conn, asset_id, read_epoch, &sha256, true)
+                .await?
+                .is_some();
+            if bound {
+                sqlx::query("UPDATE assets SET last_verified_at = ?1 WHERE id = ?2")
+                    .bind(now()?)
+                    .bind(asset_id.to_string())
+                    .execute(&mut *conn)
+                    .await?;
+                let mut fingerprint = asset.fingerprint.clone();
+                fingerprint.content_sha256 = Some(sha256.clone());
+                Ok(DigestEvidence { sha256, fingerprint })
+            } else {
+                Err(conflict(asset.id, asset.decision_revision))
+            }
+        })
     }
 
     async fn current_digests<P>(
@@ -5120,10 +5143,9 @@ async fn refresh_asset(
         && stored.format == file.format
         && stored.observed == file.metadata;
     if unchanged {
-        clear_verified(conn, op.id, stored.id, &fingerprint, observed_at, returned, counts).await?;
         let mut retained = stored.fingerprint.clone();
         if retained.content_sha256.is_none() {
-            retained.content_sha256 = fingerprint.content_sha256;
+            retained.content_sha256.clone_from(&fingerprint.content_sha256);
         }
         sqlx::query(
             "UPDATE assets SET path_key = ?1, fingerprint = ?2, availability = 'available', \
@@ -5136,6 +5158,9 @@ async fn refresh_asset(
         .bind(stored.id.to_string())
         .execute(&mut *conn)
         .await?;
+        // After the row holds the digest, so the verification it records is
+        // judged against it (PIX-FR-01).
+        clear_verified(conn, op.id, stored.id, &fingerprint, observed_at, returned, counts).await?;
         return Ok(Change::Unchanged);
     }
     if let Some(previous) = stored.fingerprint.content_sha256.as_deref() {
@@ -5149,6 +5174,10 @@ async fn refresh_asset(
                 .execute(&mut *conn)
                 .await?;
         }
+    }
+    // Changed stats: the bytes may have changed (PIX-FR-01).
+    if !fingerprint_matches(&stored.fingerprint, &fingerprint) {
+        measurements::invalidate_identity(conn, stored.id, false).await?;
     }
     let sequence = stored.observation_revision + 1;
     let effective = effective_metadata(conn, stored.id, &file.metadata).await?;
@@ -5191,9 +5220,12 @@ async fn clear_verified(
     returned: bool,
     counts: &mut RunCounts,
 ) -> Result<()> {
-    if fingerprint.content_sha256.is_none() {
+    let Some(sha256) = fingerprint.content_sha256.as_deref() else {
         return Ok(());
-    }
+    };
+    // The scan hashed the bytes: a digest other than the bound one is an
+    // observation (PIX-FR-01), whichever branch wrote the row.
+    measurements::reconcile_hashed(conn, id, sha256).await?;
     let finished = sqlx::query(
         "UPDATE assets SET verification_pending = 0, last_verified_at = ?1 \
          WHERE id = ?2 AND verification_pending = 1",
@@ -7174,6 +7206,10 @@ async fn decide_quality(
     .bind(asset.id.to_string())
     .execute(&mut *conn)
     .await?;
+    if let Some(sha256) = fingerprint.content_sha256.as_deref().filter(|_| verified_at.is_some()) {
+        // The decision hashed the bytes with no epoch: it reconciles, never binds.
+        measurements::reconcile_hashed(conn, asset.id, sha256).await?;
+    }
     sqlx::query(
         "INSERT INTO quality_decisions (asset_id, quality, basis, decision_revision, decided_at) \
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -9039,6 +9075,10 @@ pub struct ContainedRead<T> {
     pub asset: Asset,
     pub sha256: String,
     pub fingerprint: ObservationFingerprint,
+    /// The asset's identity epoch after this read: read before the read began,
+    /// or the epoch its own bind moved it to. A digest from this read binds
+    /// again only while it is current.
+    pub epoch: i64,
 }
 
 impl Catalog {
@@ -9049,8 +9089,10 @@ impl Catalog {
     /// file id, size and nanosecond mtime before and after the read, and
     /// `require_unchanged_contained` must hold once it ends. Bytes rewritten
     /// in place under equal stats are read and reported by their current
-    /// digest; a file swapped in with equal stats is refused. Writes no row and
-    /// never calls `verify_digest`.
+    /// digest; a file swapped in with equal stats is refused. Never calls
+    /// `verify_digest`. Its only writes are to the asset's content identity
+    /// (PIX-FR-01): a refused changed source invalidates it, and the digest
+    /// of a completed read binds by a compare-and-set on the epoch read first.
     ///
     /// # Errors
     /// `NotFound` for an unknown asset; `SourceUnavailable` for a Retired or
@@ -9069,12 +9111,14 @@ impl Catalog {
         T: Send + 'static,
         F: FnOnce(&mut dyn Read) -> Result<T> + Send + 'static,
     {
-        let (asset, location) = {
+        let (asset, location, identity) = {
             let mut conn = self.reader().await?;
             let asset = load_asset(&mut conn, asset_id).await?;
             let location = load_location(&mut conn, asset.location_id).await?;
-            (asset, location)
+            let identity = measurements::identity(&mut conn, asset_id).await?;
+            (asset, location, identity)
         };
+        let mut epoch = identity.epoch;
         let refused = match asset.availability {
             Availability::Retired => Some("the asset's location is retired"),
             Availability::Trashed => Some("the asset is in the Trash"),
@@ -9090,12 +9134,28 @@ impl Catalog {
         let relative = asset.relative_path.relative_path()?;
         let root = SourceRoot::new(location)?;
         let recorded = asset.fingerprint.clone();
-        let (value, sha256, fingerprint) = blocking(move || {
+        let read = blocking(move || {
             read_contained_source(&root, &relative, &recorded, &probe, consume)
                 .map_err(|error| scoped(error, root.source(&relative), Some(asset_id)))
         })
-        .await?;
-        Ok(ContainedRead { value, asset, sha256, fingerprint })
+        .await;
+        let (value, sha256, fingerprint) = match read {
+            // The bytes may have changed: a preview, measuring or diagnostic
+            // read that sees it is an observation (PIX-FR-01).
+            Err(error) if error.code() == LibraryErrorCode::IdentityConflict => {
+                self.invalidate_content(asset_id).await?;
+                return Err(error);
+            }
+            read => read?,
+        };
+        // A read hashed the current bytes: an observation of them, bound by a
+        // compare-and-set so a later invalidation wins (PIX-FR-01).
+        if identity.current_digest.as_deref() != Some(sha256.as_str()) {
+            if let Some(bound) = self.bind_content(asset_id, epoch, &sha256).await? {
+                epoch = bound;
+            }
+        }
+        Ok(ContainedRead { value, asset, sha256, fingerprint, epoch })
     }
 }
 
