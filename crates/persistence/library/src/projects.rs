@@ -921,30 +921,6 @@ async fn copy_subjects(conn: &mut SqliteConnection, project: Uuid, source: &Proj
     Ok(())
 }
 
-/// Version 42 to 43: add the goal template a Project was created from
-/// (PRJ-AC-50), unset for every existing Project.
-pub async fn upgrade_from_42(conn: &mut SqliteConnection) -> Result<()> {
-    for statement in [
-        "ALTER TABLE projects ADD COLUMN goal_template_id TEXT",
-        "ALTER TABLE projects ADD COLUMN goal_template_goals TEXT",
-    ] {
-        sqlx::query(statement).execute(&mut *conn).await?;
-    }
-    Ok(())
-}
-
-/// Version 36 to 37: add the subject deadline and the goal template's
-/// deadline rule (PRJ-FR-23), both unset.
-pub async fn upgrade_from_36(conn: &mut SqliteConnection) -> Result<()> {
-    for statement in [
-        "ALTER TABLE project_subjects ADD COLUMN deadline TEXT",
-        "ALTER TABLE goal_templates ADD COLUMN deadline TEXT",
-    ] {
-        sqlx::query(statement).execute(&mut *conn).await?;
-    }
-    Ok(())
-}
-
 /// [`Catalog::list_projects`] in the caller's transaction.
 ///
 /// # Errors

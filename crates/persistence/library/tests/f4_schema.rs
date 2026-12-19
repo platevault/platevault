@@ -331,7 +331,7 @@ async fn add_group(
 
 // ── Greenfield schema ────────────────────────────────────────────────────────
 
-/// D-W115: a fresh catalog installs the F4 schema at its own version. There
+/// A fresh catalog installs the schema at version 1, the pre-release baseline. There
 /// is no migration: an earlier catalog is refused before any DDL (catalog.rs
 /// `schema_version_mismatch_is_refused`).
 #[tokio::test]
@@ -344,8 +344,8 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(version, 43);
-    assert_eq!(persistence_library::SCHEMA_VERSION, 43);
+    assert_eq!(version, 1);
+    assert_eq!(persistence_library::SCHEMA_VERSION, 1);
     let tables: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             .fetch_all(&mut conn)
@@ -1059,84 +1059,6 @@ async fn a_stored_inferred_target_row_never_gates_admission() {
 // ── Duplicate guards ─────────────────────────────────────────────────────────
 
 /// One allocation per capture and copy per Project, one name per group.
-/// D-W124: a version 32 catalog keeps its Suggested rows. Once upgraded, one
-/// whose only geometry is the camera field holding the Target's centre
-/// (qualified `Coordinates`, no footprint) no longer admits, though the
-/// version 32 trigger took it; the user's confirmation still does.
-#[tokio::test]
-async fn an_upgraded_version_32_suggestion_without_a_footprint_never_admits() {
-    let mut f4 = F4::new().await;
-    f4.admissible().await;
-    let mut old =
-        SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true)).await.unwrap();
-    sqlx::raw_sql(include_str!("fixtures/catalog_v32.sql")).execute(&mut old).await.unwrap();
-    let v32_trigger: String = sqlx::query_scalar(
-        "SELECT sql FROM sqlite_master WHERE type = 'trigger' \
-         AND name = 'project_sessions_admit_ready'",
-    )
-    .fetch_one(&mut old)
-    .await
-    .unwrap();
-    old.close().await.unwrap();
-    let evidence = serde_json::to_string(&[
-        EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
-        EvidenceItem::Coordinates { ra_deg: 314.7, dec_deg: 44.3, qualified: true },
-    ])
-    .unwrap();
-    ok(
-        &mut f4.conn,
-        "UPDATE associations SET state = 'suggested', evidence = ?2 \
-         WHERE session_id = ?1 AND kind = 'target'",
-        &[&f4.session, &evidence],
-    )
-    .await;
-    // Roll the catalog back to version 32, with its trigger and columns.
-    sqlx::raw_sql(
-        "DROP TRIGGER project_sessions_admit_ready; \
-         ALTER TABLE targets DROP COLUMN size_major_arcmin; \
-         ALTER TABLE targets DROP COLUMN size_minor_arcmin; \
-         ALTER TABLE targets DROP COLUMN size_pa_deg; \
-         ALTER TABLE associations DROP COLUMN recorded; \
-         ALTER TABLE sessions DROP COLUMN name; \
-         ALTER TABLE sessions DROP COLUMN notes; \
-         ALTER TABLE cameras DROP COLUMN color_kind; \
-         ALTER TABLE cameras DROP COLUMN pixel_size_um; \
-         ALTER TABLE cameras DROP COLUMN sensor_width_px; \
-         ALTER TABLE cameras DROP COLUMN sensor_height_px; \
-         ALTER TABLE project_subjects DROP COLUMN deadline; \
-         ALTER TABLE goal_templates DROP COLUMN deadline; \
-         DROP TABLE target_plan_members; DROP TABLE target_plan; \
-         CREATE TABLE night_plans (night TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, \
-         updated_at TEXT NOT NULL) STRICT; \
-         CREATE TABLE night_plan_targets (night TEXT NOT NULL, target_id TEXT NOT NULL, \
-         position INTEGER NOT NULL, PRIMARY KEY (night, target_id)) STRICT; \
-         ALTER TABLE corrections DROP COLUMN confidence; \
-         ALTER TABLE corrections DROP COLUMN source; \
-         ALTER TABLE adoption_reviews DROP COLUMN spent_at; \
-         DROP TABLE own_copy_trash_attempts; \
-         ALTER TABLE import_operations DROP COLUMN started_margins; \
-         ALTER TABLE projects DROP COLUMN goal_template_id; \
-         ALTER TABLE projects DROP COLUMN goal_template_goals; \
-         UPDATE catalog_meta SET value = 32 WHERE key = 'schema_version'",
-    )
-    .execute(&mut f4.conn)
-    .await
-    .unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(v32_trigger)).execute(&mut f4.conn).await.unwrap();
-
-    Catalog::open(&f4.world.fx.db).await.unwrap().close().await.unwrap();
-    let session: Uuid = f4.session.parse().unwrap();
-    let readiness = f4.world.catalog.session_admission(session).await.unwrap().intake.readiness();
-    assert_eq!(readiness, SessionReadiness::NeedsTarget, "the centre in the field never admits");
-    ok(
-        &mut f4.conn,
-        "UPDATE associations SET state = 'confirmed' WHERE session_id = ?1 AND kind = 'target'",
-        &[&f4.session],
-    )
-    .await;
-    assert_eq!(f4.add_session().await, Ok(()), "a confirmation is kept and admits");
-}
-
 #[tokio::test]
 async fn captures_copies_and_group_names_are_held_once_per_project() {
     let mut f4 = F4::new().await;

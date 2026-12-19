@@ -91,98 +91,13 @@ const SCHEMA: &str = schema_modules![
     "entity_versions.sql",
 ];
 /// The one version of the whole [`SCHEMA`] list, recorded by `schema.sql`'s
-/// `catalog_meta` row. There are no migrations: a catalog recording any other
-/// version is refused before any module's DDL runs. Version 19 was the F4
-/// greenfield catalog (D-W115): no earlier catalog is upgraded. That refuses
-/// main's version 17 (remap reviews' `proposed_volume_kind`) and F4's own 18,
-/// whose `project_sessions_admit_ready` trigger predates D-W124. Version 20
-/// records each session's intake split limits in framing JSON and changes
-/// `measurement_run_issues` to store issue codes/parameters and measurement
-/// outcomes to store failure codes/parameters; version 19 has neither shape.
-/// Version 21 lets the admission triggers keep a successor a regroup carries
-/// into an open Project holding its predecessor (D-W100); version 20 refuses
-/// it. Version 22 records why an Apply failed or was canceled as an
-/// `ApplyStop` code (`apply_operations.stop`) and why a foreign file didn't
-/// move as a `ForeignItemFailure` code, where version 21 stored English text.
-/// Version 23 journals each ticked foreign file's claim
-/// (`apply_foreign_items.claimed`) and each kept file's move
-/// (`apply_kept_moves`) before the move starts; version 22 has neither.
-/// Version 24 adds the calibration settings and the per-band Moon-avoidance
-/// curves to the `workflow_settings` JSON, which a version 23 row lacks.
-/// Version 25 lets `reminder_subscriptions.lead_minutes` run from 31 minutes
-/// to 7 days (PLAN-FR-06), where version 24's CHECK took 1 to 1440, and adds
-/// `reminder_lead_time`.
-/// Version 26 records an Apply's wait for a tool (`apply_operations.waiting_held`,
-/// `waiting_since`) and the report it settled with (`apply_operations.report`),
-/// which version 25 has neither of.
-/// Version 28 adds `adopted_masters.hidden_at` (Hide and Restore of a master);
-/// a version 27 catalog lacks the column and is refused.
-/// Version 29 gives each goal its own quality bars
-/// (`project_goals.quality_bars`, `project_hidden_goals.quality_bars`) and
-/// drops the per-subject `quality_bar` goal kind (PRJ-FR-03, D-W90); a version
-/// 28 catalog is refused, not upgraded (D-W115).
-/// Version 30 adds telescope, reducer and filter records (`telescopes`,
-/// `reducers`, `filters`): `rig_filters` selects filter records instead of
-/// holding per-rig filters, and a rig version names its telescope and
-/// reducer by id (`OpticsSignature` JSON, D-W155) where version 29 stored the
-/// reducer as text. A version 29 catalog is refused, with no migration
-/// (D-W115).
-/// Version 31 adds the library and Project override planning criteria
-/// (`library_plan_criteria`, `project_plan_criteria_override`, D-W175) and
-/// `observing_sites.obstruction_floor_deg`, and retires `home_criteria`; the
-/// library row is seeded on creation. A version 30 catalog is upgraded to it
-/// (`plan_criteria::upgrade_from_30`), the one exception to D-W115, by the
-/// owner's ruling of 2026-12-10 (contract `plan-criteria-ipc.md` v3,
-/// Migration); a version 29 catalog is refused, as version 30 rules.
-/// Version 32 stores each night's plan (`night_plans`, `night_plan_targets`,
-/// D-W151) and drops the per-Target `target_plans` mark, which names no
-/// night: a version 31 catalog is upgraded to it
-/// (`planning::upgrade_from_31`), its marks not carried into any night's
-/// plan. Version 33 replaces the `project_sessions_admit_ready` trigger: a
-/// Suggested Target counts as confirmed on qualified pointing alone, where
-/// version 32 also required an agreeing `OBJECT` alias (D-W124); a version 32
-/// catalog is upgraded to it (`project_inputs::upgrade_from_32`). Version 34
-/// adds `associations.recorded`, the association the library had recorded
-/// before a user's confirmation replaced it; a version 33 catalog is upgraded
-/// to it.
-/// Version 35 adds the editable session name and notes (`sessions.name`,
-/// `sessions.notes`, LIB-FR-28): a version 34 catalog is upgraded to it
-/// (`session_edit::upgrade_from_34`), every name and note unset. Version 36
-/// stores a camera's Mono or OSC kind and sensor geometry on the camera, so a
-/// camera no rig mounts keeps them (J15 S2); a version 35 catalog is upgraded
-/// to it (`rigs::cameras::upgrade_from_35`). Version 37 stores a subject's
-/// optional deadline and a goal template's deadline rule
-/// (`project_subjects.deadline`, `goal_templates.deadline`, PRJ-FR-23); a
-/// version 36 catalog is upgraded to it (`projects::upgrade_from_36`), with
-/// no deadline anywhere. Version 38 records when an adoption review is spent
-/// (`adoption_reviews.spent_at`, CAL-AC-09) and each Move to Trash of an
-/// adoption's own leftover copy (`own_copy_trash_attempts`); a version 37
-/// catalog is upgraded to it (`calibration::upgrade_from_37`), spending each
-/// open review an earlier source-drift failure left. Version 39 records who
-/// decided each correction (`corrections.source`, `corrections.confidence`,
-/// spec 053 FR-010): a version 38 catalog is upgraded to it
-/// (`upgrade_from_38`), every existing correction a `manual_override` with no
-/// confidence. Version 40 records who changed a calibration pin
-/// (`session_calibration_history.actor`, J11 S6); a version 39 catalog's saved
-/// history rows are kept, marked "legacy" (`calibration::upgrade_from_39`).
-/// Version 41 records the framing margins an import started with
-/// (`import_operations.started_margins`, LIB-FR-24); a version 40 catalog is
-/// upgraded to it (`import::upgrade_from_40`), its started imports keeping
-/// none. Version 42 makes the plan global, as PLAN-TGT-FR-18 rules: a Target
-/// is planned or not, whatever the night. `target_plan` and
-/// `target_plan_members` replace the per-night tables, and a version 41
-/// catalog is upgraded to it (`planning::upgrade_from_41`) with every Target
-/// any night's plan held. Version 43 records the goal template a Project was
-/// created from (`projects.goal_template_id`, `projects.goal_template_goals`,
-/// PRJ-AC-50): a version 42 catalog is upgraded to it
-/// (`projects::upgrade_from_42`), its Projects keeping no template. Every schema
-/// change takes the next version, and an older catalog is upgraded one
-/// version at a time ([`upgrade_step`]); a version
-/// before [`UPGRADE_FROM`] or after this one is refused.
-/// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
-/// existing catalog, and with any stored JSON shape an existing catalog's rows
-/// can't be read as.
-pub const SCHEMA_VERSION: i64 = 43;
+/// `catalog_meta` row. `PlateVault` is pre-release, so the catalog has exactly
+/// one version, 1, and a schema change edits `schema.sql` and the module
+/// scripts in place: there are no migrations and no upgrade steps. A catalog
+/// recording any other version is refused before any module's DDL runs, and
+/// its developer deletes the file. This rule ends at the first release, which
+/// freezes version 1 (`docs/development/database-baseline-and-migrations.md`).
+pub const SCHEMA_VERSION: i64 = 1;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -575,7 +490,7 @@ pub use settings_activity::EditSink;
 pub use settings_activity::{NamingChange, SettingsAttempt, SettingsOutcome, SETTINGS_SUBJECT};
 pub use settings_audit::SETTINGS_TABLES;
 mod plan_criteria;
-pub use plan_criteria::{LIBRARY_CRITERIA_ID, UPGRADE_FROM};
+pub use plan_criteria::LIBRARY_CRITERIA_ID;
 mod undo;
 pub use undo::{Preimage, Undo};
 mod workflow_settings;
@@ -3563,22 +3478,16 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
             None => {
                 return Err(LibraryError::InvalidInput("catalog has no schema version".into()));
             }
-            Some(version) if (UPGRADE_FROM..SCHEMA_VERSION).contains(&version) => {
-                // One version at a time, before this version's DDL: each step
-                // brings its own DDL and records the version it reached.
-                for from in version..SCHEMA_VERSION {
-                    upgrade_step(&mut txn, from).await?;
-                }
-            }
             Some(version) if version != SCHEMA_VERSION => {
                 return Err(LibraryError::InvalidInput(format!(
-                    "unsupported catalog schema version {version}"
+                    "unsupported catalog schema version {version}: PlateVault is pre-release \
+                     and does not upgrade catalogs, so delete this catalog file (and its -wal \
+                     and -shm files) to start a new one"
                 )));
             }
             Some(_) => {}
         }
     }
-    settings_activity::activity_records_upgrade(&mut txn).await?;
     sqlx::raw_sql(SCHEMA).execute(&mut *txn).await?;
     if fresh {
         plan_criteria::seed_library(&mut txn, None).await?;
@@ -3593,55 +3502,6 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
         )));
     }
     txn.commit().await?;
-    Ok(())
-}
-
-/// Upgrade a catalog at schema version `from` to `from + 1`, in the schema
-/// transaction, and record the new version. Each version has exactly one
-/// step; a version with none is refused, never skipped.
-/// Version 38 to 39: every correction so far was the user's own edit.
-async fn upgrade_from_38(conn: &mut SqliteConnection) -> Result<()> {
-    for statement in [
-        "ALTER TABLE corrections ADD COLUMN source TEXT NOT NULL DEFAULT 'manual_override' \
-         CHECK (source IN ('manual_override', 'heuristic_suggestion'))",
-        "ALTER TABLE corrections ADD COLUMN confidence REAL CHECK (\
-         (confidence IS NULL) = (source <> 'heuristic_suggestion') \
-         AND (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)))",
-    ] {
-        sqlx::query(statement).execute(&mut *conn).await?;
-    }
-    Ok(())
-}
-
-async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
-    match from {
-        30 => plan_criteria::upgrade_from_30(conn).await?,
-        31 => planning::upgrade_from_31(conn).await?,
-        32 => project_inputs::upgrade_from_32(conn).await?,
-        33 => {
-            sqlx::query("ALTER TABLE associations ADD COLUMN recorded TEXT")
-                .execute(&mut *conn)
-                .await?;
-        }
-        34 => session_edit::upgrade_from_34(conn).await?,
-        35 => rigs::cameras::upgrade_from_35(conn).await?,
-        36 => projects::upgrade_from_36(conn).await?,
-        37 => calibration::upgrade_from_37(conn).await?,
-        38 => upgrade_from_38(conn).await?,
-        39 => calibration::upgrade_from_39(conn).await?,
-        40 => import::upgrade_from_40(conn).await?,
-        41 => planning::upgrade_from_41(conn).await?,
-        42 => projects::upgrade_from_42(conn).await?,
-        _ => {
-            return Err(LibraryError::InvalidInput(format!(
-                "unsupported catalog schema version {from}"
-            )));
-        }
-    }
-    sqlx::query("UPDATE catalog_meta SET value = ?1 WHERE key = 'schema_version'")
-        .bind(from + 1)
-        .execute(&mut *conn)
-        .await?;
     Ok(())
 }
 
@@ -10737,7 +10597,7 @@ mod tests {
     /// An older catalog is refused with the documented error before any DDL of
     /// this version runs against it, and the file is left as it was.
     #[tokio::test]
-    async fn an_older_catalog_is_refused_as_an_unsupported_schema_version() {
+    async fn a_catalog_at_another_version_is_refused_as_unsupported() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("catalog.sqlite");
         let options = SqliteConnectOptions::new().filename(&path).create_if_missing(true);
@@ -10754,7 +10614,10 @@ mod tests {
         conn.close().await.unwrap();
         let error = Catalog::open(&path).await.err().expect("an older catalog is refused");
         assert_eq!(error.code().as_str(), "invalid_input", "{error}");
-        assert_eq!(error.to_string(), "invalid input: unsupported catalog schema version 2");
+        assert!(
+            error.to_string().starts_with("invalid input: unsupported catalog schema version 2: "),
+            "{error}"
+        );
         let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
         let tables: Vec<String> =
             sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
