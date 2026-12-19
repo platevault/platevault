@@ -421,7 +421,7 @@ async fn needs_review_is_the_review_queue_with_one_count() {
     catalog.finish_session_review(ha, grouping).await.unwrap();
     agrees(&world, &[ES_HA, RC_L]).await;
 
-    catalog.reopen_session_review(ha).await.unwrap();
+    catalog.reopen_session_review(ha, grouping).await.unwrap();
     agrees(&world, &[RC_HA, ES_HA, RC_L]).await;
 
     world.confirm(RC_SII, None, Some(world.redcat.id)).await;

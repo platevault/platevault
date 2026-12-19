@@ -4745,6 +4745,7 @@ dependencies = [
  "skymath 0.7.2",
  "specta",
  "sqlx",
+ "sqlx-core",
  "syn 2.0.119",
  "target-match",
  "tempfile",

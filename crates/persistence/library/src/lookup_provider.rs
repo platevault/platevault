@@ -9,7 +9,7 @@ use platevault_model::{
 };
 use serde_json::json;
 use sqlx::sqlite::SqliteConnection;
-use sqlx::{Connection, Row};
+use sqlx::Row;
 
 use super::settings_activity::{insert_settings_edit, SettingsAttempt, SETTINGS_SUBJECT};
 use super::{conflict, db_revision, from_json, now, revision, to_json, Catalog, Result};

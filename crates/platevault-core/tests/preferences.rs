@@ -59,7 +59,10 @@ fn changes_survive_a_restart_and_touch_only_the_store() {
     drop(store);
 
     let reopened = PreferenceStore::open(&path);
-    assert_eq!(reopened.view(), PreferencesView { preferences: expected, fallbacks: vec![] });
+    assert_eq!(
+        reopened.view(),
+        PreferencesView { preferences: expected, fallbacks: vec![], revision: 0 }
+    );
     let fixed = PreferenceChange::Theme { choice: ThemeChoice::Fixed { theme: ThemeId::RosePine } };
     let view = reopened.change(fixed).unwrap();
     assert_eq!(view.preferences.theme, ThemeChoice::Fixed { theme: ThemeId::RosePine });
@@ -98,6 +101,125 @@ fn restore_defaults_resets_every_preference() {
         }
     );
     drop(store);
+    assert_eq!(PreferenceStore::open(&path).view().preferences, AppearancePreferences::default());
+}
+
+/// r5 finding 3: Restore defaults is a deep merge onto the stored file: a
+/// newer build's member of a structured preference is still there right
+/// after Restore, and after its Undo.
+#[test]
+fn restore_defaults_keeps_unknown_nested_members() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(PREFERENCES_FILE);
+    let seeded = json!({
+        "systemThemes": {"dark": "nord", "light": "solarized-light", "futureSlot": "x"},
+    });
+    fs::write(&path, seeded.to_string()).unwrap();
+    let store = PreferenceStore::open(&path);
+    let reset = store.restore_defaults_undoable().unwrap();
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap()
+    };
+    let restored = read();
+    assert_eq!(restored["systemThemes"]["futureSlot"], "x", "{restored}");
+    assert_eq!(restored["systemThemes"]["dark"], "platevault-dark");
+    store.undo(&reset.undo.unwrap()).unwrap();
+    assert_eq!(read()["systemThemes"], seeded["systemThemes"]);
+}
+
+/// r4 finding 1: Restore defaults keeps every key it rewrote as stored, a
+/// value this build doesn't know and an absent key included, and its Undo
+/// writes them back exactly; a value read as its default is still a change.
+#[test]
+fn restore_defaults_undo_keeps_unknown_and_absent_stored_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(PREFERENCES_FILE);
+    let seeded = json!({
+        VERSION_KEY: 2,
+        "theme": {"mode": "fixed", "theme": "newer-theme"},
+        "singleKeyShortcuts": false,
+        "newerKey": [1, 2],
+    });
+    fs::write(&path, seeded.to_string()).unwrap();
+    let store = PreferenceStore::open(&path);
+    let reset = store.restore_defaults_undoable().unwrap();
+    store.undo(&reset.undo.unwrap()).unwrap();
+    let stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(stored, seeded, "every key as it was, the absent ones still absent");
+
+    // Only the unknown theme differs from the defaults: still a change, with an Undo.
+    let only = json!({"theme": {"mode": "fixed", "theme": "newer-theme"}});
+    fs::write(&path, only.to_string()).unwrap();
+    let store = PreferenceStore::open(&path);
+    let reset = store.restore_defaults_undoable().unwrap();
+    store.undo(&reset.undo.expect("an unknown value is a change")).unwrap();
+    let stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(stored, only);
+}
+
+/// Restore defaults' Undo (063 FR-029, r3 finding 1): every preference it
+/// replaced comes back in one write, but only while no save from any window
+/// has moved the store since; a failed write changes nothing and keeps the
+/// token; a used token, or one from before a restart, is refused.
+#[test]
+fn restore_defaults_undo_is_all_or_nothing_and_refused_once_stale() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("store");
+    let path = dir.join(PREFERENCES_FILE);
+    let store = PreferenceStore::open(&path);
+    store
+        .change(PreferenceChange::Theme {
+            choice: ThemeChoice::Fixed { theme: ThemeId::PlatevaultLight },
+        })
+        .unwrap();
+    store.change(PreferenceChange::SingleKeyShortcuts { enabled: false }).unwrap();
+    let chosen = store.view().preferences;
+    let conflict = |result: Result<PreferencesView, LibraryError>| {
+        assert_eq!(result.unwrap_err().code(), LibraryErrorCode::Conflict);
+    };
+
+    // Clean Undo, then double Undo.
+    let reset = store.restore_defaults_undoable().unwrap();
+    assert_eq!(reset.view.preferences, AppearancePreferences::default());
+    let token = reset.undo.unwrap();
+    assert_eq!(store.undo(&token).unwrap().preferences, chosen);
+    assert_eq!(PreferenceStore::open(&path).view().preferences, chosen);
+    conflict(store.undo(&token));
+
+    // Stale: window B saved System after A restored defaults; A's Undo keeps System.
+    let token = store.restore_defaults_undoable().unwrap().undo.unwrap();
+    store.change(PreferenceChange::Theme { choice: ThemeChoice::System }).unwrap();
+    conflict(store.undo(&token));
+    assert_eq!(store.view().preferences.theme, ThemeChoice::System);
+    assert_eq!(PreferenceStore::open(&path).view().preferences.theme, ThemeChoice::System);
+
+    // Failure mid-restore: the file can't be written; nothing changes and the token stays good.
+    store
+        .change(PreferenceChange::Theme { choice: ThemeChoice::Fixed { theme: ThemeId::Nord } })
+        .unwrap();
+    let before = store.view().preferences;
+    let token = store.restore_defaults_undoable().unwrap().undo.unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let failed = store.undo(&token).unwrap_err();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(failed.code(), LibraryErrorCode::PersistenceFailure);
+        assert_eq!(store.view().preferences, AppearancePreferences::default());
+        assert_eq!(
+            PreferenceStore::open(&path).view().preferences,
+            AppearancePreferences::default()
+        );
+    }
+    assert_eq!(store.undo(&token).unwrap().preferences, before);
+
+    // After a restart no older token is known.
+    let token = store.restore_defaults_undoable().unwrap().undo.unwrap();
+    drop(store);
+    conflict(PreferenceStore::open(&path).undo(&token));
     assert_eq!(PreferenceStore::open(&path).view().preferences, AppearancePreferences::default());
 }
 
@@ -263,6 +385,7 @@ fn an_unreadable_file_reads_as_the_defaults() {
                 stored: None,
                 reason: FallbackReason::Unreadable
             }],
+            revision: 0,
         }
     );
 
@@ -351,4 +474,54 @@ fn themes_and_languages_match_the_frontend() {
     let languages: Vec<&str> = Language::ALL.iter().map(|language| language.as_str()).collect();
     assert_eq!(inlang["locales"], json!(languages));
     assert_eq!(inlang["baseLocale"], Language::default().as_str());
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+    /// r7 F4 (PR #2428 r8): the file's text is patched, never reformatted. A
+    /// change keeps every untouched key's bytes, a newer build's number
+    /// spelling included, and Restore defaults' Undo writes the file back
+    /// byte for byte.
+    #[test]
+    fn saves_and_undo_pass_the_file_bytes_through(
+        number in proptest::sample::select(&["1.2300e2", "123.0", "1E2", "-0.0", "0.10"][..]),
+        key in "zz[a-z]{1,5}",
+        pretty in proptest::prelude::any::<bool>(),
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(PREFERENCES_FILE);
+        let sep = if pretty { ",\n  " } else { "," };
+        let future = format!("\"{key}\":   {{\"v\": {number}, \"w\" : [ 1 ,2 ]}}");
+        let slot = format!("\"futureSlot\" :  {number}");
+        let text = format!(
+            "{{\n  \"theme\": {{\"mode\": \"system\"}}{sep}\"systemThemes\": {{\"dark\": \"nord\", \"light\": \"solarized-light\", {slot}}}{sep}{future}\n}}\n"
+        );
+        fs::write(&path, &text).unwrap();
+        let store = PreferenceStore::open(&path);
+        store
+            .change(PreferenceChange::SingleKeyShortcuts { enabled: false })
+            .unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        proptest::prop_assert!(saved.contains(&future), "{saved}");
+        proptest::prop_assert!(saved.contains(&slot), "{saved}");
+        let reset = store.restore_defaults_undoable().unwrap();
+        store.undo(&reset.undo.unwrap()).unwrap();
+        proptest::prop_assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+    }
+}
+
+/// r8 break-it: a file that isn't UTF-8 is kept as read, and the Undo of the
+/// Restore that replaced it writes its bytes back.
+#[test]
+fn restore_defaults_undo_restores_bytes_that_are_not_utf8() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(PREFERENCES_FILE);
+    let bytes = b"{\"theme\":\"dark\",\"x\":\"\xE9\"}".to_vec();
+    fs::write(&path, &bytes).unwrap();
+    let store = PreferenceStore::open(&path);
+    let reset = store.restore_defaults_undoable().unwrap();
+    assert_ne!(fs::read(&path).unwrap(), bytes);
+    store.undo(&reset.undo.unwrap()).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
 }

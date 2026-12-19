@@ -3,7 +3,7 @@
  * Archive steps (Wrap up, Sessions › Archive…) offer first. The library
  * lists the destinations with the Default marked (`archive_destinations`)
  * and saves the choice over the workflow settings revision
- * (`archive_default_set`). Changing it moves no file.
+ * (`archive_default_make`), with Undo. Changing it moves no file.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { library } from "@/api/ipc"
@@ -12,7 +12,8 @@ import { useMessages } from "@/app/preferences"
 import { KeyValueList } from "@/components/app/data"
 import type { MenuItem } from "@/components/app/contracts"
 import { Section } from "@/components/app/page"
-import { settingsWrite, workflowQuery } from "./queries"
+import { undoable } from "@/components/app/reversible"
+import { invalidateSettingsReads, settingsWrite, workflowQuery } from "./queries"
 
 /** The Make default row action for a location that can be the Default and is not; `null` otherwise. */
 export function useMakeDefault(): (locationId: string) => MenuItem | null {
@@ -24,7 +25,11 @@ export function useMakeDefault(): (locationId: string) => MenuItem | null {
   return (locationId) => {
     const offered = destinations.data?.find((d) => d.location.id === locationId)
     if (!offered || offered.isDefault || !record) return null
-    return { id: "make-default", label: m.settings_make_default(), run: () => settingsWrite(client, () => library.archiveDefaultSet(locationId, record.revision)) }
+    // Reversible (063 FR-029): runs at once over the revision this page shows; the library keeps the settings it replaced for the Undo.
+    return undoable({ id: "make-default", label: m.settings_make_default() }, () => settingsWrite(client, () => library.archiveDefaultMake(locationId, record.revision)), {
+      message: m.store_saved_default_archive({ name: offered.location.name }),
+      reread: () => invalidateSettingsReads(client),
+    })
   }
 }
 

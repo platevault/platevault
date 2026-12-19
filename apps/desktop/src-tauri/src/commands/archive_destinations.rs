@@ -54,3 +54,19 @@ pub async fn archive_default_set(
         .await
         .map_err(fail(Some(location.unwrap_or(WORKFLOW_SETTINGS_ID))))
 }
+
+/// Make default (063 FR-029): make `location` the Default archive over the
+/// settings' `expected_revision` and answer the Undo that puts the earlier
+/// settings back while they are still at the revision this write left.
+///
+/// # Errors
+/// As [`archive_default_set`].
+#[tauri::command]
+#[specta::specta]
+pub async fn archive_default_make(
+    library: State<'_, Arc<Library>>,
+    location: Uuid,
+    expected_revision: Revision,
+) -> Reply<Option<platevault_core::UndoToken>> {
+    library.make_default_archive(location, expected_revision).await.map_err(fail(Some(location)))
+}

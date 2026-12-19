@@ -11,7 +11,7 @@ use platevault_model::{
     ProfileInput, Revision,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use sqlx::{Connection, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use super::{from_json, from_text, now, parse_uuid, require_revision, revision, to_json, to_text};

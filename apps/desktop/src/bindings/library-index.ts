@@ -1083,6 +1083,20 @@ export const commands = {
 	 */
 	archiveDefaultSet: (location: string | null, expectedRevision: number) => typedError<WorkflowSettingsRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("archive_default_set", { location, expectedRevision })),
 	/**
+	 *  Make default (063 FR-029): make `location` the Default archive over the
+	 *  settings' `expected_revision` and answer the Undo that puts the earlier
+	 *  settings back while they are still at the revision this write left.
+	 * 
+	 *  # Errors
+	 *  As [`archive_default_set`].
+	 */
+	archiveDefaultMake: (location: string, expectedRevision: number) => typedError<{
+	id: string,
+	store: UndoStore,
+	entity: string,
+	afterVersion: number,
+} | null, ErrorResponse>(__TAURI_INVOKE("archive_default_make", { location, expectedRevision })),
+	/**
 	 *  Archive's review of the selected sessions for `destination`. Read-only.
 	 * 
 	 *  # Errors
@@ -1372,12 +1386,23 @@ export const commands = {
 	 */
 	pixFinishReview: (sessionId: string, expectedGroupingRevision: number) => typedError<number, ErrorResponse>(__TAURI_INVOKE("pix_finish_review", { sessionId, expectedGroupingRevision })),
 	/**
-	 *  Reopen Review for a Ready session; only its review record goes.
+	 *  Reopen Review for a Ready session; only its review record goes. Answers
+	 *  the Undo that puts the record back (063 FR-029), `None` when there was none.
+	 * 
+	 *  The session must still be at the grouping revision the caller saw: a
+	 *  session regrouped and finished again since refuses with `Conflict` and
+	 *  keeps its newer record.
 	 * 
 	 *  # Errors
-	 *  `NotFound` for an unknown session; `InvalidInput` unless the session is Ready.
+	 *  `NotFound` for an unknown session; `Conflict` for a stale grouping
+	 *  revision; `InvalidInput` unless the session is Ready.
 	 */
-	pixReopenReview: (sessionId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("pix_reopen_review", { sessionId })),
+	pixReopenReview: (sessionId: string, expectedGroupingRevision: number) => typedError<{
+	id: string,
+	store: UndoStore,
+	entity: string,
+	afterVersion: number,
+} | null, ErrorResponse>(__TAURI_INVOKE("pix_reopen_review", { sessionId, expectedGroupingRevision })),
 	/**
 	 *  Raw sets, adopted masters and detected candidates in group order, with
 	 *  evidence, missing evidence, availability counts and provenance. Retired
@@ -1768,6 +1793,20 @@ export const commands = {
 	 */
 	namingSave: (frameType: NamingFrameType, template: string) => typedError<NamingTemplate, ErrorResponse>(__TAURI_INVOKE("naming_save", { frameType, template })),
 	/**
+	 *  Use default (063 FR-029): drop the frame type's override and answer the
+	 *  Undo that puts it back, refused after any later save of that frame type;
+	 *  `None` when it had none.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the write or its record cannot commit.
+	 */
+	namingUseDefault: (frameType: NamingFrameType) => typedError<{
+	id: string,
+	store: UndoStore,
+	entity: string,
+	afterVersion: number,
+} | null, ErrorResponse>(__TAURI_INVOKE("naming_use_default", { frameType })),
+	/**
 	 *  Delete every override and return the per-type defaults.
 	 * 
 	 *  # Errors
@@ -1927,6 +1966,20 @@ export const commands = {
 	maxRotationDeg: number | null,
 } | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_set_split_limits", { id, expectedRevision, limits })),
 	/**
+	 *  Use Settings (063 FR-029): drop the import's own split limits over
+	 *  `expected_revision` and answer the Undo that puts them back while the
+	 *  import is still at the revision this write left; `None` when it had none.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision.
+	 */
+	importUseSettingsSplit: (id: string, expectedRevision: number) => typedError<{
+	id: string,
+	store: UndoStore,
+	entity: string,
+	afterVersion: number,
+} | null, ErrorResponse>(__TAURI_INVOKE("import_use_settings_split", { id, expectedRevision })),
+	/**
 	 *  Choose the Target the session holding item `seq` files under, or
 	 *  Unclassified (`null`), in place of the one its pointing matches.
 	 * 
@@ -2024,6 +2077,21 @@ export const commands = {
 	 *  `InvalidInput` for an empty value; `NotFound` for an unknown rig.
 	 */
 	rigFilterSetHidden: (equipmentId: string, value: string, hidden: boolean) => typedError<null, ErrorResponse>(__TAURI_INVOKE("rig_filter_set_hidden", { equipmentId, value, hidden })),
+	/**
+	 *  Not now (`hidden`) or Show for several unknown FILTER values on a rig, in
+	 *  one transaction: all of them are written or none. Answers the Undo
+	 *  (063 FR-029) that puts the rig's hidden values back exactly, refused after
+	 *  any later hide or show on the rig; `None` when nothing changed.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an empty value; `NotFound` for an unknown rig.
+	 */
+	rigFiltersSetHidden: (equipmentId: string, values: string[], hidden: boolean) => typedError<{
+	id: string,
+	store: UndoStore,
+	entity: string,
+	afterVersion: number,
+} | null, ErrorResponse>(__TAURI_INVOKE("rig_filters_set_hidden", { equipmentId, values, hidden })),
 	/**
 	 *  Every saved rig as [`rig_filters_get`] reads one, by name.
 	 * 
@@ -2556,7 +2624,27 @@ export const commands = {
 	 *  # Errors
 	 *  `PersistenceFailure` when the store can't be written.
 	 */
-	libraryRestoreDefaultPreferences: () => typedError<PreferencesView, ErrorResponse>(__TAURI_INVOKE("library_restore_default_preferences")),
+	libraryRestoreDefaultPreferences: () => typedError<PreferencesReset, ErrorResponse>(__TAURI_INVOKE("library_restore_default_preferences")),
+	/**
+	 *  Undo a reversible action (063 FR-029) with the token it answered: one
+	 *  write that puts back everything the action replaced while its entity is
+	 *  still at the version the action left. Answers the preferences in effect
+	 *  for a preferences Undo, `None` for a library one.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a token that is unknown, used or stale, with nothing
+	 *  changed; as the entity's own save otherwise.
+	 */
+	libraryUndo: (token: UndoToken) => typedError<{
+	preferences: AppearancePreferences,
+	fallbacks: PreferenceFallback[],
+	/**
+	 *  The store's revision this view is at (063 FR-029): every save from any
+	 *  window moves it, so a window applies a reply only when it is at least
+	 *  the revision it already shows. Absent (0) for a view read at start.
+	 */
+	revision?: number,
+} | null, ErrorResponse>(__TAURI_INVOKE("library_undo", { token })),
 	/**
 	 *  Where this library stands with first-run setup: not started until the
 	 *  user leaves setup by any exit.
@@ -2594,6 +2682,20 @@ export const commands = {
 	 *  any of them.
 	 */
 	workflowSettingsSave: (settings: WorkflowSettings_Deserialize, expectedRevision: number) => typedError<WorkflowSettingsRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("workflow_settings_save", { settings, expectedRevision })),
+	/**
+	 *  [`workflow_settings_save`] that answers its Undo (063 FR-029): the
+	 *  settings it replaced go back while they are still at the revision this
+	 *  save left; `None` when it changed nothing.
+	 * 
+	 *  # Errors
+	 *  As [`workflow_settings_save`].
+	 */
+	workflowSettingsSaveUndoable: (settings: WorkflowSettings_Deserialize, expectedRevision: number) => typedError<{
+	id: string,
+	store: UndoStore,
+	entity: string,
+	afterVersion: number,
+} | null, ErrorResponse>(__TAURI_INVOKE("workflow_settings_save_undoable", { settings, expectedRevision })),
 	/**
 	 *  The lookup settings at their revision; online off with CDS Sesame at
 	 *  revision 0 while none are saved.
@@ -9704,6 +9806,15 @@ export type PreferenceFallback = {
 export type PreferenceField = "theme" | "systemThemes" | "language" | "singleKeyShortcuts" | "automaticUpdateChecks" | "releaseCandidates";
 
 /**
+ *  Restore defaults of the appearance preferences: the preferences now in
+ *  effect, and its Undo (`None` when they already were the defaults).
+ */
+export type PreferencesReset = {
+	view: PreferencesView,
+	undo: UndoToken | null,
+};
+
+/**
  *  The preferences in effect, with what the store read as a default when
  *  the app started. A fallback stays listed for the session, and the
  *  stored value stays on disk until that preference is next changed.
@@ -9711,6 +9822,12 @@ export type PreferenceField = "theme" | "systemThemes" | "language" | "singleKey
 export type PreferencesView = {
 	preferences: AppearancePreferences,
 	fallbacks: PreferenceFallback[],
+	/**
+	 *  The store's revision this view is at (063 FR-029): every save from any
+	 *  window moves it, so a window applies a reply only when it is at least
+	 *  the revision it already shows. Absent (0) for a view read at start.
+	 */
+	revision?: number,
 };
 
 /**  The filters a saved preset restores. */
@@ -13686,6 +13803,24 @@ export type UnavailableReason =
 export type UndeliverableCorrection = {
 	field: string,
 	refusal: PatchRefusal,
+};
+
+/**  Which store holds the entity an [`UndoToken`] restores. */
+export type UndoStore = 
+/**  The library catalog or an import. */
+"library" | 
+/**  The per-user appearance preferences, shared by every window. */
+"preferences";
+
+/**
+ *  What a reversible action answers: the entity it changed, as
+ *  `<kind>/<id>`, and the version it left.
+ */
+export type UndoToken = {
+	id: string,
+	store: UndoStore,
+	entity: string,
+	afterVersion: number,
 };
 
 /**  Why a goal has no grade. */
