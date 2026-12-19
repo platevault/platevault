@@ -102,12 +102,14 @@ window.__censusResult = (() => {
   const route = location.hash.slice(1) || "/"
   const opaque = (el) => !/^(transparent|rgba\(0, 0, 0, 0\))$|\/\s*0\)$/.test(getComputedStyle(el).backgroundColor)
   const px = (n) => Math.round(n * 100) / 100
-  // Home's emptyOffsets and Target's emptyCenters read against one room: the element itself when it is marked (an empty table's state
-  // cell), else the nearest [data-census-room] around it, which the component marks (a Box body, the space under Tonight's sky list).
+  // Home's emptyOffsets and Target's emptyCenters read against one room: the element itself when it is marked, the marked box
+  // directly inside it (an empty table's state cell wraps its room), else the nearest [data-census-room] around it, which the
+  // component marks (a Box body, the space under Tonight's sky list).
   // A reading is the signed raw distance from the room's content-box centre (negative is above or left). It holds only when the room
   // and every box above it up to the card have no transform, zoom or scroll offset, and nothing around the card transforms or zooms.
-  // Anything else reads { unmeasured: reason }, which fails the census at every viewport: no room, a room with no layout box, a fixed
-  // empty state, an absolute one its room does not contain, or one in an open dialog or popover (the top layer, not the card).
+  // Anything else reads { unmeasured: reason }, which fails the census at every viewport: no room, a room that is not a block, flex or
+  // grid box, a fixed empty state, an absolute one its room does not contain, or one in an open
+  // dialog or popover (the top layer, not the card).
   const identity = (s) =>
     (s.transform === "none" || new DOMMatrixReadOnly(s.transform).isIdentity) &&
     ["translate", "rotate", "scale", "offsetPath"].every((k) => !s[k] || s[k] === "none") &&
@@ -130,30 +132,32 @@ window.__censusResult = (() => {
       return false
     }
   }
-  /** The room's content box in client coordinates: inside borders, scrollbars and padding, from clientLeft/Top/Width/Height. */
+  /** The room's content box in client coordinates: its client area (inside borders and scrollbars) less padding. */
   const contentBox = (room) => {
     const b = room.getBoundingClientRect()
     const s = getComputedStyle(room)
-    const [bl, br, bt, bb] = ["Left", "Right", "Top", "Bottom"].map((side) => parseFloat(s[`border${side}Width`]))
-    // A scrollbar is the part of the border box that is neither border nor client area, on the side clientLeft says.
-    const barLeft = Math.max(0, Math.round(room.clientLeft - bl))
-    const barRight = Math.max(0, Math.round(room.offsetWidth - room.clientLeft - room.clientWidth - br))
-    const barBottom = Math.max(0, Math.round(room.offsetHeight - room.clientTop - room.clientHeight - bb))
+    const left = b.left + room.clientLeft + parseFloat(s.paddingLeft)
+    const top = b.top + room.clientTop + parseFloat(s.paddingTop)
     return {
-      left: b.left + bl + barLeft + parseFloat(s.paddingLeft),
-      right: b.right - br - barRight - parseFloat(s.paddingRight),
-      top: b.top + bt + parseFloat(s.paddingTop),
-      bottom: b.bottom - bb - barBottom - parseFloat(s.paddingBottom),
+      left,
+      right: left + room.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight),
+      top,
+      bottom: top + room.clientHeight - parseFloat(s.paddingTop) - parseFloat(s.paddingBottom),
     }
   }
+  // shortcut: a whitelist of room boxes whose client area is their real content area. Inline, table-cell, contents and list-item
+  // rooms read unmeasured; widen it only with a browser control. A collapsed-border cell reports half its border as clientLeft, so a
+  // table's empty state uses a block wrapper inside the cell as its room: that box has its own borders, and border-collapse (which
+  // Tailwind's preflight sets on every table, and which every descendant inherits) does not move it.
+  const MEASURABLE = new Set(["block", "flex", "grid"])
   const mid = (low, high) => (low + high) / 2
   /** The content box of el's room, or { unmeasured }. Home and Target both measure through this one path. */
   const roomOf = (el, box) => {
     if (topLayer(el)) return { unmeasured: "inside an open dialog or popover" }
     if (getComputedStyle(el).position === "fixed") return { unmeasured: "fixed empty state" }
-    const room = el.matches("[data-census-room]") ? el : el.parentElement?.closest("[data-census-room]")
+    const room = el.matches("[data-census-room]") ? el : (el.querySelector(":scope > [data-census-room]") ?? el.parentElement?.closest("[data-census-room]"))
     if (!room || !box.contains(room)) return { unmeasured: "no data-census-room around it in the card" }
-    if (getComputedStyle(room).display === "contents" || room.getClientRects().length === 0) return { unmeasured: "room has no layout box" }
+    if (!MEASURABLE.has(getComputedStyle(room).display) || room.getClientRects().length === 0) return { unmeasured: `room display ${getComputedStyle(room).display} is not block, flex or grid` }
     // An absolute empty state centres in its containing block, so that block must be the room itself, and not a grid (whose area would
     // be): its offset parent is the room, and no box between them contains absolute boxes by filter, contain, perspective or will-change.
     const holds = (s) => !identity(s) || [s.filter, s.backdropFilter ?? "none", s.perspective, s.contain].some((v) => v !== "none") || s.willChange !== "auto"

@@ -1051,9 +1051,9 @@ export function DataTable<T>({
       ) : sorted.length === 0 ? (
         <TableBody>
           <TableRow kind="state">
-            {/* The state cell is the empty state's room for the rendered census (data-census-room). */}
-            <td data-census-room="" colSpan={columnCount} className="px-4 py-1.5">
-              <div className={stateFit}>{empty ?? <p className="text-sm text-muted-foreground">{m.table_no_rows()}</p>}</div>
+            <td colSpan={columnCount} className="px-4 py-1.5">
+              {/* This block wrapper is the empty state's room for the rendered census (data-census-room); a table cell is not a measurable room. */}
+              <div data-census-room="" className={stateFit}>{empty ?? <p className="text-sm text-muted-foreground">{m.table_no_rows()}</p>}</div>
             </td>
           </TableRow>
         </TableBody>
