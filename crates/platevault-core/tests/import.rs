@@ -4038,7 +4038,7 @@ async fn assert_adopted_on(library: &Library, a: &Camera, b: &Camera) {
 async fn a_root_reselected_during_a_move_still_refuses(stop: ItemPhase) {
     let fixture = Fixture::new().await;
     let library = Arc::clone(&fixture.library);
-    let (a, b, calibration, original) = imported_master_on_a(&fixture).await;
+    let (a, b, calibration, original) = Box::pin(imported_master_on_a(&fixture)).await;
     let drafts = transfer_draft(&library, &original, &fixture.calibration, "moved/m.fits").await;
     let moving = library
         .catalog()
@@ -4106,7 +4106,7 @@ async fn a_root_reselected_while_a_move_is_verified_still_refuses_adoption() {
 async fn a_root_reselected_between_two_copies_keeps_the_imported_camera() {
     let fixture = Fixture::new().await;
     let library = Arc::clone(&fixture.library);
-    let (a, b, calibration, original) = imported_master_on_a(&fixture).await;
+    let (a, b, calibration, original) = Box::pin(imported_master_on_a(&fixture)).await;
     let trash = fixture.trash();
     let first = transfer_draft(&library, &original, &fixture.calibration, "hop1/m.fits").await;
     let copy = library
@@ -4152,7 +4152,7 @@ async fn a_root_reselected_between_two_copies_keeps_the_imported_camera() {
 async fn a_case_distinct_path_with_the_same_bytes_adopts_on_the_same_camera() {
     let fixture = Fixture::new().await;
     let library = Arc::clone(&fixture.library);
-    let (a, b, calibration, original) = imported_master_on_a(&fixture).await;
+    let (a, b, calibration, original) = Box::pin(imported_master_on_a(&fixture)).await;
     let trash = fixture.trash();
     let drafts = transfer_draft(&library, &original, &fixture.calibration, "hop2/m.fits").await;
     let copy = library
@@ -4200,7 +4200,7 @@ async fn a_case_distinct_path_with_the_same_bytes_adopts_on_the_same_camera() {
 async fn a_reviewed_only_copy_decides_nothing_and_the_digest_names_a() {
     let fixture = Fixture::new().await;
     let library = Arc::clone(&fixture.library);
-    let (a, b, calibration, original) = imported_master_on_a(&fixture).await;
+    let (a, b, calibration, original) = Box::pin(imported_master_on_a(&fixture)).await;
     let trash = fixture.trash();
     fs::create_dir_all(fixture.calibration.join("ext")).unwrap();
     let external = fixture.calibration.join("ext/x.fits");
@@ -5819,7 +5819,7 @@ async fn records_of_the_same_bytes_on_two_cameras_refuse_with_a_conflict() {
 
     let fixture = Fixture::new().await;
     let library = Arc::clone(&fixture.library);
-    let (_a, b, calibration, original) = imported_master_on_a(&fixture).await;
+    let (_a, b, calibration, original) = Box::pin(imported_master_on_a(&fixture)).await;
     fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
     let adopted = Box::pin(adopt_master_file(&library, calibration)).await.unwrap();
     let master_id = adopted.master_id.expect("registered");
@@ -5951,7 +5951,7 @@ async fn a_master_with_no_camera_whose_bytes_were_imported_on_a_never_matches_b(
 
     let fixture = Fixture::new().await;
     let library = Arc::clone(&fixture.library);
-    let (a, b, calibration, _) = imported_master_on_a(&fixture).await;
+    let (a, b, calibration, _) = Box::pin(imported_master_on_a(&fixture)).await;
     fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
     let adopted = Box::pin(adopt_master_file(&library, calibration)).await.unwrap();
     let master_id = adopted.master_id.expect("registered");
@@ -6072,7 +6072,7 @@ async fn second_choice(fixture: &Fixture, sha256: &str, camera: Uuid) {
 async fn bytes_rewritten_in_place_inherit_no_camera() {
     let fixture = Fixture::new().await;
     let library = Arc::clone(&fixture.library);
-    let (_a, _b, calibration, original) = imported_master_on_a(&fixture).await;
+    let (_a, _b, calibration, original) = Box::pin(imported_master_on_a(&fixture)).await;
     let before = digest(&original);
     rewrite(&original);
     assert_ne!(digest(&original), before, "the bytes changed");
@@ -6223,7 +6223,7 @@ async fn adopted_master_in_conflict(
 ) -> (Camera, Camera, Uuid) {
     use sqlx::Connection;
     let library = Arc::clone(&fixture.library);
-    let (a, b, calibration, original) = imported_master_on_a(fixture).await;
+    let (a, b, calibration, original) = Box::pin(imported_master_on_a(fixture)).await;
     fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
     let adopted = Box::pin(adopt_master_file(&library, calibration)).await.unwrap();
     let master_id = adopted.master_id.expect("registered");
@@ -6325,7 +6325,7 @@ async fn matrix_cell(records: Records, place: Place, changed: bool, cell: &str) 
     let fixture = Fixture::new().await;
     let library = Arc::clone(&fixture.library);
     let (a, b) = two_cameras(&library).await;
-    let original = matrix_import(&fixture, records, a.id).await;
+    let original = Box::pin(matrix_import(&fixture, records, a.id)).await;
     if matches!(records, Records::Conflict) {
         second_choice(&fixture, &digest(&original), b.id).await;
     }

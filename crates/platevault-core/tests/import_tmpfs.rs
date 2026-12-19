@@ -29,8 +29,16 @@ use platevault_core::library::Library;
 use platevault_core::*;
 use uuid::Uuid;
 
-const CHECK: ImportCheck =
-    ImportCheck { settle_interval: Duration::from_millis(40), between_checks: None };
+const CHECK: ImportCheck = ImportCheck {
+    settle_interval: Duration::from_millis(40),
+    between_checks: None,
+    after_hash: None,
+    before_listing: None,
+    change_time: None,
+    after_offline: None,
+    after_step: None,
+    fail_write: None,
+};
 
 const CAMERA: &str = "'ZWO ASI2600MM Pro'";
 
@@ -307,7 +315,7 @@ async fn a_managed_copy_through_a_link_or_rename_on_tmpfs_is_adopted_on_a() {
     for link in [true, false] {
         let fixture = Fixture::new().await;
         let library = Arc::clone(&fixture.library);
-        let (a, b, calibration, original) = imported_master_on_a(&fixture).await;
+        let (a, b, calibration, original) = Box::pin(imported_master_on_a(&fixture)).await;
         let shm = tempfile::tempdir_in("/dev/shm").unwrap();
         managed_copy(&fixture, &original, shm.path(), "x.fits").await;
         let (x, z) = (shm.path().join("x.fits"), shm.path().join("z.fits"));
