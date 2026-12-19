@@ -743,7 +743,7 @@ jobs:
   select-runner-light:
     name: Select runner (light)
     if: ${{ !github.event.pull_request.draft }}
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
     permissions: {}
     with:
       class: light
@@ -758,7 +758,7 @@ jobs:
   select-runner-shard-1:
     name: Select runner (rust-tests 1/3)
     if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
     permissions: {}
     with:
       class: heavy
@@ -769,7 +769,7 @@ jobs:
   select-runner-shard-2:
     name: Select runner (rust-tests 2/3)
     if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
     permissions: {}
     with:
       class: heavy
@@ -780,7 +780,7 @@ jobs:
   select-runner-shard-3:
     name: Select runner (rust-tests 3/3)
     if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
     permissions: {}
     with:
       class: heavy
@@ -1094,7 +1094,7 @@ jobs:
     name: Supply chain audit
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && github.event_name != 'push' }}
-    uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
     permissions:
       contents: read
     with:
