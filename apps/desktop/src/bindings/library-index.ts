@@ -3439,6 +3439,11 @@ export type ApplyPreview_Deserialize = {
 	 *  (PREP-FR-06); absent with no folder.
 	 */
 	projectRoot?: ProjectRoot | null,
+	/**
+	 *  `View/`, `Processing/<Tool>/` and `Output/`, each new or present
+	 *  (PREP-AC-01); absent with no folder or no application.
+	 */
+	layout?: LayoutFolder[],
 	mode: ViewMode,
 	/**  The new View as a folder tree, in path order. */
 	entries: ViewPlanEntry[],
@@ -3510,6 +3515,11 @@ export type ApplyPreview_Serialize = {
 	 *  (PREP-FR-06); absent with no folder.
 	 */
 	projectRoot?: ProjectRoot | null,
+	/**
+	 *  `View/`, `Processing/<Tool>/` and `Output/`, each new or present
+	 *  (PREP-AC-01); absent with no folder or no application.
+	 */
+	layout?: LayoutFolder[],
 	mode: ViewMode,
 	/**  The new View as a folder tree, in path order. */
 	entries: ViewPlanEntry[],
@@ -8160,6 +8170,13 @@ export type Language =
 /**  Portuguese (Brazil). */
 "pt-BR";
 
+/**  One folder of the Project layout, below the Project folder (PREP-FR-06). */
+export type LayoutFolder = {
+	/**  Relative to the Project folder: `View`, `Processing/Siril`, `Output`. */
+	path: NativePathWire,
+	state: LayoutState,
+};
+
 /**
  *  One marker of a capture layout that recognition found on a device; the
  *  device's "How it was recognised" note names each one.
@@ -8205,6 +8222,13 @@ export type LayoutRecognition = {
 	 */
 	matched: LayoutMarker[],
 };
+
+/**  Whether a Project folder of the layout exists yet (PREP-AC-01). */
+export type LayoutState = 
+/**  Apply makes it. */
+"new" | 
+/**  It is there already. */
+"present";
 
 /**
  *  One ticked item: a rejected frame's or an extra copy's

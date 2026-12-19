@@ -69,9 +69,9 @@ use crate::{
     ApplyPreview, ApplyProgress, ApplyReport, ApplyRequest, ApplyStatus, ApplyStop, CorrectedField,
     CorrectedValue, EntryEvidence, EntryPlacement, EntrySource, ErrorResponse, ExpectedTree,
     FileIdentity, ForeignFile, ForeignItem, ForeignItemFailure, ForeignItemState, InputKind,
-    ItemReason, LibraryError, ManifestEntry, NativePath, OriginalChange, PinHealth, PreviousItem,
-    PreviousItemReview, ProfileKind, ProjectRoot, ReasonCode, Revision, SymlinkCapability,
-    ViewFootprint, ViewManifest, ViewMode, ViewPlanEntry,
+    ItemReason, LayoutFolder, LayoutState, LibraryError, ManifestEntry, NativePath, OriginalChange,
+    PinHealth, PreviousItem, PreviousItemReview, ProfileKind, ProjectRoot, ReasonCode, Revision,
+    SymlinkCapability, ViewFootprint, ViewManifest, ViewMode, ViewPlanEntry,
 };
 
 /// What Apply asks while it runs (PREP-FR-09, PREP-FR-18).
@@ -817,6 +817,14 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
         basis_digest: inputs.basis_digest.clone(),
         project_folder: checked.project.as_deref().map(NativePath::from_path),
         project_root: checked.root,
+        layout: checked
+            .project
+            .as_deref()
+            .zip(inputs.profile.as_ref())
+            .map(|(project, profile)| {
+                layout_preview(project, &layout::tool_folder(profile.kind, &profile.name))
+            })
+            .unwrap_or_default(),
         mode: inputs.basis.mode,
         entries,
         footprint,
@@ -941,6 +949,14 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
                 if inputs.basis.mode == ViewMode::Symlinks || for_siril(inputs) {
                     if let Some(blocker) = symlink_blocker(&parent, (os.symlinks)(&parent)) {
                         blockers.push(blocker);
+                    }
+                }
+                if let Some(profile) = &inputs.profile {
+                    let tool = layout::tool_folder(profile.kind, &profile.name);
+                    if let Some(path) = layout_occupied(&folder, &tool) {
+                        blockers.push(ApplyBlocker::ProjectFolderOccupied {
+                            path: NativePath::from_path(&path),
+                        });
                     }
                 }
                 if for_siril(inputs) {
@@ -1113,6 +1129,62 @@ fn location(parent: &NativePath, name: &str) -> Result<(PathBuf, PathBuf), Apply
 /// installs in `Processing/Siril/` (PREP-FR-17).
 fn for_siril(inputs: &ApplyInputs) -> bool {
     inputs.profile.as_ref().is_some_and(|profile| profile.kind == ProfileKind::Siril)
+}
+
+/// The folders of the Project layout below the Project folder, in the order
+/// they are made: `Processing/`, the application's folder, `Output/`.
+fn tool_layout(tool: &str) -> [PathBuf; 3] {
+    let processing = PathBuf::from(layout::PROCESSING_FOLDER);
+    [processing.clone(), processing.join(tool), PathBuf::from(layout::OUTPUT_FOLDER)]
+}
+
+/// The first of those folders that is in the way: a link or not a folder.
+fn layout_occupied(project: &Path, tool: &str) -> Option<PathBuf> {
+    tool_layout(tool).into_iter().map(|folder| project.join(folder)).find(|path| {
+        fs::symlink_metadata(path).is_ok_and(|metadata| {
+            !metadata.is_dir() || fs_pathsafe::is_link_or_junction_metadata(&metadata)
+        })
+    })
+}
+
+/// Make `Processing/<Tool>/` and `Output/` where they are missing
+/// (PREP-FR-06, PREP-FR-07). Never replaces or enters what is in the way.
+///
+/// # Errors
+/// `ProjectFolderOccupied` when a link or a file is in the way; the I/O error
+/// when a folder cannot be made.
+pub(crate) fn make_tool_folders(project: &Path, tool: &str) -> Result<(), LibraryError> {
+    if let Some(path) = layout_occupied(project, tool) {
+        return Err(refusal(&[ApplyBlocker::ProjectFolderOccupied {
+            path: NativePath::from_path(&path),
+        }]));
+    }
+    for folder in tool_layout(tool) {
+        let path = project.join(folder);
+        match fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(LibraryError::from_io(&path, &error)),
+        }
+    }
+    Ok(())
+}
+
+/// The layout the Apply sheet lists (PREP-AC-01): `View/`, `Processing/<Tool>/`
+/// and `Output/`, each new or present.
+fn layout_preview(project: &Path, tool: &str) -> Vec<LayoutFolder> {
+    [PathBuf::from(VIEW_FOLDER)]
+        .into_iter()
+        .chain(tool_layout(tool).into_iter().skip(1))
+        .map(|folder| LayoutFolder {
+            state: if fs::symlink_metadata(project.join(&folder)).is_ok() {
+                LayoutState::Present
+            } else {
+                LayoutState::New
+            },
+            path: NativePath::from_path(&folder),
+        })
+        .collect()
 }
 
 /// The blocker a Symlinks View meets in `parent`, by what the probe found
@@ -2537,6 +2609,11 @@ impl Run<'_> {
             .installed
             .as_ref()
             .filter(|manifest| manifest.generation == self.journal.generation);
+        if let Some(profile) = inputs.profile.as_ref().filter(|_| applied.is_some()) {
+            let project = self.project.clone();
+            let tool = layout::tool_folder(profile.kind, &profile.name);
+            blocking(move || make_tool_folders(&project, &tool)).await?;
+        }
         if let Some(manifest) = applied.filter(|_| for_siril(&inputs)) {
             self.install_siril(&inputs, manifest).await?;
         }
