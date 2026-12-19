@@ -928,6 +928,8 @@ async fn a_version_39_history_gains_the_actor_and_keeps_each_saved_row() {
         "DROP TRIGGER session_calibration_kinds_history_actor; \
          ALTER TABLE session_calibration_history DROP COLUMN actor; \
          ALTER TABLE import_operations DROP COLUMN started_margins; \
+         ALTER TABLE projects DROP COLUMN goal_template_id; \
+         ALTER TABLE projects DROP COLUMN goal_template_goals; \
          CREATE TABLE night_plans (night TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, \
          updated_at TEXT NOT NULL) STRICT; \
          CREATE TABLE night_plan_targets (night TEXT NOT NULL, target_id TEXT NOT NULL, \
