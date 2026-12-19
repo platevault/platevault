@@ -14,6 +14,8 @@
   "verb_restore": "Restaurar",
   "verb_resume": "Retomar",
   "verb_retry": "Tentar de novo",
+  "verb_abandon": "Abandonar",
+  "import_abandon_title": "Abandonar esta importação?",
   "verb_review": "Revisar",
   "verb_stack": "Empilhar",
   "common_more": "Mais",

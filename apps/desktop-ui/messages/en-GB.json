@@ -14,6 +14,8 @@
   "verb_restore": "Restore",
   "verb_resume": "Resume",
   "verb_retry": "Retry",
+  "verb_abandon": "Abandon",
+  "import_abandon_title": "Abandon this import?",
   "verb_review": "Review",
   "verb_stack": "Stack",
   "common_more": "More",

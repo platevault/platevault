@@ -63,7 +63,7 @@ export function RunStep({ op }: { op: ImportOperation_Serialize }) {
         <Notice
           tone="offline"
           title={m.import_interrupted()}
-          actions={<ActionBar actions={[{ id: "retry", label: m.verb_retry(), unavailable: op.sourceAvailability === "available" ? undefined : { action: m.actions_blocked({ action: m.verb_retry() }), reason: m.import_source_offline(), blockers: [] }, run: () => importWrite(client, op.id, () => library.importRetry(op.id)) }]} />}
+          actions={<ActionBar actions={[{ id: "retry", label: m.verb_retry(), unavailable: op.sourceAvailability === "available" ? undefined : { action: m.actions_blocked({ action: m.verb_retry() }), reason: m.import_source_offline(), blockers: [] }, run: () => importWrite(client, op.id, () => library.importRetry(op.id)) }, { id: "abandon", label: m.verb_abandon(), kind: "destructive", confirm: { title: m.import_abandon_title(), confirm: { label: m.verb_abandon(), kind: "destructive" } }, run: () => importWrite(client, op.id, () => library.importAbandon(op.id)) }]} />}
         />
       ) : null}
       <Section title={m.import_flow_title()} actions={op.state === "settled" ? <ActionBar actions={[{ id: "show-sessions", label: m.import_show_in_sessions(), run: () => follow({ to: "/sessions" }) },
