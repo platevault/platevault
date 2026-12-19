@@ -2662,3 +2662,36 @@ async fn a_case_only_rename_keeps_its_frame_counted_once() {
     watched.recheck_all(&[(new.clone(), Entry::Frame, None), (old, Entry::Other, None)]);
     assert_eq!(watched.new.into_values().collect::<Vec<_>>(), [new]);
 }
+
+/// Astra n2ikv fix3 repro 2b (PIX-FR-01): a live event for a known frame is an
+/// observation that its bytes may have changed, even when its size and mtime
+/// are kept: the frame's content identity is invalidated, so its record can
+/// no longer read valid.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_event_for_a_known_frame_invalidates_its_content_identity() {
+    let fx = fixture().await;
+    let root = fx.base.join("Captures");
+    let location = captures(&fx.library, &root).await;
+    let known = root.join("Ha_001.fits");
+    frame(&known);
+    assert_eq!(scan_to_end(&fx.library, location.id).await.state, ScanState::Completed);
+    let catalog = fx.library.catalog();
+    let asset = catalog.location_assets(location.id).await.unwrap()[0].id;
+    catalog.verify_digest(asset, crate::library::InventoryProbe::default()).await.unwrap();
+    assert!(catalog.content_identity(asset).await.unwrap().current_digest.is_some());
+    let watch = watch(&fx.library);
+    count_is(&watch, location.id, 0).await;
+
+    // Rewrite the known frame in place, keeping size and mtime, then add a
+    // sentinel the count shows once the events were drained.
+    let modified = fs::metadata(&known).unwrap().modified().unwrap();
+    let mut bytes = fs::read(&known).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x01;
+    fs::write(&known, &bytes).unwrap();
+    fs::File::options().write(true).open(&known).unwrap().set_modified(modified).unwrap();
+    frame(&root.join("sentinel.fits"));
+    count_is(&watch, location.id, 1).await;
+    let identity = catalog.content_identity(asset).await.unwrap();
+    assert_eq!(identity.current_digest, None, "the known frame's identity was invalidated");
+}

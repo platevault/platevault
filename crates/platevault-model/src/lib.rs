@@ -456,6 +456,28 @@ impl MasterRefusal {
     pub const fn new(reason: MasterRefusalReason, master: Uuid) -> Self {
         Self { reason, master, projects: Vec::new() }
     }
+
+    /// Hide or Restore of `master`, a master the not-open Project `project`
+    /// generated (RES-FR-07, CAL-FR-16): refused, the master and its file
+    /// unchanged. A Closing Project reads as Closed.
+    #[must_use]
+    pub fn project_locked(
+        master: Uuid,
+        lifecycle: ProjectLifecycle,
+        project: &str,
+    ) -> LibraryError {
+        let reason = if lifecycle == ProjectLifecycle::Archived {
+            MasterRefusalReason::ProjectArchived
+        } else {
+            MasterRefusalReason::ProjectClosed
+        };
+        LibraryError::MasterRefused {
+            refusal: Self { reason, master, projects: vec![project.to_owned()] },
+            message: format!(
+                "master {master} belongs to the {lifecycle} Project {project}; its Output is read-only"
+            ),
+        }
+    }
 }
 
 /// The reason a master version or Hide is refused.
@@ -483,10 +505,17 @@ pub enum MasterRefusalReason {
     NoCaptureDate,
     /// Several cameras of this model; name the camera first.
     CameraAmbiguous,
+    /// The records of its bytes chose different cameras; name the camera first.
+    CameraConflict,
     /// Hide of a master that is already hidden.
     AlreadyHidden,
     /// Hide of a master a Project uses; `projects` names them.
     UsedByProject,
+    /// Hide or Restore of a master a Closed (or Closing) Project generated
+    /// (RES-FR-07, CAL-FR-16); `projects` names it.
+    ProjectClosed,
+    /// As `ProjectClosed`, for an Archived Project.
+    ProjectArchived,
 }
 
 /// The View entries that differ from their Apply snapshot: the first few by

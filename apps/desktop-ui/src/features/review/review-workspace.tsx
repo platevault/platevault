@@ -278,8 +278,9 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   // Measurement from Review (PIX-FR-01, J22 S1-S4): only Measure frames starts it, the current frame first; Cancel stops it.
   const run = measurement.run
   const measuring = run?.state === "running"
-  // The host queues only frames without a valid record; a failed frame keeps its failure until its file changes.
-  const toMeasure = frames.filter((f) => f.state.state === "not_measured")
+  // The host queues every frame without a valid record, a frame awaiting its rehash too; a failed frame keeps its
+  // failure until its file changes.
+  const toMeasure = frames.filter((f) => f.state.state === "not_measured" || f.state.state === "verifying")
   const unreadable = frames.filter((f) => f.state.state === "failed").length
   const notMeasured = toMeasure.length
   const leftLine = notMeasured > 0 ? m.measure_frames_not_measured({ count: notMeasured }) : m.measure_all_have_value()

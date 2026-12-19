@@ -294,6 +294,44 @@ pub async fn scan(
     scan_with(catalog, fx, location, files, Vec::new(), ScanState::Completed).await
 }
 
+/// A content-verifying scan: frames holding a bound digest are hashed by it.
+pub async fn scan_hashed(
+    catalog: &Catalog,
+    fx: &Fixture,
+    location: &Location,
+    files: &[&str],
+) -> ScanOperation {
+    let operation = catalog.begin_content_verify_scan(location.id, None).await.unwrap();
+    let files: Vec<ScanFile> = files.iter().map(|relative| fx.scan_file(relative)).collect();
+    let root = DiskProbe.root_identity(location).unwrap();
+    let progress = ScanProgress {
+        discovered: files.len() as u64,
+        metadata_read: files.len() as u64,
+        ..ScanProgress::default()
+    };
+    let batch = ScanBatch { files: files.clone(), issues: Vec::new(), progress: progress.clone() };
+    catalog.apply_scan_batch(operation.id, &root, &batch, group).await.unwrap();
+    let observation = ScanObservation {
+        location_id: location.id,
+        root_identity: root,
+        incomplete_scopes: Vec::new(),
+        files,
+        issues: Vec::new(),
+        complete_scopes: vec![root_scope()],
+        progress,
+        state: ScanState::Completed,
+    };
+    catalog
+        .finish_scan(
+            operation.id,
+            &observation,
+            |location| DiskProbe.root_identity(location),
+            group,
+        )
+        .await
+        .unwrap()
+}
+
 pub fn by_name<'a>(assets: &'a [Asset], name: &str) -> &'a Asset {
     assets.iter().find(|asset| asset.relative_path.display().ends_with(name)).unwrap()
 }

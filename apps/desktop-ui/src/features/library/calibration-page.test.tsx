@@ -289,6 +289,34 @@ describe("Calibration masters", () => {
     expect(await screen.findByText(m.calibration_hide_refused({ projects: "NGC 7000, M 31" }))).toBeInTheDocument()
     expect(screen.getByRole("complementary", { name: "right-dark.fits" })).toBeInTheDocument()
   })
+  // RES-AC-29, CAL-FR-16: a master a Closed or Archived Project generated is refused on Hide and on Restore, with the reason; it keeps its state.
+  it.each([
+    ["project_closed", m.status_closed()],
+    ["project_archived", m.status_archived()],
+  ])("names the %s reason when Hide and Restore are refused", async (reason, state) => {
+    const refusal = libraryError("invalid_input", { reason, master: "m-new", projects: ["NGC 7000"] })
+    const expected = m.calibration_project_locked({ project: "NGC 7000", state })
+    const calls: Record<string, unknown>[] = []
+    open(calls, { hideRefusal: refusal })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    await userEvent.click(await within(panel).findByRole("button", { name: `${m.calibration_hide_master()}…` }))
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: m.calibration_hide_master() }))
+    expect(await screen.findByText(expected)).toBeInTheDocument()
+    expect(calls).toEqual([{ command: "calibration_hide_master", masterId: "m-new" }])
+    expect(await screen.findByRole("row", { name: /right-dark\.fits/ })).toBeInTheDocument()
+    cleanup()
+    clearMocks()
+
+    const hidden = [master("m-old", "old-dark.fits", "dark", true)]
+    const restoreCalls: Record<string, unknown>[] = []
+    open(restoreCalls, { masters: hidden, restoreRefusal: libraryError("invalid_input", { reason, master: "m-old", projects: ["NGC 7000"] }) }, "/calibration")
+    await userEvent.click(await screen.findByRole("tab", { name: new RegExp(m.calibration_hidden()) }))
+    await userEvent.click(await screen.findByRole("button", { name: m.verb_restore() }))
+    expect(await screen.findByText(expected)).toBeInTheDocument()
+    expect(restoreCalls).toEqual([{ command: "calibration_restore_master", masterId: "m-old" }])
+    expect(await screen.findByRole("row", { name: /old-dark\.fits/ })).toBeInTheDocument()
+  })
+
   // r1 (a): a session pinned to another version of the master still shows in Hide's confirmation.
   it("names a session pinned on a sibling version in the Hide confirmation", async () => {
     open([], { admission: () => intake(pinned("m-old-v2")), use: () => ({ projects: [], sessions: [SESSION] }) }, "/calibration?master=m-old")
