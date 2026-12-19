@@ -43,6 +43,7 @@ use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
 use uuid::Uuid;
 
+use super::held_frames::hidden_trashed_copies;
 use super::projects::{candidates, commit_revision, next_project_revision, require_project};
 use super::rigs::require_optics_records;
 use super::workflow_settings::read_workflow_settings;
@@ -1477,7 +1478,13 @@ pub async fn read_desired(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
             }
         }
     }
-    let captures = read_captures(conn, id).await?.into_values().flatten().collect();
+    let hidden = hidden_trashed_copies(conn, id).await?;
+    let captures = read_captures(conn, id)
+        .await?
+        .into_values()
+        .flatten()
+        .filter_map(|capture| without_hidden(capture, &hidden))
+        .collect();
     Ok(ProjectDesired {
         project_id: id,
         revision: revision(row.try_get("revision")?)?,
@@ -1487,6 +1494,14 @@ pub async fn read_desired(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
         sessions,
         captures,
     })
+}
+
+/// `capture` without the copies in `hidden`; `None` when that leaves it none,
+/// since a light whose every copy is hidden is itself not listed.
+fn without_hidden(mut capture: ProjectCapture, hidden: &BTreeSet<Uuid>) -> Option<ProjectCapture> {
+    let held = capture.copies.len();
+    capture.copies.retain(|copy| !hidden.contains(&copy.asset_id));
+    (capture.copies.len() == held || !capture.copies.is_empty()).then_some(capture)
 }
 
 /// The Project's held captures by session, each with its copies, in

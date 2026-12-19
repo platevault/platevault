@@ -5,6 +5,8 @@
 //! (J28 S13, astro_plan-d3t9w). Read-only; replaces reading the word
 //! "unresolved" out of the retire statement's prose.
 
+use std::collections::BTreeSet;
+
 use platevault_model::{Availability, HeldFrame, HeldFrameState, ProjectDesired};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -85,11 +87,36 @@ impl Catalog {
     }
 }
 
+/// The Trashed copies Project `id` holds that its page hides (PRJ-AC-17,
+/// PRJ-FR-16): every one while the Project is open. A Closed or Archived
+/// Project lists them marked, so none are hidden. The one place that says
+/// which held copies the Project's frame list and counts leave out.
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be read.
+pub async fn hidden_trashed_copies(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+) -> Result<BTreeSet<Uuid>> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT c.asset_id FROM project_capture_copies c JOIN assets a ON a.id = c.asset_id \
+         JOIN projects p ON p.id = c.project_id \
+         WHERE c.project_id = ?1 AND p.lifecycle = 'open' AND a.availability = 'trashed'",
+    )
+    .bind(id.to_string())
+    .fetch_all(&mut *conn)
+    .await?
+    .iter()
+    .map(|asset| parse_uuid(asset))
+    .collect()
+}
+
 /// Every copy Project `id` holds in the caller's snapshot, in capture then
 /// asset order. A copy that reads Retired is `Unresolved` and one that reads
 /// Trashed is `Trashed` (LIB-FR-18); any other
 /// availability (offline, missing and so on) is a live copy that is only
-/// unreachable.
+/// unreachable. An open Project lists no Trashed copy
+/// ([`hidden_trashed_copies`]).
 ///
 /// # Errors
 /// `PersistenceFailure` when the catalog cannot be read or holds a stored
@@ -105,19 +132,24 @@ pub async fn read_held_frames(conn: &mut SqliteConnection, id: Uuid) -> Result<V
     .bind(id.to_string())
     .fetch_all(&mut *conn)
     .await?;
-    rows.iter()
-        .map(|row| {
-            // The typed read every asset read uses: corrupt values are refused.
-            let state = match read_availability(row)? {
-                Availability::Retired => HeldFrameState::Unresolved,
-                Availability::Trashed => HeldFrameState::Trashed,
-                _ => HeldFrameState::Resolved,
-            };
-            Ok(HeldFrame {
-                capture_key: parse_uuid(&row.try_get::<String, _>("capture_key")?)?,
-                asset_id: parse_uuid(&row.try_get::<String, _>("asset_id")?)?,
-                state,
-            })
-        })
-        .collect()
+    let hidden = hidden_trashed_copies(conn, id).await?;
+    let mut frames = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let asset_id = parse_uuid(&row.try_get::<String, _>("asset_id")?)?;
+        // The typed read every asset read uses: corrupt values are refused.
+        let state = match read_availability(row)? {
+            Availability::Retired => HeldFrameState::Unresolved,
+            Availability::Trashed => HeldFrameState::Trashed,
+            _ => HeldFrameState::Resolved,
+        };
+        if hidden.contains(&asset_id) {
+            continue;
+        }
+        frames.push(HeldFrame {
+            capture_key: parse_uuid(&row.try_get::<String, _>("capture_key")?)?,
+            asset_id,
+            state,
+        });
+    }
+    Ok(frames)
 }
