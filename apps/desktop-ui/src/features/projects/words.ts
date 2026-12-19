@@ -4,14 +4,11 @@
  * English crosses IPC: each code is worded from the catalogue, and an
  * `ItemReason.detail` is a log diagnostic, never shown.
  */
-import type { ApplyPhase, InputKind, NativePathWire, ReasonCode, ViewMode } from "@/api/ipc"
+import type { ApplyPhase, InputKind, ReasonCode, ViewMode } from "@/api/ipc"
 import { formatBytes, formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 
-/** A native path as the OS shows it. */
-export function pathText(path: NativePathWire): string {
-  return path.display
-}
+export { pathText } from "@/lib/path-text"
 
 export function kindText(m: Messages, kind: InputKind): string {
   return kind === "dark" ? m.calibration_kind_dark() : kind === "flat" ? m.calibration_kind_flat() : m.calibration_kind_bias()
