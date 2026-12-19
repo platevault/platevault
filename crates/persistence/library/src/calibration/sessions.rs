@@ -376,7 +376,7 @@ impl Catalog {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         load_session_row(&mut snapshot, session_id).await?;
-        let calibration = read_calibration(&mut snapshot, session_id).await?;
+        let calibration = crate::admission::shown_calibration(&mut snapshot, session_id).await?;
         let health = read_health(&mut snapshot, &calibration).await?;
         snapshot.rollback().await?;
         let needs = calibration.needs(|kind| health.kind(kind));
@@ -2025,8 +2025,10 @@ async fn session_inputs<R: CalibrationRules + ?Sized>(
 /// path that offers or pins a master: [`session_inputs`] leaves such a
 /// master out of the candidate set, so no match, suggestion, auto-assign or
 /// better match names it, and [`require_usable_master`] refuses to pin it
-/// (`MasterRefused` with `CameraConflict`).
-async fn camera_conflict(conn: &mut SqliteConnection, master_id: Uuid) -> Result<bool> {
+/// (`MasterRefused` with `CameraConflict`), and
+/// [`crate::admission::shown_calibration`] shows a suggestion of it as
+/// unresolved.
+pub async fn camera_conflict(conn: &mut SqliteConnection, master_id: Uuid) -> Result<bool> {
     use super::adoption::camera::{camera_for, CameraFor};
 
     let sha256: String =
@@ -2663,7 +2665,7 @@ pub async fn session_needs(
     conn: &mut SqliteConnection,
     session_id: Uuid,
 ) -> Result<Vec<CalibrationNeed>> {
-    let calibration = read_calibration(conn, session_id).await?;
+    let calibration = crate::admission::shown_calibration(conn, session_id).await?;
     let health = read_health(conn, &calibration).await?;
     Ok(calibration.needs(|kind| health.kind(kind)))
 }

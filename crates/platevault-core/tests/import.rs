@@ -5333,8 +5333,9 @@ async fn conflict_never_offered(on_master_row: bool) {
 }
 
 /// r8: a suggestion made before the records of its master's bytes came to
-/// disagree is refused on confirm with the typed `CameraConflict`, and the
-/// kind stays a suggestion.
+/// disagree is refused on confirm with the typed `CameraConflict`. The stored
+/// suggestion stays for the user to resolve later, and every read the views
+/// use shows the kind unresolved, so none offers its Confirm (Astra r8).
 #[cfg(unix)]
 // shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
 #[tokio::test]
@@ -5352,12 +5353,14 @@ async fn confirm_refuses_conflict(on_master_row: bool) {
     let catalog = fixture.library.catalog();
     let mut refused = 0;
     for light in light_sessions(&fixture).await {
-        let status =
-            catalog.session_calibration(light.id, InventoryProbe::default()).await.unwrap();
-        let PinState::Suggested { target, .. } = &status.calibration.dark else { continue };
-        if !matches!(target.input, InputRef::Master { master_id: id, .. } if id == master_id) {
+        if !stored_dark_suggestion(&fixture, light.id, master_id).await {
             continue;
         }
+        let status =
+            catalog.session_calibration(light.id, InventoryProbe::default()).await.unwrap();
+        assert_eq!(status.calibration.dark, PinState::Unresolved, "row={on_master_row}");
+        let admission = catalog.session_admission(light.id).await.unwrap();
+        assert_eq!(admission.calibration.dark, PinState::Unresolved, "row={on_master_row}");
         let error = catalog
             .confirm_calibration(
                 light.id,
@@ -5372,12 +5375,31 @@ async fn confirm_refuses_conflict(on_master_row: bool) {
         };
         assert_eq!(refusal.reason, MasterRefusalReason::CameraConflict);
         assert_eq!(refusal.master, master_id);
-        let after = catalog.session_calibration(light.id, InventoryProbe::default()).await.unwrap();
-        assert!(matches!(after.calibration.dark, PinState::Suggested { .. }), "{after:?}");
+        assert!(stored_dark_suggestion(&fixture, light.id, master_id).await, "the row is kept");
+        let after = catalog.session_admission(light.id).await.unwrap();
+        assert_eq!(after.calibration.dark, PinState::Unresolved, "{after:?}");
         assert_not_offered(&fixture, light.id, master_id).await;
         refused += 1;
     }
     assert_eq!(refused, 1, "row={on_master_row}: the suggestion was made before the conflict");
+}
+
+/// Whether the stored dark row of `light` is a suggestion of `master_id`.
+#[cfg(unix)]
+async fn stored_dark_suggestion(fixture: &Fixture, light: Uuid, master_id: Uuid) -> bool {
+    use sqlx::Connection;
+    let mut conn = raw_catalog(fixture).await;
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM session_calibration_kinds WHERE session_id = ?1 AND kind = 'dark' \
+         AND state = 'suggested' AND instr(pin, ?2) > 0",
+    )
+    .bind(light.to_string())
+    .bind(master_id.to_string())
+    .fetch_optional(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    found.is_some()
 }
 
 /// A master imported and adopted on A, whose bytes' records then name B too:
