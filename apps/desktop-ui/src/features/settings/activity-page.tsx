@@ -90,6 +90,23 @@ function regroupEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
     })
 }
 
+/** The kept-View links an archive repointed for one Project (STO-FR-06). */
+function repointEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
+  return feed
+    .filter((op) => op.kind === "view_repoint")
+    .map((op) => ({
+      id: `view_repoint:${op.id}`,
+      what: m.archive_repointed_title({ name: op.subject?.label ?? "–" }),
+      outcome: op.status,
+      detail: op.itemOutcomes.length === 0 ? undefined : m.archive_repointed_detail({ count: op.itemOutcomes.length, n: formatCount(op.itemOutcomes.length) }),
+      entity: op.subject ? m.settings_joined({ first: named(SUBJECT_KIND, m, op.subject.kind), second: op.subject.id ?? "–" }) : undefined,
+      project: projectOf(op),
+      startedAt: op.startedAt,
+      finishedAt: op.settledAt,
+      open: op.subject?.kind === "project" && op.subject.id ? { to: "/projects/$projectId" as const, params: { projectId: op.subject.id } } : undefined,
+    }))
+}
+
 const REMINDER_STATE: Record<ReminderDelivery_Serialize["state"], (m: Messages) => string> = {
   sending: (m) => m.activity_reminder_sending(),
   // The OS accepted the request: that does not prove the notice was seen.
@@ -160,6 +177,7 @@ export function activityEntries(
     ...archiveEntries(m, feed),
     ...regroupEntries(m, feed),
     ...recordEntries(m, feed),
+    ...repointEntries(m, feed),
     ...reminderEntries(m, deliveries),
     ...scans.map((s): Entry => {
       const what = m.op_index_title_one({ name: names.get(s.locationId) ?? "–" })
