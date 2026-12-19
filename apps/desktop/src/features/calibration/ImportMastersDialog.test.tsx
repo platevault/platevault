@@ -139,6 +139,51 @@ describe('ImportMastersDialog', () => {
     expect(commands.calibrationImportMastersPreview).not.toHaveBeenCalled();
   });
 
+  it('ticks every row again after picking other files', async () => {
+    render(<ImportMastersDialog open onClose={vi.fn()} masters={[]} />);
+    fireEvent.click(await screen.findByText('Pick files…'));
+    const box = await screen.findByLabelText('Import a.fits');
+    fireEvent.click(box);
+    expect(box).not.toBeChecked();
+
+    commands.calibrationImportMastersPreview.mockResolvedValueOnce({
+      status: 'ok',
+      data: [
+        row('e.fits', { status: 'new' }),
+        row('f.fits', { status: 'new' }),
+      ],
+    });
+    fireEvent.click(await screen.findByText('Pick other files…'));
+    const e = await screen.findByLabelText('Import e.fits');
+    expect(e).toBeChecked();
+    expect(screen.getByLabelText('Import f.fits')).toBeChecked();
+    expect(screen.getByTestId('import-masters-confirm')).toHaveTextContent('2');
+  });
+
+  it('keeps the selection and allows a retry after a confirm failure', async () => {
+    commands.calibrationImportMastersConfirm.mockResolvedValueOnce({
+      status: 'error',
+      error: { message: 'boom' },
+    });
+    render(<ImportMastersDialog open onClose={vi.fn()} masters={[]} />);
+    fireEvent.click(await screen.findByText('Pick files…'));
+    fireEvent.click(await screen.findByLabelText('Import a.fits'));
+    const confirmBtn = screen.getByTestId('import-masters-confirm');
+    await waitFor(() => expect(confirmBtn).toBeEnabled());
+    fireEvent.click(confirmBtn);
+    await waitFor(() =>
+      expect(commands.calibrationImportMastersConfirm).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('import-masters-confirm')).toBeEnabled(),
+    );
+    expect(screen.getByLabelText('Import a.fits')).not.toBeChecked();
+    fireEvent.click(screen.getByTestId('import-masters-confirm'));
+    await waitFor(() =>
+      expect(commands.calibrationImportMastersConfirm).toHaveBeenCalledTimes(2),
+    );
+  });
+
   it('blocks confirm until a camera is chosen, then re-previews with it', async () => {
     commands.calibrationImportMastersPick.mockResolvedValue({
       status: 'ok',

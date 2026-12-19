@@ -85,19 +85,26 @@ export function ImportMastersDialog({
     onClose();
   };
 
-  const preview = useCallback(async (next: MasterImportPick[]) => {
-    setPhase('previewing');
-    setError(undefined);
-    try {
-      const r = unwrap(await commands.calibrationImportMastersPreview(next));
-      setPicks(next);
-      setRows(r);
-      setPhase('preview');
-    } catch (e) {
-      setError(errMessage(e));
-      setPhase(next.length > 0 ? 'preview' : 'idle');
-    }
-  }, []);
+  // `freshBatch` is true for a new pick: row indices then refer to different
+  // files, so the unticked set must not carry over. A camera re-preview keeps
+  // the same files and indices, so it keeps the selection.
+  const preview = useCallback(
+    async (next: MasterImportPick[], freshBatch = false) => {
+      setPhase('previewing');
+      setError(undefined);
+      try {
+        const r = unwrap(await commands.calibrationImportMastersPreview(next));
+        setPicks(next);
+        setRows(r);
+        if (freshBatch) setSkipped(new Set());
+        setPhase('preview');
+      } catch (e) {
+        setError(errMessage(e));
+        setPhase(next.length > 0 ? 'preview' : 'idle');
+      }
+    },
+    [],
+  );
 
   const pickFiles = async () => {
     setError(undefined);
@@ -105,7 +112,10 @@ export function ImportMastersDialog({
       const paths = unwrap(await commands.calibrationImportMastersPick());
       // An empty list is a cancel.
       if (paths.length === 0) return;
-      await preview(paths.map((path) => ({ path, cameraId: null })));
+      await preview(
+        paths.map((path) => ({ path, cameraId: null })),
+        true,
+      );
     } catch (e) {
       setError(errMessage(e));
     }
