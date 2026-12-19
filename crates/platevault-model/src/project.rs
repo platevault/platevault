@@ -545,6 +545,9 @@ pub struct Project {
     pub rig_ids: Vec<Uuid>,
     /// In order.
     pub goals: Vec<ProjectGoal>,
+    /// The goal template its goals were copied from at creation, if any: a
+    /// subject added later with no goals gets that template's goals (PRJ-AC-50).
+    pub goal_template_id: Option<Uuid>,
     /// The planning criteria this Project plans under, with each field's
     /// source: its overrides over the library default (D-W175).
     #[cfg_attr(feature = "wire", specta(type = crate::plan_criteria_ts::Effective))]
@@ -670,6 +673,39 @@ pub struct GoalProgress {
     /// Frames otherwise in project that a bar cannot judge because the
     /// measurement it needs is missing; they count toward no goal.
     pub unknown_for_bar: u64,
+    /// Held, counting frames whose median FWHM is over one of the goal's
+    /// FWHM bars while every Usable bar admits them: the "+N h below bar"
+    /// (PRJ-FR-03, PRJ-AC-07). Frames lacking the measurement are in
+    /// `unknown_for_bar`, never here. Snapshots written before this field
+    /// read it empty.
+    #[serde(default)]
+    pub below_bar: GoalTally,
+}
+
+/// One channel of a subject: the integration its goals ask for beside what
+/// counts, so the UI can set the counted ratio next to the goal-implied one
+/// (PRJ-FR-03). Integration goals only, summed over the subject's panels.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ChannelRatio {
+    pub channel: Option<String>,
+    pub goal_seconds: u64,
+    /// "In project" time over the same goals.
+    pub counted_seconds: Microseconds,
+}
+
+/// A subject's rollup over its goals (PRJ-FR-03, PRJ-AC-13).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct SubjectProgress {
+    pub subject_id: Uuid,
+    /// Every goal of the subject, in every panel group, is met.
+    pub complete: bool,
+    /// The panel group furthest from its goals; `None` without panel goals.
+    pub weakest_group: Option<Uuid>,
+    pub channels: Vec<ChannelRatio>,
 }
 
 /// An automatic warning per subject, rig and channel, computed from the
@@ -705,6 +741,9 @@ pub struct ProjectProgress {
     pub revision: Revision,
     pub goals: Vec<GoalProgress>,
     pub warnings: Vec<ProjectWarning>,
+    /// One rollup per subject with goals, in goal order.
+    #[serde(default)]
+    pub subjects: Vec<SubjectProgress>,
     /// Each subject with a deadline, in subject order, seen from tonight at
     /// the default site (PRJ-FR-23).
     pub deadlines: Vec<SubjectDeadlineProgress>,

@@ -458,6 +458,7 @@ async fn the_archive_default_edit_names_the_old_and_new_location() {
 /// schema must be named here or in `SETTINGS_TABLES`.
 const NOT_SETTINGS: &[&str] = &[
     "activity_records",
+    "duplicate_scans",
     "adopted_master_versions",
     "adopted_masters",
     "master_camera_decisions",
@@ -627,11 +628,7 @@ const ROW_WRITERS: &[(&str, &str)] = &[
 /// upgrades and seeds, and scan-observed availability (a volatile column the
 /// snapshot leaves out). Their callers are not checked.
 const OPEN_OR_OBSERVED: &[(&str, &str)] = &[
-    ("upgrade_from_30", "schema upgrade at open"),
-    ("upgrade_from_31", "schema upgrade at open"),
-    ("upgrade_from_35", "schema upgrade at open"),
     ("seed_library", "seeds the criteria row at open"),
-    ("activity_records_upgrade", "schema upgrade at open"),
     ("mark_location_unavailable", "scan-observed availability, not a setting"),
     ("set_location_unavailable", "scan-observed availability, not a setting"),
     ("mark_location_observed", "scan-observed availability, not a setting"),

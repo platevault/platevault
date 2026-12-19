@@ -1410,3 +1410,122 @@ async fn applying_a_template_copies_its_deadline_rule() {
 async fn builtin(catalog: &Catalog, name: &str) -> Uuid {
     catalog.goal_templates().await.unwrap().into_iter().find(|t| t.name == name).unwrap().id
 }
+
+/// PRJ-FR-02, PRJ-AC-50: a Project made from the HOO template remembers it. A
+/// subject removed while it has no goals comes back with the template's goals,
+/// and a Project made with no template gives it none; the template's later
+/// edit changes neither.
+#[tokio::test]
+async fn a_subject_removed_with_no_goals_comes_back_with_the_templates_goals() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let template = builtin(catalog, "HOO").await;
+    let ngc = &world.ngc7000;
+
+    let project = catalog.create_project_from_template(&hoo(&world), Some(template)).await.unwrap();
+    assert_eq!(project.goal_template_id, Some(template));
+    assert!(project.goals.is_empty(), "creating applies none: the input's goals are the goals");
+
+    let project = catalog.set_project_subjects(project.id, project.revision, &[]).await.unwrap();
+    let project =
+        catalog.set_project_subjects(project.id, project.revision, &[subject(ngc)]).await.unwrap();
+    assert_eq!(
+        integration_goals(&project),
+        vec![(Some("Ha".into()), 36_000), (Some("OIII".into()), 36_000)]
+    );
+    assert_eq!(project.goal_template_id, Some(template));
+
+    // Its own goals, edited, hide and return as they were, not the template's.
+    let edited = vec![integration(ngc, None, "Ha", 7_200)];
+    let project = catalog.set_project_goals(project.id, project.revision, &edited).await.unwrap();
+    let project = catalog.set_project_subjects(project.id, project.revision, &[]).await.unwrap();
+    let project =
+        catalog.set_project_subjects(project.id, project.revision, &[subject(ngc)]).await.unwrap();
+    assert_eq!(integration_goals(&project), vec![(Some("Ha".into()), 7_200)]);
+
+    // No template, no goals.
+    let bare = catalog.create_project(&hoo(&world)).await.unwrap();
+    assert_eq!(bare.goal_template_id, None);
+    let bare = catalog.set_project_subjects(bare.id, bare.revision, &[]).await.unwrap();
+    let bare = catalog.set_project_subjects(bare.id, bare.revision, &[subject(ngc)]).await.unwrap();
+    assert_eq!(bare.goals, vec![]);
+
+    // A duplicate keeps the template.
+    let copy = catalog.duplicate_project(&duplicate_request(project.id, false)).await.unwrap();
+    assert_eq!(copy.goal_template_id, Some(template));
+    world.catalog.close().await.unwrap();
+}
+
+/// PRJ-AC-50, review r1: a duplicate gets goals only when "Goals" is ticked; the
+/// template's goals never leak in while its subjects are copied.
+#[tokio::test]
+async fn a_duplicate_gets_goals_only_when_goals_is_ticked() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let template = builtin(catalog, "HOO").await;
+    let project = catalog.create_project_from_template(&hoo(&world), Some(template)).await.unwrap();
+    assert_eq!(project.goals, vec![]);
+
+    let without = catalog.duplicate_project(&duplicate_request(project.id, false)).await.unwrap();
+    assert_eq!(without.goals, vec![], "goals off: none, not the template's");
+    assert_eq!(without.goal_template_id, Some(template));
+
+    // Source goals are edited to Ha 2h; goals on copies exactly those.
+    let edited = vec![integration(&world.ngc7000, None, "Ha", 7_200)];
+    let project = catalog.set_project_goals(project.id, project.revision, &edited).await.unwrap();
+    let mut request = duplicate_request(project.id, false);
+    request.goals = true;
+    let with = catalog.duplicate_project(&request).await.unwrap();
+    assert_eq!(integration_goals(&with), vec![(Some("Ha".into()), 7_200)]);
+
+    // The copy still remembers the template.
+    let with = catalog.set_project_subjects(with.id, with.revision, &[]).await.unwrap();
+    let with = catalog
+        .set_project_subjects(with.id, with.revision, &[subject(&world.ngc7000)])
+        .await
+        .unwrap();
+    // Its own goals come back from hiding, not the template's.
+    assert_eq!(integration_goals(&with), vec![(Some("Ha".into()), 7_200)]);
+    world.catalog.close().await.unwrap();
+}
+
+/// PRJ-AC-50: a panel goal hidden with its subject is dropped for good once its
+/// group is removed: a group made again under the same name brings nothing back.
+#[tokio::test]
+async fn a_hidden_panel_goal_whose_group_is_removed_never_returns() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let ngc = &world.ngc7000;
+    let project = catalog.create_project(&hoo(&world)).await.unwrap();
+    let group = |name: &str| NewGroup {
+        id: Uuid::new_v4(),
+        rig_id: world.redcat.id,
+        name: GroupName::new(name).unwrap(),
+        origin: GroupOrigin::User,
+        optics: OpticsSignature::new(None, None, Some(250.0), None).unwrap(),
+        framing: None,
+    };
+    let first = group("Panel 1");
+    let desired = catalog.create_project_group(project.id, 1, &first, &[]).await.unwrap();
+    let name = GroupName::new("Panel 1").unwrap();
+    let desired = catalog
+        .set_project_group_panel(project.id, desired.revision, first.id, true, Some(&name))
+        .await
+        .unwrap();
+    let goals = vec![integration(ngc, Some(first.id), "Ha", 3_600)];
+    let project = catalog.set_project_goals(project.id, desired.revision, &goals).await.unwrap();
+    let project = catalog.set_project_subjects(project.id, project.revision, &[]).await.unwrap();
+    let desired =
+        catalog.remove_project_group(project.id, project.revision, first.id).await.unwrap();
+    let again = group("Panel 1");
+    let desired =
+        catalog.create_project_group(project.id, desired.revision, &again, &[]).await.unwrap();
+    let desired = catalog
+        .set_project_group_panel(project.id, desired.revision, again.id, true, Some(&name))
+        .await
+        .unwrap();
+    let project =
+        catalog.set_project_subjects(project.id, desired.revision, &[subject(ngc)]).await.unwrap();
+    assert!(project.goals.is_empty(), "{:#?}", project.goals);
+    world.catalog.close().await.unwrap();
+}

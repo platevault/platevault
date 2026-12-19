@@ -1,10 +1,8 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Migration 2 adds the spec 062 relation evidence envelope and its links
-//! (beads astro_plan-ucpii, astro_plan-sgupp). Version 1 shipped in the public
-//! release candidates, so a database already at version 1 must upgrade in
-//! place and keep its rows.
+//! The spec 062 relation evidence envelope and its links (beads
+//! astro_plan-ucpii, astro_plan-sgupp), part of the version 1 baseline.
 
 use persistence_core::Database;
 use sqlx::{Executor, SqlitePool};
@@ -106,58 +104,6 @@ async fn assert_new_schema(pool: &SqlitePool) {
     for (table, column) in NEW_LINKS {
         assert!(has_column(pool, table, column).await, "{table}.{column} missing");
     }
-}
-
-#[tokio::test]
-async fn version_one_database_with_rows_upgrades_and_keeps_its_data() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = file_database(&dir).await;
-    {
-        let mut conn = db.pool().acquire().await.unwrap();
-        Database::migrator().run_to(1, &mut *conn).await.expect("apply version 1 only");
-    }
-    assert!(!table_exists(db.pool(), "relation_evidence").await, "version 1 has no envelope table");
-    seed_v1(db.pool()).await;
-    assert!(db.has_pending_migrations().await.unwrap(), "a version-1 database has pending work");
-
-    db.migrate().await.expect("upgrade from version 1");
-
-    assert_new_schema(db.pool()).await;
-    let versions: Vec<i64> =
-        sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
-            .fetch_all(db.pool())
-            .await
-            .unwrap();
-    assert_eq!(versions, vec![1, 2, 3]);
-    let (public_id, state, evidence): (String, String, Option<i64>) = sqlx::query_as(
-        "SELECT public_id, state, evidence_row_id FROM relation_proposal WHERE row_id = 1",
-    )
-    .fetch_one(db.pool())
-    .await
-    .unwrap();
-    assert_eq!(public_id, "00000000-0000-7000-8000-000000000005");
-    assert_eq!(state, "pending");
-    assert_eq!(evidence, None, "an upgraded proposal has no envelope");
-    let settings: (String,) =
-        sqlx::query_as("SELECT canonical_digest FROM matching_settings_revision WHERE row_id = 1")
-            .fetch_one(db.pool())
-            .await
-            .unwrap();
-    assert_eq!(settings.0, "settings-digest");
-    let violations: Vec<(String,)> =
-        sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
-            .fetch_all(db.pool())
-            .await
-            .unwrap();
-    assert!(violations.is_empty(), "foreign keys after upgrade: {violations:?}");
-
-    // The upgraded database takes new envelopes and links.
-    insert_evidence(db.pool(), 1).await;
-    sqlx::query("UPDATE relation_proposal SET evidence_row_id = 1 WHERE row_id = 1")
-        .execute(db.pool())
-        .await
-        .expect_err("a proposal's envelope is write-once");
-    assert!(!db.has_pending_migrations().await.unwrap());
 }
 
 #[tokio::test]

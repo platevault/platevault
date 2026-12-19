@@ -25,6 +25,20 @@ publicly available under the project's open-source license (AGPL-3.0) regardless
 4. Ensure tests pass (if applicable)
 5. Open a pull request with a clear description of the change
 
+## Database schema (pre-release)
+
+PlateVault has no release, so each SQLite database has exactly one schema
+version, 1. Change the schema by editing version 1 in place: the SQL in
+`crates/persistence/core/migrations/0001_initial_schema.sql` and the library
+catalog scripts under `crates/persistence/library/src/` (`SCHEMA_VERSION` stays
+1). Never add a migration file, a version bump, an upgrade step or an
+upgrade-from-N test. A developer database written before your edit is
+refused; delete it and its `-wal` and `-shm` files (see
+`docs/development/database-baseline-and-migrations.md`). Tests fail if a second
+migration appears or `SCHEMA_VERSION` moves. This rule ends at the first
+release, which freezes version 1; later changes are then new versions with
+upgrade tests.
+
 ## Verifying gates
 
 A green `pre-commit` run is not by itself evidence that your files were checked,

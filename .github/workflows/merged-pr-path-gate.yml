@@ -1,4 +1,5 @@
 name: Merged PR path gate
+# Stays local: this repository's path audit of merged PRs (kept by the #2432 trims); no shared block covers it.
 
 # A scheduled sweep is required because a child PR can merge into a feature
 # branch after that branch was forwarded to main. A per-PR check cannot see

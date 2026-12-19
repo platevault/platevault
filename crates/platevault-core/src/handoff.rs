@@ -226,11 +226,11 @@ impl Library {
             &inputs.name,
         )?;
         let view = project.join(VIEW_FOLDER);
-        let working = if profile.kind == ProfileKind::Siril {
-            crate::apply::siril::root(&project)
-        } else {
-            view.clone()
-        };
+        // Every tool works in `Processing/<Tool>/`, never in `View/`
+        // (PREP-FR-07); a Project applied before that folder existed gets it
+        // here, unless a link or file is in the way.
+        let tool = layout::tool_folder(profile.kind, &profile.name);
+        let working = project.join(layout::PROCESSING_FOLDER).join(&tool);
         installed_view_proven(project_id, &view, inputs.installed_view.as_ref()).await?;
         let status = executable_status(profile.executable.as_ref());
         let Some(executable) =
@@ -283,6 +283,8 @@ impl Library {
             .concerning(project_id));
         }
         self.catalog().clear_view_drift(project_id, installed.generation).await?;
+        let made = project.clone();
+        blocking(move || crate::apply::make_tool_folders(&made, &tool)).await?;
         let args = view_args(&profile, &view);
         Ok((ViewLaunch { profile_id: profile.id, executable, args, view, working }, stamp))
     }

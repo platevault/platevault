@@ -1688,34 +1688,6 @@ pub async fn recover_adoptions(conn: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
-/// Upgrade a version 37 catalog: reviews get `spent_at`, unset, so every
-/// review in flight (open, with no operation, or a running, interrupted or
-/// otherwise failed one) can still be confirmed or resumed. The one
-/// exception is conservative: version 37 recorded a source drift as an
-/// ordinary `identity_conflict` failure with `retry: review`, so an open
-/// review with any failed `identity_conflict` operation is spent, at that
-/// failure's time. An interruption or a registration write failure
-/// (`persistence_failure`) stays retryable. `own_copy_trash_attempts` is
-/// created by the schema that runs after the upgrade.
-///
-/// # Errors
-/// A persistence failure.
-pub async fn upgrade_from_37(conn: &mut SqliteConnection) -> Result<()> {
-    sqlx::query("ALTER TABLE adoption_reviews ADD COLUMN spent_at TEXT")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query(
-        "UPDATE adoption_reviews SET spent_at = (\
-             SELECT max(o.finished_at) FROM adoption_operations o \
-             WHERE o.review_id = adoption_reviews.id AND o.state = 'failed' \
-             AND json_extract(o.error, '$.code') = 'identity_conflict') \
-         WHERE state = 'open'",
-    )
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
-}
-
 /// Whether the review is spent (CAL-AC-09).
 async fn review_spent(conn: &mut SqliteConnection, id: Uuid) -> Result<bool> {
     let spent: Option<Option<String>> =

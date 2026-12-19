@@ -190,7 +190,12 @@ fn light(path: &Path, start: &str, pointed: bool, object: Option<&str>) {
     if let Some(label) = object {
         fixture = fixture.object(label);
     }
-    if pointed { fixture.ra(314.75).dec(44.33) } else { fixture }.write(path);
+    if pointed {
+        fixture.ra(314.75).dec(44.33).card("OBJCTROT=                 12.4")
+    } else {
+        fixture
+    }
+    .write(path);
 }
 
 /// Every file under `root` with its SHA-256, the manifest the archive must keep.

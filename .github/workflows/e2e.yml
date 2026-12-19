@@ -129,6 +129,7 @@
 #   OS's shards, so the names behave exactly like the old per-OS jobs.
 
 name: Real-UI E2E (thirtyfour + nextest + tauri-plugin-webdriver)
+# Stays local: product-specific real-UI E2E (Tauri app, tauri-plugin-webdriver, three OS); the shared e2e types do not cover it.
 
 # Least-privilege GITHUB_TOKEN. Without this block the token inherits the
 # repository or organisation default, which may grant write scopes these jobs

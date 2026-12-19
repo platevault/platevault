@@ -18,24 +18,28 @@
 //! (PRJ-FR-29; VSEL-FR-07), alongside the Sessions step's derived data.
 //!
 
-use std::collections::BTreeSet;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use persistence_library::{Catalog, NewGroup, SessionAdd};
+use persistence_library::{Catalog, NewGroup, SessionAdd, SessionQuery};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::grouping::OnRig;
 use crate::layout;
 use crate::library::{AssetReferences, Library, ReferencesFuture};
 use crate::project_groups::{
     group_folders, panel_name, place_sessions, require_distinct_folders, split_name, PlacementPlan,
     SessionToPlace,
 };
+use crate::rig::rig_field_of_view;
 use crate::{
-    AdmissionBasis, AdmissionRefusal, ExpectedSession, FramingEvidence, GroupKeywords, GroupName,
-    GroupOrigin, HeldFrame, LibraryError, OpticsSignature, PendingChange, Project, ProjectAdded,
-    ProjectDesired, ProjectGroup, ProjectInput, ProjectSuggestion, ProjectViewSettings,
-    ReferenceKind, Revision, SessionPlacement,
+    AdmissionBasis, AdmissionRefusal, Association, Equipment, ExpectedSession, FieldOfView,
+    FramingEvidence, GroupKeywords, GroupName, GroupOrigin, HeldFrame, LibraryError,
+    OpticsSignature, PendingChange, Project, ProjectAdded, ProjectDesired, ProjectGroup,
+    ProjectInput, ProjectSuggestion, ProjectViewSettings, ReferenceKind, Revision,
+    SessionPlacement,
 };
 
 /// One session to add, at the admission basis the user saw (`None` takes
@@ -413,21 +417,115 @@ impl Library {
             }
             .into());
         };
-        let optics = catalog
-            .session_rig_version(add.session_id)
-            .await?
-            .map_or(UNKNOWN_OPTICS, |version| version.optics);
+        let version = catalog.session_rig_version(add.session_id).await?.map(|v| v.optics);
+        let equipment = catalog.equipment(rig_id).await?;
+        let field = self.rig_field(version.as_ref(), &equipment).await?;
+        let optics = version.unwrap_or(UNKNOWN_OPTICS);
         let detail = catalog.session(add.session_id).await?;
         Ok(SessionToPlace {
             session_id: add.session_id,
             rig_id,
-            rig_name: catalog.equipment(rig_id).await?.name,
+            rig_name: equipment.name,
             optics,
+            field,
             framing: detail.summary.session.framing.as_ref().map(FramingEvidence::from),
             expected: add.expected,
             decision_revision: add.decision_revision,
             target_id: add.target_id,
         })
+    }
+
+    /// Confirm the rig `equipment_id` for sessions, then recompute each on
+    /// that rig's field from scratch: its frames share a session only when
+    /// every pair of them is certified (PRJ-FR-31). A rig whose field is
+    /// unknown moves no frame.
+    ///
+    /// # Errors
+    /// As `Catalog::confirm_equipment` and `Catalog::regroup_on_rig`.
+    pub async fn confirm_equipment(
+        &self,
+        expected: &[ExpectedSession],
+        equipment_id: Uuid,
+    ) -> Result<Vec<Association>, LibraryError> {
+        let catalog = self.catalog();
+        let confirmed = catalog.confirm_equipment(expected, equipment_id).await?;
+        let margins = self.framing_margins().await?;
+        let equipment = catalog.equipment(equipment_id).await?;
+        for association in &confirmed {
+            let session_id = association.session_id;
+            let version = catalog.session_rig_version(session_id).await?.map(|v| v.optics);
+            if let Some(field) = self.rig_field(version.as_ref(), &equipment).await? {
+                catalog.regroup_on_rig(session_id, OnRig { margins: &margins, field }).await?;
+            }
+        }
+        Ok(confirmed)
+    }
+
+    /// The field of view of a session's rig (PRJ-FR-31, PLAN-EQ-FR-05): with
+    /// a rig version, its camera's sensor at the telescope's focal length
+    /// times the reducer's factor; a rig without versions selects no
+    /// reducer, so its equipment record's sensor at its focal length. `None`
+    /// when any is unknown. Placement and the picker measure coverage on it.
+    pub(crate) async fn rig_field(
+        &self,
+        version: Option<&OpticsSignature>,
+        equipment: &Equipment,
+    ) -> Result<Option<FieldOfView>, LibraryError> {
+        let Some(optics) = version else {
+            return Ok(crate::rig::field_of_view(equipment));
+        };
+        let catalog = self.catalog();
+        let camera = match optics.camera_id {
+            Some(id) => match catalog.camera(id).await {
+                Ok(camera) => Some(camera),
+                Err(LibraryError::NotFound(_)) => None,
+                Err(error) => return Err(error),
+            },
+            None => None,
+        };
+        let reducer = match optics.reducer_id {
+            Some(id) => catalog.reducers().await?.into_iter().find(|reducer| reducer.id == id),
+            None => None,
+        };
+        Ok(rig_field_of_view(optics, camera.as_ref(), reducer.as_ref()))
+    }
+
+    /// The field of each confirmed rig with a known field, by the id of every
+    /// asset of the session it is confirmed for, in every location (a
+    /// regroup reaches the sessions of a capture key wherever they are):
+    /// what intake groups those sessions on ([`crate::grouping::OnRigs`]).
+    ///
+    /// # Errors
+    /// When the catalog cannot be read.
+    pub(crate) async fn rig_fields(&self) -> Result<HashMap<Uuid, FieldOfView>, LibraryError> {
+        const PAGE: u32 = 500;
+        let catalog = self.catalog();
+        let mut fields = HashMap::new();
+        let mut equipment: HashMap<Uuid, Equipment> = HashMap::new();
+        let mut offset = 0;
+        loop {
+            let query = SessionQuery { offset, limit: PAGE, ..SessionQuery::default() };
+            let page = catalog.list_sessions(&query).await?;
+            for summary in &page {
+                let session = &summary.session;
+                let Some(rig_id) = catalog.session_admission(session.id).await?.intake.rig_id
+                else {
+                    continue;
+                };
+                let rig = match equipment.entry(rig_id) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert(catalog.equipment(rig_id).await?),
+                };
+                let version = catalog.session_rig_version(session.id).await?.map(|v| v.optics);
+                if let Some(field) = self.rig_field(version.as_ref(), rig).await? {
+                    fields.extend(session.asset_ids.iter().map(|&id| (id, field)));
+                }
+            }
+            if page.len() < PAGE as usize {
+                return Ok(fields);
+            }
+            offset += PAGE;
+        }
     }
 
     /// The optics of the rig's latest version; unknown without one.

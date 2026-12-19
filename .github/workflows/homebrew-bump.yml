@@ -1,4 +1,5 @@
 name: Bump Homebrew cask
+# Stays local: bumps the platevault/homebrew-tap cask with the release App after a release; no shared block covers it.
 
 # Opens a PR against platevault/homebrew-tap bumping Casks/platevault.rb's
 # version + sha256 after a release publishes its macOS artifact. Triggered on

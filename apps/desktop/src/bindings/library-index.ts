@@ -455,9 +455,10 @@ export const commands = {
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for invalid fields or goal scope; `NotFound` for an unsaved
-	 *  Target, unknown equipment or a goal naming a Target or panel not listed.
+	 *  Target, unknown equipment, unknown goal template or a goal naming a Target or
+	 *  panel not listed.
 	 */
-	projectCreate: (name: string, notes: string | null, subjects: SubjectInput[], rigIds: string[], goals: GoalInput[]) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_create", { name, notes, subjects, rigIds, goals })),
+	projectCreate: (name: string, notes: string | null, subjects: SubjectInput[], rigIds: string[], goals: GoalInput[], goalTemplateId: string | null) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_create", { name, notes, subjects, rigIds, goals, goalTemplateId })),
 	/**
 	 *  Read a Project, including its subjects, rigs, goals and current lifecycle.
 	 * 
@@ -2945,6 +2946,8 @@ export const commands = {
 };
 
 /* Constants */
+export const ACTIVITY_CHANGED_EVENT = "library_activity_changed" as const;
+
 export const ACTIVITY_RECORDED_EVENT = "activity_recorded" as const;
 
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
@@ -3004,7 +3007,9 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
  */
 "view_repoint" | 
 /**  A settings save that committed a changed value. */
-"settings_edit";
+"settings_edit" | 
+/**  The library-wide duplicate scan after an index or an Import (LIB-AC-43). */
+"duplicate_scan";
 
 /**
  *  The sessions a confirmed regroup replaced, the sessions that stand in for
@@ -3040,6 +3045,7 @@ export type ActivityOperation = {
 	lineage: ActivityLineage | null,
 	change: ActivityChange | null,
 	actor: ActivityActor | null,
+	duplicates?: DuplicateScanOutcome | null,
 };
 
 /**  A refusal or failed save to record. `operation` names what was attempted. */
@@ -3458,6 +3464,16 @@ export type ApplyPreview_Deserialize = {
 	basisDigest: string,
 	/**  `<Processing location>/<Project>/`, once a location is chosen. */
 	projectFolder: NativePathWire | null,
+	/**
+	 *  Whether that folder is new, the Project's own or unrelated
+	 *  (PREP-FR-06); absent with no folder.
+	 */
+	projectRoot?: ProjectRoot | null,
+	/**
+	 *  `View/`, `Processing/<Tool>/` and `Output/`, each new or present
+	 *  (PREP-AC-01); absent with no folder or no application.
+	 */
+	layout?: LayoutFolder[],
 	mode: ViewMode,
 	/**  The new View as a folder tree, in path order. */
 	entries: ViewPlanEntry[],
@@ -3524,6 +3540,16 @@ export type ApplyPreview_Serialize = {
 	basisDigest: string,
 	/**  `<Processing location>/<Project>/`, once a location is chosen. */
 	projectFolder: NativePathWire | null,
+	/**
+	 *  Whether that folder is new, the Project's own or unrelated
+	 *  (PREP-FR-06); absent with no folder.
+	 */
+	projectRoot?: ProjectRoot | null,
+	/**
+	 *  `View/`, `Processing/<Tool>/` and `Output/`, each new or present
+	 *  (PREP-AC-01); absent with no folder or no application.
+	 */
+	layout?: LayoutFolder[],
 	mode: ViewMode,
 	/**  The new View as a folder tree, in path order. */
 	entries: ViewPlanEntry[],
@@ -4981,6 +5007,18 @@ export type ChannelIntegration = {
 	frames: number,
 };
 
+/**
+ *  One channel of a subject: the integration its goals ask for beside what
+ *  counts, so the UI can set the counted ratio next to the goal-implied one
+ *  (PRJ-FR-03). Integration goals only, summed over the subject's panels.
+ */
+export type ChannelRatio = {
+	channel: string | null,
+	goalSeconds: number,
+	/**  "In project" time over the same goals. */
+	countedSeconds: number | null,
+};
+
 /**  A calibration file's kind and whether it is a raw frame or a master. */
 export type Classification = {
 	kind: InputKind,
@@ -5750,6 +5788,15 @@ export type DuplicateRequest = {
 	goals: boolean,
 	notes: boolean,
 	settings: boolean,
+};
+
+/**
+ *  What a duplicate scan found over registered library locations (LIB-AC-43):
+ *  the extra copies of contents held more than once, and their size.
+ */
+export type DuplicateScanOutcome = {
+	copies: number,
+	bytes: number,
 };
 
 /**  The criteria a read used, with the source of each field. */
@@ -6598,6 +6645,14 @@ export type GoalProgress = {
 	 *  measurement it needs is missing; they count toward no goal.
 	 */
 	unknownForBar: number,
+	/**
+	 *  Held, counting frames whose median FWHM is over one of the goal's
+	 *  FWHM bars while every Usable bar admits them: the "+N h below bar"
+	 *  (PRJ-FR-03, PRJ-AC-07). Frames lacking the measurement are in
+	 *  `unknown_for_bar`, never here. Snapshots written before this field
+	 *  read it empty.
+	 */
+	belowBar?: GoalTally,
 };
 
 /**  What an unmet goal still needs in project. */
@@ -8176,6 +8231,13 @@ export type Language =
 /**  Portuguese (Brazil). */
 "pt-BR";
 
+/**  One folder of the Project layout, below the Project folder (PREP-FR-06). */
+export type LayoutFolder = {
+	/**  Relative to the Project folder: `View`, `Processing/Siril`, `Output`. */
+	path: NativePathWire,
+	state: LayoutState,
+};
+
 /**
  *  One marker of a capture layout that recognition found on a device; the
  *  device's "How it was recognised" note names each one.
@@ -8221,6 +8283,13 @@ export type LayoutRecognition = {
 	 */
 	matched: LayoutMarker[],
 };
+
+/**  Whether a Project folder of the layout exists yet (PREP-AC-01). */
+export type LayoutState = 
+/**  Apply makes it. */
+"new" | 
+/**  It is there already. */
+"present";
 
 /**
  *  One ticked item: a rejected frame's or an extra copy's
@@ -10829,6 +10898,8 @@ export type ProjectProgress_Deserialize = {
 	revision: number,
 	goals: GoalProgress[],
 	warnings: ProjectWarning[],
+	/**  One rollup per subject with goals, in goal order. */
+	subjects?: SubjectProgress[],
 	/**
 	 *  Each subject with a deadline, in subject order, seen from tonight at
 	 *  the default site (PRJ-FR-23).
@@ -10842,12 +10913,27 @@ export type ProjectProgress_Serialize = {
 	revision: number,
 	goals: GoalProgress[],
 	warnings: ProjectWarning[],
+	/**  One rollup per subject with goals, in goal order. */
+	subjects: SubjectProgress[],
 	/**
 	 *  Each subject with a deadline, in subject order, seen from tonight at
 	 *  the default site (PRJ-FR-23).
 	 */
 	deadlines: SubjectDeadlineProgress_Serialize[],
 };
+
+/**
+ *  What the folder at the Project's path is to the Project (PREP-FR-06,
+ *  PREP-AC-02). Only a folder an Apply of this Project made is its own: an
+ *  empty folder, or one holding only Project folder names, is never adopted.
+ */
+export type ProjectRoot = 
+/**  Nothing is there; Apply makes it. */
+"new" | 
+/**  An Apply of this Project made it. */
+"owned" | 
+/**  Something else is there; Apply asks for another name or location. */
+"unrelated";
 
 /**
  *  One row of the Projects list (PRJ-FR-32): the Project's summary and, for
@@ -11029,6 +11115,11 @@ export type Project_Deserialize = {
 	/**  In order. */
 	goals: ProjectGoal[],
 	/**
+	 *  The goal template its goals were copied from at creation, if any: a
+	 *  subject added later with no goals gets that template's goals (PRJ-AC-50).
+	 */
+	goalTemplateId: string | null,
+	/**
 	 *  The planning criteria this Project plans under, with each field's
 	 *  source: its overrides over the library default (D-W175).
 	 */
@@ -11056,6 +11147,11 @@ export type Project_Serialize = {
 	rigIds: string[],
 	/**  In order. */
 	goals: ProjectGoal[],
+	/**
+	 *  The goal template its goals were copied from at creation, if any: a
+	 *  subject added later with no goals gets that template's goals (PRJ-AC-50).
+	 */
+	goalTemplateId: string | null,
 	/**
 	 *  The planning criteria this Project plans under, with each field's
 	 *  source: its overrides over the library default (D-W175).
@@ -13075,6 +13171,16 @@ export type SubjectPlanning_Deserialize = {
 export type SubjectPlanning_Serialize = {
 	windows: WindowSet_Serialize | null,
 } & SubjectGaps;
+
+/**  A subject's rollup over its goals (PRJ-FR-03, PRJ-AC-13). */
+export type SubjectProgress = {
+	subjectId: string,
+	/**  Every goal of the subject, in every panel group, is met. */
+	complete: boolean,
+	/**  The panel group furthest from its goals; `None` without panel goals. */
+	weakestGroup: string | null,
+	channels: ChannelRatio[],
+};
 
 export type SubscriptionState = 
 /**  Activated with granted permission; the only state that schedules. */

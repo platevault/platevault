@@ -119,6 +119,9 @@ pub struct ApplyInputs {
     /// Held, included captures with no copy left that isn't Trashed or
     /// retired, with the last path of one (VSEL-FR-09, VSEL-FR-15).
     pub unresolved: Vec<UnresolvedInput>,
+    /// The Project folder the Project's latest Apply recorded as its own,
+    /// with its identity (PREP-FR-06); `None` before any such Apply.
+    pub owned_root: Option<(NativePath, FileIdentity)>,
 }
 
 /// What reserving an Apply records before any file effect.
@@ -1015,15 +1018,65 @@ async fn failed_building(
         .and_then(|expected| expected.building))
 }
 
-pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Result<ApplyInputs> {
-    let project = read_project(conn, project_id).await?;
-    let (subjects, rigs): (i64, i64) = sqlx::query_as(
+/// The Project folder and identity the Project's latest Apply journal
+/// recorded as its own; a journal from before ownership was recorded owns
+/// nothing.
+async fn owned_root(
+    conn: &mut SqliteConnection,
+    project_id: Uuid,
+) -> Result<Option<(NativePath, FileIdentity)>> {
+    let expected: Option<String> = sqlx::query_scalar(
+        "SELECT expected FROM apply_operations WHERE project_id = ?1 \
+         ORDER BY updated_at DESC, generation DESC LIMIT 1",
+    )
+    .bind(project_id.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(expected
+        .map(|text| from_json::<ExpectedTree>(&text))
+        .transpose()?
+        .filter(|expected| expected.root_owned)
+        .map(|expected| (expected.root, expected.root_identity)))
+}
+
+async fn subject_rig_counts(conn: &mut SqliteConnection, project_id: Uuid) -> Result<(i64, i64)> {
+    Ok(sqlx::query_as(
         "SELECT (SELECT count(*) FROM project_subjects WHERE project_id = ?1), \
          (SELECT count(*) FROM project_rigs WHERE project_id = ?1)",
     )
     .bind(project_id.to_string())
     .fetch_one(&mut *conn)
-    .await?;
+    .await?)
+}
+
+/// Locate each held capture left with no live copy, loading the Location
+/// of any not already resolved into `locations`.
+async fn unresolved_inputs(
+    conn: &mut SqliteConnection,
+    gone_all: Vec<Unavailable>,
+    locations: &mut BTreeMap<Uuid, Location>,
+) -> Result<Vec<UnresolvedInput>> {
+    let mut unresolved = Vec::new();
+    for gone in gone_all {
+        let root = match locations.entry(gone.location_id) {
+            std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
+            std::collections::btree_map::Entry::Vacant(free) => {
+                free.insert(load_location(conn, gone.location_id).await?)
+            }
+        };
+        unresolved.push(UnresolvedInput {
+            session_id: gone.session_id,
+            capture_key: gone.capture_key,
+            path: joined(&root.path, &gone.relative_path)?,
+            reason: gone.reason,
+        });
+    }
+    Ok(unresolved)
+}
+
+pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Result<ApplyInputs> {
+    let project = read_project(conn, project_id).await?;
+    let (subjects, rigs) = subject_rig_counts(conn, project_id).await?;
     let mut relative = Relative::new();
     let held = held_basis(conn, project_id, &mut relative).await?;
     let basis =
@@ -1039,21 +1092,7 @@ pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Resul
         manifest_sources(conn, manifest, &mut relative).await?;
     }
     let (sources, mut locations) = resolve_sources(conn, relative).await?;
-    let mut unresolved = Vec::new();
-    for gone in held.unresolved {
-        let root = match locations.entry(gone.location_id) {
-            std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
-            std::collections::btree_map::Entry::Vacant(free) => {
-                free.insert(load_location(conn, gone.location_id).await?)
-            }
-        };
-        unresolved.push(UnresolvedInput {
-            session_id: gone.session_id,
-            capture_key: gone.capture_key,
-            path: joined(&root.path, &gone.relative_path)?,
-            reason: gone.reason,
-        });
-    }
+    let unresolved = unresolved_inputs(conn, held.unresolved, &mut locations).await?;
     let names = read_names(conn, project_id).await?;
     let installed_view = match &installed {
         Some(manifest) => installed_view(conn, project_id, manifest.generation).await?,
@@ -1095,6 +1134,7 @@ pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Resul
         failed_building: failed_building(conn, project_id).await?,
         installed_view,
         unresolved,
+        owned_root: owned_root(conn, project_id).await?,
     })
 }
 
@@ -1834,6 +1874,7 @@ mod tests {
             view: None,
             building: None,
             previous: None,
+            root_owned: true,
         };
         let reserved = world
             .catalog
