@@ -200,10 +200,10 @@ function useWrites(projectId: string, revision: number): Writes {
     adding,
     removeSessions: (sessions) => write(() => library.projectRemoveSessions(projectId, revision, sessions)),
     moveSessions: (sessions, groupId) => write(() => library.projectMoveSessions(projectId, revision, sessions, groupId)),
-    // Each row carries the admission basis and the Target the user saw; the library refuses one that moved since.
+    // Each row carries the admission basis, decision revision and Target the user saw; the library refuses the whole add when one moved since.
     addSessions: (rows) => {
       setAdding(true)
-      return write(() => library.projectAddSessions(projectId, revision, rows.map((s) => ({ sessionId: s.sessionId, expected: s.basis, targetId: s.targetId })), null)).finally(() => setAdding(false))
+      return write(() => library.projectAddSessions(projectId, revision, rows.map((s) => ({ sessionId: s.sessionId, expected: s.basis, decisionRevision: s.decisionRevision, targetId: s.targetId })), null)).finally(() => setAdding(false))
     },
     createGroup: (rigId, name, sessions) => write(() => library.projectCreateGroup(projectId, revision, rigId, name, sessions)),
     splitGroup: (groupId, sessions, name) => write(() => library.projectSplitGroup(projectId, revision, groupId, sessions, name)),

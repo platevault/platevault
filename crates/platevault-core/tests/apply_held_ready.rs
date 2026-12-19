@@ -65,6 +65,14 @@ async fn project_holding(world: &World, name: &str, session: Uuid) -> Uuid {
             &[SessionToAdd {
                 session_id: session,
                 expected: None,
+                decision_revision: world
+                    .catalog()
+                    .session(session)
+                    .await
+                    .unwrap()
+                    .summary
+                    .session
+                    .decision_revision,
                 target_id: world
                     .library
                     .catalog()

@@ -171,6 +171,7 @@ pub async fn require_admission(
 pub async fn read_intake(conn: &mut SqliteConnection, session_id: Uuid) -> Result<SessionIntake> {
     let mut row = load_session_row(conn, session_id).await?;
     let grouping_revision = row.session.grouping_revision;
+    let decision_revision = row.session.decision_revision;
     let superseded = row.superseded_by.is_some();
     let assets: Vec<Asset> = scoped_members(conn, &mut row, Members::Live).await?;
     let targets = CurrentTargets::read(conn).await?;
@@ -195,6 +196,7 @@ pub async fn read_intake(conn: &mut SqliteConnection, session_id: Uuid) -> Resul
     Ok(SessionIntake {
         session_id,
         grouping_revision,
+        decision_revision,
         superseded,
         target_confirmed,
         rig_id,

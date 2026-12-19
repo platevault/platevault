@@ -2454,7 +2454,7 @@ mod tests {
     /// with no mount id reads none for either.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_linux_mount_read_refuses_another_entrys_metadata() {
+    fn a_linux_mount_read_refuses_the_metadata_of_another_entry() {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
         let own = fs::symlink_metadata(root).unwrap();

@@ -27,7 +27,19 @@ async fn applied() -> (World, Session, Session, ProjectDesired) {
     let mut adds = Vec::new();
     for id in [ha.id, oiii.id] {
         let target_id = world.library.catalog().session_current_target(id).await.unwrap().unwrap();
-        adds.push(SessionToAdd { session_id: id, expected: None, target_id });
+        adds.push(SessionToAdd {
+            session_id: id,
+            expected: None,
+            decision_revision: world
+                .catalog()
+                .session(id)
+                .await
+                .unwrap()
+                .summary
+                .session
+                .decision_revision,
+            target_id,
+        });
     }
     world.library.add_project_sessions(world.project, revision, &adds, None).await.unwrap();
     world.apply().await;
@@ -111,6 +123,14 @@ async fn a_session_added_since_the_view_goes() {
     let adds = [SessionToAdd {
         session_id: oiii.id,
         expected: None,
+        decision_revision: world
+            .catalog()
+            .session(oiii.id)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: world.library.catalog().session_current_target(oiii.id).await.unwrap().unwrap(),
     }];
     world.library.add_project_sessions(world.project, applied.revision, &adds, None).await.unwrap();
@@ -233,6 +253,14 @@ async fn restored_a_and_added_to_b() -> (World, Uuid, Session, ProjectDesired) {
     let adds = [SessionToAdd {
         session_id: oiii.id,
         expected: None,
+        decision_revision: world
+            .catalog()
+            .session(oiii.id)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: world.library.catalog().session_current_target(oiii.id).await.unwrap().unwrap(),
     }];
     world
