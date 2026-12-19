@@ -500,11 +500,11 @@ pub async fn calibration_import_masters_pick(
     #[cfg(target_os = "linux")]
     {
         let chosen = gtk_picker::pick_files(&app, "Import masters", &MASTER_PICKER_FILTERS).await;
-        return chosen
+        chosen
             .map(|paths| {
                 paths.unwrap_or_default().iter().map(|path| NativePath::from_path(path)).collect()
             })
-            .map_err(fail(None));
+            .map_err(fail(None))
     }
     #[cfg(not(target_os = "linux"))]
     {
