@@ -177,6 +177,42 @@ impl World {
         .unwrap();
     }
 
+    /// The Project, Closed or Archived (`"closed"` or `"archived"`).
+    async fn lock(&self, lifecycle: &str) {
+        if lifecycle == "closed" {
+            self.close().await;
+            return;
+        }
+        let project = self.project.to_string();
+        for (step, outcome) in
+            [("clean_up", "skipped"), ("trash", "skipped"), ("archive", "finished")]
+        {
+            self.sql(
+                "INSERT INTO project_wrap_up_steps (project_id, step, outcome, recorded_at) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                &[&project, step, outcome, AT],
+            )
+            .await
+            .unwrap();
+        }
+        self.sql(
+            "INSERT INTO project_snapshots (project_id, applied_generation, snapshot, taken_at) \
+             VALUES (?1, NULL, json_object('projectId', ?1, 'appliedGeneration', NULL), ?2)",
+            &[&project, AT],
+        )
+        .await
+        .unwrap();
+        self.sql(
+            "UPDATE projects SET lifecycle = 'closing', closed_at = ?2 WHERE id = ?1",
+            &[&project, AT],
+        )
+        .await
+        .unwrap();
+        self.sql("UPDATE projects SET lifecycle = 'archived' WHERE id = ?1", &[&project])
+            .await
+            .unwrap();
+    }
+
     async fn outputs(&self) -> Vec<OutputObservation> {
         self.library.catalog().project_outputs(self.project).await.unwrap()
     }
@@ -274,6 +310,17 @@ fn paths(outputs: &[OutputObservation]) -> Vec<String> {
 fn refused(error: &LibraryError, needle: &str) {
     assert_eq!(error.code(), LibraryErrorCode::InvalidInput, "{error}");
     assert!(error.to_string().contains(needle), "{error} should name {needle}");
+}
+
+/// The typed refusal Hide and Restore give for a not-open Project's master or
+/// offer: its reason, the id it names and the Project's name.
+fn locked(error: &LibraryError, reason: MasterRefusalReason, named: Uuid) {
+    let LibraryError::MasterRefused { refusal, .. } = error else {
+        panic!("{error} should be a typed master refusal");
+    };
+    assert_eq!(refusal.reason, reason);
+    assert_eq!(refusal.master, named);
+    assert_eq!(refusal.projects, [PROJECT]);
 }
 
 fn modified(path: &Path) -> SystemTime {
@@ -1308,7 +1355,10 @@ async fn a_hidden_master_offer_is_restored_while_its_source_is_unchanged() {
 /// Project's read-only Output step and leave its offer unchanged.
 #[tokio::test]
 async fn a_master_offer_cannot_be_hidden_or_restored_on_a_closed_or_archived_project() {
-    for lifecycle in ["closed", "archived"] {
+    for (lifecycle, reason) in [
+        ("closed", MasterRefusalReason::ProjectClosed),
+        ("archived", MasterRefusalReason::ProjectArchived),
+    ] {
         let world = World::new().await;
         let source = world.processing().join("WBPP/master/masterDark_300s.fit");
         stack(&source, &MASTER_DARK);
@@ -1318,49 +1368,11 @@ async fn a_master_offer_cannot_be_hidden_or_restored_on_a_closed_or_archived_pro
         let [offer] = <[_; 1]>::try_from(world.offers().await).unwrap();
         world.library.dismiss_processing_master(offer.id, &offer.sha256).await.unwrap();
 
-        if lifecycle == "closed" {
-            world.close().await;
-        } else {
-            for (step, outcome) in
-                [("clean_up", "skipped"), ("trash", "skipped"), ("archive", "finished")]
-            {
-                world
-                    .sql(
-                        "INSERT INTO project_wrap_up_steps (project_id, step, outcome, recorded_at) \
-                         VALUES (?1, ?2, ?3, ?4)",
-                        &[&world.project.to_string(), step, outcome, AT],
-                    )
-                    .await
-                    .unwrap();
-            }
-            world
-                .sql(
-                    "INSERT INTO project_snapshots (project_id, applied_generation, snapshot, taken_at) \
-                     VALUES (?1, NULL, json_object('projectId', ?1, 'appliedGeneration', NULL), ?2)",
-                    &[&world.project.to_string(), AT],
-                )
-                .await
-                .unwrap();
-            world
-                .sql(
-                    "UPDATE projects SET lifecycle = 'closing', closed_at = ?2 WHERE id = ?1",
-                    &[&world.project.to_string(), AT],
-                )
-                .await
-                .unwrap();
-            world
-                .sql(
-                    "UPDATE projects SET lifecycle = 'archived' WHERE id = ?1",
-                    &[&world.project.to_string()],
-                )
-                .await
-                .unwrap();
-        }
-
+        world.lock(lifecycle).await;
         let hidden = world.library.dismiss_processing_master(offer.id, &offer.sha256).await;
-        refused(&hidden.unwrap_err(), "read-only");
+        locked(&hidden.unwrap_err(), reason, offer.id);
         let restored = world.library.restore_processing_master(offer.id, &offer.sha256).await;
-        refused(&restored.unwrap_err(), "read-only");
+        locked(&restored.unwrap_err(), reason, offer.id);
         assert_eq!(world.offers().await[0].state, MasterOfferState::Dismissed);
     }
 }
@@ -1639,6 +1651,50 @@ async fn an_offered_master_is_reviewed_as_itself_and_adopted_verified() {
         .await
         .unwrap_err();
     refused(&again, "already adopted");
+}
+
+/// RES-FR-07, CAL-FR-16: Calibration's Hide and Restore of a master a Closed or
+/// Archived Project generated are refused with the typed reason and the
+/// Project's name; the master keeps its state and its file is unchanged.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn a_closed_or_archived_projects_master_cannot_be_hidden_or_restored_in_calibration() {
+    const HIDDEN: &str = "SELECT COUNT(*) FROM adopted_masters WHERE hidden_at IS NOT NULL \
+         AND json_extract(provenance, '$.origin.projectId') = ?1";
+    for (lifecycle, reason) in [
+        ("closed", MasterRefusalReason::ProjectClosed),
+        ("archived", MasterRefusalReason::ProjectArchived),
+    ] {
+        for hidden_first in [false, true] {
+            let world = World::new().await;
+            let (calibration, root) = calibration_location(&world).await;
+            let (offer, _dark) = offered_dark(&world).await;
+            let review = world
+                .library
+                .calibration_review_adoption(&offer_source(&offer), &into_masters(&calibration))
+                .await
+                .unwrap();
+            let adopted =
+                world.library.calibration_adopt(review.id, review.revision).await.unwrap();
+            let master = adopted.master_id.expect("the adopted master");
+            let installed = root.join("masters/masterDark_300s.fit");
+            let bytes = fs::read(&installed).unwrap();
+            if hidden_first {
+                world.library.hide_master(master).await.unwrap();
+            }
+
+            world.lock(lifecycle).await;
+            let refusal = if hidden_first {
+                world.library.restore_master(master).await.unwrap_err()
+            } else {
+                world.library.hide_master(master).await.unwrap_err()
+            };
+            locked(&refusal, reason, master);
+            assert_eq!(world.count(HIDDEN).await, i64::from(hidden_first));
+            assert_eq!(fs::read(&installed).unwrap(), bytes);
+        }
+    }
 }
 
 #[cfg(unix)]
