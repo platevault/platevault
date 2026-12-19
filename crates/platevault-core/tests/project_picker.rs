@@ -227,7 +227,7 @@ async fn an_unconfirmed_session_is_offered_only_when_its_pointing_is_in_one_foot
 
 /// PRJ-FR-31, PLAN-EQ-FR-05 (PR #2440 r2 probe 3): the match share is the
 /// coverage placement joined on, measured on the rig's field (the world's
-/// RedCat: about 5.4° × 3.6°), never on the 0.01° field the headers recorded,
+/// `RedCat` 51: about 5.4° × 3.6°), never on the 0.01° field the headers recorded,
 /// which would read about 89 %.
 #[tokio::test]
 async fn the_match_share_is_the_certified_coverage_on_the_rig_field() {
