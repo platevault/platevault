@@ -909,6 +909,7 @@
   "session_observed_notice_title": "Showing last-observed values",
   "session_observed_notice_detail": "The folder is not readable now, so metadata and quality decisions are kept as last observed. They are not verified.",
   "session_edit": "Edit",
+  "session_create_project_hint": "Prefilled with this Target and rig",
   "session_edit_name": "Name",
   "session_notes": "Notes",
   "session_rig_evidence": "Rig evidence for {name}",

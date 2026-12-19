@@ -52,13 +52,15 @@ export function ProjectsPage() {
   const [issueFilter, setIssueFilter] = useState<IssueFilter | "">(linkedIssues)
   const [creating, setCreating] = useState(false)
   const [prefill, setPrefill] = useState<Subject[]>([])
-  // `?new=open` (the palette's New Project…, a Target page's New Project… with `&target=` and `&targetName=`) opens the dialog once and leaves the URL.
+  const [prefillRigs, setPrefillRigs] = useState<string[]>([])
+  // `?new=open` (the palette's New Project…, a Target page's New Project… with `&target=` and `&targetName=`, a session's Create Project with `&rig=` too) opens the dialog once and leaves the URL.
   const newLinked = search.new === "open"
   useEffect(() => {
     if (!newLinked) return
     setPrefill(search.target && search.targetName ? [{ targetId: search.target, name: search.targetName }] : [])
+    setPrefillRigs(search.rig ? [search.rig] : [])
     setCreating(true)
-    const { new: _, target: _t, targetName: _n, ...rest } = search
+    const { new: _, target: _t, targetName: _n, rig: _r, ...rest } = search
     void navigate({ to: "/projects", search: rest, replace: true })
   }, [newLinked, navigate, search])
   const [duplicating, setDuplicating] = useState<ProjectSummary | null>(null)
@@ -69,7 +71,7 @@ export function ProjectsPage() {
     (p) => (state === "" || stateOf(p.lifecycle) === state) && matchesIssueFilter(issues.of(p.id), issueFilter) && (q === "" || [p.name, ...p.subjects].some((t) => t.toLocaleLowerCase().includes(q))),
   )
   const open = (p: ProjectSummary, extra: Record<string, string> = {}) => void navigate({ to: "/projects/$projectId", params: { projectId: p.id }, search: extra })
-  const newProject: Action = { id: "new-project", label: m.newproject_title(), icon: Plus, kind: "primary", opensDialog: true, run: () => (setPrefill([]), setCreating(true)) }
+  const newProject: Action = { id: "new-project", label: m.newproject_title(), icon: Plus, kind: "primary", opensDialog: true, run: () => (setPrefill([]), setPrefillRigs([]), setCreating(true)) }
   const columns: Column<ProjectRow>[] = [
     { id: "name", header: m.project_noun(), cell: (p) => p.name, sortValue: (p) => p.name, rowHeader: true, truncate: true, truncateMin: "name" },
     { id: "subjects", header: m.project_subjects(), cell: (p) => p.subjects.join(", ") || m.projects_no_subjects(), sortValue: (p) => p.subjects.length, truncate: true },
@@ -145,7 +147,7 @@ export function ProjectsPage() {
             ),
         }}
       />
-      <NewProjectDialog open={creating} onOpenChange={setCreating} initialSubjects={prefill} />
+      <NewProjectDialog open={creating} onOpenChange={setCreating} initialSubjects={prefill} initialRigIds={prefillRigs} />
       {editing ? <ProjectDetailsDialog header={editing} open onOpenChange={(next) => !next && setEditing(null)} /> : null}
       {duplicating ? <DuplicateProjectDialog header={duplicating} open onOpenChange={(next) => !next && setDuplicating(null)} /> : null}
     </>

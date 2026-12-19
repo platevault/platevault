@@ -156,7 +156,7 @@ export const ROUTE_SEARCH = {
   "/sessions/$sessionId": { step: oneOf(INTAKE_STEP_VALUES) },
   "/sessions/$sessionId/duplicates": {},
   "/import": { import: text, step: oneOf(IMPORT_STEP_VALUES), location: text },
-  "/projects": { issues, new: opened, target: text, targetName: text },
+  "/projects": { issues, new: opened, target: text, targetName: text, rig: text },
   "/projects/$projectId": { stage: oneOf(PROJECT_STAGE_VALUES), duplicate: opened, apply: opened, issues, site: text },
   "/targets": TARGETS_SEARCH,
   "/targets/$targetId": TARGETS_SEARCH,
