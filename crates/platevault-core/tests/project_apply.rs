@@ -87,7 +87,7 @@ async fn a_refused_apply_makes_no_tool_or_output_folder() {
     world.library.apply(&World::request(&preview), &Unattended).await.unwrap_err();
 
     assert!(!world.folder().join("Processing").exists(), "nothing made on a refusal");
-    assert!(fs::read(world.folder().join("Output")).unwrap() == b"a file");
+    assert_eq!(fs::read(world.folder().join("Output")).unwrap(), b"a file");
 }
 
 #[tokio::test]
