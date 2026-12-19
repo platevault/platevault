@@ -2894,6 +2894,8 @@ export const commands = {
 };
 
 /* Constants */
+export const ACTIVITY_CHANGED_EVENT = "library_activity_changed" as const;
+
 export const ACTIVITY_RECORDED_EVENT = "activity_recorded" as const;
 
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
@@ -2953,7 +2955,9 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
  */
 "view_repoint" | 
 /**  A settings save that committed a changed value. */
-"settings_edit";
+"settings_edit" | 
+/**  The library-wide duplicate scan after an index or an Import (LIB-AC-43). */
+"duplicate_scan";
 
 /**
  *  The sessions a confirmed regroup replaced, the sessions that stand in for
@@ -2989,6 +2993,7 @@ export type ActivityOperation = {
 	lineage: ActivityLineage | null,
 	change: ActivityChange | null,
 	actor: ActivityActor | null,
+	duplicates?: DuplicateScanOutcome | null,
 };
 
 /**  A refusal or failed save to record. `operation` names what was attempted. */
@@ -5699,6 +5704,15 @@ export type DuplicateRequest = {
 	goals: boolean,
 	notes: boolean,
 	settings: boolean,
+};
+
+/**
+ *  What a duplicate scan found over registered library locations (LIB-AC-43):
+ *  the extra copies of contents held more than once, and their size.
+ */
+export type DuplicateScanOutcome = {
+	copies: number,
+	bytes: number,
 };
 
 /**  The criteria a read used, with the source of each field. */
