@@ -106,7 +106,8 @@ teardown() {
 
 # A gh stub that serves the ruleset, and the classic protection when $2 is "classic"
 # (otherwise the 404 GitHub returns for an unprotected branch). A PUT to the ruleset
-# is saved to put.json, and later reads of the ruleset serve put.json.
+# is saved to put.json, and later reads of the ruleset serve put.json. rules/branches
+# serves the rules of the ruleset while its enforcement is active, as GitHub does.
 live_stub() {
   local ruleset_extra="$1" classic="${2:-none}"
   mkdir -p "$TEST_ROOT/bin"
@@ -128,6 +129,10 @@ case "\$2" in
     else echo '{"message":"Branch not protected","status":"404"}'; echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1; fi ;;
   *rulesets/*)
     if [ -f "$TEST_ROOT/put.json" ]; then f="$TEST_ROOT/put.json"; else f="$TEST_ROOT/ruleset.json"; fi ;;
+  *rules/branches/*)
+    if [ -f "$TEST_ROOT/put.json" ]; then src="$TEST_ROOT/put.json"; else src="$TEST_ROOT/ruleset.json"; fi
+    jq '[if .enforcement == "active" then .rules[] | . + {ruleset_source_type: "Repository", ruleset_source: "platevault/platevault", ruleset_id: 29349839} else empty end]' "\$src" >"$TEST_ROOT/effective.json"
+    f="$TEST_ROOT/effective.json" ;;
   *) exit 2 ;;
 esac
 shift 2
@@ -198,5 +203,25 @@ STUB
   [ "$status" -eq 0 ]
   [[ "$output" == *"ruleset: matches the file (7 checks)"* ]]
   run jq -e '(.rules | map(.type)) == ["deletion", "required_status_checks"]' "$TEST_ROOT/put.json"
+  [ "$status" -eq 0 ]
+}
+
+@test "verify-live fails when the ruleset lists the checks but is disabled" {
+  live_stub '[]'
+  jq '.enforcement = "disabled"' "$TEST_ROOT/ruleset.json" >"$TEST_ROOT/ruleset.new"
+  mv "$TEST_ROOT/ruleset.new" "$TEST_ROOT/ruleset.json"
+  PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" verify-live
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"requires no status check"* ]]
+}
+
+@test "apply keeps do_not_enforce_on_create from the live rule" {
+  live_stub '[]'
+  jq '(.rules[] | select(.type == "required_status_checks") | .parameters.do_not_enforce_on_create) = true' \
+    "$TEST_ROOT/ruleset.json" >"$TEST_ROOT/ruleset.new"
+  mv "$TEST_ROOT/ruleset.new" "$TEST_ROOT/ruleset.json"
+  PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" apply
+  [ "$status" -eq 0 ]
+  run jq -e '.rules[] | select(.type == "required_status_checks") | .parameters.do_not_enforce_on_create == true' "$TEST_ROOT/put.json"
   [ "$status" -eq 0 ]
 }

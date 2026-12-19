@@ -13,7 +13,8 @@
 #      watcher against still-live protection instead would fail every correct
 #      synchronised PR, and applying protection first would only invert the
 #      mismatch. Offline and deterministic.
-#   2. `branch-protection-main.json` vs the live ruleset of `main`. This catches
+#   2. `branch-protection-main.json` vs the checks that ruleset RULESET_ID applies
+#      to `main` (GET rules/branches, so a disabled ruleset reads as none). This catches
 #      required checks changed out of band, which leaves the declared policy stale and
 #      the comparison in (1) measuring the wrong target.
 #
@@ -144,8 +145,8 @@ command -v gh >/dev/null 2>&1 || {
 # the ruleset requires zero contexts, which is real drift; conflating it with an
 # unreachable API would hide the removal of the last required check.
 if ! live="$(
-  gh api "repos/$REPO/rulesets/$RULESET_ID" \
-    --jq '.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[] | "\(.context)\t\(.integration_id // -1)"' 2>/dev/null
+  gh api "repos/$REPO/rules/branches/$BRANCH" \
+    --jq ".[] | select(.type == \"required_status_checks\" and .ruleset_id == $RULESET_ID) | .parameters.required_status_checks[] | \"\\(.context)\\t\\(.integration_id // -1)\"" 2>/dev/null
 )"; then
   echo "NOTE: could not read ruleset $RULESET_ID of $REPO (offline, or"
   echo "      the token lacks repo scope); skipping the live comparison."

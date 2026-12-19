@@ -233,22 +233,29 @@ sys.exit(1 if problems else 0)
 PY
 }
 
-# The ruleset is the one layer that gates a merge to main. Read only. The ruleset is
+# The ruleset is the one layer that gates a merge to main. Read only. verify-live
+# reads the rules that apply to the branch (GET rules/branches), not the ruleset by
+# id: a disabled ruleset, or one whose conditions no longer match the branch, still
+# lists its checks but gates nothing. The required-checks rule from RULESET_ID is
 # compared with the file as context + app id (no integration_id reads as -1), and
-# on `strict`. A
-# classic protection layer is drift: GitHub requires a check to pass in every layer
-# that names it, so a second layer changes what gates a merge.
+# on `strict`. A classic protection layer is drift: GitHub requires a check to pass
+# in every layer that names it, so a second layer changes what gates a merge.
 RULESET_ID="${RULESET_ID:-29349839}"
 verify_live() {
   local want want_strict live got got_strict classic rc=0
   want=$(read_checks | sort -u) || return $?
   want_strict=$(jq -r '.required_status_checks.strict' "$CONFIG") || return 2
-  live=$(gh api "repos/$REPO/rulesets/$RULESET_ID") || {
-    echo "  WARN: could not read ruleset $RULESET_ID of $REPO" >&2
+  live=$(gh api "repos/$REPO/rules/branches/$BRANCH") || {
+    echo "  WARN: could not read the rules that apply to $REPO@$BRANCH" >&2
     return 2
   }
-  got=$(jq -r '.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[] | "\(.context)\t\(.integration_id // -1)"' <<<"$live" | sort -u) || return 2
-  got_strict=$(jq -r '[.rules[] | select(.type == "required_status_checks") | .parameters.strict_required_status_checks_policy] | if length == 0 then "absent" else (.[0] | tostring) end' <<<"$live") || return 2
+  live=$(jq --argjson id "$RULESET_ID" '[.[] | select(.type == "required_status_checks" and .ruleset_id == $id)]' <<<"$live") || return 2
+  if [ "$(jq length <<<"$live")" -eq 0 ]; then
+    echo "  WARN: ruleset $RULESET_ID requires no status check on $REPO@$BRANCH (missing rule, disabled ruleset, or conditions that miss the branch)" >&2
+    return 1
+  fi
+  got=$(jq -r '.[].parameters.required_status_checks[] | "\(.context)\t\(.integration_id // -1)"' <<<"$live" | sort -u) || return 2
+  got_strict=$(jq -r '.[0].parameters.strict_required_status_checks_policy | tostring' <<<"$live") || return 2
   if [ "$got_strict" != "$want_strict" ]; then
     echo "  WARN: ruleset strict is $got_strict, the file says $want_strict" >&2
     rc=1
@@ -273,21 +280,25 @@ verify_live() {
   return $rc
 }
 
-# Write the file's checks into the ruleset's required_status_checks rule (adding
-# the rule when the ruleset has none) and keep every other rule, the conditions
-# and the bypass list as they are live.
+# Write the file's checks and `strict` into the ruleset's required_status_checks
+# rule, keeping the rule's other parameters (do_not_enforce_on_create), every other
+# rule, the conditions and the bypass list as they are live. A ruleset without the
+# rule gets one, with do_not_enforce_on_create false.
 put_ruleset_checks() {
   local live
   live=$(gh api "repos/$REPO/rulesets/$RULESET_ID") || return 2
   jq --slurpfile cfg "$CONFIG" '
     ($cfg[0].required_status_checks) as $rsc
-    | {type: "required_status_checks",
-       parameters: {strict_required_status_checks_policy: $rsc.strict,
-                    do_not_enforce_on_create: false,
-                    required_status_checks: ($rsc.checks | map(
-                      if .app_id == -1 then {context} else {context, integration_id: .app_id} end))}} as $rule
+    | {strict_required_status_checks_policy: $rsc.strict,
+       required_status_checks: ($rsc.checks | map(
+         if .app_id == -1 then {context} else {context, integration_id: .app_id} end))} as $declared
     | {name, target, enforcement, conditions, bypass_actors,
-       rules: ((.rules | map(select(.type != "required_status_checks"))) + [$rule])}' <<<"$live" |
+       rules: (if any(.rules[]; .type == "required_status_checks") then
+                 .rules | map(if .type == "required_status_checks" then .parameters += $declared else . end)
+               else
+                 .rules + [{type: "required_status_checks",
+                            parameters: ({do_not_enforce_on_create: false} + $declared)}]
+               end)}' <<<"$live" |
     gh api -X PUT "repos/$REPO/rulesets/$RULESET_ID" --input - >/dev/null
 }
 
