@@ -29,6 +29,7 @@ const URLS: readonly [href: string, route: string, search: Record<string, string
   ["/sessions/s1?step=review", "/app/sessions/$sessionId", { step: "review" }],
   ["/projects?issues=with-issues", "/app/projects", { issues: "with-issues" }],
   ["/projects?new=open&target=t1&targetName=M%2031", "/app/projects", { new: "open", target: "t1", targetName: "M 31" }],
+  ["/projects?new=open&target=t1&targetName=M%2031&rig=r1", "/app/projects", { new: "open", target: "t1", targetName: "M 31", rig: "r1" }],
   ["/projects/p1?stage=view&apply=open", "/app/projects/$projectId", { stage: "view", apply: "open" }],
   ["/projects/p1?stage=calibrate", "/app/projects/$projectId", { stage: "calibrate" }],
   ["/projects/p1?stage=wrap-up", "/app/projects/$projectId", { stage: "wrap-up" }],

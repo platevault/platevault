@@ -190,22 +190,19 @@ happened" or "nothing was recorded".
   it never fails silently.
 
 ### S12 — Review an archived project's history {#S12}
-- **Do:** Navigate to Archive and open an archived project's entry
-  (`ArchiveDetail`, on the Archive page — the Projects-page project detail's
-  own History section does not query audit data at all, per GitHub #833, so
-  it is not a substitute path for this step).
-- **Expect:** An "Audit History" table appears, scoped to that project's
-  entity id only, with a row per event showing timestamp and an event
-  description. Outcome and actor are present in the underlying `AuditEntry`
-  data (`archive/store.ts` calls `audit.list` filtered to
-  `entityType: 'project', entityId`) but this panel currently renders only
-  timestamp + event text — no outcome or actor column — an open defect
-  (GitHub #629), not the fuller row shape the journey originally assumed.
-- **Expect (negative):** No rows from any other project appear — the query
-  is server-side filtered by this project's `entityId`.
-- **Trace:** GitHub #629, #833; `apps/desktop/src/features/archive/store.ts`
-  (`listArchiveAudit`); `apps/desktop/src/features/archive/ArchiveDetail.tsx`
-  (renders only `ts`/`detail` columns).
+- **Do:** Open the archived Project from Projects, then choose History in its
+  Project menu or in the Archived notice at the top of its page. (The rebuilt
+  UI has no Archive page: an archived Project is a Project page, and History
+  opens `/activity?project=<projectId>`.)
+- **Expect:** Activity lists only rows whose subject is that Project, with the
+  same columns as the full Activity list, and a Clear Project button that
+  returns to the full list.
+- **Expect (negative):** No rows from any other project appear; the list is
+  filtered by the row's subject Project id, in the library before the page is
+  taken, so an older row is reachable behind any number of newer ones.
+- **Trace:** `apps/desktop-ui/src/features/projects/project-page.tsx` (History
+  item and notice button); `apps/desktop-ui/src/features/settings/activity-page.tsx`
+  (`?project=`); `activity_list_operations` `project_id`.
 
 ## Success criteria
 

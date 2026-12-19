@@ -114,7 +114,7 @@ export const CATALOGUE: CatalogueEntry[] = [
   { id: "shell-parts", components: ["NavList", "ChecklistRing", "ThemePicker", "ThemeMenuItems", "ThemeSwatch"], Entry: ShellPartsCatalogue },
   {
     id: "templates",
-    components: ["ListPage", "DetailPage", "StepPage", "SettingsPage", "ListSection", "DetailDock", "DetailPanel", "ViewTabs", "PageHeader", "Box", "BoxTable"],
+    components: ["ListPage", "DetailPage", "StepPage", "SettingsPage", "ListSection", "DetailDock", "DetailPanel", "ViewTabs", "PageHeader", "Box", "BoxTable", "BoxEmpty"],
     Entry: TemplatesCatalogue,
   },
   { id: "grade-badges", components: ["GradeBadges", "GradePill"], Entry: GradeBadgesCatalogue },

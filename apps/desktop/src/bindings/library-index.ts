@@ -327,12 +327,13 @@ export const commands = {
 	/**
 	 *  Durable Activity in one common status vocabulary, newest first: scans, measurement
 	 *  runs, Imports, transfers, refusals and failed saves, read in one snapshot. A
-	 *  location filter lists that location's scans only.
+	 *  location filter lists that location's scans only; a Project filter lists the
+	 *  rows that name that Project as their subject, cut before the page is taken.
 	 * 
 	 *  # Errors
 	 *  `PersistenceFailure` when the catalog cannot be read.
 	 */
-	activityListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit })),
+	activityListOperations: (locationId: string | null, offset: number, limit: number, projectId: string | null) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit, projectId })),
 	/**
 	 *  The transfers and archive moves running now, newest first: the cheap read
 	 *  the status bar polls, whose cost follows the running work, not the history.
@@ -1585,6 +1586,15 @@ export const commands = {
 	 *  `NotFound` for an unknown master.
 	 */
 	calibrationMasterVersions: (masterId: string) => typedError<AdoptedMaster_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_master_versions", { masterId })),
+	/**
+	 *  Who uses a library master with all its versions (CAL-FR-16): the Projects
+	 *  Hide refuses on and the sessions pinned to any version, which Hide would
+	 *  release. Read-only.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master.
+	 */
+	calibrationMasterUse: (masterId: string) => typedError<CalibrationInputUse, ErrorResponse>(__TAURI_INVOKE("calibration_master_use", { masterId })),
 	/**
 	 *  Every raw set's calibration process; one without a process gets one
 	 *  awaiting Stack.
@@ -4497,6 +4507,16 @@ export type CalibrationInputDetail_Serialize = {
 	excluded: InputMember_Serialize[],
 } & CalibrationInputSummary_Serialize;
 
+/**
+ *  A Project that holds a calibration input through its sessions or its
+ *  Closed snapshot.
+ */
+export type CalibrationInputProject = {
+	projectId: string,
+	name: string,
+	lifecycle: ProjectLifecycle,
+};
+
 /**  One listed input: a raw set, an adopted master or a detected candidate. */
 export type CalibrationInputSummary = CalibrationInputSummary_Serialize | CalibrationInputSummary_Deserialize;
 
@@ -4550,6 +4570,17 @@ export type CalibrationInputSummary_Serialize = {
 	ageDays: number | null,
 	/**  Whether this dark/bias master or candidate exceeds the configured CAL-FR-15 threshold. */
 	old: boolean,
+};
+
+/**
+ *  Who uses a master or raw set (CAL-FR-16/17, provisional): Hide and Move
+ *  to Trash are refused while any Project is listed, and otherwise their
+ *  confirmation lists the sessions pinned to it, which then need
+ *  calibration again.
+ */
+export type CalibrationInputUse = {
+	projects: CalibrationInputProject[],
+	sessions: string[],
 };
 
 /**
@@ -8592,11 +8623,11 @@ export type NewSessions = {
 /**  A Project's one Next action: the first rule of PRJ-FR-18 that applies. */
 export type NextAction = 
 /**
- *  Rule 1, "Review N new frames": the Project's candidates hold `frames`
- *  Unreviewed frames; it opens frame review on them filtered to
- *  Unreviewed (PIX-FR-18).
+ *  Rule 1, "N sessions need review": `sessions` of the Project's
+ *  candidates hold Unreviewed frames; it opens frame review on them
+ *  filtered to Unreviewed (PIX-FR-18).
  */
-{ kind: "review_new_frames"; frames: number; context: ReviewContext; filter: ReviewFilter } | 
+{ kind: "review_new_frames"; sessions: number; context: ReviewContext; filter: ReviewFilter } | 
 /**
  *  Rule 2: the Project waits on the user and opens at `step`, the step of
  *  the first wait.

@@ -79,6 +79,7 @@ impl Shell {
         Self::over(dir)
     }
 
+    #[allow(clippy::too_many_lines)] // one registration line per command
     fn over(dir: tempfile::TempDir) -> Self {
         // Opened on Tauri's runtime, where the handlers run, so the catalog's
         // connections belong to it.
@@ -131,6 +132,7 @@ impl Shell {
                 desktop_shell::commands::session_calibration::calibration_restore_master,
                 desktop_shell::commands::session_calibration::calibration_add_master_version,
                 desktop_shell::commands::session_calibration::calibration_master_versions,
+                desktop_shell::commands::session_calibration::calibration_master_use,
                 desktop_shell::commands::project_inputs::project_remove_group,
                 desktop_shell::commands::project_inputs::project_set_view_settings,
                 desktop_shell::commands::project_wrap_up::project_reopen_wrap_up_step,
@@ -681,6 +683,32 @@ fn hiding_and_restoring_a_master_name_the_master_they_refuse() {
     let master = Uuid::new_v4();
     shell.refuses("calibration_hide_master", &json!({ "masterId": master }), NOT_FOUND, master);
     shell.refuses("calibration_restore_master", &json!({ "masterId": master }), NOT_FOUND, master);
+}
+
+/// r2 of 9ofmg: the usage read behind Hide's confirmation counts every
+/// version of the library master, so a Project on v2 shows when v1 is asked.
+#[test]
+fn master_use_counts_every_version_of_the_master() {
+    let shell = Shell::new();
+    let (v1, v2) = (shell.master(&dark_seed(1, 'a')), shell.master(&dark_seed(2, 'b')));
+    let lone = shell.master(&dark_seed(3, 'c'));
+    shell.call("calibration_add_master_version", &json!({ "masterId": v1, "versionId": v2 }));
+    shell.project_using("Zeta", v2);
+    shell.project_using("Alpha", v2);
+    for asked in [v1, v2] {
+        let used = shell.call("calibration_master_use", &json!({ "masterId": asked }));
+        let names: Vec<&str> = used["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["Alpha", "Zeta"], "{used}");
+    }
+    let unused = shell.call("calibration_master_use", &json!({ "masterId": lone }));
+    assert_eq!(unused, json!({ "projects": [], "sessions": [] }));
+    let unknown = Uuid::new_v4();
+    shell.refuses("calibration_master_use", &json!({ "masterId": unknown }), NOT_FOUND, unknown);
 }
 
 #[test]
