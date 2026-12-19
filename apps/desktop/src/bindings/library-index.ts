@@ -4952,6 +4952,18 @@ export type ChannelIntegration = {
 	frames: number,
 };
 
+/**
+ *  One channel of a subject: the integration its goals ask for beside what
+ *  counts, so the UI can set the counted ratio next to the goal-implied one
+ *  (PRJ-FR-03). Integration goals only, summed over the subject's panels.
+ */
+export type ChannelRatio = {
+	channel: string | null,
+	goalSeconds: number,
+	/**  "In project" time over the same goals. */
+	countedSeconds: number | null,
+};
+
 /**  A calibration file's kind and whether it is a raw frame or a master. */
 export type Classification = {
 	kind: InputKind,
@@ -6569,6 +6581,14 @@ export type GoalProgress = {
 	 *  measurement it needs is missing; they count toward no goal.
 	 */
 	unknownForBar: number,
+	/**
+	 *  Held, counting frames whose median FWHM is over one of the goal's
+	 *  FWHM bars while every Usable bar admits them: the "+N h below bar"
+	 *  (PRJ-FR-03, PRJ-AC-07). Frames lacking the measurement are in
+	 *  `unknown_for_bar`, never here. Snapshots written before this field
+	 *  read it empty.
+	 */
+	belowBar?: GoalTally,
 };
 
 /**  What an unmet goal still needs in project. */
@@ -10725,6 +10745,8 @@ export type ProjectProgress_Deserialize = {
 	revision: number,
 	goals: GoalProgress[],
 	warnings: ProjectWarning[],
+	/**  One rollup per subject with goals, in goal order. */
+	subjects?: SubjectProgress[],
 	/**
 	 *  Each subject with a deadline, in subject order, seen from tonight at
 	 *  the default site (PRJ-FR-23).
@@ -10738,6 +10760,8 @@ export type ProjectProgress_Serialize = {
 	revision: number,
 	goals: GoalProgress[],
 	warnings: ProjectWarning[],
+	/**  One rollup per subject with goals, in goal order. */
+	subjects: SubjectProgress[],
 	/**
 	 *  Each subject with a deadline, in subject order, seen from tonight at
 	 *  the default site (PRJ-FR-23).
@@ -12977,6 +13001,16 @@ export type SubjectPlanning_Deserialize = {
 export type SubjectPlanning_Serialize = {
 	windows: WindowSet_Serialize | null,
 } & SubjectGaps;
+
+/**  A subject's rollup over its goals (PRJ-FR-03, PRJ-AC-13). */
+export type SubjectProgress = {
+	subjectId: string,
+	/**  Every goal of the subject, in every panel group, is met. */
+	complete: boolean,
+	/**  The panel group furthest from its goals; `None` without panel goals. */
+	weakestGroup: string | null,
+	channels: ChannelRatio[],
+};
 
 export type SubscriptionState = 
 /**  Activated with granted permission; the only state that schedules. */
