@@ -207,7 +207,7 @@ mod tests {
         assert_eq!(probed.volume.filesystem, "ext4");
         assert!(probed.volume.file_ids_stable);
         assert_eq!(probed.volume.case, PathSensitivity::Sensitive);
-        let id = probed.volume.stable_id.clone().unwrap();
+        let id = probed.volume.stable_id.unwrap();
         assert!(id.starts_with("fake-"), "{id}");
         let sibling = tempfile::tempdir().unwrap();
         let again = OsVolumes.probe(sibling.path(), &meta(sibling.path())).unwrap();
