@@ -139,7 +139,10 @@ export function checkHomeCards(route, viewport, result, order = HOME_ORDER) {
   const violations = []
   for (const card of cards) {
     if (card.emptyOffsets.length > 0 && card.surfaceGap > 1) violations.push(`home: ${card.id} ends ${card.surfaceGap}px of bare card under its last full-width surface`)
-    for (const offset of card.emptyOffsets) if (offset > 2) violations.push(`home: ${card.id} empty state sits ${offset}px off centre`)
+    for (const offset of card.emptyOffsets) {
+      if (typeof offset !== "number") violations.push(`home: ${card.id} empty state is unmeasured (${offset?.unmeasured ?? "no reading"})`)
+      else if (offset > 2) violations.push(`home: ${card.id} empty state sits ${offset}px off centre`)
+    }
     for (const gap of card.tableGaps ?? []) if (gap > 1) violations.push(`home: ${card.id} table background runs ${gap}px past its rows`)
   }
   const headers = [...new Set(cards.map((card) => card.header))]
@@ -192,13 +195,15 @@ export function checkHost(misses) {
 /**
  * The fixture's cards prove the centre measure: one empty state centred, and three 4px down, beside an
  * out-of-flow sibling, beside an out-of-flow table header, and itself out of flow. Each displaced one must
- * read 4px, so the home rule (over 2px) fails it.
+ * read 4px, so the home rule (over 2px) fails it. Two more are displaced where no layout box defines the
+ * offset, absolute under a transformed box and fixed to the viewport: each must read unmeasured, never a number.
  */
-const FIXTURE_CENTRES = { "fixture-centred": 0, "fixture-displaced": 4, "fixture-table-header": 4, "fixture-floating": 4 }
+const FIXTURE_CENTRES = { "fixture-centred": 0, "fixture-displaced": 4, "fixture-table-header": 4, "fixture-floating": 4, "fixture-transformed": "unmeasured", "fixture-fixed": "unmeasured" }
 export function checkFixtureCentre(result) {
   return Object.entries(FIXTURE_CENTRES).flatMap(([id, want]) => {
     const offsets = result?.cards?.find((card) => card.id === id)?.emptyOffsets ?? []
-    return offsets.length === 1 && Math.abs(offsets[0] - want) <= 0.5 ? [] : [`fixture ${id} reads ${JSON.stringify(offsets)} expected [${want}]`]
+    const read = offsets.length === 1 && (want === "unmeasured" ? typeof offsets[0]?.unmeasured === "string" : Math.abs(offsets[0] - want) <= 0.5)
+    return read ? [] : [`fixture ${id} reads ${JSON.stringify(offsets)} expected [${JSON.stringify(want)}]`]
   })
 }
 
