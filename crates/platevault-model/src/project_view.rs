@@ -499,6 +499,11 @@ pub struct ExpectedTree {
     pub view: Option<FileIdentity>,
     pub building: Option<FileIdentity>,
     pub previous: Option<FileIdentity>,
+    /// The Project folder is this Project's own: Apply made it, or found the
+    /// one an earlier Apply made (PREP-FR-06). False in journals written
+    /// before this was recorded.
+    #[serde(default)]
+    pub root_owned: bool,
 }
 
 /// One Apply's durable journal, keyed by its Project operation.
