@@ -16,11 +16,11 @@ use platevault_model::{
     validate_subjects, ApplicableQuality, Asset, AssetReference, Availability, CaptureInclusion,
     CaptureMetadata, ColorKind, DeadlineRule, DuplicateRequest, EntrySource, ExclusionBasis,
     GoalIdentity, GoalInput, GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput,
-    InclusionBasis, LibraryError, MeasurementMethod, MeasurementOutcome, MeasurementRecord,
-    MetricId, MetricState, MetricValue, Microseconds, Project, ProjectCandidate, ProjectDesired,
-    ProjectGoal, ProjectInput, ProjectQuery, ProjectSubject, ProjectSuggestion, ProjectSummary,
-    ProjectViewSettings, QualityCriterion, RecordValidity, ReferenceEntry, ReferenceKind, Revision,
-    SubjectDeadline, SubjectInput, Units,
+    HoldingProject, InclusionBasis, LibraryError, MeasurementMethod, MeasurementOutcome,
+    MeasurementRecord, MetricId, MetricState, MetricValue, Microseconds, Project, ProjectCandidate,
+    ProjectDesired, ProjectGoal, ProjectInput, ProjectQuery, ProjectSubject, ProjectSuggestion,
+    ProjectSummary, ProjectViewSettings, QualityCriterion, RecordValidity, ReferenceEntry,
+    ReferenceKind, Revision, SubjectDeadline, SubjectInput, Units,
 };
 
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -82,13 +82,14 @@ impl Catalog {
 
     /// Replace the subject list. A listed Target keeps its subject; an
     /// omitted subject is removed and its goals kept hidden, counted nowhere,
-    /// until its Target is a subject again (D-W128). Suggestions follow at
-    /// once; no held session changes.
+    /// until its Target is a subject again (D-W128). Re-pointing a subject is
+    /// the same write: its old Target goes, the new one comes with any goals
+    /// hidden under it (PRJ-AC-49). Suggestions follow at once; no held
+    /// session changes (PRJ-FR-02).
     ///
     /// # Errors
     /// `Conflict` for a stale revision; `NotFound` for an unknown Project or an
-    /// unsaved Target; `InvalidInput` for an invalid subject list or for
-    /// removing a subject a held session joined on.
+    /// unsaved Target; `InvalidInput` for an invalid subject list.
     pub async fn set_project_subjects(
         &self,
         id: Uuid,
@@ -106,12 +107,13 @@ impl Catalog {
     }
 
     /// Replace the rig list. Adding a rig adds its confirmed sessions to the
-    /// suggestions and removing one takes them out; no held session changes.
+    /// suggestions and removing one takes them out; no held session or group
+    /// changes (PRJ-FR-02).
     ///
     /// # Errors
     /// `Conflict` for a stale revision; `NotFound` for an unknown Project or
-    /// equipment; `InvalidInput` for a repeated rig, or for removing a rig a
-    /// group of the Project is on. An empty list is accepted (J20 S9).
+    /// equipment; `InvalidInput` for a repeated rig. An empty list is accepted
+    /// (J20 S9).
     pub async fn set_project_rigs(
         &self,
         id: Uuid,
@@ -263,6 +265,31 @@ impl Catalog {
         read_project_summaries(&mut conn, query, || async {}).await
     }
 
+    /// Every Project holding `session_id`, whatever its lifecycle, in name then
+    /// id order: one indexed read of `project_sessions`, never capped.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn projects_holding_session(&self, session_id: Uuid) -> Result<Vec<HoldingProject>> {
+        let mut conn = self.reader().await?;
+        sqlx::query(
+            "SELECT p.id, p.name FROM project_sessions ps \
+             JOIN projects p ON p.id = ps.project_id \
+             WHERE ps.session_id = ?1 ORDER BY p.name, p.id",
+        )
+        .bind(session_id.to_string())
+        .fetch_all(&mut *conn)
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(HoldingProject {
+                id: parse_uuid(&row.try_get::<String, _>("id")?)?,
+                name: row.try_get("name")?,
+            })
+        })
+        .collect()
+    }
+
     /// The Project's candidates, derived now: every current session whose Target
     /// counts as confirmed and is a subject's Target, and whose confirmed rig is a
     /// Project rig, with its frames outside the Trash, whether the Project holds it
@@ -375,32 +402,37 @@ impl Catalog {
         let id = input.id.unwrap_or_else(Uuid::new_v4);
         require_user_template(id)?;
         let goals: Vec<GoalSpec> = input.goals.iter().map(GoalSpec::normalized).collect();
-        let saved = write_txn!(self, |conn| {
-            let current: Option<i64> =
-                sqlx::query_scalar("SELECT revision FROM goal_templates WHERE id = ?1")
-                    .bind(id.to_string())
-                    .fetch_optional(&mut *conn)
-                    .await?;
-            let next = match (input.id, current) {
-                (None, _) => 1,
-                (Some(_), current) => next_revision(id, current, expected, "goal template")?,
-            };
-            sqlx::query(
-                "INSERT INTO goal_templates (id, name, goals, revision, updated_at, deadline) \
+        let saved = audited_write!(
+            self,
+            &crate::settings_audit::GOAL_TEMPLATES,
+            crate::settings_audit::goal_templates_snapshot,
+            |conn| {
+                let current: Option<i64> =
+                    sqlx::query_scalar("SELECT revision FROM goal_templates WHERE id = ?1")
+                        .bind(id.to_string())
+                        .fetch_optional(&mut *conn)
+                        .await?;
+                let next = match (input.id, current) {
+                    (None, _) => 1,
+                    (Some(_), current) => next_revision(id, current, expected, "goal template")?,
+                };
+                sqlx::query(
+                    "INSERT INTO goal_templates (id, name, goals, revision, updated_at, deadline) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (id) DO UPDATE SET \
                  name = excluded.name, goals = excluded.goals, revision = excluded.revision, \
                  updated_at = excluded.updated_at, deadline = excluded.deadline",
-            )
-            .bind(id.to_string())
-            .bind(input.name.trim())
-            .bind(to_json(&goals)?)
-            .bind(db_revision(next)?)
-            .bind(now()?)
-            .bind(input.deadline.as_ref().map(to_json).transpose()?)
-            .execute(&mut *conn)
-            .await?;
-            load_template(conn, id).await?
-        });
+                )
+                .bind(id.to_string())
+                .bind(input.name.trim())
+                .bind(to_json(&goals)?)
+                .bind(db_revision(next)?)
+                .bind(now()?)
+                .bind(input.deadline.as_ref().map(to_json).transpose()?)
+                .execute(&mut *conn)
+                .await?;
+                load_template(conn, id).await?
+            }
+        );
         Ok(saved)
     }
 
@@ -411,22 +443,27 @@ impl Catalog {
     /// for a stale revision.
     pub async fn delete_goal_template(&self, id: Uuid, expected: Revision) -> Result<()> {
         require_user_template(id)?;
-        write_txn!(self, |conn| {
-            let current: Option<i64> =
-                sqlx::query_scalar("SELECT revision FROM goal_templates WHERE id = ?1")
+        audited_write!(
+            self,
+            &crate::settings_audit::GOAL_TEMPLATES,
+            crate::settings_audit::goal_templates_snapshot,
+            |conn| {
+                let current: Option<i64> =
+                    sqlx::query_scalar("SELECT revision FROM goal_templates WHERE id = ?1")
+                        .bind(id.to_string())
+                        .fetch_optional(&mut *conn)
+                        .await?;
+                let current = current
+                    .map(revision)
+                    .transpose()?
+                    .ok_or_else(|| LibraryError::NotFound(format!("goal template {id}")))?;
+                require_revision(id, current, expected)?;
+                sqlx::query("DELETE FROM goal_templates WHERE id = ?1")
                     .bind(id.to_string())
-                    .fetch_optional(&mut *conn)
+                    .execute(&mut *conn)
                     .await?;
-            let current = current
-                .map(revision)
-                .transpose()?
-                .ok_or_else(|| LibraryError::NotFound(format!("goal template {id}")))?;
-            require_revision(id, current, expected)?;
-            sqlx::query("DELETE FROM goal_templates WHERE id = ?1")
-                .bind(id.to_string())
-                .execute(&mut *conn)
-                .await?;
-        });
+            }
+        );
         Ok(())
     }
 }
@@ -521,9 +558,8 @@ async fn subject_ids(conn: &mut SqliteConnection, project: Uuid) -> Result<HashM
 }
 
 /// Keep each listed Target's subject and remove the rest, keeping their goals
-/// hidden; a Target listed again gets its hidden goals back (D-W128). A
-/// subject a held session joined on is never removed: the session's joined
-/// Target is fixed and its goals keep counting it (PRJ-AC-26).
+/// hidden; a Target listed again gets its hidden goals back (D-W128). A held
+/// session whose subject goes stays, on the Target it joined on (PRJ-FR-02).
 async fn write_subjects(
     conn: &mut SqliteConnection,
     project: Uuid,
@@ -535,21 +571,6 @@ async fn write_subjects(
     let stored = subject_ids(conn, project).await?;
     let listed: BTreeSet<Uuid> = subjects.iter().map(|subject| subject.target_id).collect();
     for (target, removed) in stored.iter().filter(|(target, _)| !listed.contains(target)) {
-        let held: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM project_sessions WHERE project_id = ?1 AND target_id = ?2",
-        )
-        .bind(project.to_string())
-        .bind(target.to_string())
-        .fetch_one(&mut *conn)
-        .await?;
-        if held > 0 {
-            let designation = load_target(conn, *target).await?.candidate.designation;
-            return Err(LibraryError::InvalidInput(format!(
-                "subject {designation} holds {held} session{} of this Project; remove them \
-                 from the Project first",
-                if held == 1 { "" } else { "s" }
-            )));
-        }
         hide_goals(conn, *removed, *target).await?;
         sqlx::query("DELETE FROM project_subjects WHERE id = ?1")
             .bind(removed.to_string())
@@ -635,9 +656,8 @@ pub async fn restore_hidden_goals(
     Ok(())
 }
 
-/// Replace the rig list in order. A rig a group of the Project is on is
-/// never removed: groups follow rigs (PRJ-FR-31), and a group is removed only
-/// once it holds nothing.
+/// Replace the rig list in order. A group on a removed rig stays with its
+/// sessions until the user removes them (PRJ-FR-02).
 async fn write_rigs(conn: &mut SqliteConnection, project: Uuid, rig_ids: &[Uuid]) -> Result<()> {
     for rig in rig_ids {
         load_equipment(conn, *rig).await?;
@@ -647,34 +667,11 @@ async fn write_rigs(conn: &mut SqliteConnection, project: Uuid, rig_ids: &[Uuid]
             .bind(project.to_string())
             .fetch_all(&mut *conn)
             .await?;
-    let listed: BTreeSet<Uuid> = rig_ids.iter().copied().collect();
-    let mut removed = Vec::new();
-    for rig in &stored {
-        let rig = parse_uuid(rig)?;
-        if listed.contains(&rig) {
-            continue;
-        }
-        let groups: Vec<String> = sqlx::query_scalar(
-            "SELECT name FROM project_groups WHERE project_id = ?1 AND rig_id = ?2 \
-             ORDER BY position",
-        )
-        .bind(project.to_string())
-        .bind(rig.to_string())
-        .fetch_all(&mut *conn)
-        .await?;
-        if !groups.is_empty() {
-            return Err(LibraryError::InvalidInput(format!(
-                "rig {} has groups in this Project ({}); remove them first",
-                load_equipment(conn, rig).await?.name,
-                groups.join(", ")
-            )));
-        }
-        removed.push(rig);
-    }
-    for rig in removed {
+    let listed: BTreeSet<String> = rig_ids.iter().map(Uuid::to_string).collect();
+    for rig in stored.iter().filter(|rig| !listed.contains(*rig)) {
         sqlx::query("DELETE FROM project_rigs WHERE project_id = ?1 AND equipment_id = ?2")
             .bind(project.to_string())
-            .bind(rig.to_string())
+            .bind(rig)
             .execute(&mut *conn)
             .await?;
     }
@@ -1002,6 +999,7 @@ pub async fn load_project(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
         subjects: load_subjects(conn, id).await?,
         rig_ids: rig_ids.iter().map(|rig| parse_uuid(rig)).collect::<Result<_>>()?,
         goals: goal_rows(conn, id).await?.into_iter().map(|row| row.goal).collect(),
+        plan_criteria: crate::plan_criteria::read_project_for_display(conn, id).await?.effective,
     })
 }
 

@@ -15,8 +15,11 @@
 #   1. a draft fails first, with its own message (the jobs behind it never ran);
 #   2. `changes` must have succeeded, or the lane outputs below are empty and
 #      every job would read as idle;
-#   3. each job the change needs ("expected") must have concluded `success`;
-#   4. every other job must be `success` or `skipped`, never failed or cancelled.
+#   3. every lane output must be exactly 'true' or 'false': an empty or missing
+#      one would read as an idle lane and admit an untested merge group;
+#   4. each job the change needs ("expected") must have concluded `success`
+#      (missing, empty, skipped, failed and cancelled all fail);
+#   5. every other job must be `success` or `skipped`, never failed or cancelled.
 #
 # The expectation table below mirrors each job's own `if:` in ci.yml.
 # scripts/ci/test-check-gates.sh evaluates those `if:` expressions for every lane
@@ -29,6 +32,18 @@
 #   RUST FRONTEND SCRIPTS SPEC_CONTRACTS
 #                   needs.changes.outputs.{rust,frontend,scripts,spec_contracts}
 #   ALL_FILES       needs.changes.outputs.all_files (CSV of changed paths)
+#   EVENT           github.event_name. Decides which jobs are heavy, from the event
+#                   itself and not from a `changes` output that could come back
+#                   empty: on pull_request the heavy jobs (tests, Playwright, perf)
+#                   are idle by design; on merge_group and push they run, and the
+#                   gate fails unless each one the change needs succeeded. Any
+#                   other value, or none, fails.
+#   QUEUE_COVERED   needs.changes.outputs.queue_covered. 'true' only on a push whose
+#                   exact SHA already passed in the merge queue: the jobs that seed
+#                   no cache (ui-e2e, ui-e2e-desktop-ui, frontend-workspace-tests)
+#                   may then be skipped, never failed or cancelled. Empty or
+#                   'false' means they are needed as usual. Any other value, or
+#                   'true' on another event, fails.
 # Exit: 0 pass, 1 fail, 2 bad input.
 set -euo pipefail
 
@@ -40,17 +55,46 @@ FRONTEND="${FRONTEND:-}"
 SCRIPTS="${SCRIPTS:-}"
 SPEC_CONTRACTS="${SPEC_CONTRACTS:-}"
 ALL_FILES="${ALL_FILES:-}"
+EVENT="${EVENT:-}"
+QUEUE_COVERED="${QUEUE_COVERED:-false}"
+case "$EVENT" in
+  pull_request) HEAVY=false ;;
+  merge_group | push) HEAVY=true ;;
+  *)
+    echo "::error::EVENT is '$EVENT', expected pull_request, merge_group or push. Refusing to guess which jobs are heavy."
+    exit 1 ;;
+esac
+
+case "$QUEUE_COVERED" in
+  false) ;;
+  true)
+    if [ "$EVENT" != push ]; then
+      echo "::error::QUEUE_COVERED is true on a '$EVENT' run; only a push can be covered by a queue run."
+      exit 1
+    fi ;;
+  *)
+    echo "::error::QUEUE_COVERED is '$QUEUE_COVERED', expected true or false. Running everything is the safe reading, so the gate refuses to guess."
+    exit 1 ;;
+esac
 
 # 0 when `job` is needed by this change.
 expected() {
   case "$1" in
     rust-guards) [ "$RUST" = true ] || [ "$SCRIPTS" = true ] ;;
-    clippy | release-check | rust-tests | rust-selection | rust-doctests | catalog-xvfb | mcp-bridge | generated-drift)
+    clippy | generated-drift)
       [ "$RUST" = true ] ;;
+    release-check | rust-tests | rust-selection | rust-doctests | catalog-xvfb | mcp-bridge | perf-gate)
+      [ "$RUST" = true ] && [ "$HEAVY" = true ] ;;
     contracts-drift)
       [ "$RUST" != true ] && { [ "$FRONTEND" = true ] || [ "$SPEC_CONTRACTS" = true ]; } ;;
-    frontend-lint | frontend-typecheck | frontend-tests | frontend-workspace-tests | ui-e2e | ui-e2e-desktop-ui)
+    frontend-lint | frontend-typecheck)
       [ "$FRONTEND" = true ] ;;
+    frontend-tests)
+      [ "$FRONTEND" = true ] && [ "$HEAVY" = true ] ;;
+    frontend-workspace-tests | ui-e2e | ui-e2e-desktop-ui)
+      # A push covered by a queue run on the same SHA skips these three: they seed
+      # no cache. `${QUEUE_COVERED:-}` because the drift test sources this function alone.
+      [ "$FRONTEND" = true ] && [ "$HEAVY" = true ] && [ "${QUEUE_COVERED:-}" != true ] ;;
     release-scripts)
       # Actions `contains()` ignores case, and this must decide exactly as the job's
       # own `if:` does, so both sides are lowercased before matching.
@@ -81,11 +125,20 @@ if [ "$changes_result" != success ]; then
 fi
 
 failed=0
+for lane in RUST FRONTEND SCRIPTS SPEC_CONTRACTS; do
+  case "${!lane}" in
+    true | false) ;;
+    *) echo "::error::lane output $lane is '${!lane}', expected true or false, so no lane decision can be trusted."; failed=1 ;;
+  esac
+done
+if [ "$failed" -ne 0 ]; then
+  exit 1
+fi
 # A job dropped from `needs` would never be inspected, so the gate names the jobs
 # it has to see.
 case "$GATE" in
   integration)
-    must_need="rust-guards clippy release-check rust-tests rust-selection rust-doctests catalog-xvfb mcp-bridge generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests" ;;
+    must_need="rust-guards clippy release-check rust-tests rust-selection rust-doctests catalog-xvfb mcp-bridge perf-gate generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests" ;;
   ui) must_need="ui-e2e ui-e2e-desktop-ui release-scripts" ;;
 esac
 for job in $must_need; do

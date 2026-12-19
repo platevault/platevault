@@ -128,7 +128,7 @@ async fn version_one_database_with_rows_upgrades_and_keeps_its_data() {
             .fetch_all(db.pool())
             .await
             .unwrap();
-    assert_eq!(versions, vec![1, 2]);
+    assert_eq!(versions, vec![1, 2, 3]);
     let (public_id, state, evidence): (String, String, Option<i64>) = sqlx::query_as(
         "SELECT public_id, state, evidence_row_id FROM relation_proposal WHERE row_id = 1",
     )

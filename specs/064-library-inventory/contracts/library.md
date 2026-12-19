@@ -11,6 +11,7 @@ Fingerprint `modifiedNs` is a signed decimal string, preserving nanoseconds acro
 | library_register_location | path, displayName, role | Location revision; registration does not scan or modify files. Roots of Retired locations do not count as overlapping. |
 | library_list_locations | none | Registered locations with lifecycle and last-observed/access/availability states. |
 | library_start_scan | locationId | Committed operationId and Running state, not terminal success. |
+| library_start_content_verify_scan | locationId | As library_start_scan, and every frame holding a bound digest is read again, so a rewrite that kept size, mtime and file id is detected. Progress counts those reads; an interrupted one resumes the unread frames. |
 | library_scan_status | operationId | Counts, complete/incomplete scope, per-item failures and terminal state. |
 | library_cancel_scan | operationId | Cancel request acknowledged; status names final applied observations. No source mutation. |
 | library_list_sessions | filters, sort, offset, limit | Sessions, coveredLocationIds, provisional scope, counts, date basis, availability and last observation; unknown values stay explicit. Browsing starts no measurement. |

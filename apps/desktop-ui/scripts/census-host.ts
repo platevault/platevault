@@ -9,10 +9,11 @@
  * and Projects tests seed. Every answer is fixed, so a run measures the same
  * records on every machine.
  */
-import type { CleanUpReview, Profile, HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize, WrapUpStatus, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
-import { reviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
+import type { CleanUpReview, DuplicateCandidate, Profile, HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectPlanCriteria, ProjectSummary, SessionAdmission_Serialize, SessionBrowseQuery, TrashedAsset_Serialize, WrapUpStatus, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
+import { browseFrom } from "@/test/browse-host"
+import { asset, reviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
 import { catalog, refusal, settingsHost } from "@/features/settings/__fixtures__/settings-host"
-import { candidate, CRITERIA, DARKNESS, NIGHT, row, SITE, targetDetail, targetsPage, host as targetsHost } from "@/features/targets/__fixtures__/targets-host"
+import { candidate, DARKNESS, EFFECTIVE, NIGHT, row, SITE, targetDetail, targetsPage, host as targetsHost } from "@/features/targets/__fixtures__/targets-host"
 
 /** The detail pages the census measures, by the records this host serves. */
 export const PROJECT_ID = "prj_cygnus"
@@ -53,7 +54,7 @@ const INPUTS: ProjectInputs_Serialize = {
     revision: 4,
     lifecycle: "open",
     settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
-    groups: [{ id: GROUP, rigId: "rig-1", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
+    groups: [{ id: GROUP, rigId: "rig-1", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0, subjectIds: [TARGET_ID] }],
     sessions: [{ sessionId: SESSION_ID, groupId: GROUP, placement: "framing", targetId: TARGET_ID, groupingRevision: 4, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z" }],
     captures: [],
   },
@@ -70,7 +71,7 @@ const TONIGHT: Tonight_Serialize = {
   site: SITE,
   timeZone: "Europe/Amsterdam",
   night: "2026-10-29",
-  criteria: CRITERIA,
+  criteria: EFFECTIVE,
   goals: [],
   nextGoodNight: { state: "no_gradable_goal" },
   windows: [
@@ -94,12 +95,13 @@ const TONIGHT: Tonight_Serialize = {
     },
   ],
   moon: null,
+  moonLimits: [],
   darkness: null,
   method: "skymath",
   unavailableReason: null,
 }
 const DASHBOARD: HomeDashboard_Serialize = {
-  topLine: { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 },
+  topLine: { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0, duplicates: 0 },
   actions: ["import", "new_project", "plan_tonight"],
   projects: [],
   newSessions: { needsTarget: [], notInProject: [], unreviewed: [], readyToAdd: [] },
@@ -121,21 +123,22 @@ const homeDashboard = () => ((globalThis as { __PV_CENSUS_HOME__?: string }).__P
 const CALENDAR: PlanningCalendar_Serialize = {
   site: SITE,
   timeZone: "Europe/Amsterdam",
-  criteria: CRITERIA,
+  criteria: EFFECTIVE,
   nights: [
-    { night: NIGHT, moon: { illumination: 0.42, phase: "waxing_gibbous", ageDays: 10.2, riseUtc: "2026-10-29T13:05:00Z", setUtc: null }, darkness: DARKNESS, darkSeconds: 38_100, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
-    { night: "2026-10-30", moon: { illumination: null, phase: "full", ageDays: 0, riseUtc: null, setUtc: null }, darkness: null, darkSeconds: 0, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
+    { night: NIGHT, moon: { illumination: 0.42, phase: "waxing_gibbous", ageDays: 10.2, riseUtc: "2026-10-29T13:05:00Z", setUtc: null }, moonLimits: [], darkness: DARKNESS, darkSeconds: 38_100, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
+    { night: "2026-10-30", moon: { illumination: null, phase: "full", ageDays: 0, riseUtc: null, setUtc: null }, moonLimits: [], darkness: null, darkSeconds: 0, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
   ],
   method: "skymath",
   unavailableReason: null,
 }
 
 const WINDOWS: WindowSet_Serialize = {
-  basis: { targetId: TARGET_ID, targetRevision: 1, designation: "M 31", site: SITE, timeZone: "Europe/Amsterdam", criteria: CRITERIA, method: "skymath" },
+  basis: { targetId: TARGET_ID, targetRevision: 1, designation: "M 31", site: SITE, timeZone: "Europe/Amsterdam", criteria: EFFECTIVE, method: "skymath" },
   nights: [
-    { night: NIGHT, windows: [TONIGHT.windows[0]!.window], noWindowReason: null },
-    { night: "2026-10-30", windows: [], noWindowReason: "never_dark" },
+    { night: NIGHT, windows: [TONIGHT.windows[0]!.window], noWindowReason: null, visible: true },
+    { night: "2026-10-30", windows: [], noWindowReason: "never_dark", visible: true },
   ],
+  moonLimits: [],
   unavailableReason: null,
 }
 
@@ -162,19 +165,52 @@ type LibraryAnswers = { [C in LibraryCommand as Wire<C>]?: (args: Record<string,
 
 const RIGS = catalog().rigs
 
+/** The Trashed frames of the census session, two to a page: the first page's cursor is the last frame it read. */
+export const TRASHED_PAGE_SIZE = 2
+const TRASHED_FRAMES: TrashedAsset_Serialize[] = [1, 2, 3].map((n) => ({
+  asset: asset(n, "unreviewed"),
+  sessionId: SESSION_ID,
+  episode: { assetId: `asset-${n}`, storageOperationId: `op-clean-${n}`, sha256: `${n}`.padStart(64, "a"), trashedAt: "2026-10-14T10:00:00Z", putBackAt: null },
+}))
+
+/** One page of the Trashed frames after the cursor `after`, at most `limit`; `next` is the cursor of the page after it. */
+function trashedAssets({ sessionId, after, limit }: Record<string, unknown>): LibraryData<"libraryTrashedAssets"> {
+  const frames = sessionId === SESSION_ID ? TRASHED_FRAMES : []
+  const start = typeof after === "string" ? frames.findIndex((f) => f.asset.id === after) + 1 : 0
+  const size = Math.min(TRASHED_PAGE_SIZE, typeof limit === "number" && limit > 0 ? limit : TRASHED_PAGE_SIZE)
+  const rows = frames.slice(start, start + size)
+  return { rows, next: start + rows.length < frames.length ? (rows.at(-1)?.asset.id ?? null) : null }
+}
+
 /** Answers this host gives itself, before the area fixtures. */
 const ANSWERS: LibraryAnswers = {
   library_preferences: () => PREFERENCES,
+  library_update_status: () => ({ phase: "idle", version: null, body: null, error: null }),
+  library_update_offer: () => ({ version: null, channel: "in-app" }),
+  library_update_check_on_startup: () => null,
   home_dashboard: homeDashboard,
   import_list: () => [],
   library_new_captures: () => ({ locations: [] }),
   library_list_sessions: () => [LIBRARY_SESSION.detail.summary],
-  library_session_filter_counts: () => ({ needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 }),
+  library_session_filter_counts: () => ({ needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0, duplicates: 0 }),
   library_session: () => LIBRARY_SESSION,
+  // A Trashed session's frames, expanded in its row (LIB-AC-19): two pages, so More reads the second.
+  library_trashed_assets: trashedAssets,
+  // The Sessions page reads one browse call: answered from the list and counts above, as the tests' mock host does.
+  library_sessions_browse: ({ query }) => browseFrom((command, args) => (ANSWERS as Record<string, ((a: Record<string, unknown>) => unknown) | undefined>)[command]?.((args ?? {}) as Record<string, unknown>), query as SessionBrowseQuery),
+  // The session's Duplicates review (J38 S11): M-1 and M-2, each in both Captures locations.
+  library_session_duplicates: () =>
+    ["M-1", "M-2"].map((name) => ({
+      sha256: `sha-${name}`,
+      sizeBytes: 52_000_000,
+      copies: ["loc-1", "loc-2"].map((locationId) => ({ sha256: `sha-${name}`, assetId: `${name}-${locationId}`, locationId, relativePath: path(`M 33/${name}.fits`), sizeBytes: 52_000_000, availability: "available" as const })),
+    })) satisfies DuplicateCandidate[],
   project_list: () => [PROJECT],
-  project_get: () => ({ id: PROJECT_ID, name: PROJECT.name, notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [] }) satisfies Project,
+  project_get: () => ({ id: PROJECT_ID, name: PROJECT.name, notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [], planCriteria: EFFECTIVE }) satisfies Project,
   project_rows: () => [{ ...PROJECT, work: null }],
   project_inputs: () => INPUTS,
+  project_holding_session: () => [],
+  project_plan_criteria: () => ({ projectId: PROJECT_ID, override: { minAltitudeDeg: null, darkness: null, moon: {}, minDurationMinutes: null }, revision: 0, effective: { ...EFFECTIVE, projectId: PROJECT_ID, overrideRevision: 0 } }) satisfies ProjectPlanCriteria,
   project_progress: () => ({ projectId: PROJECT_ID, revision: 4, goals: [], warnings: [], deadlines: [] }),
   // Wrap up… in the Project menu (D-W180): an open Project at its first step.
   project_wrap_up_status: () => ({ projectId: PROJECT_ID, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up", transitions: [] }) satisfies WrapUpStatus,
@@ -200,6 +236,8 @@ const ANSWERS: LibraryAnswers = {
     site: SITE,
     timeZone: "Europe/Amsterdam",
     unavailableReason: null,
+    criteria: EFFECTIVE,
+    moonLimits: [],
     planner: { projectId: PROJECT_ID, projectName: PROJECT.name, targetIds: [TARGET_ID], rigIds: [] },
     subjects: [],
   }),

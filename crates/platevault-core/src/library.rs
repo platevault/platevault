@@ -89,7 +89,7 @@ pub struct Library {
 }
 
 #[derive(Clone)]
-struct PatchedEntryRefusalBasis {
+pub(crate) struct PatchedEntryRefusalBasis {
     expected: Vec<ExpectedAsset>,
     corrections: Vec<CorrectionInput>,
     refusals: HashMap<(Uuid, String), Option<crate::PatchRefusal>>,
@@ -529,6 +529,24 @@ impl Library {
         Ok(operation)
     }
 
+    /// Scan like [`Self::start_scan`], and also rehash every frame that holds a
+    /// bound digest, so a rewrite that kept its size, mtime and file id no longer
+    /// passes for the bytes the digest was taken from. It reads each such file in
+    /// full: run it on request or on a long interval, not on every scan.
+    ///
+    /// # Errors
+    /// As [`Self::start_scan`].
+    pub async fn start_content_verify_scan(
+        self: &Arc<Self>,
+        location_id: Uuid,
+        relative_scope: Option<NativePath>,
+    ) -> Result<ScanOperation, LibraryError> {
+        let operation =
+            self.catalog.begin_content_verify_scan(location_id, relative_scope.clone()).await?;
+        self.supervise_scan(&operation, relative_scope, None).await;
+        Ok(operation)
+    }
+
     /// Supervise a new scan confined to the reviewed relative subtree.
     ///
     /// # Errors
@@ -571,6 +589,7 @@ impl Library {
         margins: Option<FramingMargins>,
     ) {
         let canceled = Arc::new(AtomicBool::new(false));
+        self.catalog.watch_cancel(operation.id, Arc::clone(&canceled));
         self.scans.lock().await.insert(
             operation.id,
             ScanControl { canceled: Arc::clone(&canceled), pending_failure: None },
@@ -875,7 +894,7 @@ impl Library {
     /// at preview and reused on confirm while the preview inputs still match.
     /// Unknown frames remain the catalog correction transaction's responsibility;
     /// cache misses, including after restart, recompute validation before confirmation.
-    async fn refuse_undeliverable(
+    pub(crate) async fn refuse_undeliverable(
         &self,
         expected: &[ExpectedAsset],
         corrections: &[CorrectionInput],
@@ -946,7 +965,10 @@ impl Library {
         Ok(refusals)
     }
     /// others were attempted.
-    async fn refresh_sessions(&self, outcome: &CorrectionOutcome) -> Result<(), LibraryError> {
+    pub(crate) async fn refresh_sessions(
+        &self,
+        outcome: &CorrectionOutcome,
+    ) -> Result<(), LibraryError> {
         let saved = self.saved_targets_at().await?;
         let mut sessions: Vec<Uuid> = outcome.sessions.iter().map(|session| session.id).collect();
         for successor in outcome.lineage.iter().flat_map(|lineage| &lineage.successors) {

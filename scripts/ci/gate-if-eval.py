@@ -8,14 +8,23 @@ The aggregates in ci.yml decide which jobs a change needs from the lane outputs 
 evaluates the second against the same outputs so test-check-gates.sh can prove
 the two agree.
 
-Usage: gate-if-eval.py ci.yml rust=true frontend=false scripts=false spec_contracts=false all_files=...
-Prints `job<TAB>true|false` for every job whose `if:` reads only `needs.changes.outputs`.
-A job with no `if:`, or one using anything else, is left out.
+Usage: gate-if-eval.py ci.yml rust=true frontend=false scripts=false spec_contracts=false all_files=... [heavy=true] [queue_covered=true] [draft=true] [changes_result=success] [result.<job>=<result> ...]
+A `needs.<job>.result` read (any job but `changes`) takes the value of `result.<job>`,
+and `success` when that argument is absent. This lets a test model a failed shard.
+Prints `job<TAB>true|false` for every job whose `if:` reads only `needs.changes.outputs`,
+`needs.changes.result` and the draft flag. A job with no `if:`, or one using anything
+else, is left out.
+
+A leading `!cancelled() &&` is stripped (a run is never cancelled here): the routed
+jobs carry it so a failed or skipped runner selector does not stop them. A
+`cancelled()` anywhere else leaves the job out.
 
 Only the expression subset ci.yml uses is understood: `needs.changes.outputs.X`,
-string literals, ==, !=, &&, ||, parentheses and contains(). Anything else makes
-the job fail to translate and the script exits 1, rather than guessing.
+`needs.changes.result`, `!github.event.pull_request.draft`, string literals, ==, !=,
+&&, ||, parentheses and contains(). Anything else makes the job fail to translate
+and the script exits 1, rather than guessing.
 """
+import json
 import re
 import sys
 
@@ -53,30 +62,80 @@ def job_conditions(path):
         i += 1
 
 
-def evaluate(expr, outputs):
-    if re.search(r"github\.|needs\.(?!changes\.outputs\.)|always\(|success\(|failure\(|cancelled\(", expr):
+def strip_routing_guard(expr):
+    """Drop the `${{ }}` wrapper and a leading `!cancelled() &&` from an `if:`.
+
+    Every job that reads a runner selector runs under `!cancelled()`, so a failed
+    or skipped selector still lets it run while a cancelled run does not. For the
+    evaluation a run is never cancelled, which makes the guard `true`. It is only
+    stripped in front position; `cancelled()` anywhere else still fails to translate.
+    """
+    out = expr.strip()
+    if out.startswith("${{") and out.endswith("}}"):
+        out = out[3:-2].strip()
+    return re.sub(r"^!cancelled\(\)\s*&&\s*", "", out)
+
+
+def job_needs(path):
+    """Map each top-level job to the set of jobs in its `needs:` (inline or block list)."""
+    with open(path, encoding="utf-8") as handle:
+        lines = handle.read().splitlines()
+    needs, job, in_jobs, collecting = {}, None, False, False
+    for line in lines:
+        if re.match(r"^jobs:\s*$", line):
+            in_jobs = True
+        elif in_jobs and re.match(r"^\S", line):
+            in_jobs = False
+        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line) if in_jobs else None
+        if m:
+            job, collecting = m.group(1), False
+            needs[job] = set()
+        elif in_jobs and job and line.startswith("    needs:"):
+            value = line[len("    needs:"):].split("#")[0]
+            needs[job].update(re.findall(r"[A-Za-z0-9_-]+", value))
+            collecting = not value.strip()
+        elif collecting and line.startswith("      - "):
+            needs[job].add(line[len("      - "):].split("#")[0].strip())
+        elif collecting and line.strip() and not line.startswith("      "):
+            collecting = False
+    return needs
+
+
+def evaluate(expr, outputs, declared=None):
+    """`declared` is the job's `needs:` set; a `needs.<job>.result` read of any other
+    job is empty in Actions, so it never equals `success` here either."""
+    py = strip_routing_guard(expr)
+    # Inputs besides the lane outputs: the draft flag and the `changes` result.
+    py = re.sub(r"!github\.event\.pull_request\.draft", "(o['draft'] != 'true')", py)
+    py = re.sub(r"needs\.changes\.result",
+                "o['changes_result']" if declared is None or "changes" in declared else "''", py)
+    py = re.sub(r"needs\.([\w-]+)\.result",
+                lambda m: "o.get('result.%s', 'success')" % m.group(1)
+                if declared is None or m.group(1) in declared else "''", py)
+    if re.search(r"github\.|needs\.(?!changes\.outputs\.)|always\(|success\(|failure\(|cancelled\(", py):
         return None
-    py = expr
     py = re.sub(r"contains\(\s*needs\.changes\.outputs\.(\w+)\s*,\s*('[^']*')\s*\)",
                 lambda m: "(%s.lower() in o[%r].lower())" % (m.group(2), m.group(1)), py)
     py = re.sub(r"needs\.changes\.outputs\.(\w+)", lambda m: "o[%r]" % m.group(1), py)
     py = py.replace("&&", " and ").replace("||", " or ")
     py = re.sub(r"(?<![=!<>])!(?!=)", " not ", py)
-    if re.search(r"[A-Za-z_]+\(", py.replace("o[", "").replace(".lower()", "")):
+    if re.search(r"[A-Za-z_]+\(", py.replace("o[", "").replace("o.get(", "").replace(".lower()", "")):
         raise ValueError("unsupported expression: %s" % expr)
     return bool(eval(py, {"__builtins__": {}}, {"o": outputs}))
 
 
 def main():
     path = sys.argv[1]
-    outputs = {"rust": "", "frontend": "", "scripts": "", "spec_contracts": "", "all_files": ""}
+    outputs = {"rust": "", "frontend": "", "scripts": "", "spec_contracts": "", "all_files": "", "heavy": "true",
+               "draft": "false", "changes_result": "success", "queue_covered": "false"}
     for arg in sys.argv[2:]:
         key, _, value = arg.partition("=")
         outputs[key] = value
     seen = 0
+    declared = job_needs(path)
     for job, expr in job_conditions(path):
         try:
-            result = evaluate(expr, outputs)
+            result = evaluate(expr, outputs, declared.get(job))
         except Exception as exc:  # noqa: BLE001 - report which job could not be read
             print("cannot evaluate %s: %s" % (job, exc), file=sys.stderr)
             return 1

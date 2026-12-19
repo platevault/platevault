@@ -54,7 +54,7 @@ async fn start_scan_and_finish_setup_need_no_saved_criteria() {
     .unwrap();
     let database = temp.path().join("library.sqlite");
     let library = Library::open(&database, None).await.unwrap();
-    let seeded = library.catalog().home_criteria().await.unwrap().revision;
+    let seeded = library.catalog().library_plan_criteria().await.unwrap().revision;
     assert_eq!(seeded, 1, "the catalog holds only the seeded criteria");
     let before = stored_criteria(&database).await;
     assert_eq!(before.0.len(), 1, "one library default row");
@@ -76,7 +76,7 @@ async fn start_scan_and_finish_setup_need_no_saved_criteria() {
     assert_eq!(left.state, SetupState::Finished);
     assert!(left.first_exit);
     assert_eq!(
-        library.catalog().home_criteria().await.unwrap().revision,
+        library.catalog().library_plan_criteria().await.unwrap().revision,
         seeded,
         "neither step saved criteria"
     );

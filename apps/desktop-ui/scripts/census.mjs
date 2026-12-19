@@ -22,18 +22,23 @@ const messages = JSON.parse(readFileSync(path.join(root, "messages/en-GB.json"),
 export const PRODUCTION_ROUTES = [
   "/",
   "/sessions",
+  "/sessions?filter=trashed",
   "/sessions/8f0c5e2a-3d1b-4c7e-9a6f-1b2c3d4e5f60",
+  "/sessions/8f0c5e2a-3d1b-4c7e-9a6f-1b2c3d4e5f60/duplicates",
   "/projects",
   "/projects/prj_cygnus",
   "/targets",
   "/targets/t-m31",
   "/activity",
   "/setup",
-  ...["appearance", "help", "locations", "equipment", "matching", "naming", "sites", "targets", "goal-templates", "applications", "about"].map((section) => `/settings/${section}`),
+  ...["appearance", "help", "locations", "equipment", "matching", "naming", "sites", "targets", "goal-templates", "applications", "about", "updates"].map((section) => `/settings/${section}`),
 ]
 
 const routes = process.env.PV_CENSUS_ROUTES?.split(",").filter(Boolean) ?? PRODUCTION_ROUTES
 const fixtureOnly = process.env.PV_CENSUS_FIXTURE_ONLY === "1"
+/** The fixture page, and the same page showing a one-row table with a one-row table nested in its detail row. */
+const FIXTURE_ROUTES = ["/fixture", "/fixture?nested"]
+const isFixture = (route) => FIXTURE_ROUTES.includes(route)
 const appOrigin = process.env.PV_CENSUS_URL ?? "http://127.0.0.1:5180"
 const viewports = baseline.viewports
 /** Home's sections in their default order (PRJ-FR-17). */
@@ -199,7 +204,7 @@ export function checkFixture(result, expected) {
  * or a page that could not read its records from the library host.
  */
 export function checkRoute(requested, result, title, mainText = "") {
-  if (!result || requested === "/fixture") return []
+  if (!result || isFixture(requested)) return []
   const failures = []
   if (result.route !== requested) failures.push(`measured route ${result.route} instead of ${requested}`)
   if (!result.h1) failures.push("page has no h1")
@@ -255,6 +260,24 @@ function hostMisses(page) {
   return page.evaluate(async () => [...(await import("/scripts/census-host.ts")).misses].sort())
 }
 
+/** The page whose first row the census expands: Trashed frames are a second read (`library_trashed_assets`), so the host must answer it. */
+const TRASHED_ROUTE = "/sessions?filter=trashed"
+
+/** Expands the first Trashed session, reads both pages of its frames, and returns what did not show. */
+async function expandTrashed(page) {
+  const timeout = Number(process.env.PV_CENSUS_WAIT_MS ?? 5000)
+  try {
+    await page.locator('#main tr button[aria-expanded="false"]:not([aria-haspopup])').first().click({ timeout })
+    await page.getByText("M42_Ha_300s_0002.fits").waitFor({ timeout })
+    // The table's own More button, not the row menus' (aria-haspopup).
+    await page.getByRole("button", { name: messages.common_more, exact: true }).and(page.locator(":not([aria-haspopup])")).click({ timeout })
+    await page.getByText("M42_Ha_300s_0003.fits").waitFor({ timeout })
+    return []
+  } catch (error) {
+    return [`Trashed frames did not expand to both pages: ${error instanceof Error ? error.message.split("\n")[0] : error}`]
+  }
+}
+
 /** Waits until the page has an h1 and no Loading text; false when it never settles. */
 async function waitForRecords(page) {
   try {
@@ -288,22 +311,24 @@ async function measure(page, route, label, rules, variant) {
   if (route === "/fixture" && process.env.PV_CENSUS_FIXTURE_THROW === "1") {
     await page.addInitScript(() => { throw new Error("intentional census fixture error") })
   }
-  if (route !== "/fixture") {
+  if (!isFixture(route)) {
     // The host's records are for the night of 2026-10-29 at Backyard; a fixed clock keeps "tonight" on it.
     await page.clock.setFixedTime(CENSUS_NOW)
     if (variant) await page.addInitScript((value) => { window.__PV_CENSUS_HOME__ = value }, variant.value)
     if (variant?.order) await page.addInitScript(([key, order]) => localStorage.setItem(key, JSON.stringify(order)), [`platevault.home-order:${CENSUS_LIBRARY}`, variant.order])
     await page.addInitScript(installMockHost)
   }
-  const url = route === "/fixture" ? `${appOrigin}/scripts/census-fixture.html` : `${appOrigin}/#${route}`
+  const url = isFixture(route) ? `${appOrigin}/scripts/census-fixture.html${route.slice("/fixture".length)}` : `${appOrigin}/#${route}`
   await page.goto(url, { waitUntil: "networkidle" })
   await page.waitForSelector("#main", { timeout: Number(process.env.PV_CENSUS_WAIT_MS ?? 5000) })
-  const settled = route === "/fixture" || (await waitForRecords(page))
+  const settled = isFixture(route) || (await waitForRecords(page))
+  const expanded = settled && route === TRASHED_ROUTE ? await expandTrashed(page) : []
   const result = await injectCensus(page)
-  const misses = route === "/fixture" ? [] : await hostMisses(page)
-  const mainText = route === "/fixture" ? "" : await page.locator("#main").innerText()
+  const misses = isFixture(route) ? [] : await hostMisses(page)
+  const mainText = isFixture(route) ? "" : await page.locator("#main").innerText()
   const violations = [
     ...(settled ? [] : ["page still loading its records"]),
+    ...expanded,
     ...checkHost(misses),
     ...checkRoute(route, result, await page.title(), mainText),
     ...checkBudget(result, rules, errors),
@@ -343,7 +368,7 @@ async function runCensus() {
   const browser = await chromium.launch({ headless: true })
   const failures = []
   try {
-    const selectedRoutes = fixtureOnly ? ["/fixture"] : routes
+    const selectedRoutes = fixtureOnly ? FIXTURE_ROUTES : routes
     const cases = selectedRoutes.flatMap((route) => [{ route }, ...(route === "/" ? HOME_VARIANTS.map((variant) => ({ route, variant })) : [])])
     for (const { route, variant } of cases) {
       const rules = ruleForRoute(route)
@@ -362,7 +387,7 @@ async function runCensus() {
         try {
           const page = await context.newPage()
           const { result, violations } = await measure(page, route, viewport.name, rules, variant)
-          const fixtureMiscounts = route === "/fixture" ? checkFixture(result, baseline.fixture.expected) : []
+          const fixtureMiscounts = isFixture(route) ? checkFixture(result, route === "/fixture" ? baseline.fixture.expected : baseline.fixtureNested.expected) : []
           failures.push(...[...violations, ...fixtureMiscounts].map((failure) => `${name} at ${viewport.name}: ${failure}`))
         } finally {
           await context.close()

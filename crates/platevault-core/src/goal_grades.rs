@@ -63,17 +63,6 @@ pub enum HomePlanningUnavailable {
     CriteriaUnreadable,
 }
 
-/// The library criteria Home plans under, as a read returned them. The
-/// seeded row always holds them, so none is a broken catalog: a typed error,
-/// never a reason to plan under the seed.
-pub(crate) fn stored_criteria(
-    criteria: Option<PlanCriteria>,
-) -> Result<PlanCriteria, LibraryError> {
-    criteria.ok_or_else(|| {
-        LibraryError::PersistenceFailure("the library planning criteria are missing".into())
-    })
-}
-
 /// Why a goal has no grade.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
@@ -268,7 +257,7 @@ pub(crate) async fn unfinished_goals(
 /// The bands a channel captures on `rigs`, by [`rig_bands`]: a FILTER value
 /// passes the bands of every filter it names; without one, a one-shot-colour
 /// rig captures R, G and B and a mono rig nothing.
-fn captured_bands(channel: Option<&str>, rigs: &[&Rig]) -> Vec<Band> {
+pub(crate) fn captured_bands(channel: Option<&str>, rigs: &[&Rig]) -> Vec<Band> {
     let mut bands: Vec<Band> = rigs
         .iter()
         .flat_map(|rig| match channel {

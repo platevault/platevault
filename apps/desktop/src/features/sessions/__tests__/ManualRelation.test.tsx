@@ -42,6 +42,7 @@ vi.mock('../useGroupsStore', async (importOriginal) => {
   return {
     ...original,
     useRelationProposalManualCreate: () => mockMutation,
+    useMatchingSettings: () => ({ data: { revision: 3 } }),
   };
 });
 
@@ -158,6 +159,7 @@ describe('ManualRelationDialog', () => {
       expect(mockMutateAsync).toHaveBeenCalledWith(
         expect.objectContaining({
           reviewReason: 'Intentional cross-panel observation.',
+          expectedMatchingSettingsRevision: 3,
         }),
       );
     });

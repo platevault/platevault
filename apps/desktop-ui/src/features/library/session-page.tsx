@@ -8,7 +8,8 @@
  * session's darks, flats and bias pins
  * with the evidence each was matched on (session-calibration.tsx),
  * its frames and their effective values. The Session ▾ menu offers Correct
- * metadata… (correct-metadata.tsx) and Add to Project…. A session a
+ * metadata… (correct-metadata.tsx), Add to Project… and Reveal (selects the
+ * first frame). A session a
  * regroup replaced reads so, with links to its successors: it takes no
  * write, since every write names the revision it read.
  */
@@ -16,7 +17,7 @@ import { useParams, useSearch } from "@tanstack/react-router"
 import { useQuery } from "@tanstack/react-query"
 import { Layers, ListChecks, PencilLine } from "lucide-react"
 import { type ReactNode, useState } from "react"
-import { type Asset_Serialize, failureOf, type LibrarySession_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
+import { type Asset_Serialize, failureOf, library, type LibrarySession_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
 import type { SessionIntakeProps } from "@/app/shell-contract"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -24,7 +25,7 @@ import { BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { ActionError, DetailSkeleton, EmptyState, Notice, type PageNotice } from "@/components/app/feedback"
-import { useFollowLink } from "@/components/app/links"
+import { useFollowLink, CurrentLink } from "@/components/app/links"
 import { StatusBadge } from "@/components/app/status"
 import { ReadinessBadge } from "@/components/domain/readiness-badge"
 import { DetailPage } from "@/components/templates/detail-page"
@@ -34,7 +35,8 @@ import { AddToProjectDialog } from "./add-to-project"
 import { CorrectMetadataDialog } from "./correct-metadata"
 import { EditSessionDialog } from "./edit-session"
 import { readError } from "./parts"
-import { admissionQuery, rigQuery, sessionQuery } from "./queries"
+import { admissionQuery, holdingProjectsQuery, locationsQuery, rigQuery, sessionQuery } from "./queries"
+import { sessionRevealTarget } from "./session-folders"
 import { INTAKE_STEPS, type IntakeStep, SessionIntake, confirmedTarget, expectedSession } from "./session-intake"
 import { SessionCalibration } from "./session-calibration"
 import { sessionFacts } from "./session-facts"
@@ -99,15 +101,23 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
   const { intake } = admission
   const rig = useQuery({ ...rigQuery(intake.rigId ?? ""), enabled: intake.rigId !== null })
   const target = confirmedTarget(session)
+  const holding = useQuery(holdingProjectsQuery(summary.session.id)).data ?? []
+  const locations = useQuery({ ...locationsQuery(), enabled: summary.availability !== "trashed" }).data
   const trashed = summary.availability === "trashed"
   const superseded = admission.intake.superseded || summary.successors.length > 0
   const readiness = admissionReadiness(admission)
+  // J04 S6: one Reveal selects the first frame's file (its root when that frame is missing); a Trashed session's frames sit in the OS Trash, and a root known offline or in identity conflict is no source.
+  const revealTarget = trashed ? null : sessionRevealTarget(assets, (locations ?? []).map((state) => state.location))
+  const revealItems: MenuItem[] = revealTarget ? [{ id: "reveal", label: m.session_reveal(), run: () => library.libraryReveal(revealTarget) }] : []
   const intakeLink = (step: IntakeStep) => ({ to: "/sessions/$sessionId", params: { sessionId: summary.session.id }, search: { step } })
   const review: Action = { id: "review", label: m.session_review_frames(), icon: ListChecks, kind: readiness === "needs_review" ? "primary" : "standard", run: () => follow(intakeLink("review")) }
-  const menu: MenuItem[] = superseded || trashed ? [] : [
-    { id: "edit", label: m.session_edit(), icon: PencilLine, opensDialog: true, run: () => setEditing(true) },
-    { id: "correct", label: m.session_correct_metadata(), icon: PencilLine, opensDialog: true, run: () => setCorrecting(true) },
-    { id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setAdding(true) },
+  const menu: MenuItem[] = [
+    ...(superseded || trashed ? [] : [
+      { id: "edit", label: m.session_edit(), icon: PencilLine, opensDialog: true, run: () => setEditing(true) },
+      { id: "correct", label: m.session_correct_metadata(), icon: PencilLine, opensDialog: true, run: () => setCorrecting(true) },
+      { id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setAdding(true) },
+    ]),
+    ...revealItems,
   ]
   // LIB-FR-07/09: an unreadable folder keeps its last-observed values; say so rather than let them pass as verified.
   // A Trashed session is history too (064 inventory rule): never "readable now". The row labels folder access only; quality decisions stay history until reconfirmed (LIB-FR-09).
@@ -122,6 +132,19 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
       value: intake.reviewFinished && intake.unreviewedFrames === 0 ? m.status_done() : m.session_frames_unreviewed({ count: intake.unreviewedFrames, frames: formatCount(intake.unreviewedFrames) }),
     },
     ...(intake.changedFrames > 0 ? [{ label: m.status_changed_content(), value: formatCount(intake.changedFrames) }] : []),
+    ...(holding.length > 0
+      ? [{
+          label: m.project_noun(),
+          value: holding.map((p, i) => (
+            <span key={p.id}>
+              {i > 0 ? ", " : null}
+              <CurrentLink to="/projects/$projectId" params={{ projectId: p.id }} className="underline underline-offset-2">
+                {p.name}
+              </CurrentLink>
+            </span>
+          )),
+        }]
+      : []),
   ]
   const intakeActions: Action[] = superseded || trashed ? [] : [
     { id: "target", label: target ? m.session_change_target() : m.session_choose_target(), run: () => follow(intakeLink("target")) },

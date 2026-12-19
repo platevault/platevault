@@ -26,7 +26,7 @@ use crate::{
     require_sha256, validate_copies, ApplicableQuality, ApplyStop, CaptureInclusion, CopyBasis,
     CorrectedField, EntryEvidence, FileIdentity, FramingEvidence, GroupKeywords, GroupName,
     GroupOrigin, InputKind, LibraryError, NativePath, ObservationFingerprint, OpticsSignature,
-    Revision, SessionPlacement, SettledCalibration, ViewMode,
+    Revision, SessionPlacement, SettledCalibration, ViewDrift, ViewMode,
 };
 
 fn invalid(message: String) -> LibraryError {
@@ -706,4 +706,19 @@ impl PreviousItem {
     pub fn blocks_apply(items: &[Self]) -> bool {
         items.iter().any(|item| item.review == PreviousItemReview::Pending)
     }
+}
+
+/// Whether the installed View still holds what Apply placed (PREP-FR-10):
+/// `Unverified` from a refused Open until a later Open finds the bytes back,
+/// or a new Apply replaces the View. `drift` names the first changed entries
+/// the refusal named.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ViewStatus {
+    /// No refused Open has recorded a change since Apply, or a later Open
+    /// found the bytes back.
+    Verified,
+    /// The last Open was refused for the changed entries `drift` names.
+    Unverified { drift: ViewDrift },
 }

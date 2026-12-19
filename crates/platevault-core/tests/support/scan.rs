@@ -72,3 +72,10 @@ pub async fn scan_to_end(library: &Arc<Library>, location: Uuid) -> ScanOperatio
     let started = library.start_scan(location, None).await.unwrap();
     watch.terminal(started.id, PATIENCE).await
 }
+
+/// Content-verify scan the whole `location` and wait for its terminal event.
+pub async fn verify_to_end(library: &Arc<Library>, location: Uuid) -> ScanOperation {
+    let watch = ScanWatch::new(library);
+    let started = library.start_content_verify_scan(location, None).await.unwrap();
+    watch.terminal(started.id, PATIENCE).await
+}

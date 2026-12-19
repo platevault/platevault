@@ -23,6 +23,7 @@ import { ProjectPage } from "./project-page"
 import { ProjectsPage } from "./projects-page"
 import { pathText } from "./words"
 import { openWrapUp } from "./wrap-up.test-utils"
+import { EFFECTIVE } from "@/test/plan-criteria"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
@@ -38,7 +39,7 @@ const INPUTS: ProjectInputs_Serialize = {
     revision: 4,
     lifecycle: "open",
     settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
-    groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
+    groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0, subjectIds: ["t"] }],
     sessions: [{ sessionId: S1, groupId: G1, placement: "framing", targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z" }],
     captures: [],
   },
@@ -443,11 +444,11 @@ describe("Apply", { timeout: TEST_MS }, () => {
     const since = "2026-10-31T09:01:00Z"
     let canceled = false
     const { sent } = host({
-      project_apply: () => running({ phase: "build_verified", waiting: { held: view, since } }),
-      project_apply_status: () => (canceled ? settled({ outcome: "canceled", stop: { code: "canceled" } }) : running({ phase: "build_verified", waiting: { held: view, since } }, false)),
+      project_apply: () => running({ phase: "build_verified", waiting: { held: view, holder: null, since } }),
+      project_apply_status: () => (canceled ? settled({ outcome: "canceled", stop: { code: "canceled" } }) : running({ phase: "build_verified", waiting: { held: view, holder: null, since } }, false)),
       project_apply_cancel: () => {
         canceled = true
-        return running({ phase: "build_verified", waiting: { held: view, since } }, true)
+        return running({ phase: "build_verified", waiting: { held: view, holder: null, since } }, true)
       },
     })
     const { client } = renderAt(`/projects/${P}?stage=view`)
@@ -676,7 +677,7 @@ describe("A locked Project's Edit…", { timeout: TEST_MS }, () => {
 })
 
 describe("Edit…", { timeout: TEST_MS }, () => {
-  const record: Project = { id: P, name: "Cygnus HOO", notes: null, lifecycle: "open", closedAt: null, revision: 7, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [] }
+  const record: Project = { id: P, name: "Cygnus HOO", notes: null, lifecycle: "open", closedAt: null, revision: 7, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [], planCriteria: EFFECTIVE }
 
   async function openEdit(user: ReturnType<typeof userEvent.setup>, sent: (command: string) => unknown[]) {
     const { client } = renderAt(`/projects/${P}`)
@@ -739,6 +740,7 @@ describe("Subjects and rigs…", { timeout: TEST_MS }, () => {
     updatedAt: "2026-10-01T00:00:00Z",
     subjects: [subject("s1", "t-ngc7000", "NGC 7000"), subject("s2", "t-ic1396", "IC 1396")],
     rigIds: ["rig-redcat", "rig-esprit"],
+    planCriteria: EFFECTIVE,
     goals: [],
   }
   const answers = (over: Record<string, Answer> = {}) => ({
@@ -851,6 +853,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     updatedAt: "2026-10-01T00:00:00Z",
     subjects: [{ id: "s1", targetId: "t-ngc7000", designation: "NGC 7000", name: null, deadline: null }],
     rigIds: ["rig-redcat"],
+    planCriteria: EFFECTIVE,
     goals: [{ id: "g1", subjectId: "s1", kind: "integration", channel: "Ha", goalSeconds: 36_000 }],
   }
   const HOO = { id: "hoo", name: "HOO", builtin: true, revision: 1, goals: [{ kind: "integration", channel: "Ha", goalSeconds: 36_000 }, { kind: "integration", channel: "OIII", goalSeconds: 36_000 }] }
@@ -1123,6 +1126,16 @@ describe("Goals…", { timeout: TEST_MS }, () => {
   })
 })
 
+describe("Sessions box count", { timeout: TEST_MS }, () => {
+  it("shows the count once, with no rows line", async () => {
+    host({})
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    expect(screen.queryByText(m.table_row_count({ count: 1, n: "1" }))).toBeNull()
+    expect(screen.queryByText(/^\d+ rows?$/)).toBeNull()
+  })
+})
+
 describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
   type Inclusion = ProjectInputs_Serialize["desired"]["captures"][number]["inclusion"]
   const capture = (n: number, inclusion: Inclusion) => ({ captureKey: `c${n}`, sessionId: S1, copies: [], inclusion, qualityWhenAdded: "usable" as const })
@@ -1320,7 +1333,7 @@ describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: 
   it("shows an exposure mismatch as a warning on the Project", async () => {
     host({
       ...rig,
-      project_progress: () => ({ projectId: P, revision: 4, goals: [], warnings: [{ kind: "exposure_mismatch", subjectId: "t", rigId: "rig", channel: "Ha", lightExposures: ["300"], darkExposures: ["180", "600"] }] }),
+      project_progress: () => ({ projectId: P, revision: 4, goals: [], warnings: [{ kind: "exposure_mismatch", targetId: "tg", subjectId: "t", rigId: "rig", channel: "Ha", lightExposures: ["300"], darkExposures: ["180", "600"] }] }),
     })
     renderAt(`/projects/${P}`)
     expect(await screen.findByText("Exposure mismatch for NGC 7000 on RedCat, channel Ha: lights 300, darks 180, 600")).toBeInTheDocument()
@@ -1397,5 +1410,46 @@ describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: 
     renderAt(`/projects/${P}`)
     await screen.findByRole("rowheader", { name: "Red+Cat-2" })
     expect(await openSplit()).toHaveValue("RedCat · 3")
+  })
+})
+
+describe("Project sessions and suggestions carry the duplicates badge (LIB-FR-22, LIB-AC-24)", { timeout: TEST_MS }, () => {
+  const S2 = "55555555-5555-5555-5555-555555555555"
+  const KEY = "capture-v1|type=light|night=2026-09-12@x|filter=Ha|exposure_s=300"
+  const suggestion = { sessionId: S2, subjectId: "s1", targetId: "t-ngc7000", rigId: "rig-redcat", basis: { groupingRevision: 3, calibrationGeneration: 2 }, blockers: [] }
+  const read = (args: Record<string, unknown>) => {
+    const id = String(args.sessionId ?? args.id)
+    return { detail: { summary: { session: { id, key: KEY }, duplicates: id === S1 ? { copies: 2, bytes: 104_000_000 } : null }, assets: [], members: [], associations: [] } }
+  }
+
+  it("shows the badge on a held session's row and none on a session without duplicates", async () => {
+    host({ library_session: read, project_inputs: () => ({ ...INPUTS, suggestions: [suggestion] }) })
+    renderAt(`/projects/${P}`)
+    const held = await screen.findByRole("button", { name: "2 copies · 104 MB" })
+    expect(held.closest("table")).not.toBeNull()
+    const suggestions = await screen.findByRole("table", { name: m.project_suggestions_of({ name: "Cygnus HOO" }) })
+    await waitFor(() => expect(within(suggestions).getAllByRole("cell").some((c) => c.textContent === "–")).toBe(true))
+    expect(within(suggestions).queryByRole("button", { name: /copies/ })).toBeNull()
+  })
+
+  it("shows the badge on a suggestion row that has duplicates", async () => {
+    const withCopies = (args: Record<string, unknown>) => {
+      const out = read(args)
+      if (String(args.sessionId ?? args.id) === S2) out.detail.summary.duplicates = { copies: 1, bytes: 52_000_000 }
+      return out
+    }
+    host({ library_session: withCopies, project_inputs: () => ({ ...INPUTS, suggestions: [suggestion] }) })
+    renderAt(`/projects/${P}`)
+    const suggestions = await screen.findByRole("table", { name: m.project_suggestions_of({ name: "Cygnus HOO" }) })
+    expect(await within(suggestions).findByRole("button", { name: "1 copy · 52.0 MB" })).toBeInTheDocument()
+  })
+
+  it("puts no badge on the Project's own row in the Projects list", async () => {
+    host({ library_session: read, project_rows: () => [{ ...summary(), work: null }] })
+    renderAt("/projects")
+    expect(await screen.findByText("Cygnus HOO")).toBeInTheDocument()
+    expect(screen.queryByRole("columnheader", { name: m.sessions_column_duplicates() })).toBeNull()
+    expect(screen.queryByRole("button", { name: /cop(y|ies)/ })).toBeNull()
+    expect(screen.queryByText(/cop(y|ies) ·/)).toBeNull()
   })
 })

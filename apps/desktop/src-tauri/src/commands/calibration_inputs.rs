@@ -21,12 +21,14 @@ use persistence_library::{CalibrationInputDetail, CalibrationInputSummary, Input
 use platevault_core::library::Library;
 use platevault_core::{
     AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource, AdoptionState,
-    CandidateRef, CustodyFact, InputForm, InputKind, Revision,
+    CandidateRef, CustodyFact, InputForm, InputKind, OwnCopyTrashReport, OwnCopyTrashReview,
+    Revision,
 };
 use tauri::State;
 use uuid::Uuid;
 
 use super::library::{fail, Reply};
+use super::project_wrap_up::WrapUpTrash;
 
 /// Raw sets, adopted masters and detected candidates in group order, with
 /// evidence, missing evidence, availability counts and provenance. Retired
@@ -97,8 +99,11 @@ pub async fn calibration_review_adoption(
 /// master, or `failed` with the phase and error and no master.
 ///
 /// # Errors
-/// `Conflict` for a stale or adopted review; `IdentityConflict` for an
-/// occupied destination that is not the recorded installed copy.
+/// `Conflict` for a stale or adopted review, or one whose operation failed
+/// because the source changed (spent: review the current bytes again, naming
+/// the leftover copy as its scope); `OwnCopy` for `PlateVault`'s own unregistered
+/// copy at the destination (its identity names the adoption operation that
+/// left it); `IdentityConflict` for any other occupant of the destination.
 #[tauri::command]
 #[specta::specta]
 pub async fn calibration_adopt(
@@ -122,6 +127,47 @@ pub async fn calibration_list_adoptions(
     limit: u32,
 ) -> Reply<Vec<AdoptionOperation>> {
     library.calibration_list_adoptions(state, offset, limit).await.map_err(fail(None))
+}
+
+/// The review of moving `PlateVault`'s own unregistered copy at an adoption
+/// destination to the OS Trash (CAL-FR-07, STO-FR-04/05), for the adoption
+/// operation an `own_copy` refusal names. Moves nothing.
+///
+/// # Errors
+/// `NotFound` for an unknown operation; `InvalidInput` when it left no
+/// unregistered copy; `IdentityConflict` when the file at the destination is
+/// no longer that copy.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_review_own_copy_trash(
+    library: State<'_, Arc<Library>>,
+    trash: State<'_, WrapUpTrash>,
+    operation_id: Uuid,
+) -> Reply<OwnCopyTrashReview> {
+    library
+        .calibration_review_own_copy_trash(operation_id, trash.get())
+        .await
+        .map_err(fail(Some(operation_id)))
+}
+
+/// Move the reviewed own copy to the OS Trash, re-verified first. Adoption is
+/// reviewed again afterwards; the copy is never reused or registered.
+///
+/// # Errors
+/// `Conflict` when the review moved since; the errors of
+/// `calibration_review_own_copy_trash`.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_trash_own_copy(
+    library: State<'_, Arc<Library>>,
+    trash: State<'_, WrapUpTrash>,
+    operation_id: Uuid,
+    digest: String,
+) -> Reply<OwnCopyTrashReport> {
+    library
+        .calibration_trash_own_copy(operation_id, &digest, trash.get())
+        .await
+        .map_err(fail(Some(operation_id)))
 }
 
 /// Candidate masters, adopted masters and retained adoption sources with

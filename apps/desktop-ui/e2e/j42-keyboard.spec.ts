@@ -65,9 +65,7 @@ test.describe("J42 keyboard-first", () => {
     expect(await pointerEvents(page)).toEqual([])
   })
 
-  // Known gap astro_plan-2tvsi: G C Calibration is not listed because its page is not registered (J42/S1). Remove test.fail once it is.
   test("S1: the shortcuts dialog lists G C Calibration", async ({ page }) => {
-    test.fail(true, "astro_plan-2tvsi")
     await launch(page)
     await page.keyboard.press("Shift+?")
     await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" }).getByText("Go to Calibration", { exact: true })).toBeVisible({ timeout: 1500 })
@@ -158,7 +156,8 @@ test.describe("J42 keyboard-first", () => {
     const flip = async (scope: ReturnType<Page["locator"]>, expected: "true" | "false") => {
       const sw = scope.getByRole("switch", { name: "Single-key shortcuts" })
       let reached = false
-      for (let i = 0; i < 40 && !reached; i++) {
+      await expect(sw).toBeVisible()
+      for (let i = 0; i < 60 && !reached; i++) {
         await page.keyboard.press("Tab")
         reached = await sw.evaluate((el) => el === document.activeElement)
       }
@@ -184,6 +183,9 @@ test.describe("J42 keyboard-first", () => {
     await page.keyboard.type("Appearance")
     await page.keyboard.press("Enter")
     await expect(page).toHaveURL(/\/settings/)
+    // Tab only after the palette is gone and the route has taken focus (shell.tsx useRouteFocus: rAF, then CLOSE_TRANSITION_MS). Earlier, the Tab budget burns inside the closing palette and the start point moves under the loop.
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeFocused()
     await flip(page.locator("main"), "true")
     await page.keyboard.press("g")
     await page.keyboard.press("p")

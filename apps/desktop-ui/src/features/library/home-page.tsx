@@ -42,7 +42,7 @@ import { formatCount } from "@/lib/format"
 import { AddToProjectDialog } from "./add-to-project"
 import { GoalsCell, ProjectCell, StageCell, waitsText } from "@/components/domain/open-work-cells"
 import { STAGES, stageOf, summariseGoals, waitsOf } from "@/components/domain/open-work"
-import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
+import { homeCriteriaQuery, SEED_CRITERIA } from "@/components/domain/plan-criteria"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
 import { IngestionsTable, ROWS, useIngestions } from "./ingestions"
 import { HomeCalendar, TonightGoals } from "./home-planning"
@@ -50,7 +50,7 @@ import { jobId, workTitle } from "@/components/domain/running-work"
 import { useHomeArrangement } from "./home-order"
 import { readError } from "./parts"
 import { PENDING_KINDS, type PendingKind, pendingWithCalibration, pendingWork, type WorkRow } from "./pending-work"
-import { allSessionsQuery, dashboardQuery, homeWrite, locationsQuery } from "./queries"
+import { allSessionsBrowseQuery, dashboardQuery, homeWrite, locationsQuery } from "./queries"
 import { sessionLabel, useSessionObjects, useSessionSummaries } from "@/components/domain/session-label"
 import type { Messages } from "@/lib/i18n"
 
@@ -74,13 +74,15 @@ export function HomePage() {
   const data = dashboard.data ?? null
   const ingestions = useIngestions()
   const locations = useQuery(locationsQuery())
-  const editCriteria = criteria.data ? () => setEditing(true) : undefined
+  // An unreadable stored row opens the dialog on the seed over the row's own revision, which Tonight's placeholder criteria carry; no old values are needed.
+  const record = data?.tonight.unavailableReason === "criteria_unreadable" ? { criteria: SEED_CRITERIA, revision: data.tonight.criteria.libraryRevision } : (criteria.data ?? null)
+  const editCriteria = record ? () => setEditing(true) : undefined
 
   const dashboardBody = (body: (data: HomeDashboard_Serialize) => ReactNode) =>
     dashboard.error ? <ActionError message={readError(m, dashboard.error)} onRetry={() => void dashboard.refetch()} /> : data ? body(data) : null
-  const calibration = useQuery({ ...allSessionsQuery("needs_calibration"), enabled: (data?.topLine.needsCalibration ?? 0) > 0 })
+  const calibration = useQuery({ ...allSessionsBrowseQuery({ status: "needs_calibration" }), enabled: (data?.topLine.needsCalibration ?? 0) > 0 })
   const work = data ? pendingWork(data) : []
-  const pendingRows = pendingWithCalibration(work, calibration.data ?? [])
+  const pendingRows = pendingWithCalibration(work, calibration.data?.rows ?? [])
   const jobs = data ? data.runningWork.filter((w) => w.kind !== "import") : []
   const activeLocations = (locations.data ?? []).filter((s) => s.location.lifecycle === "active")
   const shownJobs = Math.min(jobs.length, activeLocations.length > 0 ? ROWS - 1 : ROWS)
@@ -133,7 +135,7 @@ export function HomePage() {
       count: data && !data.tonight.unavailableReason ? data.tonight.goals.length : undefined,
       flush: data !== null,
       actions: [
-        ...(editCriteria && data?.tonight.criteria ? [{ id: "home-edit-criteria", label: m.home_edit_criteria(), run: editCriteria }] : []),
+        ...(editCriteria && data ? [{ id: "home-edit-criteria", label: m.home_edit_criteria(), run: editCriteria }] : []),
         ...(data ? allAction(m, follow, "home-tonight", data.tonight.goals.length, { to: "/targets" }) : []),
       ],
       content: dashboardBody((d) => <TonightGoals tonight={d.tonight} follow={follow} onSetCriteria={editCriteria} />),
@@ -148,12 +150,12 @@ export function HomePage() {
   return (
     <>
       <DetailPage title={m.nav_home()} sections={arranged.sections} aside={arranged.aside} alignColumns />
-      {criteria.data ? (
+      {record ? (
         <PlanCriteriaDialog
-          record={criteria.data}
+          record={record}
           open={editing}
           onOpenChange={setEditing}
-          save={(next, expectedRevision) => homeWrite(client, () => library.planningSaveHomeCriteria(next, expectedRevision))}
+          save={(next, expectedRevision) => homeWrite(client, () => library.planningSaveLibraryCriteria(next, expectedRevision))}
         />
       ) : null}
     </>

@@ -559,7 +559,11 @@ fn held_is_reviewed(source: &EntryEvidence, path: &Path, held: &File) -> HeldChe
             if is_link(&meta) || !meta.is_file() {
                 return HeldCheck::Different(format!("{shown} is not a regular file"));
             }
-            let observed = match inventory::held_fingerprint(path, held, &meta) {
+            let entry = match held_file(path, held, &meta) {
+                Ok(entry) => entry,
+                Err(check) => return check,
+            };
+            let observed = match entry.fingerprint(Some(&source.fingerprint.identity.volume)) {
                 Ok(observed) => observed,
                 Err(error) => return HeldCheck::Unread(error.to_string()),
             };
@@ -583,6 +587,17 @@ fn held_is_reviewed(source: &EntryEvidence, path: &Path, held: &File) -> HeldChe
             held_link_holds(path, held, &meta, &source.fingerprint, target)
         }
     }
+}
+
+/// The entry `held` keeps open, as an [`inventory::HeldFile`] on a duplicate
+/// of the same descriptor (no path is looked up), with `meta` read through
+/// `held`. `path` only names it.
+#[cfg(target_os = "linux")]
+fn held_file(path: &Path, held: &File, meta: &Metadata) -> Result<inventory::HeldFile, HeldCheck> {
+    let handle = held
+        .try_clone()
+        .map_err(|error| HeldCheck::Unread(format!("{}: descriptor ({error})", path.display())))?;
+    Ok(inventory::HeldFile::adopt(path, handle, meta.clone()))
 }
 
 /// The SHA-256 of the regular file `held` keeps open, read through a handle
@@ -637,11 +652,15 @@ fn held_link_holds(
     if NativePath::from_path(Path::new(&read)) != *target {
         return HeldCheck::Different(format!("{shown} points somewhere else now"));
     }
-    let volume = match inventory::held_volume(path, meta) {
+    let entry = match held_file(path, held, meta) {
+        Ok(entry) => entry,
+        Err(check) => return check,
+    };
+    let volume = match entry.volume(Some(&recorded.identity.volume)) {
         Ok(volume) => volume,
         Err(error) => return HeldCheck::Unread(error.to_string()),
     };
-    let file_id = match inventory::held_file_id(held, meta, &volume) {
+    let file_id = match entry.file_id(&volume) {
         Ok(file_id) => file_id,
         Err(error) => return HeldCheck::Unread(format!("{shown}: file ID ({error})")),
     };

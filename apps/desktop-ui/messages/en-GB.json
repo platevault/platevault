@@ -806,12 +806,13 @@
   ],
   "home_column_needs": "Needs",
   "session_add_to_project": "Add to Project",
+  "session_reveal": "Reveal",
   "session_target_changed": "This session's Target changed. Check the Target and add again.",
   "session_label": "Session",
   "session_adds_subject": "Adds subject {name}, with the Project's goals",
   "session_adds_rig": "Adds rig {name}",
   "session_add_to_project_title": "Add {session} to {project}?",
-  "session_no_rig": "no rig",
+  "session_no_rig": "No rig",
   "session_no_target": "No Target",
   "session_add_session": "Add session",
   "session_added_to_project": "Added {session} to {project}",
@@ -927,6 +928,23 @@
   "sessions_group": "Group",
   "sessions_group_none": "No grouping",
   "sessions_group_night": "By night",
+  "sessions_group_rig": "By rig",
+  "sessions_group_rig_count": [
+    {
+      "declarations": [
+        "input count",
+        "input rig",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{rig} · {count} session",
+        "countPlural=*": "{rig} · {count} sessions"
+      }
+    }
+  ],
   "sessions_group_night_count": [
     {
       "declarations": [
@@ -949,6 +967,7 @@
   "frame_suggest_title": "Frame types",
   "frame_suggest_action": "Suggest frame types",
   "frame_suggest_imagetyp": "IMAGETYP",
+  "frame_suggest_recorded": "Recorded",
   "frame_suggest_confidence": "Confidence",
   "frame_suggest_confidence_low": "Low",
   "frame_suggest_confidence_medium": "Medium",
@@ -956,6 +975,10 @@
   "frame_suggest_reason": "Measured",
   "frame_suggest_disagrees": "Disagrees",
   "frame_suggest_master": "Master or processed",
+  "frame_suggest_accept": "Accept",
+  "frame_suggest_accept_type": "Accept {type}",
+  "frame_suggest_accept_preselected": "Accept preselected",
+  "frame_suggest_decline": "Decline",
   "session_typed_at_import": "Typed at import",
   "session_filter": "Filter",
   "session_camera": "Camera",
@@ -1698,6 +1721,8 @@
   ],
   "plan_show_all": "Show all",
   "plan_dark": "Dark",
+  "plan_criteria": "Criteria",
+  "plan_criteria_reset": "Use library default",
   "plan_dark_none": "none",
   "targets_browse_catalogues": "Browse catalogues",
   "tonight_night": "Night",
@@ -1923,6 +1948,26 @@
   "activity_reminder_sending": "Sending",
   "activity_reminder_submitted": "Sent to the system",
   "activity_transfer": "Transfer",
+  "activity_regroup": "Regroup",
+  "activity_regroup_move": "{from} → {to} · {count} ({frames})",
+  "activity_regroup_detail": [
+    {
+      "declarations": [
+        "input count",
+        "input moved",
+        "input from",
+        "input to",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{moved} frame moved · {from} → {to} sessions",
+        "countPlural=*": "{moved} frames moved · {from} → {to} sessions"
+      }
+    }
+  ],
   "storage_sha256": "SHA-256",
   "storage_scan_again": "Scan again",
   "storage_scan": "Scan for duplicates",
@@ -2028,6 +2073,12 @@
   "calibration_filter_label": "Filter masters",
   "calibration_filter_placeholder": "Filter",
   "calibration_no_masters": "No masters",
+  "calibration_assign_to_session": "Assign to session",
+  "calibration_assign": "Assign",
+  "calibration_unassign": "Remove",
+  "calibration_current": "Current",
+  "calibration_none_assigned": "None",
+  "calibration_column_kind": "Kind",
   "targets_browse_named": "Browse {catalogues}",
   "targets_band_ok_tonight": "{band} ok tonight",
   "targets_sorted_by": "sorted by {sort}",
@@ -2173,6 +2224,7 @@
   "location_folder_unchanged": "Folder not changed",
   "location_remap_saved": "Remap saved",
   "location_rescan": "Rescan",
+  "location_verify_content": "Verify content",
   "location_choose_again": "Choose again",
   "settings_locate_named": "Locate {name}",
   "location_choose_folder_for": "Choose folder for {name}",
@@ -2515,6 +2567,7 @@
   "location_unread_folders_since": "Folders no scan has read since they failed",
   "location_scan_history_capped": "Older scan results not checked: only the newest {n} scans were read, so a folder that failed earlier may be missing here. A finished Rescan checks every folder.",
   "location_scan_status_running": "Scanning {name}: {found} found, {read} read",
+  "location_scan_status_hashing": "Scanning {name}: {found} found, {read} read, {hashed} of {total} hashed",
   "location_scan_status_completed": "{name}: scan complete",
   "location_scan_status_partial": [
     {
@@ -2603,6 +2656,10 @@
   "site_add_as_site": "Add as site",
   "settings_default_named": "Default: {name}",
   "settings_reminders_reconfirm": "Confirm again",
+  "settings_reminders_subs_on": "Subscriptions on",
+  "settings_reminders_subs_off": "Subscriptions off",
+  "settings_reminders_subs_blocked": "Subscriptions blocked",
+  "settings_reminders_subs_reconfirm": "Subscriptions to confirm again",
   "site_clear_planning": "Clear the planning site",
   "site_remove_confirm": "Remove site",
   "site_make_default_title": "Make {name} the default?",
@@ -2794,6 +2851,7 @@
     }
   ],
   "review_mark_announcement": "{mark}: {what}. Library scope.",
+  "review_mark_undo_notice": "Marked {what} as {mark}.",
   "review_name": "Name",
   "review_name_file": "File name",
   "review_name_filter_night": "Filter, night",
@@ -4712,7 +4770,7 @@
   "plan_download_ics": "Download .ics",
   "plan_reminder_badge": "Reminder",
   "plan_reason_lead_out_of_range": "the lead time must be over 30 minutes and at most 7 days",
-  "plan_reminders_while_open": "Reminders run only while PlateVault is open",
+  "plan_reminders_while_open": "Not sent",
   "plan_reminder_notice_hours": "{name} window in {hours} h",
   "plan_reminder_missed_closed": "Missed while PlateVault was closed: {name}",
   "plan_reminder_missed_suspended": "Missed while PlateVault was suspended: {name}",
@@ -6202,22 +6260,28 @@
     }
   ],
   "session_open_pending": "Open pending changes",
-  "duplicates_badge": [
+  "sessions_empty_duplicates": "No session has duplicate copies",
+  "sessions_column_duplicates": "Duplicates",
+  "sessions_duplicates_cell": [
     {
       "declarations": [
         "input count",
+        "input size",
         "local countPlural = count: plural"
       ],
       "selectors": [
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{count} duplicate copy",
-        "countPlural=*": "{count} duplicate copies"
+        "countPlural=one": "{count} copy · {size}",
+        "countPlural=*": "{count} copies · {size}"
       }
     }
   ],
-  "sessions_empty_duplicates": "No session has duplicate copies",
+  "duplicates_review_page": "Duplicates review",
+  "duplicates_column_location": "Location",
+  "duplicates_column_path": "Path",
+  "duplicates_column_size": "Size",
   "sessions_confirm_suggestions": "Confirm suggestions",
   "sessions_confirm_calibration_title": [
     {
@@ -6774,8 +6838,47 @@
   "calibration_choices_lights_night": "Lights' night",
   "calibration_choices_apart": "Apart",
   "calibration_choices_rotation_delta": "Rotation difference",
+  "calibration_choices_cautions": "Why only suggested",
+  "calibration_caution_unknown": "Not settled by either side: {checks}",
+  "calibration_caution_outside_days": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Outside the {count}-day window",
+        "countPlural=*": "Outside the {count}-day window"
+      }
+    }
+  ],
+  "calibration_caution_outside_nights": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Outside the {count}-night window",
+        "countPlural=*": "Outside the {count}-night window"
+      }
+    }
+  ],
+  "calibration_caution_age_unknown": "Capture date unknown",
+  "calibration_caution_rotation": "Rotation differs by {degrees}°",
+  "calibration_caution_unavailable": "A file can't be read now",
+  "calibration_caution_tie": "Another source ranks the same",
+  "calibration_better_match": "Better match available",
   "calibration_choices_no_match": "No match found yet",
   "calibration_choices_offer_suggested": "{source} (needs confirming)",
+  "calibration_choices_review_title": "Pin {source} for {kind}?",
+  "calibration_choices_review_changed": "The warnings changed while this was open. Check them, then Confirm again.",
   "calibration_choices_evidence_of": "Evidence for {name}",
   "calibration_choices_none_suggested": "No suggestions",
   "calibration_choices_set_no_action": "No calibration",
@@ -7318,6 +7421,7 @@
   "action_failure_correction_format_unpatchable": "Corrections can be written only into FITS or XISF files.",
   "action_failure_session_not_ready": "A session in this Project isn't Ready, so Apply waits.",
   "action_failure_input_write_risk": "The inputs aren't proven read-only, so Symlinks is refused. Use Copies.",
+  "action_failure_own_copy": "PlateVault's own copy is already there. Move it to the Trash, then adopt again.",
   "action_failure_unknown": "PlateVault couldn't finish that. Try again.",
   "action_failure_unreachable": "PlateVault couldn't reach the library. Retry.",
   "action_undo_unconfirmed": "Undo didn't confirm. The page now shows the current state.",
@@ -7581,6 +7685,8 @@
   "import_camera_none": "No {model} camera",
   "import_camera_needed_title": "Camera needed",
   "import_leave_out": "Leave out",
+  "import_left_out_notice": "{name} left out of the import.",
+  "import_taken_back_notice": "{name} taken back into the import.",
   "import_interrupted": "Import interrupted",
   "import_failed_verification": "Failed verification",
   "import_sources_trashed": "Sources in the OS Trash",
@@ -7631,6 +7737,8 @@
   "apply_blocker_original_offline": "Original offline: {path}",
   "apply_blocker_original_changed": "Original changed: {path}",
   "apply_blocker_original_unreadable": "Original can't be read: {path}",
+  "apply_blocker_original_trashed": "{path} is in the Trash",
+  "apply_blocker_original_retired": "{path} is retired",
   "apply_blocker_folder_clash": "{name} and {other} would use the same folder: rename one",
   "apply_blocker_group_folder_name": "Group {name} can't be used as a folder name",
   "apply_blocker_filter_folder_name": "Filter {name} can't be used as a folder name",
@@ -8026,15 +8134,15 @@
   "targets_no_open_goals": "No open Project has a goal for this Target",
   "targets_permission_granted": "Allowed",
   "targets_permission_denied": "Not allowed",
-  "targets_permission_ask": "PlateVault asks when you enable them",
-  "targets_permission_unavailable": "Notifications aren't available on this system",
+  "targets_permission_ask": "Not asked yet",
+  "targets_permission_unavailable": "Unavailable",
   "targets_enable_notifications": "Enable notifications",
   "targets_enable_notifications_title": "Notify me of this Target's windows",
   "targets_reminders_need_default_site": "Reminders use the default site. Set one in Settings first.",
   "targets_review_failed": "The review couldn't be read",
   "targets_permission": "Permission",
   "targets_app_closed": "While PlateVault is closed",
-  "targets_app_closed_yes": "Reminders still arrive",
+  "targets_app_closed_yes": "Sent",
   "targets_disable_notifications": "Turn off notifications",
   "targets_notifications_on": "Notifications on: {summary}",
   "targets_notifications_reconfirm": "Confirm notifications again: {summary}",
@@ -8295,6 +8403,41 @@
   "projects_wrap_up_archive_and_close": "Archive and close",
   "projects_wrap_up_step_done": "{step} is done. Reopen step to run it again.",
   "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it.",
+  "settings_updates": "Software update",
+  "updates_automatic": "Check for updates automatically",
+  "updates_candidates": "Include release candidates",
+  "updates_status_label": "Status",
+  "updates_not_checked": "PlateVault hasn't checked for updates yet.",
+  "updates_checking": "Checking for updates",
+  "updates_up_to_date": "You're running the latest version.",
+  "updates_check_failed": "Couldn't check for updates: {message}",
+  "updates_available": "Update {version} is available.",
+  "updates_downloading": "Downloading update {version}",
+  "updates_download_failed": "Couldn't download the update: {message}",
+  "updates_installing": "Installing update {version}",
+  "updates_install_failed": "Couldn't install the update: {message}",
+  "updates_queued": "Update {version} will install when you quit PlateVault.",
+  "updates_notes": "Release notes",
+  "updates_check_action": "Check for updates",
+  "updates_install_now_action": "Install now",
+  "updates_install_on_quit_action": "Install on quit",
+  "updates_later_action": "Later",
+  "updates_restart_title": "Install update {version} and restart?",
+  "updates_restart_summary": "PlateVault closes, installs the update and opens the new version.",
+  "updates_restart_confirm_action": "Install and restart",
+  "updates_unavailable": "Updates aren't available in this build.",
+  "update_error_unknown": "no reason was given.",
+  "update_error_network": "the connection to the update server failed.",
+  "update_error_manifest": "the update information on the server is invalid.",
+  "update_error_signature": "its signature didn't verify, so it wasn't used.",
+  "update_error_identity": "it isn't signed by the same developer as this copy of PlateVault.",
+  "update_error_app_replaced": "the PlateVault app was moved or replaced after it was opened. Restart PlateVault, then try again.",
+  "update_error_app_replaced_kept": "the PlateVault app was moved or replaced after it was opened. What was found in its place is saved at {path}. Restart PlateVault, then try again.",
+  "update_error_permission": "permission to install it wasn't given.",
+  "update_error_install": "the installer stopped with an error.",
+  "update_error_file_system": "its files couldn't be written or read.",
+  "update_error_unsupported": "this copy of PlateVault can't update itself.",
+  "update_error_previous_app_not_restored": "the previous version couldn't be put back. It's saved at {path}.",
   "view_apply_phase_reserved": "Reserved",
   "view_apply_phase_sources_verified": "Sources verified",
   "view_apply_phase_building": "Building the new View",

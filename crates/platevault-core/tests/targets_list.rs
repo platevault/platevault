@@ -146,13 +146,24 @@ fn criteria(moon: MoonCriterion) -> PlanCriteria {
     }
 }
 
-/// Store `criteria` as Home's criteria, the one source the Targets list reads.
-/// Home stores no flat Moon rule (the library's band curves grade the Moon),
-/// so a flat rule here is dropped before the save, which refuses one.
+/// Store `criteria`'s scalar fields as the library criteria, the default every
+/// Targets list read plans under. The library stores no flat Moon rule (its
+/// band curves grade the Moon), so the flat rule is not stored.
 async fn store_criteria(library: &Library, criteria: PlanCriteria) {
-    let current = library.home_criteria().await.unwrap().revision;
-    let home = PlanCriteria { moon: MoonCriterion::None, ..criteria };
-    library.save_home_criteria(current, &home).await.unwrap();
+    let catalog = library.catalog();
+    let current = catalog.library_plan_criteria().await.unwrap();
+    let values = PlanCriteriaValues { moon: current.criteria.moon, ..values_of(&criteria) };
+    catalog.save_library_plan_criteria(current.revision, &values).await.unwrap();
+}
+
+/// A flat criteria's scalar fields as library values, with the seed's curves.
+fn values_of(criteria: &PlanCriteria) -> PlanCriteriaValues {
+    PlanCriteriaValues {
+        min_altitude_deg: criteria.min_altitude_deg,
+        darkness: criteria.darkness,
+        moon: PlanCriteriaValues::SEED.moon,
+        min_duration_minutes: criteria.min_duration_minutes,
+    }
 }
 
 /// The library criteria's Moon curves, which grade every band (D-W175).
@@ -445,28 +456,39 @@ async fn edited_criteria_plan_at_the_chosen_darkness_without_saving() {
     library.set_favourite(m31.id, true).await.unwrap();
 
     let mut request = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 10));
-    let civil = PlanCriteria { darkness: Darkness::Civil, min_duration_minutes: 1, ..stored };
+    let civil = PlanCriteriaValues {
+        darkness: Darkness::Civil,
+        min_duration_minutes: 1,
+        ..values_of(&stored)
+    };
     request.criteria = Some(civil);
     let page = library.target_rows(&request).await.unwrap();
-    assert_eq!(page.basis.as_ref().unwrap().criteria, civil, "planned under the edited criteria");
-    assert_eq!(page.stored_criteria, Some(stored));
+    assert_eq!(page.criteria.values, civil, "planned under the edited criteria");
+    assert_eq!(page.criteria.sources.darkness, CriteriaSource::Request);
+    assert_eq!(page.criteria.sources.min_altitude_deg, CriteriaSource::Library);
     let civil_minutes = row(&page, m31.id).img_time_minutes.unwrap();
 
-    let astronomical = PlanCriteria { darkness: Darkness::Astronomical, ..civil };
+    let astronomical = PlanCriteriaValues { darkness: Darkness::Astronomical, ..civil };
     request.criteria = Some(astronomical);
     let page = library.target_rows(&request).await.unwrap();
     let dark_minutes = row(&page, m31.id).img_time_minutes.unwrap();
     assert!(dark_minutes < civil_minutes, "astronomical {dark_minutes} < civil {civil_minutes}");
 
-    request.criteria = Some(PlanCriteria { min_duration_minutes: civil_minutes, ..astronomical });
+    request.criteria =
+        Some(PlanCriteriaValues { min_duration_minutes: civil_minutes, ..astronomical });
     assert_eq!(
         library.target_rows(&request).await.unwrap().total,
         0,
         "short of the minimum at astronomical"
     );
-    request.criteria = Some(PlanCriteria { min_duration_minutes: civil_minutes, ..civil });
+    request.criteria = Some(PlanCriteriaValues { min_duration_minutes: civil_minutes, ..civil });
     assert_eq!(library.target_rows(&request).await.unwrap().total, 1, "enough at civil");
-    assert_eq!(library.home_criteria().await.unwrap().criteria, Some(stored), "nothing saved");
+    let after = library
+        .target_rows(&query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 10)))
+        .await
+        .unwrap();
+    assert_eq!(after.criteria.values, values_of(&stored), "nothing saved");
+    assert_eq!(after.criteria.sources, CriteriaSources::all(CriteriaSource::Library));
 }
 
 /// PLAN-TGT-FR-15: Suitable filters keep the rows where a chosen band is good
@@ -765,15 +787,20 @@ async fn plan_area(
     night: Date,
     criteria: PlanCriteria,
 ) -> WindowSet {
-    let query = WindowQuery {
-        target_id: target,
-        site_id: site,
-        first_night: night,
-        nights: 1,
-        criteria,
-        moon_curves: None,
-    };
-    library.compute_windows(&query).await.unwrap()
+    let query = one_night(target, site, night);
+    fixed_windows(library, &query, &criteria).await
+}
+
+/// `query`'s windows under one flat Moon criterion every night: the
+/// fixed-criterion calculator, which no command exposes.
+async fn fixed_windows(
+    library: &Library,
+    query: &WindowQuery,
+    criteria: &PlanCriteria,
+) -> WindowSet {
+    let target = library.catalog().target(query.target_id).await.unwrap();
+    let site = library.catalog().site(query.site_id).await.unwrap();
+    planning::compute_windows_fixed(&target, &site, query, criteria).unwrap()
 }
 
 /// PLAN-TGT-AC-06, PLAN-TGT-FR-05: an Img time of zero names altitude, the
@@ -841,7 +868,8 @@ async fn img_time_zero_names_altitude_moon_or_darkness() {
         let criteria = PlanCriteria { moon: MoonCriterion::None, ..criteria };
         let page =
             library.target_rows(&query(TargetsShow::MyTargets, Some(site), night)).await.unwrap();
-        assert_eq!(page.basis.as_ref().unwrap().criteria, criteria, "the stored criteria");
+        assert_eq!(page.criteria.values.min_altitude_deg, criteria.min_altitude_deg);
+        assert_eq!(page.criteria.values.darkness, criteria.darkness);
         for id in [andromeda, southern] {
             let windows = plan_area(&library, id, site, night, criteria).await;
             let listed = row(&page, id);
@@ -1173,7 +1201,7 @@ async fn without_a_site_rows_list_with_planning_unavailable() {
     store_criteria(&library, criteria(MoonCriterion::None)).await;
     let page = library.target_rows(&request).await.unwrap();
     assert_eq!(page.planning_unavailable, None);
-    assert_eq!(page.basis.as_ref().unwrap().criteria, criteria(MoonCriterion::None));
+    assert_eq!(page.criteria.values, values_of(&criteria(MoonCriterion::None)));
     assert!(row(&page, andromeda).img_time_minutes.is_some());
 }
 
@@ -1445,8 +1473,9 @@ async fn plan_area_windows_and_img_time_take_the_band_curves() {
     moon.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 60.0, width_days: 4.0 });
     save_moon(&library, &moon).await;
     let first = date!(2026 - 10 - 20);
-    let page = library.target_rows(&query(TargetsShow::MyTargets, Some(backyard), first)).await;
-    let basis = page.unwrap().basis.unwrap();
+    let page =
+        library.target_rows(&query(TargetsShow::MyTargets, Some(backyard), first)).await.unwrap();
+    let basis = page.basis.unwrap();
     let mut limited = false;
     for id in [andromeda, pleiades] {
         let request = WindowQuery {
@@ -1454,12 +1483,14 @@ async fn plan_area_windows_and_img_time_take_the_band_curves() {
             site_id: backyard,
             first_night: basis.night,
             nights: 7,
-            criteria: basis.criteria,
+            criteria: None,
+            project_id: None,
             moon_curves: Some(RigSelection::None),
         };
         let windows = library.compute_windows(&request).await.unwrap();
         let stored =
-            library.compute_windows(&WindowQuery { moon_curves: None, ..request }).await.unwrap();
+            fixed_windows(&library, &request, &page.criteria.values.with_moon(MoonCriterion::None))
+                .await;
         assert_eq!(windows.nights.len(), 7);
         for (night, unlimited) in windows.nights.iter().zip(&stored.nights) {
             let total: u32 = night.windows.iter().map(|window| window.duration_minutes).sum();
@@ -1557,13 +1588,14 @@ async fn moon_up_andromeda(database: &Path) -> (Arc<Library>, Uuid, Uuid, PlanCr
 const MOON_UP_NIGHTS: [Date; 3] =
     [date!(2026 - 10 - 24), date!(2026 - 10 - 25), date!(2026 - 10 - 26)];
 
-fn one_night(target: Uuid, site: Uuid, night: Date, criteria: PlanCriteria) -> WindowQuery {
+fn one_night(target: Uuid, site: Uuid, night: Date) -> WindowQuery {
     WindowQuery {
         target_id: target,
         site_id: site,
         first_night: night,
         nights: 1,
-        criteria,
+        criteria: None,
+        project_id: None,
         moon_curves: None,
     }
 }
@@ -1580,8 +1612,8 @@ async fn tonight_takes_the_no_rig_plan_area_windows() {
     library.set_default_site(Some(backyard), settings).await.unwrap();
     let mut found = false;
     for night in MOON_UP_NIGHTS {
-        let query = one_night(andromeda, backyard, night, stored);
-        let below = library.compute_windows(&query).await.unwrap();
+        let query = one_night(andromeda, backyard, night);
+        let below = fixed_windows(&library, &query, &stored).await;
         let plan = WindowQuery { moon_curves: Some(RigSelection::None), ..query };
         let plan = library.compute_windows(&plan).await.unwrap();
         let best = plan.windows().max_by(|first, second| {
@@ -1634,14 +1666,15 @@ async fn project_subject_windows_take_the_project_band_curves() {
                 site_id: Some(backyard),
                 first_night: night,
                 nights: 1,
-                criteria: stored,
+                criteria: None,
             })
             .await
             .unwrap();
-        let query = one_night(andromeda, backyard, night, stored);
-        let below = library.compute_windows(&query).await.unwrap();
+        let query = one_night(andromeda, backyard, night);
+        let below = fixed_windows(&library, &query, &stored).await;
         let rigs = RigSelection::Project { project_id: project.id };
-        let target_page = WindowQuery { moon_curves: Some(rigs), ..query };
+        let target_page =
+            WindowQuery { moon_curves: Some(rigs), project_id: Some(project.id), ..query };
         let target_page = library.compute_windows(&target_page).await.unwrap();
         assert_eq!(planning.subjects[0].windows.as_ref(), Some(&target_page), "{night}");
         found |= below.windows().next().is_none() && target_page.windows().next().is_some();
@@ -1659,8 +1692,8 @@ async fn calendar_export_states_the_band_curve_it_planned_under() {
         moon_up_andromeda(&temp.path().join("library.sqlite")).await;
     let mut found = false;
     for night in MOON_UP_NIGHTS {
-        let query = one_night(andromeda, backyard, night, stored);
-        let below = library.compute_windows(&query).await.unwrap();
+        let query = one_night(andromeda, backyard, night);
+        let below = fixed_windows(&library, &query, &stored).await;
         let query = WindowQuery { moon_curves: Some(RigSelection::None), ..query };
         let plan = library.compute_windows(&query).await.unwrap();
         if below.windows().next().is_some() || plan.windows().next().is_none() {
@@ -1698,11 +1731,17 @@ async fn plan_review_gives_each_band_its_own_windows_per_night() {
     let target = mine(&library, "NGC 7000", Some((314.75, 44.53))).await.candidate.id;
     let night = date!(2026 - 10 - 25);
     library.catalog().set_night_planned(target, night, true, 0).await.unwrap();
+    // The library's altitude, so the library's curves (saved below) still apply.
+    store_criteria(
+        &library,
+        PlanCriteria { min_altitude_deg: 25.0, ..criteria(MoonCriterion::None) },
+    )
+    .await;
     let query = PlanCalendarQuery {
         site_id: backyard,
         first_night: night,
         nights: 1,
-        criteria: PlanCriteria { min_altitude_deg: 25.0, ..criteria(MoonCriterion::None) },
+        criteria: None,
         moon_curves: Some(RigSelection::None),
     };
     let save_oiii = |distance_deg: f64| {

@@ -44,7 +44,7 @@ function inputs(pending: PendingChange_Serialize[] = [], captures: ProjectInputs
       revision: 4,
       lifecycle: "open",
       settings: { mode: "copies", keywords: null, profileId: null, parent: path("/p") },
-      groups: [{ id: G1, rigId: "rig", name: GROUP, panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
+      groups: [{ id: G1, rigId: "rig", name: GROUP, panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0, subjectIds: [member.targetId] }],
       sessions: [member, { ...member, sessionId: S3 }],
       captures,
     },

@@ -16,7 +16,7 @@ import { AppRoot } from "@/app/root"
 import { formatNight } from "@/lib/format"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createShellRouter } from "@/routes"
-import { BASIS, CRITERIA, candidate, host as answers, NIGHT, refuse, row, SITE, targetDetail } from "./__fixtures__/targets-host"
+import { BASIS, candidate, EFFECTIVE, host as answers, NIGHT, refuse, row, SITE, targetDetail } from "./__fixtures__/targets-host"
 import { TargetPage } from "./target"
 import { TargetsPage } from "./targets"
 
@@ -42,7 +42,7 @@ const WINDOW: ObservingWindow_Serialize = {
   peakAltitudeDeg: 71.4,
 }
 const WINDOWS = {
-  basis: { targetId: "t-m31", targetRevision: 1, designation: "M 31", site: SITE, timeZone: "Europe/Amsterdam", criteria: CRITERIA, method: "skymath" },
+  basis: { targetId: "t-m31", targetRevision: 1, designation: "M 31", site: SITE, timeZone: "Europe/Amsterdam", criteria: EFFECTIVE, method: "skymath" },
   nights: [
     { night: NIGHT, windows: [], noWindowReason: "never_dark" },
     { night: "2026-10-30", windows: [WINDOW], noWindowReason: null },
@@ -57,7 +57,7 @@ function subscription(over: Partial<ReminderSubscription> = {}): ReminderSubscri
     siteName: SITE.name,
     siteRevision: 2,
     settingsRevision: 5,
-    criteria: CRITERIA,
+    criteria: { kind: "moon_curves", criteria: EFFECTIVE },
     leadMinutes: 720,
     state: "enabled",
     blockReason: null,
@@ -172,7 +172,7 @@ describe("Target page", () => {
       expect(await screen.findByText(m.targets_no_window_never_dark())).toBeInTheDocument()
       expect(await screen.findByText(/Backyard$/)).toBeInTheDocument()
       expect(screen.getByText(`${SITE.name} · ${BASIS.timeZone}`)).toBeInTheDocument()
-      expect(lib.sent("planning_compute_windows")[0]?.args.query).toEqual({ targetId: "t-m31", siteId: SITE.id, firstNight: NIGHT, nights: 7, criteria: CRITERIA, moonCurves: { kind: "none" } })
+      expect(lib.sent("planning_compute_windows")[0]?.args.query).toEqual({ targetId: "t-m31", siteId: SITE.id, firstNight: NIGHT, nights: 7, criteria: EFFECTIVE.values, projectId: null, moonCurves: { kind: "none" } })
     },
     TEST_MS,
   )
@@ -315,7 +315,7 @@ describe("Target page", () => {
           site: SITE,
           timeZone: "Europe/Amsterdam",
           settingsRevision: 5,
-          criteria: CRITERIA,
+          criteria: { kind: "moon_curves", criteria: EFFECTIVE },
           leadMinutes: (args.reminder as { leadMinutes: number }).leadMinutes,
           permission: { state: "not_determined" },
           appClosedDelivery: { available: false, reason: "no_installed_scheduler" },
@@ -327,15 +327,17 @@ describe("Target page", () => {
       renderTarget()
       await user.click(await screen.findByRole("button", { name: `${m.targets_enable_notifications()}…` }))
       const dialog = await screen.findByRole("dialog")
-      expect(await within(dialog).findByText(m.targets_permission_ask())).toBeInTheDocument()
-      expect(within(dialog).getByText(m.plan_reminders_while_open())).toBeInTheDocument()
+      expect(await within(dialog).findByText("Not asked yet")).toBeInTheDocument()
+      expect(within(dialog).getByText("Not sent")).toBeInTheDocument()
       await user.click(within(dialog).getByRole("button", { name: m.targets_enable_notifications() }))
       await waitFor(() => expect(lib.sent("planning_enable_reminders")).toHaveLength(1))
       expect(lib.sent("planning_enable_reminders")[0]?.args).toEqual({
-        reminder: { targetId: "t-m31", criteria: CRITERIA, leadMinutes: 720 },
+        reminder: { targetId: "t-m31", projectId: null, criteria: EFFECTIVE.values, leadMinutes: 720 },
         siteId: SITE.id,
         siteRevision: 2,
         settingsRevision: 5,
+        libraryRevision: 3,
+        overrideRevision: null,
         expectedRevision: null,
       })
     },
@@ -356,7 +358,7 @@ describe("Target page", () => {
           site: SITE,
           timeZone: "Europe/Amsterdam",
           settingsRevision: 5,
-          criteria: CRITERIA,
+          criteria: { kind: "moon_curves", criteria: EFFECTIVE },
           leadMinutes: (args.reminder as { leadMinutes: number }).leadMinutes,
           permission: { state: "granted" },
           appClosedDelivery: { available: false, reason: "no_installed_scheduler" },
@@ -379,7 +381,7 @@ describe("Target page", () => {
       expect(await within(dialog).findByText(m.plan_lead_days({ count: 7 }))).toBeInTheDocument()
       await user.click(within(dialog).getByRole("button", { name: m.targets_enable_notifications() }))
       await waitFor(() => expect(lib.sent("planning_enable_reminders")).toHaveLength(1))
-      expect(lib.sent("planning_enable_reminders")[0]?.args.reminder).toEqual({ targetId: "t-m31", criteria: CRITERIA, leadMinutes: 10_080 })
+      expect(lib.sent("planning_enable_reminders")[0]?.args.reminder).toEqual({ targetId: "t-m31", projectId: null, criteria: EFFECTIVE.values, leadMinutes: 10_080 })
     },
     TEST_MS,
   )
@@ -401,7 +403,46 @@ describe("Target page", () => {
       expect(await screen.findByText(m.targets_settings_not_opened())).toBeInTheDocument()
       await user.click(screen.getByRole("button", { name: m.verb_retry() }))
       await waitFor(() => expect(lib.sent("planning_enable_reminders")).toHaveLength(1))
-      expect(lib.sent("planning_enable_reminders")[0]?.args).toEqual({ reminder: { targetId: "t-m31", criteria: CRITERIA, leadMinutes: 720 }, siteId: SITE.id, siteRevision: 2, settingsRevision: 5, expectedRevision: 4 })
+      expect(lib.sent("planning_enable_reminders")[0]?.args).toEqual({ reminder: { targetId: "t-m31", projectId: null, criteria: EFFECTIVE.values, leadMinutes: 720 }, siteId: SITE.id, siteRevision: 2, settingsRevision: 5, libraryRevision: 3, overrideRevision: null, expectedRevision: 4 })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "opens the review on Retry of a legacy fixed-Moon subscription instead of enabling over the library's curves",
+    async () => {
+      const user = userEvent.setup()
+      const legacy = subscription({
+        state: "blocked",
+        blockReason: "permission_denied",
+        actions: ["settings", "retry"],
+        criteria: { kind: "fixed_moon", criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 60 } },
+      })
+      const lib = host({
+        targets_get: detail,
+        planning_reminder_status: () => status([legacy]),
+        planning_enable_reminders: () => legacy,
+        planning_review_reminders: (args) => ({
+          targetId: "t-m31",
+          designation: "M 31",
+          site: SITE,
+          timeZone: "Europe/Amsterdam",
+          settingsRevision: 5,
+          criteria: { kind: "moon_curves", criteria: EFFECTIVE },
+          leadMinutes: (args.reminder as { leadMinutes: number }).leadMinutes,
+          permission: { state: "denied" },
+          appClosedDelivery: { available: false, reason: "no_installed_scheduler" },
+          subscriptionRevision: 4,
+          upcoming: [],
+        }),
+      })
+      renderTarget()
+      expect(await screen.findByText(m.targets_notifications_blocked({ reason: m.plan_reason_notifications_denied() }))).toBeInTheDocument()
+      await user.click(await screen.findByRole("button", { name: `${m.verb_retry()}…` }))
+      const dialog = await screen.findByRole("dialog")
+      expect(await within(dialog).findByText(m.targets_permission_denied())).toBeInTheDocument()
+      expect(within(dialog).getByText(`OIII · ${m.tonight_avoidance({ separation: "110", width: "10" })}`)).toBeInTheDocument()
+      expect(lib.sent("planning_enable_reminders")).toEqual([])
     },
     TEST_MS,
   )
@@ -441,7 +482,7 @@ describe("Target page", () => {
           timeZone: "Europe/Amsterdam",
           firstNight: NIGHT,
           lastNight: "2026-11-04",
-          criteria: CRITERIA,
+          criteria: EFFECTIVE,
           windows: [WINDOW],
         }),
         planning_export_calendar: () => ({ saved: true, path: { encoding: "unix-bytes", payload: [], display: "/Users/me/M31-Backyard.ics" }, byteCount: 900, sha256: "ab", windowCount: 1 }),
@@ -452,7 +493,7 @@ describe("Target page", () => {
       expect(await within(dialog).findByText("M31-Backyard.ics")).toBeInTheDocument()
       await user.click(within(dialog).getByRole("button", { name: m.plan_export_calendar() }))
       await waitFor(() => expect(lib.sent("planning_export_calendar")).toHaveLength(1))
-      expect(lib.sent("planning_export_calendar")[0]?.args).toEqual({ selection: { query: WINDOWS.basis && { targetId: "t-m31", siteId: SITE.id, firstNight: NIGHT, nights: 7, criteria: CRITERIA, moonCurves: { kind: "none" } }, windowKeys: ["w-1"] }, snapshotDigest: "digest-a" })
+      expect(lib.sent("planning_export_calendar")[0]?.args).toEqual({ selection: { query: WINDOWS.basis && { targetId: "t-m31", siteId: SITE.id, firstNight: NIGHT, nights: 7, criteria: EFFECTIVE.values, projectId: null, moonCurves: { kind: "none" } }, windowKeys: ["w-1"] }, snapshotDigest: "digest-a" })
     },
     TEST_MS,
   )
@@ -550,7 +591,7 @@ describe("Target page", () => {
             site: { ...SITE, revision: reviews === 1 ? 2 : 3 },
             timeZone: "Europe/Amsterdam",
             settingsRevision: reviews === 1 ? 5 : 6,
-            criteria: CRITERIA,
+            criteria: { kind: "moon_curves", criteria: EFFECTIVE },
             leadMinutes: (args.reminder as { leadMinutes: number }).leadMinutes,
             permission: { state: "granted" },
             appClosedDelivery: { available: false, reason: "no_installed_scheduler" },
@@ -590,7 +631,7 @@ describe("Target page", () => {
         planning_compute_windows: () => WINDOWS,
         planning_review_calendar_export: () => {
           reviews += 1
-          return { snapshotDigest: reviews === 1 ? "digest-a" : "digest-b", suggestedFileName: "M31.ics", targetId: "t-m31", targetRevision: 1, designation: "M 31", site: SITE, timeZone: "Europe/Amsterdam", firstNight: NIGHT, lastNight: NIGHT, criteria: CRITERIA, windows: [WINDOW] }
+          return { snapshotDigest: reviews === 1 ? "digest-a" : "digest-b", suggestedFileName: "M31.ics", targetId: "t-m31", targetRevision: 1, designation: "M 31", site: SITE, timeZone: "Europe/Amsterdam", firstNight: NIGHT, lastNight: NIGHT, criteria: EFFECTIVE, windows: [WINDOW] }
         },
         planning_export_calendar: () => {
           exports += 1
@@ -792,11 +833,12 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
         "s-mix": [{ subjectId: "rig-esp", state: "suggested" }],
       }
       const FRAMES: Record<string, number> = { "s-ha": 6, "s-ha-2": 7, "s-mix": 9 }
+      const DUPLICATES: Record<string, { copies: number; bytes: number } | null> = { "s-ha": { copies: 2, bytes: 3_000_000 }, "s-ha-2": { copies: 1, bytes: 1_500_000 }, "s-mix": null }
       const withRig = (args: Record<string, unknown>) => {
         const read = librarySession(args) as ReturnType<typeof librarySession>
         const id = String(args.sessionId ?? args.id)
         const associations = (RIGS[id] ?? []).map((a) => ({ kind: "equipment", ...a }))
-        return { ...read, detail: { ...read.detail, summary: { ...read.detail.summary, captureCount: FRAMES[id] }, associations } }
+        return { ...read, detail: { ...read.detail, summary: { ...read.detail.summary, captureCount: FRAMES[id], duplicates: DUPLICATES[id] }, associations } }
       }
       const equipment = ["rig-red", "rig-esp"].map((id) => ({ id, name: id === "rig-red" ? "RedCat" : "Esprit", state: "confirmed" }))
       host({
@@ -811,10 +853,10 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       const table = await within(box).findByRole("table", { name: m.nav_sessions() })
       const rowOf = (date: string) => within(table).getByText(formatNight(date, true)).closest("tr") as HTMLElement
       const cells = (date: string) => within(rowOf(date)).getAllByRole("cell").map((c) => c.textContent)
-      await waitFor(() => expect(cells("2026-09-12")).toEqual(["Ha", "Backyard NAS", "–", "RedCat", "6"]))
-      expect(cells("2026-09-18")).toEqual(["Ha", "Backyard NAS", "–", "Esprit", "7"])
+      await waitFor(() => expect(cells("2026-09-12")).toEqual(["Ha", "Backyard NAS", "–", "RedCat", "6", "2 copies · 3.0 MB"]))
+      expect(cells("2026-09-18")).toEqual(["Ha", "Backyard NAS", "–", "Esprit", "7", "1 copy · 1.5 MB"])
       // A suggested rig is not a confirmed one: left unnamed. The offline copy names its location and last observation.
-      expect(cells("2026-09-20")).toEqual([`SII · ${m.status_offline()}`, "Cold-1", "13 Sep 2026, 08:00", "–", "9"])
+      expect(cells("2026-09-20")).toEqual([`SII · ${m.status_offline()}`, "Cold-1", "13 Sep 2026, 08:00", "–", "9", "–"])
       expect(within(table).getAllByRole("cell").filter((c) => c.textContent?.includes(m.status_offline()))).toHaveLength(1)
       expect(within(table).getAllByRole("row")).toHaveLength(4)
     },

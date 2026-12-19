@@ -79,6 +79,8 @@ fs_noreplace_windows = { path = "../fs/noreplace-windows" }
 fs_dir_handle_windows = { path = "../fs/dir-handle-windows" }
 # The Windows volume of a path is read by Win32 calls, not PowerShell.
 fs_volume_windows = { path = "../fs/volume-windows" }
+# Apply names the application holding a View file (PREP-FR-18).
+fs_holders_windows = { path = "../fs/holders-windows" }
 winreg = "0.56.0"
 
 [target.'cfg(unix)'.dependencies]

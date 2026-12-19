@@ -25,7 +25,7 @@ function inputs(): ProjectInputs_Serialize {
       revision: 1,
       lifecycle: "open",
       settings: { mode: "symlinks", keywords: null, profileId: null, parent: null },
-      groups: [{ id: G1, rigId: "r", name: "RedCat 51 / ASI2600MM", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
+      groups: [{ id: G1, rigId: "r", name: "RedCat 51 / ASI2600MM", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0, subjectIds: ["t"] }],
       sessions: [member(S1), member(S2)],
       captures: [
         { captureKey: "c1", sessionId: S1, copies: [], inclusion: { state: "included", basis: "default" }, qualityWhenAdded: "unknown" },
@@ -51,7 +51,7 @@ function preview(entries: ViewPlanEntry[]): ApplyPreview_Serialize {
 }
 
 const target = { captured: "2026-09-16T21:00:00Z", files: [], evaluation: { verdict: "unknown", criteria: [{ criterion: "optical_train", verdict: "unknown", lightValue: "RedCat", inputValue: null, lightSource: null, inputSource: null }], evidence: [] } }
-const flatPin: PinState_Serialize = { state: "suggested", target: { ...target, input: { form: "raw_set", sessionId: RAW, groupingRevision: 1 } } } as unknown as PinState_Serialize
+const flatPin: PinState_Serialize = { state: "suggested", target: { ...target, input: { form: "raw_set", sessionId: RAW, groupingRevision: 1 } }, cautions: [] } as unknown as PinState_Serialize
 const darkPin: PinState_Serialize = { state: "pinned", origin: "automatic", target: { ...target, input: { form: "master", masterId: "mst", revision: 2 }, evaluation: { verdict: "compatible", criteria: [], evidence: [] } } } as unknown as PinState_Serialize
 
 function admission(sessionId: string, over: Partial<Record<"dark" | "flat" | "bias", PinState_Serialize>> = {}): SessionAdmission_Serialize {

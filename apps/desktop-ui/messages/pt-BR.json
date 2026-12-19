@@ -858,12 +858,13 @@
   ],
   "home_column_needs": "Falta",
   "session_add_to_project": "Adicionar ao Projeto",
+  "session_reveal": "Mostrar",
   "session_target_changed": "O alvo desta sessão mudou. Confira o alvo e adicione de novo.",
   "session_label": "Sessão",
   "session_adds_subject": "Adiciona o objeto {name}, com as metas do Projeto",
   "session_adds_rig": "Adiciona o setup {name}",
   "session_add_to_project_title": "Adicionar {session} a {project}?",
-  "session_no_rig": "sem setup",
+  "session_no_rig": "Sem setup",
   "session_no_target": "Sem Alvo",
   "session_add_session": "Adicionar sessão",
   "session_added_to_project": "{session} adicionada a {project}",
@@ -981,6 +982,23 @@
   "sessions_group": "Agrupar",
   "sessions_group_none": "Sem agrupamento",
   "sessions_group_night": "Por noite",
+  "sessions_group_rig": "Por setup",
+  "sessions_group_rig_count": [
+    {
+      "declarations": [
+        "input count",
+        "input rig",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{rig} · {count} sessão",
+        "countPlural=*": "{rig} · {count} sessões"
+      }
+    }
+  ],
   "sessions_group_night_count": [
     {
       "declarations": [
@@ -1003,6 +1021,7 @@
   "frame_suggest_title": "Tipos de frame",
   "frame_suggest_action": "Sugerir tipos de frame",
   "frame_suggest_imagetyp": "IMAGETYP",
+  "frame_suggest_recorded": "Registado",
   "frame_suggest_confidence": "Confiança",
   "frame_suggest_confidence_low": "Baixa",
   "frame_suggest_confidence_medium": "Média",
@@ -1010,6 +1029,10 @@
   "frame_suggest_reason": "Medido",
   "frame_suggest_disagrees": "Diverge",
   "frame_suggest_master": "Master ou processado",
+  "frame_suggest_accept": "Aceitar",
+  "frame_suggest_accept_type": "Aceitar {type}",
+  "frame_suggest_accept_preselected": "Aceitar pré-selecionados",
+  "frame_suggest_decline": "Recusar",
   "session_typed_at_import": "Tipo definido na importação",
   "session_filter": "Filtro",
   "session_camera": "Câmera",
@@ -1826,6 +1849,8 @@
   ],
   "plan_show_all": "Mostrar tudo",
   "plan_dark": "Escuro",
+  "plan_criteria": "Critérios",
+  "plan_criteria_reset": "Usar padrão da biblioteca",
   "plan_dark_none": "nenhum",
   "targets_browse_catalogues": "Explorar catálogos",
   "tonight_night": "Noite",
@@ -2061,6 +2086,26 @@
   "activity_reminder_sending": "Enviando",
   "activity_reminder_submitted": "Enviado ao sistema",
   "activity_transfer": "Transferência",
+  "activity_regroup": "Reagrupamento",
+  "activity_regroup_move": "{from} → {to} · {count} ({frames})",
+  "activity_regroup_detail": [
+    {
+      "declarations": [
+        "input count",
+        "input moved",
+        "input from",
+        "input to",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{moved} quadro movido · {from} → {to} sessões",
+        "countPlural=*": "{moved} quadros movidos · {from} → {to} sessões"
+      }
+    }
+  ],
   "storage_sha256": "SHA-256",
   "storage_scan_again": "Varrer de novo",
   "storage_scan": "Procurar duplicatas",
@@ -2172,6 +2217,12 @@
   "calibration_filter_label": "Filtrar masters",
   "calibration_filter_placeholder": "Filtrar",
   "calibration_no_masters": "Nenhum master",
+  "calibration_assign_to_session": "Atribuir à sessão",
+  "calibration_assign": "Atribuir",
+  "calibration_unassign": "Remover",
+  "calibration_current": "Atual",
+  "calibration_none_assigned": "Nenhum",
+  "calibration_column_kind": "Tipo",
   "targets_browse_named": "Explorar {catalogues}",
   "targets_band_ok_tonight": "{band} ok esta noite",
   "targets_sorted_by": "ordenado por {sort}",
@@ -2323,6 +2374,7 @@
   "location_folder_unchanged": "Pasta não alterada",
   "location_remap_saved": "Remapeamento salvo",
   "location_rescan": "Reescanear",
+  "location_verify_content": "Verificar conteúdo",
   "location_choose_again": "Escolher de novo",
   "settings_locate_named": "Localizar {name}",
   "location_choose_folder_for": "Escolher pasta para {name}",
@@ -2693,6 +2745,7 @@
   "location_unread_folders_since": "Pastas que nenhuma varredura leu desde que falharam",
   "location_scan_history_capped": "Resultados de varreduras mais antigas não verificados: só as {n} varreduras mais recentes foram lidas, então uma pasta que falhou antes pode não aparecer aqui. Um Reescanear concluído verifica todas as pastas.",
   "location_scan_status_running": "Escaneando {name}: {found} encontrados, {read} lidos",
+  "location_scan_status_hashing": "Escaneando {name}: {found} encontrados, {read} lidos, {hashed} de {total} verificados",
   "location_scan_status_completed": "{name}: varredura concluída",
   "location_scan_status_partial": [
     {
@@ -2785,6 +2838,10 @@
   "site_add_as_site": "Adicionar como local",
   "settings_default_named": "Padrão: {name}",
   "settings_reminders_reconfirm": "Confirmar de novo",
+  "settings_reminders_subs_on": "Assinaturas ligadas",
+  "settings_reminders_subs_off": "Assinaturas desligadas",
+  "settings_reminders_subs_blocked": "Assinaturas bloqueadas",
+  "settings_reminders_subs_reconfirm": "Assinaturas para confirmar de novo",
   "site_clear_planning": "Limpar o local de planejamento",
   "site_remove_confirm": "Remover local",
   "site_make_default_title": "Tornar {name} o padrão?",
@@ -2982,6 +3039,7 @@
     }
   ],
   "review_mark_announcement": "{mark}: {what}. Escopo da biblioteca.",
+  "review_mark_undo_notice": "{what} marcado como {mark}.",
   "review_name": "Nome",
   "review_name_file": "Nome do arquivo",
   "review_name_filter_night": "Filtro, noite",
@@ -5056,7 +5114,7 @@
   "plan_download_ics": "Baixar .ics",
   "plan_reminder_badge": "Lembrete",
   "plan_reason_lead_out_of_range": "a antecedência deve passar de 30 minutos e ter no máximo 7 dias",
-  "plan_reminders_while_open": "Os lembretes só funcionam enquanto o PlateVault está aberto",
+  "plan_reminders_while_open": "Não enviados",
   "plan_reminder_notice_hours": "Janela de {name} em {hours} h",
   "plan_reminder_missed_closed": "Perdido enquanto o PlateVault estava fechado: {name}",
   "plan_reminder_missed_suspended": "Perdido enquanto o PlateVault estava suspenso: {name}",
@@ -6632,24 +6690,28 @@
     }
   ],
   "session_open_pending": "Abrir alterações pendentes",
-  "duplicates_badge": [
+  "sessions_empty_duplicates": "Nenhuma sessão tem cópias duplicadas",
+  "sessions_column_duplicates": "Duplicatas",
+  "sessions_duplicates_cell": [
     {
       "declarations": [
         "input count",
+        "input size",
         "local countPlural = count: plural"
       ],
       "selectors": [
-        "count",
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "{count} cópias duplicadas",
-        "count=*, countPlural=one": "{count} cópia duplicada",
-        "count=*, countPlural=*": "{count} cópias duplicadas"
+        "countPlural=one": "{count} cópia · {size}",
+        "countPlural=*": "{count} cópias · {size}"
       }
     }
   ],
-  "sessions_empty_duplicates": "Nenhuma sessão tem cópias duplicadas",
+  "duplicates_review_page": "Revisão de duplicatas",
+  "duplicates_column_location": "Local",
+  "duplicates_column_path": "Caminho",
+  "duplicates_column_size": "Tamanho",
   "sessions_confirm_suggestions": "Confirmar sugestões",
   "sessions_confirm_calibration_title": [
     {
@@ -7243,8 +7305,51 @@
   "calibration_choices_lights_night": "Noite das lights",
   "calibration_choices_apart": "Diferença",
   "calibration_choices_rotation_delta": "Diferença de rotação",
+  "calibration_choices_cautions": "Por que só sugerido",
+  "calibration_caution_unknown": "Nenhum dos lados confirma: {checks}",
+  "calibration_caution_outside_days": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "Fora da janela de {count} dias",
+        "count=*, countPlural=one": "Fora da janela de {count} dia",
+        "count=*, countPlural=*": "Fora da janela de {count} dias"
+      }
+    }
+  ],
+  "calibration_caution_outside_nights": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "Fora da janela de {count} noites",
+        "count=*, countPlural=one": "Fora da janela de {count} noite",
+        "count=*, countPlural=*": "Fora da janela de {count} noites"
+      }
+    }
+  ],
+  "calibration_caution_age_unknown": "Data de captura desconhecida",
+  "calibration_caution_rotation": "A rotação difere em {degrees}°",
+  "calibration_caution_unavailable": "Um arquivo não pode ser lido agora",
+  "calibration_caution_tie": "Outra fonte tem a mesma classificação",
+  "calibration_better_match": "Há uma correspondência melhor",
   "calibration_choices_no_match": "Nenhuma correspondência encontrada ainda",
   "calibration_choices_offer_suggested": "{source} (precisa de confirmação)",
+  "calibration_choices_review_title": "Fixar {source} para {kind}?",
+  "calibration_choices_review_changed": "Os avisos mudaram enquanto isto estava aberto. Confira-os e confirme de novo.",
   "calibration_choices_evidence_of": "Evidências de {name}",
   "calibration_choices_none_suggested": "Nenhuma sugestão",
   "calibration_choices_set_no_action": "Sem calibração",
@@ -7822,6 +7927,7 @@
   "action_failure_correction_format_unpatchable": "Correções só podem ser gravadas em arquivos FITS ou XISF.",
   "action_failure_session_not_ready": "Uma sessão deste Projeto não está Pronta, então a aplicação aguarda.",
   "action_failure_input_write_risk": "Não há prova de que as entradas são somente leitura, então Links simbólicos foi recusado. Use Cópias.",
+  "action_failure_own_copy": "Já existe uma cópia do PlateVault aí. Mova-a para a Lixeira e adote de novo.",
   "action_failure_unknown": "O PlateVault não conseguiu concluir. Tente de novo.",
   "action_failure_unreachable": "O PlateVault não conseguiu acessar a biblioteca. Tente de novo.",
   "action_undo_unconfirmed": "O Desfazer não foi confirmado. A página agora mostra o estado atual.",
@@ -8091,6 +8197,8 @@
   "import_camera_none": "Nenhuma câmera {model}",
   "import_camera_needed_title": "Câmera necessária",
   "import_leave_out": "Deixar de fora",
+  "import_left_out_notice": "{name} deixado de fora da importação.",
+  "import_taken_back_notice": "{name} incluído de novo na importação.",
   "import_interrupted": "Importação interrompida",
   "import_failed_verification": "Falha na verificação",
   "import_sources_trashed": "Origens na Lixeira",
@@ -8141,6 +8249,8 @@
   "apply_blocker_original_offline": "Original offline: {path}",
   "apply_blocker_original_changed": "Original alterado: {path}",
   "apply_blocker_original_unreadable": "Original ilegível: {path}",
+  "apply_blocker_original_trashed": "{path} está na Lixeira",
+  "apply_blocker_original_retired": "{path} foi retirado",
   "apply_blocker_folder_clash": "{name} e {other} usariam a mesma pasta: renomeie um",
   "apply_blocker_group_folder_name": "O grupo {name} não pode ser usado como nome de pasta",
   "apply_blocker_filter_folder_name": "O filtro {name} não pode ser usado como nome de pasta",
@@ -8582,15 +8692,15 @@
   "targets_no_open_goals": "Nenhum Projeto aberto tem meta para este Alvo",
   "targets_permission_granted": "Permitidas",
   "targets_permission_denied": "Não permitidas",
-  "targets_permission_ask": "O PlateVault pergunta quando você as ativar",
-  "targets_permission_unavailable": "Notificações não estão disponíveis neste sistema",
+  "targets_permission_ask": "Ainda não perguntado",
+  "targets_permission_unavailable": "Indisponível",
   "targets_enable_notifications": "Ativar notificações",
   "targets_enable_notifications_title": "Avisar sobre as janelas deste Alvo",
   "targets_reminders_need_default_site": "Os lembretes usam o local padrão. Defina um em Configurações primeiro.",
   "targets_review_failed": "Não foi possível ler a revisão",
   "targets_permission": "Permissão",
   "targets_app_closed": "Com o PlateVault fechado",
-  "targets_app_closed_yes": "Os lembretes continuam chegando",
+  "targets_app_closed_yes": "Enviados",
   "targets_disable_notifications": "Desativar notificações",
   "targets_notifications_on": "Notificações ativadas: {summary}",
   "targets_notifications_reconfirm": "Confirme as notificações de novo: {summary}",
@@ -8853,6 +8963,41 @@
   "projects_wrap_up_archive_and_close": "Arquivar e fechar",
   "projects_wrap_up_step_done": "Etapa {step}: concluída. Use Reabrir etapa para executá-la de novo.",
   "projects_wrap_up_step_skipped": "Etapa {step}: pulada. Use Reabrir etapa para executá-la.",
+  "settings_updates": "Atualização de software",
+  "updates_automatic": "Verificar atualizações automaticamente",
+  "updates_candidates": "Incluir versões candidatas",
+  "updates_status_label": "Situação",
+  "updates_not_checked": "O PlateVault ainda não verificou se há atualizações.",
+  "updates_checking": "Verificando atualizações",
+  "updates_up_to_date": "Você está usando a versão mais recente.",
+  "updates_check_failed": "Não foi possível verificar atualizações: {message}",
+  "updates_available": "A atualização {version} está disponível.",
+  "updates_downloading": "Baixando a atualização {version}",
+  "updates_download_failed": "Não foi possível baixar a atualização: {message}",
+  "updates_installing": "Instalando a atualização {version}",
+  "updates_install_failed": "Não foi possível instalar a atualização: {message}",
+  "updates_queued": "A atualização {version} será instalada quando você sair do PlateVault.",
+  "updates_notes": "Notas da versão",
+  "updates_check_action": "Verificar atualizações",
+  "updates_install_now_action": "Instalar agora",
+  "updates_install_on_quit_action": "Instalar ao sair",
+  "updates_later_action": "Mais tarde",
+  "updates_restart_title": "Instalar a atualização {version} e reiniciar?",
+  "updates_restart_summary": "O PlateVault fecha, instala a atualização e abre a nova versão.",
+  "updates_restart_confirm_action": "Instalar e reiniciar",
+  "updates_unavailable": "Atualizações não estão disponíveis nesta build.",
+  "update_error_unknown": "nenhum motivo foi informado.",
+  "update_error_network": "a conexão com o servidor de atualizações falhou.",
+  "update_error_manifest": "as informações de atualização no servidor são inválidas.",
+  "update_error_signature": "a assinatura não foi confirmada, então a atualização não foi usada.",
+  "update_error_identity": "ela não foi assinada pelo mesmo desenvolvedor desta cópia do PlateVault.",
+  "update_error_app_replaced": "o aplicativo PlateVault foi movido ou substituído depois de ser aberto. Reinicie o PlateVault e tente novamente.",
+  "update_error_app_replaced_kept": "o aplicativo PlateVault foi movido ou substituído depois de ser aberto. O que estava no lugar dele está salvo em {path}. Reinicie o PlateVault e tente novamente.",
+  "update_error_permission": "a permissão para instalá-la não foi concedida.",
+  "update_error_install": "o instalador parou com um erro.",
+  "update_error_file_system": "não foi possível gravar ou ler os arquivos da atualização.",
+  "update_error_unsupported": "esta cópia do PlateVault não consegue se atualizar.",
+  "update_error_previous_app_not_restored": "não foi possível restaurar a versão anterior. Ela está salva em {path}.",
   "view_apply_phase_reserved": "Reservado",
   "view_apply_phase_sources_verified": "Origens verificadas",
   "view_apply_phase_building": "Montando a nova View",

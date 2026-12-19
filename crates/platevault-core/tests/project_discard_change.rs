@@ -157,7 +157,7 @@ async fn a_removed_group_comes_back_alone() {
         .unwrap();
     let change = find(&world, |change| matches!(change, PendingChange::GroupRemoved { .. })).await;
     let after = discard_ok(&world, &change).await;
-    assert_eq!(after.groups, applied.groups);
+    assert_eq!(after.groups, emptied(&applied.groups));
     assert!(after.sessions.is_empty(), "the sessions' removals stay pending");
 }
 
@@ -243,31 +243,37 @@ async fn restored_a_and_added_to_b() -> (World, Uuid, Session, ProjectDesired) {
     (world, a, oiii, applied)
 }
 
+/// The groups as a restored group reads: the sessions it held are removed,
+/// so it holds no subject (its subjects read from its members).
+fn emptied(groups: &[ProjectGroup]) -> Vec<ProjectGroup> {
+    groups.iter().map(|group| ProjectGroup { subject_ids: Vec::new(), ..group.clone() }).collect()
+}
+
 fn is_added(change: &PendingChange, session: Uuid) -> bool {
     matches!(change, PendingChange::SessionAdded { session_id, .. } if *session_id == session)
 }
 
 #[tokio::test]
 async fn discarding_an_addition_keeps_a_group_restored_before_it() {
-    let (world, a, oiii, applied) = restored_a_and_added_to_b().await;
+    let (world, a, oiii, applied) = Box::pin(restored_a_and_added_to_b()).await;
     let removed = find(&world, |change| matches!(change, PendingChange::GroupRemoved { .. })).await;
     discard_ok(&world, &removed).await;
     let before = pending(&world).await;
     let added = find(&world, |change| is_added(change, oiii.id)).await;
     let after = discard_ok(&world, &added).await;
-    assert_eq!(after.groups.iter().find(|held| held.id == a), Some(&applied.groups[0]));
+    assert_eq!(after.groups.iter().find(|held| held.id == a), Some(&emptied(&applied.groups)[0]));
     let left: Vec<_> = before.into_iter().filter(|change| change != &added).collect();
     assert_eq!(pending(&world).await, left, "only the addition went");
 }
 
 #[tokio::test]
 async fn discarding_an_addition_then_a_group_removal_restores_the_group() {
-    let (world, a, oiii, applied) = restored_a_and_added_to_b().await;
+    let (world, a, oiii, applied) = Box::pin(restored_a_and_added_to_b()).await;
     let added = find(&world, |change| is_added(change, oiii.id)).await;
     discard_ok(&world, &added).await;
     let removed = find(&world, |change| matches!(change, PendingChange::GroupRemoved { .. })).await;
     let after = discard_ok(&world, &removed).await;
-    assert_eq!(after.groups.iter().find(|held| held.id == a), Some(&applied.groups[0]));
+    assert_eq!(after.groups.iter().find(|held| held.id == a), Some(&emptied(&applied.groups)[0]));
     assert!(after.sessions.is_empty(), "the session's removal stays pending");
 }
 

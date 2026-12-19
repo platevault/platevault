@@ -645,7 +645,11 @@ async fn a_drifted_pin_blocks_apply_until_its_bytes_return_or_it_is_reassigned()
         .unwrap()
         .calibration
         .generation;
-    world.library.reassign_calibration(session, InputKind::Flat, input, generation).await.unwrap();
+    world
+        .library
+        .reassign_calibration(session, InputKind::Flat, input, generation, None)
+        .await
+        .unwrap();
     let reassigned = world.preview().await;
     assert!(
         !reassigned.blockers.iter().any(|blocker| matches!(blocker, ApplyBlocker::PinDrift { .. })),
@@ -2542,6 +2546,21 @@ impl ApplyControl for ReadOnlyAtSwap {
     }
 }
 
+/// Makes one original unreadable once Apply has reserved the Project, past
+/// the checks, so the snapshot meets a file the sheet found readable.
+#[cfg(unix)]
+struct UnreadableAtStart(PathBuf);
+
+#[cfg(unix)]
+impl ApplyControl for UnreadableAtStart {
+    fn interrupted(&self, phase: ApplyPhase) -> bool {
+        if phase == ApplyPhase::Reserved {
+            set_mode(&self.0, 0o000);
+        }
+        false
+    }
+}
+
 /// CT3: an original that can't be read when Apply snapshots it is a named
 /// failure, and a swap the OS refuses ends Failed; each reports its stop
 /// code, and neither the report's failures nor anything else in it carry
@@ -2561,8 +2580,11 @@ async fn an_apply_the_os_refuses_reports_no_os_text() {
     let original = world.light(HA[0]);
     let preview = world.preview().await;
     assert!(preview.blockers.is_empty(), "{:#?}", preview.blockers);
-    set_mode(&original, 0o000);
-    let unread = world.library.apply(&World::request(&preview), &Unattended).await.unwrap();
+    let unread = world
+        .library
+        .apply(&World::request(&preview), &UnreadableAtStart(original.clone()))
+        .await
+        .unwrap();
     set_mode(&original, 0o644);
     assert_eq!(unread.outcome, Some(ApplyOutcome::Failed), "{unread:#?}");
     assert!(!unread.failures.is_empty(), "{unread:#?}");
@@ -2801,7 +2823,10 @@ async fn switching_a_session_from_its_master_flat_to_raw_flats_places_the_raw_fl
                 .unwrap()
                 .calibration
                 .generation;
-            world.library.reassign_calibration(session, InputKind::Flat, input, generation).await
+            world
+                .library
+                .reassign_calibration(session, InputKind::Flat, input, generation, None)
+                .await
         }
     };
     reassign(InputRef::Master { master_id: master.id, revision: master.revision }).await.unwrap();

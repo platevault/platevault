@@ -11,7 +11,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 GATES=scripts/ci/check-gates.sh
 fail=0
 
-INTEGRATION_JOBS="rust-guards clippy release-check rust-tests rust-selection rust-doctests catalog-xvfb mcp-bridge generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests"
+INTEGRATION_JOBS="rust-guards clippy release-check rust-tests rust-selection rust-doctests catalog-xvfb mcp-bridge perf-gate generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests"
 UI_JOBS="ui-e2e ui-e2e-desktop-ui release-scripts"
 UI_IDLE="ui-e2e=skipped ui-e2e-desktop-ui=skipped release-scripts=skipped"
 
@@ -25,18 +25,20 @@ needs_json() {
     for pair in $overrides; do
       printf '%s\t%s\n' "${pair%%=*}" "${pair#*=}"
     done
-  } | jq -Rn '[inputs | split("\t") | {key: .[0], value: {result: .[1]}}] | from_entries'
+  } | jq -Rn '[inputs | split("\t") | {key: .[0], value: (if .[1] == "__nokey__" then {} else {result: .[1]} end)}] | from_entries'
 }
 
-# case_ NAME EXPECT(pass|fail) GATE LANES JOBS DEFAULT OVERRIDES [DRAFT] [ALL_FILES]
-# LANES is "rust frontend scripts spec_contracts" as true/false words.
+# case_ NAME EXPECT(pass|fail) GATE LANES JOBS DEFAULT OVERRIDES [DRAFT] [ALL_FILES] [EVENT] [QUEUE_COVERED]
+# LANES is "rust frontend scripts spec_contracts" as true/false (or any other word,
+# to model a missing output). EVENT defaults to merge_group. A job result of
+# __nokey__ drops the result field of that job in NEEDS.
 case_() {
   local name="$1" expect="$2" gate="$3" lanes="$4" jobs="$5" default="$6" overrides="$7"
-  local draft="${8:-false}" all_files="${9:-}"
+  local draft="${8:-false}" all_files="${9:-}" event="${10-merge_group}" queue_covered="${11-}"
   local needs rust frontend scripts spec rc=0 out
   read -r rust frontend scripts spec <<<"$lanes"
   needs=$(needs_json "$jobs" "$default" "$overrides")
-  out=$(GATE="$gate" NEEDS="$needs" DRAFT="$draft" RUST="$rust" FRONTEND="$frontend" \
+  out=$(GATE="$gate" NEEDS="$needs" DRAFT="$draft" RUST="$rust" FRONTEND="$frontend" EVENT="$event" QUEUE_COVERED="$queue_covered" \
     SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" ALL_FILES="$all_files" bash "$GATES" 2>&1) || rc=$?
   if { [ "$expect" = pass ] && [ "$rc" -ne 0 ]; } || { [ "$expect" = fail ] && [ "$rc" -eq 0 ]; }; then
     echo "FAIL: $name (expected $expect, exit $rc)"
@@ -48,10 +50,10 @@ case_() {
 }
 
 # Jobs the integration gate sees as skipped when nothing is active.
-IDLE="rust-guards=skipped clippy=skipped release-check=skipped rust-tests=skipped rust-selection=skipped rust-doctests=skipped catalog-xvfb=skipped mcp-bridge=skipped generated-drift=skipped contracts-drift=skipped frontend-lint=skipped frontend-typecheck=skipped frontend-tests=skipped frontend-workspace-tests=skipped"
+IDLE="rust-guards=skipped clippy=skipped release-check=skipped rust-tests=skipped rust-selection=skipped rust-doctests=skipped catalog-xvfb=skipped mcp-bridge=skipped perf-gate=skipped generated-drift=skipped contracts-drift=skipped frontend-lint=skipped frontend-typecheck=skipped frontend-tests=skipped frontend-workspace-tests=skipped"
 # With the Rust lane active, only the no-Rust drift job is idle, and so on.
 RUST_ONLY_IDLE="contracts-drift=skipped frontend-lint=skipped frontend-typecheck=skipped frontend-tests=skipped frontend-workspace-tests=skipped"
-FRONTEND_ONLY_IDLE="rust-guards=skipped clippy=skipped release-check=skipped rust-tests=skipped rust-selection=skipped rust-doctests=skipped catalog-xvfb=skipped mcp-bridge=skipped generated-drift=skipped"
+FRONTEND_ONLY_IDLE="rust-guards=skipped clippy=skipped release-check=skipped rust-tests=skipped rust-selection=skipped rust-doctests=skipped catalog-xvfb=skipped mcp-bridge=skipped perf-gate=skipped generated-drift=skipped"
 
 # --- integration ---
 case_ "integration: every lane active, all succeeded" pass integration "true true true false" "$INTEGRATION_JOBS" success "contracts-drift=skipped"
@@ -66,7 +68,7 @@ case_ "integration: Rust lane only, the rest idle" pass integration "true false 
 case_ "integration: frontend only, contracts-drift ran, Rust jobs idle" pass integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE"
 case_ "integration: frontend only, contracts-drift skipped" fail integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE contracts-drift=skipped"
 case_ "integration: frontend only, a frontend shard job skipped" fail integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-tests=skipped"
-case_ "integration: spec contracts only, contracts-drift ran" pass integration "false false false true" "$INTEGRATION_JOBS" success "rust-guards=skipped clippy=skipped release-check=skipped rust-tests=skipped rust-selection=skipped rust-doctests=skipped catalog-xvfb=skipped mcp-bridge=skipped generated-drift=skipped frontend-lint=skipped frontend-typecheck=skipped frontend-tests=skipped frontend-workspace-tests=skipped"
+case_ "integration: spec contracts only, contracts-drift ran" pass integration "false false false true" "$INTEGRATION_JOBS" success "rust-guards=skipped clippy=skipped release-check=skipped rust-tests=skipped rust-selection=skipped rust-doctests=skipped catalog-xvfb=skipped mcp-bridge=skipped perf-gate=skipped generated-drift=skipped frontend-lint=skipped frontend-typecheck=skipped frontend-tests=skipped frontend-workspace-tests=skipped"
 case_ "integration: scripts only, rust-guards ran" pass integration "false false true false" "$INTEGRATION_JOBS" success "$IDLE rust-guards=success"
 case_ "integration: scripts only, rust-guards skipped" fail integration "false false true false" "$INTEGRATION_JOBS" success "$IDLE"
 case_ "integration: a job outside its lane that ran and passed" pass integration "false false false false" "$INTEGRATION_JOBS" success "$IDLE clippy=success"
@@ -76,6 +78,18 @@ case_ "integration: change detection failed" fail integration "" "$INTEGRATION_J
 case_ "integration: change detection cancelled" fail integration "true true true false" "$INTEGRATION_JOBS" success "changes=cancelled"
 case_ "integration: a gate job missing from needs" fail integration "false false false false" "${INTEGRATION_JOBS/clippy /}" success "${IDLE/clippy=skipped /}"
 case_ "integration: a job the table does not know" fail integration "false false false false" "$INTEGRATION_JOBS brand-new-job" success "$IDLE"
+# Pull request: heavy jobs idle by design, the fast gates still have to pass.
+PR_RUST_IDLE="$RUST_ONLY_IDLE rust-tests=skipped rust-selection=skipped rust-doctests=skipped catalog-xvfb=skipped mcp-bridge=skipped perf-gate=skipped release-check=skipped"
+PR_FRONTEND_IDLE="$FRONTEND_ONLY_IDLE frontend-tests=skipped frontend-workspace-tests=skipped"
+case_ "integration: PR, Rust lane, heavy jobs skipped" pass integration "true false false false" "$INTEGRATION_JOBS" success "$PR_RUST_IDLE" false "" pull_request
+case_ "integration: PR, Rust lane, clippy skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$PR_RUST_IDLE clippy=skipped" false "" pull_request
+case_ "integration: PR, Rust lane, rust-guards skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$PR_RUST_IDLE rust-guards=skipped" false "" pull_request
+case_ "integration: PR, generated-drift skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$PR_RUST_IDLE generated-drift=skipped" false "" pull_request
+case_ "integration: PR, a skipped heavy job that should have run was cancelled" fail integration "true false false false" "$INTEGRATION_JOBS" success "$PR_RUST_IDLE rust-tests=cancelled" false "" pull_request
+case_ "integration: PR, frontend lane, vitest skipped" pass integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE" false "" pull_request
+case_ "integration: PR, frontend lane, frontend-lint skipped" fail integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE frontend-lint=skipped" false "" pull_request
+case_ "integration: queue (heavy), Rust tests skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE rust-tests=skipped" false "" merge_group
+case_ "integration: EVENT unset fails closed" fail integration "true false false false" "$INTEGRATION_JOBS" success "$PR_RUST_IDLE" false "" ""
 
 # --- ui-e2e-gate ---
 case_ "ui: frontend active, both Playwright jobs succeeded" pass ui "false true false false" "$UI_JOBS" success "release-scripts=skipped"
@@ -94,33 +108,405 @@ case_ "ui: release-scripts not needed and failed" fail ui "false false false fal
 case_ "ui: installer workflow in mixed case, release-scripts skipped" fail ui "false false false false" "$UI_JOBS" success "$UI_IDLE" false "a.md,.github/workflows/BUILD-INSTALLERS.yml"
 case_ "ui: signed-build-check in mixed case, release-scripts skipped" fail ui "false false false false" "$UI_JOBS" success "$UI_IDLE" false ".GitHub/Workflows/Signed-Build-Check.yml"
 case_ "ui: installer workflow in mixed case, release-scripts succeeded" pass ui "false false false false" "$UI_JOBS" success "${UI_IDLE/release-scripts=skipped/release-scripts=success}" false "a.md,.github/workflows/BUILD-INSTALLERS.yml"
+case_ "ui: PR, frontend lane, both Playwright jobs skipped" pass ui "false true false false" "$UI_JOBS" success "$UI_IDLE" false "" pull_request
+case_ "ui: queue, frontend lane, Playwright jobs skipped" fail ui "false true false false" "$UI_JOBS" success "$UI_IDLE" false "" merge_group
+case_ "ui: PR, scripts lane, release-scripts skipped" fail ui "false false true false" "$UI_JOBS" success "$UI_IDLE" false "" pull_request
+
+# --- fail-closed cases that the lane outputs alone cannot express ---
+# perf-gate was in no required aggregate before; a skipped one fails a Rust queue run.
+case_ "integration: queue, Rust lane, only perf-gate skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE perf-gate=skipped"
+case_ "integration: queue, Rust lane, perf-gate failed" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE perf-gate=failure"
+case_ "integration: queue, Rust lane, perf-gate succeeded" pass integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE"
+case_ "integration: perf-gate left out of needs" fail integration "true false false false" "${INTEGRATION_JOBS/perf-gate /}" success "$RUST_ONLY_IDLE"
+# A missing lane decision must not read as an idle lane (review of 1190c2f1c).
+for event in pull_request merge_group push; do
+  for lane in rust frontend scripts spec; do
+    lanes=(false false false false)
+    case "$lane" in rust) i=0 ;; frontend) i=1 ;; scripts) i=2 ;; spec) i=3 ;; esac
+    lanes[$i]=""
+    case_ "integration: $event, $lane output empty, every job skipped" fail integration "${lanes[*]}" "$INTEGRATION_JOBS" success "$IDLE" false "a.rs" "$event"
+    case_ "ui: $event, $lane output empty, every job skipped" fail ui "${lanes[*]}" "$UI_JOBS" success "$UI_IDLE" false "a.rs" "$event"
+  done
+done
+case_ "integration: merge_group, Rust output garbage" fail integration "yes false false false" "$INTEGRATION_JOBS" success "$IDLE" false "a.rs" merge_group
+for event in "" workflow_dispatch schedule; do
+  case_ "integration: event '$event' is refused" fail integration "false false false false" "$INTEGRATION_JOBS" success "$IDLE" false "" "$event"
+  case_ "ui: event '$event' is refused" fail ui "false false false false" "$UI_JOBS" success "$UI_IDLE" false "" "$event"
+done
+
+# --- a push whose exact SHA already passed in the merge queue ---
+# The three jobs that seed no cache may be skipped; everything else stays needed.
+case_ "covered push: workspace tests skipped" pass integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-workspace-tests=skipped" false "" push true
+case_ "covered push: workspace tests succeeded anyway" pass integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE" false "" push true
+case_ "covered push: workspace tests failed" fail integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-workspace-tests=failure" false "" push true
+case_ "covered push: workspace tests cancelled" fail integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-workspace-tests=cancelled" false "" push true
+case_ "covered push: vitest shards still needed" fail integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-tests=skipped" false "" push true
+case_ "covered push: Rust tests still needed" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE rust-tests=skipped" false "" push true
+case_ "covered push: ui-e2e skipped" pass ui "false true false false" "$UI_JOBS" success "ui-e2e=skipped ui-e2e-desktop-ui=skipped release-scripts=skipped" false "" push true
+case_ "covered push: ui-e2e failed" fail ui "false true false false" "$UI_JOBS" success "ui-e2e=failure ui-e2e-desktop-ui=skipped release-scripts=skipped" false "" push true
+case_ "covered push: ui-e2e missing result" fail ui "false true false false" "$UI_JOBS" success "ui-e2e=__nokey__ ui-e2e-desktop-ui=skipped release-scripts=skipped" false "" push true
+case_ "uncovered push: ui-e2e skipped" fail ui "false true false false" "$UI_JOBS" success "ui-e2e=skipped ui-e2e-desktop-ui=skipped release-scripts=skipped" false "" push false
+case_ "push, QUEUE_COVERED unset: ui-e2e skipped" fail ui "false true false false" "$UI_JOBS" success "ui-e2e=skipped ui-e2e-desktop-ui=skipped release-scripts=skipped" false "" push ""
+case_ "merge_group: QUEUE_COVERED true is refused" fail ui "false true false false" "$UI_JOBS" success "ui-e2e=skipped ui-e2e-desktop-ui=skipped release-scripts=skipped" false "" merge_group true
+case_ "pull_request: QUEUE_COVERED true is refused" fail integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE" false "" pull_request true
+case_ "push: QUEUE_COVERED garbage is refused" fail ui "false true false false" "$UI_JOBS" success "ui-e2e=skipped ui-e2e-desktop-ui=skipped release-scripts=skipped" false "" push yes
+
+# --- matrix: event x lane x heavy job x result ---
+# For every event, every heavy job takes each of success, skipped, failure,
+# cancelled, empty and a result field missing, with every other job at its
+# correct result. The expected verdict is computed here from the event and the
+# lane, not from check-gates.sh: a heavy job is required to succeed exactly when
+# its lane is active on merge_group or push. On a pull request it may be skipped,
+# but never failed, cancelled, empty or missing.
+RUST_HEAVY="release-check rust-tests rust-selection rust-doctests catalog-xvfb mcp-bridge perf-gate"
+FRONTEND_HEAVY_INTEGRATION="frontend-tests frontend-workspace-tests"
+FRONTEND_HEAVY_UI="ui-e2e ui-e2e-desktop-ui"
+# Correct results for a lane combination on the given event: heavy jobs succeed
+# only on merge_group and push, the fast jobs follow their lane.
+baseline() { # gate event rust frontend -> "job=result ..." for every job but `changes`
+  local gate=$1 event=$2 rust=$3 frontend=$4 job jobs out="" res
+  if [ "$gate" = integration ]; then jobs=$INTEGRATION_JOBS; else jobs=$UI_JOBS; fi
+  for job in $jobs; do
+    res=skipped
+    case "$job" in
+      rust-guards | clippy | generated-drift) [ "$rust" = true ] && res=success ;;
+      release-check | rust-tests | rust-selection | rust-doctests | catalog-xvfb | mcp-bridge | perf-gate)
+        [ "$rust" = true ] && [ "$event" != pull_request ] && res=success ;;
+      contracts-drift) [ "$rust" != true ] && [ "$frontend" = true ] && res=success ;;
+      frontend-lint | frontend-typecheck) [ "$frontend" = true ] && res=success ;;
+      frontend-tests | frontend-workspace-tests | ui-e2e | ui-e2e-desktop-ui)
+        [ "$frontend" = true ] && [ "$event" != pull_request ] && res=success ;;
+    esac
+    out="$out $job=$res"
+  done
+  printf '%s' "${out# }"
+}
+matrix_cases=0
+for event in pull_request merge_group push; do
+  for lane in "true false" "false true" "true true" "false false"; do
+    read -r rust frontend <<<"$lane"
+    for gate in integration ui; do
+      if [ "$gate" = integration ]; then
+        jobs=$INTEGRATION_JOBS; heavy_jobs="$RUST_HEAVY $FRONTEND_HEAVY_INTEGRATION"
+      else
+        jobs=$UI_JOBS; heavy_jobs=$FRONTEND_HEAVY_UI
+      fi
+      base=$(baseline "$gate" "$event" "$rust" "$frontend")
+      case_ "matrix: $gate $event rust=$rust frontend=$frontend, every job correct" pass "$gate" "$rust $frontend false false" "$jobs" success "$base" false "" "$event"
+      for job in $heavy_jobs; do
+        case "$job" in
+          release-check | rust-tests | rust-selection | rust-doctests | catalog-xvfb | mcp-bridge | perf-gate) lane_on=$rust ;;
+          *) lane_on=$frontend ;;
+        esac
+        for result in success skipped failure cancelled "" __nokey__; do
+          want=fail
+          if [ "$result" = success ]; then
+            want=pass
+          elif [ "$result" = skipped ] && { [ "$event" = pull_request ] || [ "$lane_on" != true ]; }; then
+            want=pass
+          fi
+          case_ "matrix: $gate $event rust=$rust frontend=$frontend, $job=${result:-empty}" "$want" "$gate" "$rust $frontend false false" "$jobs" success "$base $job=${result:-}" false "" "$event"
+          matrix_cases=$((matrix_cases + 1))
+        done
+      done
+    done
+  done
+done
+echo "ok   $matrix_cases matrix cases ran (event x lane x heavy job x result)"
 
 # --- drift: every job's own `if:` against the expectation table ---
 # For each combination of lane outputs, the jobs whose `if:` is true must be the
 # jobs check-gates.sh expects, for the jobs both name.
 drift=0
 bools="true false"
-for rust in $bools; do for frontend in $bools; do for scripts in $bools; do for spec in $bools; do
+for rust in $bools; do for frontend in $bools; do for scripts in $bools; do for spec in $bools; do for heavy in $bools; do for covered in $bools; do
   for all_files in "docs/a.md" "docs/a.md,.github/workflows/signed-build-check.yml" "docs/a.md,.GitHub/Workflows/BUILD-Installers.yml"; do
     evaluated=$(python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml \
-      "rust=$rust" "frontend=$frontend" "scripts=$scripts" "spec_contracts=$spec" "all_files=$all_files")
+      "rust=$rust" "frontend=$frontend" "scripts=$scripts" "spec_contracts=$spec" "heavy=$heavy" "queue_covered=$covered" "all_files=$all_files")
     while IFS=$'\t' read -r job cond; do
       case " $INTEGRATION_JOBS $UI_JOBS " in *" $job "*) ;; *) continue ;; esac
       want=false
-      if RUST="$rust" FRONTEND="$frontend" SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" ALL_FILES="$all_files" \
+      if RUST="$rust" FRONTEND="$frontend" SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" HEAVY="$heavy" QUEUE_COVERED="$covered" ALL_FILES="$all_files" \
         bash -c 'source <(sed -n "/^expected() {/,/^}/p" scripts/ci/check-gates.sh); expected "$1"' _ "$job"; then
         want=true
       fi
       if [ "$cond" != "$want" ]; then
-        echo "FAIL: $job: its if: is $cond, check-gates.sh expects $want (rust=$rust frontend=$frontend scripts=$scripts spec_contracts=$spec all_files=$all_files)"
+        echo "FAIL: $job: its if: is $cond, check-gates.sh expects $want (rust=$rust frontend=$frontend scripts=$scripts spec_contracts=$spec heavy=$heavy queue_covered=$covered all_files=$all_files)"
         drift=1
       fi
     done <<<"$evaluated"
   done
-done; done; done; done
+done; done; done; done; done; done
 if [ "$drift" -eq 0 ]; then
-  echo "ok   every gated job's if: matches the expectation table in all 48 lane and file combinations"
+  echo "ok   every gated job's if: matches the expectation table in all 192 lane, queue-coverage and file combinations"
 else
+  fail=1
+fi
+
+# --- routed jobs: the `!cancelled()` guard and the selector wiring ---
+# frontend-lint reads the draft flag and the `changes` result besides the lane
+# output. Its `if:` does not read the selector result: a failed or skipped
+# selector must not stop it, which `!cancelled()` provides.
+lint_if() {
+  python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml frontend="$1" draft="$2" \
+    changes_result="$3" "result.select-runner-light=$4" | awk -F'\t' '$1 == "frontend-lint" {print $2}'
+}
+lint_case() {
+  local name="$1" want="$2" got
+  shift 2
+  got=$(lint_if "$@")
+  if [ "$got" = "$want" ]; then
+    echo "ok   frontend-lint if: $name"
+  else
+    echo "FAIL: frontend-lint if: $name (want '$want', got '$got')"
+    fail=1
+  fi
+}
+lint_case "selector succeeded" true true false success success
+lint_case "selector failed" true true false success failure
+lint_case "selector skipped" true true false success skipped
+lint_case "draft" false true true success skipped
+lint_case "change detection failed" false true false failure success
+lint_case "change detection skipped" false true false skipped skipped
+lint_case "no frontend changes" false false false success success
+
+# gate-if-eval.py strips a leading `!cancelled() &&` and nothing else.
+eval_dir=$(mktemp -d)
+trap 'rm -rf "$eval_dir"' EXIT
+cat >"$eval_dir/guard.yml" <<'YAML'
+jobs:
+  plain:
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
+  guarded:
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.rust == 'true' }}
+  guarded-folded:
+    needs: [changes]
+    if: >-
+      ${{ !cancelled()
+      && needs.changes.result == 'success'
+      && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true') }}
+  cancelled-not-leading:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.rust == 'true' && !cancelled() }}
+  cancelled-or:
+    needs: [changes]
+    if: ${{ !cancelled() || needs.changes.outputs.rust == 'true' }}
+YAML
+eval_case() { # name want-for-rust=true want-for-rust=false job
+  local name="$1" want_true="$2" want_false="$3" job="$4" got_true got_false
+  got_true=$(python3 scripts/ci/gate-if-eval.py "$eval_dir/guard.yml" rust=true scripts=false | awk -F'\t' -v j="$job" '$1 == j {print $2}')
+  got_false=$(python3 scripts/ci/gate-if-eval.py "$eval_dir/guard.yml" rust=false scripts=false | awk -F'\t' -v j="$job" '$1 == j {print $2}')
+  if [ "$got_true" = "$want_true" ] && [ "$got_false" = "$want_false" ]; then
+    echo "ok   gate-if-eval: $name"
+  else
+    echo "FAIL: gate-if-eval: $name (rust=true want '$want_true' got '$got_true'; rust=false want '$want_false' got '$got_false')"
+    fail=1
+  fi
+}
+eval_case "plain if: still evaluated" true false plain
+eval_case "leading !cancelled() && is stripped" true false guarded
+eval_case "folded guard with the changes result and a group" true false guarded-folded
+eval_case "!cancelled() that is not leading is left out" "" "" cancelled-not-leading
+eval_case "!cancelled() under || is left out" "" "" cancelled-or
+
+# Every routed job must run when its selector failed or was skipped, exactly as when it
+# succeeded: its `if:` reads no selector result and has no implicit success().
+routed_jobs="rust-guards:light contracts-drift:light frontend-lint:light frontend-typecheck:light release-scripts:light"
+routed_eval() { # rust-lane selector-result -> "job<TAB>value" for the routed jobs
+  python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml "rust=$1" frontend=true scripts=true \
+    spec_contracts=true all_files=docs/a.md "result.select-runner-light=$2" \
+    | grep -E "^($(echo "$routed_jobs" | sed -E 's/:[a-z]+//g; s/ /|/g'))	"
+}
+for rust in true false; do
+  base=$(routed_eval "$rust" success)
+  for result in failure skipped; do
+    if [ "$(routed_eval "$rust" "$result")" = "$base" ]; then
+      echo "ok   routed jobs ignore a $result selector (rust=$rust)"
+    else
+      echo "FAIL: a $result selector changes a routed job's if: (rust=$rust)"
+      fail=1
+    fi
+  done
+done
+seen_true=$(routed_eval true success; routed_eval false success)
+for pair in $routed_jobs; do
+  job=${pair%%:*}
+  if ! grep -q "^$job	true" <<<"$seen_true"; then
+    echo "FAIL: routed job $job is never true in the selector check, so it was not covered"
+    fail=1
+  fi
+done
+
+# rust-selection sits behind rust-tests. It runs when the shards passed and does not
+# run when a shard failed or was skipped.
+selection_case() { # name want result.rust-tests value
+  local name="$1" want="$2" shard="$3" got
+  got=$(python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml rust=true "result.rust-tests=$shard" | awk -F'\t' '$1 == "rust-selection" {print $2}')
+  if [ "$got" = "$want" ]; then
+    echo "ok   rust-selection if: $name"
+  else
+    echo "FAIL: rust-selection if: $name (want '$want' got '$got')"
+    fail=1
+  fi
+}
+selection_case "shards passed" true success
+selection_case "a shard failed" false failure
+selection_case "the shards were skipped" false skipped
+
+# Routing applies to every event: no `merge_group` literal pins a runner and no
+# selector is skipped on merge_group.
+if grep -vE '^\s*cancel-in-progress:' .github/workflows/ci.yml \
+  | grep -qE "merge_group'\s*&&\s*'ubuntu-latest'|event_name\s*!=\s*'merge_group'"; then
+  echo "FAIL: ci.yml pins a runner or skips a selector on merge_group"
+  fail=1
+else
+  echo "ok   no merge_group literal-hosted pin and no selector skipped on merge_group"
+fi
+# Every job that reads a selector output has the selector in needs, runs under
+# !cancelled(), and defaults to a hosted label; no required aggregate needs a selector.
+if routing=$(python3 scripts/ci/check-routing.py .github/workflows/ci.yml); then
+  echo "ok   routed jobs need their selector, run under !cancelled() and default to hosted; gates never need a selector"
+else
+  printf 'FAIL: %s\n' "$routing"
+  fail=1
+fi
+
+# Negative cases: the check reads the job's own `if:`, never its comments. Each mutant
+# is a copy of ci.yml and must be rejected, naming the mutated job.
+scratch=$(mktemp -d)
+trap 'rm -rf "$eval_dir" "$scratch"' EXIT
+routing_mutant() { # name job python-edit-expression (on variable s, the file text)
+  local name="$1" job="$2" edit="$3" out
+  python3 - "$scratch/ci.yml" "$job" "$edit" <<'PY'
+import re, sys
+dst, job, edit = sys.argv[1:4]
+s = open(".github/workflows/ci.yml", encoding="utf-8").read()
+m = re.search(r"^  %s:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)" % re.escape(job), s, re.M | re.S)
+if not m:
+    raise SystemExit("no job %s" % job)
+body = m.group(1)
+new = eval(edit, {"re": re}, {"body": body})
+if new == body:
+    raise SystemExit("mutation changed nothing for %s" % job)
+open(dst, "w", encoding="utf-8").write(s[: m.start(1)] + new + s[m.end(1):])
+PY
+  if out=$(python3 scripts/ci/check-routing.py "$scratch/ci.yml") ; then
+    echo "FAIL: routing check accepted a mutant: $name"
+    fail=1
+  elif grep -q "^$job " <<<"$out"; then
+    echo "ok   routing check rejects: $name"
+  else
+    echo "FAIL: routing check rejected '$name' without naming $job: $out"
+    fail=1
+  fi
+}
+# The guard is removed from the `if:` of a routed job (rust-selection no longer has a
+# selector upstream, since rust-tests is hosted).
+routing_mutant "guard removed from rust-guards if:" rust-guards \
+  're.sub(r"(?ms)(^    if: >-\n.*?)!cancelled\(\)(?=.*?^    [a-z-]+:)", r"\1true", body, count=1)'
+# Same on a routed job, with a new comment naming the guard above the `if:`.
+routing_mutant "guard replaced by a comment on rust-guards" rust-guards \
+  're.sub(r"(?ms)^(    if: >-\n.*?)!cancelled\(\)", r"    # !cancelled() is not here\n\1true", body, count=1)'
+# A required aggregate with a block-list `needs:` loses `if: always()`: its selector
+# ancestor is several entries deep in the list.
+routing_mutant "always() removed from the integration gate" integration \
+  're.sub(r"(?m)^    if: always\(\)\n", "", body, count=1)'
+# `needs:` carries a comment after the key, so the list starts on the next line.
+routing_mutant "commented block-list needs: with always() removed from integration" integration \
+  're.sub(r"(?m)^    if: always\(\)\n", "", re.sub(r"(?m)^    needs:\n", "    needs: # required jobs\n", body, count=1), count=1)'
+# The ubuntu-latest fallback appears only in a trailing comment on runs-on.
+routing_mutant "fallback only in a runs-on comment" rust-guards \
+  're.sub(r"(?m)^(    runs-on: .*)ubuntu-latest(.*)$", lambda m: m.group(1) + "self-hosted" + m.group(2) + " # ubuntu-latest", body, count=1)'
+# An `if:` that reads a selector which is not in the job's needs: sees an empty result.
+cat >"$scratch/stale.yml" <<'YAML'
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+  frontend-lint:
+    needs: [changes]
+    if: ${{ !cancelled() && needs.select-runner.result == 'success' }}
+    runs-on: ubuntu-latest
+YAML
+stale=$(python3 scripts/ci/gate-if-eval.py "$scratch/stale.yml" | awk -F'\t' '$1 == "frontend-lint" {print $2}')
+if [ "$stale" = false ]; then
+  echo "ok   gate-if-eval: a result read of a job outside needs: is empty, not success"
+else
+  echo "FAIL: gate-if-eval treats an undeclared needs.<job>.result as success (got '$stale')"
+  fail=1
+fi
+# A routed job is reverted to a literal runner, so its routing is off on every event.
+routing_mutant "frontend-typecheck reverted to a literal runs-on" frontend-typecheck \
+  're.sub(r"(?m)^    runs-on: \$\{\{.*$", "    runs-on: ubuntu-latest", body, count=1)'
+# A routed job loses its `if:` altogether.
+routing_mutant "if: removed from a routed job" rust-guards \
+  're.sub(r"(?ms)^    if: .*?(?=^    [a-z-]+:)", "", body, count=1)'
+# The fallback names the pool instead of a hosted runner.
+routing_mutant "fallback label is the pool" rust-guards \
+  're.sub(r"\x27\"ubuntu-latest\"\x27", "\x27\"self-hosted\"\x27", body, count=1)'
+# A routed job loses the hosted default.
+routing_mutant "hosted default removed" rust-guards \
+  're.sub(r"\s*\|\|\s*\x27\"[^\"]+\"\x27", "", body, count=1)'
+
+# The Rust test shards stay hosted: their volume-identity tests read /dev/disk/by-uuid,
+# which the pool's containers lack. Each mutant puts the class back on the pool, or
+# re-adds a heavy selector, and the routing check must name it.
+routing_mutant "rust-tests routed to the pool through a selector" rust-tests \
+  're.sub(r"(?m)^    runs-on: .*$", "    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || \x27\"ubuntu-latest\"\x27) }}", re.sub(r"(?m)^    needs: \[changes\]$", "    needs: [changes, select-runner-light]", body, count=1), count=1)'
+routing_mutant "rust-tests on a literal pool label" rust-tests \
+  're.sub(r"(?m)^    runs-on: .*$", "    runs-on: [self-hosted, linux, x64, pool-x86-large]", body, count=1)'
+heavy_dir=$(mktemp -d)
+{
+  cat .github/workflows/ci.yml
+  printf '\n  select-runner-heavy:\n    runs-on: ubuntu-latest\n'
+} >"$heavy_dir/ci.yml"
+if out=$(python3 scripts/ci/check-routing.py "$heavy_dir/ci.yml"); then
+  echo "FAIL: routing check accepted a re-added select-runner-heavy job"
+  fail=1
+elif grep -q "^select-runner-heavy: unexpected selector" <<<"$out"; then
+  echo "ok   routing check rejects: a select-runner-heavy job is added back"
+else
+  echo "FAIL: routing check rejected a select-runner-heavy job without naming it: $out"
+  fail=1
+fi
+rm -rf "$heavy_dir"
+# The real ci.yml: rust-tests runs on ubuntu-latest with no selector in its needs,
+# and all three shards are in the matrix the gate waits for.
+rust_tests_job=$(python3 -c '
+import re
+s = open(".github/workflows/ci.yml", encoding="utf-8").read()
+m = re.search(r"^  rust-tests:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", s, re.M | re.S)
+print(m.group(1) if m else "")
+')
+if grep -qE '^    runs-on: ubuntu-latest$' <<<"$rust_tests_job" \
+  && ! grep -qE '^    needs:.*select-runner' <<<"$rust_tests_job" \
+  && ! grep -qE '^    runs-on:.*(self-hosted|pool-x86)' <<<"$rust_tests_job"; then
+  echo "ok   rust-tests is hosted: literal ubuntu-latest, no selector, no pool label"
+else
+  echo "FAIL: rust-tests is not on a literal ubuntu-latest, or still names a selector or pool label"
+  fail=1
+fi
+if grep -qE '^        shard: \[1, 2, 3\]$' <<<"$rust_tests_job"; then
+  echo "ok   rust-tests still runs three shards"
+else
+  echo "FAIL: rust-tests no longer has the three-shard matrix"
+  fail=1
+fi
+# The integration gate still requires every shard: rust-tests is listed in its
+# `needs` and its result must be success when the Rust lane is active (the cases
+# above: skipped, failed and cancelled all fail the gate).
+if grep -qE 'must_need=.*\brust-tests\b' scripts/ci/check-gates.sh; then
+  echo "ok   the integration gate requires rust-tests in its needs"
+else
+  echo "FAIL: check-gates.sh no longer requires rust-tests in the integration needs"
+  fail=1
+fi
+if python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml rust=true heavy=true changes_result=success \
+  | grep -qx $'rust-tests\ttrue'; then
+  echo "ok   rust-tests runs on a Rust change in the queue without any selector result"
+else
+  echo "FAIL: rust-tests does not run on a Rust change in the queue"
   fail=1
 fi
 

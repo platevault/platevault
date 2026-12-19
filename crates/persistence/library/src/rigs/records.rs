@@ -55,29 +55,38 @@ impl Catalog {
         submission: Option<&crate::Submission>,
     ) -> Result<Telescope> {
         let edit = telescope.normalized()?;
-        let saved = submitted_txn!(self, submission, |conn| {
-            let current =
-                current_revision(conn, "SELECT revision FROM telescopes WHERE id = ?1", edit.id)
-                    .await?;
-            if current.is_none() && edit.revision == 0 {
-                refuse_deleted(conn, edit.id).await?;
-            }
-            let next = next(edit.id, current, edit.revision, "telescope")?;
-            sqlx::query(
-                "INSERT INTO telescopes (id, name, focal_length_mm, revision, updated_at) \
+        let saved = audited_submitted_write!(
+            self,
+            submission,
+            &crate::settings_audit::EQUIPMENT,
+            crate::settings_audit::equipment_snapshot,
+            |conn| {
+                let current = current_revision(
+                    conn,
+                    "SELECT revision FROM telescopes WHERE id = ?1",
+                    edit.id,
+                )
+                .await?;
+                if current.is_none() && edit.revision == 0 {
+                    refuse_deleted(conn, edit.id).await?;
+                }
+                let next = next(edit.id, current, edit.revision, "telescope")?;
+                sqlx::query(
+                    "INSERT INTO telescopes (id, name, focal_length_mm, revision, updated_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
                  focal_length_mm = excluded.focal_length_mm, revision = excluded.revision, \
                  updated_at = excluded.updated_at",
-            )
-            .bind(edit.id.to_string())
-            .bind(&edit.name)
-            .bind(edit.focal_length_mm)
-            .bind(db_revision(next)?)
-            .bind(now()?)
-            .execute(&mut *conn)
-            .await?;
-            Telescope { revision: next, ..edit }
-        });
+                )
+                .bind(edit.id.to_string())
+                .bind(&edit.name)
+                .bind(edit.focal_length_mm)
+                .bind(db_revision(next)?)
+                .bind(now()?)
+                .execute(&mut *conn)
+                .await?;
+                Telescope { revision: next, ..edit }
+            }
+        );
         Ok(saved)
     }
 
@@ -113,29 +122,35 @@ impl Catalog {
         submission: Option<&crate::Submission>,
     ) -> Result<Reducer> {
         let edit = reducer.normalized()?;
-        let saved = submitted_txn!(self, submission, |conn| {
-            let current =
-                current_revision(conn, "SELECT revision FROM reducers WHERE id = ?1", edit.id)
-                    .await?;
-            if current.is_none() && edit.revision == 0 {
-                refuse_deleted(conn, edit.id).await?;
-            }
-            let next = next(edit.id, current, edit.revision, "reducer")?;
-            sqlx::query(
-                "INSERT INTO reducers (id, name, factor, revision, updated_at) \
+        let saved = audited_submitted_write!(
+            self,
+            submission,
+            &crate::settings_audit::EQUIPMENT,
+            crate::settings_audit::equipment_snapshot,
+            |conn| {
+                let current =
+                    current_revision(conn, "SELECT revision FROM reducers WHERE id = ?1", edit.id)
+                        .await?;
+                if current.is_none() && edit.revision == 0 {
+                    refuse_deleted(conn, edit.id).await?;
+                }
+                let next = next(edit.id, current, edit.revision, "reducer")?;
+                sqlx::query(
+                    "INSERT INTO reducers (id, name, factor, revision, updated_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
                  factor = excluded.factor, revision = excluded.revision, \
                  updated_at = excluded.updated_at",
-            )
-            .bind(edit.id.to_string())
-            .bind(&edit.name)
-            .bind(edit.factor)
-            .bind(db_revision(next)?)
-            .bind(now()?)
-            .execute(&mut *conn)
-            .await?;
-            Reducer { revision: next, ..edit }
-        });
+                )
+                .bind(edit.id.to_string())
+                .bind(&edit.name)
+                .bind(edit.factor)
+                .bind(db_revision(next)?)
+                .bind(now()?)
+                .execute(&mut *conn)
+                .await?;
+                Reducer { revision: next, ..edit }
+            }
+        );
         Ok(saved)
     }
 
@@ -178,19 +193,25 @@ impl Catalog {
         submission: Option<&crate::Submission>,
     ) -> Result<FilterRecord> {
         let edit = filter.normalized()?;
-        let saved = submitted_txn!(self, submission, |conn| {
-            let current =
-                current_revision(conn, "SELECT revision FROM filters WHERE id = ?1", edit.id)
-                    .await?;
-            if current.is_none() && edit.revision == 0 {
-                refuse_deleted(conn, edit.id).await?;
+        let saved = audited_submitted_write!(
+            self,
+            submission,
+            &crate::settings_audit::EQUIPMENT,
+            crate::settings_audit::equipment_snapshot,
+            |conn| {
+                let current =
+                    current_revision(conn, "SELECT revision FROM filters WHERE id = ?1", edit.id)
+                        .await?;
+                if current.is_none() && edit.revision == 0 {
+                    refuse_deleted(conn, edit.id).await?;
+                }
+                let next = next(edit.id, current, edit.revision, "filter")?;
+                let saved = FilterRecord { revision: next, ..edit };
+                write_filter(conn, &saved).await?;
+                check_rigs_selecting(conn, saved.id).await?;
+                saved
             }
-            let next = next(edit.id, current, edit.revision, "filter")?;
-            let saved = FilterRecord { revision: next, ..edit };
-            write_filter(conn, &saved).await?;
-            check_rigs_selecting(conn, saved.id).await?;
-            saved
-        });
+        );
         Ok(saved)
     }
 }

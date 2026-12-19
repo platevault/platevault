@@ -19,11 +19,12 @@ use std::sync::Arc;
 
 use contracts_core::captures::NewCaptures;
 use persistence_library::{
-    CorrectionPreview, LocationFailure, SessionFilter, SessionQuery, SessionSummary, TrashedAsset,
+    CorrectionPreview, LocationFailure, SessionFilter, SessionQuery, SessionSummary, TrashedPage,
     TrashedQuery,
 };
 use platevault_core::library::{ConfirmedCorrection, InventoryProbe, Library, LibrarySession};
 use platevault_core::new_captures::CaptureWatch;
+use platevault_core::storage::DuplicateCandidate;
 use platevault_core::targets::{user_target, TargetQuery, TargetSearchHit, UserTargetInput};
 use platevault_core::{
     ActivityOperation, ActivityRecordInput, Asset, Association, AssociationState, ColorKind,
@@ -143,6 +144,25 @@ pub async fn library_start_scan(
     library.inner().start_scan(location_id, None).await.map_err(fail(Some(location_id)))
 }
 
+/// Like [`library_start_scan`], and also read every frame that holds a bound
+/// digest, so a rewrite that kept its size, mtime and file id is found. It reads
+/// those files in full, so the user asks for it.
+///
+/// # Errors
+/// As [`library_start_scan`].
+#[tauri::command]
+#[specta::specta]
+pub async fn library_start_content_verify_scan(
+    library: State<'_, Arc<Library>>,
+    location_id: Uuid,
+) -> Reply<ScanOperation> {
+    library
+        .inner()
+        .start_content_verify_scan(location_id, None)
+        .await
+        .map_err(fail(Some(location_id)))
+}
+
 /// Durable counts, scopes, per-item issues and state of one scan.
 ///
 /// # Errors
@@ -203,21 +223,24 @@ pub async fn library_list_sessions(
         .map_err(fail(location_id))
 }
 
-/// The Sessions "Trashed" filter's frames, newest trash first: each kept record
-/// with its last-observed metadata and the operation that trashed it (LIB-FR-18).
+/// One page of a session's Trashed frames, newest trash first, from one
+/// snapshot: each kept record with its last-observed metadata and the
+/// operation that trashed it (LIB-FR-18, LIB-AC-19). `after` is the page
+/// before's `next` cursor; `limit` is capped at the library's page cap.
 ///
 /// # Errors
-/// `PersistenceFailure` when the catalog cannot be read.
+/// `InvalidInput` for an unknown cursor; `PersistenceFailure` when the catalog
+/// cannot be read.
 #[tauri::command]
 #[specta::specta]
 pub async fn library_trashed_assets(
     library: State<'_, Arc<Library>>,
-    session_id: Option<Uuid>,
-    offset: u32,
+    session_id: Uuid,
+    after: Option<String>,
     limit: u32,
-) -> Reply<Vec<TrashedAsset>> {
-    let query = TrashedQuery { session_id, offset, limit };
-    library.catalog().trashed_assets(&query).await.map_err(fail(session_id))
+) -> Reply<TrashedPage> {
+    let query = TrashedQuery { session_id: Some(session_id), after, limit };
+    library.catalog().trashed_assets(&query).await.map_err(fail(Some(session_id)))
 }
 
 /// Session assets, observed/effective metadata, associations, lineage and
@@ -232,6 +255,21 @@ pub async fn library_session(
     session_id: Uuid,
 ) -> Reply<LibrarySession> {
     library.session(session_id).await.map_err(fail(Some(session_id)))
+}
+
+/// A session's Duplicates review (LIB-FR-22, J38 S11): one group per SHA-256
+/// its live frames share with another live copy in a registered location,
+/// each with every copy's location. Read-only: no kept copy, no removal.
+///
+/// # Errors
+/// `NotFound` for an unknown session.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_session_duplicates(
+    library: State<'_, Arc<Library>>,
+    session_id: Uuid,
+) -> Reply<Vec<DuplicateCandidate>> {
+    library.session_duplicates(session_id).await.map_err(fail(Some(session_id)))
 }
 
 /// Set a session's name and notes (LIB-FR-28): a blank value clears it, and the

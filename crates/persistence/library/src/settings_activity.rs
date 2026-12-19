@@ -30,6 +30,32 @@ use super::{now, Catalog, Result};
 /// The subject kind every settings record carries.
 pub const SETTINGS_SUBJECT: &str = "settings";
 
+/// How one audited settings save is named in Activity ([`super::settings_audit`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Audit {
+    /// The operation the edit row records, such as `planning_site_save`.
+    pub action: &'static str,
+    /// Display text only, such as the pane's name.
+    pub label: &'static str,
+}
+
+/// What the catalog tells of each settings edit an audited save committed.
+pub type EditSink = std::sync::Arc<dyn Fn(&ActivityOperation) + Send + Sync>;
+
+impl Catalog {
+    /// Announce every settings edit an audited save commits, after its commit,
+    /// to `sink`. Set once; a second call is ignored.
+    pub fn on_settings_edit(&self, sink: EditSink) {
+        let _ = self.edit_sink.set(sink);
+    }
+
+    pub(crate) fn announce_edit(&self, row: Option<&ActivityOperation>) {
+        if let (Some(sink), Some(row)) = (self.edit_sink.get(), row) {
+            sink(row);
+        }
+    }
+}
+
 /// One settings save, as Activity names it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SettingsAttempt {

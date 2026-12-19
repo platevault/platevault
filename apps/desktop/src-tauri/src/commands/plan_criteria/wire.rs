@@ -33,16 +33,6 @@ use serde::{Deserialize, Deserializer, Serialize};
 use specta::datatype::DataType;
 use uuid::Uuid;
 
-/// A finite JSON number: TS `number`. The decoders below read an `f64`.
-pub struct FiniteNumber;
-
-impl specta::Type for FiniteNumber {
-    fn definition(types: &mut specta::Types) -> DataType {
-        // Any 32-bit integer primitive renders as plain `number`.
-        <u32 as specta::Type>::definition(types)
-    }
-}
-
 /// A save argument as the JSON the webview sent, decoded as `D` and typed for
 /// TS as `T`.
 pub struct Raw<D, T>(serde_json::Value, PhantomData<(D, T)>);
@@ -404,123 +394,9 @@ impl From<ProjectPlanCriteria> for ProjectCriteria {
     }
 }
 
-/// The TS declarations of v4.1, one per wire shape above. Only their types are
-/// used: the shapes above decode and write the JSON. They are kept apart
-/// because a type with decode-only serde rules (unknown fields refused, a
-/// band present but never `null`) would be exported twice under one name.
-#[allow(dead_code, non_snake_case)]
-pub mod ts {
-    use platevault_core::{CriteriaSources, Darkness, Revision};
-    use serde::Serialize;
-    use uuid::Uuid;
-
-    use super::FiniteNumber;
-
-    /// One band's Moon-avoidance curve (spec 047 FR-009/010).
-    #[derive(Serialize, specta::Type)]
-    #[serde(rename = "PlanMoonCurve", rename_all = "camelCase")]
-    pub struct Curve {
-        /// The separation required at full Moon, in [0, 180] degrees.
-        #[specta(type = FiniteNumber)]
-        distance_deg: f64,
-        /// The half width in days from full Moon, in [0.5, 30].
-        #[specta(type = FiniteNumber)]
-        width_days: f64,
-    }
-
-    /// Every band's Moon-avoidance curve.
-    #[derive(Serialize, specta::Type)]
-    #[serde(rename = "PlanMoonAvoidance")]
-    pub struct Moon {
-        L: Curve,
-        R: Curve,
-        G: Curve,
-        B: Curve,
-        Ha: Curve,
-        SII: Curve,
-        OIII: Curve,
-    }
-
-    /// The bands a Project overrides: each optional, never `null`; a band
-    /// left out inherits the library's curve.
-    #[derive(Serialize, specta::Type)]
-    #[serde(rename = "PlanMoonOverride")]
-    pub struct MoonOverride {
-        #[specta(optional)]
-        L: Curve,
-        #[specta(optional)]
-        R: Curve,
-        #[specta(optional)]
-        G: Curve,
-        #[specta(optional)]
-        B: Curve,
-        #[specta(optional)]
-        Ha: Curve,
-        #[specta(optional)]
-        SII: Curve,
-        #[specta(optional)]
-        OIII: Curve,
-    }
-
-    /// A full criteria set: the library's, or the effective one after a merge.
-    #[derive(Serialize, specta::Type)]
-    #[serde(rename = "PlanCriteriaValues", rename_all = "camelCase")]
-    pub struct Values {
-        /// Geometric altitude above a flat horizon, without refraction, in [0, 90).
-        #[specta(type = FiniteNumber)]
-        min_altitude_deg: f64,
-        darkness: Darkness,
-        /// The input Moon rule of every band.
-        moon: Moon,
-        /// Shortest window kept after inward rounding, 1 to 1440.
-        min_duration_minutes: u32,
-    }
-
-    /// A Project's overrides: `null`, or a band left out of `moon`, inherits.
-    #[derive(Serialize, specta::Type)]
-    #[serde(rename = "PlanCriteriaOverride", rename_all = "camelCase")]
-    pub struct Override {
-        #[specta(type = Option<FiniteNumber>)]
-        min_altitude_deg: Option<f64>,
-        darkness: Option<Darkness>,
-        /// Only the bands the Project overrides; `{}` overrides none.
-        moon: MoonOverride,
-        min_duration_minutes: Option<u32>,
-    }
-
-    /// The library's stored criteria at their revision.
-    #[derive(Serialize, specta::Type)]
-    #[serde(rename = "LibraryPlanCriteria", rename_all = "camelCase")]
-    pub struct LibraryCriteria {
-        criteria: Values,
-        revision: Revision,
-    }
-
-    /// The criteria a read used, with the source of each field.
-    #[derive(Serialize, specta::Type)]
-    #[serde(rename = "EffectivePlanCriteria", rename_all = "camelCase")]
-    pub struct Effective {
-        values: Values,
-        sources: CriteriaSources,
-        /// The library row's revision the values were merged from.
-        library_revision: Revision,
-        /// The Project the values were merged for; `null` for a library-only read.
-        project_id: Option<Uuid>,
-        /// That Project's override revision; `null` when `projectId` is.
-        override_revision: Option<Revision>,
-    }
-
-    /// A Project's stored override and the criteria it plans under.
-    #[derive(Serialize, specta::Type)]
-    #[serde(rename = "ProjectPlanCriteria", rename_all = "camelCase")]
-    pub struct ProjectCriteria {
-        project_id: Uuid,
-        r#override: Override,
-        /// The override's own revision: 0 until the first save.
-        revision: Revision,
-        effective: Effective,
-    }
-}
+/// The TS declarations of v4.1, which live beside the model so its replies
+/// declare the same types.
+pub use platevault_core::plan_criteria_ts as ts;
 
 #[cfg(test)]
 mod tests {

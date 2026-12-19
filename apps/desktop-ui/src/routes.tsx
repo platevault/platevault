@@ -10,7 +10,8 @@
  * page lights up its row, key and links by adding its route here. Paths
  * follow HARNESS-V5-IA § Screens: `/`, `/projects`, `/projects/$projectId`,
  * `/targets`, `/targets/$targetId`, `/sessions`, `/sessions/$sessionId`
- * (`?step=` is session intake), `/calibration`, `/activity`,
+ * (`?step=` is session intake), `/sessions/$sessionId/duplicates` (its
+ * Duplicates review), `/calibration`, `/activity`,
  * `/settings/<section>` and `/setup`. Bare `/settings` opens the
  * first section: the source-list row and `G ,` open that path.
  * An owning page filters its rows to those with issues on
@@ -35,8 +36,10 @@ import { DesignSystemPage } from "@/app/catalogue/design-system-page"
 import { AppShell, NotFoundPage, RootLayout, RouteErrorPage, ShellErrorPage } from "@/app/shell"
 import { HomePage } from "@/features/library/home-page"
 import { ImportSheet, importSheetRedirect } from "@/features/library/import-sheet"
+import { CalibrationPage } from "@/features/library/calibration-page"
 import { SessionPage } from "@/features/library/session-page"
 import { SessionsPage } from "@/features/library/sessions-page"
+import { DuplicatesReviewPage } from "@/features/library/duplicates-review"
 import { SessionReview } from "@/features/review/review-workspace"
 import { ProjectPage } from "@/features/projects/project-page"
 import { DeveloperModeCheck } from "@/features/settings/developer-mode"
@@ -46,6 +49,7 @@ import { TargetPage } from "@/features/targets/target"
 import { TargetsPage } from "@/features/targets/targets"
 import { ActivityPage } from "@/features/settings/activity-page"
 import { AboutPage } from "@/features/settings/about-page"
+import { SoftwareUpdatePage } from "@/features/settings/software-update-page"
 import { AppearancePage } from "@/features/settings/appearance-page"
 import { ApplicationsPage } from "@/features/settings/applications-page"
 import { EquipmentPage } from "@/features/settings/equipment-page"
@@ -58,7 +62,7 @@ import { NamingPage } from "@/features/settings/naming-page"
 import { SetupPage } from "@/features/settings/setup-pages"
 import { SitesPage } from "@/features/settings/sites-page"
 import { TargetLookupPage } from "@/features/settings/target-lookup-page"
-import { overlaySearch, type RoutePath, routeSearch, stringSearch } from "@/lib/route-contract"
+import { overlaySearch, type RoutePath, routeSearch, stringifySearch, stringSearch } from "@/lib/route-contract"
 
 
 /** Pages that draw their own frame: they hang off the root, outside the app window. */
@@ -98,7 +102,7 @@ function shellRouteTree(pages: (appWindow: AnyRoute) => AnyRoute[], frameless: F
 
 /** The shell's router over `pages`; the app passes its built pages, a test its own. */
 export function createShellRouter(history: RouterHistory, pages: (appWindow: AnyRoute) => AnyRoute[], frameless: FramelessPages = () => [], overlay?: Overlay, options: { strictSearch?: boolean } = {}) {
-  return createRouter({ routeTree: shellRouteTree(pages, frameless, overlay, options.strictSearch), history, scrollRestoration: true, defaultErrorComponent: RouteErrorPage, search: { strict: options.strictSearch ?? false } })
+  return createRouter({ routeTree: shellRouteTree(pages, frameless, overlay, options.strictSearch), history, scrollRestoration: true, defaultErrorComponent: RouteErrorPage, stringifySearch, search: { strict: options.strictSearch ?? false } })
 }
 
 type SectionOf<P> = P extends `/settings${infer Section extends `/${string}`}` ? Section : never
@@ -121,6 +125,7 @@ function settingsPages(appWindow: AnyRoute): AnyRoute {
     section("/targets", TargetLookupPage),
     section("/goal-templates", GoalTemplatesPage),
     section("/applications", ApplicationsPage),
+    section("/updates", SoftwareUpdatePage),
     section("/about", AboutPage),
   ])
 }
@@ -160,11 +165,13 @@ function appPages(appWindow: AnyRoute, behind: () => AnyRouter["state"]["resolve
     createRoute({ getParentRoute: () => appWindow, path: "/", component: HomePage, validateSearch: routeSearch("/") }),
     createRoute({ getParentRoute: () => appWindow, path: "/sessions", component: SessionsWithNewProject, validateSearch: routeSearch("/sessions") }),
     createRoute({ getParentRoute: () => appWindow, path: "/sessions/$sessionId", component: () => <SessionPage review={SessionReview} />, validateSearch: routeSearch("/sessions/$sessionId") }),
+    createRoute({ getParentRoute: () => appWindow, path: "/sessions/$sessionId/duplicates", component: DuplicatesReviewPage, validateSearch: routeSearch("/sessions/$sessionId/duplicates") }),
     importRoute(appWindow, behind),
     createRoute({ getParentRoute: () => appWindow, path: "/projects", component: ProjectsPage, validateSearch: routeSearch("/projects") }),
     createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: () => <ProjectPage developerMode={DeveloperModeCheck} />, validateSearch: routeSearch("/projects/$projectId") }),
     createRoute({ getParentRoute: () => appWindow, path: "/targets", component: TargetsPage, validateSearch: routeSearch("/targets") }),
     createRoute({ getParentRoute: () => appWindow, path: "/targets/$targetId", component: TargetPage, validateSearch: routeSearch("/targets/$targetId") }),
+    createRoute({ getParentRoute: () => appWindow, path: "/calibration", component: CalibrationPage, validateSearch: routeSearch("/calibration") }),
     createRoute({ getParentRoute: () => appWindow, path: "/activity", component: ActivityPage, validateSearch: routeSearch("/activity") }),
     // FR-042: pages the palette does not list; their old paths land on the page that holds the content.
     createRoute({ getParentRoute: () => appWindow, path: "/plan", beforeLoad: () => { throw redirect({ to: "/targets", replace: true }) } }),

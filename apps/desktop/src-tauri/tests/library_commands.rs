@@ -122,10 +122,12 @@ impl Shell {
                 desktop_shell::commands::frame_review::pix_reopen_review,
                 desktop_shell::commands::session_calibration::calibration_needs,
                 desktop_shell::commands::session_calibration::calibration_reassign,
+                desktop_shell::commands::session_calibration::calibration_unassign,
                 desktop_shell::commands::session_calibration::calibration_confirm,
                 desktop_shell::commands::session_calibration::calibration_decline,
                 desktop_shell::commands::session_calibration::calibration_hide_master,
                 desktop_shell::commands::session_calibration::calibration_better_matches,
+                desktop_shell::commands::session_calibration::calibration_candidates,
                 desktop_shell::commands::session_calibration::calibration_restore_master,
                 desktop_shell::commands::session_calibration::calibration_add_master_version,
                 desktop_shell::commands::session_calibration::calibration_master_versions,
@@ -576,7 +578,14 @@ fn calibration_family_lists_the_queue_and_takes_reassign_arguments() {
             "kind": "dark",
             "input": { "form": "master", "masterId": Uuid::new_v4(), "revision": 1 },
             "expectedGeneration": 1,
+            "cautions": [{ "caution": "rotation_warning", "degrees": "4" }],
         }),
+        NOT_FOUND,
+        session,
+    );
+    shell.refuses(
+        "calibration_unassign",
+        &json!({ "sessionId": session, "kind": "dark", "expectedGeneration": 1 }),
         NOT_FOUND,
         session,
     );
@@ -649,6 +658,13 @@ fn calibration_pin_family_takes_confirm_and_no_arguments() {
     shell.refuses(
         "calibration_decline",
         &json!({ "sessions": [[session, 1]], "kind": "bias" }),
+        NOT_FOUND,
+        session,
+    );
+    // Reassign's offers are read for one kind of one known session.
+    shell.refuses(
+        "calibration_candidates",
+        &json!({ "sessionId": session, "kind": "dark" }),
         NOT_FOUND,
         session,
     );

@@ -3600,7 +3600,7 @@ async fn start_accepts_only_the_suggestion_review_showed() {
     assert_eq!(done.state, ImportState::Settled);
     let (_, calibration) = session_flat(&fixture).await;
     match &calibration.flat {
-        PinState::Suggested { target } => {
+        PinState::Suggested { target, .. } => {
             assert_ne!(target.input.id(), f1, "the premise: F2 replaced F1 as the suggestion");
         }
         other => panic!("F2 was never reviewed, so it stays a suggestion: {other:?}"),
@@ -3703,7 +3703,7 @@ async fn a_pin_changed_after_review_survives_start() {
     let first = fixture.preview().await;
     fixture.run(&first, ImportMode::Move, &trash).await;
     let (session_id, calibration) = session_flat(&fixture).await;
-    let PinState::Suggested { target } = &calibration.flat else {
+    let PinState::Suggested { target, .. } = &calibration.flat else {
         panic!("F3 is suggested: {:?}", calibration.flat)
     };
     let f3 = target.input;
@@ -3732,7 +3732,7 @@ async fn a_pin_changed_after_review_survives_start() {
     let (_, calibration) = session_flat(&fixture).await;
     fixture
         .library
-        .reassign_calibration(session_id, InputKind::Flat, f3, calibration.generation)
+        .reassign_calibration(session_id, InputKind::Flat, f3, calibration.generation, None)
         .await
         .unwrap();
     let done = fixture.run(&ticked, ImportMode::Copy, &trash).await;
@@ -3939,7 +3939,7 @@ async fn a_dark_matched_before_its_import_indexes_is_never_pinned_by_its_header(
             .session_calibration(light.id, InventoryProbe::default())
             .await
             .unwrap();
-        let (PinState::Pinned { target, .. } | PinState::Suggested { target }) =
+        let (PinState::Pinned { target, .. } | PinState::Suggested { target, .. }) =
             &status.calibration.dark
         else {
             continue;
@@ -4093,4 +4093,36 @@ async fn a_camera_an_imported_master_chose_is_not_deleted_before_adoption() {
     let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
     refused_for_import(&error, chosen.id);
     assert!(library.catalog().camera(a.id).await.is_ok());
+}
+
+/// p7qxg: an ordinary scan keeps the camera an import chose for a frame even
+/// after the file was rewritten with its size, mtime and file id restored; a
+/// content-verify scan reads the new bytes, so the answer no longer holds.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_content_verify_scan_drops_the_import_camera_of_a_stat_preserving_rewrite() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, _b) = two_cameras(library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    let done = fixture.run(&chosen, ImportMode::Copy, &fixture.trash()).await;
+    let landed = fixture.destination(item(&done, "darks/dark_1.fits"));
+    assert_eq!(raw_set_cameras(library).await, [a.id], "the import's answer holds");
+
+    let modified = fs::metadata(&landed).unwrap().modified().unwrap();
+    let mut bytes = fs::read(&landed).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x5a;
+    fs::write(&landed, &bytes).unwrap();
+    fs::OpenOptions::new().write(true).open(&landed).unwrap().set_modified(modified).unwrap();
+    let calibration = fixture.calibration_id.unwrap();
+
+    scan_support::scan_to_end(library, calibration).await;
+    assert_eq!(raw_set_cameras(library).await, [a.id], "stats alone keep the stale answer");
+    scan_support::verify_to_end(library, calibration).await;
+    assert_eq!(raw_set_cameras(library).await, Vec::<Uuid>::new(), "the rewritten bytes lose it");
 }

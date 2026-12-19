@@ -9,7 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use platevault_model::{
-    CalibrationNeed, CaptureKey, Issue, IssueKind, IssueOwner, Quality, SessionFraming,
+    CalibrationNeed, CaptureKey, Issue, IssueKind, IssueOwner, IssueSeverity, Quality,
+    SessionFraming,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqliteConnection;
@@ -18,9 +19,14 @@ use uuid::Uuid;
 
 use super::{
     admission, calibration, from_json, issues, listed_sessions, load_session_row, parse_uuid,
-    session_filters, session_quality_states, summarize_rows, Catalog, Members, Result,
+    session_filters, session_quality_states, summarize_rows, Catalog, Members, ReplyBudget, Result,
     SessionFilter, SessionSummary, SourceProbe, MAX_PAGE,
 };
+
+/// Member ids a browse row carries in `session.assetIds`, the first by id; its
+/// `assetCount` is the full count. A session's full member list is its detail
+/// read, and a Trashed session's frames page through `trashed_assets`.
+const MEMBER_PREVIEW: usize = 8;
 
 /// A session's confirmed rig, named as it is now (EQB-FR-11).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -56,6 +62,7 @@ impl RigFacet {
 }
 
 /// A Sessions sort column; `rig` puts No rig last in both directions.
+/// `duplicates` orders by the extra copies a session holds (LIB-FR-22), none as 0.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -66,6 +73,7 @@ pub enum SessionSortColumn {
     Filter,
     Exposure,
     Frames,
+    Duplicates,
     Availability,
     Provisional,
     Rig,
@@ -102,6 +110,7 @@ pub enum SessionGroup {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+#[allow(clippy::struct_excessive_bools)] // independent query flags, mirrored by the IPC DTO
 pub struct SessionBrowseQuery {
     #[serde(default)]
     pub location_id: Option<Uuid>,
@@ -113,6 +122,21 @@ pub struct SessionBrowseQuery {
     pub rig: Option<RigFacet>,
     #[serde(default)]
     pub with_issues: bool,
+    /// Keep only sessions with an issue of this severity that is not
+    /// dismissed; replaces `with_issues`. Session-owned issues count; with
+    /// `library_issues`, so do the Library counts the session is a member of
+    /// (Needs a Target, Not in any Project, Needs calibration).
+    #[serde(default)]
+    pub severity: Option<IssueSeverity>,
+    #[serde(default)]
+    pub library_issues: bool,
+    /// Show dismissed: keep only sessions holding a dismissed issue, own or a
+    /// Library count they are a member of; replaces `with_issues`.
+    #[serde(default)]
+    pub dismissed_issues: bool,
+    /// Keep only these sessions (a link's own set, such as Pending work).
+    #[serde(default)]
+    pub session_ids: Option<Vec<Uuid>>,
     /// Sessions holding a capture in this quality state (VSEL-FR-05).
     #[serde(default)]
     pub quality: Option<Quality>,
@@ -122,7 +146,18 @@ pub struct SessionBrowseQuery {
     pub sort: SessionSort,
     #[serde(default)]
     pub group: SessionGroup,
-    pub offset: u32,
+    /// Keyset paging: the `next` cursor of the page before, `None` for the
+    /// first page. The page holds the matches strictly after the cursor in the
+    /// browse's total order (the group, the sort, the default order, then the
+    /// session id), at most `limit`. A cursor belongs to the query that
+    /// returned it. There is no offset: a session that leaves the set after it
+    /// was read never shifts the ones not yet read, so a session matched for
+    /// the whole walk is read exactly once; one that joins the set ahead of the
+    /// cursor shows on the next walk, one that joins behind it on this one. A
+    /// session whose own sort value changes mid-walk may move across the
+    /// cursor.
+    #[serde(default)]
+    pub after: Option<String>,
     pub limit: u32,
 }
 
@@ -135,7 +170,7 @@ pub struct GroupTotal {
     pub count: u64,
 }
 
-/// The Status facet's six options' counts.
+/// The Status facet's options' counts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -146,6 +181,8 @@ pub struct StatusCounts {
     pub not_in_any_project: u64,
     pub needs_calibration: u64,
     pub trashed: u64,
+    /// LIB-FR-22.
+    pub duplicates: u64,
 }
 
 /// One Rig facet option's count; `None` id is No rig.
@@ -179,7 +216,9 @@ pub struct SessionFacets {
     pub quality: QualityFacet,
 }
 
-/// A Sessions browse page.
+/// A Sessions browse page. `rows` stops at `limit` or at the reply's byte
+/// budget, whichever comes first; each row's `session.assetIds` holds at most
+/// 8 ids, the first by id, and its `assetCount` the full count.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -188,6 +227,8 @@ pub struct SessionBrowse {
     pub total: u64,
     pub groups: Vec<GroupTotal>,
     pub facets: SessionFacets,
+    /// The cursor of the page after this one; `None` on the last page.
+    pub next: Option<String>,
 }
 
 impl Catalog {
@@ -256,9 +297,14 @@ where
     let rig = rig.filter(RigFacet::narrows);
     let search = query.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let search = search.map(str::to_lowercase);
+    let ids: Option<HashSet<Uuid>> =
+        query.session_ids.as_ref().map(|ids| ids.iter().copied().collect());
     let narrow = Narrowing {
         rig: rig.as_ref(),
+        ids: ids.as_ref(),
         with_issues: query.with_issues,
+        severity: query.severity.map(|severity| (severity, query.library_issues)),
+        dismissed: query.dismissed_issues,
         quality: query.quality,
         trashed: query.status == Some(SessionFilter::Trashed),
         search,
@@ -271,23 +317,9 @@ where
     };
     let members = status_members(&mut tx, &facts, query.status, selected.clone()).await?;
     let unrigged = Narrowing { rig: None, ..narrow.clone() };
-    let mut rig_counts: Vec<RigCount> = facts
-        .rigs
-        .iter()
-        .map(|(id, name)| RigCount {
-            equipment_id: Some(*id),
-            name: Some(name.clone()),
-            count: count(&members, |s| {
-                unrigged.holds(&facts, s) && facts.rig(s).is_some_and(|r| r.equipment_id == *id)
-            }),
-        })
-        .collect();
-    rig_counts.push(RigCount {
-        equipment_id: None,
-        name: None,
-        count: count(&members, |s| unrigged.holds(&facts, s) && facts.rig(s).is_none()),
-    });
-    let issued = Narrowing { with_issues: true, ..narrow.clone() };
+    let rig_counts = rig_counts(&facts, &members, &unrigged);
+    // The With issues count keeps every other narrowing, a severity included.
+    let issued = Narrowing { with_issues: true, dismissed: false, ..narrow.clone() };
     let with_issues = count(&members, |s| issued.holds(&facts, s));
     let of_quality = |quality| {
         let only = Narrowing { quality: Some(quality), ..narrow.clone() };
@@ -299,13 +331,12 @@ where
         unusable: of_quality(Quality::Unusable),
     };
 
-    let order: HashMap<Uuid, usize> =
-        selected.iter().enumerate().map(|(index, id)| (*id, index)).collect();
-    let mut matched: Vec<Uuid> = members.into_iter().filter(|s| narrow.holds(&facts, *s)).collect();
+    let matched: Vec<Uuid> = members.into_iter().filter(|s| narrow.holds(&facts, *s)).collect();
     let summary_member = Members::of(query.status);
     let sort_by_summary = matches!(
         query.sort.column,
         SessionSortColumn::Frames
+            | SessionSortColumn::Duplicates
             | SessionSortColumn::Availability
             | SessionSortColumn::Provisional
     );
@@ -313,29 +344,110 @@ where
     if sort_by_summary {
         summaries = summarize(&mut tx, &matched, summary_member).await?;
     }
-    let keys = SortKeys { facts: &facts, order: &order, summaries: &summaries };
-    matched.sort_by(|a, b| keys.compare(query.group, query.sort, *a, *b));
+    let keys = SortKeys { facts: &facts, summaries: &summaries };
+    // The directions of the query's key; every row's key has this shape.
+    let shape: Vec<bool> =
+        keys.key(query.group, query.sort, Uuid::nil()).iter().map(|(_, d)| *d).collect();
+    let mut keyed: Vec<(SortKey, Uuid)> =
+        matched.iter().map(|id| (keys.key(query.group, query.sort, *id), *id)).collect();
+    keyed.sort_by(compare_keys);
+    let matched: Vec<Uuid> = keyed.iter().map(|(_, id)| *id).collect();
     let groups = group_totals(&facts, query.group, &matched);
     let total = u64::try_from(matched.len()).unwrap_or(u64::MAX);
-    let limit = if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) };
-    let page: Vec<Uuid> = matched
-        .into_iter()
-        .skip(usize::try_from(query.offset).unwrap_or(usize::MAX))
-        .take(usize::try_from(limit).unwrap_or(usize::MAX))
-        .collect();
-    let rows = if sort_by_summary {
-        page.iter().filter_map(|id| summaries.remove(id)).collect()
-    } else {
-        let mut by_id = summarize(&mut tx, &page, summary_member).await?;
-        page.iter().filter_map(|id| by_id.remove(id)).collect()
-    };
+    let (start, end) = page_range(&keyed, query.after.as_deref(), &shape, query.limit)?;
+    let page: Vec<Uuid> = keyed[start..end].iter().map(|(_, id)| *id).collect();
+    if !sort_by_summary {
+        summaries = summarize(&mut tx, &page, summary_member).await?;
+    }
     tx.rollback().await?;
-    Ok(SessionBrowse {
-        rows,
+    let envelope = SessionBrowse {
+        rows: Vec::new(),
         total,
         groups,
         facets: SessionFacets { status, rig: rig_counts, with_issues, quality },
-    })
+        next: None,
+    };
+    fill_page(envelope, &keyed, start, &page, summaries)
+}
+
+/// `browse` with the rows of `page`, the matches of `keyed` from `start`, in
+/// order, as far as the reply's byte budget allows, and the cursor after the
+/// last one it passed. Each row carries a preview of its member ids.
+fn fill_page(
+    mut browse: SessionBrowse,
+    keyed: &[(SortKey, Uuid)],
+    start: usize,
+    page: &[Uuid],
+    mut summaries: HashMap<Uuid, SessionSummary>,
+) -> Result<SessionBrowse> {
+    let mut budget = ReplyBudget::new(&browse)?;
+    // `read` counts the matches the page has passed, sent or not summarized;
+    // `last_sent` is the index in `keyed` of the last row sent.
+    let mut read = start;
+    let mut last_sent = None;
+    for id in page {
+        if let Some(mut row) = summaries.remove(id) {
+            row.session.asset_ids.truncate(MEMBER_PREVIEW);
+            let cursor = (read + 1 < keyed.len()).then(|| encode_cursor(&keyed[read]));
+            if !budget.take(&row, cursor.as_deref())? {
+                break;
+            }
+            browse.rows.push(row);
+            last_sent = Some(read);
+        }
+        read += 1;
+    }
+    if read < keyed.len() {
+        // After the last row sent, so the cursor is the one the budget counted;
+        // with none sent, after the last match passed.
+        let last = last_sent.or_else(|| read.checked_sub(1));
+        browse.next = last.map(|last| encode_cursor(&keyed[last]));
+    }
+    Ok(browse)
+}
+
+/// The range of `keyed` (sorted by [`compare_keys`]) strictly after the
+/// cursor `after`, at most `limit` (0 or past the cap reads [`MAX_PAGE`]). A
+/// pure seek on the cursor's tuple: whether its row is still listed, or still
+/// has that key, changes nothing. `shape` is the query key's directions.
+fn page_range(
+    keyed: &[(SortKey, Uuid)],
+    after: Option<&str>,
+    shape: &[bool],
+    limit: u32,
+) -> Result<(usize, usize)> {
+    let limit = usize::try_from(if limit == 0 { MAX_PAGE } else { limit.min(MAX_PAGE) })
+        .unwrap_or(usize::MAX);
+    let start = match after {
+        None => 0,
+        Some(cursor) => {
+            let at = decode_cursor(cursor, shape)?;
+            keyed.partition_point(|row| compare_keys(row, &at) != std::cmp::Ordering::Greater)
+        }
+    };
+    Ok((start, keyed.len().min(start.saturating_add(limit))))
+}
+
+/// The Rig facet: each saved rig, then No rig, over `members` with every
+/// narrowing but the rig's (`unrigged`).
+fn rig_counts(facts: &Facts, members: &[Uuid], unrigged: &Narrowing<'_>) -> Vec<RigCount> {
+    let mut counts: Vec<RigCount> = facts
+        .rigs
+        .iter()
+        .map(|(id, name)| RigCount {
+            equipment_id: Some(*id),
+            name: Some(name.clone()),
+            count: count(members, |s| {
+                unrigged.holds(facts, s) && facts.rig(s).is_some_and(|r| r.equipment_id == *id)
+            }),
+        })
+        .collect();
+    counts.push(RigCount {
+        equipment_id: None,
+        name: None,
+        count: count(members, |s| unrigged.holds(facts, s) && facts.rig(s).is_none()),
+    });
+    counts
 }
 
 fn count(ids: &[Uuid], keep: impl Fn(Uuid) -> bool) -> u64 {
@@ -364,6 +476,8 @@ async fn status_counts(
         status_members(conn, facts, Some(SessionFilter::NotInAnyProject), live.to_vec()).await?;
     let needs_calibration =
         status_members(conn, facts, Some(SessionFilter::NeedsCalibration), live.to_vec()).await?;
+    let duplicates =
+        status_members(conn, facts, Some(SessionFilter::Duplicates), live.to_vec()).await?;
     Ok(StatusCounts {
         all,
         needs_target: counted(needs_target),
@@ -371,6 +485,7 @@ async fn status_counts(
         not_in_any_project: counted(not_in_any_project),
         needs_calibration: counted(needs_calibration),
         trashed,
+        duplicates: counted(duplicates),
     })
 }
 
@@ -413,7 +528,11 @@ async fn summarize(
 #[derive(Clone)]
 struct Narrowing<'a> {
     rig: Option<&'a RigFacet>,
+    ids: Option<&'a HashSet<Uuid>>,
     with_issues: bool,
+    /// Severity and whether Library counts a session is a member of count.
+    severity: Option<(IssueSeverity, bool)>,
+    dismissed: bool,
     quality: Option<Quality>,
     /// Read the Trashed copies' quality states, not the live ones'.
     trashed: bool,
@@ -422,12 +541,23 @@ struct Narrowing<'a> {
 
 impl Narrowing<'_> {
     fn holds(&self, facts: &Facts, id: Uuid) -> bool {
+        if self.ids.is_some_and(|ids| !ids.contains(&id)) {
+            return false;
+        }
         if let Some(rig) = self.rig {
             if !rig.holds(facts.rig(id)) {
                 return false;
             }
         }
-        if self.with_issues && !facts.issued.contains(&id) {
+        if self.dismissed {
+            if !facts.dismissed.contains(&id) {
+                return false;
+            }
+        } else if let Some((severity, library)) = self.severity {
+            if !facts.has_severity(id, severity, library) {
+                return false;
+            }
+        } else if self.with_issues && !facts.issued.contains(&id) {
             return false;
         }
         if let Some(quality) = self.quality {
@@ -462,8 +592,14 @@ struct Facts {
     /// Which live sessions have a Target or are in a Project, read once for
     /// every Status count and the selected rows.
     standing: session_filters::Standing,
-    /// Sessions with a session issue that is not dismissed.
+    /// Sessions with a session-owned issue that is not dismissed.
     issued: HashSet<Uuid>,
+    /// Severities of each session's own issues that are not dismissed.
+    own_severity: HashMap<Uuid, BTreeSet<IssueSeverity>>,
+    /// Severities of the Library counts each session is a member of, not dismissed.
+    member_severity: HashMap<Uuid, BTreeSet<IssueSeverity>>,
+    /// Sessions holding a dismissed issue, own or a Library count's.
+    dismissed: HashSet<Uuid>,
     /// Each session's quality states over its live copies, and over its Trashed ones.
     quality_live: HashMap<Uuid, HashSet<Quality>>,
     quality_trashed: HashMap<Uuid, HashSet<Quality>>,
@@ -492,7 +628,7 @@ impl Facts {
         let listed: BTreeSet<Uuid> = live.iter().chain(trashed).copied().collect();
         let mut key_of = HashMap::with_capacity(listed.len());
         let mut text = HashMap::with_capacity(listed.len());
-        let rows = sqlx::query("SELECT id, capture_key, framing FROM sessions")
+        let rows = sqlx::query("SELECT id, capture_key, framing, date_basis FROM sessions")
             .fetch_all(&mut *conn)
             .await?;
         for row in &rows {
@@ -503,41 +639,31 @@ impl Facts {
             let key = CaptureKey(row.try_get("capture_key")?);
             let framing: Option<String> = row.try_get("framing")?;
             let framing: Option<SessionFraming> = framing.as_deref().map(from_json).transpose()?;
-            let parts = KeyParts::of(&key, framing.as_ref());
+            let mut parts = KeyParts::of(&key, framing.as_ref());
+            parts.date_basis = row.try_get("date_basis")?;
             // Fields apart, so a search never matches across two of them.
-            let mut fields = vec![key.0.clone()];
+            let mut fields = vec![key.0];
             fields.extend(parts.values.iter().cloned());
             fields.extend(framing_label(framing.as_ref()));
             fields.extend(rig_of.get(&id).map(|rig| rig.name.clone()));
             text.insert(id, fields.iter().map(|field| field.to_lowercase()).collect());
             key_of.insert(id, parts);
         }
-        let dismissed = issues::dismissals(conn).await?;
         let scoped: BTreeSet<Uuid> = live.iter().chain(issue_scope).copied().collect();
         let scoped: Vec<Uuid> = scoped.into_iter().collect();
         let needs_of = calibration::sessions_needs(conn, &scoped).await?;
         let needs_calibration: HashSet<Uuid> =
             live.iter().copied().filter(|id| !needs_of[id].is_empty()).collect();
-        let standing = session_filters::Standing::read(conn, live).await?;
+        let standing = session_filters::Standing::read(conn, &scoped).await?;
         let needs_review = session_filters::review_set(conn, &standing, live).await?;
         let changed_of = admission::changed_frames(conn, issue_scope).await?;
-        let mut issued = HashSet::new();
-        for &id in issue_scope {
-            let needs = &needs_of[&id];
-            let pins = needs
-                .iter()
-                .filter(|need| matches!(need, CalibrationNeed::PinDrift { .. }))
-                .count();
-            let changed = changed_of.get(&id).copied().unwrap_or(0);
-            let open = |kind, count: u64| {
-                count > 0 && !dismissed.contains(&session_issue(kind, id, count).fingerprint)
-            };
-            if open(IssueKind::PinDrift, u64::try_from(pins).unwrap_or(u64::MAX))
-                || open(IssueKind::Drift, changed)
-            {
-                issued.insert(id);
-            }
-        }
+        let IssueFacts { issued, own_severity, member_severity, dismissed } = IssueFacts::read(
+            issue_scope,
+            &needs_of,
+            &changed_of,
+            &standing,
+            &issues::dismissals(conn).await?,
+        );
         let (quality_live, quality_trashed) = session_quality_states(conn).await?;
         Ok(Self {
             rigs,
@@ -548,9 +674,21 @@ impl Facts {
             needs_review,
             standing,
             issued,
+            own_severity,
+            member_severity,
+            dismissed,
             quality_live,
             quality_trashed,
         })
+    }
+
+    /// Whether `id` has an issue of `severity` that counts: its own, or with
+    /// `library` a Library count it is a member of.
+    fn has_severity(&self, id: Uuid, severity: IssueSeverity, library: bool) -> bool {
+        let has = |map: &HashMap<Uuid, BTreeSet<IssueSeverity>>| {
+            map.get(&id).is_some_and(|set| set.contains(&severity))
+        };
+        has(&self.own_severity) || (library && has(&self.member_severity))
     }
 
     fn rig(&self, id: Uuid) -> Option<&SessionRig> {
@@ -561,6 +699,80 @@ impl Facts {
 /// The session issue core's issue list raises (`Library::issues`).
 fn session_issue(kind: IssueKind, id: Uuid, count: u64) -> Issue {
     Issue::new(kind, IssueOwner::Session { id }, Some(id), count, None, None)
+}
+
+/// What the issue narrowings read of each session in the issue scope.
+struct IssueFacts {
+    issued: HashSet<Uuid>,
+    own_severity: HashMap<Uuid, BTreeSet<IssueSeverity>>,
+    member_severity: HashMap<Uuid, BTreeSet<IssueSeverity>>,
+    dismissed: HashSet<Uuid>,
+}
+
+impl IssueFacts {
+    /// The session-owned issues and the Library counts each session is a
+    /// member of, split by `dismissals` (the rule of `Library::issues`).
+    fn read(
+        issue_scope: &[Uuid],
+        needs_of: &HashMap<Uuid, Vec<CalibrationNeed>>,
+        changed_of: &HashMap<Uuid, u64>,
+        standing: &session_filters::Standing,
+        dismissals: &BTreeSet<String>,
+    ) -> Self {
+        let mut facts = Self {
+            issued: HashSet::new(),
+            own_severity: HashMap::new(),
+            member_severity: HashMap::new(),
+            dismissed: HashSet::new(),
+        };
+        for &id in issue_scope {
+            let pins = needs_of[&id]
+                .iter()
+                .filter(|need| matches!(need, CalibrationNeed::PinDrift { .. }))
+                .count();
+            for (kind, count) in [
+                (IssueKind::PinDrift, u64::try_from(pins).unwrap_or(u64::MAX)),
+                (IssueKind::Drift, changed_of.get(&id).copied().unwrap_or(0)),
+            ] {
+                if count == 0 {
+                    continue;
+                }
+                let issue = session_issue(kind, id, count);
+                if dismissals.contains(&issue.fingerprint) {
+                    facts.dismissed.insert(id);
+                } else {
+                    facts.issued.insert(id);
+                    facts.own_severity.entry(id).or_default().insert(issue.severity);
+                }
+            }
+        }
+        // Each Library count covers its members; a dismissed count is a
+        // dismissed issue on every one of them.
+        let in_scope = |filter| -> Vec<Uuid> {
+            issue_scope.iter().copied().filter(|id| standing.holds(filter, *id)).collect()
+        };
+        let calibrating: Vec<Uuid> =
+            issue_scope.iter().copied().filter(|id| !needs_of[id].is_empty()).collect();
+        for (kind, members) in [
+            (IssueKind::NeedsTarget, in_scope(SessionFilter::NeedsTarget)),
+            (IssueKind::NotInProject, in_scope(SessionFilter::NotInAnyProject)),
+            (IssueKind::NeedsCalibration, calibrating),
+        ] {
+            if members.is_empty() {
+                continue;
+            }
+            let count = u64::try_from(members.len()).unwrap_or(u64::MAX);
+            let issue = Issue::new(kind, IssueOwner::Library, None, count, None, None);
+            for id in members {
+                if dismissals.contains(&issue.fingerprint) {
+                    facts.dismissed.insert(id);
+                } else {
+                    facts.member_severity.entry(id).or_default().insert(issue.severity);
+                }
+            }
+        }
+        facts
+    }
 }
 
 /// The label a framing shows: the user's label, or "framing N" past the first.
@@ -622,6 +834,9 @@ struct KeyParts {
     filter: Option<String>,
     exposure: Option<f64>,
     ordinal: u32,
+    /// The listing order's own keys (`date_basis` newest first, then the key).
+    date_basis: Option<String>,
+    key: String,
     /// Every decoded key value, for search.
     values: Vec<String>,
 }
@@ -645,29 +860,164 @@ impl KeyParts {
             filter: fields.get("filter").cloned(),
             exposure: fields.get("exposure_s").and_then(|value| value.parse().ok()),
             ordinal: framing.map_or(1, |framing| framing.ordinal),
+            date_basis: None,
+            key: key.0.clone(),
             values,
         }
     }
 }
 
+/// One value of a row's place in the browse order: text, or a number kept
+/// as its `f64` bits so a cursor carries it exactly (`total_cmp` order).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Part {
+    Text(String),
+    Number(u64),
+}
+
+impl Part {
+    fn number(value: f64) -> Self {
+        Self::Number(value.to_bits())
+    }
+}
+
+impl Ord for Part {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Text(a), Self::Text(b)) => a.cmp(b),
+            (Self::Number(a), Self::Number(b)) => f64::from_bits(*a).total_cmp(&f64::from_bits(*b)),
+            (Self::Text(_), Self::Number(_)) => std::cmp::Ordering::Less,
+            (Self::Number(_), Self::Text(_)) => std::cmp::Ordering::Greater,
+        }
+    }
+}
+
+impl PartialOrd for Part {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A row's place in the browse order, its session id aside: each value with
+/// whether it sorts descending; an unknown (`None`) comes last either way.
+type SortKey = Vec<(Option<Part>, bool)>;
+
+/// The browse's total order: the key's values in turn, then the session id.
+fn compare_keys(a: &(SortKey, Uuid), b: &(SortKey, Uuid)) -> std::cmp::Ordering {
+    key_order(&a.0, &b.0).then_with(|| a.1.cmp(&b.1))
+}
+
+/// The order of two keys, their session ids aside.
+fn key_order(a: &SortKey, b: &SortKey) -> std::cmp::Ordering {
+    a.iter()
+        .zip(b)
+        .map(|((x, descending), (y, _))| last_none(x.as_ref(), y.as_ref(), *descending))
+        .find(|ordering| ordering.is_ne())
+        .unwrap_or_else(|| a.len().cmp(&b.len()))
+}
+
+/// A Sessions cursor: the last row's place in the total order, exact. `key`
+/// is its whole sort key (each text value whole, each number as its bits, each
+/// with its direction) and `id` its session id. A page resumes at the rows
+/// strictly after this tuple; the row itself is never looked up, so a removed
+/// or edited row moves nothing. Nothing is cut: a cut text can tie values the
+/// full text orders, and a seek on a tie cannot be exact. A cursor is as long
+/// as the row's key texts, and the reply's byte budget counts it.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cursor {
+    #[serde(rename = "k")]
+    key: SortKey,
+    #[serde(rename = "i")]
+    id: Uuid,
+}
+
+fn encode_cursor(row: &(SortKey, Uuid)) -> String {
+    let cursor = Cursor { key: row.0.clone(), id: row.1 };
+    serde_json::to_string(&cursor).unwrap_or_default()
+}
+
+/// The cursor's tuple. `shape` is the direction of each value of the query's
+/// key; a cursor of another shape (another sort or group, or the r7 cut form)
+/// is refused. shortcut: only the shape is checked, not the query that made
+/// the cursor, so one reused under another query of the same shape seeks to
+/// an arbitrary place; add a query tag if a client ever reuses cursors.
+fn decode_cursor(cursor: &str, shape: &[bool]) -> Result<(SortKey, Uuid)> {
+    serde_json::from_str::<Cursor>(cursor)
+        .ok()
+        .filter(|c| c.key.iter().map(|(_, descending)| *descending).eq(shape.iter().copied()))
+        .map(|c| (c.key, c.id))
+        .ok_or_else(|| {
+            platevault_model::LibraryError::InvalidInput(format!(
+                "unknown Sessions cursor {:?}",
+                cursor.chars().take(64).collect::<String>()
+            ))
+        })
+}
+
 struct SortKeys<'a> {
     facts: &'a Facts,
-    order: &'a HashMap<Uuid, usize>,
     summaries: &'a HashMap<Uuid, SessionSummary>,
 }
 
 impl SortKeys<'_> {
-    fn compare(
-        &self,
-        group: SessionGroup,
-        sort: SessionSort,
-        a: Uuid,
-        b: Uuid,
-    ) -> std::cmp::Ordering {
-        self.group(group, a, b)
-            .then_with(|| self.column(sort, a, b))
-            .then_with(|| self.default_order(a, b))
-            .then_with(|| a.cmp(&b))
+    /// The group, then the sort column, then the default order.
+    fn key(&self, group: SessionGroup, sort: SessionSort, id: Uuid) -> SortKey {
+        let mut key = SortKey::new();
+        let night = || self.night(id).map(|n| Part::Text(n.to_owned()));
+        let rig = |key: &mut SortKey, descending: bool| {
+            let rig = self.facts.rig(id);
+            key.push((rig.map(|r| Part::Text(r.name.clone())), descending));
+            key.push((rig.map(|r| Part::Text(r.equipment_id.to_string())), descending));
+        };
+        // Group order: newest night first, or rig name then id with No rig last.
+        match group {
+            SessionGroup::None => {}
+            SessionGroup::Night => key.push((night(), true)),
+            SessionGroup::Rig => rig(&mut key, false),
+        }
+        let d = sort.descending;
+        let parts = self.parts(id);
+        let filter = || parts.and_then(|p| p.filter.clone()).map(Part::Text);
+        let exposure = || parts.and_then(|p| p.exposure).map(Part::number);
+        let summary = self.summaries.get(&id);
+        match sort.column {
+            SessionSortColumn::Night => key.push((night(), d)),
+            SessionSortColumn::Filter => key.push((filter(), d)),
+            SessionSortColumn::Exposure => key.push((exposure(), d)),
+            // Each field on its own, so an unknown comes last in both directions.
+            SessionSortColumn::Session => key.extend([
+                (night(), d),
+                (filter(), d),
+                (exposure(), d),
+                (parts.map(|p| Part::number(f64::from(p.ordinal))), d),
+            ]),
+            SessionSortColumn::Frames => {
+                #[allow(clippy::cast_precision_loss)] // a frame count is far below 2^53
+                let frames = summary.map(|s| Part::number(s.capture_count as f64));
+                key.push((frames, d));
+            }
+            SessionSortColumn::Duplicates => {
+                // A session with no extra copy holds none: 0, never unknown.
+                #[allow(clippy::cast_precision_loss)] // a copy count is far below 2^53
+                let copies =
+                    summary.map(|s| Part::number(s.duplicates.map_or(0, |d| d.copies) as f64));
+                key.push((copies, d));
+            }
+            SessionSortColumn::Availability => {
+                key.push((summary.map(|s| Part::Text(format!("{:?}", s.availability))), d));
+            }
+            SessionSortColumn::Provisional => {
+                key.push((summary.map(|s| Part::number(if s.provisional { 1.0 } else { 0.0 })), d));
+            }
+            SessionSortColumn::Rig => rig(&mut key, d),
+        }
+        // Default order: newest night first, then the listing order
+        // (`date_basis` newest first, then the capture key); the id ends it.
+        key.push((night(), true));
+        key.push((parts.and_then(|p| p.date_basis.clone()).map(Part::Text), true));
+        key.push((parts.map(|p| Part::Text(p.key.clone())), false));
+        key
     }
 
     fn parts(&self, id: Uuid) -> Option<&KeyParts> {
@@ -676,66 +1026,6 @@ impl SortKeys<'_> {
 
     fn night(&self, id: Uuid) -> Option<&str> {
         self.parts(id).and_then(|p| p.night.as_deref())
-    }
-
-    /// Newest night first, an unknown night last; ties by listing order.
-    fn default_order(&self, a: Uuid, b: Uuid) -> std::cmp::Ordering {
-        last_none(self.night(a), self.night(b), true).then_with(|| {
-            self.order.get(&a).unwrap_or(&usize::MAX).cmp(self.order.get(&b).unwrap_or(&usize::MAX))
-        })
-    }
-
-    /// Group order: newest night first, or rig name then id with No rig last.
-    fn group(&self, group: SessionGroup, a: Uuid, b: Uuid) -> std::cmp::Ordering {
-        match group {
-            SessionGroup::None => std::cmp::Ordering::Equal,
-            SessionGroup::Night => last_none(self.night(a), self.night(b), true),
-            SessionGroup::Rig => self.rig_order(a, b, false),
-        }
-    }
-
-    fn rig_order(&self, a: Uuid, b: Uuid, descending: bool) -> std::cmp::Ordering {
-        let key = |id| self.facts.rig(id).map(|rig| (rig.name.as_str(), rig.equipment_id));
-        last_none(key(a), key(b), descending)
-    }
-
-    fn column(&self, sort: SessionSort, a: Uuid, b: Uuid) -> std::cmp::Ordering {
-        let flip = |ordering: std::cmp::Ordering| {
-            if sort.descending {
-                ordering.reverse()
-            } else {
-                ordering
-            }
-        };
-        let d = sort.descending;
-        let (pa, pb) = (self.parts(a), self.parts(b));
-        let filter = |p: Option<&KeyParts>| p.and_then(|p| p.filter.clone());
-        let exposure = |p: Option<&KeyParts>| p.and_then(|p| p.exposure);
-        let summary = |id| self.summaries.get(&id);
-        match sort.column {
-            SessionSortColumn::Night => last_none(self.night(a), self.night(b), d),
-            SessionSortColumn::Filter => last_none(filter(pa), filter(pb), d),
-            SessionSortColumn::Exposure => {
-                last_none(exposure(pa).map(OrdF64), exposure(pb).map(OrdF64), d)
-            }
-            // Each field on its own, so an unknown comes last in both directions.
-            SessionSortColumn::Session => last_none(self.night(a), self.night(b), d)
-                .then_with(|| last_none(filter(pa), filter(pb), d))
-                .then_with(|| last_none(exposure(pa).map(OrdF64), exposure(pb).map(OrdF64), d))
-                .then_with(|| flip(pa.map(|p| p.ordinal).cmp(&pb.map(|p| p.ordinal)))),
-            SessionSortColumn::Frames => {
-                flip(summary(a).map(|s| s.capture_count).cmp(&summary(b).map(|s| s.capture_count)))
-            }
-            SessionSortColumn::Availability => flip(
-                summary(a)
-                    .map(|s| format!("{:?}", s.availability))
-                    .cmp(&summary(b).map(|s| format!("{:?}", s.availability))),
-            ),
-            SessionSortColumn::Provisional => {
-                flip(summary(a).map(|s| s.provisional).cmp(&summary(b).map(|s| s.provisional)))
-            }
-            SessionSortColumn::Rig => self.rig_order(a, b, sort.descending),
-        }
     }
 }
 
@@ -749,24 +1039,6 @@ fn last_none<T: Ord>(a: Option<T>, b: Option<T>, descending: bool) -> std::cmp::
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (None, None) => Ordering::Equal,
-    }
-}
-
-/// An `f64` ordered by `total_cmp`.
-#[derive(PartialEq)]
-struct OrdF64(f64);
-
-impl Eq for OrdF64 {}
-
-impl PartialOrd for OrdF64 {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for OrdF64 {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.0.total_cmp(&other.0)
     }
 }
 
@@ -877,6 +1149,210 @@ mod tests {
         .await;
     }
 
+    async fn set_trashed(catalog: &Catalog, session: Uuid, trashed: bool) {
+        let mut writer = catalog.writer().await.unwrap();
+        sqlx::query("UPDATE assets SET availability = ?1 WHERE session_id = ?2")
+            .bind(if trashed { "trashed" } else { "available" })
+            .bind(session.to_string())
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+    }
+
+    /// A cursor walk reads past the page cap: 1,001 sessions in pages of at
+    /// most 1,000 (fewer when the byte budget ends one early), the cursor
+    /// ending the walk. A session read on page 1 and trashed before page 2
+    /// shifts nothing (r1-r3 shape: a write between pages).
+    #[tokio::test]
+    async fn a_cursor_walk_reads_past_the_page_cap_and_a_removal_shifts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 1001).await;
+        let ids = |rows: &[SessionSummary]| rows.iter().map(|s| s.session.id).collect::<Vec<_>>();
+        let first = SessionBrowseQuery { limit: 1000, ..Default::default() };
+        let page1 = catalog.sessions_browse(&first).await.unwrap();
+        assert_eq!(page1.total, 1001);
+        assert!(!page1.rows.is_empty() && page1.rows.len() <= 1000);
+        let mut read: Vec<Uuid> = ids(&page1.rows);
+        set_trashed(&catalog, read[0], true).await;
+        let mut after = page1.next.clone();
+        while after.is_some() {
+            let page = SessionBrowseQuery { after: after.clone(), ..first.clone() };
+            let page = catalog.sessions_browse(&page).await.unwrap();
+            assert_eq!(page.total, 1000);
+            read.extend(ids(&page.rows));
+            after = page.next;
+        }
+        let unique: BTreeSet<Uuid> = read.iter().copied().collect();
+        assert_eq!((read.len(), unique.len()), (1001, 1001), "each session read once");
+        let bad = SessionBrowseQuery { after: Some("nope".into()), ..first };
+        assert!(catalog.sessions_browse(&bad).await.is_err(), "an unknown cursor is refused");
+    }
+
+    /// The byte budget ends a page early: 300 sessions with 4 KiB notes, read
+    /// with limit 1,000. Each reply stays within the budget; between pages a
+    /// read session and an unread one are trashed. The walk reads every
+    /// session listed throughout exactly once, in the order of one walk in
+    /// pages of 10, short of the budget.
+    #[tokio::test]
+    async fn a_walk_of_long_rows_stays_within_the_budget_and_loses_no_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 300).await;
+        {
+            let mut writer = catalog.writer().await.unwrap();
+            sqlx::query("UPDATE sessions SET notes = printf('%s %s', id, ?1)")
+                .bind("n".repeat(4096))
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            drop(writer);
+        }
+        let (mut order, mut after) = (Vec::new(), None);
+        loop {
+            let query = SessionBrowseQuery { after, limit: 10, ..Default::default() };
+            let page = catalog.sessions_browse(&query).await.unwrap();
+            assert_eq!(page.rows.len(), 10, "pages of 10 fit the budget");
+            order.extend(page.rows.iter().map(|s| s.session.id));
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(order.len(), 300);
+
+        let (mut read, mut after, mut pages, mut removed) = (Vec::new(), None, 0, BTreeSet::new());
+        loop {
+            let query = SessionBrowseQuery { after, limit: 1000, ..Default::default() };
+            let page = catalog.sessions_browse(&query).await.unwrap();
+            let bytes = serde_json::to_vec(&page).unwrap().len();
+            assert!(bytes <= crate::MAX_REPLY_BYTES, "page {pages}: {bytes} bytes");
+            assert!(page.rows.iter().all(|s| s.session.notes.is_some()));
+            pages += 1;
+            read.extend(page.rows.iter().map(|s| s.session.id));
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+            let unread = *order.iter().rev().find(|id| !read.contains(id)).unwrap();
+            for gone in [read[0], unread] {
+                if removed.insert(gone) {
+                    set_trashed(&catalog, gone, true).await;
+                }
+            }
+        }
+        assert!(pages > 1, "the budget ends a page of 300 long rows early");
+        let unique: BTreeSet<Uuid> = read.iter().copied().collect();
+        assert_eq!(unique.len(), read.len(), "a session read twice");
+        let kept = |ids: &[Uuid]| -> Vec<Uuid> {
+            ids.iter().copied().filter(|id| !removed.contains(id)).collect()
+        };
+        assert_eq!(kept(&read), kept(&order), "each session listed throughout, once, in order");
+    }
+
+    /// How a browse walk reads its next page.
+    #[derive(Clone, Copy, Debug)]
+    enum Pager {
+        Keyset,
+        /// The control: a fresh read skipped by the count read so far.
+        Offset,
+    }
+
+    /// One seeded walk under `sort`: sessions trashed (removed) and put back
+    /// (inserted, ahead of or behind the cursor) between pages. Returns why it
+    /// broke the contract, or `None`: each session listed for the whole walk
+    /// read exactly once, none read twice.
+    async fn walk(pager: Pager, seed: u64, sort: SessionSort) -> Option<String> {
+        let mut rng = crate::test_support::Rng(seed);
+        let dir = tempfile::tempdir().unwrap();
+        let size = 20 + rng.below(25);
+        let catalog = indexed_catalog(dir.path(), size).await;
+        let all: Vec<Uuid> = catalog
+            .sessions_browse(&SessionBrowseQuery::default())
+            .await
+            .unwrap()
+            .rows
+            .iter()
+            .map(|s| s.session.id)
+            .collect();
+        let (mut shown, mut hidden) = (Vec::new(), Vec::new());
+        for id in all {
+            if rng.below(3) == 0 {
+                set_trashed(&catalog, id, true).await;
+                hidden.push(id);
+            } else {
+                shown.push(id);
+            }
+        }
+        let stable: BTreeSet<Uuid> = shown.iter().copied().collect();
+        let mut removed = BTreeSet::new();
+        let limit = 1 + u32::try_from(rng.below(6)).unwrap();
+        let query = SessionBrowseQuery { sort, limit, ..Default::default() };
+        let mut read_ids: Vec<Uuid> = Vec::new();
+        let mut after = None;
+        loop {
+            let more = match pager {
+                Pager::Keyset => {
+                    let page = SessionBrowseQuery { after: after.clone(), ..query.clone() };
+                    let page = catalog.sessions_browse(&page).await.unwrap();
+                    read_ids.extend(page.rows.iter().map(|s| s.session.id));
+                    after = page.next;
+                    after.is_some()
+                }
+                Pager::Offset => {
+                    let fresh = SessionBrowseQuery {
+                        limit: u32::try_from(read_ids.len()).unwrap() + limit,
+                        ..query.clone()
+                    };
+                    let read = catalog.sessions_browse(&fresh).await.unwrap();
+                    let page: Vec<Uuid> =
+                        read.rows.iter().skip(read_ids.len()).map(|s| s.session.id).collect();
+                    let more = page.len() == usize::try_from(limit).unwrap();
+                    read_ids.extend(page);
+                    more
+                }
+            };
+            if !more {
+                break;
+            }
+            for _ in 0..rng.below(4) {
+                if rng.below(2) == 0 && !hidden.is_empty() {
+                    let back = hidden.swap_remove(rng.below(hidden.len()));
+                    set_trashed(&catalog, back, false).await;
+                    shown.push(back);
+                } else if !shown.is_empty() {
+                    let gone = shown.swap_remove(rng.below(shown.len()));
+                    set_trashed(&catalog, gone, true).await;
+                    removed.insert(gone);
+                    hidden.push(gone);
+                }
+            }
+        }
+        let unique: BTreeSet<Uuid> = read_ids.iter().copied().collect();
+        if unique.len() != read_ids.len() {
+            return Some(format!("seed {seed} {sort:?}: a session read twice"));
+        }
+        let missed = stable.difference(&removed).find(|id| !unique.contains(id));
+        missed.map(|id| format!("seed {seed} {sort:?}: {id} listed throughout, never read"))
+    }
+
+    /// The keyset contract under random interleavings, over the default order
+    /// and a descending column; the offset control breaks it on the same seeds.
+    #[tokio::test]
+    async fn a_browse_walk_reads_each_session_listed_throughout_exactly_once() {
+        let sorts = [
+            SessionSort::default(),
+            SessionSort { column: SessionSortColumn::Filter, descending: true },
+        ];
+        let (mut keyset, mut offset) = (Vec::new(), Vec::new());
+        for seed in 1..=20 {
+            for sort in sorts {
+                keyset.extend(walk(Pager::Keyset, seed, sort).await);
+                offset.extend(walk(Pager::Offset, seed, sort).await);
+            }
+        }
+        assert!(keyset.is_empty(), "{keyset:?}");
+        assert!(!offset.is_empty(), "the offset control keeps the contract on every seed");
+    }
+
     #[tokio::test]
     async fn a_browse_reads_one_snapshot_across_a_dismissing_write() {
         one_snapshot_across(
@@ -899,6 +1375,9 @@ mod tests {
             needs_review: HashSet::new(),
             standing: session_filters::Standing::default(),
             issued: HashSet::new(),
+            own_severity: HashMap::new(),
+            member_severity: HashMap::new(),
+            dismissed: HashSet::new(),
             quality_live: HashMap::new(),
             quality_trashed: HashMap::new(),
         }
@@ -911,15 +1390,19 @@ mod tests {
             (known, "light|filter=Ha|exposure_s=300|night=2026-09-01"),
             (unknown, "light"),
         ]);
-        let (order, summaries) = (HashMap::new(), HashMap::new());
-        let keys = SortKeys { facts: &facts, order: &order, summaries: &summaries };
+        let summaries = HashMap::new();
+        let keys = SortKeys { facts: &facts, summaries: &summaries };
         for column in
             [SessionSortColumn::Night, SessionSortColumn::Filter, SessionSortColumn::Exposure]
         {
             for descending in [false, true] {
                 let sort = SessionSort { column, descending };
-                let mut ids = vec![unknown, known];
-                ids.sort_by(|a, b| keys.compare(SessionGroup::None, sort, *a, *b));
+                let mut ids: Vec<(SortKey, Uuid)> = [unknown, known]
+                    .into_iter()
+                    .map(|id| (keys.key(SessionGroup::None, sort, id), id))
+                    .collect();
+                ids.sort_by(compare_keys);
+                let ids: Vec<Uuid> = ids.into_iter().map(|(_, id)| id).collect();
                 assert_eq!(ids, [known, unknown], "{column:?} descending {descending}");
             }
         }
@@ -1077,6 +1560,435 @@ mod tests {
             assert!(browse.total > 100, "{column:?} {status:?}");
             assert_eq!(browse.facets.status.needs_review, browse.facets.status.all);
             assert!(elapsed.as_millis() < 500, "{column:?} {status:?} browse took {elapsed:?}");
+        }
+    }
+
+    /// Gives each session a note of `notes[i % len]` bytes and a capture key
+    /// whose filter is `keys[i % len]` characters of a shared prefix (at
+    /// least 30, the length at which r7's cut cursor tied them) and the index. Returns the sessions
+    /// in Filter-ascending order.
+    async fn shape(catalog: &Catalog, notes: &[usize], keys: &[usize]) -> Vec<Uuid> {
+        let mut reader = catalog.reader().await.unwrap();
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM sessions ORDER BY id")
+            .fetch_all(&mut *reader)
+            .await
+            .unwrap();
+        drop(reader);
+        let mut filters = Vec::new();
+        let mut writer = catalog.writer().await.unwrap();
+        for (n, id) in ids.iter().enumerate() {
+            let filter = format!("{}{n:04}", "f".repeat(keys[n % keys.len()].max(30)));
+            let key = format!("k|night=2026-09-18|filter={filter}|exposure_s=60");
+            sqlx::query("UPDATE sessions SET notes = ?1, capture_key = ?2 WHERE id = ?3")
+                .bind("n".repeat(notes[n % notes.len()]))
+                .bind(key)
+                .bind(id)
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            filters.push((filter, parse_uuid(id).unwrap()));
+        }
+        drop(writer);
+        filters.sort();
+        filters.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// A whole walk under `query`, from its own `after`: each session read,
+    /// and each page's rows, reply bytes and cursor bytes.
+    async fn walk_pages(
+        catalog: &Catalog,
+        query: &SessionBrowseQuery,
+    ) -> (Vec<Uuid>, Vec<(usize, usize, usize)>) {
+        let (mut read, mut pages, mut after) = (Vec::new(), Vec::new(), query.after.clone());
+        loop {
+            let page = SessionBrowseQuery { after, ..query.clone() };
+            let page = catalog.sessions_browse(&page).await.unwrap();
+            let bytes = serde_json::to_vec(&page).unwrap().len();
+            pages.push((page.rows.len(), bytes, page.next.as_ref().map_or(0, String::len)));
+            read.extend(page.rows.iter().map(|s| s.session.id));
+            after = page.next;
+            assert!(pages.len() < 10_000, "the walk does not end");
+            if after.is_none() {
+                return (read, pages);
+            }
+        }
+    }
+
+    fn filter_sort() -> SessionSort {
+        SessionSort { column: SessionSortColumn::Filter, descending: false }
+    }
+
+    /// r6 review: 75 sessions whose filter and capture key are 4.5 KB each
+    /// give a 9 KB cursor. Whatever the row size, so wherever the byte budget
+    /// cuts the page, the reply with its cursor stays within the cap and the
+    /// walk reads every session once in order.
+    #[tokio::test]
+    async fn a_page_with_a_nine_kb_cursor_stays_within_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 75).await;
+        for step in 0..14 {
+            let note = 2500 + step * 331;
+            let order = shape(&catalog, &[note], &[4500]).await;
+            let query =
+                SessionBrowseQuery { sort: filter_sort(), limit: 1000, ..Default::default() };
+            let (read, pages) = walk_pages(&catalog, &query).await;
+            assert_eq!(read, order, "note {note}: each session once, in order");
+            assert!(pages.len() > 1, "note {note}: the budget ends a page early");
+            for (rows, bytes, cursor) in pages {
+                assert!(bytes <= crate::MAX_REPLY_BYTES, "note {note}: {rows} rows, {bytes} bytes");
+                assert!(cursor < 20_000, "note {note}: a {cursor} byte cursor");
+            }
+        }
+    }
+
+    /// A row larger than the whole budget goes alone on its own page, and the
+    /// walk moves on past it.
+    #[tokio::test]
+    async fn a_row_over_the_budget_goes_alone_and_the_walk_moves_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 6).await;
+        let order = shape(&catalog, &[100, 100, 600_000], &[40]).await;
+        let query = SessionBrowseQuery { sort: filter_sort(), limit: 1000, ..Default::default() };
+        let (read, pages) = walk_pages(&catalog, &query).await;
+        assert_eq!(read, order);
+        let huge: Vec<_> = pages.iter().filter(|p| p.1 > crate::MAX_REPLY_BYTES).collect();
+        assert_eq!(huge.len(), 2, "two rows are over the budget");
+        assert!(huge.iter().all(|p| p.0 == 1), "each goes alone");
+    }
+
+    /// The shared 24-character prefix of the r7 probe filters: 23 ASCII
+    /// characters and a 4-byte one, so a 24-character cut ties them all.
+    const PREFIX: &str = "abcdefghijklmnopqrstuvw\u{1F52D}";
+
+    /// One session's sort values in the paging fixtures.
+    #[derive(Clone, Debug)]
+    struct Row {
+        id: Uuid,
+        filter: String,
+        night: String,
+    }
+
+    impl Row {
+        fn capture_key(&self) -> String {
+            format!("k|night={}|filter={}|exposure_s=60", self.night, self.filter)
+        }
+    }
+
+    /// The spec's total order for `sort` (group None) over fixture rows, whose
+    /// `date_basis` is one value: the column, then newest night, then the
+    /// capture key, then the id. Written apart from the browse, as the oracle.
+    fn model_cmp(a: &Row, b: &Row, sort: SessionSort) -> std::cmp::Ordering {
+        let column = match sort.column {
+            SessionSortColumn::Filter => a.filter.cmp(&b.filter),
+            SessionSortColumn::Night => a.night.cmp(&b.night),
+            other => unreachable!("no model for {other:?}"),
+        };
+        let column = if sort.descending { column.reverse() } else { column };
+        column
+            .then_with(|| b.night.cmp(&a.night))
+            .then_with(|| a.capture_key().cmp(&b.capture_key()))
+            .then_with(|| a.id.cmp(&b.id))
+    }
+
+    fn model_order(rows: &[Row], sort: SessionSort) -> Vec<Row> {
+        let mut rows = rows.to_vec();
+        rows.sort_by(|a, b| model_cmp(a, b, sort));
+        rows
+    }
+
+    /// Writes `row`'s sort values and the shared `date_basis`.
+    async fn put_row(catalog: &Catalog, row: &Row) {
+        let mut writer = catalog.writer().await.unwrap();
+        sqlx::query("UPDATE sessions SET capture_key = ?1, date_basis = ?2 WHERE id = ?3")
+            .bind(row.capture_key())
+            .bind("2026-09-18T22:00:00")
+            .bind(row.id.to_string())
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        drop(writer);
+    }
+
+    /// The catalog's sessions, by id, given `values` (filter suffix, night).
+    async fn rows_of(catalog: &Catalog, values: &[(&str, &str)]) -> Vec<Row> {
+        let mut reader = catalog.reader().await.unwrap();
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM sessions ORDER BY id")
+            .fetch_all(&mut *reader)
+            .await
+            .unwrap();
+        drop(reader);
+        assert_eq!(ids.len(), values.len());
+        ids.iter()
+            .zip(values)
+            .map(|(id, (suffix, night))| Row {
+                id: parse_uuid(id).unwrap(),
+                filter: format!("{PREFIX}{suffix}"),
+                night: (*night).to_owned(),
+            })
+            .collect()
+    }
+
+    /// A write between the first two pages of a walk.
+    #[derive(Clone, Copy, Debug)]
+    enum Change {
+        /// Trash the listed row at this index of the fixture.
+        Remove(usize),
+        /// Put the hidden row back.
+        PutBack(usize),
+        /// Move the row's filter and night to the low (`false`) or high end.
+        Edit(usize, bool),
+    }
+
+    /// One walk: the fixture `rows` with `hidden` trashed, a first page of
+    /// `limit` under `sort`, then `change`, then the rest of the walk from the
+    /// first page's cursor. The walk must hold the first page's rows, then
+    /// exactly the rows listed after the write whose key is strictly after the
+    /// first page's last row as it was read (the anchor's key), in order. So a
+    /// row listed and unchanged throughout is read once; a removed row, the
+    /// anchor included, moves nothing; a row put back or edited is read on
+    /// this walk only if its new key is after the anchor's. Returns why the
+    /// walk broke that, or `None`.
+    async fn walk_with_change(
+        catalog: &Catalog,
+        rows: &[Row],
+        hidden: Option<usize>,
+        sort: SessionSort,
+        limit: u32,
+        change: Change,
+    ) -> Option<String> {
+        let case = format!("{sort:?} limit {limit} hidden {hidden:?} {change:?}");
+        for (index, row) in rows.iter().enumerate() {
+            put_row(catalog, row).await;
+            set_trashed(catalog, row.id, hidden == Some(index)).await;
+        }
+        let mut listed: Vec<Row> = (0..rows.len())
+            .filter(|index| hidden != Some(*index))
+            .map(|index| rows[index].clone())
+            .collect();
+        let query = SessionBrowseQuery { sort, limit, ..Default::default() };
+        let first = catalog.sessions_browse(&query).await.unwrap();
+        let page: Vec<Uuid> = first.rows.iter().map(|s| s.session.id).collect();
+        let expected: Vec<Uuid> =
+            model_order(&listed, sort).iter().take(page.len()).map(|r| r.id).collect();
+        if page != expected || page.len() != usize::try_from(limit).unwrap() {
+            return Some(format!("{case}: first page {page:?}, expected {expected:?}"));
+        }
+        let anchor = listed.iter().find(|r| r.id == *page.last().unwrap()).unwrap().clone();
+        let Some(cursor) = first.next else {
+            return Some(format!("{case}: no cursor after a short first page"));
+        };
+        let changed = match change {
+            Change::Remove(index) => {
+                set_trashed(catalog, rows[index].id, true).await;
+                listed.retain(|r| r.id != rows[index].id);
+                rows[index].id
+            }
+            Change::PutBack(index) => {
+                set_trashed(catalog, rows[index].id, false).await;
+                listed.push(rows[index].clone());
+                rows[index].id
+            }
+            Change::Edit(index, high) => {
+                let row = listed.iter_mut().find(|r| r.id == rows[index].id).unwrap();
+                let (suffix, night) = if high { ("z", "2026-09-30") } else { ("0", "2026-08-01") };
+                row.filter = format!("{PREFIX}{suffix}");
+                row.night = night.to_owned();
+                put_row(catalog, row).await;
+                row.id
+            }
+        };
+        let resume = SessionBrowseQuery { after: Some(cursor), ..query };
+        let (rest, _) = walk_pages(catalog, &resume).await;
+        let expected: Vec<Uuid> = model_order(&listed, sort)
+            .into_iter()
+            .filter(|r| model_cmp(r, &anchor, sort) == std::cmp::Ordering::Greater)
+            .map(|r| r.id)
+            .collect();
+        if rest != expected {
+            return Some(format!("{case}: rest {rest:?}, expected {expected:?}"));
+        }
+        // The contract on its own terms: each row listed and unchanged for
+        // the whole walk is read exactly once.
+        let read: Vec<Uuid> = page.iter().chain(&rest).copied().collect();
+        let unchanged =
+            rows.iter().enumerate().filter(|(index, r)| hidden != Some(*index) && changed != r.id);
+        for (_, row) in unchanged {
+            let times = read.iter().filter(|id| **id == row.id).count();
+            if times != 1 {
+                return Some(format!("{case}: {} read {times} times", row.id));
+            }
+        }
+        None
+    }
+
+    /// The fixture: filters share [`PREFIX`] and tie in pairs, nights tie in
+    /// pairs, so every sort has ties broken by later keys.
+    const FIXTURE: [(&str, &str); 6] = [
+        ("a", "2026-09-01"),
+        ("b", "2026-09-02"),
+        ("c", "2026-09-03"),
+        ("b", "2026-09-01"),
+        ("a", "2026-09-03"),
+        ("c", "2026-09-02"),
+    ];
+
+    /// Every write of [`Change`] between the first two pages, for each sort,
+    /// first-page size and hidden row given. Returns each broken case.
+    async fn mutation_matrix(hidden: &[Option<usize>], limits: &[u32]) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), FIXTURE.len()).await;
+        let rows = rows_of(&catalog, &FIXTURE).await;
+        let sorts = [SessionSortColumn::Filter, SessionSortColumn::Night]
+            .into_iter()
+            .flat_map(|column| [false, true].map(|descending| SessionSort { column, descending }));
+        let mut broken = Vec::new();
+        for sort in sorts {
+            for &hide in hidden {
+                for &limit in limits {
+                    let mut changes = Vec::new();
+                    for index in 0..rows.len() {
+                        if hide == Some(index) {
+                            changes.push(Change::PutBack(index));
+                        } else {
+                            changes.extend([
+                                Change::Remove(index),
+                                Change::Edit(index, false),
+                                Change::Edit(index, true),
+                            ]);
+                        }
+                    }
+                    for change in changes {
+                        let walk = walk_with_change(&catalog, &rows, hide, sort, limit, change);
+                        broken.extend(walk.await);
+                    }
+                }
+            }
+        }
+        broken
+    }
+
+    /// Removing, putting back or editing any row between two pages, the
+    /// anchor included, before or after it, skips no row listed and unchanged
+    /// throughout and reads none twice. The default run: no row or one hidden,
+    /// first pages of 1 and 3.
+    #[tokio::test]
+    async fn a_write_between_pages_skips_and_repeats_nothing() {
+        let broken = mutation_matrix(&[None, Some(2)], &[1, 3]).await;
+        assert!(broken.is_empty(), "{} broken: {broken:#?}", broken.len());
+    }
+
+    /// [`a_write_between_pages_skips_and_repeats_nothing`] over every hidden
+    /// row and every first-page size.
+    #[tokio::test]
+    #[ignore = "the full matrix: cargo test -p persistence_library -- --ignored every_write"]
+    async fn every_write_between_pages_skips_and_repeats_nothing() {
+        let hidden: Vec<Option<usize>> =
+            std::iter::once(None).chain((0..FIXTURE.len()).map(Some)).collect();
+        let broken = mutation_matrix(&hidden, &[1, 2, 3, 4]).await;
+        assert!(broken.is_empty(), "{} broken: {broken:#?}", broken.len());
+    }
+
+    /// The r7 probes, resumed from the saved cursor. Skip: nights Sep 1, 2 and
+    /// 3 on filters a, b and c; the first row read is trashed. Repeat: one
+    /// night; the second row of a page of two is trashed. In both directions
+    /// the rest of the walk is exactly the rows after the trashed one.
+    #[tokio::test]
+    async fn a_trashed_anchor_resumes_exactly_after_its_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 3).await;
+        let probes: [(&[(&str, &str)], u32); 2] = [
+            (&[("a", "2026-09-01"), ("b", "2026-09-02"), ("c", "2026-09-03")], 1),
+            (&[("a", "2026-09-18"), ("b", "2026-09-18"), ("c", "2026-09-18")], 2),
+        ];
+        for (values, limit) in probes {
+            let rows = rows_of(&catalog, values).await;
+            for descending in [false, true] {
+                let sort = SessionSort { column: SessionSortColumn::Filter, descending };
+                for row in &rows {
+                    put_row(&catalog, row).await;
+                    set_trashed(&catalog, row.id, false).await;
+                }
+                let order: Vec<Uuid> = model_order(&rows, sort).iter().map(|r| r.id).collect();
+                let query = SessionBrowseQuery { sort, limit, ..Default::default() };
+                let first = catalog.sessions_browse(&query).await.unwrap();
+                let page: Vec<Uuid> = first.rows.iter().map(|s| s.session.id).collect();
+                let cut = usize::try_from(limit).unwrap();
+                assert_eq!(page, order[..cut], "{values:?} {descending}");
+                set_trashed(&catalog, order[cut - 1], true).await;
+                let resume = SessionBrowseQuery { after: first.next, ..query };
+                let (rest, _) = walk_pages(&catalog, &resume).await;
+                assert_eq!(rest, order[cut..], "{values:?} descending {descending}");
+            }
+        }
+    }
+
+    /// A cursor of another key shape, or the r7 cut form, is refused.
+    #[tokio::test]
+    async fn a_cursor_of_another_shape_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 3).await;
+        let query = SessionBrowseQuery { sort: filter_sort(), limit: 1, ..Default::default() };
+        let cursor = catalog.sessions_browse(&query).await.unwrap().next.unwrap();
+        let descending = SessionSort { descending: true, ..filter_sort() };
+        let other =
+            SessionBrowseQuery { sort: descending, after: Some(cursor.clone()), ..query.clone() };
+        assert!(catalog.sessions_browse(&other).await.is_err(), "another sort's cursor");
+        let cut = format!("{}{}", cursor.trim_end_matches('}'), ",\"h\":\"00\"}");
+        let cut = SessionBrowseQuery { after: Some(cut), ..query };
+        assert!(catalog.sessions_browse(&cut).await.is_err(), "the r7 cut form");
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            cases: 12,
+            failure_persistence: None,
+            ..proptest::prelude::ProptestConfig::default()
+        })]
+
+        /// Random row sizes and key lengths, a random page limit, sort and
+        /// group: no reply of more than one row passes the cap, no cursor
+        /// passes its bound, and the walk reads every session once, in the
+        /// order of a walk in pages of one.
+        #[test]
+        fn a_walk_stays_within_the_cap_and_loses_nothing(
+            notes in proptest::collection::vec(0usize..40_000, 1..8),
+            keys in proptest::collection::vec(0usize..6_000, 1..8),
+            sessions in 3usize..30,
+            limit in 1u32..1000,
+            column in proptest::sample::select(vec![
+                SessionSortColumn::Filter,
+                SessionSortColumn::Session,
+                SessionSortColumn::Night,
+            ]),
+            descending in proptest::bool::ANY,
+            group in proptest::sample::select(vec![SessionGroup::None, SessionGroup::Night]),
+        ) {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let catalog = indexed_catalog(dir.path(), sessions).await;
+                let order = shape(&catalog, &notes, &keys).await;
+                let sort = SessionSort { column, descending };
+                let query = SessionBrowseQuery { sort, group, limit, ..Default::default() };
+                let (read, pages) = walk_pages(&catalog, &query).await;
+                for (rows, bytes, _) in pages {
+                    assert!(rows == 1 || bytes <= crate::MAX_REPLY_BYTES, "{rows} rows, {bytes} bytes");
+                }
+                let singly = SessionBrowseQuery { limit: 1, ..query };
+                let (control, _) = walk_pages(&catalog, &singly).await;
+                assert_eq!(read, control, "the walk matches a walk in pages of one");
+                let unique: BTreeSet<Uuid> = read.iter().copied().collect();
+                assert_eq!(unique, order.iter().copied().collect::<BTreeSet<_>>());
+                assert_eq!(read.len(), unique.len());
+                if column == SessionSortColumn::Filter && group == SessionGroup::None {
+                    let expected: Vec<Uuid> = if descending {
+                        order.iter().rev().copied().collect()
+                    } else {
+                        order.clone()
+                    };
+                    assert_eq!(read, expected, "in Filter order");
+                }
+            });
         }
     }
 }

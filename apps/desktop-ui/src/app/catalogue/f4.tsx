@@ -147,7 +147,7 @@ function Choices() {
   const [oneRows, oneActions] = useLocalChoices(ONE_SESSION_ROWS)
   const addFiles = () => follow({ to: "/import" })
   return (
-    <ComponentSection components={["CalibrationChoices"]} description={m.catalogue_f4_choices_desc()} level={3}>
+    <ComponentSection components={["CalibrationChoices", "ReviewPick"]} description={m.catalogue_f4_choices_desc()} level={3}>
       <div className="space-y-4">
         <Specimen caption={m.catalogue_f4_choices_live()}>
           <div className="w-full space-y-2">
@@ -217,8 +217,8 @@ function Duplicates() {
   return (
     <ComponentSection components={["DuplicatesBadge"]} description={m.catalogue_f4_duplicates_desc()} level={3}>
       <Specimen caption={m.catalogue_f4_duplicates_counts()}>
-        <DuplicatesBadge count={1} />
-        <DuplicatesBadge count={12} />
+        <DuplicatesBadge summary={{ session: { id: "ses_m31_0902" }, duplicates: { copies: 1, bytes: 52_000_000 } }} />
+        <DuplicatesBadge summary={{ session: { id: "ses_m31_0902" }, duplicates: { copies: 12, bytes: 624_000_000 } }} />
       </Specimen>
     </ComponentSection>
   )
