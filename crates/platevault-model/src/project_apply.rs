@@ -208,7 +208,7 @@ impl ApplyBlocker {
                 format!("the processing location {} is unavailable: {detail}", path.display())
             }
             Self::ProjectFolderOccupied { path } => format!(
-                "{} already holds files PlateVault didn't place; choose another name or location",
+                "{} is a folder this Project's Apply didn't make; choose another name or location",
                 path.display()
             ),
             Self::SymlinksUnavailable => {
