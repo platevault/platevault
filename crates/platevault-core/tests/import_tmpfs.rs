@@ -28,8 +28,16 @@ use platevault_core::testing::volumes::VolumeSpec;
 use platevault_core::*;
 use uuid::Uuid;
 
-const CHECK: ImportCheck =
-    ImportCheck { settle_interval: Duration::from_millis(40), between_checks: None };
+const CHECK: ImportCheck = ImportCheck {
+    settle_interval: Duration::from_millis(40),
+    between_checks: None,
+    after_hash: None,
+    before_listing: None,
+    change_time: None,
+    after_offline: None,
+    after_step: None,
+    fail_write: None,
+};
 
 const CAMERA: &str = "'ZWO ASI2600MM Pro'";
 

@@ -2042,6 +2042,16 @@ export const commands = {
 	revision?: number | null,
 } | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_calibration", { id, expectedRevision, seq, kind, choice, shown })),
 	/**
+	 *  Retry answer `answer_seq` of import `id` alone: a review answer the
+	 *  catalog refused to write on a session (LIB-FR-24). A refusal again stays
+	 *  on the answer.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown import or answer; `PersistenceFailure` for a
+	 *  transient fault writing it.
+	 */
+	importRetryAnswer: (id: string, answerSeq: number) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_retry_answer", { id, answerSeq })),
+	/**
 	 *  Tick or untick one library session to repin to the raw set that
 	 *  calibration item `seq` belongs to (LIB-FR-25, LIB-FR-29).
 	 * 
@@ -2891,6 +2901,8 @@ export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 export const BOOT_READY_EVENT = "library_boot_ready" as const;
 
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
+
+export const IMPORT_HASHING_EVENT = "import_hashing" as const;
 
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
 
@@ -6818,6 +6830,26 @@ export type ImgTimeZeroReason =
 /**  The night is never dark enough, or not for long enough. */
 "darkness";
 
+/**
+ *  A review answer the catalog refused to write on a library session: the
+ *  import settled, and Retry of this answer alone tries it again.
+ */
+export type ImportAnswerRefusal = {
+	/**  The answer, by its seq. */
+	answerSeq: number,
+	sessionId: string,
+	/**  The calibration kind the answer was about; `None` for a repin. */
+	kind: InputKind | null,
+	/**  The refusal's typed reason. */
+	code: LibraryErrorCode,
+	reason: string,
+	/**
+	 *  The answer is still the target of the session's kind, so Retry of it
+	 *  can still change the session; any other refusal is history.
+	 */
+	retry: boolean,
+};
+
 /**  The asset evidence an attached row was reviewed against. */
 export type ImportBasis = ImportBasis_Serialize | ImportBasis_Deserialize;
 
@@ -6990,6 +7022,31 @@ export type ImportDuplicate =
 /**  The import format of an external measurement file. */
 export type ImportFormat = "subframe_selector_csv";
 
+/**
+ *  One file's hash kept during an Import preview or recheck, the
+ *  `import_hashing` event payload (STO-IMP-FR-06). Counts are of this pass, so
+ *  a lost event loses no total. A file whose evidence an earlier pass kept is
+ *  not hashed again unless its stats changed or the source was seen gone
+ *  since: then it is read again after the remount.
+ */
+export type ImportHashProgress = {
+	/**
+	 *  The import being rechecked; `None` for a new preview, which has no
+	 *  record yet.
+	 */
+	importId: string | null,
+	/**  The source file just hashed. */
+	path: NativePathWire,
+	/**  Files hashed so far in this pass, this one included. */
+	hashed: number,
+	/**  Files this pass may hash, counted when it starts; it never grows. */
+	total: number,
+	/**  Bytes hashed so far in this pass. */
+	hashedBytes: number,
+	/**  Bytes of the files counted in `total`. */
+	totalBytes: number,
+};
+
 /**  One source file of an import. */
 export type ImportItem = ImportItem_Serialize | ImportItem_Deserialize;
 
@@ -7073,6 +7130,8 @@ export type ImportItem_Deserialize = {
 	 *  (LIB-FR-25, LIB-FR-29), each with the state the user reviewed.
 	 */
 	repinOptIns?: ImportRepinOptIn_Deserialize[],
+	/**  The answers about this item the catalog refused to write. */
+	answerRefusals?: ImportAnswerRefusal[],
 	/**
 	 *  The Target the light's session files under, as its route named
 	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.
@@ -7157,6 +7216,8 @@ export type ImportItem_Serialize = {
 	 *  (LIB-FR-25, LIB-FR-29), each with the state the user reviewed.
 	 */
 	repinOptIns: ImportRepinOptIn_Serialize[],
+	/**  The answers about this item the catalog refused to write. */
+	answerRefusals: ImportAnswerRefusal[],
 	/**
 	 *  The Target the light's session files under, as its route named
 	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.

@@ -4754,6 +4754,8 @@
   ],
   "duplicates_trash_title": "Mover cópias duplicadas para a Lixeira do sistema",
   "import_source_disconnected": "Origem desconectada · {name}",
+  "import_hashing": "Calculando hash: {done} de {total} arquivos · {bytes} de {size}",
+  "import_hashing_stopped": "Hash calculado: {done} de {total} arquivos · {bytes} de {size}",
   "session_file_into": "Mover para {name}",
   "session_filed_into": "{session} movida para {target}",
   "session_frames_moved": [
@@ -6815,6 +6817,9 @@
   "import_skip_imported_detail": "Desta origem",
   "import_skip_other_detail": "Nem FITS nem XISF",
   "import_column_reason": "Motivo",
+  "import_column_answer": "Resposta",
+  "import_refused_answers": "Respostas recusadas",
+  "import_answer_repin": "Refixar",
   "import_column_detail": "Detalhe",
   "import_step_source": "Origem",
   "import_chosen_folder": "Pasta escolhida",

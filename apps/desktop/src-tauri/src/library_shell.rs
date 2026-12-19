@@ -68,7 +68,7 @@ use std::sync::Arc;
 
 use contracts_core::captures::NEW_CAPTURES_EVENT;
 use desktop_services::captures::NewCapturesFeed;
-use desktop_services::jobs::{MeasurementProgressFeed, ScanProgressFeed};
+use desktop_services::jobs::{ImportHashingFeed, MeasurementProgressFeed, ScanProgressFeed};
 use desktop_services::locale::ActiveLocale;
 use desktop_services::notifications::Notifier;
 use desktop_services::update::{LaunchedApp, Updater, UpdaterConfig};
@@ -359,6 +359,7 @@ macro_rules! library_commands {
             crate::commands::import::import_use_settings_split,
             crate::commands::import::import_choose_target,
             crate::commands::import::import_choose_calibration,
+            crate::commands::import::import_retry_answer,
             crate::commands::import::import_choose_repin,
             crate::commands::import::import_choose_camera,
             // removable import devices (071 STO-IMP-FR-10)
@@ -485,6 +486,8 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::frame_review::MEASUREMENT_PROGRESS_EVENT,
         )
         .typ::<platevault_core::MeasurementProgress>()
+        .constant("IMPORT_HASHING_EVENT", crate::commands::import::IMPORT_HASHING_EVENT)
+        .typ::<platevault_core::ImportHashProgress>()
         .constant("NEW_CAPTURES_EVENT", NEW_CAPTURES_EVENT)
         .typ::<contracts_core::captures::NewCaptures>()
         .constant("APPLY_WAITING_EVENT", crate::commands::project_apply::APPLY_WAITING_EVENT)
@@ -726,8 +729,8 @@ fn start_updates<R: tauri::Runtime>(
     crate::updater::register(app, notifier, locale, &identity, launched, build);
 }
 
-/// Forward scan and measurement progress from `library` to the webview as
-/// events; a delivery failure is logged, not returned.
+/// Forward scan, measurement and import hashing progress from `library` to the
+/// webview as events; a delivery failure is logged, not returned.
 fn forward_progress(app: &tauri::App, library: &Arc<Library>) {
     tauri::async_runtime::spawn(crate::bootstrap::feeds::forward(
         app.handle().clone(),
@@ -750,6 +753,18 @@ fn forward_progress(app: &tauri::App, library: &Arc<Library>) {
                 run = %progress.operation_id,
                 %error,
                 "measurement progress event not delivered"
+            );
+        },
+    ));
+    tauri::async_runtime::spawn(crate::bootstrap::feeds::forward(
+        app.handle().clone(),
+        crate::commands::import::IMPORT_HASHING_EVENT,
+        ImportHashingFeed::subscribe(library),
+        |progress, error| {
+            tracing::error!(
+                import = ?progress.import_id,
+                %error,
+                "import hashing event not delivered"
             );
         },
     ));

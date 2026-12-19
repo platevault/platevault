@@ -498,7 +498,8 @@ mod activity_feed;
 #[doc(hidden)]
 pub use activity_feed::RUNNING_IDS_SQL;
 mod import;
-pub use import::SessionWrite;
+pub use import::{CalibrationEntry, DecidedBy};
+pub use import::{Rejoin, SessionWrite};
 mod json_patch;
 pub use import::{ImportBefore, RawRows};
 pub use json_patch::patch_text;
@@ -912,6 +913,8 @@ pub struct Catalog {
     /// Told of each settings edit an audited save commits, once it has
     /// committed ([`Catalog::on_settings_edit`]).
     edit_sink: std::sync::OnceLock<settings_activity::EditSink>,
+    /// The imports opening the catalog recovered ([`Catalog::take_recovered_imports`]).
+    recovered_imports: std::sync::Mutex<Vec<Uuid>>,
     /// Test-only call made on the search thread before each stale-root search.
     #[cfg(test)]
     stale_search_hook: Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>,
@@ -1003,7 +1006,7 @@ impl Catalog {
         );
         let mut writer = connect_writer(&writer_options).await?;
         install_schema(&mut writer).await?;
-        recover_interrupted(&mut writer).await?;
+        let recovered_imports = recover_interrupted(&mut writer).await?;
         planning::recover_sending(&mut writer).await?;
         measurements::recover_interrupted(&mut writer).await?;
         let readers = SqlitePoolOptions::new()
@@ -1017,9 +1020,18 @@ impl Catalog {
             content_verify: std::sync::Mutex::default(),
             master_checks: std::sync::Mutex::default(),
             edit_sink: std::sync::OnceLock::new(),
+            recovered_imports: std::sync::Mutex::new(recovered_imports),
             #[cfg(test)]
             stale_search_hook: Arc::default(),
         })
+    }
+
+    /// The imports opening the catalog turned from Running to Interrupted
+    /// (their process stopped mid-run), once: a second call reads none.
+    pub fn take_recovered_imports(&self) -> Vec<Uuid> {
+        std::mem::take(
+            &mut *self.recovered_imports.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     /// Close readers and the writer, flushing the WAL connection cleanly.
@@ -3602,7 +3614,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
     Ok(())
 }
 
-async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
+async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<Vec<Uuid>> {
     let mut txn = conn.begin_with("BEGIN IMMEDIATE").await?;
     let ids: Vec<String> =
         sqlx::query_scalar("SELECT id FROM scan_operations WHERE state = 'running'")
@@ -3627,9 +3639,9 @@ async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
             .await?;
     }
     calibration::recover_adoptions(&mut txn).await?;
-    import::recover_imports(&mut txn).await?;
+    let imports = import::recover_imports(&mut txn).await?;
     txn.commit().await?;
-    Ok(())
+    Ok(imports)
 }
 
 // ---------------------------------------------------------------------------

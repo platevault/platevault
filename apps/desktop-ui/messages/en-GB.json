@@ -4440,6 +4440,8 @@
   ],
   "duplicates_trash_title": "Move duplicate copies to the OS Trash",
   "import_source_disconnected": "Source disconnected · {name}",
+  "import_hashing": "Hashing {done} of {total} files · {bytes} of {size}",
+  "import_hashing_stopped": "Hashed {done} of {total} files · {bytes} of {size}",
   "session_file_into": "File into {name}",
   "session_filed_into": "{session} filed into {target}",
   "session_frames_moved": [
@@ -6377,6 +6379,9 @@
   "import_skip_imported_detail": "From this source",
   "import_skip_other_detail": "Not FITS or XISF",
   "import_column_reason": "Reason",
+  "import_column_answer": "Answer",
+  "import_refused_answers": "Refused answers",
+  "import_answer_repin": "Repin",
   "import_column_detail": "Detail",
   "import_step_source": "Source",
   "import_chosen_folder": "Chosen folder",
