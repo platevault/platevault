@@ -1456,6 +1456,39 @@ async fn a_subject_removed_with_no_goals_comes_back_with_the_templates_goals() {
     world.catalog.close().await.unwrap();
 }
 
+/// PRJ-AC-50, review r1: a duplicate gets goals only when "Goals" is ticked; the
+/// template's goals never leak in while its subjects are copied.
+#[tokio::test]
+async fn a_duplicate_gets_goals_only_when_goals_is_ticked() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let template = builtin(catalog, "HOO").await;
+    let project = catalog.create_project_from_template(&hoo(&world), Some(template)).await.unwrap();
+    assert_eq!(project.goals, vec![]);
+
+    let without = catalog.duplicate_project(&duplicate_request(project.id, false)).await.unwrap();
+    assert_eq!(without.goals, vec![], "goals off: none, not the template's");
+    assert_eq!(without.goal_template_id, Some(template));
+
+    // Source goals are edited to Ha 2h; goals on copies exactly those.
+    let edited = vec![integration(&world.ngc7000, None, "Ha", 7_200)];
+    let project = catalog.set_project_goals(project.id, project.revision, &edited).await.unwrap();
+    let mut request = duplicate_request(project.id, false);
+    request.goals = true;
+    let with = catalog.duplicate_project(&request).await.unwrap();
+    assert_eq!(integration_goals(&with), vec![(Some("Ha".into()), 7_200)]);
+
+    // The copy still remembers the template.
+    let with = catalog.set_project_subjects(with.id, with.revision, &[]).await.unwrap();
+    let with = catalog
+        .set_project_subjects(with.id, with.revision, &[subject(&world.ngc7000)])
+        .await
+        .unwrap();
+    // Its own goals come back from hiding, not the template's.
+    assert_eq!(integration_goals(&with), vec![(Some("Ha".into()), 7_200)]);
+    world.catalog.close().await.unwrap();
+}
+
 /// PRJ-AC-50: a panel goal hidden with its subject is dropped for good once its
 /// group is removed: a group made again under the same name brings nothing back.
 #[tokio::test]

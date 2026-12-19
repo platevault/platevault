@@ -1704,6 +1704,7 @@ impl Catalog {
                 }
                 write_goals(conn, id, &goals).await?;
             }
+            copy_goal_template(conn, id, request.project_id).await?;
             load_project(conn, id).await?
         });
         Ok(project)
@@ -1731,13 +1732,19 @@ async fn insert_duplicate_row(
     .bind(to_text(&defaults.view_mode)?)
     .execute(&mut *conn)
     .await?;
-    // The copy keeps the template its goals came from.
+    Ok(())
+}
+
+/// The copy keeps the template its goals came from. Called after the copy's
+/// subjects and goals are written, so re-adding them never hands out the
+/// template goals (a duplicate without "Goals" stays goal-free).
+async fn copy_goal_template(conn: &mut SqliteConnection, id: Uuid, source: Uuid) -> Result<()> {
     sqlx::query(
         "UPDATE projects SET (goal_template_id, goal_template_goals) = \
          (SELECT goal_template_id, goal_template_goals FROM projects WHERE id = ?2) WHERE id = ?1",
     )
     .bind(id.to_string())
-    .bind(source.id.to_string())
+    .bind(source.to_string())
     .execute(&mut *conn)
     .await?;
     Ok(())
