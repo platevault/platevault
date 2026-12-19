@@ -1039,15 +1039,44 @@ async fn owned_root(
         .map(|expected| (expected.root, expected.root_identity)))
 }
 
-pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Result<ApplyInputs> {
-    let project = read_project(conn, project_id).await?;
-    let (subjects, rigs): (i64, i64) = sqlx::query_as(
+async fn subject_rig_counts(conn: &mut SqliteConnection, project_id: Uuid) -> Result<(i64, i64)> {
+    Ok(sqlx::query_as(
         "SELECT (SELECT count(*) FROM project_subjects WHERE project_id = ?1), \
          (SELECT count(*) FROM project_rigs WHERE project_id = ?1)",
     )
     .bind(project_id.to_string())
     .fetch_one(&mut *conn)
-    .await?;
+    .await?)
+}
+
+/// Locate each held capture left with no live copy, loading the Location
+/// of any not already resolved into `locations`.
+async fn unresolved_inputs(
+    conn: &mut SqliteConnection,
+    gone_all: Vec<Unavailable>,
+    locations: &mut BTreeMap<Uuid, Location>,
+) -> Result<Vec<UnresolvedInput>> {
+    let mut unresolved = Vec::new();
+    for gone in gone_all {
+        let root = match locations.entry(gone.location_id) {
+            std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
+            std::collections::btree_map::Entry::Vacant(free) => {
+                free.insert(load_location(conn, gone.location_id).await?)
+            }
+        };
+        unresolved.push(UnresolvedInput {
+            session_id: gone.session_id,
+            capture_key: gone.capture_key,
+            path: joined(&root.path, &gone.relative_path)?,
+            reason: gone.reason,
+        });
+    }
+    Ok(unresolved)
+}
+
+pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Result<ApplyInputs> {
+    let project = read_project(conn, project_id).await?;
+    let (subjects, rigs) = subject_rig_counts(conn, project_id).await?;
     let mut relative = Relative::new();
     let held = held_basis(conn, project_id, &mut relative).await?;
     let basis =
@@ -1063,21 +1092,7 @@ pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Resul
         manifest_sources(conn, manifest, &mut relative).await?;
     }
     let (sources, mut locations) = resolve_sources(conn, relative).await?;
-    let mut unresolved = Vec::new();
-    for gone in held.unresolved {
-        let root = match locations.entry(gone.location_id) {
-            std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
-            std::collections::btree_map::Entry::Vacant(free) => {
-                free.insert(load_location(conn, gone.location_id).await?)
-            }
-        };
-        unresolved.push(UnresolvedInput {
-            session_id: gone.session_id,
-            capture_key: gone.capture_key,
-            path: joined(&root.path, &gone.relative_path)?,
-            reason: gone.reason,
-        });
-    }
+    let unresolved = unresolved_inputs(conn, held.unresolved, &mut locations).await?;
     let names = read_names(conn, project_id).await?;
     let installed_view = match &installed {
         Some(manifest) => installed_view(conn, project_id, manifest.generation).await?,

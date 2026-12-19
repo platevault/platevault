@@ -922,37 +922,7 @@ fn changed_copies(view: &Path, installed: &ViewManifest) -> Vec<NativePath> {
 /// Every reason Apply can't run now, the copies it would place and the
 /// layout, from fingerprints alone.
 fn check(inputs: &ApplyInputs, os: Os) -> Checked {
-    let mut blockers = Vec::new();
-    if !inputs.lifecycle.is_open() {
-        blockers.push(ApplyBlocker::ProjectLocked { lifecycle: inputs.lifecycle });
-    }
-    if let Some(running) = &inputs.running {
-        blockers
-            .push(ApplyBlocker::OperationRunning { operation_id: running.id, kind: running.kind });
-    }
-    let pending =
-        inputs.leftovers.iter().filter(|item| item.review == PreviousItemReview::Pending).count();
-    if pending > 0 {
-        blockers.push(ApplyBlocker::LeftoversPending {
-            count: u64::try_from(pending).unwrap_or(u64::MAX),
-        });
-    }
-    for (session_id, kinds) in &inputs.unsettled {
-        blockers.push(ApplyBlocker::CalibrationUnsettled {
-            session_id: *session_id,
-            kinds: kinds.clone(),
-        });
-    }
-    // A held session's review never reaches a Closed or Archived Project,
-    // which reads only Locked (LIB-AC-22).
-    if inputs.lifecycle.is_open() {
-        for (session_id, readiness) in &inputs.not_ready {
-            blockers.push(ApplyBlocker::SessionNotReady {
-                session_id: *session_id,
-                readiness: *readiness,
-            });
-        }
-    }
+    let mut blockers = state_blockers(inputs);
     let mut project = None;
     let mut root = None;
     let mut root_identity = None;
@@ -1030,6 +1000,43 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
         kept_missing: found.kept_missing,
         foreign: found.foreign,
     }
+}
+
+/// The blockers read from the Project's own state: its lifecycle, a running
+/// operation, pending leftovers and held sessions not yet ready.
+fn state_blockers(inputs: &ApplyInputs) -> Vec<ApplyBlocker> {
+    let mut blockers = Vec::new();
+    if !inputs.lifecycle.is_open() {
+        blockers.push(ApplyBlocker::ProjectLocked { lifecycle: inputs.lifecycle });
+    }
+    if let Some(running) = &inputs.running {
+        blockers
+            .push(ApplyBlocker::OperationRunning { operation_id: running.id, kind: running.kind });
+    }
+    let pending =
+        inputs.leftovers.iter().filter(|item| item.review == PreviousItemReview::Pending).count();
+    if pending > 0 {
+        blockers.push(ApplyBlocker::LeftoversPending {
+            count: u64::try_from(pending).unwrap_or(u64::MAX),
+        });
+    }
+    for (session_id, kinds) in &inputs.unsettled {
+        blockers.push(ApplyBlocker::CalibrationUnsettled {
+            session_id: *session_id,
+            kinds: kinds.clone(),
+        });
+    }
+    // A held session's review never reaches a Closed or Archived Project,
+    // which reads only Locked (LIB-AC-22).
+    if inputs.lifecycle.is_open() {
+        for (session_id, readiness) in &inputs.not_ready {
+            blockers.push(ApplyBlocker::SessionNotReady {
+                session_id: *session_id,
+                readiness: *readiness,
+            });
+        }
+    }
+    blockers
 }
 
 /// Every held frame placed with a recorded correction is an isolated
