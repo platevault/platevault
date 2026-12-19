@@ -17,6 +17,8 @@ mod inventory;
 pub use inventory::{MasterChecks, MasterChecksState};
 mod process;
 mod sessions;
+mod trash;
+pub use trash::{MasterTrashBasis, MasterTrashVersion};
 
 use std::collections::BTreeSet;
 

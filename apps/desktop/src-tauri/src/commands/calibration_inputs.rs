@@ -21,8 +21,8 @@ use persistence_library::{CalibrationInputDetail, CalibrationInputSummary, Input
 use platevault_core::library::Library;
 use platevault_core::{
     AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource, AdoptionState,
-    CandidateRef, CustodyFact, InputForm, InputKind, OwnCopyTrashReport, OwnCopyTrashReview,
-    Revision,
+    CandidateRef, CustodyFact, InputForm, InputKind, MasterTrashReport, MasterTrashReview,
+    OwnCopyTrashReport, OwnCopyTrashReview, Revision,
 };
 use tauri::State;
 use uuid::Uuid;
@@ -168,6 +168,48 @@ pub async fn calibration_trash_own_copy(
         .calibration_trash_own_copy(operation_id, &digest, trash.get())
         .await
         .map_err(fail(Some(operation_id)))
+}
+
+/// The review of moving a whole library master to the OS Trash (CAL-FR-17,
+/// CAL-AC-20): each file with its identity and SHA-256, and the sessions
+/// pinned on it. Moves nothing.
+///
+/// # Errors
+/// `NotFound` for an unknown master; `InvalidInput` with a master refusal
+/// (`used_by_project`, `project_closed`, `project_archived`) naming the
+/// Projects; `IdentityConflict` when a file is no longer the recorded one.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_trash_master_review(
+    library: State<'_, Arc<Library>>,
+    trash: State<'_, WrapUpTrash>,
+    master_id: Uuid,
+) -> Reply<MasterTrashReview> {
+    library
+        .calibration_trash_master_review(master_id, trash.get())
+        .await
+        .map_err(fail(Some(master_id)))
+}
+
+/// Move the reviewed master's files to the OS Trash, each re-verified first,
+/// then remove the master. A file that did not move keeps its record and
+/// pins; the report names it.
+///
+/// # Errors
+/// `Conflict` when the review moved since; the errors of
+/// `calibration_trash_master_review`.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_trash_master(
+    library: State<'_, Arc<Library>>,
+    trash: State<'_, WrapUpTrash>,
+    master_id: Uuid,
+    digest: String,
+) -> Reply<MasterTrashReport> {
+    library
+        .calibration_trash_master(master_id, &digest, trash.get())
+        .await
+        .map_err(fail(Some(master_id)))
 }
 
 /// Candidate masters, adopted masters and retained adoption sources with

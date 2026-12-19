@@ -818,6 +818,60 @@ pub struct OwnCopyTrashReport {
     pub result: OwnCopyTrashOutcome,
 }
 
+/// One version file a Move to Trash of a library master would move
+/// (CAL-FR-17): its identity and SHA-256, and whether its location has an OS
+/// Trash.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct MasterTrashFile {
+    /// The adopted master (version) this file is.
+    pub master_id: Uuid,
+    /// Absolute path.
+    pub path: NativePath,
+    pub identity: crate::FileIdentity,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub support: crate::TrashSupport,
+}
+
+/// The review of moving a whole library master to the OS Trash (CAL-FR-17,
+/// CAL-AC-20). It moves nothing; confirming echoes `digest`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct MasterTrashReview {
+    /// The library master (its record).
+    pub master_id: Uuid,
+    pub files: Vec<MasterTrashFile>,
+    /// Sessions pinned on any version; they need calibration again.
+    pub sessions: Vec<Uuid>,
+    pub digest: String,
+}
+
+/// A file a Move to Trash of a master did not move, and why.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct MasterTrashRemaining {
+    pub master_id: Uuid,
+    pub path: NativePath,
+    pub reason: crate::ItemReason,
+}
+
+/// How a Move to Trash of a master ended. On a partial failure the master
+/// stays, with every pin to a file that did not move.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct MasterTrashReport {
+    pub master_id: Uuid,
+    pub moved: Vec<NativePath>,
+    pub remaining: Vec<MasterTrashRemaining>,
+    /// Sessions released from a moved file; they need calibration again.
+    pub released_sessions: Vec<Uuid>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]

@@ -294,6 +294,8 @@ macro_rules! library_commands {
             crate::commands::calibration_inputs::calibration_review_adoption,
             crate::commands::calibration_inputs::calibration_adopt,
             crate::commands::calibration_inputs::calibration_review_own_copy_trash,
+            crate::commands::calibration_inputs::calibration_trash_master_review,
+            crate::commands::calibration_inputs::calibration_trash_master,
             crate::commands::calibration_inputs::calibration_trash_own_copy,
             crate::commands::calibration_inputs::calibration_list_adoptions,
             crate::commands::calibration_inputs::calibration_custody_facts,

@@ -1461,6 +1461,27 @@ export const commands = {
 	 */
 	calibrationReviewOwnCopyTrash: (operationId: string) => typedError<OwnCopyTrashReview, ErrorResponse>(__TAURI_INVOKE("calibration_review_own_copy_trash", { operationId })),
 	/**
+	 *  The review of moving a whole library master to the OS Trash (CAL-FR-17,
+	 *  CAL-AC-20): each file with its identity and SHA-256, and the sessions
+	 *  pinned on it. Moves nothing.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master; `InvalidInput` with a master refusal
+	 *  (`used_by_project`, `project_closed`, `project_archived`) naming the
+	 *  Projects; `IdentityConflict` when a file is no longer the recorded one.
+	 */
+	calibrationTrashMasterReview: (masterId: string) => typedError<MasterTrashReview, ErrorResponse>(__TAURI_INVOKE("calibration_trash_master_review", { masterId })),
+	/**
+	 *  Move the reviewed master's files to the OS Trash, each re-verified first,
+	 *  then remove the master. A file that did not move keeps its record and
+	 *  pins; the report names it.
+	 * 
+	 *  # Errors
+	 *  `Conflict` when the review moved since; the errors of
+	 *  `calibration_trash_master_review`.
+	 */
+	calibrationTrashMaster: (masterId: string, digest: string) => typedError<MasterTrashReport, ErrorResponse>(__TAURI_INVOKE("calibration_trash_master", { masterId, digest })),
+	/**
 	 *  Move the reviewed own copy to the OS Trash, re-verified first. Adoption is
 	 *  reviewed again afterwards; the copy is never reused or registered.
 	 * 
@@ -8435,6 +8456,54 @@ export type MasterRefusalReason =
 "no_camera_conflict" | 
 /**  Resolve with a camera the records of the master did not choose. */
 "camera_outside_conflict";
+
+/**
+ *  One version file a Move to Trash of a library master would move
+ *  (CAL-FR-17): its identity and SHA-256, and whether its location has an OS
+ *  Trash.
+ */
+export type MasterTrashFile = {
+	/**  The adopted master (version) this file is. */
+	masterId: string,
+	/**  Absolute path. */
+	path: NativePathWire,
+	identity: FileIdentity,
+	sizeBytes: number,
+	sha256: string,
+	support: TrashSupport,
+};
+
+/**  A file a Move to Trash of a master did not move, and why. */
+export type MasterTrashRemaining = {
+	masterId: string,
+	path: NativePathWire,
+	reason: ItemReason,
+};
+
+/**
+ *  How a Move to Trash of a master ended. On a partial failure the master
+ *  stays, with every pin to a file that did not move.
+ */
+export type MasterTrashReport = {
+	masterId: string,
+	moved: NativePathWire[],
+	remaining: MasterTrashRemaining[],
+	/**  Sessions released from a moved file; they need calibration again. */
+	releasedSessions: string[],
+};
+
+/**
+ *  The review of moving a whole library master to the OS Trash (CAL-FR-17,
+ *  CAL-AC-20). It moves nothing; confirming echoes `digest`.
+ */
+export type MasterTrashReview = {
+	/**  The library master (its record). */
+	masterId: string,
+	files: MasterTrashFile[],
+	/**  Sessions pinned on any version; they need calibration again. */
+	sessions: string[],
+	digest: string,
+};
 
 /**  Why an offered input is not pinned automatically. */
 export type MatchCaution = 

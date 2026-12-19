@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use persistence_library::{
-    CalibrationInputDetail, CalibrationInputSummary, InputQuery, OwnCopyBasis,
+    CalibrationInputDetail, CalibrationInputSummary, InputQuery, MasterTrashBasis, OwnCopyBasis,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -21,7 +21,8 @@ use crate::library::{blocking, InventoryProbe, Library};
 use crate::{
     AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource,
     AdoptionState, BetterMatch, CalibrationInputUse, CandidateRef, CustodyFact, EntryEvidence,
-    EntryKind, InputKind, InputRef, ItemReason, LibraryError, MatchCaution, MatchOffer,
+    EntryKind, InputKind, InputRef, ItemReason, LibraryError, MasterTrashFile,
+    MasterTrashRemaining, MasterTrashReport, MasterTrashReview, MatchCaution, MatchOffer,
     OwnCopyTrashOutcome, OwnCopyTrashReport, OwnCopyTrashReview, ReasonCode, Revision,
     SessionCalibration,
 };
@@ -371,6 +372,135 @@ impl Library {
         let basis = self.catalog().own_copy_basis(operation_id).await?;
         blocking(move || own_copy_check(basis, operation_id, trash.as_ref())).await
     }
+}
+
+impl Library {
+    /// Review moving a whole library master, every version file, to the OS
+    /// Trash (CAL-FR-17, CAL-AC-20): each file with its identity and SHA-256,
+    /// and the sessions pinned on it, which then need calibration again.
+    /// Moves and records nothing.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown master; `MasterRefused` while a Project, open,
+    /// Closed or Archived, uses it, naming the Projects; `IdentityConflict`
+    /// when a file is no longer the one the catalog recorded.
+    pub async fn calibration_trash_master_review(
+        &self,
+        master_id: Uuid,
+        trash: Arc<dyn OsTrash>,
+    ) -> Result<MasterTrashReview, LibraryError> {
+        let basis = self.catalog().master_trash_basis(master_id).await?;
+        Ok(blocking(move || master_trash_check(basis, trash.as_ref())).await?.0)
+    }
+
+    /// Move the reviewed master's files to the OS Trash, each re-verified
+    /// immediately before its move (D19), then remove the files' master
+    /// records. Project use is checked again first. A file that did not move
+    /// keeps its record and its pins; only pins to moved files are released,
+    /// and the report names the files that remain. Matching runs for the
+    /// released sessions afterwards.
+    ///
+    /// # Errors
+    /// `Conflict` when the review moved since; `IdentityConflict` when a file
+    /// changed since the review, with nothing moved; the errors of
+    /// [`Self::calibration_trash_master_review`].
+    pub async fn calibration_trash_master(
+        &self,
+        master_id: Uuid,
+        digest: &str,
+        trash: Arc<dyn OsTrash>,
+    ) -> Result<MasterTrashReport, LibraryError> {
+        let basis = self.catalog().begin_master_trash(master_id).await?;
+        let record = basis.master_id;
+        let digest = digest.to_owned();
+        let (mut report, moved) = blocking(move || {
+            let (review, evidence) = master_trash_check(basis, trash.as_ref())?;
+            if review.digest != digest {
+                return Err(LibraryError::Conflict {
+                    id: record,
+                    current: 0,
+                    successors: Vec::new(),
+                });
+            }
+            let mut report = MasterTrashReport {
+                master_id: record,
+                moved: Vec::new(),
+                remaining: Vec::new(),
+                released_sessions: Vec::new(),
+            };
+            let mut moved = std::collections::BTreeSet::new();
+            for (file, evidence) in review.files.iter().zip(&evidence) {
+                let reason = match retire(trash.as_ref(), evidence, &[], || Ok(())) {
+                    Retirement::Moved => {
+                        moved.insert(file.master_id);
+                        report.moved.push(file.path.clone());
+                        continue;
+                    }
+                    Retirement::Unsupported(reason)
+                    | Retirement::Blocked(reason)
+                    | Retirement::Uncertain(reason) => reason,
+                };
+                report.remaining.push(MasterTrashRemaining {
+                    master_id: file.master_id,
+                    path: file.path.clone(),
+                    reason,
+                });
+            }
+            Ok((report, moved))
+        })
+        .await?;
+        // A file the OS Trash took is gone whatever the catalog write does:
+        // an error here leaves its record to read as a missing file.
+        report.released_sessions = self.catalog().settle_master_trash(record, &moved).await?;
+        log_matching(
+            self.catalog().match_pending_calibration(&Rules, InventoryProbe::default()).await,
+        );
+        Ok(report)
+    }
+}
+
+/// Every version file still holds the identity and digest the catalog
+/// recorded. Returns the review a confirmation echoes and each file's
+/// evidence, in review order, for the move to re-verify.
+fn master_trash_check(
+    basis: MasterTrashBasis,
+    trash: &dyn OsTrash,
+) -> Result<(MasterTrashReview, Vec<EntryEvidence>), LibraryError> {
+    let mut files = Vec::with_capacity(basis.versions.len());
+    let mut evidence = Vec::with_capacity(basis.versions.len());
+    for version in &basis.versions {
+        let root = version.root.to_path_buf()?;
+        let path = root.join(version.relative.relative_path()?);
+        let seen = observe_source(&root, &path)?;
+        let ours = seen.kind == EntryKind::File
+            && same_identity(&seen.fingerprint.identity, &version.fingerprint.identity)
+            && seen.sha256.as_deref() == Some(version.sha256.as_str());
+        if !ours {
+            return Err(LibraryError::IdentityConflict(format!(
+                "{} is no longer the master file the library recorded; nothing moves",
+                path.display()
+            )));
+        }
+        files.push(MasterTrashFile {
+            master_id: version.id,
+            path: seen.path.clone(),
+            identity: seen.fingerprint.identity.clone(),
+            size_bytes: seen.fingerprint.size_bytes,
+            sha256: version.sha256.clone(),
+            support: trash.support(&path, seen.fingerprint.size_bytes),
+        });
+        evidence.push(seen);
+    }
+    let supports: Vec<_> = files.iter().map(|file| &file.support).collect();
+    let encoded = serde_json::to_vec(&(basis.master_id, &evidence, supports, &basis.sessions))
+        .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
+    let review = MasterTrashReview {
+        master_id: basis.master_id,
+        files,
+        sessions: basis.sessions,
+        digest: hex::encode(Sha256::digest(encoded)),
+    };
+    Ok((review, evidence))
 }
 
 /// The file at the copy's path is the copy adoption `operation_id` left: it

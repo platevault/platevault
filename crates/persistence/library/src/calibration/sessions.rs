@@ -995,21 +995,7 @@ impl Catalog {
             let record = record_of(conn, master_id).await?;
             refuse_locked_project(conn, master_id, record).await?;
             let input = InputRef::Master { master_id, revision: master.revision };
-            let used = record_input_use(conn, &input).await?;
-            if !used.projects.is_empty() {
-                let names: Vec<&str> =
-                    used.projects.iter().map(|project| project.name.as_str()).collect();
-                let message =
-                    format!("master {master_id} is used by the Project(s) {}", names.join(", "));
-                return Err(LibraryError::MasterRefused {
-                    refusal: MasterRefusal {
-                        reason: MasterRefusalReason::UsedByProject,
-                        master: master_id,
-                        projects: names.iter().map(|name| (*name).to_owned()).collect(),
-                    },
-                    message,
-                });
-            }
+            refuse_project_use(conn, master_id, &input).await?;
             let versions = record_versions(conn, record).await?;
             let at = now()?;
             let mut released = BTreeSet::new();
@@ -1240,7 +1226,7 @@ impl Catalog {
 /// provenance, `MasterOrigin::Processing`, so no extra record exists. Every
 /// version of the record is checked; a master with another origin, or one
 /// whose Project is gone, stays hideable.
-async fn refuse_locked_project(
+pub(super) async fn refuse_locked_project(
     conn: &mut SqliteConnection,
     master_id: Uuid,
     record: Uuid,
@@ -2948,7 +2934,7 @@ async fn input_use(conn: &mut SqliteConnection, input: &InputRef) -> Result<Cali
 /// Who uses `input`; for a master, every version of its library master
 /// (CAL-FR-16), so Hide's confirmation lists each Project it refuses on and
 /// each pin it releases. An unknown master reads as unused.
-async fn record_input_use(
+pub(super) async fn record_input_use(
     conn: &mut SqliteConnection,
     input: &InputRef,
 ) -> Result<CalibrationInputUse> {
@@ -3009,6 +2995,30 @@ pub(super) async fn master_camera(
     })
 }
 
+/// Refuse `master_id` while any Project, open, Closed or Archived, uses it or
+/// one of its versions (CAL-FR-16, CAL-FR-17), naming the Projects. Returns
+/// who uses it otherwise: the sessions its pins hold.
+pub(super) async fn refuse_project_use(
+    conn: &mut SqliteConnection,
+    master_id: Uuid,
+    input: &InputRef,
+) -> Result<CalibrationInputUse> {
+    let used = record_input_use(conn, input).await?;
+    if used.projects.is_empty() {
+        return Ok(used);
+    }
+    let names: Vec<&str> = used.projects.iter().map(|project| project.name.as_str()).collect();
+    let message = format!("master {master_id} is used by the Project(s) {}", names.join(", "));
+    Err(LibraryError::MasterRefused {
+        refusal: MasterRefusal {
+            reason: MasterRefusalReason::UsedByProject,
+            master: master_id,
+            projects: names.iter().map(|name| (*name).to_owned()).collect(),
+        },
+        message,
+    })
+}
+
 async fn release_input(conn: &mut SqliteConnection, input: &InputRef) -> Result<Vec<Uuid>> {
     let used = input_use(conn, input).await?;
     if !used.projects.is_empty() {
@@ -3019,6 +3029,15 @@ async fn release_input(conn: &mut SqliteConnection, input: &InputRef) -> Result<
             names.join(", ")
         )));
     }
+    release_pins(conn, input).await
+}
+
+/// Clear every pin and suggestion on `input` and queue its sessions for
+/// matching again. Refuses nothing on a Project's use: the caller decided.
+pub(super) async fn release_pins(
+    conn: &mut SqliteConnection,
+    input: &InputRef,
+) -> Result<Vec<Uuid>> {
     let column = input_column(input);
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT session_id, kind FROM session_calibration_kinds \
