@@ -60,7 +60,26 @@ impl Catalog {
         limit: u32,
     ) -> Result<Vec<ActivityOperation>> {
         let mut conn = self.reader().await?;
-        read_activity_feed(&mut conn, location_id, offset, limit).await
+        read_activity_feed(&mut conn, location_id, None, offset, limit).await
+    }
+
+    /// Durable Activity whose subject is one Project, newest first: its
+    /// archives, kept-View repoints and the refusals, failed saves and settings
+    /// edits recorded against it. The Project filter is applied to the keys
+    /// before the page is cut, so a Project's rows are reachable behind any
+    /// number of unrelated newer ones, and `offset` and `limit` count only its
+    /// own rows.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn activity_project_operations(
+        &self,
+        project_id: Uuid,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<ActivityOperation>> {
+        let mut conn = self.reader().await?;
+        read_activity_feed(&mut conn, None, Some(project_id), offset, limit).await
     }
 
     /// The transfers and archive moves running now, newest first: the one read
@@ -168,11 +187,12 @@ enum Source {
 async fn read_activity_feed(
     conn: &mut SqliteConnection,
     location_id: Option<Uuid>,
+    project_id: Option<Uuid>,
     offset: u32,
     limit: u32,
 ) -> Result<Vec<ActivityOperation>> {
     let mut tx = conn.begin().await?;
-    let mut keys = page_keys(&mut tx, location_id).await?;
+    let mut keys = page_keys(&mut tx, location_id, project_id).await?;
     keys.sort_by_cached_key(|(stamp, id, _)| Reverse((instant(stamp), *id)));
     let page: Vec<(String, Uuid, Source)> = keys
         .into_iter()
@@ -203,6 +223,7 @@ async fn read_activity_feed(
 async fn page_keys(
     conn: &mut SqliteConnection,
     location_id: Option<Uuid>,
+    project_id: Option<Uuid>,
 ) -> Result<Vec<(String, Uuid, Source)>> {
     let mut keys = Vec::new();
     let mut add = |rows: Vec<(String, String)>, source: Source| -> Result<()> {
@@ -211,61 +232,76 @@ async fn page_keys(
         }
         Ok(())
     };
-    add(
-        sqlx::query_as(
-            "SELECT id, started_at FROM scan_operations WHERE (?1 IS NULL OR location_id = ?1)",
-        )
-        .bind(location_id.map(|id| id.to_string()))
-        .fetch_all(&mut *conn)
-        .await?,
-        Source::Scan,
-    )?;
-    if location_id.is_none() {
-        add(
-            sqlx::query_as("SELECT id, started_at FROM measurement_runs")
-                .fetch_all(&mut *conn)
-                .await?,
-            Source::Measurement,
-        )?;
+    // A Project's feed lists the rows that name the Project as their subject;
+    // a scan, a measurement run, an Import, an adoption and a regroup name none.
+    if project_id.is_none() {
         add(
             sqlx::query_as(
-                "SELECT id, created_at FROM import_operations WHERE state <> 'previewed'",
+                "SELECT id, started_at FROM scan_operations WHERE (?1 IS NULL OR location_id = ?1)",
             )
+            .bind(location_id.map(|id| id.to_string()))
             .fetch_all(&mut *conn)
             .await?,
-            Source::Import,
+            Source::Scan,
         )?;
+    }
+    if location_id.is_none() {
+        if project_id.is_none() {
+            add(
+                sqlx::query_as("SELECT id, started_at FROM measurement_runs")
+                    .fetch_all(&mut *conn)
+                    .await?,
+                Source::Measurement,
+            )?;
+            add(
+                sqlx::query_as(
+                    "SELECT id, created_at FROM import_operations WHERE state <> 'previewed'",
+                )
+                .fetch_all(&mut *conn)
+                .await?,
+                Source::Import,
+            )?;
+        }
         add(
             sqlx::query_as(
                 "SELECT o.id, o.created_at FROM storage_operations o \
                  WHERE o.kind IN ('copy', 'move') AND o.state <> 'reviewed' \
-                 AND NOT EXISTS (SELECT 1 FROM import_transfers t WHERE t.storage_op_id = o.id)",
+                 AND NOT EXISTS (SELECT 1 FROM import_transfers t WHERE t.storage_op_id = o.id) \
+                 AND (?1 IS NULL OR EXISTS (SELECT 1 FROM archive_moves m \
+                  WHERE m.storage_operation_id = o.id AND m.project_id = ?1))",
             )
+            .bind(project_id.map(|id| id.to_string()))
             .fetch_all(&mut *conn)
             .await?,
             Source::Transfer,
         )?;
-        add(
-            sqlx::query_as("SELECT id, started_at FROM adoption_operations")
+        if project_id.is_none() {
+            add(
+                sqlx::query_as("SELECT id, started_at FROM adoption_operations")
+                    .fetch_all(&mut *conn)
+                    .await?,
+                Source::Adoption,
+            )?;
+            // A correction regroups once, so its id names its one lineage. A
+            // scan's regroup is not a user action and is not listed.
+            add(
+                sqlx::query_as(
+                    "SELECT correction_id, created_at FROM session_lineage \
+                     WHERE cause = 'correction'",
+                )
                 .fetch_all(&mut *conn)
                 .await?,
-            Source::Adoption,
-        )?;
-        // A correction regroups once, so its id names its one lineage. A
-        // scan's regroup is not a user action and is not listed.
+                Source::Regroup,
+            )?;
+        }
         add(
             sqlx::query_as(
-                "SELECT correction_id, created_at FROM session_lineage \
-                 WHERE cause = 'correction'",
+                "SELECT id, recorded_at FROM activity_records \
+                 WHERE (?1 IS NULL OR (subject_kind = 'project' AND subject_id = ?1))",
             )
+            .bind(project_id.map(|id| id.to_string()))
             .fetch_all(&mut *conn)
             .await?,
-            Source::Regroup,
-        )?;
-        add(
-            sqlx::query_as("SELECT id, recorded_at FROM activity_records")
-                .fetch_all(&mut *conn)
-                .await?,
             Source::Record,
         )?;
         // One row per archive and Project whose kept View it repointed, keyed
@@ -274,8 +310,10 @@ async fn page_keys(
         let repoints: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT storage_operation_id, project_id, repointed_at FROM (SELECT \
              storage_operation_id, project_id, repointed_at, MIN(julianday(repointed_at)) \
-             FROM view_entry_repoints GROUP BY storage_operation_id, project_id)",
+             FROM view_entry_repoints GROUP BY storage_operation_id, project_id) \
+             WHERE (?1 IS NULL OR project_id = ?1)",
         )
+        .bind(project_id.map(|id| id.to_string()))
         .fetch_all(&mut *conn)
         .await?;
         for (storage, project, stamp) in repoints {

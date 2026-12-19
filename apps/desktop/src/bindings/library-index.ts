@@ -327,12 +327,13 @@ export const commands = {
 	/**
 	 *  Durable Activity in one common status vocabulary, newest first: scans, measurement
 	 *  runs, Imports, transfers, refusals and failed saves, read in one snapshot. A
-	 *  location filter lists that location's scans only.
+	 *  location filter lists that location's scans only; a Project filter lists the
+	 *  rows that name that Project as their subject, cut before the page is taken.
 	 * 
 	 *  # Errors
 	 *  `PersistenceFailure` when the catalog cannot be read.
 	 */
-	activityListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit })),
+	activityListOperations: (locationId: string | null, offset: number, limit: number, projectId: string | null) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit, projectId })),
 	/**
 	 *  The transfers and archive moves running now, newest first: the cheap read
 	 *  the status bar polls, whose cost follows the running work, not the history.
@@ -8490,11 +8491,11 @@ export type NewSessions = {
 /**  A Project's one Next action: the first rule of PRJ-FR-18 that applies. */
 export type NextAction = 
 /**
- *  Rule 1, "Review N new frames": the Project's candidates hold `frames`
- *  Unreviewed frames; it opens frame review on them filtered to
- *  Unreviewed (PIX-FR-18).
+ *  Rule 1, "N sessions need review": `sessions` of the Project's
+ *  candidates hold Unreviewed frames; it opens frame review on them
+ *  filtered to Unreviewed (PIX-FR-18).
  */
-{ kind: "review_new_frames"; frames: number; context: ReviewContext; filter: ReviewFilter } | 
+{ kind: "review_new_frames"; sessions: number; context: ReviewContext; filter: ReviewFilter } | 
 /**
  *  Rule 2: the Project waits on the user and opens at `step`, the step of
  *  the first wait.

@@ -136,7 +136,7 @@ describe("Wrap up in the Project header", { timeout: TEST_MS }, () => {
     expect(screen.queryByRole("tab", { name: m.wrapup_action() })).toBeNull()
     await user.click(trigger)
     const items = within(await screen.findByRole("menu")).getAllByRole("menuitem")
-    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual([`${m.project_edit()}…`, `${m.project_duplicate()}…`, `${m.wrapup_action()}…`])
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual([`${m.project_edit()}…`, `${m.project_duplicate()}…`, m.activity_history(), `${m.wrapup_action()}…`])
   })
 
   it("moves focus into the dialog, and Escape returns it to the Project menu", async () => {

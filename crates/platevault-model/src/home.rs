@@ -72,10 +72,10 @@ impl ProjectWait {
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum NextAction {
-    /// Rule 1, "Review N new frames": the Project's candidates hold `frames`
-    /// Unreviewed frames; it opens frame review on them filtered to
-    /// Unreviewed (PIX-FR-18).
-    ReviewNewFrames { frames: u64, context: ReviewContext, filter: ReviewFilter },
+    /// Rule 1, "N sessions need review": `sessions` of the Project's
+    /// candidates hold Unreviewed frames; it opens frame review on them
+    /// filtered to Unreviewed (PIX-FR-18).
+    ReviewNewFrames { sessions: u64, context: ReviewContext, filter: ReviewFilter },
     /// Rule 2: the Project waits on the user and opens at `step`, the step of
     /// the first wait.
     WaitsOnUser { step: ProjectStep, waits: Vec<ProjectWait> },

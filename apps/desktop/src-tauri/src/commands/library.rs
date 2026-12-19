@@ -767,7 +767,8 @@ pub async fn library_unread_scopes(
 
 /// Durable Activity in one common status vocabulary, newest first: scans, measurement
 /// runs, Imports, transfers, refusals and failed saves, read in one snapshot. A
-/// location filter lists that location's scans only.
+/// location filter lists that location's scans only; a Project filter lists the
+/// rows that name that Project as their subject, cut before the page is taken.
 ///
 /// # Errors
 /// `PersistenceFailure` when the catalog cannot be read.
@@ -778,12 +779,18 @@ pub async fn activity_list_operations(
     location_id: Option<Uuid>,
     offset: u32,
     limit: u32,
+    project_id: Option<Uuid>,
 ) -> Reply<Vec<ActivityOperation>> {
-    library
-        .catalog()
-        .activity_operations(location_id, offset, limit)
-        .await
-        .map_err(fail(location_id))
+    let catalog = library.catalog();
+    match project_id {
+        Some(project) => catalog
+            .activity_project_operations(project, offset, limit)
+            .await
+            .map_err(fail(Some(project))),
+        None => {
+            catalog.activity_operations(location_id, offset, limit).await.map_err(fail(location_id))
+        }
+    }
 }
 
 /// The transfers and archive moves running now, newest first: the cheap read

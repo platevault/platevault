@@ -19,6 +19,7 @@ import { sessionLabel } from "@/components/domain/session-label"
 import type { PageDetail } from "@/components/templates/detail-panel"
 import { AddToProjectDialog } from "./add-to-project"
 import { CorrectMetadataDialog } from "./correct-metadata"
+import { createProjectLink } from "./create-project"
 import { EditSessionDialog } from "./edit-session"
 import { readError } from "./parts"
 import { admissionQuery, sessionQuery } from "./queries"
@@ -51,6 +52,7 @@ export function useSessionDetail(sessionId: string | null, fallbackTitle: string
     { id: "edit", label: m.session_edit(), icon: PencilLine, opensDialog: true, run: () => setDialog("edit") },
     { id: "correct", label: m.session_correct_metadata(), icon: PencilLine, opensDialog: true, run: () => setDialog("correct") },
     { id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setDialog("add") },
+    { id: "create-project", label: m.newproject_create(), hint: m.session_create_project_hint(), opensDialog: true, run: () => follow(createProjectLink(confirmedTarget(read.session), read.admission.intake.rigId)) },
   ]
   const label = summary ? sessionLabel(m, summary.session) : fallbackTitle
   const content = read ? (
