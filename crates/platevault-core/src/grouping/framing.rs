@@ -346,19 +346,21 @@ struct Framing<'a> {
 
 /// Split the lights of one night and capture key into sessions by framing.
 /// `standing` are the catalog's sessions among them; `margins` are the
-/// limits of this intake; `new_field` is the rig field frames in no standing
-/// session are grouped on, `None` at intake without a rig.
+/// limits of this intake; `new_fields` holds, per frame, the rig field it is
+/// grouped on when it is in no standing session, `None` at intake without a
+/// rig.
 ///
 /// On a known rig field the sessions are recomputed from scratch
 /// ([`certified_sessions`]): the pointed, unlabelled members of the standing
-/// sessions on that field, and the new frames when `new_field` is that field,
-/// form one pool. Without a field a standing session keeps its members and a
-/// new frame joins the nearest anchor within its limits (D-W107).
+/// sessions on that field, and the other frames whose `new_fields` entry is
+/// that field, form one pool. Without a field a standing session keeps its
+/// members and a new frame joins the nearest anchor within its limits
+/// (D-W107).
 pub(super) fn split<'a>(
     frames: &[Frame<'a>],
     standing: &[Standing<'a>],
     margins: &FramingMargins,
-    new_field: Option<FieldOfView>,
+    new_fields: &[Option<FieldOfView>],
 ) -> Vec<Split> {
     let evidence: Vec<Evidence<'a>> = frames.iter().map(Evidence::of).collect();
     let order = capture_order(frames);
@@ -418,7 +420,7 @@ pub(super) fn split<'a>(
             }
         } else if !pointed {
             unframed.push(index);
-        } else if let Some(field) = new_field {
+        } else if let Some(field) = new_fields[index] {
             pool(field, index);
         } else if let Some(framing) = nearest(&mut framings, &evidence, &rank, frame) {
             framing.members.push(index);

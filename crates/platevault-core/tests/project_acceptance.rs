@@ -730,10 +730,22 @@ async fn r4_probe_2_a_later_scan_keeps_a_disjoint_frame_out_of_a_rig_session() {
     intake_light_at(&root.join(third), 10, 314.74, Some(12.4));
     let scanned = scan_support::scan_to_end(&world.library, location.id).await;
     assert_eq!(scanned.state, ScanState::Completed, "{scanned:#?}");
-    let (second, third) = (session_of(second).await, session_of(third).await);
-    assert_ne!(second.id, third.id, "{second:#?} {third:#?}");
-    assert_eq!(second.asset_ids.len(), 1, "{second:#?}");
-    assert_eq!(third.asset_ids.len(), 1, "{third:#?}");
+    let (second_session, third_session) = (session_of(second).await, session_of(third).await);
+    assert_ne!(second_session.id, third_session.id, "{second_session:#?} {third_session:#?}");
+    assert_eq!(second_session.asset_ids.len(), 1, "{second_session:#?}");
+    assert_eq!(third_session.asset_ids.len(), 1, "{third_session:#?}");
+
+    // Every member rewritten (new bytes, same pointing): no session stands,
+    // and the frames keep their rig's field, so the split holds.
+    intake_light_at(&root.join(first), 1, 314.68, Some(12.4));
+    intake_light_at(&root.join(second), 6, 314.70, Some(12.4));
+    intake_light_at(&root.join(third), 11, 314.74, Some(12.4));
+    let scanned = scan_support::scan_to_end(&world.library, location.id).await;
+    assert_eq!(scanned.state, ScanState::Completed, "{scanned:#?}");
+    for path in [first, second, third] {
+        let session = session_of(path).await;
+        assert_eq!(session.asset_ids.len(), 1, "{path} after a full rescan: {session:#?}");
+    }
 }
 
 // ── PRJ-AC-12 ────────────────────────────────────────────────────────────────

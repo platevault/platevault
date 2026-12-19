@@ -213,15 +213,20 @@ pub(crate) fn group_frames<'a>(
         let local: Vec<Frame<'a>> = bucket.members.iter().map(|&index| frames[index]).collect();
         let splits = if bucket.lights {
             let standing = standing_in(&key, &local, standing, rig);
-            let new_field = match rig {
-                Rig::None => None,
-                Rig::All(field) => Some(field),
-                Rig::Known(_) => {
+            // A frame already on a confirmed rig keeps that rig's field even
+            // when its session no longer stands (every member changed); a
+            // frame new to the catalog takes the key's one rig field.
+            let new_fields: Vec<Option<FieldOfView>> = match rig {
+                Rig::None => vec![None; local.len()],
+                Rig::All(field) => vec![Some(field); local.len()],
+                Rig::Known(known) => {
                     let mut fields = standing.iter().filter_map(|session| session.field);
-                    fields.next().filter(|first| fields.all(|field| field == *first))
+                    let key_field =
+                        fields.next().filter(|first| fields.all(|field| field == *first));
+                    local.iter().map(|frame| known.get(&frame.id).copied().or(key_field)).collect()
                 }
             };
-            framing::split(&local, &standing, margins, new_field)
+            framing::split(&local, &standing, margins, &new_fields)
         } else {
             vec![framing::Split {
                 members: (0..local.len()).collect(),
