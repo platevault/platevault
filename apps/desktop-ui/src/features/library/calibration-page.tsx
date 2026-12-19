@@ -39,6 +39,7 @@ import { BoxTable } from "@/components/app/box"
 import { EmptyState, type PageNotice } from "@/components/app/feedback"
 import { Section } from "@/components/app/page"
 import { StatusBadge } from "@/components/app/status"
+import { TipText } from "@/components/app/tips"
 import { type CalibrationChoiceRow, type Reviewing, ReviewPick } from "@/components/domain/calibration-choices"
 import { cautionKey } from "@/components/domain/calibration-from-library"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
@@ -169,7 +170,7 @@ export function CalibrationPage() {
   const columns: Column<Master>[] = [
     { id: "master", header: m.calibration_master(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: masterName, cell: masterName },
     { id: "kind", header: m.calibration_column_kind(), sortValue: (r) => r.kind, cell: (r) => kindLabel(m, r.kind) },
-    { id: "camera", header: m.calibration_key_camera(), sortValue: cameraText, cell: (r) => (r.cameraConflict.length ? <span title={m.calibration_camera_conflict_hint()}>{cameraText(r)}</span> : cameraText(r) || "–") },
+    { id: "camera", header: m.calibration_key_camera(), sortValue: cameraText, cell: (r) => (r.cameraConflict.length ? <TipText text={cameraText(r)} tip={m.calibration_camera_conflict_hint()} /> : cameraText(r) || "–") },
     { id: "frames", header: m.calibration_frames(), align: "right", sortValue: (r) => r.master?.stackCount ?? 0, cell: (r) => (r.master?.stackCount != null ? formatCount(r.master.stackCount) : "–") },
     { id: "availability", header: m.session_column_availability(), sortValue: (r) => r.state.availability, cell: (r) => <StatusBadge kind="availability" value={availabilityValue(r.state.availability)} /> },
   ]
