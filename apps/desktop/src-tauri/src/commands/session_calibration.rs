@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::{
-    AdoptedMaster, BetterMatch, InputKind, InputRef, MatchCaution, MatchOffer, Revision,
-    SessionCalibration, SessionNeeds,
+    AdoptedMaster, BetterMatch, CalibrationInputUse, InputKind, InputRef, MatchCaution, MatchOffer,
+    Revision, SessionCalibration, SessionNeeds,
 };
 use tauri::State;
 use uuid::Uuid;
@@ -187,6 +187,21 @@ pub async fn calibration_master_versions(
     master_id: Uuid,
 ) -> Reply<Vec<AdoptedMaster>> {
     library.master_versions(master_id).await.map_err(fail(Some(master_id)))
+}
+
+/// Who uses a library master with all its versions (CAL-FR-16): the Projects
+/// Hide refuses on and the sessions pinned to any version, which Hide would
+/// release. Read-only.
+///
+/// # Errors
+/// `NotFound` for an unknown master.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_master_use(
+    library: State<'_, Arc<Library>>,
+    master_id: Uuid,
+) -> Reply<CalibrationInputUse> {
+    library.master_use(master_id).await.map_err(fail(Some(master_id)))
 }
 
 /// Inputs the ranking places strictly above a session's pin, per session and

@@ -52,10 +52,26 @@ export function Box({ title, count, level = 3, actions, flush = false, id, class
           {actions ? <div className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}
         </div>
       ) : null}
-      <div data-box-body="" className={cn("flex-1 [&>[data-fill]:only-child]:h-full [&>[data-slot=empty]:only-child]:h-full", !flush && "space-y-3 p-3")}>
+      {/* data-census-room: the room an empty state centres in, which the rendered census measures against. */}
+      <div data-box-body="" data-census-room="" className={cn("flex-1 [&>[data-fill]:only-child]:h-full [&>[data-slot=empty]:only-child]:h-full", !flush && "space-y-3 p-3")}>
         {children}
       </div>
     </section>
+  )
+}
+
+/**
+ * A Box body's empty state under other content (Tonight's sky list): the stack fills the Box, and the empty
+ * state centres in the room left under `above`, which it marks for the rendered census (data-census-room).
+ */
+export function BoxEmpty({ above, children }: { above: ReactNode; children: ReactNode }) {
+  return (
+    <div data-fill="" className="flex flex-col">
+      {above}
+      <div data-census-room="" className="flex flex-1 flex-col">
+        {children}
+      </div>
+    </div>
   )
 }
 

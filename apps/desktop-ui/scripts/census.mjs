@@ -136,13 +136,16 @@ export function checkHomeRow(route, viewport, result, order = HOME_ORDER) {
 // state in the middle of the room under its headers; a table's wrapper ends with the table, so a
 // populated card paints its own spare height; every header is one height and each row's titles share a line.
 export function checkHomeCards(route, viewport, result, order = HOME_ORDER) {
-  if (route !== "/" || !HOME_TWO_COLUMNS.includes(viewport)) return []
+  if (route !== "/") return []
   const cards = result?.cards ?? []
+  // Fail closed at every viewport: an empty state the census cannot measure is a violation, whatever the layout.
+  const violations = cards.flatMap((card) => card.emptyOffsets.filter((offset) => typeof offset !== "number").map((offset) => `home: ${card.id} empty state is unmeasured (${offset?.unmeasured ?? "no reading"})`))
+  if (!HOME_TWO_COLUMNS.includes(viewport)) return violations
   if (cards.length === 0) return [`home: no cards measured at ${viewport}`]
-  const violations = []
   for (const card of cards) {
     if (card.emptyOffsets.length > 0 && card.surfaceGap > 1) violations.push(`home: ${card.id} ends ${card.surfaceGap}px of bare card under its last full-width surface`)
-    for (const offset of card.emptyOffsets) if (offset > 2) violations.push(`home: ${card.id} empty state sits ${offset}px off centre`)
+    // The raw offset meets the budget; rounding is for the message only.
+    for (const offset of card.emptyOffsets) if (typeof offset === "number" && Math.abs(offset) > 2) violations.push(`home: ${card.id} empty state sits ${round(Math.abs(offset))}px off centre`)
     for (const gap of card.tableGaps ?? []) if (gap > 1) violations.push(`home: ${card.id} table background runs ${gap}px past its rows`)
   }
   const headers = [...new Set(cards.map((card) => card.header))]
@@ -166,9 +169,16 @@ export const TARGET_ROWS = [
 // Target detail at two-column widths: each pair of TARGET_ROWS sits side by side with tops and
 // bottoms within 1 px, and no table's background runs past its rows. Required, like Home's rows.
 export function checkTargetRows(route, viewport, result) {
-  if (!route.startsWith("/targets/") || !HOME_TWO_COLUMNS.includes(viewport)) return []
+  if (!route.startsWith("/targets/")) return []
   const cards = result?.cards ?? []
+  // Fail closed at every viewport; the raw distance meets the budget, rounded only for the message.
   const violations = []
+  for (const card of cards)
+    for (const centre of card.emptyCenters ?? []) {
+      if (typeof centre?.dx !== "number" || typeof centre?.dy !== "number") violations.push(`target: ${card.id} empty state is unmeasured (${centre?.unmeasured ?? "no reading"})`)
+      else if (Math.abs(centre.dx) > 2 || Math.abs(centre.dy) > 2) violations.push(`target: ${card.id} empty state is ${round(Math.abs(centre.dx))}px ${centre.dx < 0 ? "left" : "right"} and ${round(Math.abs(centre.dy))}px ${centre.dy < 0 ? "up" : "down"} from centre`)
+    }
+  if (!HOME_TWO_COLUMNS.includes(viewport)) return violations
   for (const ids of TARGET_ROWS) {
     const pair = ids.map((id) => cards.find((card) => card.id === id))
     if (pair.some((card) => !card)) {
@@ -183,13 +193,28 @@ export function checkTargetRows(route, viewport, result) {
     }
   }
   for (const card of cards) for (const gap of card.tableGaps ?? []) if (gap > 1) violations.push(`target: ${card.id} table background runs ${gap}px past its rows`)
-  for (const card of cards)
-    for (const { dx, dy } of card.emptyCenters ?? []) if (dx > 2 || dy > 2) violations.push(`target: ${card.id} empty state is ${dx}px off centre across and ${dy}px down`)
   return violations
 }
 
 export function checkHost(misses) {
   return misses.map((command) => `host has no answer for ${command}; add one to scripts/census-host.ts`)
+}
+
+/**
+ * The fixture's cards prove the centre measure against each card's marked room: one empty state centred, and
+ * four 4px down, beside an out-of-flow sibling, beside an out-of-flow table header, itself out of flow, and under
+ * a bare text line outside its room. Each displaced one must read 4px, so the home rule (over 2px) fails it.
+ * Three more must read unmeasured, never a number: a room under a transformed box, a fixed empty state, and a
+ * card with no marked room.
+ */
+const FIXTURE_CENTRES = { "fixture-centred": 0, "fixture-displaced": 4, "fixture-table-header": 4, "fixture-floating": 4, "fixture-text": 4, "fixture-transformed": "unmeasured", "fixture-fixed": "unmeasured", "fixture-unmarked": "unmeasured" }
+const round = (n) => Math.round(n * 100) / 100
+export function checkFixtureCentre(result) {
+  return Object.entries(FIXTURE_CENTRES).flatMap(([id, want]) => {
+    const offsets = result?.cards?.find((card) => card.id === id)?.emptyOffsets ?? []
+    const read = offsets.length === 1 && (want === "unmeasured" ? typeof offsets[0]?.unmeasured === "string" : Math.abs(offsets[0] - want) <= 0.5)
+    return read ? [] : [`fixture ${id} reads ${JSON.stringify(offsets)} expected [${JSON.stringify(want)}]`]
+  })
 }
 
 /** The fixture's known contents prove the census script still counts what it claims. */
@@ -387,7 +412,7 @@ async function runCensus() {
         try {
           const page = await context.newPage()
           const { result, violations } = await measure(page, route, viewport.name, rules, variant)
-          const fixtureMiscounts = isFixture(route) ? checkFixture(result, route === "/fixture" ? baseline.fixture.expected : baseline.fixtureNested.expected) : []
+          const fixtureMiscounts = isFixture(route) ? [...checkFixture(result, route === "/fixture" ? baseline.fixture.expected : baseline.fixtureNested.expected), ...(route === "/fixture" ? checkFixtureCentre(result) : [])] : []
           failures.push(...[...violations, ...fixtureMiscounts].map((failure) => `${name} at ${viewport.name}: ${failure}`))
         } finally {
           await context.close()

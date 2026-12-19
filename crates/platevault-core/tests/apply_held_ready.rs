@@ -471,6 +471,31 @@ async fn a_resplit_held_session_stays_whole_and_apply_waits_for_every_successor(
     );
     assert_eq!(holds(&world, other).await.0, carried(&frames[1].0), "discarding keeps them");
 
+    // Trashing a successor's only frame hides it from the open Project's page,
+    // never from its membership (PRJ-AC-17): Discard still holds the successor.
+    let revision = world.catalog().project_desired(other).await.unwrap().revision;
+    world
+        .catalog()
+        .set_project_frames(other, revision, &[excluded], FrameChoice::Exclude)
+        .await
+        .unwrap();
+    let sole = world.asset_at(&world.captures, SEP24).await;
+    let stored = serde_json::to_value(sole.availability).unwrap();
+    let stored = stored.as_str().expect("availability is stored as text").to_owned();
+    world
+        .sql("UPDATE assets SET availability = 'trashed' WHERE id = ?1", &[&sole.id.to_string()])
+        .await;
+    let revision = world.catalog().project_desired(other).await.unwrap().revision;
+    world.catalog().discard_project_edits(other, revision).await.unwrap();
+    assert_eq!(
+        holds(&world, other).await.0,
+        carried(&frames[1].0),
+        "a hidden Trashed frame leaves its successor held"
+    );
+    world
+        .sql("UPDATE assets SET availability = ?2 WHERE id = ?1", &[&sole.id.to_string(), &stored])
+        .await;
+
     // Apply waits until every successor is Ready.
     for (project, view) in &open {
         let was = untouched(&world, *project, view).await;
