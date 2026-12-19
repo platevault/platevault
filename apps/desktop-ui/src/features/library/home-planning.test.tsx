@@ -64,6 +64,7 @@ function goal(over: Partial<GoalGrade_Serialize>): GoalGrade_Serialize {
     grade: "good",
     ungraded: null,
     window: WINDOW,
+    moonSeparationDeg: null,
     deadline: null,
     ...over,
   }
@@ -322,6 +323,16 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     expect(within(cal).queryByRole("button")).toBeNull()
   })
 
+  it("shows the Moon's separation from the Target in a goal's window, and none without one", async () => {
+    const away = goal({ moonSeparationDeg: 42.4 })
+    renderHome(tonight({ goals: [away, M31_L, IC_OIII] }))
+    const t = await region(m.home_tonight_at({ site: "Backyard" }))
+    await within(t).findByText(goalName(away))
+    expect(within(row(t, goalName(away))).getByText(m.plan_moon_away({ separation: 42 }))).toBeInTheDocument()
+    expect(within(row(t, goalName(M31_L))).queryByText(/°\s+away|Moon \d/)).toBeNull()
+    expect(within(row(t, goalName(IC_OIII))).queryByText(/°\s+away|Moon \d/)).toBeNull()
+  })
+
   it("grades each goal with its band and best window, and says why a goal has no grade", async () => {
     renderHome(tonight({ goals: [NGC_HA, M31_L, NO_BAND, NO_POSITION, ODD_FRAME] }))
     const t = await region(m.home_tonight_at({ site: "Backyard" }))
@@ -335,6 +346,44 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     expect(within(row(t, goalName(NO_BAND))).getByText(`${m.home_not_graded()} · ${m.home_ungraded_no_band()}`)).toBeInTheDocument()
     expect(within(row(t, goalName(NO_POSITION))).getByText(`${m.home_not_graded()} · ${m.tonight_no_coordinates()}`)).toBeInTheDocument()
     expect(within(row(t, goalName(ODD_FRAME))).getByText(`${m.home_not_graded()} · ${m.targets_reason_unsupported_frame()}`)).toBeInTheDocument()
+  })
+
+  it("shows tonight's darkness window and Moon above the graded goals", async () => {
+    const moon = { illumination: 0.42, phase: "waxing_gibbous" as const, ageDays: 10.2, riseUtc: MOONRISE, setUtc: null }
+    const darkness = { startUtc: "2026-10-29T17:45:00Z", endUtc: "2026-10-30T04:20:00Z", startLocal: "2026-10-29T18:45:00+01:00", endLocal: "2026-10-30T05:20:00+01:00" }
+    renderHome(tonight({ moon, darkness }))
+    const t = await region(m.home_tonight_at({ site: "Backyard" }))
+    await within(t).findByText(goalName(NGC_HA))
+    expect(within(t).getByText(siteTimeRange(darkness.startUtc, darkness.endUtc, ZONE))).toBeInTheDocument()
+    const phrase = m.calendar_moon({ illumination: 42, phase: m.tonight_moon_phase_waxing_gibbous() })
+    expect(within(t).getByText([phrase, m.tonight_moon_rises({ time: siteTime(MOONRISE, ZONE) }), m.tonight_moon_no_set()].join(" · "))).toBeInTheDocument()
+  })
+
+  it("keeps tonight's darkness and Moon visible when no goal is unfinished, beside the empty state", async () => {
+    const moon = { illumination: 0.42, phase: "waxing_gibbous" as const, ageDays: 10.2, riseUtc: MOONRISE, setUtc: null }
+    const darkness = { startUtc: "2026-10-29T17:45:00Z", endUtc: "2026-10-30T04:20:00Z", startLocal: "2026-10-29T18:45:00+01:00", endLocal: "2026-10-30T05:20:00+01:00" }
+    renderHome(tonight({ goals: [], moon, darkness, nextGoodNight: null }))
+    const t = await region(m.home_tonight_at({ site: "Backyard" }))
+    expect(await within(t).findByText(m.home_no_unfinished_goals())).toBeInTheDocument()
+    expect(within(t).getByRole("button", { name: m.newproject_open_ellipsis() })).toBeInTheDocument()
+    expect(within(t).getByText(siteTimeRange(darkness.startUtc, darkness.endUtc, ZONE))).toBeInTheDocument()
+    const phrase = m.calendar_moon({ illumination: 42, phase: m.tonight_moon_phase_waxing_gibbous() })
+    expect(within(t).getByText([phrase, m.tonight_moon_rises({ time: siteTime(MOONRISE, ZONE) }), m.tonight_moon_no_set()].join(" · "))).toBeInTheDocument()
+    // The empty state's census room is the space under the sky list, not the list too.
+    const room = within(t).getByText(m.home_no_unfinished_goals()).closest("[data-census-room]")
+    expect(room).not.toBeNull()
+    expect(room?.contains(within(t).getByText(siteTimeRange(darkness.startUtc, darkness.endUtc, ZONE)))).toBe(false)
+  })
+
+  it.each([
+    ["with goals", [NGC_HA]],
+    ["without goals", []],
+  ])("says the night never gets dark when the library computed a night with no darkness, %s", async (_name, goals) => {
+    const moon = { illumination: 0.42, phase: "waxing_gibbous" as const, ageDays: 10.2, riseUtc: MOONRISE, setUtc: null }
+    renderHome(tonight({ goals, moon, darkness: null }))
+    const t = await region(m.home_tonight_at({ site: "Backyard" }))
+    await within(t).findByText(goals.length ? goalName(NGC_HA) : m.home_no_unfinished_goals())
+    expect(within(t).getByText(m.calendar_never_dark())).toBeInTheDocument()
   })
 
   const notes = () => [m.home_no_goals_suit_next({ date: formatNight("2026-11-03") }), m.home_no_goals_suit_within({ count: 30, n: formatCount(30) }), m.home_no_gradable_goal()]

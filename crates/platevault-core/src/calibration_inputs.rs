@@ -20,9 +20,10 @@ use crate::custody::{observe_source, same_identity};
 use crate::library::{blocking, InventoryProbe, Library};
 use crate::{
     AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource,
-    AdoptionState, BetterMatch, CandidateRef, CustodyFact, EntryEvidence, EntryKind, InputKind,
-    InputRef, ItemReason, LibraryError, MatchCaution, MatchOffer, OwnCopyTrashOutcome,
-    OwnCopyTrashReport, OwnCopyTrashReview, ReasonCode, Revision, SessionCalibration,
+    AdoptionState, BetterMatch, CalibrationInputUse, CandidateRef, CustodyFact, EntryEvidence,
+    EntryKind, InputKind, InputRef, ItemReason, LibraryError, MatchCaution, MatchOffer,
+    OwnCopyTrashOutcome, OwnCopyTrashReport, OwnCopyTrashReview, ReasonCode, Revision,
+    SessionCalibration,
 };
 
 impl Library {
@@ -188,6 +189,22 @@ impl Library {
         master_id: Uuid,
     ) -> Result<Vec<AdoptedMaster>, LibraryError> {
         self.catalog().master_versions(master_id).await
+    }
+
+    /// Who uses a library master with all its versions (CAL-FR-16): the
+    /// Projects Hide refuses on and the sessions it releases. Read-only.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown master; see
+    /// [`persistence_library::Catalog::calibration_input_use`].
+    pub async fn master_use(&self, master_id: Uuid) -> Result<CalibrationInputUse, LibraryError> {
+        let versions = self.catalog().master_versions(master_id).await?;
+        let version =
+            versions.iter().find(|v| v.id == master_id).or_else(|| versions.first()).ok_or_else(
+                || LibraryError::NotFound(format!("master {master_id} has no versions")),
+            )?;
+        let input = InputRef::Master { master_id: version.id, revision: version.revision };
+        self.catalog().calibration_input_use(&input).await
     }
 
     /// Match the calibration of every session whose matching is pending

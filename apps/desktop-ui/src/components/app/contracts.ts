@@ -126,7 +126,7 @@ export interface ConfirmSpec {
   /** Verb plus object: "Move 14 files to Trash?". */
   title: string
   /** "1.2 GB · 2 locations". */
-  summary?: string
+  summary?: string | (() => string | undefined)
   /** File lists that fold out one level. */
   groups?: { label: string; rows: FileRow[]; defaultOpen?: boolean }[]
   confirm: { label: string; kind?: ActionKind }

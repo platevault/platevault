@@ -1561,6 +1561,15 @@ export const commands = {
 	 */
 	calibrationMasterVersions: (masterId: string) => typedError<AdoptedMaster_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_master_versions", { masterId })),
 	/**
+	 *  Who uses a library master with all its versions (CAL-FR-16): the Projects
+	 *  Hide refuses on and the sessions pinned to any version, which Hide would
+	 *  release. Read-only.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master.
+	 */
+	calibrationMasterUse: (masterId: string) => typedError<CalibrationInputUse, ErrorResponse>(__TAURI_INVOKE("calibration_master_use", { masterId })),
+	/**
 	 *  Every raw set's calibration process; one without a process gets one
 	 *  awaiting Stack.
 	 * 
@@ -4385,6 +4394,16 @@ export type CalibrationInputDetail_Serialize = {
 	excluded: InputMember_Serialize[],
 } & CalibrationInputSummary_Serialize;
 
+/**
+ *  A Project that holds a calibration input through its sessions or its
+ *  Closed snapshot.
+ */
+export type CalibrationInputProject = {
+	projectId: string,
+	name: string,
+	lifecycle: ProjectLifecycle,
+};
+
 /**  One listed input: a raw set, an adopted master or a detected candidate. */
 export type CalibrationInputSummary = CalibrationInputSummary_Serialize | CalibrationInputSummary_Deserialize;
 
@@ -4438,6 +4457,17 @@ export type CalibrationInputSummary_Serialize = {
 	ageDays: number | null,
 	/**  Whether this dark/bias master or candidate exceeds the configured CAL-FR-15 threshold. */
 	old: boolean,
+};
+
+/**
+ *  Who uses a master or raw set (CAL-FR-16/17, provisional): Hide and Move
+ *  to Trash are refused while any Project is listed, and otherwise their
+ *  confirmation lists the sessions pinned to it, which then need
+ *  calibration again.
+ */
+export type CalibrationInputUse = {
+	projects: CalibrationInputProject[],
+	sessions: string[],
 };
 
 /**
@@ -6257,6 +6287,11 @@ export type GoalGrade_Deserialize = {
 	 *  absent when the goal is not good or marginal.
 	 */
 	window: ObservingWindow_Deserialize | null,
+	/**
+	 *  The Moon's separation from the Target at the middle of `window`, in
+	 *  degrees; absent without a window.
+	 */
+	moonSeparationDeg: number | null,
 	/**  The subject's deadline seen from the graded night (PRJ-FR-23). */
 	deadline: DeadlineProgress_Deserialize | null,
 };
@@ -6283,6 +6318,11 @@ export type GoalGrade_Serialize = {
 	 *  absent when the goal is not good or marginal.
 	 */
 	window: ObservingWindow_Serialize | null,
+	/**
+	 *  The Moon's separation from the Target at the middle of `window`, in
+	 *  degrees; absent without a window.
+	 */
+	moonSeparationDeg: number | null,
 	/**  The subject's deadline seen from the graded night (PRJ-FR-23). */
 	deadline: DeadlineProgress_Serialize | null,
 };
