@@ -2745,15 +2745,25 @@ async fn recheck_keeps_the_question_of_an_answered_unchanged_file() {
     assert_eq!(raw_set_cameras(library).await, [a.id]);
 }
 
-/// Round 3 (3): adoption reads the answer of the file under review only;
-/// a copy of an imported master's bytes at another path borrows none.
+/// The error inside any path or identity scope.
+fn unscoped(error: &LibraryError) -> &LibraryError {
+    match error {
+        LibraryError::Context { error, .. } => unscoped(error),
+        other => other,
+    }
+}
+
+/// Round 3 (3), reversed by the conductor's 18:30Z ruling (astro_plan-00yon
+/// r6): digest-identical bytes are the same data, so the camera A an import
+/// of these bytes chose is the proof for an external copy of them. The copy
+/// is adopted on A, and B holds nothing (LIB-FR-26).
 #[cfg(unix)]
 // shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
 #[tokio::test]
-async fn a_copy_of_an_imported_master_is_not_adopted_on_its_camera() {
+async fn a_copy_of_an_imported_master_is_adopted_on_its_recorded_camera() {
     let fixture = Fixture::new().await;
     let library = &fixture.library;
-    let (a, _) = two_cameras(library).await;
+    let (a, b) = two_cameras(library).await;
     frame(
         &fixture.card.join("masters/master_dark_300s.fits"),
         &[
@@ -2782,39 +2792,18 @@ async fn a_copy_of_an_imported_master_is_not_adopted_on_its_camera() {
     let original = fixture.calibration.join(imported.relative_path.relative_path().unwrap());
     fs::create_dir_all(fixture.calibration.join("elsewhere")).unwrap();
     fs::copy(&original, fixture.calibration.join("elsewhere/copy.fits")).unwrap();
-    scan_support::scan_to_end(library, calibration).await;
-    let asset = library
-        .catalog()
-        .location_assets(calibration)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|asset| asset.relative_path.display().ends_with("copy.fits"))
-        .expect("the copy is indexed");
     fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
-    let review = library
-        .calibration_review_adoption(
-            &AdoptionSource::Asset {
-                asset_id: asset.id,
-                expected: ExpectedAsset {
-                    asset_id: asset.id,
-                    decision_revision: asset.decision_revision,
-                    fingerprint: asset.fingerprint.clone(),
-                },
-            },
-            &AdoptionDestination {
-                location_id: calibration,
-                relative_path: rel("adopted/copy.fits"),
-            },
-        )
-        .await
-        .unwrap();
-    let adopted = library.calibration_adopt(review.id, review.revision).await.unwrap();
+    let adopted = Box::pin(adopt_file_where(
+        library,
+        calibration,
+        |path| path.contains("elsewhere/"),
+        "adopted/copy.fits",
+    ))
+    .await
+    .expect("the copy is indexed")
+    .unwrap();
     assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
-
-    if let Err(error) = library.catalog().delete_camera(a.id, a.revision).await {
-        assert!(!error.to_string().contains("calibration master"), "{error}");
-    }
+    assert_adopted_on(library, &a, &b).await;
 }
 
 /// Round 4 (A): adoption keys the answer by the source asset, which a
@@ -2886,6 +2875,683 @@ async fn a_remapped_master_is_adopted_on_its_camera() {
     let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
     assert!(error.to_string().contains("1 calibration master(s)"), "{error}");
     library.catalog().delete_camera(b.id, b.revision).await.unwrap();
+}
+
+/// astro_plan-00yon: a master adopted while the Move that imports it is in
+/// flight (landed and indexed by a scan, its import item not yet indexed) is
+/// refused with a typed reason; it is never registered without the camera its
+/// bytes were imported with. Once the Move settles it is adopted on that camera.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test(flavor = "multi_thread")]
+async fn a_master_adopted_during_its_move_is_refused_or_keeps_its_camera() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b) = two_cameras(&library).await;
+    frame(
+        &fixture.card.join("masters/master_dark_300s.fits"),
+        &[
+            ("IMAGETYP", "'Master Dark'"),
+            ("NCOMBINE", "20"),
+            ("EXPTIME", "300"),
+            ("DATE-OBS", "'2026-10-14T12:00:00'"),
+            ("INSTRUME", CAMERA),
+        ],
+    );
+    let preview = fixture.preview().await;
+    let master = seqs(&preview, &["masters/master_dark_300s.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &master, a.id).await.unwrap();
+    let started = library.start_import(chosen.id, chosen.revision, ImportMode::Move).await.unwrap();
+    let calibration = fixture.calibration_id.unwrap();
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+
+    // While the Move runs, the landed copy is scanned and adoption is tried.
+    let attempt: Arc<Mutex<Option<Result<AdoptionOperation, LibraryError>>>> = Arc::default();
+    let mut trash = FakeTrash::new(&fixture.temp.path().join("bin"));
+    {
+        let (library, attempt) = (Arc::clone(&library), Arc::clone(&attempt));
+        let handle = tokio::runtime::Handle::current();
+        trash.on_support = Some(Box::new(move |_| {
+            tokio::task::block_in_place(|| {
+                handle.block_on(async {
+                    *attempt.lock() =
+                        Some(Box::pin(adopt_master_file(&library, calibration)).await);
+                });
+            });
+        }));
+    }
+    let done = library.run_import(started.id, as_dyn(&Arc::new(trash))).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+
+    let attempted = attempt.lock().take().expect("the hook tried to adopt");
+    if let Err(error) = attempted {
+        assert_eq!(error.code(), LibraryErrorCode::SourceUnavailable, "{error}");
+    } else {
+        // Registered under the Move: it must hold the imported camera.
+        let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
+        assert!(error.to_string().contains("calibration master(s)"), "{error}");
+        panic!("adoption under an in-flight Move must be refused");
+    }
+
+    // The Move settled: the same adoption now registers on the imported camera.
+    let adopted = Box::pin(adopt_master_file(&library, calibration)).await.unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+    let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
+    assert!(error.to_string().contains("calibration master(s)"), "{error}");
+    library.catalog().delete_camera(b.id, b.revision).await.unwrap();
+}
+
+/// astro_plan-00yon round 4 (r3 finding 1): a hard link to the copy an
+/// Import Move landed, made under another name while the item is not
+/// indexed. One inode under two paths is one file: adopting the link is
+/// refused while the Import runs, and once it settles the link adopts on A,
+/// never with no camera.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hard_link_to_a_landing_import_waits_then_keeps_its_camera() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b) = two_cameras(&library).await;
+    frame(
+        &fixture.card.join("masters/master_dark_300s.fits"),
+        &[
+            ("IMAGETYP", "'Master Dark'"),
+            ("NCOMBINE", "20"),
+            ("EXPTIME", "300"),
+            ("DATE-OBS", "'2026-10-14T12:00:00'"),
+            ("INSTRUME", CAMERA),
+        ],
+    );
+    let preview = fixture.preview().await;
+    let master = seqs(&preview, &["masters/master_dark_300s.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &master, a.id).await.unwrap();
+    let started = library.start_import(chosen.id, chosen.revision, ImportMode::Move).await.unwrap();
+    let calibration = fixture.calibration_id.unwrap();
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+    fs::create_dir_all(fixture.calibration.join("alias")).unwrap();
+
+    let attempt: Arc<Mutex<Option<Option<Result<AdoptionOperation, LibraryError>>>>> =
+        Arc::default();
+    let mut trash = FakeTrash::new(&fixture.temp.path().join("bin"));
+    {
+        let (library, attempt) = (Arc::clone(&library), Arc::clone(&attempt));
+        let root = fixture.calibration.clone();
+        let handle = tokio::runtime::Handle::current();
+        trash.on_support = Some(Box::new(move |_| {
+            let landed = find_named(&root, "master_dark_300s.fits").expect("the copy landed");
+            fs::hard_link(&landed, root.join("alias/linked.fits")).unwrap();
+            tokio::task::block_in_place(|| {
+                handle.block_on(async {
+                    *attempt.lock() = Some(
+                        Box::pin(adopt_file_where(
+                            &library,
+                            calibration,
+                            |path| path.contains("alias/"),
+                            "adopted/linked_early.fits",
+                        ))
+                        .await,
+                    );
+                });
+            });
+        }));
+    }
+    let done = library.run_import(started.id, as_dyn(&Arc::new(trash))).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+
+    let attempted = attempt.lock().take().expect("the hook ran").expect("the link is indexed");
+    let error = attempted.expect_err("adopting a link to an unindexed landing must refuse");
+    assert_eq!(error.code(), LibraryErrorCode::SourceUnavailable, "{error}");
+
+    let adopted = Box::pin(adopt_file_where(
+        &library,
+        calibration,
+        |path| path.contains("alias/"),
+        "adopted/linked.fits",
+    ))
+    .await
+    .expect("the link is indexed")
+    .unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+    assert_adopted_on(&library, &a, &b).await;
+}
+
+/// The first file named `name` below `root`, outside `alias/` and `adopted/`.
+#[cfg(unix)]
+fn find_named(root: &Path, name: &str) -> Option<PathBuf> {
+    for entry in fs::read_dir(root).ok()? {
+        let path = entry.ok()?.path();
+        if path.ends_with("alias") || path.ends_with("adopted") {
+            continue;
+        }
+        if path.is_dir() {
+            if let Some(found) = find_named(&path, name) {
+                return Some(found);
+            }
+        } else if path.file_name().is_some_and(|file| file == name) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Scan the Calibration location, then review and adopt the master imported
+/// as `master_dark_300s.fits` into `adopted/`.
+#[cfg(unix)]
+async fn adopt_master_file(
+    library: &Arc<Library>,
+    calibration: Uuid,
+) -> Result<AdoptionOperation, LibraryError> {
+    scan_support::scan_to_end(library, calibration).await;
+    let asset = library
+        .catalog()
+        .location_assets(calibration)
+        .await?
+        .into_iter()
+        .find(|asset| asset.relative_path.display().ends_with("master_dark_300s.fits"))
+        .expect("the master is indexed");
+    let review = library
+        .calibration_review_adoption(
+            &AdoptionSource::Asset {
+                asset_id: asset.id,
+                expected: ExpectedAsset {
+                    asset_id: asset.id,
+                    decision_revision: asset.decision_revision,
+                    fingerprint: asset.fingerprint.clone(),
+                },
+            },
+            &AdoptionDestination {
+                location_id: calibration,
+                relative_path: rel("adopted/master_dark_300s.fits"),
+            },
+        )
+        .await?;
+    library.calibration_adopt(review.id, review.revision).await
+}
+
+/// Scan the Calibration location and adopt the indexed file whose path
+/// satisfies `pick` into `into`; `None` while no such file is indexed.
+#[cfg(unix)]
+async fn adopt_file_where(
+    library: &Arc<Library>,
+    calibration: Uuid,
+    pick: impl Fn(&str) -> bool,
+    into: &str,
+) -> Option<Result<AdoptionOperation, LibraryError>> {
+    scan_support::scan_to_end(library, calibration).await;
+    let assets = library.catalog().location_assets(calibration).await.unwrap();
+    let asset = assets.into_iter().find(|asset| pick(&asset.relative_path.display()))?;
+    let review = library
+        .calibration_review_adoption(
+            &AdoptionSource::Asset {
+                asset_id: asset.id,
+                expected: ExpectedAsset {
+                    asset_id: asset.id,
+                    decision_revision: asset.decision_revision,
+                    fingerprint: asset.fingerprint.clone(),
+                },
+            },
+            &AdoptionDestination { location_id: calibration, relative_path: rel(into) },
+        )
+        .await;
+    Some(match review {
+        Ok(review) => library.calibration_adopt(review.id, review.revision).await,
+        Err(error) => Err(error),
+    })
+}
+
+/// astro_plan-00yon round 2: an independent custody Move of an indexed master
+/// on camera A. At every step before it settles, adopting the destination or
+/// the original is refused with a typed reason; once it settles the destination
+/// adopts on A, never on B and never with no camera.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn a_master_adopted_during_a_custody_move_is_refused_then_keeps_its_camera() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b) = two_cameras(&library).await;
+    frame(
+        &fixture.card.join("masters/master_dark_300s.fits"),
+        &[
+            ("IMAGETYP", "'Master Dark'"),
+            ("NCOMBINE", "20"),
+            ("EXPTIME", "300"),
+            ("DATE-OBS", "'2026-10-14T12:00:00'"),
+            ("INSTRUME", CAMERA),
+        ],
+    );
+    let preview = fixture.preview().await;
+    let master = seqs(&preview, &["masters/master_dark_300s.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &master, a.id).await.unwrap();
+    fixture.run(&chosen, ImportMode::Copy, &fixture.trash()).await;
+
+    let calibration = fixture.calibration_id.unwrap();
+    let imported = library
+        .catalog()
+        .location_assets(calibration)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|asset| asset.relative_path.display().ends_with("master_dark_300s.fits"))
+        .expect("the master is indexed");
+    let original = fixture.calibration.join(imported.relative_path.relative_path().unwrap());
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+
+    let drafts = vec![StorageItemDraft {
+        source: library.review_storage_entry(native(&original)).await.unwrap(),
+        relied_on: Vec::new(),
+        destination: Some(TransferDestination {
+            root: native(&fixture.calibration),
+            relative: native(Path::new("moved/master_dark_300s.fits")),
+        }),
+    }];
+    let moving = library
+        .catalog()
+        .record_storage_operation(StorageOperationKind::Move, &drafts)
+        .await
+        .unwrap()
+        .id;
+    let trash = fixture.trash();
+    let mut phases = BTreeSet::new();
+    let mut refusals = 0;
+    loop {
+        let operation = library.step_storage_operation(moving, as_dyn(&trash)).await.unwrap();
+        if operation.state == StorageOperationState::Settled {
+            break;
+        }
+        phases.insert(format!("{:?}", operation.items[0].phase));
+        for (moved, into) in
+            [(true, "adopted/from_moved.fits"), (false, "adopted/from_original.fits")]
+        {
+            if !moved && !original.exists() {
+                continue;
+            }
+            let attempt = Box::pin(adopt_file_where(
+                &library,
+                calibration,
+                |path| {
+                    path.ends_with("master_dark_300s.fits")
+                        && !path.contains("adopted/")
+                        && path.contains("moved/") == moved
+                },
+                into,
+            ))
+            .await;
+            match attempt {
+                None => {}
+                Some(Ok(done)) => panic!("adopted under an open Move: {done:#?}"),
+                Some(Err(error)) => {
+                    assert_eq!(error.code(), LibraryErrorCode::SourceUnavailable, "{error}");
+                    refusals += 1;
+                }
+            }
+        }
+    }
+    assert!(phases.contains("DestinationVerified"), "the Move was observed: {phases:?}");
+    assert!(refusals > 0, "at least one adoption was tried and refused");
+
+    // Settled: the Move's copy adopts on the camera its bytes were imported with.
+    let adopted = Box::pin(adopt_file_where(
+        &library,
+        calibration,
+        |path| path.contains("moved/"),
+        "adopted/from_moved.fits",
+    ))
+    .await
+    .expect("the moved master is indexed")
+    .unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+    let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
+    assert!(error.to_string().contains("calibration master(s)"), "{error}");
+    library.catalog().delete_camera(b.id, b.revision).await.unwrap();
+}
+
+/// astro_plan-00yon: a copy of a copy of an imported master adopts on the
+/// camera its bytes were imported with, through two settled storage Copies.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn a_copy_of_a_copy_of_an_imported_master_keeps_the_imported_camera() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b) = two_cameras(&library).await;
+    frame(
+        &fixture.card.join("masters/master_dark_300s.fits"),
+        &[
+            ("IMAGETYP", "'Master Dark'"),
+            ("NCOMBINE", "20"),
+            ("EXPTIME", "300"),
+            ("DATE-OBS", "'2026-10-14T12:00:00'"),
+            ("INSTRUME", CAMERA),
+        ],
+    );
+    let preview = fixture.preview().await;
+    let master = seqs(&preview, &["masters/master_dark_300s.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &master, a.id).await.unwrap();
+    fixture.run(&chosen, ImportMode::Copy, &fixture.trash()).await;
+
+    let calibration = fixture.calibration_id.unwrap();
+    let imported = library
+        .catalog()
+        .location_assets(calibration)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|asset| asset.relative_path.display().ends_with("master_dark_300s.fits"))
+        .expect("the master is indexed");
+    let mut from = fixture.calibration.join(imported.relative_path.relative_path().unwrap());
+    let trash = fixture.trash();
+    for hop in ["hop1", "hop2"] {
+        let relative = format!("{hop}/master_dark_300s.fits");
+        let drafts = vec![StorageItemDraft {
+            source: library.review_storage_entry(native(&from)).await.unwrap(),
+            relied_on: Vec::new(),
+            destination: Some(TransferDestination {
+                root: native(&fixture.calibration),
+                relative: native(Path::new(&relative)),
+            }),
+        }];
+        let copy = library
+            .catalog()
+            .record_storage_operation(StorageOperationKind::Copy, &drafts)
+            .await
+            .unwrap()
+            .id;
+        let done = library.run_storage_operation(copy, as_dyn(&trash)).await.unwrap();
+        assert_eq!(done.items[0].outcome, Some(ItemOutcome::Copied));
+        from = fixture.calibration.join(&relative);
+    }
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+    let adopted = Box::pin(adopt_file_where(
+        &library,
+        calibration,
+        |path| path.contains("hop2/"),
+        "adopted/from_hop2.fits",
+    ))
+    .await
+    .expect("the second copy is indexed")
+    .unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+    let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
+    assert!(error.to_string().contains("calibration master(s)"), "{error}");
+    library.catalog().delete_camera(b.id, b.revision).await.unwrap();
+}
+
+/// Import `masters/master_dark_300s.fits` on camera A by Copy and return both
+/// cameras, the Calibration location and the imported file.
+#[cfg(unix)]
+async fn imported_master_on_a(fixture: &Fixture) -> (Camera, Camera, Uuid, PathBuf) {
+    let library = &fixture.library;
+    let (a, b) = two_cameras(library).await;
+    frame(
+        &fixture.card.join("masters/master_dark_300s.fits"),
+        &[
+            ("IMAGETYP", "'Master Dark'"),
+            ("NCOMBINE", "20"),
+            ("EXPTIME", "300"),
+            ("DATE-OBS", "'2026-10-14T12:00:00'"),
+            ("INSTRUME", CAMERA),
+        ],
+    );
+    let preview = fixture.preview().await;
+    let master = seqs(&preview, &["masters/master_dark_300s.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &master, a.id).await.unwrap();
+    fixture.run(&chosen, ImportMode::Copy, &fixture.trash()).await;
+    let calibration = fixture.calibration_id.unwrap();
+    let imported = library
+        .catalog()
+        .location_assets(calibration)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|asset| asset.relative_path.display().ends_with("master_dark_300s.fits"))
+        .expect("the master is indexed");
+    let original = fixture.calibration.join(imported.relative_path.relative_path().unwrap());
+    (a, b, calibration, original)
+}
+
+/// A storage item copying or moving `from` to `relative` below `root`.
+#[cfg(unix)]
+async fn transfer_draft(
+    library: &Library,
+    from: &Path,
+    root: &Path,
+    relative: &str,
+) -> Vec<StorageItemDraft> {
+    vec![StorageItemDraft {
+        source: library.review_storage_entry(native(from)).await.unwrap(),
+        relied_on: Vec::new(),
+        destination: Some(TransferDestination {
+            root: native(root),
+            relative: native(Path::new(relative)),
+        }),
+    }]
+}
+
+/// Rename the Calibration folder and reselect the location there.
+#[cfg(unix)]
+async fn reselect_location_at(library: &Library, id: Uuid, from: &Path, to: &Path) {
+    fs::rename(from, to).unwrap();
+    let current = library.catalog().location(id).await.unwrap();
+    library.reselect_location(id, current.decision_revision, native(to)).await.unwrap();
+}
+
+/// The master is registered on camera A, and B holds nothing.
+#[cfg(unix)]
+async fn assert_adopted_on(library: &Library, a: &Camera, b: &Camera) {
+    let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
+    assert!(error.to_string().contains("calibration master(s)"), "{error}");
+    library.catalog().delete_camera(b.id, b.revision).await.unwrap();
+}
+
+/// astro_plan-00yon round 3: reselecting the Calibration root while a custody
+/// Move is at `stop` renames every path its item recorded. Adoption is still
+/// refused by the file's identity, never registered with no camera; once the
+/// Move settles it adopts on A.
+#[cfg(unix)]
+async fn a_root_reselected_during_a_move_still_refuses(stop: ItemPhase) {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b, calibration, original) = imported_master_on_a(&fixture).await;
+    let drafts = transfer_draft(&library, &original, &fixture.calibration, "moved/m.fits").await;
+    let moving = library
+        .catalog()
+        .record_storage_operation(StorageOperationKind::Move, &drafts)
+        .await
+        .unwrap()
+        .id;
+    let trash = fixture.trash();
+    let mut phase = ItemPhase::Pending;
+    while phase != stop {
+        let operation = library.step_storage_operation(moving, as_dyn(&trash)).await.unwrap();
+        assert_ne!(operation.state, StorageOperationState::Settled);
+        phase = operation.items[0].phase;
+    }
+
+    let moved = fixture.temp.path().join("Astro-T7").join("Calibration-moved");
+    reselect_location_at(&library, calibration, &fixture.calibration, &moved).await;
+    fs::create_dir_all(moved.join("adopted")).unwrap();
+    let refused = Box::pin(adopt_file_where(
+        &library,
+        calibration,
+        |path| path.contains("moved/") && !path.contains("adopted/"),
+        "adopted/from_moved.fits",
+    ))
+    .await
+    .expect("the moved file is indexed")
+    .expect_err("adopting under an open Move after a reselect must refuse");
+    assert_eq!(refused.code(), LibraryErrorCode::SourceUnavailable, "{refused}");
+    // Back at its recorded path the Move finishes, and the copy adopts on A.
+    reselect_location_at(&library, calibration, &moved, &fixture.calibration).await;
+    let done = library.run_storage_operation(moving, as_dyn(&trash)).await.unwrap();
+    assert_eq!(done.state, StorageOperationState::Settled);
+    let adopted = Box::pin(adopt_file_where(
+        &library,
+        calibration,
+        |path| path.contains("moved/") && !path.contains("adopted/"),
+        "adopted/from_moved.fits",
+    ))
+    .await
+    .expect("the moved file is indexed")
+    .unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+    assert_adopted_on(&library, &a, &b).await;
+}
+
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_reselected_while_a_move_is_installed_still_refuses_adoption() {
+    Box::pin(a_root_reselected_during_a_move_still_refuses(ItemPhase::Installed)).await;
+}
+
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_reselected_while_a_move_is_verified_still_refuses_adoption() {
+    Box::pin(a_root_reselected_during_a_move_still_refuses(ItemPhase::DestinationVerified)).await;
+}
+
+/// astro_plan-00yon round 3: a reselect between two settled Copies leaves the
+/// second copy's lineage intact; it adopts on camera A, never with no camera.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_reselected_between_two_copies_keeps_the_imported_camera() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b, calibration, original) = imported_master_on_a(&fixture).await;
+    let trash = fixture.trash();
+    let first = transfer_draft(&library, &original, &fixture.calibration, "hop1/m.fits").await;
+    let copy = library
+        .catalog()
+        .record_storage_operation(StorageOperationKind::Copy, &first)
+        .await
+        .unwrap()
+        .id;
+    library.run_storage_operation(copy, as_dyn(&trash)).await.unwrap();
+
+    let moved = fixture.temp.path().join("Astro-T7").join("Calibration-moved");
+    reselect_location_at(&library, calibration, &fixture.calibration, &moved).await;
+    let second = transfer_draft(&library, &moved.join("hop1/m.fits"), &moved, "hop2/m.fits").await;
+    let copy = library
+        .catalog()
+        .record_storage_operation(StorageOperationKind::Copy, &second)
+        .await
+        .unwrap()
+        .id;
+    library.run_storage_operation(copy, as_dyn(&trash)).await.unwrap();
+
+    fs::create_dir_all(moved.join("adopted")).unwrap();
+    let adopted = Box::pin(adopt_file_where(
+        &library,
+        calibration,
+        |path| path.contains("hop2/"),
+        "adopted/from_hop2.fits",
+    ))
+    .await
+    .expect("the second copy is indexed")
+    .unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+    assert_adopted_on(&library, &a, &b).await;
+}
+
+/// astro_plan-00yon round 3, reversed by the conductor's 19:56Z ruling (r7,
+/// Astra r6 finding 2): a file at a path that differs only in case from a
+/// managed copy holds the same bytes, so it has the same digest and the same
+/// camera. No path comparison decides a camera: both copies adopt on A.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test(flavor = "multi_thread")]
+async fn a_case_distinct_path_with_the_same_bytes_adopts_on_the_same_camera() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b, calibration, original) = imported_master_on_a(&fixture).await;
+    let trash = fixture.trash();
+    let drafts = transfer_draft(&library, &original, &fixture.calibration, "hop2/m.fits").await;
+    let copy = library
+        .catalog()
+        .record_storage_operation(StorageOperationKind::Copy, &drafts)
+        .await
+        .unwrap()
+        .id;
+    library.run_storage_operation(copy, as_dyn(&trash)).await.unwrap();
+    fs::create_dir_all(fixture.calibration.join("HOP2")).unwrap();
+    fs::copy(&original, fixture.calibration.join("HOP2/m.fits")).unwrap();
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+
+    let upper = Box::pin(adopt_file_where(
+        &library,
+        calibration,
+        |path| path.contains("HOP2/"),
+        "adopted/from_upper.fits",
+    ))
+    .await
+    .expect("the upper-case copy is indexed")
+    .unwrap();
+    assert_eq!(upper.state, AdoptionState::Completed, "{upper:#?}");
+    assert_eq!(stored_camera(&fixture, upper.master_id.unwrap()).await, Some(a.id));
+
+    let adopted = Box::pin(adopt_file_where(
+        &library,
+        calibration,
+        |path| path.contains("hop2/"),
+        "adopted/from_lower.fits",
+    ))
+    .await
+    .expect("the managed copy is indexed")
+    .unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+    assert_adopted_on(&library, &a, &b).await;
+}
+
+/// astro_plan-00yon round 3, reversed by the 18:30Z and 19:56Z rulings: a
+/// Copy that was only reviewed wrote nothing and decides nothing. Y holds
+/// the bytes A's import landed, so it adopts on A by their digest.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reviewed_only_copy_decides_nothing_and_the_digest_names_a() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b, calibration, original) = imported_master_on_a(&fixture).await;
+    let trash = fixture.trash();
+    fs::create_dir_all(fixture.calibration.join("ext")).unwrap();
+    let external = fixture.calibration.join("ext/x.fits");
+    fs::copy(&original, &external).unwrap();
+    let reviewed = transfer_draft(&library, &original, &fixture.calibration, "ext/x.fits").await;
+    library
+        .catalog()
+        .record_storage_operation(StorageOperationKind::Copy, &reviewed)
+        .await
+        .unwrap();
+    let second = transfer_draft(&library, &external, &fixture.calibration, "hop/y.fits").await;
+    let copy = library
+        .catalog()
+        .record_storage_operation(StorageOperationKind::Copy, &second)
+        .await
+        .unwrap()
+        .id;
+    library.run_storage_operation(copy, as_dyn(&trash)).await.unwrap();
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+
+    let adopted = Box::pin(adopt_file_where(
+        &library,
+        calibration,
+        |path| path.contains("hop/"),
+        "adopted/from_y.fits",
+    ))
+    .await
+    .expect("the copy is indexed")
+    .unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+    assert_adopted_on(&library, &a, &b).await;
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -4125,4 +4791,753 @@ async fn a_content_verify_scan_drops_the_import_camera_of_a_stat_preserving_rewr
     assert_eq!(raw_set_cameras(library).await, [a.id], "stats alone keep the stale answer");
     scan_support::verify_to_end(library, calibration).await;
     assert_eq!(raw_set_cameras(library).await, Vec::<Uuid>::new(), "the rewritten bytes lose it");
+}
+
+/// Red-team r5 M1 (CAL-FR-06): an Import only previewed and a Copy only
+/// reviewed handled nothing, so a scanned master no import ever wrote is
+/// still adopted, with no camera.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn a_previewed_import_or_reviewed_copy_leaves_a_scanned_master_adoptable() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    two_cameras(&library).await;
+    let keywords = [
+        ("IMAGETYP", "'Master Dark'"),
+        ("NCOMBINE", "20"),
+        ("EXPTIME", "300"),
+        ("DATE-OBS", "'2026-10-14T12:00:00'"),
+        ("INSTRUME", CAMERA),
+    ];
+    let scanned = fixture.calibration.join("found/master_dark_300s.fits");
+    frame(&scanned, &keywords);
+    fs::create_dir_all(fixture.card.join("masters")).unwrap();
+    let card = fixture.card.join("masters/master_dark_300s.fits");
+    fs::copy(&scanned, &card).unwrap();
+    fixture.preview().await;
+    // Of the same bytes at another file: a reviewed Copy of F itself would
+    // wait (state model row 2).
+    let reviewed = transfer_draft(&library, &card, &fixture.calibration, "ext/x.fits").await;
+    library
+        .catalog()
+        .record_storage_operation(StorageOperationKind::Copy, &reviewed)
+        .await
+        .unwrap();
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+    let adopted = Box::pin(adopt_file_where(
+        &library,
+        fixture.calibration_id.unwrap(),
+        |path| path.contains("found/"),
+        "adopted/found.fits",
+    ))
+    .await
+    .expect("the master is indexed")
+    .unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+}
+
+/// A master dark no import wrote, at `found/master_dark_300s.fits` in the
+/// Calibration location.
+#[cfg(unix)]
+fn scanned_master(fixture: &Fixture) -> PathBuf {
+    let scanned = fixture.calibration.join("found/master_dark_300s.fits");
+    frame(
+        &scanned,
+        &[
+            ("IMAGETYP", "'Master Dark'"),
+            ("NCOMBINE", "20"),
+            ("EXPTIME", "300"),
+            ("DATE-OBS", "'2026-10-14T12:00:00'"),
+            ("INSTRUME", CAMERA),
+        ],
+    );
+    scanned
+}
+
+/// astro_plan-00yon r5 finding 1, under the conductor's 18:15Z rule (c): no
+/// record of these bytes chose a camera, so a copy of a master adopted with
+/// no camera is adopted with no camera too, and matches by its header model
+/// only (LIB-FR-26). The first adoption's row is a handling record that
+/// chose none.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn a_copy_of_a_master_adopted_with_no_camera_is_adopted_with_none() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b) = two_cameras(&library).await;
+    scanned_master(&fixture);
+    let calibration = fixture.calibration_id.unwrap();
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+    let first = Box::pin(adopt_file_where(
+        &library,
+        calibration,
+        |path| path.contains("found/"),
+        "adopted/one.fits",
+    ))
+    .await
+    .expect("the master is indexed")
+    .unwrap();
+    assert_eq!(first.state, AdoptionState::Completed, "{first:#?}");
+    fs::create_dir_all(fixture.calibration.join("elsewhere")).unwrap();
+    fs::copy(
+        fixture.calibration.join("adopted/one.fits"),
+        fixture.calibration.join("elsewhere/two.fits"),
+    )
+    .unwrap();
+    let second = Box::pin(adopt_file_where(
+        &library,
+        calibration,
+        |path| path.contains("elsewhere/"),
+        "adopted/two.fits",
+    ))
+    .await
+    .expect("the copy is indexed")
+    .unwrap();
+    assert_eq!(second.state, AdoptionState::Completed, "{second:#?}");
+    library.catalog().delete_camera(a.id, a.revision).await.expect("A holds no master");
+    library.catalog().delete_camera(b.id, b.revision).await.expect("B holds no master");
+}
+
+/// Opus red team r6 B1 (CAL-FR-04/13): Import masters asks no camera where
+/// the rigs hold no camera of the header model (and never for a master
+/// flat), so no record chose one, and the imported master is adopted with
+/// no camera instead of refused for good.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn an_imported_master_with_no_camera_question_is_adopted_with_none() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b) = two_cameras(&library).await;
+    frame(
+        &fixture.card.join("masters/master_dark_300s.fits"),
+        &[
+            ("IMAGETYP", "'Master Dark'"),
+            ("NCOMBINE", "20"),
+            ("EXPTIME", "300"),
+            ("DATE-OBS", "'2026-10-14T12:00:00'"),
+            ("INSTRUME", "'QHY 268M'"),
+        ],
+    );
+    let preview = fixture.preview().await;
+    fixture.run(&preview, ImportMode::Copy, &fixture.trash()).await;
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+    let adopted = Box::pin(adopt_file_where(
+        &library,
+        fixture.calibration_id.unwrap(),
+        |path| path.ends_with("master_dark_300s.fits") && !path.contains("adopted/"),
+        "adopted/qhy.fits",
+    ))
+    .await
+    .expect("the imported master is indexed")
+    .unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+    library.catalog().delete_camera(a.id, a.revision).await.expect("A holds no master");
+    library.catalog().delete_camera(b.id, b.revision).await.expect("B holds no master");
+}
+
+/// The conductor's 18:15Z rule (b), kept by the 18:30Z ruling: records of
+/// digest-identical bytes that chose different cameras refuse with a typed
+/// conflict. The import chose A; an earlier master row of the same bytes
+/// names B.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn records_of_the_same_bytes_on_two_cameras_refuse_with_a_conflict() {
+    use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::{Connection, SqliteConnection};
+
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (_a, b, calibration, original) = imported_master_on_a(&fixture).await;
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+    let adopted = Box::pin(adopt_master_file(&library, calibration)).await.unwrap();
+    let master_id = adopted.master_id.expect("registered");
+    let database = fixture.temp.path().join("catalog.sqlite");
+    let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&database))
+        .await
+        .unwrap();
+    let moved = sqlx::query("UPDATE adopted_masters SET camera_id = ?1 WHERE id = ?2")
+        .bind(b.id.to_string())
+        .bind(master_id.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(moved.rows_affected(), 1);
+    conn.close().await.unwrap();
+    fs::create_dir_all(fixture.calibration.join("elsewhere")).unwrap();
+    fs::copy(&original, fixture.calibration.join("elsewhere/copy.fits")).unwrap();
+    let error = Box::pin(adopt_file_where(
+        &library,
+        calibration,
+        |path| path.contains("elsewhere/"),
+        "adopted/copy.fits",
+    ))
+    .await
+    .expect("the copy is indexed")
+    .expect_err("records on A and B conflict");
+    assert!(matches!(unscoped(&error), LibraryError::IdentityConflict(_)), "{error:?}");
+    assert!(!fixture.calibration.join("adopted/copy.fits").exists());
+}
+
+/// astro_plan-00yon r5 finding 2: an Import Move that failed before it read
+/// its source wrote nothing, so it is no handling record. Its scanned twin,
+/// identical bytes no import wrote, is still adopted (CAL-FR-06).
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn a_move_that_failed_before_writing_leaves_a_scanned_twin_adoptable() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, _b) = two_cameras(&library).await;
+    let scanned = scanned_master(&fixture);
+    fs::create_dir_all(fixture.card.join("masters")).unwrap();
+    let card = fixture.card.join("masters/master_dark_300s.fits");
+    fs::copy(&scanned, &card).unwrap();
+    let preview = fixture.preview().await;
+    let master = seqs(&preview, &["masters/master_dark_300s.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &master, a.id).await.unwrap();
+    let started = library.start_import(chosen.id, chosen.revision, ImportMode::Move).await.unwrap();
+    fs::remove_file(&card).unwrap();
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    assert_eq!(item(&done, "masters/master_dark_300s.fits").phase, ImportItemPhase::Failed);
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+    let adopted = Box::pin(adopt_file_where(
+        &library,
+        fixture.calibration_id.unwrap(),
+        |path| path.contains("found/"),
+        "adopted/found.fits",
+    ))
+    .await
+    .expect("the twin is indexed")
+    .unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+}
+
+/// astro_plan-00yon r6: a managed Copy stopped between installing its copy
+/// and recording the verified destination is still running on these bytes,
+/// so adoption waits. Once it settles, no record of the bytes chose a camera
+/// (a Copy records none), so they are adopted with no camera (18:15Z (c)).
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn a_copy_stopped_before_it_verified_waits_then_adopts_with_none() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    two_cameras(&library).await;
+    let scanned = scanned_master(&fixture);
+    let calibration = fixture.calibration_id.unwrap();
+    let drafts = transfer_draft(&library, &scanned, &fixture.calibration, "hop/y.fits").await;
+    let copy = library
+        .catalog()
+        .record_storage_operation(StorageOperationKind::Copy, &drafts)
+        .await
+        .unwrap()
+        .id;
+    let trash = fixture.trash();
+    let mut phase = ItemPhase::Pending;
+    while phase != ItemPhase::Installed {
+        let operation = library.step_storage_operation(copy, as_dyn(&trash)).await.unwrap();
+        assert_ne!(operation.state, StorageOperationState::Settled);
+        phase = operation.items[0].phase;
+    }
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+    let waiting = Box::pin(adopt_file_where(
+        &library,
+        calibration,
+        |path| path.contains("found/"),
+        "adopted/found.fits",
+    ))
+    .await
+    .expect("the master is indexed")
+    .expect_err("a copy of these bytes is still running");
+    assert_eq!(waiting.code(), LibraryErrorCode::SourceUnavailable, "{waiting}");
+    let done = library.run_storage_operation(copy, as_dyn(&trash)).await.unwrap();
+    assert_eq!(done.items[0].outcome, Some(ItemOutcome::Copied), "{done:#?}");
+    let adopted = Box::pin(adopt_file_where(
+        &library,
+        calibration,
+        |path| path.contains("found/"),
+        "adopted/found.fits",
+    ))
+    .await
+    .expect("the master is indexed")
+    .unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+}
+
+/// LIB-FR-26 with astro_plan-00yon round 5: a master stored with no camera
+/// by earlier data, whose bytes an import chose A for, is never matched by
+/// its header model. After A's model changes so the header names only B, a
+/// light of B is never matched to it on B.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn a_master_with_no_camera_whose_bytes_were_imported_on_a_never_matches_b() {
+    use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::{Connection, SqliteConnection};
+
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b, calibration, _) = imported_master_on_a(&fixture).await;
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+    let adopted = Box::pin(adopt_master_file(&library, calibration)).await.unwrap();
+    let master_id = adopted.master_id.expect("registered");
+    // Earlier data: the same master stored with no camera.
+    let database = fixture.temp.path().join("catalog.sqlite");
+    let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&database))
+        .await
+        .unwrap();
+    let cleared = sqlx::query(
+        "UPDATE adopted_masters SET camera_id = NULL, camera_basis = NULL WHERE id = ?1",
+    )
+    .bind(master_id.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(cleared.rows_affected(), 1);
+    conn.close().await.unwrap();
+    retire_model(&library, &a).await;
+    light(
+        &fixture.captures.join("lights/light_1.fits"),
+        Some("NGC7000"),
+        "Ha",
+        "2026-10-14T22:00:00",
+    );
+    scan_support::scan_to_end(&library, fixture.captures_id).await;
+    let mut checked = 0;
+    for light in light_sessions(&fixture).await {
+        let status = library
+            .catalog()
+            .session_calibration(light.id, InventoryProbe::default())
+            .await
+            .unwrap();
+        let (PinState::Pinned { target, .. } | PinState::Suggested { target, .. }) =
+            &status.calibration.dark
+        else {
+            continue;
+        };
+        if !matches!(target.input, InputRef::Master { master_id: id, .. } if id == master_id) {
+            continue;
+        }
+        assert!(
+            !matches!(status.calibration.dark, PinState::Pinned { .. }),
+            "B's light is never pinned to A's master: {status:?}"
+        );
+        let camera = target
+            .evaluation
+            .criteria
+            .iter()
+            .find(|criterion| criterion.criterion == CriterionId::Camera)
+            .expect("a camera check");
+        assert_ne!(camera.input_value, Some(b.id.to_string()), "the master never reads B");
+        checked += 1;
+    }
+    // r7: the import's choice names the master A by its digest, so a light of
+    // B may not be matched against it at all.
+    assert!(checked <= 1, "the light was matched at most once");
+}
+
+/// The catalog of `fixture`, opened beside the library for raw reads and
+/// for injecting what earlier data could hold.
+#[cfg(unix)]
+async fn raw_catalog(fixture: &Fixture) -> sqlx::SqliteConnection {
+    use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::Connection;
+    let database = fixture.temp.path().join("catalog.sqlite");
+    sqlx::SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&database))
+        .await
+        .unwrap()
+}
+
+/// The camera the master row `master_id` stores.
+#[cfg(unix)]
+async fn stored_camera(fixture: &Fixture, master_id: Uuid) -> Option<Uuid> {
+    use sqlx::Connection;
+    let mut conn = raw_catalog(fixture).await;
+    let camera: Option<String> =
+        sqlx::query_scalar("SELECT camera_id FROM adopted_masters WHERE id = ?1")
+            .bind(master_id.to_string())
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    conn.close().await.unwrap();
+    camera.map(|camera| camera.parse().unwrap())
+}
+
+/// A second import item of the bytes `sha256` that chose `camera`: what a
+/// second import of identical bytes on another camera records.
+#[cfg(unix)]
+async fn second_choice(fixture: &Fixture, sha256: &str, camera: Uuid) {
+    use sqlx::Connection;
+    let mut conn = raw_catalog(fixture).await;
+    let added = sqlx::query(
+        "INSERT INTO import_items (op_id, seq, source_path, sha256, classification, \
+         user_type, destination_location_id, destination_path, phase, reason, detail, \
+         storage_op_id, storage_seq) \
+         SELECT op_id, seq + 1000, CAST(source_path || x'2e62' AS BLOB), sha256, \
+         classification, user_type, \
+         destination_location_id, destination_path, phase, reason, \
+         json_set(detail, '$.camera.chosen', ?1), storage_op_id, storage_seq \
+         FROM import_items WHERE sha256 = ?2",
+    )
+    .bind(camera.to_string())
+    .bind(sha256)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(added.rows_affected(), 1, "one import item of these bytes");
+    conn.close().await.unwrap();
+}
+
+/// Astra r6 finding 1 (r7, the 19:56Z ruling): a master imported on A is
+/// rewritten in place with another observation. The inode stays, the digest
+/// changes, and no record chose a camera for the new bytes: it is adopted
+/// with no camera, never on A.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn bytes_rewritten_in_place_inherit_no_camera() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (_a, _b, calibration, original) = imported_master_on_a(&fixture).await;
+    let before = digest(&original);
+    rewrite(&original);
+    assert_ne!(digest(&original), before, "the bytes changed");
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+    let adopted = Box::pin(adopt_file_where(
+        &library,
+        calibration,
+        |path| path.ends_with("master_dark_300s.fits") && !path.contains("adopted/"),
+        "adopted/rewritten.fits",
+    ))
+    .await
+    .expect("the rewritten master is indexed")
+    .unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+    assert_eq!(stored_camera(&fixture, adopted.master_id.unwrap()).await, None);
+}
+
+/// Write another valid master dark observation over `path`, in place.
+#[cfg(unix)]
+fn rewrite(path: &Path) {
+    frame(
+        path,
+        &[
+            ("IMAGETYP", "'Master Dark'"),
+            ("NCOMBINE", "30"),
+            ("EXPTIME", "300"),
+            ("DATE-OBS", "'2026-11-02T12:00:00'"),
+            ("INSTRUME", CAMERA),
+        ],
+    );
+}
+
+/// Astra r6 finding 3 and r7 (r8, conductor 22:49Z): the records of a digest
+/// chose A and B. After A's model changes so its header names only B, a
+/// light of B is matched: the master is never suggested, pinned or offered
+/// for Reassign, even though its row stores a camera.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn a_digest_in_conflict_is_never_offered() {
+    // Astra's probe stored B on the master row; a second import choosing B is
+    // the same conflict reached another way.
+    for on_master_row in [true, false] {
+        Box::pin(conflict_never_offered(on_master_row)).await;
+    }
+}
+
+#[cfg(unix)]
+async fn conflict_never_offered(on_master_row: bool) {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b, master_id) =
+        Box::pin(adopted_master_in_conflict(&fixture, on_master_row, false)).await;
+    retire_model(&library, &a).await;
+    light(
+        &fixture.captures.join("lights/light_1.fits"),
+        Some("NGC7000"),
+        "Ha",
+        "2026-10-14T22:00:00",
+    );
+    scan_support::scan_to_end(&library, fixture.captures_id).await;
+    let lights = light_sessions(&fixture).await;
+    assert!(!lights.is_empty());
+    for light in lights {
+        assert_eq!(dark_target(&fixture, light.id).await, None, "row={on_master_row} b={b:?}");
+        assert_not_offered(&fixture, light.id, master_id).await;
+    }
+}
+
+/// r8: a suggestion made before the records of its master's bytes came to
+/// disagree is refused on confirm with the typed `CameraConflict`. The stored
+/// suggestion stays for the user to resolve later, and every read the views
+/// use shows the kind unresolved, so none offers its Confirm (Astra r8).
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn confirm_refuses_a_master_whose_digest_conflicts() {
+    for on_master_row in [true, false] {
+        Box::pin(confirm_refuses_conflict(on_master_row)).await;
+    }
+}
+
+#[cfg(unix)]
+async fn confirm_refuses_conflict(on_master_row: bool) {
+    let fixture = Fixture::new().await;
+    let (_a, _b, master_id) =
+        Box::pin(adopted_master_in_conflict(&fixture, on_master_row, true)).await;
+    let catalog = fixture.library.catalog();
+    let mut refused = 0;
+    for light in light_sessions(&fixture).await {
+        if !stored_dark_suggestion(&fixture, light.id, master_id).await {
+            continue;
+        }
+        let status =
+            catalog.session_calibration(light.id, InventoryProbe::default()).await.unwrap();
+        assert_eq!(status.calibration.dark, PinState::Unresolved, "row={on_master_row}");
+        let admission = catalog.session_admission(light.id).await.unwrap();
+        assert_eq!(admission.calibration.dark, PinState::Unresolved, "row={on_master_row}");
+        let error = catalog
+            .confirm_calibration(
+                light.id,
+                InputKind::Dark,
+                status.calibration.generation,
+                InventoryProbe::default(),
+            )
+            .await
+            .expect_err("a conflicted master is never pinned");
+        let LibraryError::MasterRefused { refusal, .. } = unscoped(&error) else {
+            panic!("row={on_master_row}: {error:?}");
+        };
+        assert_eq!(refusal.reason, MasterRefusalReason::CameraConflict);
+        assert_eq!(refusal.master, master_id);
+        assert!(stored_dark_suggestion(&fixture, light.id, master_id).await, "the row is kept");
+        let after = catalog.session_admission(light.id).await.unwrap();
+        assert_eq!(after.calibration.dark, PinState::Unresolved, "{after:?}");
+        assert_not_offered(&fixture, light.id, master_id).await;
+        refused += 1;
+    }
+    assert_eq!(refused, 1, "row={on_master_row}: the suggestion was made before the conflict");
+}
+
+/// Whether the stored dark row of `light` is a suggestion of `master_id`.
+#[cfg(unix)]
+async fn stored_dark_suggestion(fixture: &Fixture, light: Uuid, master_id: Uuid) -> bool {
+    use sqlx::Connection;
+    let mut conn = raw_catalog(fixture).await;
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM session_calibration_kinds WHERE session_id = ?1 AND kind = 'dark' \
+         AND state = 'suggested' AND instr(pin, ?2) > 0",
+    )
+    .bind(light.to_string())
+    .bind(master_id.to_string())
+    .fetch_optional(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    found.is_some()
+}
+
+/// A master imported and adopted on A, whose bytes' records then name B too:
+/// on the master row, or by a second import. With `light_first`, a light is
+/// matched while the master still reads A, before the conflict.
+#[cfg(unix)]
+async fn adopted_master_in_conflict(
+    fixture: &Fixture,
+    on_master_row: bool,
+    light_first: bool,
+) -> (Camera, Camera, Uuid) {
+    use sqlx::Connection;
+    let library = Arc::clone(&fixture.library);
+    let (a, b, calibration, original) = imported_master_on_a(fixture).await;
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+    let adopted = Box::pin(adopt_master_file(&library, calibration)).await.unwrap();
+    let master_id = adopted.master_id.expect("registered");
+    assert_eq!(stored_camera(fixture, master_id).await, Some(a.id));
+    if light_first {
+        light(
+            &fixture.captures.join("lights/light_1.fits"),
+            Some("NGC7000"),
+            "Ha",
+            "2026-10-14T22:00:00",
+        );
+        scan_support::scan_to_end(&library, fixture.captures_id).await;
+    }
+    if on_master_row {
+        let mut conn = raw_catalog(fixture).await;
+        sqlx::query("UPDATE adopted_masters SET camera_id = ?1 WHERE id = ?2")
+            .bind(b.id.to_string())
+            .bind(master_id.to_string())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+    } else {
+        second_choice(fixture, &digest(&original), b.id).await;
+    }
+    (a, b, master_id)
+}
+
+/// The master a light's dark kind is suggested or pinned to, if any.
+#[cfg(unix)]
+async fn dark_target(fixture: &Fixture, light: Uuid) -> Option<Uuid> {
+    let status =
+        fixture.library.catalog().session_calibration(light, InventoryProbe::default()).await;
+    match &status.unwrap().calibration.dark {
+        PinState::Pinned { target, .. } | PinState::Suggested { target, .. } => {
+            match target.input {
+                InputRef::Master { master_id, .. } => Some(master_id),
+                InputRef::RawSet { .. } => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Reassign offers no dark of `master_id` to `light`.
+#[cfg(unix)]
+async fn assert_not_offered(fixture: &Fixture, light: Uuid, master_id: Uuid) {
+    let offers = fixture.library.calibration_candidates(light, InputKind::Dark).await.unwrap();
+    assert!(
+        offers.iter().all(
+            |offer| !matches!(offer.target.input, InputRef::Master { master_id: id, .. } if id == master_id)
+        ),
+        "{offers:?}"
+    );
+}
+
+/// Who chose a camera for the imported bytes.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum Records {
+    /// The import chose A.
+    Chosen,
+    /// The import chose A and a second import of the same bytes chose B.
+    Conflict,
+    /// The import asked no camera (no rig camera of the header model).
+    None,
+}
+
+/// Where the file under review sits, relative to the imported copy.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    Same,
+    CaseOnly,
+    New,
+}
+
+/// r7 matrix (the 19:56Z ruling): (same or changed bytes) x (same path,
+/// case-only path, new path) x (Chosen, Conflict, None). Only the digest
+/// decides: the same bytes adopt on A, refuse on a conflict, or adopt with
+/// no camera; changed bytes have a digest no record chose for, wherever
+/// they sit, so they adopt with no camera.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn the_digest_alone_decides_the_camera_in_every_cell() {
+    for records in [Records::Chosen, Records::Conflict, Records::None] {
+        for place in [Place::Same, Place::CaseOnly, Place::New] {
+            for changed in [false, true] {
+                let cell = format!("{records:?} {place:?} changed={changed}");
+                Box::pin(matrix_cell(records, place, changed, &cell)).await;
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn matrix_cell(records: Records, place: Place, changed: bool, cell: &str) {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b) = two_cameras(&library).await;
+    let original = matrix_import(&fixture, records, a.id).await;
+    if matches!(records, Records::Conflict) {
+        second_choice(&fixture, &digest(&original), b.id).await;
+    }
+    let target = match place {
+        Place::Same => original.clone(),
+        Place::CaseOnly => original.with_file_name("MASTER_DARK_300S.fits"),
+        Place::New => fixture.calibration.join("elsewhere/copy.fits"),
+    };
+    place_copy(&original, &target, changed);
+    let pick = target.strip_prefix(&fixture.calibration).unwrap().display().to_string();
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+    let calibration = fixture.calibration_id.unwrap();
+    let adopted =
+        Box::pin(adopt_file_where(&library, calibration, |path| path == pick, "adopted/cell.fits"))
+            .await
+            .unwrap_or_else(|| panic!("{cell}: the file is indexed"));
+    if matches!(records, Records::Conflict) && !changed {
+        let error = adopted.expect_err(cell);
+        assert!(matches!(unscoped(&error), LibraryError::IdentityConflict(_)), "{cell}: {error:?}");
+        assert!(!fixture.calibration.join("adopted/cell.fits").exists(), "{cell}");
+        return;
+    }
+    let adopted = adopted.unwrap_or_else(|error| panic!("{cell}: {error:?}"));
+    assert_eq!(adopted.state, AdoptionState::Completed, "{cell}: {adopted:#?}");
+    let expected = matches!(records, Records::Chosen).then_some(a.id).filter(|_| !changed);
+    assert_eq!(stored_camera(&fixture, adopted.master_id.unwrap()).await, expected, "{cell}");
+}
+
+/// Copy `original` to `target` (unless they are one file), then rewrite it
+/// with other bytes when `changed`.
+#[cfg(unix)]
+fn place_copy(original: &Path, target: &Path, changed: bool) {
+    if original != target {
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::copy(original, target).unwrap();
+    }
+    if changed {
+        rewrite(target);
+    }
+}
+
+/// Import one master dark: on camera `a` for Chosen and Conflict, of a model
+/// no rig camera has (no camera question) for None. Returns the landed copy.
+#[cfg(unix)]
+async fn matrix_import(fixture: &Fixture, records: Records, a: Uuid) -> PathBuf {
+    let model = match records {
+        Records::None => "'QHY 268M'",
+        Records::Chosen | Records::Conflict => CAMERA,
+    };
+    frame(
+        &fixture.card.join("masters/master_dark_300s.fits"),
+        &[
+            ("IMAGETYP", "'Master Dark'"),
+            ("NCOMBINE", "20"),
+            ("EXPTIME", "300"),
+            ("DATE-OBS", "'2026-10-14T12:00:00'"),
+            ("INSTRUME", model),
+        ],
+    );
+    let preview = fixture.preview().await;
+    let ready = match records {
+        Records::None => preview,
+        Records::Chosen | Records::Conflict => {
+            let master = seqs(&preview, &["masters/master_dark_300s.fits"]);
+            fixture
+                .library
+                .choose_import_camera(preview.id, preview.revision, &master, a)
+                .await
+                .unwrap()
+        }
+    };
+    fixture.run(&ready, ImportMode::Copy, &fixture.trash()).await;
+    let imported = fixture
+        .library
+        .catalog()
+        .location_assets(fixture.calibration_id.unwrap())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|asset| asset.relative_path.display().ends_with("master_dark_300s.fits"))
+        .expect("the master is indexed");
+    fixture.calibration.join(imported.relative_path.relative_path().unwrap())
 }

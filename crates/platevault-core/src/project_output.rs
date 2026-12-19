@@ -48,9 +48,9 @@ use crate::library::{blocking, Library};
 use crate::{
     CalibrationMasterAge, CalibrationRules, CaptureMetadata, Classification, EntryEvidence,
     EntryKind, InputKind, ItemOutcome, ItemReason, LibraryError, LibraryErrorCode,
-    MasterOfferState, NativePath, ObservationFingerprint, OutputKind, OutputObservation,
-    OutputOrigin, OutputState, ProcessingMasterListing, ProcessingMasterOffer, ReasonCode,
-    TransferDestination, OUTPUT_PANELS,
+    MasterOfferState, MasterRefusal, NativePath, ObservationFingerprint, OutputKind,
+    OutputObservation, OutputOrigin, OutputState, ProcessingMasterListing, ProcessingMasterOffer,
+    ReasonCode, TransferDestination, OUTPUT_PANELS,
 };
 
 fn invalid(message: impl Into<String>) -> LibraryError {
@@ -106,14 +106,20 @@ impl Place {
     }
 }
 
-/// The place of an open Project, or why its Output is not writable.
+/// The place of an open Project, or why its Output is not writable. A
+/// refusal for a master offer (`offer`) is the typed Hide and Restore refusal
+/// Calibration gives for the master (RES-FR-07).
 async fn open_place(
     library: &Library,
     project_id: Uuid,
+    offer: Option<Uuid>,
 ) -> Result<(OutputBasis, Place), LibraryError> {
     let basis = library.catalog().output_basis(project_id).await?;
     if !basis.lifecycle.is_open() {
-        return Err(invalid(format!("a {} Project's Output is read-only", basis.lifecycle)));
+        return Err(match offer {
+            Some(offer) => MasterRefusal::project_locked(offer, basis.lifecycle, &basis.name),
+            None => invalid(format!("a {} Project's Output is read-only", basis.lifecycle)),
+        });
     }
     let place = Place::of(&basis)?
         .ok_or_else(|| invalid("choose the Project's processing location first"))?;
@@ -537,7 +543,7 @@ impl Library {
         if offer.sha256 != expected_sha256 {
             return Err(invalid(format!("offer {} changed; refresh the Output step", offer.id)));
         }
-        open_place(self, offer.project_id).await?;
+        open_place(self, offer.project_id, Some(offer.id)).await?;
         self.catalog().dismiss_processing_master(offer_id, expected_sha256).await
     }
 
@@ -558,7 +564,7 @@ impl Library {
     ) -> Result<ProcessingMasterOffer, LibraryError> {
         let offer = self.catalog().processing_master_offer(offer_id).await?;
         restorable(&offer, expected_sha256)?;
-        let (_, place) = open_place(self, offer.project_id).await?;
+        let (_, place) = open_place(self, offer.project_id, Some(offer.id)).await?;
         let processing = place.processing();
         let source = processing.join(offer.path.relative_path()?);
         let hashed_path = offer.path.clone();
@@ -793,7 +799,7 @@ impl Library {
         source: &NativePath,
         name: &NativePath,
     ) -> Result<OutputObservation, LibraryError> {
-        let (_, place) = open_place(self, project_id).await?;
+        let (_, place) = open_place(self, project_id, None).await?;
         let relative = name.relative_path()?;
         if relative.as_os_str().is_empty() {
             return Err(invalid("name the copy in Output/"));

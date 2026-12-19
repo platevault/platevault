@@ -53,6 +53,7 @@ import {
 import type { ReactNode } from "react"
 import { useMessages } from "@/app/preferences"
 import { Badge } from "@/components/ui/badge"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { m } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 
@@ -319,20 +320,29 @@ export interface StatusBadgeProps<K extends StatusKind> {
   value: StatusValue<K>
   /** Override the label, e.g. "Offline since 12 Sep". Keep the spec term first. */
   label?: string
+  /** A hover note on the badge, for a detail the word leaves out. */
+  tip?: string
   className?: string
 }
 
 /** The status as glyph and word; the spec term reads in the chosen language, a caller's `label` as given. */
-export function StatusBadge<K extends StatusKind>({ kind, value, label, className }: StatusBadgeProps<K>) {
+export function StatusBadge<K extends StatusKind>({ kind, value, label, tip, className }: StatusBadgeProps<K>) {
   // Subscribes to the language: the word comes from `meta.label`.
   useMessages()
   const meta = statusMeta(kind, value)
   const Icon = meta.icon
-  return (
-    <Badge variant="outline" className={cn(STATUS_CLASS, TONE_CLASS[meta.tone], className)} data-status={`${kind}:${value}`}>
+  const badge = (
+    <Badge variant="outline" className={cn(STATUS_CLASS, TONE_CLASS[meta.tone], className)} data-status={`${kind}:${value}`} tabIndex={tip ? 0 : undefined}>
       <Icon aria-hidden="true" className={cn(meta.icon === Loader && "motion-safe:animate-spin")} />
       {label ?? meta.label}
     </Badge>
+  )
+  if (!tip) return badge
+  return (
+    <Tooltip>
+      <TooltipTrigger render={badge} />
+      <TooltipContent>{tip}</TooltipContent>
+    </Tooltip>
   )
 }
 

@@ -8230,10 +8230,19 @@ export type MasterRefusalReason =
 "settings_differ" | "no_capture_date" | 
 /**  Several cameras of this model; name the camera first. */
 "camera_ambiguous" | 
+/**  The records of its bytes chose different cameras; name the camera first. */
+"camera_conflict" | 
 /**  Hide of a master that is already hidden. */
 "already_hidden" | 
 /**  Hide of a master a Project uses; `projects` names them. */
-"used_by_project";
+"used_by_project" | 
+/**
+ *  Hide or Restore of a master a Closed (or Closing) Project generated
+ *  (RES-FR-07, CAL-FR-16); `projects` names it.
+ */
+"project_closed" | 
+/**  As `ProjectClosed`, for an Archived Project. */
+"project_archived";
 
 /**  Why an offered input is not pinned automatically. */
 export type MatchCaution = 
@@ -12145,6 +12154,11 @@ export type SessionMember = {
 	copies: string[],
 	contentSha256: string | null,
 	applicableQuality: ApplicableQuality,
+	/**
+	 *  Each physical copy's own applicable decision (`Asset::applicable_quality`):
+	 *  a copy whose bytes changed reads so even when a sibling's decision applies.
+	 */
+	copyQualities: { [key in string]: ApplicableQuality },
 	/**
 	 *  Unhashed and matching a copy in another location by size, capture key and a
 	 *  known start time; totals stay provisional until it is hashed.
