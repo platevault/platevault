@@ -344,8 +344,8 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(version, 41);
-    assert_eq!(persistence_library::SCHEMA_VERSION, 41);
+    assert_eq!(version, 42);
+    assert_eq!(persistence_library::SCHEMA_VERSION, 42);
     let tables: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             .fetch_all(&mut conn)
@@ -1105,6 +1105,11 @@ async fn an_upgraded_version_32_suggestion_without_a_footprint_never_admits() {
          ALTER TABLE cameras DROP COLUMN sensor_height_px; \
          ALTER TABLE project_subjects DROP COLUMN deadline; \
          ALTER TABLE goal_templates DROP COLUMN deadline; \
+         DROP TABLE target_plan_members; DROP TABLE target_plan; \
+         CREATE TABLE night_plans (night TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, \
+         updated_at TEXT NOT NULL) STRICT; \
+         CREATE TABLE night_plan_targets (night TEXT NOT NULL, target_id TEXT NOT NULL, \
+         position INTEGER NOT NULL, PRIMARY KEY (night, target_id)) STRICT; \
          ALTER TABLE corrections DROP COLUMN confidence; \
          ALTER TABLE corrections DROP COLUMN source; \
          ALTER TABLE adoption_reviews DROP COLUMN spent_at; \

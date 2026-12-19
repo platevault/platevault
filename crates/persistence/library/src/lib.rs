@@ -65,6 +65,7 @@ const SCHEMA: &str = schema_modules![
     "rigs.sql",
     "rig_versions.sql",
     "planning.sql",
+    "target_plan.sql",
     "calibration.sql",
     "session_intake.sql",
     "trash.sql",
@@ -166,14 +167,18 @@ const SCHEMA: &str = schema_modules![
 /// Version 41 records the framing margins an import started with
 /// (`import_operations.started_margins`, LIB-FR-24); a version 40 catalog is
 /// upgraded to it (`import::upgrade_from_40`), its started imports keeping
-/// none. Every schema
+/// none. Version 42 makes the plan global, as PLAN-TGT-FR-18 rules: a Target
+/// is planned or not, whatever the night. `target_plan` and
+/// `target_plan_members` replace the per-night tables, and a version 41
+/// catalog is upgraded to it (`planning::upgrade_from_41`) with every Target
+/// any night's plan held. Every schema
 /// change takes the next version, and an older catalog is upgraded one
 /// version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 41;
+pub const SCHEMA_VERSION: i64 = 42;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -449,8 +454,8 @@ mod session_edit;
 mod snapshot;
 mod submissions;
 pub use planning::{
-    night_plan_id, CalendarInputs, CalendarPlanning, DeliveryClaim, DeliveryOutcome,
-    ReviewedCriteria, SubscriptionWrite, PLANNING_SETTINGS_ID, REMINDER_LEAD_TIME_ID,
+    plan_id, CalendarInputs, CalendarPlanning, DeliveryClaim, DeliveryOutcome, ReviewedCriteria,
+    SubscriptionWrite, PLANNING_SETTINGS_ID, REMINDER_LEAD_TIME_ID,
 };
 pub use snapshot::ReadSnapshot;
 pub use submissions::Submission;
@@ -3583,6 +3588,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         38 => upgrade_from_38(conn).await?,
         39 => calibration::upgrade_from_39(conn).await?,
         40 => import::upgrade_from_40(conn).await?,
+        41 => planning::upgrade_from_41(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
