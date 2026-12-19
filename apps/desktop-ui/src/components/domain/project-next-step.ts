@@ -8,7 +8,7 @@ export function projectNextStep(m: Messages, projectId: string, next: NextAction
   const project: StepLink = { to: "/projects/$projectId", params: { projectId } }
   switch (next.kind) {
     case "review_new_frames":
-      return { label: m.domain_next_review_new_frames({ count: next.frames, n: formatCount(next.frames) }), link: project }
+      return { label: m.domain_next_review_new_frames({ count: next.sessions, n: formatCount(next.sessions) }), link: project }
     case "waits_on_user":
       return { label: next.step === "view" ? m.home_next_view() : m.home_next_sessions(), link: { ...project, search: { stage: next.step } } }
     case "plan_tonight":

@@ -42,7 +42,7 @@ const fingerprint = (n: number) => ({
   contentSha256: `${n}`.padStart(64, "a"),
 })
 
-function asset(n: number, quality: Quality): Asset_Serialize {
+export function asset(n: number, quality: Quality): Asset_Serialize {
   const name = `M42_Ha_300s_${String(n).padStart(4, "0")}.fits`
   const metadata = {
     raw: {},
