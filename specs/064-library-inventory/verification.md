@@ -6,7 +6,7 @@ Reviewed main at `45ef61943a5b9582287effa5426d3a8bb371806c` for `astro-plan-mol-
 
 ## What ran
 
-Rust 1.99.0, Linux aarch64, locked dependencies. The first three Apply tests stopped at fixture registration on tmpfs (“volume identity is unqualified”). All three passed with TMPDIR on disk-backed XFS. The following runs on XFS passed **433 tests** with no failures or ignored tests. They are targeted runs, not the whole workspace.
+Rust 1.99.0, Linux aarch64, locked dependencies. Core tests now run on a simulated volume (`test-volumes`, `platevault_core::testing::volumes`), so they need no disk-backed TMPDIR. This run predates that: its first three Apply tests stopped at fixture registration on tmpfs (“volume identity is unqualified”) and passed with TMPDIR on disk-backed XFS. The following runs on XFS passed **433 tests** with no failures or ignored tests. They are targeted runs, not the whole workspace.
 
 | Cargo package | Integration test targets (one `--test` per name) | Passed |
 | --- | --- | ---: |
@@ -15,7 +15,7 @@ Rust 1.99.0, Linux aarch64, locked dependencies. The first three Apply tests sto
 | platevault_core and persistence_library | preferences, project_progress (both packages), activity_feed | 41 |
 | platevault_model | field_paths | 5 |
 
-Reproduce from the workspace with `cargo test --locked --no-fail-fast -j 4 -p <package> --test <target>` and TMPDIR on a disk with a qualified volume identity. Desktop IPC and IT references below are unexecuted: source inspection, not test runs. The host lacked webkit2gtk-4.1 and xvfb-run. Disk, catalog and resolver fixtures do not establish live SMB behavior, live SIMBAD availability or rendered results.
+Reproduce from the workspace with `cargo test --locked --no-fail-fast -j 4 -p <package> --test <target>` on any TMPDIR. The real volume probe has its own ignored `real_volume_*` tests (`docs/development/real-volume-tests.md`). Desktop IPC and IT references below are unexecuted: source inspection, not test runs. The host lacked webkit2gtk-4.1 and xvfb-run. Disk, catalog and resolver fixtures do not establish live SMB behavior, live SIMBAD availability or rendered results.
 
 Evidence paths are relative to the reviewed commit. C = `crates/platevault-core/tests`. CS = `crates/platevault-core/src`. P = `crates/persistence/library/tests`. PS = `crates/persistence/library/src`. M = `crates/platevault-model/src`. MT = `crates/platevault-model/tests`. IPC = `apps/desktop/src-tauri/src`. IT = `apps/desktop/src-tauri/tests`.
 
