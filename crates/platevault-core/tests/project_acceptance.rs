@@ -28,7 +28,7 @@ use apply_support::{
     catalogued, lights, meta, world, Recorder, World, HA, HA_GAIN_0, OIII, OIII_FLATS, PROJECT,
 };
 use cleanup_support::ScopedTrash;
-use home_support::{default_site, ha_goal, quiet, tonight};
+use home_support::{default_site, ha_goal, quiet, reviewed, tonight};
 use platevault_core::apply::Unattended;
 use platevault_core::projects::SessionToAdd;
 use platevault_core::*;
@@ -1290,14 +1290,14 @@ async fn home_next_is_the_first_applicable_rule_in_every_state() {
     assert_eq!(
         next_of(&world).await,
         NextAction::ReviewNewFrames {
-            frames: 1,
+            sessions: 1,
             context: ReviewContext::ProjectCandidates { project_id: world.project },
             filter: ReviewFilter::Unreviewed,
         },
         "rule 1"
     );
 
-    quiet(&world).await;
+    reviewed(&world).await;
     assert_eq!(
         next_of(&world).await,
         NextAction::WaitsOnUser { step: ProjectStep::View, waits: vec![unfinished] },
@@ -1329,7 +1329,7 @@ async fn home_next_is_the_first_applicable_rule_in_every_state() {
 
     // Before the first Apply nothing is pending and no View exists.
     let fresh = apply_support::world(ViewMode::Symlinks).await;
-    quiet(&fresh).await;
+    reviewed(&fresh).await;
     assert_eq!(next_of(&fresh).await, NextAction::AddSessions, "rule 4, add sessions");
 }
 
@@ -1337,7 +1337,6 @@ async fn home_next_is_the_first_applicable_rule_in_every_state() {
 /// matching sessions that still need review, not their frames: one session
 /// holding two Unreviewed frames reads N = 1.
 #[tokio::test]
-#[ignore = "astro_plan-z6g6h: PRJ-FR-18 rule 1 counts Unreviewed frames, not sessions (home.rs next_action)"]
 async fn home_next_rule_1_counts_sessions_not_frames() {
     let world = world(ViewMode::Symlinks).await;
     default_site(&world.library).await;
@@ -1358,7 +1357,7 @@ async fn home_next_rule_1_counts_sessions_not_frames() {
     assert_eq!(
         next_of(&world).await,
         NextAction::ReviewNewFrames {
-            frames: 1,
+            sessions: 1,
             context: ReviewContext::ProjectCandidates { project_id: world.project },
             filter: ReviewFilter::Unreviewed,
         },

@@ -26,7 +26,7 @@ use std::sync::atomic::Ordering;
 use apply_support::{frame, meta, world, Recorder, World, DARKS, HA, HA_GAIN_0};
 use cleanup_support::ScopedTrash;
 use home_support::{
-    default_site, ha_goal, indexed, quiet, running_import, running_project_operation,
+    default_site, ha_goal, indexed, reviewed, running_import, running_project_operation,
     running_storage, target, tonight,
 };
 use persistence_library::{SessionFilter, SessionQuery};
@@ -250,7 +250,8 @@ async fn make_candidate(world: &World, path: &str) {
 
 /// PRJ-FR-18 rule 1, PRJ-AC-19: Next counts the candidate sessions that still
 /// need review, not their Unreviewed frames: several frames of one session
-/// read 1, two sessions read 2, and a reviewed session leaves the count.
+/// read 1, two sessions read 2, and a session stays counted after every frame
+/// is marked until Finish review.
 #[tokio::test]
 async fn next_rule1_counts_sessions_not_frames() {
     let world = world(ViewMode::Symlinks).await;
@@ -278,12 +279,20 @@ async fn next_rule1_counts_sessions_not_frames() {
     world.mark(&first, Quality::Usable).await;
     assert_eq!(
         sessions(home_project(&world).await),
+        Some(2),
+        "marking every frame keeps the session in the count until Finish review"
+    );
+    world.catalog().finish_session_review(first.id, first.grouping_revision).await.unwrap();
+    assert_eq!(
+        sessions(home_project(&world).await),
         Some(1),
-        "the reviewed session leaves the count"
+        "Finish review takes the session out of the count"
     );
 
     let second = world.session_of(&world.captures, "2026-10-15/Ha_extra_0.fits").await;
     world.mark(&second, Quality::Usable).await;
+    assert_eq!(sessions(home_project(&world).await), Some(1), "marked, not finished");
+    world.catalog().finish_session_review(second.id, second.grouping_revision).await.unwrap();
     assert_eq!(sessions(home_project(&world).await), None, "nothing left to review");
 }
 
@@ -303,11 +312,13 @@ async fn next_rule2_waits_on_calibration_then_an_unfinished_apply() {
         operation_id: report.operation_id,
         outcome: ApplyOutcome::Canceled,
     };
-    quiet(&world).await;
-    assert_eq!(
+    // Rule 1 wins while the session still needs review, whatever its frames.
+    let suggested = world.session_of(&world.captures, HA_GAIN_0).await;
+    world.mark(&suggested, Quality::Usable).await;
+    assert!(matches!(
         home_project(&world).await.next,
-        NextAction::WaitsOnUser { step: ProjectStep::View, waits: vec![unfinished] }
-    );
+        NextAction::ReviewNewFrames { sessions: 1, .. }
+    ));
 
     let suggested = world.session_of(&world.captures, HA_GAIN_0).await;
     world.catalog().finish_session_review(suggested.id, suggested.grouping_revision).await.unwrap();
@@ -347,7 +358,7 @@ async fn next_rule2_waits_on_calibration_then_an_unfinished_apply() {
 #[tokio::test]
 async fn rule4_add_open_or_apply_then_rule2_previous_view_holds() {
     let world = world(ViewMode::Symlinks).await;
-    quiet(&world).await;
+    reviewed(&world).await;
     let project = home_project(&world).await;
     assert_eq!((project.pending_changes, project.next), (0, NextAction::AddSessions));
     world.apply().await;
@@ -388,7 +399,7 @@ async fn rule4_add_open_or_apply_then_rule2_previous_view_holds() {
 #[tokio::test]
 async fn next_rule3_plan_tonight_when_goal_unmet_and_window() {
     let world = world(ViewMode::Symlinks).await;
-    quiet(&world).await;
+    reviewed(&world).await;
     world.apply().await;
     ha_goal(&world, 50).await;
     assert_eq!(home_project(&world).await.next, NextAction::OpenView, "no default site");
@@ -440,7 +451,7 @@ fn counting(
 #[tokio::test]
 async fn a_removed_subjects_goals_count_nowhere_until_it_is_added_back() {
     let world = world(ViewMode::Symlinks).await;
-    quiet(&world).await;
+    reviewed(&world).await;
     world.apply().await;
     default_site(&world.library).await;
     let catalog = world.catalog();
@@ -503,7 +514,7 @@ async fn project_rows_follow_home_next_rules() {
     assert!(rows.iter().all(|row| row.work.as_ref().unwrap().pending_changes == 0));
 
     let world = world(ViewMode::Symlinks).await;
-    quiet(&world).await;
+    reviewed(&world).await;
     let next = || async {
         let rows = world.library.project_rows(&ProjectQuery::default()).await.unwrap();
         rows[0].work.clone().unwrap()

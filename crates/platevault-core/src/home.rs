@@ -92,6 +92,9 @@ struct ProjectReads {
     /// The candidate sessions with Unreviewed frames, in candidate order,
     /// with how many.
     unreviewed: Vec<(Uuid, u64)>,
+    /// The candidate sessions in the Library's Needs review queue, each once
+    /// (PRJ-FR-18 rule 1): a session stays until its review is finished.
+    sessions_to_review: u64,
     suggestions: Vec<ProjectSuggestion>,
     pending_changes: u64,
     /// The latest Apply, settled or not; `None` before the first.
@@ -331,6 +334,7 @@ impl Library {
         let catalog = self.catalog();
         let id = project.id;
         let unreviewed = catalog.candidate_unreviewed_frames(id).await?;
+        let sessions_to_review = catalog.candidate_sessions_needing_review(id).await?;
         let pending_changes = count(catalog.project_pending_changes(id).await?.len());
         let latest_apply = catalog.latest_apply_journal(id).await?;
         let leftovers = catalog.previous_items(id).await?;
@@ -341,6 +345,7 @@ impl Library {
             project,
             goals: progress.goals,
             unreviewed,
+            sessions_to_review,
             suggestions: progress.suggestions,
             pending_changes,
             latest_apply,
@@ -425,7 +430,7 @@ fn shown_deadline(deadlines: &[SubjectDeadlineProgress]) -> Option<SubjectDeadli
 }
 
 fn next_action(reads: &ProjectReads, has_window: impl Fn(Uuid) -> bool) -> NextAction {
-    let sessions = count(reads.unreviewed.iter().filter(|(_, frames)| *frames > 0).count());
+    let sessions = reads.sessions_to_review;
     if sessions > 0 {
         return NextAction::ReviewNewFrames {
             sessions,
