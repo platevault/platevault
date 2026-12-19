@@ -199,4 +199,66 @@ describe("Create Project from a session (PRJ-FR-08)", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/projects"))
     expect(router.state.location.search).toEqual({ new: "open", target: "t-ngc7000", targetName: "NGC 7000", rig: "rig-redcat" })
   })
+
+  it("keeps Create Project unavailable when the association read fails, shows the error with Retry, and opens the sheet once the read succeeds", async () => {
+    let failing = true
+    host((command) => {
+      if (command === "project_list") return []
+      if (command === "pix_session_intake") {
+        if (failing) throw { code: "persistence_failure", identity: null, scope: null, retry: "none", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null }
+        return admission(null)
+      }
+      return null
+    })
+    const session = { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 7 }
+    const { user, router } = renderAt("/dialog", {
+      dialog: () => <AddToProjectDialog session={session} target={{ id: "t-ngc7000", designation: "NGC 7000" }} sessionName="Wide field" open onOpenChange={() => undefined} />,
+    })
+    const retry = await screen.findByRole("button", { name: m.verb_retry() })
+    const create = screen.getByRole("button", { name: new RegExp(`^${m.newproject_create()}`) })
+    expect(create).toHaveAttribute("aria-disabled", "true")
+    await user.click(create)
+    expect(router.state.location.pathname).toBe("/dialog")
+    failing = false
+    await user.click(retry)
+    await waitFor(() => expect(screen.getByRole("button", { name: new RegExp(`^${m.newproject_create()}`) })).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(screen.getByRole("button", { name: new RegExp(`^${m.newproject_create()}`) }))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/projects"))
+    expect(router.state.location.search).toEqual({ new: "open", target: "t-ngc7000", targetName: "NGC 7000" })
+  })
+
+  it("keeps Create Project unavailable on a row whose session read fails", async () => {
+    host((command) => {
+      if (command === "project_list") return []
+      if (command === "pix_session_intake") return admission(null)
+      if (command === "library_session") throw { code: "persistence_failure", identity: null, scope: null, retry: "none", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null }
+      return null
+    })
+    const session = { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 7 }
+    const { user, router } = renderAt("/dialog", {
+      dialog: () => <AddToProjectDialog session={session} target={null} sessionName="Wide field" open onOpenChange={() => undefined} />,
+    })
+    await screen.findByRole("button", { name: m.verb_retry() })
+    const create = screen.getByRole("button", { name: new RegExp(`^${m.newproject_create()}`) })
+    expect(create).toHaveAttribute("aria-disabled", "true")
+    await user.click(create)
+    expect(router.state.location.pathname).toBe("/dialog")
+  })
+
+  it("opens the sheet when a successful read has no Target or rig", async () => {
+    host((command) => {
+      if (command === "project_list") return []
+      if (command === "pix_session_intake") return admission(null)
+      return null
+    })
+    const session = { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 7 }
+    const { user, router } = renderAt("/dialog", {
+      dialog: () => <AddToProjectDialog session={session} target={{ id: "t-ngc7000", designation: "NGC 7000" }} sessionName="Wide field" open onOpenChange={() => undefined} />,
+    })
+    await screen.findByText(m.target_no_open_project())
+    const create = screen.getByRole("button", { name: new RegExp(`^${m.newproject_create()}`) })
+    await waitFor(() => expect(create).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(create)
+    await waitFor(() => expect(router.state.location.pathname).toBe("/projects"))
+  })
 })

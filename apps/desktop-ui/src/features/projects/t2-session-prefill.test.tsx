@@ -7,6 +7,7 @@ import { QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { Equipment } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
@@ -77,5 +78,33 @@ describe("New Project from a session", () => {
     // The link is spent: the URL keeps no prefill.
     await waitFor(() => expect(router.state.location.search).toEqual({}))
     expect(writes).toEqual([])
+  })
+
+  it("keeps Create blocked on a rig that is not saved until a saved rig is picked, and sends only that one", async () => {
+    const created: Record<string, unknown>[] = []
+    mockIPC((command, args) => {
+      if (command === "plugin:event|listen") return (args as Record<string, unknown>).handler
+      if (command === "library_list_equipment") return [savedRig("rig-esprit", "Esprit 100"), savedRig("rig-redcat", "RedCat 51")]
+      if (command === "project_rows" || command === "project_list" || command === "goal_template_list") return []
+      if (command === "project_create") {
+        created.push(args as Record<string, unknown>)
+        return { id: "p-new", name: "Cygnus", revision: 1 }
+      }
+      return null
+    })
+    renderAt("/projects?new=open&target=t-ngc7000&targetName=NGC%207000&rig=deleted-rig")
+    const dialog = await screen.findByRole("dialog", { name: m.newproject_title() })
+    const user = userEvent.setup()
+    await user.type(await within(dialog).findByRole("textbox", { name: m.newproject_field_name() }), "Cygnus")
+    await waitFor(() => expect(within(dialog).getByRole("checkbox", { name: "RedCat 51" })).not.toBeChecked())
+    const create = within(dialog).getByRole("button", { name: m.newproject_create() })
+    expect(create).toHaveAttribute("aria-disabled", "true")
+    await user.click(create)
+    expect(created).toEqual([])
+    await user.click(within(dialog).getByRole("checkbox", { name: "RedCat 51" }))
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: m.newproject_create() })).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(within(dialog).getByRole("button", { name: m.newproject_create() }))
+    await waitFor(() => expect(created).toHaveLength(1))
+    expect(created[0]).toMatchObject({ rigIds: ["rig-redcat"] })
   })
 })
