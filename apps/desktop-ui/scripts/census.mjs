@@ -176,7 +176,7 @@ export function checkTargetRows(route, viewport, result) {
   for (const card of cards)
     for (const centre of card.emptyCenters ?? []) {
       if (typeof centre?.dx !== "number" || typeof centre?.dy !== "number") violations.push(`target: ${card.id} empty state is unmeasured (${centre?.unmeasured ?? "no reading"})`)
-      else if (centre.dx > 2 || centre.dy > 2) violations.push(`target: ${card.id} empty state is ${round(centre.dx)}px off centre across and ${round(centre.dy)}px down`)
+      else if (Math.abs(centre.dx) > 2 || Math.abs(centre.dy) > 2) violations.push(`target: ${card.id} empty state is ${round(Math.abs(centre.dx))}px off centre across and ${round(Math.abs(centre.dy))}px down`)
     }
   if (!HOME_TWO_COLUMNS.includes(viewport)) return violations
   for (const ids of TARGET_ROWS) {
