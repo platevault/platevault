@@ -2724,4 +2724,3 @@ CREATE TABLE IF NOT EXISTS issue_dismissals (
     fingerprint TEXT PRIMARY KEY NOT NULL CHECK (length(fingerprint) > 0),
     dismissed_at TEXT NOT NULL
 ) STRICT;
-

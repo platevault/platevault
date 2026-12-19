@@ -430,10 +430,15 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
     {open.dialogs}
     {editingId ? <EditSessionById sessionId={editingId} onClose={() => setEditingId(null)} /> : null}
     {adding ? <AddSessionsToProjectDialog sessions={adding.map((sessionId, i) => {
-      const read = addReads[i]?.data
+      const query = addReads[i]
+      // A read in flight or failed is not settled, even over cached data.
+      const read = query && !query.isFetching && !query.error ? query.data : undefined
       // The revision is the one the list row shows, never the detail read's: the Target comes from the detail, the decision seen is the row's.
-      const shown = rows.find((s) => s.session.id === sessionId)?.session.decisionRevision ?? null
-      return { sessionId, targetId: read?.currentTarget ?? null, decisionRevision: shown }
+      const shownRow = rows.find((s) => s.session.id === sessionId)
+      const shown = shownRow?.session.decisionRevision ?? null
+      // Offline in the row or the detail read, or a failed read: a chosen session that is not available cannot join; one in flight is not settled.
+      const available = query?.error && !query.isFetching ? false : read ? read.detail.summary.availability === "available" && (shownRow?.availability ?? "available") === "available" : null
+      return { sessionId, targetId: read?.currentTarget ?? null, decisionRevision: shown, available }
     })} unread={addUnread} newProject={newProject} onClose={() => setAdding(null)} /> : null}
     {addingOne && addingRow ? <AddToProjectDialog session={{ sessionId: addingRow.session.id, groupingRevision: addingRow.session.groupingRevision, decisionRevision: addingRow.session.decisionRevision }} target={null} sessionName={addingOne.name} open onOpenChange={(open) => !open && setAddingOne(null)} /> : null}
     {cleaning ? (

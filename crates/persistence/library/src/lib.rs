@@ -6305,6 +6305,20 @@ async fn current_member_assets(
     rows.iter().map(asset_from_row).collect()
 }
 
+/// The session's live copies are all available, as its summary reads it.
+///
+/// # Errors
+/// `SourceUnavailable` naming the session and its availability otherwise.
+pub(crate) async fn require_available_session(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+) -> Result<()> {
+    match session_availability(&current_member_assets(conn, session_id).await?) {
+        Availability::Available => Ok(()),
+        state => Err(LibraryError::SourceUnavailable(format!("session {session_id} is {state:?}"))),
+    }
+}
+
 async fn load_session_row(conn: &mut SqliteConnection, id: Uuid) -> Result<SessionRow> {
     let row = sqlx::query(
         "SELECT id, capture_key, grouping_revision, decision_revision, provisional, date_basis, \

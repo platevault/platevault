@@ -24,7 +24,7 @@ import { SelectField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { ActionError, toast } from "@/components/app/feedback"
 import { failureMessage } from "@/components/app/run-result"
-import { addSelection } from "@/components/domain/add-selection"
+import { addState, type SelectionRead } from "@/components/domain/add-selection"
 import { readError } from "./parts"
 import { createProjectLink } from "./create-project"
 import { admissionQuery, homeWrite, sessionQuery } from "./queries"
@@ -130,15 +130,38 @@ const PROJECT_GONE: LibraryFailure = {
 
 /** A selected session with the Target and decision revision the Sessions page read for it; null where it read none. */
 type AddedSession = { sessionId: string; expected: null; decisionRevision: number; targetId: string }
-export type SessionTarget = { sessionId: string; targetId: string | null; decisionRevision: number | null }
+/** `available`: false where the session's latest read is not available (offline, missing), null while it is read. */
+export type SessionTarget = { sessionId: string; targetId: string | null; decisionRevision: number | null; available?: boolean | null }
+
+/** A session's latest read for the shared selection model: its Project revision comes from the Projects list, so it is one. */
+const sessionRead = (s: SessionTarget | undefined): SelectionRead =>
+  s === undefined || s.available === false || (s.targetId === null && s.available !== null)
+    ? { available: false, revision: 0 }
+    : s.available === null || s.decisionRevision === null || s.targetId === null
+      ? "reading"
+      : { available: true, revision: 0 }
+
+/** The state of the chosen `ids` on `sessions`, the latest the Sessions page read, with `destination` present or not. */
+const selectionOf = (ids: readonly string[], sessions: readonly SessionTarget[], destination: boolean) =>
+  addState({ chosen: ids.map((id) => ({ id, label: id })), phase: "selecting", armed: false, spent: null, rereads: 0 }, { destination, readOf: (id) => sessionRead(sessions.find((s) => s.sessionId === id)) })
+
+/** The latest reads still stand on what Add was confirmed on: every session available, on the same Target and decision. */
+const stillConfirmed = (committed: readonly AddedSession[], sessions: readonly SessionTarget[]) =>
+  selectionOf(
+    committed.map((c) => c.sessionId),
+    sessions,
+    true,
+  ).state === "ready" && committed.every((c) => sessions.some((s) => s.sessionId === c.sessionId && s.targetId === c.targetId && s.decisionRevision === c.decisionRevision))
 
 /**
  * Add to Project for the selected sessions (VSEL-AC-16): the user picks an
  * open Project or New Project…; the sessions are added only once that
  * Project exists, in one `project_add_sessions` call at its revision, each
- * session on the Target the Sessions page read for it (a session without one
- * cannot be added, so Add stays unavailable). Cancelling at either step adds
- * nothing.
+ * session on the Target the Sessions page read for it. A session without one,
+ * or not available, cannot be added, so Add stays unavailable. When the
+ * created Project exists but the latest reads no longer stand on what Add was
+ * confirmed on, nothing is sent: the choice returns with that Project
+ * selected. Cancelling at either step adds nothing.
  */
 export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewProject, onClose }: { sessions: SessionTarget[]; unread?: string; newProject: NewProjectSheet; onClose: () => void }) {
   const m = useMessages()
@@ -151,19 +174,24 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
   const handingOver = useRef(false)
   const projectId = values.projectId || openProjects[0]?.id || NEW_PROJECT
   const isNew = projectId === NEW_PROJECT
-  // The sessions and Targets Add was confirmed on: New Project… hands over to a sheet, and reads that refresh meanwhile must not drop a session from the write.
+  // The sessions and Targets Add was confirmed on: New Project… hands over to a sheet, and the write sends exactly these once the latest reads still stand on them.
   const committed = useRef<AddedSession[]>([])
-  // The shared selection model: the chosen sessions are the ones the Sessions page passed, each available once it has a Target. The Project revision comes from one read here (the Projects list), so the reads never mix revisions.
-  const selection = addSelection(
+  // The latest reads the Sessions page passed: the handoff's Create returns after renders this closure never saw.
+  const latest = useRef(sessions)
+  latest.current = sessions
+  const unreadNow = useRef(unread)
+  unreadNow.current = unread
+  // The destination is checked when Add runs: a Project that left the list is refused there, so the dialog stays open with the error.
+  const selection = selectionOf(
     sessions.map((s) => s.sessionId),
-    (id) => {
-      const s = sessions.find((x) => x.sessionId === id)!
-      return s.targetId === null ? { available: false, revision: 0 } : s.decisionRevision === null ? undefined : { available: true, revision: 0 }
-    },
+    sessions,
+    true,
   )
   const commit = () => {
-    if (selection.state !== "ready") return false
-    committed.current = sessions.map((s) => ({ sessionId: s.sessionId, expected: null, decisionRevision: s.decisionRevision!, targetId: s.targetId! }))
+    // Checked again on the latest reads: submit starts only from Ready.
+    const now = latest.current
+    if (unreadNow.current !== undefined || selectionOf(now.map((s) => s.sessionId), now, true).state !== "ready") return false
+    committed.current = now.map((s) => ({ sessionId: s.sessionId, expected: null, decisionRevision: s.decisionRevision!, targetId: s.targetId! }))
     return true
   }
   const addTo = async (id: string, revision: number, name: string, added: AddedSession[]) => {
@@ -175,24 +203,33 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
   const project = openProjects.find((p) => p.id === projectId)
   // The chosen Project left the list (it closed). It stays shown but cannot be added to, so the choice is made again.
   const gone = !isNew && !project && values.projectId !== "" ? [{ value: values.projectId, label: values.projectName, disabled: true }] : []
+  // The Project New Project… created, until the latest reads settle: Create refreshes them, so the add waits for that refresh rather than judging a read in flight.
+  const [created, setCreated] = useState<{ id: string; revision: number; name: string } | null>(null)
+  const settling = selectionOf(committed.current.map((c) => c.sessionId), sessions, true).state === "rereading"
+  useEffect(() => {
+    if (!created || settling) return
+    setCreated(null)
+    const { id, revision, name } = created
+    const back = () => {
+      handingOver.current = false
+      set({ projectId: id, projectName: name })
+      setCreating(false)
+    }
+    // The Project exists, but a chosen session changed, failed to read or is unavailable now: send nothing, back to the choice with the Project selected.
+    if (unread !== undefined || !stillConfirmed(committed.current, sessions)) {
+      void client.invalidateQueries({ queryKey: ["library"] })
+      return back()
+    }
+    void addTo(id, revision, name, committed.current).then((result) => {
+      // Both writes succeeded: the handoff and the sheet close, nothing to discard.
+      if (result.ok) return onClose()
+      // The Project exists: back to the choice with it selected and the reads refreshed, so Add retries on what is shown now.
+      toast({ message: failureMessage(m, result.failure) })
+      back()
+    })
+  })
   if (creating)
-    return (
-      <NewProject
-        open
-        onOpenChange={(open) => !open && onClose()}
-        onCreated={(id, revision, name) => {
-          void addTo(id, revision, name, committed.current).then((result) => {
-            // Both writes succeeded: the handoff and the sheet close, nothing to discard.
-            if (result.ok) return onClose()
-            // The Project exists: back to the choice with it selected and the reads refreshed, so Add retries on what is shown now.
-            toast({ message: failureMessage(m, result.failure) })
-            handingOver.current = false
-            set({ projectId: id, projectName: name })
-            setCreating(false)
-          })
-        }}
-      />
-    )
+    return <NewProject open onOpenChange={(open) => !open && onClose()} onCreated={(id, revision, name) => setCreated({ id, revision, name })} />
   return (
     <FormDialog
       open
@@ -205,8 +242,8 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
         opensDialog: isNew,
         unavailable: unread !== undefined
           ? { action: m.actions_blocked({ action: label }), reason: unread, blockers: [] }
-          : selection.state === "unavailable"
-            ? { action: m.actions_blocked({ action: label }), reason: m.session_no_target(), blockers: [] }
+          : selection.state === "blocked" && selection.reason === "unavailable"
+            ? { action: m.actions_blocked({ action: label }), reason: sessions.some((s) => s.available === false) ? m.target_no_available_session() : m.session_no_target(), blockers: [] }
             : selection.state !== "ready"
               ? { action: m.actions_blocked({ action: label }), reason: m.home_reading(), blockers: [] }
               : projects.isError

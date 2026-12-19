@@ -86,8 +86,9 @@ function renderTarget(path = "/targets/t-m31") {
     createRoute({ getParentRoute: () => appWindow, path: "/targets", component: TargetsPage }),
     createRoute({ getParentRoute: () => appWindow, path: "/targets/$targetId", component: TargetPage }),
   ]
-  render(<AppRoot router={createShellRouter(history, pages)} client={createQueryClient()} />)
-  return { history }
+  const client = createQueryClient()
+  render(<AppRoot router={createShellRouter(history, pages)} client={client} />)
+  return { history, client }
 }
 
 /** Export calendar… sits in the Target menu: the header takes three standard actions. */
@@ -1260,6 +1261,83 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
   )
 
   it(
+    "r4 probe 3: switching the Project keeps the three chosen sessions, and Add sends them to the new one",
+    async () => {
+      const user = userEvent.setup()
+      const P2 = { ...OPEN, id: "p2", name: "Other Project" }
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }, { sessionId: "s-ha-3" }),
+        library_session: librarySession,
+        project_list: () => [OPEN, P2],
+        project_preview_session_addition: (args: Record<string, unknown>) => ({ ...preview(args), projectId: args.projectId }),
+        project_add_sessions: () => ({}),
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
+      await user.click(sessionBoxes(dialog)[0]!)
+      await waitFor(() => expect(sessionBoxes(dialog).slice(1).filter((b) => b.getAttribute("aria-checked") === "true")).toHaveLength(3))
+      const trigger = within(dialog).getByRole("combobox", { name: m.nav_projects() })
+      trigger.focus()
+      await user.keyboard("{ArrowDown}")
+      await user.click(await screen.findByRole("option", { name: "Other Project" }))
+      expect(sessionBoxes(dialog).slice(1).filter((b) => b.getAttribute("aria-checked") === "true")).toHaveLength(3)
+      const add = within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 3 }) })
+      await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(add)
+      await waitFor(() => expect(lib.sent("project_add_sessions")).toHaveLength(1))
+      expect(lib.sent("project_add_sessions")[0]!.args).toMatchObject({ projectId: "p2" })
+      expect((lib.sent("project_add_sessions")[0]!.args.sessions as unknown[]).length).toBe(3)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "r4 probe 4: a second mixed-revision event after a settled, consistent read is read again too, and Add sends the revision they agree on",
+    async () => {
+      const user = userEvent.setup()
+      // Each "event" answers the first preview of the batch one revision behind the rest; every read after it agrees.
+      let revision = 5
+      let behind = 1
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }, { sessionId: "s-ha-3" }),
+        library_session: librarySession,
+        project_list: () => [{ ...OPEN, revision }],
+        project_preview_session_addition: (args: Record<string, unknown>) => {
+          const lag = behind > 0 && args.sessionId === "s-ha"
+          if (lag) behind -= 1
+          return { ...preview(args), projectRevision: lag ? revision - 1 : revision }
+        },
+        project_add_sessions: () => ({}),
+      })
+      const { client } = renderTarget()
+      const dialog = await openAdd(user)
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
+      await user.click(sessionBoxes(dialog)[0]!)
+      const add = within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 3 }) })
+      await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+      const first = lib.sent("project_preview_session_addition").length
+      expect(first).toBe(6)
+      // Second event: the Project moves on, and the next read of s-ha lags again.
+      revision = 6
+      behind = 1
+      await client.invalidateQueries({ queryKey: ["library"] })
+      await waitFor(() => expect(lib.sent("project_preview_session_addition").length).toBe(first + 6))
+      // The button is replaced while it is unavailable: read it again.
+      const again = () => within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 3 }) })
+      await waitFor(() => expect(again()).not.toHaveAttribute("aria-disabled", "true"))
+      await new Promise((r) => setTimeout(r, 200))
+      expect(lib.sent("project_preview_session_addition").length).toBe(first + 6)
+      await user.click(again())
+      await waitFor(() => expect(lib.sent("project_add_sessions")).toHaveLength(1))
+      expect(lib.sent("project_add_sessions")[0]!.args).toMatchObject({ expectedRevision: 6 })
+    },
+    TEST_MS,
+  )
+
+  it(
     "r3 probe 2: previews that stay mixed keep Add blocked, are read again once per change, and Refresh reads them again",
     async () => {
       const user = userEvent.setup()
@@ -1330,7 +1408,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
   )
 
   it(
-    "break-it B: revisions that change on every read are re-read once, not without bound",
+    "break-it B: revisions that change on every read are re-read at most three times, not without bound",
     async () => {
       const user = userEvent.setup()
       let n = 0
@@ -1347,9 +1425,10 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       await user.click(sessionBoxes(dialog)[0]!)
       await within(dialog).findByRole("button", { name: m.target_refresh_previews() })
       const count = () => lib.sent("project_preview_session_addition").length
-      await waitFor(() => expect(count()).toBe(4))
+      // Two first reads, then three re-reads of both: each disagreement is new, so the cap is what stops it.
+      await waitFor(() => expect(count()).toBe(8))
       await new Promise((r) => setTimeout(r, 500))
-      expect(count()).toBe(4)
+      expect(count()).toBe(8)
     },
     TEST_MS,
   )

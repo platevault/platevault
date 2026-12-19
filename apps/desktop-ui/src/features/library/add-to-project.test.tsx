@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { library } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { m } from "@/lib/i18n"
-import { AddSessionsToProjectDialog, type NewProjectSheet } from "./add-to-project"
+import { AddSessionsToProjectDialog, type NewProjectSheet, type SessionTarget } from "./add-to-project"
 
 const S1 = "11111111-1111-1111-1111-111111111111"
 const S2 = "22222222-2222-2222-2222-222222222222"
@@ -91,7 +91,7 @@ const NewProjectStub: NewProjectSheet = ({ open, onOpenChange, onCreated }) => {
 }
 
 let client = createQueryClient()
-const view = (onClose = () => undefined, sessions: { sessionId: string; targetId: string | null; decisionRevision: number | null }[] = BOTH) => {
+const view = (onClose = () => undefined, sessions: { sessionId: string; targetId: string | null; decisionRevision: number | null; available?: boolean | null }[] = BOTH) => {
   client = createQueryClient()
   return render(
     <QueryClientProvider client={client}>
@@ -141,7 +141,28 @@ describe("Add selected Sessions to a Project", () => {
     expect(calls[1]![1]).toMatchObject({ projectId: "p-new", expectedRevision: 7, sessions: [{ sessionId: S1, targetId: T1, decisionRevision: 3 }, { sessionId: S2, targetId: T2, decisionRevision: 5 }] })
   })
 
-  it("New Project… still adds every session when a read refreshed during the handoff no longer names a Target", async () => {
+  it("r4 probe 2: New Project… sends no add when a chosen session loses its Target during the handoff, and returns to the choice with the created Project", async () => {
+    const created = { id: "p-new", name: "Cygnus", lifecycle: "open", revision: 7, subjects: [], rigCount: 0, goalCount: 0 }
+    const calls: ReturnType<typeof host> = host(() => (calls.some(([c]) => c === "project_create") ? [created] : []))
+    const user = userEvent.setup()
+    const { rerender } = view()
+    await openNewProject(user)
+    await screen.findByRole("dialog", { name: "New Project sheet" })
+    const lost = [BOTH[0]!, { sessionId: S2, targetId: null, decisionRevision: 5 }]
+    rerender(
+      <QueryClientProvider client={client}>
+        <AddSessionsToProjectDialog sessions={lost} newProject={NewProjectStub} onClose={() => undefined} />
+      </QueryClientProvider>,
+    )
+    await user.click(screen.getByRole("button", { name: "Create" }))
+    const combobox = await screen.findByRole("combobox", { name: m.nav_projects() })
+    await waitFor(() => expect(combobox).toHaveTextContent("Cygnus"))
+    await new Promise((r) => setTimeout(r, 100))
+    expect(calls.map(([c]) => c)).toEqual(["project_create"])
+    expect(screen.getByRole("button", { name: m.sessions_add_count({ count: 2 }) })).toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("break-it r5: New Project… sends no add when a selected session's read fails during the handoff", async () => {
     const calls = host(() => [])
     const user = userEvent.setup()
     const { rerender } = view()
@@ -149,12 +170,63 @@ describe("Add selected Sessions to a Project", () => {
     await screen.findByRole("dialog", { name: "New Project sheet" })
     rerender(
       <QueryClientProvider client={client}>
-        <AddSessionsToProjectDialog sessions={[BOTH[0]!, { sessionId: S2, targetId: null, decisionRevision: null }]} newProject={NewProjectStub} onClose={() => undefined} />
+        <AddSessionsToProjectDialog sessions={[BOTH[0]!, { ...BOTH[1]!, available: false }]} unread="read failed" newProject={NewProjectStub} onClose={() => undefined} />
       </QueryClientProvider>,
     )
     await user.click(screen.getByRole("button", { name: "Create" }))
+    await screen.findByRole("combobox", { name: m.nav_projects() })
+    await new Promise((r) => setTimeout(r, 100))
+    expect(calls.map(([c]) => c)).toEqual(["project_create"])
+  })
+
+  it("break-it r5: New Project… waits for a read in flight after Create, then adds once it settles unchanged", async () => {
+    const calls = host(() => [])
+    const user = userEvent.setup()
+    const { rerender } = view()
+    await openNewProject(user)
+    await screen.findByRole("dialog", { name: "New Project sheet" })
+    const shown = (sessions: SessionTarget[]) =>
+      rerender(
+        <QueryClientProvider client={client}>
+          <AddSessionsToProjectDialog sessions={sessions} newProject={NewProjectStub} onClose={() => undefined} />
+        </QueryClientProvider>,
+      )
+    shown([BOTH[0]!, { sessionId: S2, targetId: null, decisionRevision: 5, available: null }])
+    await user.click(screen.getByRole("button", { name: "Create" }))
+    await waitFor(() => expect(calls.map(([c]) => c)).toEqual(["project_create"]))
+    await new Promise((r) => setTimeout(r, 100))
+    expect(calls.map(([c]) => c)).toEqual(["project_create"])
+    shown(BOTH)
     await waitFor(() => expect(calls.map(([c]) => c)).toEqual(["project_create", "project_add_sessions"]))
-    expect(calls[1]![1]).toMatchObject({ sessions: [{ sessionId: S1, targetId: T1, decisionRevision: 3 }, { sessionId: S2, targetId: T2, decisionRevision: 5 }] })
+  })
+
+  it("break-it r5: a refusal because a session went offline re-reads the library", async () => {
+    let lists = 0
+    mockIPC((command, args) => {
+      const fields = (args ?? {}) as Record<string, unknown>
+      if (command === "plugin:event|listen") return fields.handler
+      if (command === "project_list") {
+        lists += 1
+        return [{ id: "p-1", name: "Cygnus HOO", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }]
+      }
+      if (command === "project_add_sessions") throw { code: "source_unavailable", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null }
+      return null
+    })
+    const user = userEvent.setup()
+    view()
+    await user.click(await screen.findByRole("button", { name: m.sessions_add_count({ count: 2 }) }))
+    await waitFor(() => expect(lists).toBeGreaterThan(1))
+  })
+
+  it("r4 probe 1: keeps Add unavailable while a selected session is offline, and sends nothing", async () => {
+    const calls = host(() => [{ id: "p-1", name: "Cygnus HOO", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }])
+    const user = userEvent.setup()
+    view(undefined, [BOTH[0]!, { ...BOTH[1]!, available: false }])
+    const add = await screen.findByRole("button", { name: m.sessions_add_count({ count: 2 }) })
+    await new Promise((r) => setTimeout(r, 100))
+    expect(add).toHaveAttribute("aria-disabled", "true")
+    await user.click(add)
+    expect(calls).toHaveLength(0)
   })
 
   it("New Project… refused after the Project exists returns to the choice with it selected, and Add sends the refreshed revisions", async () => {

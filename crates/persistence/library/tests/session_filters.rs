@@ -1069,6 +1069,37 @@ async fn add_sessions_names_the_stale_decision_before_any_group_is_written() {
     world.catalog.close().await.unwrap();
 }
 
+/// PRJ-FR-08, r4 probe 1: a picked session whose location went offline after
+/// the preview refuses the whole add as unavailable; none of the three joins
+/// and the Project revision stays.
+#[tokio::test]
+async fn add_sessions_refuses_all_when_a_picked_session_is_offline() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let project = world.project("NGC 7000", &[&world.ngc7000], &[world.redcat.id]).await;
+    let (groups, adds) = picked(&world).await;
+    catalog
+        .mark_location_unavailable(
+            world.location.id,
+            platevault_model::Availability::Offline,
+            "unplugged",
+        )
+        .await
+        .unwrap();
+    for add in &adds {
+        let summary = catalog.session(add.session_id).await.unwrap().summary;
+        assert_eq!(summary.availability, platevault_model::Availability::Offline);
+    }
+    let before = dump(&world.fx.db, &PROJECT_TABLES).await;
+
+    let error = catalog.add_project_sessions(project.id, 1, &groups, &adds).await.unwrap_err();
+
+    assert!(matches!(&error, LibraryError::SourceUnavailable(_)), "{error:?}");
+    assert_eq!(dump(&world.fx.db, &PROJECT_TABLES).await, before, "none of the three joins");
+    assert_eq!(catalog.project(project.id).await.unwrap().revision, 1);
+    world.catalog.close().await.unwrap();
+}
+
 /// PRJ-FR-08: a picked session that is gone by the write refuses the whole
 /// add and none of the others joins.
 #[tokio::test]

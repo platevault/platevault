@@ -115,7 +115,9 @@ impl Catalog {
     /// unknown Project, group or session; `InvalidInput` for a Project that
     /// isn't open, a session listed twice or already held, a capture or copy
     /// another held session holds, a group no add uses or a name another
-    /// group has, and every admission blocker.
+    /// group has, and every admission blocker; `SourceUnavailable` for a
+    /// session that is not available (offline, missing, unreadable), which
+    /// refuses the whole batch.
     pub async fn add_project_sessions(
         &self,
         id: Uuid,
@@ -929,6 +931,11 @@ pub async fn add_members(
     session_filters::require_current_decisions(conn, adds).await?;
     for add in adds {
         session_filters::require_current_target(conn, add.session_id, add.target_id).await?;
+    }
+    // An offline (or missing, unreadable) session cannot join: one leaves the
+    // whole batch and the Project revision unchanged.
+    for add in adds {
+        crate::require_available_session(conn, add.session_id).await?;
     }
     for group in groups {
         insert_group(conn, project, group).await?;
