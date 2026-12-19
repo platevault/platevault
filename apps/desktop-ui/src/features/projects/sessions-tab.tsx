@@ -21,7 +21,7 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Eye, FolderPlus, LayoutGrid, Pencil, Plus, Scissors, Trash2 } from "lucide-react"
 import { Fragment, type ReactNode, useRef, useState } from "react"
-import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type SessionSummary } from "@/api/ipc"
+import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type SessionSummary, type SubjectProgress } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
@@ -133,7 +133,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
   const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, rigKnown, sessionName, sessionSummary, groupName, writes, open: setDialog, liveQuality }
 
   const sections: DetailSection[] = [
-    goalsSection(ctx, progress.data?.goals ?? [], subjectName, progressNotes, Boolean(progress.error)),
+    goalsSection(ctx, progress.data?.goals ?? [], progress.data?.subjects ?? [], subjectName, progressNotes, Boolean(progress.error)),
     groupsSection(ctx, inputs),
     heldSection(ctx),
     pendingSection,
@@ -541,12 +541,64 @@ function goalLine(m: Messages, progress: GoalProgress): { goal: string; inProjec
   // The goal's own FWHM limit (PRJ-FR-03, D-W90); Usable goes unsaid, as every goal counts Usable frames only.
   const fwhm = progress.qualityBars.find((c) => c.criterion === "max_fwhm_median")
   const limit = fwhm?.criterion === "max_fwhm_median" && fwhm.maxArcsec !== null ? ` · ${m.domain_quality_max_fwhm({ arcsec: numberText(fwhm.maxArcsec) })}` : ""
-  if (goal.kind === "integration")
-    return { goal: formatHours(goal.goalSeconds) + limit, inProject: formatHours(progress.inProject.seconds ?? 0), captured: formatHours(progress.captured.seconds ?? 0) }
-  return { goal: formatCount(goal.goalFrames) + limit, inProject: formatCount(progress.inProject.frames), captured: formatCount(progress.captured.frames) }
+  // In project is a subset of captured, so it never reads above it (PRJ-AC-03).
+  if (goal.kind === "integration") {
+    const captured = progress.captured.seconds ?? 0
+    return { goal: formatHours(goal.goalSeconds) + limit, inProject: formatHours(Math.min(progress.inProject.seconds ?? 0, captured)), captured: formatHours(captured) }
+  }
+  return { goal: formatCount(goal.goalFrames) + limit, inProject: formatCount(Math.min(progress.inProject.frames, progress.captured.frames)), captured: formatCount(progress.captured.frames) }
 }
 
-function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjectName: (id: string) => string, notes: ReactNode, readFailed: boolean): DetailSection {
+function percent(part: number, whole: number): string {
+  return whole > 0 ? `${Math.round((part / whole) * 100)} %` : "–"
+}
+
+/** The progress lines above the goal table: one per goal, then one per subject with its weakest panel and channel ratio (PRJ-FR-03, PRJ-AC-07, PRJ-AC-13). */
+export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goals: GoalProgress[], subjects: SubjectProgress[], subjectName: (id: string) => string): ReactNode {
+  const { m } = ctx
+  if (goals.length === 0) return null
+  return (
+    <div>
+      <ul aria-label={m.project_goals_title()}>
+        {goals.map((g, i) => {
+          const line = goalLine(m, g)
+          const label = g.goal.kind === "integration" ? (g.goal.channel ?? "–") : subjectName(g.goal.subjectId)
+          const below = g.belowBar
+          const belowText = !below ? null : g.goal.kind === "integration" ? ((below.seconds ?? 0) > 0 ? m.project_goal_below_bar_hours({ hours: numberText(Math.round(((below.seconds ?? 0) / 3600) * 100) / 100) }) : null) : below.frames > 0 ? m.project_goal_below_bar_frames({ count: below.frames }) : null
+          return (
+            <li key={g.goal.id ?? i}>
+              <span>{m.project_goal_line({ label, inProject: line.inProject, captured: line.captured, goal: line.goal })}</span>
+              {" · "}
+              <span>{g.met ? m.project_goal_met() : m.project_goal_unmet()}</span>
+              {belowText ? <> {" · "}<span>{belowText}</span></> : null}
+            </li>
+          )
+        })}
+      </ul>
+      {subjects.map((s) => {
+        const name = subjectName(s.subjectId)
+        const goalTotal = s.channels.reduce((sum, c) => sum + c.goalSeconds, 0)
+        const countedTotal = s.channels.reduce((sum, c) => sum + (c.countedSeconds ?? 0), 0)
+        return (
+          <p key={s.subjectId}>
+            {s.complete ? m.project_subject_complete({ subject: name }) : m.project_subject_incomplete({ subject: name })}
+            {s.weakestGroup ? <> {" · "}{m.project_subject_weakest({ panel: ctx.groupName(s.weakestGroup) })}</> : null}
+            {s.channels.length > 1
+              ? s.channels.map((c) => (
+                  <span key={c.channel ?? ""}>
+                    {" · "}
+                    {m.project_channel_ratio({ channel: c.channel ?? "–", counted: percent(c.countedSeconds ?? 0, countedTotal), goal: percent(c.goalSeconds, goalTotal) })}
+                  </span>
+                ))
+              : null}
+          </p>
+        )
+      })}
+    </div>
+  )
+}
+
+function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjects: SubjectProgress[], subjectName: (id: string) => string, notes: ReactNode, readFailed: boolean): DetailSection {
   const { m } = ctx
   const rows = goals.map((g, i) => ({ ...g, id: g.goal.id ?? String(i), line: goalLine(m, g) }))
   const columns: Column<(typeof rows)[number]>[] = [
@@ -580,6 +632,7 @@ function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjectName: (
     content: (
       <>
         {notes}
+        {readFailed ? null : progressLines(ctx, goals, subjects, subjectName)}
         {readFailed ? null : <BoxTable label={m.project_goals_of({ name: ctx.header.name })} rows={rows} columns={columns} getRowId={(r) => r.id} empty={m.projects_no_goals()} />}
       </>
     ),
