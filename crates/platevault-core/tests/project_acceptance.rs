@@ -279,7 +279,12 @@ async fn a_trashed_frame_leaves_sessions_goals_totals_and_home() {
     };
     for light in HA {
         let id = world.asset_at(&world.captures, light).await.id;
-        assert_eq!(state_of(id), Some(HeldFrameState::Trashed), "{light}: {:#?}", held.held_frames);
+        assert_eq!(
+            state_of(id),
+            None,
+            "{light} is hidden from the open Project: {:#?}",
+            held.held_frames
+        );
     }
     for light in OIII {
         let id = world.asset_at(&world.captures, light).await.id;
@@ -308,7 +313,6 @@ async fn a_trashed_frame_leaves_sessions_goals_totals_and_home() {
 /// Trashed frame of an OPEN Project is not among them (only a Closed or
 /// Archived Project keeps it, marked).
 #[tokio::test]
-#[ignore = "astro_plan-47l9j"]
 async fn an_open_projects_listed_frames_omit_a_trashed_frame() {
     let world = world(ViewMode::Symlinks).await;
     quiet(&world).await;
