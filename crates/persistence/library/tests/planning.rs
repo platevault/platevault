@@ -861,7 +861,6 @@ async fn version_40_and_41_catalogs_upgrade_to_42_keeping_plan_membership() {
         .unwrap();
         conn.close().await.unwrap();
         assert_eq!(recorded, persistence_library::SCHEMA_VERSION, "v{version}");
-        assert_eq!(recorded, 42, "v{version}");
         assert_eq!(tables, 0, "v{version}: the per-night tables are dropped");
     }
 }

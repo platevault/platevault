@@ -40,7 +40,8 @@ pub async fn project_get(library: State<'_, Arc<Library>>, project_id: Uuid) -> 
 ///
 /// # Errors
 /// `InvalidInput` for invalid fields or goal scope; `NotFound` for an unsaved
-/// Target, unknown equipment or a goal naming a Target or panel not listed.
+/// Target, unknown equipment, unknown goal template or a goal naming a Target or
+/// panel not listed.
 #[tauri::command]
 #[specta::specta]
 pub async fn project_create(
@@ -50,9 +51,14 @@ pub async fn project_create(
     subjects: Vec<SubjectInput>,
     rig_ids: Vec<Uuid>,
     goals: Vec<GoalInput>,
+    goal_template_id: Option<Uuid>,
 ) -> Reply<Project> {
     let input = ProjectInput { name, notes, subjects, rig_ids, goals };
-    library.catalog().create_project(&input).await.map_err(fail(None))
+    library
+        .catalog()
+        .create_project_from_template(&input, goal_template_id)
+        .await
+        .map_err(fail(None))
 }
 
 /// Replace the Project's name and notes.

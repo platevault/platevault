@@ -344,8 +344,8 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(version, 42);
-    assert_eq!(persistence_library::SCHEMA_VERSION, 42);
+    assert_eq!(version, 43);
+    assert_eq!(persistence_library::SCHEMA_VERSION, 43);
     let tables: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             .fetch_all(&mut conn)
@@ -1115,6 +1115,8 @@ async fn an_upgraded_version_32_suggestion_without_a_footprint_never_admits() {
          ALTER TABLE adoption_reviews DROP COLUMN spent_at; \
          DROP TABLE own_copy_trash_attempts; \
          ALTER TABLE import_operations DROP COLUMN started_margins; \
+         ALTER TABLE projects DROP COLUMN goal_template_id; \
+         ALTER TABLE projects DROP COLUMN goal_template_goals; \
          UPDATE catalog_meta SET value = 32 WHERE key = 'schema_version'",
     )
     .execute(&mut f4.conn)

@@ -29,6 +29,12 @@ CREATE TABLE IF NOT EXISTS projects (
     panel_keyword TEXT,
     profile_id TEXT REFERENCES profiles (id),
     processing_parent TEXT,
+    -- The goal template New Project copied its goals from (PRJ-FR-02, PRJ-AC-50):
+    -- its id, and its goals as JSON, copied at creation so a later edit or
+    -- delete of the template changes no Project. NULL for a Project made with
+    -- no template.
+    goal_template_id TEXT,
+    goal_template_goals TEXT,
     CHECK ((lifecycle = 'open') = (closed_at IS NULL)),
     CHECK ((group_keyword IS NULL) = (panel_keyword IS NULL))
 ) STRICT;

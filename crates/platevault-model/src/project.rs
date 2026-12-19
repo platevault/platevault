@@ -545,6 +545,9 @@ pub struct Project {
     pub rig_ids: Vec<Uuid>,
     /// In order.
     pub goals: Vec<ProjectGoal>,
+    /// The goal template its goals were copied from at creation, if any: a
+    /// subject added later with no goals gets that template's goals (PRJ-AC-50).
+    pub goal_template_id: Option<Uuid>,
     /// The planning criteria this Project plans under, with each field's
     /// source: its overrides over the library default (D-W175).
     #[cfg_attr(feature = "wire", specta(type = crate::plan_criteria_ts::Effective))]

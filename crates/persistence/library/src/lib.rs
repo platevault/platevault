@@ -171,14 +171,17 @@ const SCHEMA: &str = schema_modules![
 /// is planned or not, whatever the night. `target_plan` and
 /// `target_plan_members` replace the per-night tables, and a version 41
 /// catalog is upgraded to it (`planning::upgrade_from_41`) with every Target
-/// any night's plan held. Every schema
+/// any night's plan held. Version 43 records the goal template a Project was
+/// created from (`projects.goal_template_id`, `projects.goal_template_goals`,
+/// PRJ-AC-50): a version 42 catalog is upgraded to it
+/// (`projects::upgrade_from_42`), its Projects keeping no template. Every schema
 /// change takes the next version, and an older catalog is upgraded one
 /// version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 42;
+pub const SCHEMA_VERSION: i64 = 43;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -3602,6 +3605,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         39 => calibration::upgrade_from_39(conn).await?,
         40 => import::upgrade_from_40(conn).await?,
         41 => planning::upgrade_from_41(conn).await?,
+        42 => projects::upgrade_from_42(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"

@@ -186,6 +186,8 @@ async fn an_upgrade_from_version_36_keeps_every_row_and_value() {
          ALTER TABLE corrections DROP COLUMN source; \
          ALTER TABLE adoption_reviews DROP COLUMN spent_at; \
          ALTER TABLE import_operations DROP COLUMN started_margins; \
+         ALTER TABLE projects DROP COLUMN goal_template_id; \
+         ALTER TABLE projects DROP COLUMN goal_template_goals; \
          UPDATE catalog_meta SET value = 36 WHERE key = 'schema_version'",
     )
     .execute(&mut conn)
@@ -204,7 +206,7 @@ async fn an_upgrade_from_version_36_keeps_every_row_and_value() {
     );
     catalog.close().await.unwrap();
 
-    let mut after = rows(&fx.db, &["deadline"]).await;
+    let mut after = rows(&fx.db, &["deadline", "goal_template_id", "goal_template_goals"]).await;
     let version = |rows: &BTreeMap<String, Vec<String>>| {
         rows["catalog_meta"]
             .iter()
