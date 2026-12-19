@@ -98,6 +98,11 @@ describe("census route budgets", () => {
     assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: 103, dy: 0 }] }))), ["target: goals empty state is 103px off centre across and 0px down"])
     assert.equal(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: 0, dy: 9 }] }))).length, 1)
     assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: 0, dy: 2.004 }] }))), ["target: goals empty state is 0px off centre across and 2px down"])
+    // Readings are signed: a state above or left of its room's centre fails by magnitude (r5).
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: -0.5, dy: -19.5 }] }))), ["target: goals empty state is 0.5px off centre across and 19.5px down"])
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: -2, dy: -0.5 }] }))), [])
+    // No marked room fails closed, the one-column zoomed width included (r5).
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px at 125% zoom", at(swap(target(), "goals", { emptyCenters: [{ unmeasured: "no data-census-room around it in the card" }] }))), ["target: goals empty state is unmeasured (no data-census-room around it in the card)"])
     // A scaled card reads unmeasured, which fails at every viewport (r4).
     for (const viewport of ["1280px", "1280px at 125% zoom"])
       assert.deepEqual(checkTargetRows("/targets/t-m31", viewport, at(swap(target(), "goals", { emptyCenters: [{ unmeasured: "transformed or zoomed box around the card" }] }))).slice(0, 1), ["target: goals empty state is unmeasured (transformed or zoomed box around the card)"])

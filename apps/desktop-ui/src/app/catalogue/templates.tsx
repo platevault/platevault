@@ -1,7 +1,7 @@
 /**
  * Catalogue entry (R9-COMPOSITION-PLAN §3.4, §8.3): the page templates
  * ListPage, DetailPage, StepPage and SettingsPage, and the parts they build
- * on: PageHeader (path, summary, notice), Box (count, BoxTable), DetailDock
+ * on: PageHeader (path, summary, notice), Box (count, BoxTable, BoxEmpty), DetailDock
  * and DetailPanel (spec 054), ViewTabs and ListSection.
  *
  * - Each template fills a frame the height of a short window, with the demo
@@ -25,7 +25,7 @@ import { Inbox } from "lucide-react"
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
-import { BoxTable } from "@/components/app/box"
+import { BoxEmpty, BoxTable } from "@/components/app/box"
 import type { Action, Column, Facet, FlowStep, MenuItem, StepFlow } from "@/components/app/contracts"
 import { KeyValueList, PathText } from "@/components/app/data"
 import { DataTable } from "@/components/app/data-table"
@@ -445,6 +445,17 @@ function DetailDemo() {
       count: project.groups.length,
       flush: true,
       content: <BoxTable label={m.project_groups()} rows={project.groups} columns={groupColumns} getRowId={(group) => group.id} />,
+    },
+    {
+      // BoxEmpty: a Box's empty state under other content, centred in the room left below it.
+      id: "tpl-project-goals",
+      title: m.home_goals(),
+      flush: true,
+      content: (
+        <BoxEmpty above={<KeyValueList className="border-b px-3 py-2" items={[{ label: m.project_subjects(), value: formatCount(project.subjects.length) }]} />}>
+          <EmptyState icon={Inbox} title={m.home_no_unfinished_goals()} action={null} />
+        </BoxEmpty>
+      ),
     },
   ]
   const detail: PageDetail | null = open

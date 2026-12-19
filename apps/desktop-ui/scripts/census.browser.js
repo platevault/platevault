@@ -18,7 +18,7 @@
  *   menus          menu triggers (aria-haspopup=menu)
  *   overflowX      px the document scrolls sideways
  *   rowMisalign    side-by-side columns of a two-column page (data-detail-columns, unless marked data-columns-free) whose last boxes end more than 1 px apart
- *   cards          Home and Target detail only: emptyCenters (the empty text's centre from the card's, per axis), each Box's header height and title top, how far its lowest full-width background ends above its inner bottom (surfaceGap), and how far each empty state sits from the centre of the room under its headers (emptyOffsets), and how far each table's opaque wrapper ends below the table (tableGaps)
+ *   cards          Home and Target detail only: emptyCenters (the empty text's centre from its room's, per axis), each Box's header height and title top, how far its lowest full-width background ends above its inner bottom (surfaceGap), and how far each empty state sits from the centre of its room (emptyOffsets), and how far each table's opaque wrapper ends below the table (tableGaps)
  * DataTable marks non-data headers with data-column-kind="selection", "action", or "static".
  * Missing data-column-kind and data-column-kind="data" mark columns as data and count for sort.
  */
@@ -102,17 +102,12 @@ window.__censusResult = (() => {
   const route = location.hash.slice(1) || "/"
   const opaque = (el) => !/^(transparent|rgba\(0, 0, 0, 0\))$|\/\s*0\)$/.test(getComputedStyle(el).backgroundColor)
   const px = (n) => Math.round(n * 100) / 100
-  // Out-of-flow boxes (absolute, fixed), or boxes inside one, take no room in their parent's flow: they are never a sibling or a reference edge.
-  const flowless = (el) => /^(absolute|fixed)$/.test(getComputedStyle(el).position)
-  const outOfFlow = (el, stop) => {
-    for (let node = el; node && node !== stop; node = node.parentElement) if (flowless(node)) return true
-    return false
-  }
-  // emptyOffsets: each empty state's distance down from the centre of its room, in raw CSS px (negative is above). The room is the
-  // nearest [data-census-room] around it, which the component marks: a Box body, an empty table's state cell, the space under
-  // Tonight's sky list. Both rects share the card's layout space only when the room and every box above it up to the card have no
-  // transform, zoom or scroll offset, and nothing around the card transforms or zooms. Anything else, an unmarked room or a fixed
-  // empty state, reads { unmeasured: reason }, which fails the census at every viewport.
+  // Home's emptyOffsets and Target's emptyCenters read against one room: the element itself when it is marked (an empty table's state
+  // cell), else the nearest [data-census-room] around it, which the component marks (a Box body, the space under Tonight's sky list).
+  // A reading is the signed raw distance from the room's content-box centre (negative is above or left). It holds only when the room
+  // and every box above it up to the card have no transform, zoom or scroll offset, and nothing around the card transforms or zooms.
+  // Anything else reads { unmeasured: reason }, which fails the census at every viewport: no room, a room with no layout box, a fixed
+  // empty state, an absolute one its room does not contain, or one in an open dialog or popover (the top layer, not the card).
   const identity = (s) =>
     (s.transform === "none" || new DOMMatrixReadOnly(s.transform).isIdentity) &&
     ["translate", "rotate", "scale", "offsetPath"].every((k) => !s[k] || s[k] === "none") &&
@@ -127,23 +122,62 @@ window.__censusResult = (() => {
     }
     return null
   }
-  const mid = (top, bottom) => (top + bottom) / 2
-  const emptyOffset = (empty, box) => {
-    if (getComputedStyle(empty).position === "fixed") return { unmeasured: "fixed empty state" }
-    const room = empty.parentElement?.closest("[data-census-room]")
+  const topLayer = (el) => {
+    if (el.closest("dialog[open]")) return true
+    try {
+      return Boolean(el.closest(":popover-open"))
+    } catch {
+      return false
+    }
+  }
+  /** The room's content box in client coordinates: inside borders, scrollbars and padding, from clientLeft/Top/Width/Height. */
+  const contentBox = (room) => {
+    const b = room.getBoundingClientRect()
+    const s = getComputedStyle(room)
+    const [bl, br, bt, bb] = ["Left", "Right", "Top", "Bottom"].map((side) => parseFloat(s[`border${side}Width`]))
+    // A scrollbar is the part of the border box that is neither border nor client area, on the side clientLeft says.
+    const barLeft = Math.max(0, Math.round(room.clientLeft - bl))
+    const barRight = Math.max(0, Math.round(room.offsetWidth - room.clientLeft - room.clientWidth - br))
+    const barBottom = Math.max(0, Math.round(room.offsetHeight - room.clientTop - room.clientHeight - bb))
+    return {
+      left: b.left + bl + barLeft + parseFloat(s.paddingLeft),
+      right: b.right - br - barRight - parseFloat(s.paddingRight),
+      top: b.top + bt + parseFloat(s.paddingTop),
+      bottom: b.bottom - bb - barBottom - parseFloat(s.paddingBottom),
+    }
+  }
+  const mid = (low, high) => (low + high) / 2
+  /** The content box of el's room, or { unmeasured }. Home and Target both measure through this one path. */
+  const roomOf = (el, box) => {
+    if (topLayer(el)) return { unmeasured: "inside an open dialog or popover" }
+    if (getComputedStyle(el).position === "fixed") return { unmeasured: "fixed empty state" }
+    const room = el.matches("[data-census-room]") ? el : el.parentElement?.closest("[data-census-room]")
     if (!room || !box.contains(room)) return { unmeasured: "no data-census-room around it in the card" }
+    if (getComputedStyle(room).display === "contents" || room.getClientRects().length === 0) return { unmeasured: "room has no layout box" }
     // An absolute empty state centres in its containing block, so that block must be the room itself, and not a grid (whose area would
     // be): its offset parent is the room, and no box between them contains absolute boxes by filter, contain, perspective or will-change.
     const holds = (s) => !identity(s) || [s.filter, s.backdropFilter ?? "none", s.perspective, s.contain].some((v) => v !== "none") || s.willChange !== "auto"
     const between = []
-    for (let node = empty.parentElement; node && node !== room; node = node.parentElement) between.push(node)
-    if (getComputedStyle(empty).position === "absolute" && (empty.offsetParent !== room || /grid/.test(getComputedStyle(room).display) || between.some((node) => holds(getComputedStyle(node))))) return { unmeasured: "absolute, contained by a box other than its room" }
+    for (let node = el.parentElement; node && node !== room && node !== el; node = node.parentElement) between.push(node)
+    if (el !== room && getComputedStyle(el).position === "absolute" && (el.offsetParent !== room || /grid/.test(getComputedStyle(room).display) || between.some((node) => holds(getComputedStyle(node))))) return { unmeasured: "absolute, contained by a box other than its room" }
     const reason = warped(room, box)
-    if (reason) return { unmeasured: reason }
+    return reason ? { unmeasured: reason } : { content: contentBox(room) }
+  }
+  /** emptyOffsets: the empty state's box against its room, down. */
+  const emptyOffset = (empty, box) => {
+    const room = roomOf(empty, box)
+    if (room.unmeasured) return room
     const e = empty.getBoundingClientRect()
-    const b = room.getBoundingClientRect()
-    const s = getComputedStyle(room)
-    return mid(e.top, e.bottom) - mid(b.top + parseFloat(s.borderTopWidth) + parseFloat(s.paddingTop), b.bottom - parseFloat(s.borderBottomWidth) - parseFloat(s.paddingBottom))
+    return mid(e.top, e.bottom) - mid(room.content.top, room.content.bottom)
+  }
+  /** emptyCenters: the state's text against the same room, across and down. */
+  const emptyCentre = (empty, box) => {
+    const room = roomOf(empty, box)
+    if (room.unmeasured) return room
+    const range = document.createRange()
+    range.selectNodeContents(empty)
+    const t = range.getBoundingClientRect()
+    return { dx: mid(t.left, t.right) - mid(room.content.left, room.content.right), dy: mid(t.top, t.bottom) - mid(room.content.top, room.content.bottom) }
   }
   const cards =
     route !== "/" && !route.startsWith("/targets/")
@@ -160,19 +194,9 @@ window.__censusResult = (() => {
           })
           const lowest = Math.max(...surfaces.map((el) => el.getBoundingClientRect().bottom), -Infinity)
           const emptyOffsets = [...box.querySelectorAll("[data-slot=empty]")].filter(visible).map((empty) => emptyOffset(empty, box))
-          // Each empty state's text against the visible card: how far its centre sits from the room's centre, per axis.
-          // A table's lone full-width state cell counts too, so an empty table that draws no empty state is measured, not skipped.
-          // A transform, zoom or scroll offset on a box around it, as for emptyOffsets, moves or rescales the reading, so it is unmeasured.
-          const emptyCenters = [...box.querySelectorAll("[data-slot=empty], tbody > tr:only-child > td[colspan]")].filter(visible).map((empty) => {
-            const scaled = warped(empty.parentElement, box)
-            if (scaled) return { unmeasured: scaled }
-            const range = document.createRange()
-            range.selectNodeContents(empty)
-            const t = range.getBoundingClientRect()
-            const above = [header, ...box.querySelectorAll("thead")].filter((el) => el && !outOfFlow(el, box) && el.getBoundingClientRect().bottom <= t.top + 1)
-            const top = Math.max(r.top, ...above.map((el) => el.getBoundingClientRect().bottom))
-            return { dx: Math.abs((t.left + t.right) / 2 - (inner.left + inner.right) / 2), dy: Math.abs((t.top + t.bottom) / 2 - (top + inner.bottom) / 2) }
-          })
+          // Each empty state's text against its room, per axis. A table's lone full-width state cell counts too, so an empty table
+          // that draws no empty state is measured, not skipped.
+          const emptyCenters = [...box.querySelectorAll("[data-slot=empty], tbody > tr:only-child > td[colspan]")].filter(visible).map((empty) => emptyCentre(empty, box))
           // How far each table's opaque wrapper (inside the card) runs past the table's own bottom.
           const tableGaps = [...body.querySelectorAll("table")].filter(visible).map((table) => {
             const t = table.getBoundingClientRect()
