@@ -8636,7 +8636,6 @@ async fn redteam_control_a_scan_without_a_hold_matches_new_sessions() {
 /// An Interrupted job whose source never returns holds its receiver for
 /// good: it can't be dismissed, and nothing else releases the hold.
 #[tokio::test]
-#[ignore = "F2, follow-up astro_plan-tb94w: Dismiss refuses an interrupted import (owner's rule 2026-11-02); release needs an explicit abandon operation"]
 async fn redteam_an_interrupted_job_whose_source_is_gone_can_release_its_holds() {
     let fixture = Fixture::new().await;
     let library = &fixture.library;
@@ -8647,7 +8646,19 @@ async fn redteam_an_interrupted_job_whose_source_is_gone_can_release_its_holds()
     let again = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
     assert_eq!(again.state, ImportState::Interrupted, "premise: Retry can't finish it");
     let dismissed = library.import_dismiss(started.id).await;
-    assert!(dismissed.is_ok(), "the user can give the job up: {dismissed:?}");
+    assert!(dismissed.is_err(), "Dismiss still refuses an interrupted import");
+    let blocked = {
+        let (_, calibration) = session_flat(&fixture).await;
+        let at = [(session_id, calibration.generation)];
+        library.catalog().decline_calibration(&at, InputKind::Dark).await
+    };
+    assert!(blocked.is_err(), "premise: the interrupted job still holds the session");
+    let abandoned = library.import_abandon(started.id).await;
+    assert!(abandoned.is_ok(), "the user can give the job up: {abandoned:?}");
+    let settled = library.import_operation(started.id).await.unwrap();
+    assert_eq!(settled.state, ImportState::Settled, "abandon settles the job");
+    let again = library.import_abandon(started.id).await;
+    assert!(again.is_err(), "a settled import can't be abandoned: {again:?}");
     let (_, calibration) = session_flat(&fixture).await;
     let at = [(session_id, calibration.generation)];
     let declined = library.catalog().decline_calibration(&at, InputKind::Dark).await;

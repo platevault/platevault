@@ -1934,6 +1934,16 @@ export const commands = {
 	 */
 	importDismiss: (id: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("import_dismiss", { id })),
 	/**
+	 *  Give up an interrupted import whose source never returns: it settles,
+	 *  its items without an outcome end Interrupted, and its library sessions are
+	 *  released. Retry resumes it instead.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown import; `InvalidInput` unless the import is
+	 *  interrupted, or while another call runs it.
+	 */
+	importAbandon: (id: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("import_abandon", { id })),
+	/**
 	 *  Merge the sessions holding `seqs` (an item of each) into one before the
 	 *  import starts; only sessions that differ in framing alone merge.
 	 * 

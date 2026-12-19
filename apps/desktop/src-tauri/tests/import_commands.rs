@@ -111,6 +111,7 @@ impl Shell {
                 desktop_shell::commands::import::import_choose_camera,
                 desktop_shell::commands::import::import_list,
                 desktop_shell::commands::import::import_dismiss,
+                desktop_shell::commands::import::import_abandon,
             ])
             .build(mock_context(noop_assets()))
             .expect("build mock app");
@@ -359,6 +360,8 @@ fn import_dismiss_takes_a_failed_import_off_the_list_over_ipc() {
     tauri::async_runtime::block_on(library.start_import(id, revision, ImportMode::Copy))
         .expect("start the import");
     shell.refuses("import_dismiss", &json!({ "id": id }), LibraryErrorCode::InvalidInput, id);
+    // Abandon is for an interrupted import only: a running one is refused too.
+    shell.refuses("import_abandon", &json!({ "id": id }), LibraryErrorCode::InvalidInput, id);
     let unknown = Uuid::new_v4();
     shell.refuses("import_dismiss", &json!({ "id": unknown }), LibraryErrorCode::NotFound, unknown);
 
