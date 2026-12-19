@@ -36,9 +36,13 @@
 //!      `r` its shorter half-side, at every rotation. The two disks, `d` apart,
 //!      overlap by the lens area `lens(r₁, r₂, d)`, so the rectangles overlap
 //!      by at least that, whatever the rotations.
-//!    - *Known relative rotation.* With ROTATANG on both sides the fields are
-//!      `θ` apart (a sign flip between rotator and sky leaves the area equal,
-//!      since a rectangle is mirror-symmetric). Let `I = A ∩ B` with both
+//!    - *Known relative rotation.* With ROTATANG on both sides each field's
+//!      position angle is its rotator angle plus one unknown offset, of
+//!      either sign (the rig's parity is not recorded). North itself turns
+//!      by `γ` between the two centres (parallel transport,
+//!      `transport_position_angle`; large near a pole), so the fields are
+//!      `θ = γ ± Δrot` apart; the bound takes the smaller of the two. Let
+//!      `I = A ∩ B` with both
 //!      centred on one point, its area measured exactly. With `B` moved by
 //!      any `v`, `|v| = d`: `I ⊆ A` and `I + v ⊆ B + v`, so
 //!      `I ∩ (I + v) ⊆ A ∩ (B + v)`. `I` is convex; every line parallel to
@@ -51,8 +55,9 @@
 //!
 //! shortcut: the bound treats the second field as a rectangle in the first
 //! field's gnomonic plane; its true projection there differs at second order
-//! in the separation (about 1e-6 relative at the 5′ centre limit). Carry a
-//! margin for it if the centre limit ever reaches degrees.
+//! in the separation (about 1e-6 relative at the default 5′ centre limit,
+//! growing with its square). Carry a margin for it if wide centre limits
+//! become common.
 
 use target_match::compare_footprints;
 use target_match::skymath as sky;
@@ -101,7 +106,7 @@ pub fn coverage_certified(
     };
     let separation = sky::separation(left, right).degrees().to_radians();
     if separation >= std::f64::consts::FRAC_PI_2 {
-        return Coverage::Rejected;
+        return Coverage::Unknown;
     }
     let d = separation.tan();
     if d >= first.circumradius() + second.circumradius() {
@@ -129,8 +134,17 @@ pub fn coverage_certified(
         };
     }
     let mut bound = lens(first.inradius(), second.inradius(), d);
-    if let (Some(left), Some(right)) = (a.framing.rotator_deg, b.framing.rotator_deg) {
-        let concentric = concentric_overlap(first, second, (left - right).to_radians());
+    if let (Some(left_rotator), Some(right_rotator), Some(convergence)) = (
+        a.framing.rotator_deg,
+        b.framing.rotator_deg,
+        sky::transport_position_angle(left, right, sky::Angle::from_degrees(0.0)),
+    ) {
+        // Either sign of rotator against sky, turned by the convergence of
+        // north between the two centres.
+        let (difference, convergence) =
+            ((left_rotator - right_rotator).to_radians(), convergence.degrees().to_radians());
+        let concentric = concentric_overlap(first, second, convergence + difference)
+            .min(concentric_overlap(first, second, convergence - difference));
         let diameter = 2.0 * first.circumradius().min(second.circumradius());
         bound = bound.max(concentric - d * diameter);
     }

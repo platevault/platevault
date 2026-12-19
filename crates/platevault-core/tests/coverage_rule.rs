@@ -133,6 +133,28 @@ fn without_a_sky_angle_the_bound_certifies_only_what_every_orientation_covers() 
     );
 }
 
+/// Break-it r3: near the pole north turns between two close centres, so one
+/// ROTATANG is not one orientation: 3° × 2° fields 4.24′ apart at Dec 89.95°
+/// and RA 0° / 90° cover only about 67 % of each other.
+#[test]
+fn near_the_pole_one_rotatang_is_not_one_orientation() {
+    let rig = Some(FieldOfView { width_deg: 3.0, height_deg: 2.0 });
+    let at = |ra_deg: f64| FramingEvidence {
+        ra_deg,
+        dec_deg: 89.95,
+        rotator_deg: Some(0.0),
+        sky_angle_deg: None,
+        field: None,
+    };
+    let (first, second) = (at(0.0), at(90.0));
+    let verdict = coverage_certified(
+        CoverageSide { framing: &first, rig_field: rig },
+        CoverageSide { framing: &second, rig_field: rig },
+        90.0,
+    );
+    assert_eq!(verdict, Coverage::Unknown);
+}
+
 fn to_place(index: usize, framing: FramingEvidence, field: Option<FieldOfView>) -> SessionToPlace {
     SessionToPlace {
         session_id: Uuid::from_u128(index as u128 + 1),
