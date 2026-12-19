@@ -44,6 +44,7 @@ import { inputsQuery, invalidateProjectReads, isLocked, missingInputs, type Proj
 import { GoalsDialog } from "./goals-dialog"
 import { type FrameChoice, HeldCaptures, overrides, type SetFrameChoices, trashedCaptureKeys } from "./held-captures"
 import { HeldStatusCell } from "./held-status-cell"
+import { usePendingSection } from "./pending-panel"
 import { SessionPicker } from "./session-picker"
 import type { PickerAdd } from "./session-picker"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
@@ -94,6 +95,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
     // One subject is unambiguous without the record.
     return header.subjects.length === 1 ? header.subjects[0]! : m.project_unknown_subject()
   }
+  const pendingSection = usePendingSection(header)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const writes = useWrites(header.id, desired?.revision ?? 0)
   const details = useQueries({ queries: members.map((s) => libraryQuery("librarySession", s.sessionId)) })
@@ -134,6 +136,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
     goalsSection(ctx, progress.data?.goals ?? [], subjectName, progressNotes, Boolean(progress.error)),
     groupsSection(ctx, inputs),
     heldSection(ctx),
+    pendingSection,
     suggestionsSection(ctx, inputs.suggestions, subjectName),
     subjectsSection(ctx),
   ]

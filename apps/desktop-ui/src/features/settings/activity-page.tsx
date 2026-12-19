@@ -15,13 +15,14 @@
  * from has settled with success, a refresh included (J13 S5, S6, S10, S11).
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useSearch } from "@tanstack/react-router"
+import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useRefreshOnEvent } from "@/api/events"
 import { type ActivityOperation, type AdoptionOperation_Serialize, library, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type NativePathWire, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
 import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column, StepLink } from "@/components/app/contracts"
+import { ActionButton } from "@/components/app/actions"
 import { DateText } from "@/components/app/data"
 import { DateField } from "@/components/app/fields"
 import { useFollowLink } from "@/components/app/links"
@@ -52,6 +53,8 @@ interface Entry {
   finishedAt: string | null
   /** A scan a restart stopped: Retry rescans its stopped scope, which holds every incomplete one (FR-039). */
   retry?: { locationId: string; scope: NativePathWire }
+  /** The Project an Activity store row or archive names as its subject, for `?project=`. */
+  project?: string
   /** Where the operation's subject opens (J13 S3, FR-026); absent when the record names none. */
   open?: StepLink
 }
@@ -68,9 +71,11 @@ function archiveEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
       const count = (outcome: string) => op.itemOutcomes.filter((i) => i.outcome === outcome).length
       const detail = op.itemOutcomes.length === 0 ? undefined : m.activity_item_counts({ done: formatCount(count("succeeded")), failed: formatCount(count("failed")), skipped: formatCount(count("skipped")) })
       const what = op.kind === "transfer" ? m.activity_transfer() : m.op_archive_title({ name: op.subject?.label ?? "–" })
-      return { id: `${op.kind}:${op.id}`, what, outcome: op.status, startedAt: op.startedAt, finishedAt: op.settledAt, detail, open: op.subject?.kind === "project" && op.subject.id ? { to: "/projects/$projectId", params: { projectId: op.subject.id } } : undefined }
+      return { id: `${op.kind}:${op.id}`, what, outcome: op.status, startedAt: op.startedAt, finishedAt: op.settledAt, detail, project: projectOf(op), open: op.subject?.kind === "project" && op.subject.id ? { to: "/projects/$projectId", params: { projectId: op.subject.id } } : undefined }
     })
 }
+
+const projectOf = (op: ActivityOperation) => (op.subject?.kind === "project" ? (op.subject.id ?? undefined) : undefined)
 
 /** Confirmed regroups: the frames a correction moved and the sessions it replaced (LIB-FR-12). */
 function regroupEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
@@ -83,6 +88,23 @@ function regroupEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
       const detail = moves.length === 0 ? summary : moves.map((move) => m.activity_regroup_move({ from: move.from, to: move.to, count: formatCount(move.assets.length), frames: move.assets.join(", ") })).join("; ")
       return { id: `regroup:${op.id}`, what: m.activity_regroup(), outcome: op.status, startedAt: op.startedAt, finishedAt: op.settledAt, detail }
     })
+}
+
+/** The kept-View links an archive repointed for one Project (STO-FR-06). */
+function repointEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
+  return feed
+    .filter((op) => op.kind === "view_repoint")
+    .map((op) => ({
+      id: `view_repoint:${op.id}`,
+      what: m.archive_repointed_title({ name: op.subject?.label ?? "–" }),
+      outcome: op.status,
+      detail: op.itemOutcomes.length === 0 ? undefined : m.archive_repointed_detail({ count: op.itemOutcomes.length, n: formatCount(op.itemOutcomes.length) }),
+      entity: op.subject ? m.settings_joined({ first: named(SUBJECT_KIND, m, op.subject.kind), second: op.subject.id ?? "–" }) : undefined,
+      project: projectOf(op),
+      startedAt: op.startedAt,
+      finishedAt: op.settledAt,
+      open: op.subject?.kind === "project" && op.subject.id ? { to: "/projects/$projectId" as const, params: { projectId: op.subject.id } } : undefined,
+    }))
 }
 
 const REMINDER_STATE: Record<ReminderDelivery_Serialize["state"], (m: Messages) => string> = {
@@ -135,6 +157,7 @@ function recordEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
       detail: op.change ? m.activity_change({ before: op.change.before, after: op.change.after }) : op.reasons.map((reason) => libraryCodeMessage(m, reason) ?? reason).join("; ") || undefined,
       entity: op.subject ? m.settings_joined({ first: named(SUBJECT_KIND, m, op.subject.kind), second: op.subject.id ?? "–" }) : undefined,
       actor: op.actor ? ACTOR[op.actor](m) : undefined,
+      project: projectOf(op),
       startedAt: op.startedAt,
       finishedAt: op.settledAt,
     }))
@@ -154,6 +177,7 @@ export function activityEntries(
     ...archiveEntries(m, feed),
     ...regroupEntries(m, feed),
     ...recordEntries(m, feed),
+    ...repointEntries(m, feed),
     ...reminderEntries(m, deliveries),
     ...scans.map((s): Entry => {
       const what = m.op_index_title_one({ name: names.get(s.locationId) ?? "–" })
@@ -219,7 +243,13 @@ export function ActivityPage() {
   const runs = useQuery(measurementRunsQuery())
   const adoptions = useQuery(adoptionsQuery())
   const locations = useQuery(locationsQuery())
-  const feed = useQuery(activityFeedQuery())
+  // `?running=1` (Home's "All N jobs"): the jobs Home counts, every kind, none finished.
+  const search = useSearch({ strict: false }) as { running?: unknown; project?: unknown }
+  const navigate = useNavigate()
+  const runningOnly = String(search.running) === "1"
+  // `?project=` (a Project's History): only the rows that name that Project as their subject. The library filters before it pages.
+  const projectId = typeof search.project === "string" && search.project !== "" ? search.project : null
+  const feed = useQuery(activityFeedQuery(projectId))
   // Poll only the running rows; the feed is read again when that set changes, so a run that just ended shows its outcome.
   const running = useQuery(runningActivityQuery())
   const client = useQueryClient()
@@ -228,7 +258,7 @@ export function ActivityPage() {
   useEffect(() => {
     if (seen.current === runningIds) return
     seen.current = runningIds
-    void client.invalidateQueries({ queryKey: activityFeedQuery().queryKey })
+    void client.invalidateQueries({ queryKey: libraryKey("activityListOperations") })
   }, [client, runningIds])
   const reminders = useQuery(reminderStatusQuery())
   const retry = (e: Entry): Action | null => {
@@ -246,8 +276,6 @@ export function ActivityPage() {
   }
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListOperations"))
   useRefreshOnEvent(MEASUREMENT_PROGRESS_EVENT, libraryKey("pixListMeasurementRuns"))
-  // `?running=1` (Home's "All N jobs"): the jobs Home counts, every kind, none finished.
-  const runningOnly = String((useSearch({ strict: false }) as { running?: unknown }).running) === "1"
   const dashboard = useQuery({ ...dashboardQuery(), enabled: runningOnly })
   const reads = runningOnly ? [dashboard] : [scans, runs, adoptions, locations, feed, running, reminders]
   const failed = reads.find((read) => read.isError)
@@ -255,11 +283,12 @@ export function ActivityPage() {
   // a refresh still in flight could still fail, and the CSV would mix fresh rows with stale ones. The running poll adds no rows.
   const complete = (runningOnly ? [dashboard] : [scans, runs, adoptions, locations, feed, reminders]).every((read) => read.isSuccess && !read.isFetching)
   const names = new Map((locations.data ?? []).map((l) => [l.location.id, l.location.name]))
-  const rows: Entry[] = runningOnly
+  const all: Entry[] = runningOnly
     ? (dashboard.data?.runningWork ?? []).filter((w) => w.kind !== "import").map((w) => ({ id: jobId(w), what: workTitle(m, w), outcome: "running" as const, startedAt: ("startedAt" in w ? w.startedAt : null) ?? null, finishedAt: null }))
     : scans.data && runs.data && adoptions.data ? activityEntries(m, scans.data, runs.data, adoptions.data, names, feed.data, reminders.data?.deliveries) : []
+  const rows = projectId ? all.filter((e) => e.project === projectId) : all
   // A read that came back full holds only its newest rows: the list says so rather than passing them off as the whole history.
-  const full = !runningOnly && [scans.data, runs.data, adoptions.data, feed.data, reminders.data?.deliveries].some((list) => (list?.length ?? 0) >= ACTIVITY_PAGE)
+  const full = !runningOnly && (projectId ? [feed.data] : [scans.data, runs.data, adoptions.data, feed.data, reminders.data?.deliveries]).some((list) => (list?.length ?? 0) >= ACTIVITY_PAGE)
   const [query, setQuery] = useState("")
   const [from, setFrom] = useState("")
   const [to, setTo] = useState("")
@@ -277,6 +306,7 @@ export function ActivityPage() {
       notice={full ? { tone: "info", title: m.settings_gap_refusals_paged({ n: formatCount(ACTIVITY_PAGE) }) } : undefined}
       context={
         <>
+          {projectId && <ActionButton action={{ id: "clear-project", label: m.targets_clear_project(), run: () => void navigate({ to: "/activity", search: {} }) }} />}
           <DateField label={m.activity_range_from()} value={from} onChange={(value) => { setFrom(value); setPage(0) }} />
           <DateField label={m.activity_range_to()} value={to} onChange={(value) => { setTo(value); setPage(0) }} />
         </>
