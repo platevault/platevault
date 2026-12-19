@@ -1,7 +1,6 @@
 {
   "required_status_checks": {
     "strict": false,
-    "contexts": [],
     "checks": [
       { "context": "Detect changes (CI)", "app_id": 15368 },
       { "context": "Unit + integration (L1+L2) — ubuntu-latest", "app_id": 15368 },
@@ -11,8 +10,5 @@
       { "context": "Release Gate", "app_id": 15368 },
       { "context": "license/cla", "app_id": 128106 }
     ]
-  },
-  "enforce_admins": false,
-  "required_pull_request_reviews": null,
-  "restrictions": null
+  }
 }
