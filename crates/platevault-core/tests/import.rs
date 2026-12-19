@@ -5270,7 +5270,7 @@ struct Outcome {
 
 #[cfg(unix)]
 async fn outcome(library: &Library, import: Uuid, f1: Uuid) -> Outcome {
-    use platevault_core::import::{AnswerAction, AnswerState};
+    use platevault_core::import::AnswerState;
     let shown = library.import_operation(import).await.unwrap();
     let reasons = shown.items.iter().map(|item| item.reason.as_ref().map(|r| r.code)).collect();
     let answers = library
@@ -5284,14 +5284,10 @@ async fn outcome(library: &Library, import: Uuid, f1: Uuid) -> Outcome {
                 .iter()
                 .map(|session| match session.state {
                     AnswerState::Applied => "applied".to_owned(),
-                    AnswerState::InPlace => "in place".to_owned(),
                     AnswerState::Superseded => "superseded".to_owned(),
                     AnswerState::Waiting => "waiting".to_owned(),
-                    AnswerState::Deferred => "deferred".to_owned(),
                     AnswerState::Refused => "refused".to_owned(),
-                    AnswerState::Due(AnswerAction::Confirm { kind }) => format!("confirm {kind:?}"),
-                    AnswerState::Due(AnswerAction::Decline { kind }) => format!("decline {kind:?}"),
-                    AnswerState::Due(AnswerAction::Repin { kind, .. }) => format!("repin {kind:?}"),
+                    AnswerState::Due => format!("due {:?}", session.kind),
                 })
                 .collect();
             (status.seq, status.waiting, states)
@@ -5437,25 +5433,25 @@ async fn every_recovery_fault_ends_as_no_fault(library: bool) {
 #[cfg(unix)]
 #[tokio::test]
 async fn every_run_fault_keeps_an_accepted_library_flat() {
-    every_run_fault_ends_as_no_fault(true).await;
+    Box::pin(every_run_fault_ends_as_no_fault(true)).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn every_run_fault_keeps_an_accepted_imported_flat() {
-    every_run_fault_ends_as_no_fault(false).await;
+    Box::pin(every_run_fault_ends_as_no_fault(false)).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn every_recovery_fault_keeps_an_accepted_library_flat() {
-    every_recovery_fault_ends_as_no_fault(true).await;
+    Box::pin(every_recovery_fault_ends_as_no_fault(true)).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn every_recovery_fault_keeps_an_accepted_imported_flat() {
-    every_recovery_fault_ends_as_no_fault(false).await;
+    Box::pin(every_recovery_fault_ends_as_no_fault(false)).await;
 }
 
 /// An answer the catalog cannot write is refused with its error; the
@@ -5804,9 +5800,9 @@ async fn two_started_imports_answering_one_session(newer_first: bool) -> PinStat
 #[cfg(unix)]
 #[tokio::test]
 async fn the_order_two_started_imports_run_in_changes_nothing() {
-    let older_first = two_started_imports_answering_one_session(false).await;
+    let older_first = Box::pin(two_started_imports_answering_one_session(false)).await;
     assert_eq!(older_first, PinState::Unresolved, "Later, the latest answer, decides");
-    assert_eq!(two_started_imports_answering_one_session(true).await, older_first);
+    assert_eq!(Box::pin(two_started_imports_answering_one_session(true)).await, older_first);
 }
 
 /// r11 review finding 3: a calibration write the catalog keeps refusing is
@@ -5869,4 +5865,489 @@ async fn a_refused_answer_shows_on_it_and_its_retry_applies_it() {
     );
     let statuses = fixture.library.import_answer_statuses(import).await.unwrap();
     assert!(statuses.iter().all(|status| !status.outstanding()));
+}
+
+/// The refusal row shows a Retry: only on the answer still the target.
+#[cfg(unix)]
+fn offers_retry(refusal: &ImportAnswerRefusal) -> bool {
+    refusal.retry
+}
+
+// ── #2407 r13: one convergence rule. Every schedule ends at the target ──
+
+/// The answers a schedule pairs, older first.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum Pair {
+    NoLater,
+    NoAccept,
+    LaterAccept,
+}
+
+#[cfg(unix)]
+impl Pair {
+    const fn choices(self) -> [ImportCalibrationChoice; 2] {
+        match self {
+            Self::NoLater => [ImportCalibrationChoice::No, ImportCalibrationChoice::Later],
+            Self::NoAccept => [ImportCalibrationChoice::No, ImportCalibrationChoice::Accept],
+            Self::LaterAccept => [ImportCalibrationChoice::Later, ImportCalibrationChoice::Accept],
+        }
+    }
+}
+
+/// One step of a schedule. The catalog refuses every decision written to a
+/// session's kind (a pin or a No) until `Lift`.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    StartA,
+    StartB,
+    RunA,
+    RunB,
+    Lift,
+    Retry,
+}
+
+/// Every order of the six steps in which each import starts before it runs.
+#[cfg(unix)]
+fn schedules() -> Vec<Vec<Step>> {
+    fn extend(prefix: &mut Vec<Step>, left: &mut Vec<Step>, out: &mut Vec<Vec<Step>>) {
+        if left.is_empty() {
+            out.push(prefix.clone());
+            return;
+        }
+        for at in 0..left.len() {
+            let step = left[at];
+            let blocked = (step == Step::RunA && !prefix.contains(&Step::StartA))
+                || (step == Step::RunB && !prefix.contains(&Step::StartB));
+            if blocked {
+                continue;
+            }
+            left.remove(at);
+            prefix.push(step);
+            extend(prefix, left, out);
+            prefix.pop();
+            left.insert(at, step);
+        }
+    }
+    let mut out = Vec::new();
+    let mut left =
+        vec![Step::StartA, Step::StartB, Step::RunA, Step::RunB, Step::Lift, Step::Retry];
+    extend(&mut Vec::new(), &mut left, &mut out);
+    out
+}
+
+/// What a calibration answer, as the target, leaves the flat at, with
+/// library flat F1 suggested to the session.
+#[cfg(unix)]
+fn implied(choice: ImportCalibrationChoice, flat: &PinState) -> bool {
+    match choice {
+        ImportCalibrationChoice::No => {
+            matches!(flat, PinState::Declined { origin: DeclineOrigin::User })
+        }
+        ImportCalibrationChoice::Later => matches!(flat, PinState::Suggested { .. }),
+        ImportCalibrationChoice::Accept => matches!(
+            flat,
+            PinState::Pinned { origin: PinOrigin::Confirmed | PinOrigin::Reassigned, .. }
+        ),
+    }
+}
+
+/// Refuse every decision on a session's kind: a pin or a No.
+#[cfg(unix)]
+async fn refuse_decisions(catalog: &Path) -> sqlx::SqlitePool {
+    let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", catalog.display())).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TRIGGER refuse_decided_insert BEFORE INSERT ON session_calibration_kinds \
+         WHEN NEW.state IN ('pinned', 'declined') BEGIN SELECT RAISE(ABORT, 'refused'); END; \
+         CREATE TRIGGER refuse_decided_update BEFORE UPDATE ON session_calibration_kinds \
+         WHEN NEW.state IN ('pinned', 'declined') BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .execute(&raw)
+    .await
+    .unwrap();
+    raw
+}
+
+#[cfg(unix)]
+async fn lift_refusal(raw: &sqlx::SqlitePool) {
+    sqlx::raw_sql("DROP TRIGGER refuse_decided_insert; DROP TRIGGER refuse_decided_update;")
+        .execute(raw)
+        .await
+        .unwrap();
+}
+
+/// Retry each refusal shown with a Retry, on either import.
+#[cfg(unix)]
+async fn retry_shown(library: &Library, imports: &[Uuid]) {
+    for import in imports {
+        let shown = library.import_operation(*import).await.unwrap();
+        let seqs: BTreeSet<u64> = shown
+            .items
+            .iter()
+            .flat_map(|item| &item.answer_refusals)
+            .filter(|refusal| offers_retry(refusal))
+            .map(|refusal| refusal.answer_seq)
+            .collect();
+        for seq in seqs {
+            library.retry_import_answer(*import, seq).await.unwrap();
+        }
+    }
+}
+
+/// Library flat F1, then A's and B's previews each with one light of one
+/// night, answered in that order (A the older seq), neither started. Also
+/// returns F1 as an input.
+#[cfg(unix)]
+async fn answer_both(pair: Pair) -> (Fixture, Vec<ImportOperation>, Option<InputRef>) {
+    let fixture = Fixture::new().await;
+    flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+    index_captures(&fixture).await;
+    let library = Arc::clone(&fixture.library);
+    let mut answered = Vec::new();
+    let mut f1 = None;
+    for (name, start, choice) in [
+        ("a", "2026-04-12T22:00:00", pair.choices()[0]),
+        ("b", "2026-04-12T22:10:00", pair.choices()[1]),
+    ] {
+        let card = fixture.temp.path().join("share").join(name);
+        light(&card.join(format!("ha_{name}.fits")), Some("NGC7000"), "Ha", start);
+        let preview = preview_of(&fixture, &card).await;
+        let session = &preview.sessions[0];
+        let shown = suggested_flat(session);
+        if let Some(id) = shown.input_id {
+            f1 = library.catalog().current_input(id).await.unwrap();
+        }
+        let shown = (choice == ImportCalibrationChoice::Accept).then_some(shown);
+        let answer = library
+            .choose_import_calibration(
+                preview.id,
+                preview.revision,
+                session.items[0],
+                InputKind::Flat,
+                Some(choice),
+                shown.as_ref(),
+            )
+            .await
+            .unwrap();
+        answered.push(answer);
+    }
+    (fixture, answered, f1)
+}
+
+/// Start or run A or B; any other step is the caller's.
+#[cfg(unix)]
+async fn take_step(
+    fixture: &Fixture,
+    answered: &[ImportOperation],
+    ids: &mut [Uuid; 2],
+    step: Step,
+) -> Result<(), String> {
+    let library = &fixture.library;
+    match step {
+        Step::StartA | Step::StartB => {
+            let at = usize::from(step == Step::StartB);
+            let preview = &answered[at];
+            let started =
+                library.start_import(preview.id, preview.revision, ImportMode::Copy).await;
+            ids[at] = started.map_err(|error| format!("{step:?}: {error}"))?.id;
+        }
+        Step::RunA | Step::RunB => {
+            let at = usize::from(step == Step::RunB);
+            let ran = library.run_import(ids[at], as_dyn(&fixture.trash())).await;
+            let state = ran.map_err(|error| format!("{step:?}: {error}"))?.state;
+            if state != ImportState::Settled {
+                return Err(format!("{step:?} left the import {state:?}"));
+            }
+        }
+        Step::Lift | Step::Retry => {}
+    }
+    Ok(())
+}
+
+/// Two imports each bring one light of one night, so both form one
+/// session; library flat F1 is suggested to it. A answers first (the older
+/// seq), B second, both before either starts. Runs `schedule`, then checks
+/// the flat against B's answer, the target: at its end (unless B's write is
+/// still refused) and once a closing lift and Retry are done.
+#[cfg(unix)]
+async fn run_schedule(pair: Pair, schedule: Vec<Step>) -> Result<(), String> {
+    let (fixture, answered, _) = Box::pin(answer_both(pair)).await;
+    let library = Arc::clone(&fixture.library);
+    let catalog = fixture.temp.path().join("catalog.sqlite");
+    let raw = refuse_decisions(&catalog).await;
+    let mut lifted = false;
+    let mut ids = [answered[0].id, answered[1].id];
+    for step in &schedule {
+        match step {
+            Step::Lift => {
+                lift_refusal(&raw).await;
+                lifted = true;
+            }
+            Step::Retry => retry_shown(&library, &ids).await,
+            _ => Box::pin(take_step(&fixture, &answered, &mut ids, *step)).await?,
+        }
+    }
+    let sessions = light_sessions(&fixture).await;
+    if sessions.len() != 1 || sessions[0].asset_ids.len() != 2 {
+        return Err(format!("the premise: one session of both lights: {}", sessions.len()));
+    }
+    let target = pair.choices()[1];
+    let flat_now = light_flat(&library).await;
+    let shown = library.import_operation(ids[1]).await.unwrap();
+    let held = shown.items.iter().flat_map(|item| &item.answer_refusals).any(offers_retry);
+    if !held && !implied(target, &flat_now) {
+        return Err(format!("{target:?} is the target, the flat reads {flat_now:?}"));
+    }
+    // A Later leaves the kind as it was, so only a No or an Accept older
+    // than the refused target can be seen to decide in its place.
+    let older = pair.choices()[0];
+    let decides = older != ImportCalibrationChoice::Later;
+    if held && decides && implied(older, &flat_now) && !implied(target, &flat_now) {
+        return Err(format!("the older answer decided while the target is refused: {flat_now:?}"));
+    }
+    if !lifted {
+        lift_refusal(&raw).await;
+    }
+    raw.close().await;
+    retry_shown(&library, &ids).await;
+    let flat_now = light_flat(&library).await;
+    if !implied(target, &flat_now) {
+        return Err(format!("closed: {target:?} is the target, the flat reads {flat_now:?}"));
+    }
+    // Only the target's refusal can ever be retried.
+    for import in &ids[..1] {
+        let shown = library.import_operation(*import).await.unwrap();
+        if shown.items.iter().flat_map(|item| &item.answer_refusals).any(offers_retry) {
+            return Err("the older answer offers a Retry".to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// #2407 r13 proof: every order of start A, start B, run A, run B, lift the
+/// refusal and Retry, for (No, Later), (No, Accept) and (Later, Accept),
+/// ends at the newer answer, the target.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn every_schedule_of_two_answers_ends_at_the_newer_one() {
+    let mut runs = tokio::task::JoinSet::new();
+    let gate = Arc::new(tokio::sync::Semaphore::new(8));
+    let mut count = 0;
+    for pair in [Pair::NoLater, Pair::NoAccept, Pair::LaterAccept] {
+        for schedule in schedules() {
+            count += 1;
+            let gate = Arc::clone(&gate);
+            runs.spawn(async move {
+                let _permit = gate.acquire_owned().await.unwrap();
+                let shown = format!("{pair:?} {schedule:?}");
+                (shown, Box::pin(run_schedule(pair, schedule)).await)
+            });
+        }
+    }
+    assert_eq!(count, 3 * 180, "every schedule of the six steps");
+    let mut failed = Vec::new();
+    while let Some(done) = runs.join_next().await {
+        let (shown, result) = done.unwrap();
+        if let Err(why) = result {
+            failed.push(format!("{shown}: {why}"));
+        }
+    }
+    failed.sort();
+    assert!(failed.is_empty(), "{} of {count} schedules:\n{}", failed.len(), failed.join("\n"));
+}
+
+// ── Astra's r12 probes (review-2407-r12.md), as schedules ──
+
+/// r12 finding 1: an older No never overrides a newer refused Accept.
+#[cfg(unix)]
+#[tokio::test]
+async fn astra_r12_an_older_no_never_overrides_a_newer_refused_accept() {
+    use Step::{Lift, Retry, RunA, RunB, StartA, StartB};
+    let ran = Box::pin(run_schedule(Pair::NoAccept, vec![StartA, StartB, RunB, RunA, Lift, Retry]));
+    ran.await.unwrap();
+}
+
+/// r12 finding 2: once both finish, the later answer decides, whenever
+/// either import started.
+#[cfg(unix)]
+#[tokio::test]
+async fn astra_r12_start_timing_never_decides_no_versus_later() {
+    use Step::{Lift, Retry, RunA, RunB, StartA, StartB};
+    for schedule in [
+        vec![Lift, StartA, StartB, RunA, RunB, Retry],
+        vec![Lift, StartA, RunA, StartB, RunB, Retry],
+    ] {
+        Box::pin(run_schedule(Pair::NoLater, schedule)).await.unwrap();
+    }
+}
+
+/// r12 finding 3: a refusal a later answer outranks offers no Retry.
+#[cfg(unix)]
+#[tokio::test]
+async fn astra_r12_an_outranked_refusal_offers_no_retry() {
+    use Step::{Lift, Retry, RunA, RunB, StartA, StartB};
+    let ran = Box::pin(run_schedule(Pair::NoLater, vec![StartA, RunA, StartB, RunB, Lift, Retry]));
+    ran.await.unwrap();
+}
+
+// ── #2407 r13: a user's decision is in the one sequence space ──
+
+/// The decision the user makes on the flat in a decided schedule, and what
+/// the flat reads once it is the target.
+#[cfg(unix)]
+async fn user_decides(library: &Library, pair: Pair, f1: Option<InputRef>) -> Result<(), String> {
+    let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+    let session = sessions.first().ok_or("a light session")?.session.id;
+    let status =
+        library.catalog().session_calibration(session, InventoryProbe::default()).await.unwrap();
+    let generation = status.calibration.generation;
+    let done = match (pair, f1) {
+        (Pair::NoLater, Some(input)) => library
+            .reassign_calibration(session, InputKind::Flat, input, generation, None)
+            .await
+            .map(drop),
+        _ => library
+            .catalog()
+            .decline_calibration(&[(session, generation)], InputKind::Flat)
+            .await
+            .map(drop),
+    };
+    done.map_err(|error| format!("Decide: {error}"))
+}
+
+#[cfg(unix)]
+fn user_implied(pair: Pair, flat: &PinState) -> bool {
+    match pair {
+        Pair::NoLater => matches!(flat, PinState::Pinned { origin: PinOrigin::Reassigned, .. }),
+        Pair::NoAccept | Pair::LaterAccept => {
+            matches!(flat, PinState::Declined { origin: DeclineOrigin::User })
+        }
+    }
+}
+
+/// Two answered imports and the user's own decision on the session, made
+/// once either import has run: the decision is the newest entry, so every
+/// order of the steps ends at it.
+#[cfg(unix)]
+async fn run_decided(pair: Pair, schedule: Vec<Step>) -> Result<(), String> {
+    let (fixture, answered, f1) = Box::pin(answer_both(pair)).await;
+    let library = Arc::clone(&fixture.library);
+    let mut ids = [answered[0].id, answered[1].id];
+    for step in &schedule {
+        match step {
+            // `Retry` stands for the user's decision here.
+            Step::Retry => user_decides(&library, pair, f1).await?,
+            _ => Box::pin(take_step(&fixture, &answered, &mut ids, *step)).await?,
+        }
+    }
+    let flat_now = light_flat(&library).await;
+    if !user_implied(pair, &flat_now) {
+        return Err(format!("the user's decision is the target, the flat reads {flat_now:?}"));
+    }
+    Ok(())
+}
+
+/// #2407 r13 proof, rule 2: a user's decision newer than both answers ends
+/// every order of start A, start B, run A, run B and the decision (made once
+/// a run has formed the session), for each pair of answers.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_newer_user_decision_ends_every_schedule() {
+    let orders: Vec<Vec<Step>> = schedules()
+        .into_iter()
+        .filter(|order| order[0] == Step::Lift)
+        .map(|order| order.into_iter().filter(|step| *step != Step::Lift).collect::<Vec<_>>())
+        .filter(|order| {
+            let decided = order.iter().position(|step| *step == Step::Retry).unwrap();
+            order[..decided].iter().any(|step| matches!(step, Step::RunA | Step::RunB))
+        })
+        .collect();
+    let mut runs = tokio::task::JoinSet::new();
+    // Each run holds a catalog and its files open: a few at a time.
+    let gate = Arc::new(tokio::sync::Semaphore::new(4));
+    let mut count = 0;
+    for pair in [Pair::NoLater, Pair::NoAccept, Pair::LaterAccept] {
+        for order in &orders {
+            count += 1;
+            let order = order.clone();
+            let gate = Arc::clone(&gate);
+            runs.spawn(async move {
+                let _permit = gate.acquire_owned().await.unwrap();
+                let shown = format!("{pair:?} {order:?}");
+                (shown, Box::pin(run_decided(pair, order)).await)
+            });
+        }
+    }
+    let mut failed = Vec::new();
+    while let Some(done) = runs.join_next().await {
+        let (shown, result) = done.unwrap();
+        if let Err(why) = result {
+            failed.push(format!("{shown}: {why}"));
+        }
+    }
+    failed.sort();
+    assert!(failed.is_empty(), "{} of {count} schedules:\n{}", failed.len(), failed.join("\n"));
+}
+
+/// #2407 r13 proof, rule 2 the other way: an answer given after the user's
+/// decision outranks it, whatever it asks.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_newer_answer_outranks_an_older_user_decision() {
+    for choice in [
+        ImportCalibrationChoice::No,
+        ImportCalibrationChoice::Later,
+        ImportCalibrationChoice::Accept,
+    ] {
+        let fixture = Fixture::new().await;
+        flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+        index_captures(&fixture).await;
+        let library = Arc::clone(&fixture.library);
+        let trash = fixture.trash();
+        // A first import forms the session; the user then reassigns its
+        // flat (for a later No) or declines it (for a Later or an Accept).
+        let card = fixture.temp.path().join("share").join("a");
+        light(&card.join("ha_a.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+        let preview = preview_of(&fixture, &card).await;
+        let f1 = suggested_flat(&preview.sessions[0]).input_id.unwrap();
+        let f1 = library.catalog().current_input(f1).await.unwrap();
+        let started = library.start_import(preview.id, preview.revision, ImportMode::Copy).await;
+        library.run_import(started.unwrap().id, as_dyn(&trash)).await.unwrap();
+        let pair =
+            if choice == ImportCalibrationChoice::No { Pair::NoLater } else { Pair::NoAccept };
+        user_decides(&library, pair, f1).await.unwrap();
+        // Then an answer in a second import's review, given after it.
+        let card = fixture.temp.path().join("share").join("b");
+        light(&card.join("ha_b.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:10:00");
+        let preview = preview_of(&fixture, &card).await;
+        let session = &preview.sessions[0];
+        let shown = (choice == ImportCalibrationChoice::Accept).then(|| suggested_flat(session));
+        let answered = library
+            .choose_import_calibration(
+                preview.id,
+                preview.revision,
+                session.items[0],
+                InputKind::Flat,
+                Some(choice),
+                shown.as_ref(),
+            )
+            .await
+            .unwrap();
+        let started = library.start_import(answered.id, answered.revision, ImportMode::Copy).await;
+        let ran = library.run_import(started.unwrap().id, as_dyn(&trash)).await.unwrap();
+        assert_eq!(ran.state, ImportState::Settled, "{choice:?}");
+        let flat_now = light_flat(&library).await;
+        let ends = match choice {
+            ImportCalibrationChoice::No => {
+                matches!(flat_now, PinState::Declined { origin: DeclineOrigin::User })
+            }
+            ImportCalibrationChoice::Later => !matches!(
+                flat_now,
+                PinState::Declined { .. } | PinState::Pinned { origin: PinOrigin::Reassigned, .. }
+            ),
+            ImportCalibrationChoice::Accept => matches!(flat_now, PinState::Pinned { .. }),
+        };
+        assert!(ends, "{choice:?} after the user's decision: the flat reads {flat_now:?}");
+    }
 }

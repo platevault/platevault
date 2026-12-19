@@ -39,6 +39,8 @@ use sqlx::{Connection, Row};
 use time::Date;
 use uuid::Uuid;
 
+use crate::import::{record_decided, DecidedBy};
+
 use super::inventory::{self, CopyCheck, Listed, MasterChecks};
 use super::versions::{record_of, record_versions, refused};
 use super::{light_capture, load_master, night_of};
@@ -476,6 +478,22 @@ impl Catalog {
         expected: Revision,
         probe: P,
     ) -> Result<SessionCalibration> {
+        self.confirm_calibration_by(session_id, kind, expected, probe, DecidedBy::User).await
+    }
+
+    /// [`Self::confirm_calibration`] as `decided` carries it out, recorded
+    /// in the same transaction (#2407 r13).
+    ///
+    /// # Errors
+    /// As [`Self::confirm_calibration`].
+    pub async fn confirm_calibration_by<P: SourceProbe>(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+        expected: Revision,
+        probe: P,
+        decided: DecidedBy,
+    ) -> Result<SessionCalibration> {
         self.verify_adopted_masters(probe).await?;
         let revision = self.master_revision();
         #[cfg(feature = "test-counters")]
@@ -490,7 +508,9 @@ impl Catalog {
             };
             self.require_current_master(conn, &target.input, revision).await?;
             let state = PinState::Pinned { target: target.clone(), origin: PinOrigin::Confirmed };
-            write_kind(conn, session_id, kind, &state, &now()?).await?;
+            let at = now()?;
+            write_kind(conn, session_id, kind, &state, &at).await?;
+            record_decided(conn, session_id, kind, decided, &at).await?;
             read_calibration(conn, session_id).await?
         });
         Ok(confirmed)
@@ -509,6 +529,20 @@ impl Catalog {
         sessions: &[(Uuid, Revision)],
         kind: InputKind,
     ) -> Result<Vec<SessionCalibration>> {
+        self.decline_calibration_by(sessions, kind, DecidedBy::User).await
+    }
+
+    /// [`Self::decline_calibration`] as `decided` carries it out, recorded
+    /// in the same transaction (#2407 r13).
+    ///
+    /// # Errors
+    /// As [`Self::decline_calibration`].
+    pub async fn decline_calibration_by(
+        &self,
+        sessions: &[(Uuid, Revision)],
+        kind: InputKind,
+        decided: DecidedBy,
+    ) -> Result<Vec<SessionCalibration>> {
         let declined = write_txn!(self, |conn| {
             let at = now()?;
             let mut declined = Vec::with_capacity(sessions.len());
@@ -516,11 +550,50 @@ impl Catalog {
                 let calibration = decline_kind(conn, session_id, expected, kind, &at)
                     .await
                     .map_err(|error| error.concerning(session_id))?;
+                record_decided(conn, session_id, kind, decided, &at).await?;
                 declined.push(calibration);
             }
             declined
         });
         Ok(declined)
+    }
+
+    /// Take back an earlier decision on `session_id`'s `kind` for import
+    /// answer `seq`: the kind reads unresolved and the session is matched
+    /// again. With `applies`, the answer (a Later) is recorded applied in the
+    /// same transaction (#2407 r13).
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown session; `Conflict` for a generation other
+    /// than `expected`.
+    pub async fn reset_calibration_for_answer(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+        expected: Revision,
+        seq: u64,
+        applies: bool,
+    ) -> Result<SessionCalibration> {
+        let reset = write_txn!(self, |conn| {
+            let calibration = require_generation(conn, session_id, expected).await?;
+            let at = now()?;
+            if *calibration.kind(kind) != PinState::Unresolved {
+                write_kind(conn, session_id, kind, &PinState::Unresolved, &at).await?;
+                sqlx::query(
+                    "UPDATE session_calibration SET matching_pending = 1, updated_at = ?2 \
+                     WHERE session_id = ?1",
+                )
+                .bind(session_id.to_string())
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+            }
+            if applies {
+                record_decided(conn, session_id, kind, DecidedBy::Answer(seq), &at).await?;
+            }
+            read_calibration(conn, session_id).await?
+        });
+        Ok(reset)
     }
 
     /// Reassign a kind to `input`, a raw set or master the user picked, or
@@ -551,6 +624,40 @@ impl Catalog {
         reviewed: Option<&[MatchCaution]>,
         rules: &R,
         probe: P,
+    ) -> Result<SessionCalibration>
+    where
+        R: CalibrationRules + ?Sized,
+        P: SourceProbe,
+    {
+        self.reassign_calibration_by(
+            session_id,
+            kind,
+            input,
+            expected,
+            reviewed,
+            rules,
+            probe,
+            DecidedBy::User,
+        )
+        .await
+    }
+
+    /// [`Self::reassign_calibration`] as `decided` carries it out, recorded
+    /// in the same transaction (#2407 r13).
+    ///
+    /// # Errors
+    /// As [`Self::reassign_calibration`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn reassign_calibration_by<R, P>(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+        input: InputRef,
+        expected: Revision,
+        reviewed: Option<&[MatchCaution]>,
+        rules: &R,
+        probe: P,
+        decided: DecidedBy,
     ) -> Result<SessionCalibration>
     where
         R: CalibrationRules + ?Sized,
@@ -611,6 +718,7 @@ impl Catalog {
             record_digests(conn, &target, &at).await?;
             let state = PinState::Pinned { target, origin: PinOrigin::Reassigned };
             write_kind(conn, session_id, kind, &state, &at).await?;
+            record_decided(conn, session_id, kind, decided, &at).await?;
             read_calibration(conn, session_id).await?
         });
         Ok(reassigned)

@@ -6608,6 +6608,11 @@ export type ImportAnswerRefusal = {
 	/**  The refusal's typed reason. */
 	code: LibraryErrorCode,
 	reason: string,
+	/**
+	 *  The answer is still the target of the session's kind, so Retry of it
+	 *  can still change the session; any other refusal is history.
+	 */
+	retry: boolean,
 };
 
 /**  The asset evidence an attached row was reviewed against. */

@@ -16,8 +16,8 @@ use platevault_model::{
     ExpectedSession, FileIdentity, ImportAnswer, ImportAnswerOutcome, ImportAnswerRecord,
     ImportAnswerRefusal, ImportBlock, ImportCameraQuestion, ImportChoice, ImportDraft,
     ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportMode, ImportRecord,
-    ImportRig, ImportState, ImportTargetChoice, IssueKind, ItemReason, LibraryError,
-    LibraryErrorCode, LocationRole, NamingFallback, NamingFrameType, NativePath,
+    ImportRig, ImportState, ImportTargetChoice, InputKind, InputRef, IssueKind, ItemReason,
+    LibraryError, LibraryErrorCode, LocationRole, NamingFallback, NamingFrameType, NativePath,
     ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SourceEpoch,
     SplitLimits, StorageRef, UnknownFilter,
 };
@@ -717,21 +717,8 @@ impl Catalog {
         outcome: ImportAnswerOutcome,
         detail: Option<&str>,
     ) -> Result<()> {
-        let seq = i64::try_from(answer_seq)
-            .map_err(|_| LibraryError::InvalidInput(format!("answer {answer_seq}")))?;
         write_txn!(self, |conn| {
-            sqlx::query(
-                "INSERT OR IGNORE INTO import_answer_outcomes \
-                 (answer_seq, session_id, outcome, detail, recorded_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )
-            .bind(seq)
-            .bind(session_id.to_string())
-            .bind(outcome.as_str())
-            .bind(detail)
-            .bind(now()?)
-            .execute(&mut *conn)
-            .await?;
+            outcome_row(conn, answer_seq, session_id, outcome, detail).await?;
         });
         Ok(())
     }
@@ -772,37 +759,126 @@ impl Catalog {
         Ok(outcomes)
     }
 
-    /// Every answer, of any import, applied on library session `session_id`.
+    /// Record that answers reached sessions: each (answer seq, session,
+    /// kind) once. From then on the answer counts toward that kind's target.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the write fails.
+    pub async fn bind_answer_sessions(&self, reached: &[(u64, Uuid, InputKind)]) -> Result<()> {
+        if reached.is_empty() {
+            return Ok(());
+        }
+        write_txn!(self, |conn| {
+            let at = now()?;
+            for (seq, session_id, kind) in reached {
+                sqlx::query(
+                    "INSERT OR IGNORE INTO import_answer_sessions \
+                     (answer_seq, session_id, kind, recorded_at) VALUES (?1, ?2, ?3, ?4)",
+                )
+                .bind(seq_value(*seq)?)
+                .bind(session_id.to_string())
+                .bind(kind.as_str())
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+            }
+        });
+        Ok(())
+    }
+
+    /// The (session, kind) pairs answer `seq` reached.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog.
-    pub async fn answers_applied_on(&self, session_id: Uuid) -> Result<Vec<ImportAnswerRecord>> {
+    pub async fn answer_sessions(&self, seq: u64) -> Result<Vec<(Uuid, InputKind)>> {
         let mut conn = self.reader().await?;
         let rows = sqlx::query(
-            "SELECT a.seq, a.items, a.answer FROM import_answer_outcomes p \
-             JOIN import_answers a ON a.seq = p.answer_seq \
-             WHERE p.session_id = ?1 AND p.outcome = 'applied' ORDER BY a.seq",
+            "SELECT session_id, kind FROM import_answer_sessions WHERE answer_seq = ?1 \
+             ORDER BY session_id, kind",
         )
-        .bind(session_id.to_string())
+        .bind(seq_value(seq)?)
         .fetch_all(&mut *conn)
         .await?;
         rows.iter()
             .map(|row| {
-                let seq: i64 = row.try_get("seq")?;
-                Ok(ImportAnswerRecord {
-                    seq: u64::try_from(seq).map_err(|_| {
-                        LibraryError::PersistenceFailure(format!("corrupt answer {seq}"))
-                    })?,
-                    items: from_json(&row.try_get::<String, _>("items")?)?,
-                    answer: from_json(&row.try_get::<String, _>("answer")?)?,
-                })
+                Ok((
+                    parse_uuid(&row.try_get::<String, _>("session_id")?)?,
+                    from_text(&row.try_get::<String, _>("kind")?)?,
+                ))
             })
             .collect()
     }
 
+    /// Every entry on `session_id`'s `kind`, by seq: the user's decisions
+    /// and the answers of started imports that reached it, each answer with
+    /// its import and what became of it there.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn calibration_entries(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+    ) -> Result<Vec<CalibrationEntry>> {
+        let mut conn = self.reader().await?;
+        let rows = sqlx::query(
+            "SELECT seq, NULL AS op_id, NULL AS items, NULL AS answer FROM calibration_decisions \
+                 WHERE session_id = ?1 AND kind = ?2 \
+             UNION ALL \
+             SELECT a.seq, a.op_id, a.items, a.answer FROM import_answer_sessions b \
+                 JOIN import_answers a ON a.seq = b.answer_seq \
+                 JOIN import_operations o ON o.id = a.op_id \
+                 WHERE b.session_id = ?1 AND b.kind = ?2 AND o.state <> 'previewed' \
+             ORDER BY 1",
+        )
+        .bind(session_id.to_string())
+        .bind(kind.as_str())
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut entries = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let seq: i64 = row.try_get("seq")?;
+            let seq = u64::try_from(seq)
+                .map_err(|_| LibraryError::PersistenceFailure(format!("corrupt entry {seq}")))?;
+            let answer = match row.try_get::<Option<String>, _>("op_id")? {
+                None => None,
+                Some(op) => Some((
+                    parse_uuid(&op)?,
+                    ImportAnswerRecord {
+                        seq,
+                        items: from_json(&row.try_get::<String, _>("items")?)?,
+                        answer: from_json(&row.try_get::<String, _>("answer")?)?,
+                    },
+                )),
+            };
+            let mut outcomes = std::collections::BTreeSet::new();
+            if answer.is_some() {
+                let found: Vec<String> = sqlx::query_scalar(
+                    "SELECT outcome FROM import_answer_outcomes \
+                     WHERE answer_seq = ?1 AND session_id = ?2",
+                )
+                .bind(seq_value(seq)?)
+                .bind(session_id.to_string())
+                .fetch_all(&mut *conn)
+                .await?;
+                for text in found {
+                    outcomes.insert(ImportAnswerOutcome::parse(&text).ok_or_else(|| {
+                        LibraryError::PersistenceFailure(format!("corrupt answer outcome {text}"))
+                    })?);
+                }
+            }
+            entries.push(CalibrationEntry { seq, answer, outcomes });
+        }
+        Ok(entries)
+    }
+
     /// The imports whose answers can still need a write: those still open
-    /// (previewed, running or interrupted), and those holding an answer with
-    /// no outcome yet.
+    /// (previewed, running or interrupted), those holding an answer with
+    /// no outcome yet, and those with an answer bound only to sessions a
+    /// regroup has since superseded, so it binds to their successors.
+    ///
+    /// shortcut: an answer whose frames are all gone stays in this set and is
+    /// read again at each settle point; prune it if that ever costs.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog.
@@ -814,11 +890,46 @@ impl Catalog {
              WHERE o.state IN ('previewed', 'running', 'interrupted') \
                 OR NOT EXISTS (SELECT 1 FROM import_answer_outcomes p \
                                WHERE p.answer_seq = a.seq) \
+                OR (EXISTS (SELECT 1 FROM import_answer_sessions b \
+                            JOIN sessions s ON s.id = b.session_id \
+                            WHERE b.answer_seq = a.seq AND s.superseded_by IS NOT NULL) \
+                    AND NOT EXISTS (SELECT 1 FROM import_answer_sessions b \
+                            JOIN sessions s ON s.id = b.session_id \
+                            WHERE b.answer_seq = a.seq AND s.superseded_by IS NULL)) \
              ORDER BY a.op_id",
         )
         .fetch_all(&mut *conn)
         .await?;
         ids.iter().map(|id| parse_uuid(id)).collect()
+    }
+
+    /// The calibration input `id` names as it reads now: an adopted master
+    /// at its revision, or a current session's raw set at its grouping
+    /// revision; `None` for neither.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn current_input(&self, id: Uuid) -> Result<Option<InputRef>> {
+        let mut conn = self.reader().await?;
+        let master: Option<i64> =
+            sqlx::query_scalar("SELECT revision FROM adopted_masters WHERE id = ?1")
+                .bind(id.to_string())
+                .fetch_optional(&mut *conn)
+                .await?;
+        if let Some(revision) = master {
+            return Ok(Some(InputRef::Master { master_id: id, revision: revision_of(revision)? }));
+        }
+        let session: Option<i64> = sqlx::query_scalar(
+            "SELECT grouping_revision FROM sessions WHERE id = ?1 AND superseded_by IS NULL",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&mut *conn)
+        .await?;
+        session
+            .map(|revision| {
+                Ok(InputRef::RawSet { session_id: id, grouping_revision: revision_of(revision)? })
+            })
+            .transpose()
     }
 
     /// The current sessions holding any of these frames, as a Target
@@ -915,10 +1026,24 @@ async fn read_answers(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<Impor
 }
 
 /// The answers of import `id` refused on a session and not applied there
-/// since.
+/// since. Only a refusal of the answer that is still the target of the
+/// session's kind can be retried; any other is history.
 async fn read_refusals(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<ImportAnswerRefusal>> {
     let rows = sqlx::query(
-        "SELECT p.answer_seq, p.session_id, p.detail, a.answer FROM import_answer_outcomes p \
+        "SELECT p.answer_seq, p.session_id, p.detail, a.answer, \
+             NOT EXISTS (SELECT 1 FROM import_answer_outcomes q WHERE q.answer_seq = p.answer_seq \
+                 AND q.session_id = p.session_id AND q.outcome = 'superseded') \
+             AND EXISTS (SELECT 1 FROM import_answer_sessions b \
+                 WHERE b.answer_seq = p.answer_seq AND b.session_id = p.session_id \
+                 AND p.answer_seq = (SELECT max(seq) FROM ( \
+                     SELECT d.seq FROM calibration_decisions d \
+                         WHERE d.session_id = b.session_id AND d.kind = b.kind \
+                     UNION ALL SELECT c.answer_seq FROM import_answer_sessions c \
+                         JOIN import_answers ca ON ca.seq = c.answer_seq \
+                         JOIN import_operations co ON co.id = ca.op_id \
+                         WHERE c.session_id = b.session_id AND c.kind = b.kind \
+                             AND co.state <> 'previewed'))) AS retry \
+         FROM import_answer_outcomes p \
          JOIN import_answers a ON a.seq = p.answer_seq \
          WHERE a.op_id = ?1 AND p.outcome = 'refused' AND NOT EXISTS ( \
              SELECT 1 FROM import_answer_outcomes q WHERE q.answer_seq = p.answer_seq \
@@ -949,6 +1074,7 @@ async fn read_refusals(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<Impo
                 kind,
                 code: refusal.code,
                 reason: refusal.reason,
+                retry: row.try_get::<bool, _>("retry")?,
             })
         })
         .collect()
@@ -959,6 +1085,106 @@ async fn read_refusals(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<Impo
 struct StoredRefusal {
     code: LibraryErrorCode,
     reason: String,
+}
+
+/// One entry on a session's calibration kind (#2407 r13): a user's
+/// decision (`answer` is `None`) or an answer of a started import that
+/// reached it, with its import and what became of it on this session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CalibrationEntry {
+    pub seq: u64,
+    pub answer: Option<(Uuid, ImportAnswerRecord)>,
+    pub outcomes: std::collections::BTreeSet<ImportAnswerOutcome>,
+}
+
+/// Who a calibration write on a session's kind carries out: the user, whose
+/// decision takes the next seq of the one sequence space, or import answer
+/// `seq`, recorded applied there in the same transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecidedBy {
+    User,
+    Answer(u64),
+}
+
+fn seq_value(seq: u64) -> Result<i64> {
+    i64::try_from(seq).map_err(|_| LibraryError::InvalidInput(format!("answer {seq}")))
+}
+
+fn revision_of(value: i64) -> Result<Revision> {
+    Revision::try_from(value)
+        .map_err(|_| LibraryError::PersistenceFailure(format!("corrupt revision {value}")))
+}
+
+async fn outcome_row(
+    conn: &mut SqliteConnection,
+    answer_seq: u64,
+    session_id: Uuid,
+    outcome: ImportAnswerOutcome,
+    detail: Option<&str>,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO import_answer_outcomes \
+         (answer_seq, session_id, outcome, detail, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(seq_value(answer_seq)?)
+    .bind(session_id.to_string())
+    .bind(outcome.as_str())
+    .bind(detail)
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Record a calibration write on `session_id`'s `kind` as `decided`, in
+/// the write's own transaction. A user's decision takes the next value of
+/// `import_answers`' AUTOINCREMENT sequence, which the next answer then
+/// passes: one counter for both.
+pub async fn record_decided(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    kind: InputKind,
+    decided: DecidedBy,
+    at: &str,
+) -> Result<()> {
+    match decided {
+        DecidedBy::Answer(seq) => {
+            outcome_row(conn, seq, session_id, ImportAnswerOutcome::Applied, None).await
+        }
+        DecidedBy::User => {
+            let seq: i64 = sqlx::query_scalar(
+                "SELECT max(coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'import_answers'), 0), \
+                     coalesce((SELECT max(seq) FROM import_answers), 0), \
+                     coalesce((SELECT max(seq) FROM calibration_decisions), 0)) + 1",
+            )
+            .fetch_one(&mut *conn)
+            .await?;
+            sqlx::query(
+                "INSERT INTO calibration_decisions (seq, session_id, kind, decided_at) \
+                 VALUES (?1, ?2, ?3, ?4)",
+            )
+            .bind(seq)
+            .bind(session_id.to_string())
+            .bind(kind.as_str())
+            .bind(at)
+            .execute(&mut *conn)
+            .await?;
+            let moved =
+                sqlx::query("UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'import_answers'")
+                    .bind(seq)
+                    .execute(&mut *conn)
+                    .await?;
+            if moved.rows_affected() == 0 {
+                sqlx::query(
+                    "INSERT INTO sqlite_sequence (name, seq) VALUES ('import_answers', ?1)",
+                )
+                .bind(seq)
+                .execute(&mut *conn)
+                .await?;
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Set `item`'s answers as the latest answer about it to each question says.

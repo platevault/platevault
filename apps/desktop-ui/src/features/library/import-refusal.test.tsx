@@ -21,7 +21,10 @@ const encode = (display: string): NativePathWire => ({ encoding: "unix-bytes", p
 
 const REASON = "error returned from database: (code: 1811) refused"
 
-const refusal: ImportAnswerRefusal = { answerSeq: 4, sessionId: "ses-1", kind: "flat", code: "persistence_failure", reason: REASON }
+const refusal: ImportAnswerRefusal = { answerSeq: 4, sessionId: "ses-1", kind: "flat", code: "persistence_failure", reason: REASON, retry: true }
+
+/** An older answer's refusal a later answer outranks: history, with no Retry. */
+const outranked: ImportAnswerRefusal = { ...refusal, answerSeq: 2, retry: false }
 
 const light = (seq: number, refusals: ImportAnswerRefusal[]): ImportItem =>
   ({
@@ -149,6 +152,18 @@ describe("a refused answer on a settled import", () => {
     const rows = within(await table()).getAllByRole("row").slice(1)
     expect(rows).toHaveLength(1)
     expect(within(rows[0]!).getByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+  })
+
+  it("an outranked refusal shows with no Retry", async () => {
+    mockIPC((command, args) => {
+      if (command === "import_status") return settled([outranked])
+      return command === "plugin:event|listen" ? (args as { handler: number }).handler : null
+    })
+    renderRun()
+    const rows = within(await table()).getAllByRole("row").slice(1)
+    expect(rows).toHaveLength(1)
+    expect(within(rows[0]!).getByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+    expect(within(rows[0]!).queryByRole("button", { name: new RegExp(`^${m.verb_retry()}`) })).not.toBeInTheDocument()
   })
 
   it("shows nothing when no answer was refused", async () => {

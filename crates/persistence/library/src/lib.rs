@@ -335,6 +335,7 @@ mod activity_feed;
 #[doc(hidden)]
 pub use activity_feed::RUNNING_IDS_SQL;
 mod import;
+pub use import::{CalibrationEntry, DecidedBy};
 mod session_filters;
 mod session_quality;
 mod sessions_browse;

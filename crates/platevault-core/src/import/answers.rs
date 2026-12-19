@@ -1,124 +1,196 @@
-//! Review answers after Start (LIB-FR-24, LIB-FR-25). An answer is a record
-//! the user appended; nothing here changes or removes one. What each answer
-//! still needs is [`derive`]d from the answers and durable facts alone, and
-//! the run, a pause, open-time recovery and Retry all settle answers through
-//! [`Library::settle_answers`], so a stop or a failed write at any step
-//! leaves an answer to the next of them.
+//! Review answers after Start (LIB-FR-24, LIB-FR-25), by one convergence
+//! rule (#2407 r13).
 //!
-//! Precedence is the answer's seq alone: where several answers reach one
-//! session's kind, the latest decides, and an earlier answer waits while a
-//! later one of a started import still has frames to index, so a pause or the
-//! order of runs never decides it. A write the catalog refuses for what it is
-//! is a settled outcome, recorded once; Retry of that answer alone tries it
-//! again. Only a transient fault leaves an answer due.
+//! - One sequence space: every import answer and every calibration decision
+//!   the user makes on a session's kind takes a seq from one counter.
+//! - [`target`]: the entry with the highest seq on a (session, kind), among
+//!   the user's decisions and every answer of a started import that reached
+//!   it, whatever became of that answer. Start time and run order never
+//!   enter it.
+//! - [`plan`] is pure: from the entries and the kind's state it says what
+//!   the target still needs. [`Library::reconcile_kind`] carries that out at each
+//!   settle point (an import settling, open-time recovery, a Retry), and
+//!   each write records its answer applied in its own transaction, so it is
+//!   idempotent. A user's decision records its seq in its write's
+//!   transaction, and is by its seq the target until a later answer.
+//! - A write the catalog refuses for what it is is recorded once, refused;
+//!   the target then stays it, and only Retry of that answer writes it
+//!   again. A transient fault leaves it to the next settle point.
+//! - An answer of an import still in preview reached no session, so it
+//!   enters no target until its import starts and indexes its frames.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use persistence_library::{CalibrationEntry, DecidedBy};
 use uuid::Uuid;
 
 use super::ImportCheck;
 use crate::calibration::Rules;
 use crate::library::{InventoryProbe, Library};
 use crate::{
-    ImportAnswer, ImportAnswerOutcome, ImportAnswerRecord, ImportCalibrationChoice,
+    DeclineOrigin, ImportAnswer, ImportAnswerOutcome, ImportAnswerRecord, ImportCalibrationChoice,
     ImportItemPhase, ImportOperation, ImportRecord, ImportState, InputKind, InputRef, LibraryError,
-    PinState, Revision, SessionCalibration,
+    PinOrigin, PinState,
 };
+
+/// What one entry on a session's kind asks for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Decision {
+    /// The user's own decision, written when it was made.
+    User,
+    /// Pin the input review showed (its id, once resolved; `input` as it
+    /// reads now, while the catalog has it).
+    Accept {
+        reviewed: Option<Uuid>,
+        input: Option<InputRef>,
+    },
+    No,
+    /// No decision: leave the kind to matching.
+    Later,
+    /// Pin the raw set the answer's frames formed (`None` once they formed
+    /// none), over the pin review showed.
+    Repin {
+        input: Option<InputRef>,
+        reviewed: PinState,
+    },
+}
+
+impl Decision {
+    /// The entry, once written, decided the kind.
+    const fn decides(&self) -> bool {
+        !matches!(self, Self::Later)
+    }
+}
+
+/// One entry on a session's kind, as [`plan`] reads it. The flags are
+/// independent recorded facts; any combination can occur.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Entry {
+    pub seq: u64,
+    pub decision: Decision,
+    /// Its state was written to the kind (a user's decision always was).
+    pub applied: bool,
+    /// The catalog refused its write.
+    pub refused: bool,
+    /// Recorded as leaving the kind as it was.
+    pub superseded: bool,
+    /// Some frame it is about is still to be indexed.
+    pub waiting: bool,
+}
+
+/// The entry that decides a session's kind: the latest.
+#[must_use]
+pub fn target(entries: &[Entry]) -> Option<&Entry> {
+    entries.iter().max_by_key(|entry| entry.seq)
+}
+
+/// A write [`plan`] asks for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Write {
+    Confirm,
+    Decline,
+    /// Take an earlier decision back and match the session again; `applies`
+    /// when that is all the target asks for (a Later).
+    Reset {
+        applies: bool,
+    },
+    Repin(InputRef),
+}
+
+/// What a session's kind still needs for its target.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Step {
+    /// The kind reads as its target says, or the target is settled.
+    Settled,
+    /// Its frames are still to be indexed, or matching has still to run.
+    Wait,
+    /// Record the target's outcome; nothing to write.
+    Record(ImportAnswerOutcome),
+    Write(Write),
+}
+
+/// A kind the user (or an answer carried out for them) decided.
+const fn decided(pin: &PinState) -> bool {
+    matches!(
+        pin,
+        PinState::Declined { origin: DeclineOrigin::User }
+            | PinState::Pinned { origin: PinOrigin::Confirmed | PinOrigin::Reassigned, .. }
+    )
+}
+
+/// What the target of a session's kind still needs, from its entries and
+/// the kind's state alone; `retrying` sets that answer's refusal aside.
+#[must_use]
+pub fn plan(
+    entries: &[Entry],
+    pin: &PinState,
+    matching_pending: bool,
+    retrying: Option<u64>,
+) -> Step {
+    let Some(target) = target(entries) else { return Step::Settled };
+    let written = entries
+        .iter()
+        .filter(|entry| entry.applied || entry.decision == Decision::User)
+        .max_by_key(|entry| entry.seq);
+    if written.is_some_and(|entry| entry.seq >= target.seq) {
+        return Step::Settled;
+    }
+    if target.superseded || (target.refused && retrying != Some(target.seq)) {
+        return Step::Settled;
+    }
+    if target.waiting || matching_pending {
+        return Step::Wait;
+    }
+    // The kind holds a decision an older entry wrote: the target overrides it.
+    let older = decided(pin) && written.is_some_and(|entry| entry.decision.decides());
+    let superseded = Step::Record(ImportAnswerOutcome::Superseded);
+    let in_place = Step::Record(ImportAnswerOutcome::Applied);
+    match &target.decision {
+        Decision::User => Step::Settled,
+        Decision::Accept { reviewed, input } => match pin {
+            PinState::Pinned { target, .. } if *reviewed == Some(target.input.id()) => in_place,
+            PinState::Suggested { target, .. } if *reviewed == Some(target.input.id()) => {
+                Step::Write(Write::Confirm)
+            }
+            // Over an older decision: pin what review showed, so the older
+            // one is never wiped for a pin matching may no longer offer.
+            _ if older => input.map_or(Step::Write(Write::Reset { applies: false }), |input| {
+                Step::Write(Write::Repin(input))
+            }),
+            _ => superseded,
+        },
+        Decision::No => match pin {
+            PinState::Declined { .. } => in_place,
+            PinState::Unresolved | PinState::Suggested { .. } => Step::Write(Write::Decline),
+            _ if older => Step::Write(Write::Decline),
+            PinState::Pinned { .. } => superseded,
+        },
+        Decision::Later if older => Step::Write(Write::Reset { applies: true }),
+        Decision::Later => in_place,
+        Decision::Repin { input: None, .. } => superseded,
+        Decision::Repin { input: Some(input), reviewed } => match pin {
+            PinState::Pinned { target, .. } if target.input == *input => in_place,
+            pin if pin == reviewed || older => Step::Write(Write::Repin(*input)),
+            _ => superseded,
+        },
+    }
+}
 
 /// The durable facts an import's answers are read against.
 #[derive(Clone, Debug, Default)]
-pub struct AnswerFacts {
-    pub import_id: Uuid,
-    /// The import has run (running or interrupted): its answers are in force
-    /// and its frames still to index can reach a session.
-    pub started: bool,
+struct ImportFacts {
+    open: bool,
     /// Each indexed item of the import, by seq, and its asset.
-    pub assets: BTreeMap<u32, Uuid>,
+    assets: BTreeMap<u32, Uuid>,
     /// Items not indexed yet that a run can still index.
-    pub waiting: BTreeSet<u32>,
-    /// What became of each (answer seq, session), as recorded.
-    pub outcomes: BTreeMap<(u64, Uuid), BTreeMap<ImportAnswerOutcome, Option<String>>>,
-    /// The library sessions holding each set of assets.
-    pub holding: BTreeMap<BTreeSet<Uuid>, Vec<Uuid>>,
+    waiting: BTreeSet<u32>,
+    /// The library sessions holding each set of lights.
+    holding: BTreeMap<BTreeSet<Uuid>, Vec<Uuid>>,
     /// The calibration input holding each set of assets.
-    pub inputs: BTreeMap<BTreeSet<Uuid>, Option<(InputRef, InputKind)>>,
-    /// Each session's calibration.
-    pub calibration: BTreeMap<Uuid, SessionCalibration>,
-    /// The answer a Retry of it reads again, its refusal set aside.
-    pub retrying: Option<u64>,
-    /// The latest answer, of any import, applied on each session's kind.
-    pub prior: BTreeMap<(Uuid, &'static str), u64>,
-}
-
-/// The write an answer still needs on a session.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AnswerAction {
-    Confirm { kind: InputKind },
-    Decline { kind: InputKind },
-    Repin { kind: InputKind, input: InputRef },
-}
-
-/// Where an answer stands on one session.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AnswerState {
-    /// Applied, and recorded so.
-    Applied,
-    /// The session already reads as the answer says; the record is missing.
-    InPlace,
-    /// The answer still has to be written.
-    Due(AnswerAction),
-    /// Not yet: its frames are still to be indexed, or matching has still to
-    /// run for the session.
-    Waiting,
-    /// Not yet: a later answer of a started import may still reach the
-    /// session and decide it.
-    Deferred,
-    /// The session changed since review, or a later answer decides it: the
-    /// answer leaves it as it is.
-    Superseded,
-    /// The catalog refused the write, as recorded; Retry of the answer tries
-    /// it again.
-    Refused,
-}
-
-/// One answer on one session.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SessionAnswer {
-    pub session_id: Uuid,
-    pub kind: InputKind,
-    pub generation: Revision,
-    pub state: AnswerState,
-    /// The state is a recorded outcome.
-    pub recorded: bool,
-}
-
-/// Where one answer stands.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AnswerStatus {
-    pub import_id: Uuid,
-    pub seq: u64,
-    /// The kind a calibration answer is about.
-    pub kind: Option<InputKind>,
-    /// The library session a repin answer is about.
-    pub repin_session: Option<Uuid>,
-    /// Some frame it is about is still to be indexed.
-    pub waiting: bool,
-    /// The answer's import has run.
-    pub started: bool,
-    pub sessions: Vec<SessionAnswer>,
-}
-
-impl AnswerStatus {
-    /// The answer has a write left that holds its import: now, or once its
-    /// frames are indexed. A deferred or refused answer holds none.
-    #[must_use]
-    pub fn outstanding(&self) -> bool {
-        self.waiting
-            || self
-                .sessions
-                .iter()
-                .any(|session| matches!(session.state, AnswerState::Due(_) | AnswerState::Waiting))
-    }
+    inputs: BTreeMap<BTreeSet<Uuid>, Option<(InputRef, InputKind)>>,
+    /// Each library input an Accept reviewed, as it reads now.
+    library: BTreeMap<Uuid, Option<InputRef>>,
 }
 
 /// The latest answer to each question about each item, with the items it is
@@ -152,229 +224,73 @@ fn effective(answers: &[ImportAnswerRecord]) -> Vec<(&ImportAnswerRecord, Vec<u3
         .collect()
 }
 
-fn held(items: &[u32], facts: &AnswerFacts) -> BTreeSet<Uuid> {
+fn held(items: &[u32], facts: &ImportFacts) -> BTreeSet<Uuid> {
     items.iter().filter_map(|seq| facts.assets.get(seq).copied()).collect()
 }
 
-fn input_of(assets: &BTreeSet<Uuid>, facts: &AnswerFacts) -> Option<(InputRef, InputKind)> {
+fn input_of(assets: &BTreeSet<Uuid>, facts: &ImportFacts) -> Option<(InputRef, InputKind)> {
     if assets.is_empty() {
         return None;
     }
     facts.inputs.get(assets).copied().flatten()
 }
 
-/// What each answer of one import still needs, from its answers and the
-/// durable facts alone. Pure: the same answers and facts give the same
-/// statuses.
-#[must_use]
-pub fn derive(answers: &[ImportAnswerRecord], facts: &AnswerFacts) -> Vec<AnswerStatus> {
-    derive_all(&[(answers, facts)])
-}
-
-/// [`derive`] over several imports at once, so answers of different imports
-/// reaching one session rank by seq among themselves.
-#[must_use]
-pub fn derive_all(imports: &[(&[ImportAnswerRecord], &AnswerFacts)]) -> Vec<AnswerStatus> {
-    let mut statuses: Vec<AnswerStatus> =
-        imports.iter().flat_map(|(answers, facts)| derive_one(answers, facts)).collect();
-    statuses.sort_by_key(|status| status.seq);
-    let mut prior: BTreeMap<(Uuid, &'static str), u64> = BTreeMap::new();
-    for (_, facts) in imports {
-        for (key, seq) in &facts.prior {
-            let at = prior.entry(*key).or_default();
-            *at = (*at).max(*seq);
-        }
-    }
-    later_answers_decide(&mut statuses, prior);
-    later_answers_wait(&mut statuses);
-    statuses
-}
-
-/// The recorded outcome of `seq` on `session`: applied before superseded
-/// before refused; a refusal under Retry is set aside.
-fn recorded(facts: &AnswerFacts, seq: u64, session_id: Uuid) -> Option<AnswerState> {
-    let outcomes = facts.outcomes.get(&(seq, session_id))?;
-    if outcomes.contains_key(&ImportAnswerOutcome::Applied) {
-        Some(AnswerState::Applied)
-    } else if outcomes.contains_key(&ImportAnswerOutcome::Superseded) {
-        Some(AnswerState::Superseded)
-    } else if outcomes.contains_key(&ImportAnswerOutcome::Refused) && facts.retrying != Some(seq) {
-        Some(AnswerState::Refused)
-    } else {
-        None
-    }
-}
-
-fn derive_one(answers: &[ImportAnswerRecord], facts: &AnswerFacts) -> Vec<AnswerStatus> {
-    let mut statuses = Vec::new();
-    for (record, items) in effective(answers) {
-        let mut waiting = items.iter().any(|seq| facts.waiting.contains(seq));
-        let lights = held(&items, facts);
-        let mut sessions = Vec::new();
-        let mut on = |session_id: Uuid,
-                      kind: InputKind,
-                      waiting: bool,
-                      state: &dyn Fn(&SessionCalibration) -> AnswerState| {
-            let Some(calibration) = facts.calibration.get(&session_id) else {
-                // A session the catalog no longer has: nothing to apply.
-                return;
-            };
-            let (state, recorded) = match recorded(facts, record.seq, session_id) {
-                Some(state) => (state, true),
-                None => match state(calibration) {
-                    // Applied only once every frame is in and matching ran:
-                    // as the run with no stop applies it.
-                    AnswerState::Due(_) | AnswerState::Superseded
-                        if waiting || calibration.matching_pending =>
-                    {
-                        (AnswerState::Waiting, false)
+/// What `answer` asks for, and whether some frame it is about is still to
+/// be indexed.
+fn decision_of(answer: &ImportAnswerRecord, facts: &ImportFacts) -> (Decision, bool) {
+    let mut waiting = answer.items.iter().any(|seq| facts.waiting.contains(seq));
+    let decision = match &answer.answer {
+        ImportAnswer::Calibration { given: Some(given), .. } => match given.choice {
+            ImportCalibrationChoice::Accept => {
+                let mut input_now = None;
+                let reviewed = given.reviewed.as_ref().and_then(|input| {
+                    if let Some(id) = input.input_id {
+                        input_now = facts.library.get(&id).copied().flatten();
+                        return Some(id);
                     }
-                    state => (state, false),
-                },
-            };
-            sessions.push(SessionAnswer {
-                session_id,
-                kind,
-                generation: calibration.generation,
-                state,
-                recorded,
-            });
-        };
-        let (mut kind_of, mut repin_session) = (None, None);
-        match &record.answer {
-            ImportAnswer::Calibration { kind, given: Some(given) } => {
-                let kind = *kind;
-                kind_of = Some(kind);
-                let reviewed = match &given.reviewed {
-                    Some(input) => input.input_id.or_else(|| {
-                        waiting |= input.items.iter().any(|seq| facts.waiting.contains(seq));
-                        input_of(&held(&input.items, facts), facts).map(|(found, _)| found.id())
-                    }),
-                    None => None,
-                };
+                    waiting |= input.items.iter().any(|seq| facts.waiting.contains(seq));
+                    input_now = input_of(&held(&input.items, facts), facts).map(|(found, _)| found);
+                    input_now.map(|found| found.id())
+                });
+                Decision::Accept { reviewed, input: input_now }
+            }
+            ImportCalibrationChoice::No => Decision::No,
+            ImportCalibrationChoice::Later => Decision::Later,
+        },
+        ImportAnswer::Repin { given: Some(given), .. } => Decision::Repin {
+            input: input_of(&held(&answer.items, facts), facts).map(|(input, _)| input),
+            reviewed: given.reviewed.clone(),
+        },
+        // An answer taken back asks for nothing.
+        ImportAnswer::Calibration { given: None, .. } | ImportAnswer::Repin { given: None, .. } => {
+            Decision::Later
+        }
+    };
+    (decision, waiting)
+}
+
+/// The (session, kind) pairs each answer reaches now.
+fn reaches(record: &ImportRecord, facts: &ImportFacts) -> Vec<(u64, Uuid, InputKind)> {
+    let mut reached = Vec::new();
+    for (answer, items) in effective(&record.answers) {
+        let lights = held(&items, facts);
+        match &answer.answer {
+            ImportAnswer::Calibration { kind, given: Some(_) } => {
                 let holding = if lights.is_empty() { None } else { facts.holding.get(&lights) };
                 for session_id in holding.into_iter().flatten() {
-                    on(*session_id, kind, waiting, &|calibration: &SessionCalibration| {
-                        accept_or_no(given.choice, reviewed, calibration.kind(kind), kind)
-                    });
+                    reached.push((answer.seq, *session_id, *kind));
                 }
             }
-            ImportAnswer::Repin { session_id, given: Some(given) } => {
-                repin_session = Some(*session_id);
-                if let Some((input, kind)) = input_of(&lights, facts) {
-                    kind_of = Some(kind);
-                    on(*session_id, kind, waiting, &|calibration: &SessionCalibration| {
-                        match calibration.kind(kind) {
-                            PinState::Pinned { target, .. } if target.input == input => {
-                                AnswerState::InPlace
-                            }
-                            pin if *pin == given.reviewed => {
-                                AnswerState::Due(AnswerAction::Repin { kind, input })
-                            }
-                            _ => AnswerState::Superseded,
-                        }
-                    });
+            ImportAnswer::Repin { session_id, given: Some(_) } => {
+                if let Some((_, kind)) = input_of(&lights, facts) {
+                    reached.push((answer.seq, *session_id, kind));
                 }
             }
             ImportAnswer::Calibration { given: None, .. }
             | ImportAnswer::Repin { given: None, .. } => {}
         }
-        statuses.push(AnswerStatus {
-            import_id: facts.import_id,
-            seq: record.seq,
-            kind: kind_of,
-            repin_session,
-            waiting,
-            started: facts.started,
-            sessions,
-        });
     }
-    statuses
-}
-
-/// What an Accept or a No needs on a session whose kind reads `pin`.
-fn accept_or_no(
-    choice: ImportCalibrationChoice,
-    reviewed: Option<Uuid>,
-    pin: &PinState,
-    kind: InputKind,
-) -> AnswerState {
-    match (choice, pin) {
-        (ImportCalibrationChoice::Accept, PinState::Pinned { target, .. })
-            if reviewed == Some(target.input.id()) =>
-        {
-            AnswerState::InPlace
-        }
-        (ImportCalibrationChoice::Accept, PinState::Suggested { target, .. })
-            if reviewed == Some(target.input.id()) =>
-        {
-            AnswerState::Due(AnswerAction::Confirm { kind })
-        }
-        (ImportCalibrationChoice::No, PinState::Declined { .. })
-        | (ImportCalibrationChoice::Later, _) => AnswerState::InPlace,
-        (ImportCalibrationChoice::No, PinState::Unresolved | PinState::Suggested { .. }) => {
-            AnswerState::Due(AnswerAction::Decline { kind })
-        }
-        _ => AnswerState::Superseded,
-    }
-}
-
-/// Where several answers reach one session's kind (review split the lights
-/// otherwise than the library groups them, or two imports bring them), the
-/// latest answer decides it, whether still to settle or applied already: an
-/// earlier one not yet settled is superseded.
-fn later_answers_decide(
-    statuses: &mut [AnswerStatus],
-    mut latest: BTreeMap<(Uuid, &'static str), u64>,
-) {
-    for status in statuses.iter() {
-        for session in &status.sessions {
-            let at = latest.entry((session.session_id, session.kind.as_str())).or_default();
-            *at = (*at).max(status.seq);
-        }
-    }
-    for status in statuses.iter_mut() {
-        for session in &mut status.sessions {
-            let later = latest[&(session.session_id, session.kind.as_str())] > status.seq;
-            if later
-                && !session.recorded
-                && matches!(
-                    session.state,
-                    AnswerState::Due(_) | AnswerState::Waiting | AnswerState::InPlace
-                )
-            {
-                session.state = AnswerState::Superseded;
-            }
-        }
-    }
-}
-
-/// An answer due on a session waits while a later answer of a started
-/// import, of the same kind (or a repin of that session), still has frames
-/// to index: those frames may join the session, and then that answer
-/// decides it. So the answer that decides never depends on which frames a
-/// pause had indexed.
-///
-/// shortcut: an answer of an import still in preview defers nothing; it
-/// comes into force at Start. Deferring on previews would hold answers for
-/// every preview left open, and previews are never discarded.
-fn later_answers_wait(statuses: &mut [AnswerStatus]) {
-    let pending: Vec<(u64, Option<InputKind>, Option<Uuid>)> = statuses
-        .iter()
-        .filter(|status| status.started && status.waiting)
-        .map(|status| (status.seq, status.kind, status.repin_session))
-        .collect();
-    for status in statuses.iter_mut() {
-        for session in &mut status.sessions {
-            let later = pending.iter().any(|(seq, kind, repin)| {
-                *seq > status.seq
-                    && (*kind == Some(session.kind) || *repin == Some(session.session_id))
-            });
-            if later && matches!(session.state, AnswerState::Due(_) | AnswerState::InPlace) {
-                session.state = AnswerState::Deferred;
-            }
-        }
-    }
+    reached
 }
 
 /// An item a run can still index: approved, not yet indexed, and not ended
@@ -394,36 +310,12 @@ fn still_to_index(record: &crate::ImportItemRecord) -> bool {
         )
 }
 
-/// What settling `session` of an answer writes: the answer (when due),
-/// then its outcome.
-fn settles(session: &SessionAnswer) -> bool {
-    match session.state {
-        AnswerState::Due(_) | AnswerState::InPlace => true,
-        AnswerState::Superseded => !session.recorded,
-        _ => false,
-    }
-}
-
-/// The first (answer, session) pair with a write or a record left, of the
-/// answers `scope` keeps.
-fn next_to_settle(
-    statuses: &[AnswerStatus],
-    scope: impl Fn(&AnswerStatus, &SessionAnswer) -> bool,
-) -> Option<(u64, SessionAnswer)> {
-    statuses.iter().find_map(|status| {
-        status
-            .sessions
-            .iter()
-            .find(|session| settles(session) && scope(status, session))
-            .map(|session| (status.seq, *session))
-    })
-}
-
 /// A refusal the catalog or the calibration rules give the write for what
 /// it is, which no Retry of the import outlasts. The rest are transient
 /// faults: I/O or a failing store, a source or provider away, a stop.
 fn refused(error: &LibraryError) -> bool {
     match error {
+        LibraryError::Context { error, .. } => refused(error),
         LibraryError::PersistenceFailure(message) => constraint(message),
         LibraryError::SourceUnavailable(_)
         | LibraryError::ProviderUnavailable(_)
@@ -444,20 +336,72 @@ fn constraint(message: &str) -> bool {
         .is_some_and(|code| code & 0xff == 19)
 }
 
+/// Where one answer stands on one session's kind.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AnswerState {
+    /// Written, and recorded so.
+    Applied,
+    /// A later entry decides the kind, or the kind changed since review.
+    Superseded,
+    /// The catalog refused its write; it is still the target, and Retry of
+    /// it writes it again.
+    Refused,
+    /// Its frames are still to be indexed, or matching has still to run.
+    Waiting,
+    /// The target, with its write or record still to do.
+    Due,
+}
+
+/// One answer on one session's kind.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SessionAnswer {
+    pub session_id: Uuid,
+    pub kind: InputKind,
+    pub state: AnswerState,
+}
+
+/// Where one answer stands.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnswerStatus {
+    pub import_id: Uuid,
+    pub seq: u64,
+    /// Some frame it is about is still to be indexed.
+    pub waiting: bool,
+    pub sessions: Vec<SessionAnswer>,
+}
+
+impl AnswerStatus {
+    /// The answer has a write left that holds its import.
+    #[must_use]
+    pub fn outstanding(&self) -> bool {
+        self.waiting
+            || self
+                .sessions
+                .iter()
+                .any(|session| matches!(session.state, AnswerState::Due | AnswerState::Waiting))
+    }
+}
+
+/// What [`Library::reconcile_kind`] left a session's kind at.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Reconciled {
+    Settled,
+    /// The target, of this import, still waits.
+    Waiting(Option<Uuid>),
+}
+
+/// The entries of a session's kind and the import each answer is of.
+struct Kind {
+    entries: Vec<Entry>,
+    imports: BTreeMap<u64, Uuid>,
+}
+
 impl Library {
     /// The durable facts the answers of `record` are read against.
-    async fn answer_facts(
-        &self,
-        record: &ImportRecord,
-        retrying: Option<u64>,
-    ) -> Result<AnswerFacts, LibraryError> {
-        let open = matches!(
-            record.state,
-            ImportState::Previewed | ImportState::Running | ImportState::Interrupted
-        );
-        let mut facts = AnswerFacts {
-            import_id: record.id,
-            started: matches!(record.state, ImportState::Running | ImportState::Interrupted),
+    async fn import_facts(&self, record: &ImportRecord) -> Result<ImportFacts, LibraryError> {
+        let open = matches!(record.state, ImportState::Running | ImportState::Interrupted);
+        let mut facts = ImportFacts {
+            open,
             assets: record
                 .items
                 .iter()
@@ -470,27 +414,24 @@ impl Library {
                 .filter(|item| open && still_to_index(item))
                 .map(|item| item.item.seq)
                 .collect(),
-            outcomes: self.catalog().answer_outcomes(record.id).await?,
-            retrying,
-            ..AnswerFacts::default()
+            ..ImportFacts::default()
         };
         let mut sets: Vec<(BTreeSet<Uuid>, bool)> = Vec::new();
-        let mut sessions: BTreeSet<Uuid> = BTreeSet::new();
+        let mut library: BTreeSet<Uuid> = BTreeSet::new();
         for (answer, items) in effective(&record.answers) {
             let lights = held(&items, &facts);
             match &answer.answer {
                 ImportAnswer::Calibration { given: Some(given), .. } => {
                     sets.push((lights, true));
-                    if let Some(input) =
-                        given.reviewed.as_ref().filter(|input| input.input_id.is_none())
-                    {
-                        sets.push((held(&input.items, &facts), false));
+                    match given.reviewed.as_ref() {
+                        Some(input) if input.input_id.is_none() => {
+                            sets.push((held(&input.items, &facts), false));
+                        }
+                        Some(input) => library.extend(input.input_id),
+                        None => {}
                     }
                 }
-                ImportAnswer::Repin { session_id, given: Some(_) } => {
-                    sets.push((lights, false));
-                    sessions.insert(*session_id);
-                }
+                ImportAnswer::Repin { given: Some(_), .. } => sets.push((lights, false)),
                 ImportAnswer::Calibration { given: None, .. }
                 | ImportAnswer::Repin { given: None, .. } => {}
             }
@@ -504,9 +445,7 @@ impl Library {
                     facts.holding.entry(assets)
                 {
                     let found = self.catalog().sessions_holding(slot.key()).await?;
-                    let ids: Vec<Uuid> = found.iter().map(|session| session.session_id).collect();
-                    sessions.extend(&ids);
-                    slot.insert(ids);
+                    slot.insert(found.iter().map(|session| session.session_id).collect());
                 }
             } else if let std::collections::btree_map::Entry::Vacant(slot) =
                 facts.inputs.entry(assets)
@@ -515,52 +454,208 @@ impl Library {
                 slot.insert(found);
             }
         }
-        for session_id in sessions {
-            match self.catalog().session_calibration(session_id, InventoryProbe::default()).await {
-                Ok(status) => {
-                    facts.calibration.insert(session_id, status.calibration);
-                }
-                // A session the library no longer has takes no answer.
-                Err(LibraryError::NotFound(_)) => continue,
-                Err(error) => return Err(error),
-            }
-            // shortcut: a repin answer applied elsewhere is not ranked here;
-            // its kind is only known from the set it formed.
-            for applied in self.catalog().answers_applied_on(session_id).await? {
-                if let ImportAnswer::Calibration { kind, .. } = applied.answer {
-                    let at = facts.prior.entry((session_id, kind.as_str())).or_default();
-                    *at = (*at).max(applied.seq);
-                }
-            }
+        for id in library {
+            let found = self.catalog().current_input(id).await?;
+            facts.library.insert(id, found);
         }
         Ok(facts)
     }
 
-    /// Where every answer that can still need a write stands, with import
-    /// `id`'s, as [`derive_all`] reads them from the answers and the
-    /// catalog; `retrying` sets that answer's refusal aside.
-    async fn all_answer_statuses(
+    /// The entries on `session_id`'s `kind`, each answer read against its
+    /// import's facts.
+    async fn kind_entries(
         &self,
-        id: Option<Uuid>,
-        retrying: Option<u64>,
-    ) -> Result<Vec<AnswerStatus>, LibraryError> {
-        let mut ids: BTreeSet<Uuid> =
-            self.catalog().imports_with_open_answers().await?.into_iter().collect();
-        ids.extend(id);
-        let mut loaded = Vec::with_capacity(ids.len());
-        for import in ids {
-            let record = self.catalog().import_record(import).await?;
-            let facts = self.answer_facts(&record, retrying).await?;
-            loaded.push((record, facts));
+        session_id: Uuid,
+        kind: InputKind,
+        loaded: &mut BTreeMap<Uuid, ImportFacts>,
+    ) -> Result<Kind, LibraryError> {
+        let raw = self.catalog().calibration_entries(session_id, kind).await?;
+        let mut kind_of = Kind { entries: Vec::with_capacity(raw.len()), imports: BTreeMap::new() };
+        for CalibrationEntry { seq, answer, outcomes } in raw {
+            let (decision, waiting) = match &answer {
+                None => (Decision::User, false),
+                Some((op, record)) => {
+                    if !loaded.contains_key(op) {
+                        let import = self.catalog().import_record(*op).await?;
+                        let facts = self.import_facts(&import).await?;
+                        loaded.insert(*op, facts);
+                    }
+                    kind_of.imports.insert(seq, *op);
+                    decision_of(record, &loaded[op])
+                }
+            };
+            kind_of.entries.push(Entry {
+                seq,
+                applied: answer.is_none() || outcomes.contains(&ImportAnswerOutcome::Applied),
+                refused: outcomes.contains(&ImportAnswerOutcome::Refused),
+                superseded: outcomes.contains(&ImportAnswerOutcome::Superseded),
+                decision,
+                waiting,
+            });
         }
-        let imports: Vec<(&[ImportAnswerRecord], &AnswerFacts)> =
-            loaded.iter().map(|(record, facts)| (record.answers.as_slice(), facts)).collect();
-        Ok(derive_all(&imports))
+        Ok(kind_of)
     }
 
-    /// Where each review answer of import `id` stands, as [`derive`] reads
-    /// it from the recorded answers and the catalog, ranked against the
-    /// answers of other imports reaching the same sessions.
+    /// Bring `session_id`'s `kind` to what its target asks for: write it,
+    /// record that it already reads so, or record the catalog's refusal;
+    /// with `retrying`, that answer's refusal is set aside. Idempotent: a
+    /// kind at its target is left alone.
+    async fn reconcile_kind(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+        retrying: Option<u64>,
+        check: ImportCheck,
+    ) -> Result<Reconciled, LibraryError> {
+        let mut loaded = BTreeMap::new();
+        // shortcut: a bounded number of passes (a Conflict reads the session
+        // again; a reset is matched once); the next settle point goes on.
+        for _ in 0..8 {
+            let status = match self
+                .catalog()
+                .session_calibration(session_id, InventoryProbe::default())
+                .await
+            {
+                Ok(status) => status.calibration,
+                // A session the library no longer has takes no answer.
+                Err(LibraryError::NotFound(_)) => return Ok(Reconciled::Settled),
+                Err(error) => return Err(error),
+            };
+            let Kind { entries, imports } =
+                self.kind_entries(session_id, kind, &mut loaded).await?;
+            let step = plan(&entries, status.kind(kind), status.matching_pending, retrying);
+            let Some(target) = target(&entries).map(|entry| entry.seq) else {
+                return Ok(Reconciled::Settled);
+            };
+            match step {
+                Step::Settled => {
+                    self.outrank(session_id, &entries, target, check).await?;
+                    return Ok(Reconciled::Settled);
+                }
+                Step::Wait => return Ok(Reconciled::Waiting(imports.get(&target).copied())),
+                Step::Record(outcome) => {
+                    check.writing("applied")?;
+                    self.catalog().record_answer_outcome(target, session_id, outcome, None).await?;
+                    check.stepped("applied");
+                }
+                Step::Write(write) => {
+                    check.writing("answer")?;
+                    let generation = status.generation;
+                    let by = DecidedBy::Answer(target);
+                    let written = match write {
+                        Write::Confirm => self
+                            .catalog()
+                            .confirm_calibration_by(
+                                session_id,
+                                kind,
+                                generation,
+                                InventoryProbe::default(),
+                                by,
+                            )
+                            .await
+                            .map(drop),
+                        Write::Decline => self
+                            .catalog()
+                            .decline_calibration_by(&[(session_id, generation)], kind, by)
+                            .await
+                            .map(drop),
+                        Write::Reset { applies } => self
+                            .catalog()
+                            .reset_calibration_for_answer(
+                                session_id, kind, generation, target, applies,
+                            )
+                            .await
+                            .map(drop),
+                        Write::Repin(input) => self
+                            .reassign_calibration_by(session_id, kind, input, generation, by)
+                            .await
+                            .map(drop),
+                    };
+                    match written {
+                        Ok(()) => {
+                            check.stepped("answer");
+                            if matches!(write, Write::Reset { .. }) {
+                                self.match_calibration_after_commit().await;
+                            }
+                        }
+                        // The session moved since it was read: read it again.
+                        Err(LibraryError::Conflict { .. }) => {}
+                        Err(error) if refused(&error) => {
+                            tracing::warn!(%error, session = %session_id, "import answer refused");
+                            let detail = serde_json::json!({
+                                "code": error.code(),
+                                "reason": error.to_string(),
+                            });
+                            check.writing("applied")?;
+                            self.catalog()
+                                .record_answer_outcome(
+                                    target,
+                                    session_id,
+                                    ImportAnswerOutcome::Refused,
+                                    Some(&detail.to_string()),
+                                )
+                                .await?;
+                            check.stepped("applied");
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+        }
+        Ok(Reconciled::Waiting(None))
+    }
+
+    /// Record the answers on a settled kind that a later entry outranks, so
+    /// their imports leave the set still to settle. An outranked answer is
+    /// never the target again: entries are only ever added.
+    async fn outrank(
+        &self,
+        session_id: Uuid,
+        entries: &[Entry],
+        target: u64,
+        check: ImportCheck,
+    ) -> Result<(), LibraryError> {
+        for entry in entries {
+            let open = !entry.applied && !entry.refused && !entry.superseded;
+            if entry.seq < target && open && entry.decision != Decision::User {
+                check.writing("applied")?;
+                self.catalog()
+                    .record_answer_outcome(
+                        entry.seq,
+                        session_id,
+                        ImportAnswerOutcome::Superseded,
+                        None,
+                    )
+                    .await?;
+                check.stepped("applied");
+            }
+        }
+        Ok(())
+    }
+
+    /// Record the sessions each answer of a started import reaches now, and
+    /// return every (session, kind) its answers reached.
+    async fn bind(
+        &self,
+        record: &ImportRecord,
+        facts: &ImportFacts,
+        check: ImportCheck,
+    ) -> Result<BTreeSet<(Uuid, InputKind)>, LibraryError> {
+        let reached = reaches(record, facts);
+        if !reached.is_empty() {
+            check.writing("bind")?;
+            self.catalog().bind_answer_sessions(&reached).await?;
+            check.stepped("bind");
+        }
+        let mut pairs = BTreeSet::new();
+        for (answer, _) in effective(&record.answers) {
+            pairs.extend(self.catalog().answer_sessions(answer.seq).await?);
+        }
+        Ok(pairs)
+    }
+
+    /// Where each review answer of import `id` stands on each session's
+    /// kind it reached, as [`plan`] reads it.
     ///
     /// # Errors
     /// `NotFound` for an unknown import; `PersistenceFailure` for an
@@ -569,52 +664,106 @@ impl Library {
         &self,
         id: Uuid,
     ) -> Result<Vec<AnswerStatus>, LibraryError> {
-        let statuses = self.all_answer_statuses(Some(id), None).await?;
-        Ok(statuses.into_iter().filter(|status| status.import_id == id).collect())
+        let record = self.catalog().import_record(id).await?;
+        let facts = self.import_facts(&record).await?;
+        let mut loaded = BTreeMap::from([(id, facts.clone())]);
+        let mut statuses = Vec::new();
+        for (answer, _) in effective(&record.answers) {
+            let (_, waiting) = decision_of(answer, &facts);
+            let mut sessions = Vec::new();
+            for (session_id, kind) in self.catalog().answer_sessions(answer.seq).await? {
+                let Kind { entries, .. } = self.kind_entries(session_id, kind, &mut loaded).await?;
+                let Some(own) = entries.iter().find(|entry| entry.seq == answer.seq) else {
+                    continue;
+                };
+                let state = if own.applied {
+                    AnswerState::Applied
+                } else if own.superseded || target(&entries).is_some_and(|t| t.seq != own.seq) {
+                    AnswerState::Superseded
+                } else if own.refused {
+                    AnswerState::Refused
+                } else {
+                    let calibration = match self
+                        .catalog()
+                        .session_calibration(session_id, InventoryProbe::default())
+                        .await
+                    {
+                        Ok(status) => status.calibration,
+                        Err(LibraryError::NotFound(_)) => continue,
+                        Err(error) => return Err(error),
+                    };
+                    match plan(&entries, calibration.kind(kind), calibration.matching_pending, None)
+                    {
+                        Step::Wait => AnswerState::Waiting,
+                        Step::Settled => AnswerState::Applied,
+                        Step::Record(_) | Step::Write(_) => AnswerState::Due,
+                    }
+                };
+                sessions.push(SessionAnswer { session_id, kind, state });
+            }
+            statuses.push(AnswerStatus { import_id: id, seq: answer.seq, waiting, sessions });
+        }
+        Ok(statuses)
     }
 
-    /// Settle every answer that can be settled now, import `id`'s and those
-    /// of other imports left deferred, one write at a time, each read again
-    /// from [`derive_all`] before it is written, and record each outcome. A
-    /// refusal is an outcome; a transient fault leaves its answer due for
-    /// the next pause, run or Retry. Returns whether an answer of `id` still
-    /// holds its import.
+    /// Bind and reconcile the answers of every import that can still need a
+    /// write, import `id`'s among them. Returns whether an answer of `id`
+    /// still holds its import: its frames are still to be indexed, the kind
+    /// it is the target of still waits, or a transient fault stopped it.
     pub(super) async fn settle_answers(&self, id: Option<Uuid>, check: ImportCheck) -> bool {
-        let own = |statuses: &[AnswerStatus]| {
-            statuses
-                .iter()
-                .filter(|status| Some(status.import_id) == id)
-                .any(AnswerStatus::outstanding)
-        };
-        // shortcut: one pass per (answer, session) pair, up to 64 a run; an
-        // import with more leaves the rest to the next run or Retry.
-        for _ in 0..64 {
-            let statuses = match self.all_answer_statuses(id, None).await {
-                Ok(statuses) => statuses,
+        match self.settle_answers_inner(id, check).await {
+            Ok(outstanding) => outstanding,
+            Err(error) => {
+                tracing::warn!(%error, "import answers not settled");
+                true
+            }
+        }
+    }
+
+    async fn settle_answers_inner(
+        &self,
+        id: Option<Uuid>,
+        check: ImportCheck,
+    ) -> Result<bool, LibraryError> {
+        let mut ids: BTreeSet<Uuid> =
+            self.catalog().imports_with_open_answers().await?.into_iter().collect();
+        ids.extend(id);
+        let mut owners: BTreeMap<(Uuid, InputKind), BTreeSet<Uuid>> = BTreeMap::new();
+        let mut outstanding = false;
+        for import in ids {
+            let record = self.catalog().import_record(import).await?;
+            if record.state == ImportState::Previewed {
+                continue;
+            }
+            let facts = self.import_facts(&record).await?;
+            if Some(import) == id && facts.open {
+                outstanding |= effective(&record.answers)
+                    .iter()
+                    .any(|(answer, _)| decision_of(answer, &facts).1);
+            }
+            for pair in self.bind(&record, &facts, check).await? {
+                owners.entry(pair).or_default().insert(import);
+            }
+        }
+        for ((session_id, kind), imports) in owners {
+            let ours = id.is_some_and(|id| imports.contains(&id));
+            match self.reconcile_kind(session_id, kind, None, check).await {
+                Ok(Reconciled::Settled) => {}
+                Ok(Reconciled::Waiting(of)) => outstanding |= ours && (of.is_none() || of == id),
                 Err(error) => {
-                    tracing::warn!(%error, "import answers not read");
-                    return true;
-                }
-            };
-            let Some((seq, session)) = next_to_settle(&statuses, |_, _| true) else {
-                return own(&statuses);
-            };
-            match self.settle_one(seq, session, check).await {
-                // Settled; or the session moved since this pass read it, so
-                // the next pass reads it again.
-                Ok(()) | Err(LibraryError::Conflict { .. }) => {}
-                Err(error) => {
-                    tracing::warn!(%error, session = %session.session_id, "import answer not applied");
-                    return own(&statuses);
+                    tracing::warn!(%error, session = %session_id, "import answer not applied");
+                    outstanding |= ours;
                 }
             }
         }
-        true
+        Ok(outstanding)
     }
 
-    /// Retry answer `seq` of import `id` alone, its recorded refusal set
-    /// aside: each session it still needs is written once more, and a
-    /// refusal again stays recorded. Returns the import as it now reads.
+    /// Retry answer `seq` of import `id`: on each session's kind it is still
+    /// the target of, its recorded refusal set aside, the kind is
+    /// reconciled once more; a refusal again stays recorded once. An answer
+    /// a later entry outranks is left as it is. Returns the import as it now
+    /// reads.
     ///
     /// # Errors
     /// `NotFound` for an unknown import or an answer it has not; a transient
@@ -629,206 +778,144 @@ impl Library {
         if !record.answers.iter().any(|answer| answer.seq == seq) {
             return Err(LibraryError::NotFound(format!("answer {seq} of import {id}")));
         }
-        let mut tried: BTreeSet<Uuid> = BTreeSet::new();
-        loop {
-            let statuses = self.all_answer_statuses(Some(id), Some(seq)).await?;
-            let next = next_to_settle(&statuses, |status, session| {
-                status.import_id == id && status.seq == seq && !tried.contains(&session.session_id)
-            });
-            let Some((seq, session)) = next else { break };
-            tried.insert(session.session_id);
-            match self.settle_one(seq, session, ImportCheck::default()).await {
-                Ok(()) | Err(LibraryError::Conflict { .. }) => {}
-                Err(error) => return Err(error),
-            }
+        for (session_id, kind) in self.catalog().answer_sessions(seq).await? {
+            self.reconcile_kind(session_id, kind, Some(seq), ImportCheck::default()).await?;
         }
         self.import_operation(id).await
-    }
-
-    /// Write `session`'s answer `seq` if it is due, then record its outcome:
-    /// applied, superseded, or refused with the catalog's reason.
-    async fn settle_one(
-        &self,
-        seq: u64,
-        session: SessionAnswer,
-        check: ImportCheck,
-    ) -> Result<(), LibraryError> {
-        let (outcome, detail) = match session.state {
-            AnswerState::Due(action) => match self.write_answer(session, action, check).await {
-                Ok(()) => {
-                    check.stepped("answer");
-                    (ImportAnswerOutcome::Applied, None)
-                }
-                Err(error) if refused(&error) => {
-                    tracing::warn!(%error, session = %session.session_id, "import answer refused");
-                    let detail =
-                        serde_json::json!({ "code": error.code(), "reason": error.to_string() });
-                    (ImportAnswerOutcome::Refused, Some(detail.to_string()))
-                }
-                Err(error) => return Err(error),
-            },
-            AnswerState::Superseded => (ImportAnswerOutcome::Superseded, None),
-            _ => (ImportAnswerOutcome::Applied, None),
-        };
-        check.writing("applied")?;
-        self.catalog()
-            .record_answer_outcome(seq, session.session_id, outcome, detail.as_deref())
-            .await?;
-        check.stepped("applied");
-        Ok(())
-    }
-
-    async fn write_answer(
-        &self,
-        session: SessionAnswer,
-        action: AnswerAction,
-        check: ImportCheck,
-    ) -> Result<(), LibraryError> {
-        check.writing("answer")?;
-        let SessionAnswer { session_id, generation, .. } = session;
-        match action {
-            AnswerAction::Confirm { kind } => self
-                .catalog()
-                .confirm_calibration(session_id, kind, generation, InventoryProbe::default())
-                .await
-                .map(drop),
-            AnswerAction::Decline { kind } => self
-                .catalog()
-                .decline_calibration(&[(session_id, generation)], kind)
-                .await
-                .map(drop),
-            AnswerAction::Repin { kind, input } => {
-                self.reassign_calibration(session_id, kind, input, generation, None).await.map(drop)
-            }
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    //! The state model: [`plan`] on every (older, newer) pair of answers and
+    //! every state a kind can be left in by the older one.
     use super::*;
-    use crate::ImportKindChoice;
+    use crate::{PinTarget, Revision};
 
-    fn answer(seq: u64, items: Vec<u32>, choice: ImportCalibrationChoice) -> ImportAnswerRecord {
-        ImportAnswerRecord {
-            seq,
-            items,
-            answer: ImportAnswer::Calibration {
-                kind: InputKind::Flat,
-                given: Some(ImportKindChoice { kind: InputKind::Flat, choice, reviewed: None }),
+    fn entry(seq: u64, decision: Decision) -> Entry {
+        Entry { seq, decision, applied: false, refused: false, superseded: false, waiting: false }
+    }
+
+    fn suggested(id: u128) -> PinState {
+        PinState::Suggested {
+            target: PinTarget {
+                input: InputRef::Master {
+                    master_id: Uuid::from_u128(id),
+                    revision: Revision::default(),
+                },
+                captured: None,
+                files: Vec::new(),
+                evaluation: crate::Evaluation::new(Vec::new(), Vec::new()),
             },
+            cautions: Vec::new(),
         }
     }
 
-    fn no(seq: u64, items: Vec<u32>) -> ImportAnswerRecord {
-        answer(seq, items, ImportCalibrationChoice::No)
+    fn pinned(id: u128, origin: PinOrigin) -> PinState {
+        let PinState::Suggested { target, .. } = suggested(id) else { unreachable!() };
+        PinState::Pinned { target, origin }
     }
 
-    /// Lights 1 and 2 indexed as assets `a` and `b`, both in session `s`.
-    fn one_session(matching_pending: bool) -> (AnswerFacts, Uuid) {
-        let (a, b, s) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(9));
-        let mut calibration = SessionCalibration::unresolved(s);
-        calibration.matching_pending = matching_pending;
-        let facts = AnswerFacts {
-            started: true,
-            assets: BTreeMap::from([(1, a), (2, b)]),
-            holding: BTreeMap::from([
-                (BTreeSet::from([a, b]), vec![s]),
-                (BTreeSet::from([a]), vec![s]),
-                (BTreeSet::from([b]), vec![s]),
-            ]),
-            calibration: BTreeMap::from([(s, calibration)]),
-            ..AnswerFacts::default()
-        };
-        (facts, s)
+    const USER_NO: PinState = PinState::Declined { origin: DeclineOrigin::User };
+
+    fn accept() -> Decision {
+        Decision::Accept { reviewed: Some(Uuid::from_u128(7)), input: None }
     }
 
     #[test]
-    fn an_answer_waits_while_matching_has_still_to_run() {
-        let (facts, _) = one_session(true);
-        let statuses = derive(&[no(1, vec![1, 2])], &facts);
-        assert_eq!(statuses[0].sessions[0].state, AnswerState::Waiting);
-        assert!(statuses[0].outstanding(), "the import does not settle on it");
-        let (facts, _) = one_session(false);
-        let statuses = derive(&[no(1, vec![1, 2])], &facts);
+    fn the_latest_entry_is_the_target_whatever_became_of_it() {
+        let mut refused = entry(2, accept());
+        refused.refused = true;
+        let entries = [entry(1, Decision::No), refused];
+        assert_eq!(target(&entries).map(|t| t.seq), Some(2));
+        // A refused target is settled: the older No is not written.
+        assert_eq!(plan(&entries, &suggested(7), false, None), Step::Settled);
+        // Retry of it writes it.
+        assert_eq!(plan(&entries, &suggested(7), false, Some(2)), Step::Write(Write::Confirm));
+        // Retry of the older answer changes nothing.
+        assert_eq!(plan(&entries, &suggested(7), false, Some(1)), Step::Settled);
+    }
+
+    #[test]
+    fn a_newer_answer_overrides_what_an_older_one_wrote() {
+        let older = |decision| Entry { applied: true, ..entry(1, decision) };
+        // No, then Later: the No is taken back.
+        let entries = [older(Decision::No), entry(2, Decision::Later)];
         assert_eq!(
-            statuses[0].sessions[0].state,
-            AnswerState::Due(AnswerAction::Decline { kind: InputKind::Flat })
+            plan(&entries, &USER_NO, false, None),
+            Step::Write(Write::Reset { applies: true })
         );
-    }
-
-    #[test]
-    fn the_latest_answer_reaching_a_session_decides_it() {
-        // Review split the lights in two and answered each; the library
-        // groups both into one session.
-        let (facts, s) = one_session(false);
-        let statuses = derive(&[no(1, vec![1, 2]), no(2, vec![2])], &facts);
-        let states: Vec<_> = statuses
-            .iter()
-            .map(|status| (status.seq, status.sessions[0].session_id, status.sessions[0].state))
-            .collect();
+        // Later on a kind no decision wrote leaves it.
+        let entries = [entry(1, Decision::Later), entry(2, Decision::Later)];
         assert_eq!(
-            states,
-            [
-                (1, s, AnswerState::Superseded),
-                (2, s, AnswerState::Due(AnswerAction::Decline { kind: InputKind::Flat })),
-            ]
+            plan(&entries, &suggested(7), false, None),
+            Step::Record(ImportAnswerOutcome::Applied)
         );
-    }
-
-    /// #2407 r11 finding 1: a No whose frames are in waits while a later
-    /// Later still has frames to index, so a pause never lets it decide.
-    #[test]
-    fn an_answer_waits_for_a_later_answer_still_to_index() {
-        let (mut facts, s) = one_session(false);
-        facts.assets.remove(&2);
-        facts.waiting.insert(2);
-        let answers = [no(1, vec![1]), answer(2, vec![2], ImportCalibrationChoice::Later)];
-        let statuses = derive(&answers, &facts);
-        assert_eq!(statuses[0].sessions[0].state, AnswerState::Deferred);
-        assert!(!statuses[0].outstanding(), "a deferred answer does not hold the import");
-        assert!(statuses[1].outstanding(), "the later answer is still to index");
-        // Once its frame is in, the later answer decides the session.
-        let (facts, _) = one_session(false);
-        let statuses = derive(&answers, &facts);
-        assert_eq!(statuses[0].sessions[0].state, AnswerState::Superseded);
+        // No, then Accept: the No is taken back and matching runs again.
+        let entries = [older(Decision::No), entry(2, accept())];
         assert_eq!(
-            statuses[1].sessions[0],
-            SessionAnswer {
-                session_id: s,
-                kind: InputKind::Flat,
-                generation: 0,
-                state: AnswerState::InPlace,
-                recorded: false,
-            }
+            plan(&entries, &USER_NO, false, None),
+            Step::Write(Write::Reset { applies: false })
         );
-    }
-
-    #[test]
-    fn an_applied_answer_is_applied_once() {
-        let (mut facts, s) = one_session(false);
-        facts.outcomes.insert((1, s), BTreeMap::from([(ImportAnswerOutcome::Applied, None)]));
-        let statuses = derive(&[no(1, vec![1, 2])], &facts);
-        assert_eq!(statuses[0].sessions[0].state, AnswerState::Applied);
-        assert!(!statuses[0].outstanding());
-    }
-
-    #[test]
-    fn a_refused_answer_is_settled_until_it_is_retried() {
-        let (mut facts, s) = one_session(false);
-        facts.outcomes.insert(
-            (1, s),
-            BTreeMap::from([(ImportAnswerOutcome::Refused, Some("refused".to_owned()))]),
-        );
-        let statuses = derive(&[no(1, vec![1, 2])], &facts);
-        assert_eq!(statuses[0].sessions[0].state, AnswerState::Refused);
-        assert!(!statuses[0].outstanding(), "a refusal does not hold the import");
-        facts.retrying = Some(1);
-        let statuses = derive(&[no(1, vec![1, 2])], &facts);
+        // With the reviewed input still in the catalog, it is pinned outright.
+        let PinState::Suggested { target: shown, .. } = suggested(7) else { unreachable!() };
+        let pin = Decision::Accept { reviewed: Some(Uuid::from_u128(7)), input: Some(shown.input) };
+        let entries = [older(Decision::No), entry(2, pin)];
+        assert_eq!(plan(&entries, &USER_NO, false, None), Step::Write(Write::Repin(shown.input)));
+        // Accept, then No.
+        let entries = [older(accept()), entry(2, Decision::No)];
         assert_eq!(
-            statuses[0].sessions[0].state,
-            AnswerState::Due(AnswerAction::Decline { kind: InputKind::Flat })
+            plan(&entries, &pinned(7, PinOrigin::Confirmed), false, None),
+            Step::Write(Write::Decline)
         );
+        // Accept, then Later.
+        let entries = [older(accept()), entry(2, Decision::Later)];
+        assert_eq!(
+            plan(&entries, &pinned(7, PinOrigin::Confirmed), false, None),
+            Step::Write(Write::Reset { applies: true })
+        );
+        // Later, then Accept: the suggestion is confirmed.
+        let entries = [older(Decision::Later), entry(2, accept())];
+        assert_eq!(plan(&entries, &suggested(7), false, None), Step::Write(Write::Confirm));
+    }
+
+    #[test]
+    fn a_user_decision_ranks_by_its_seq() {
+        // A newer decision of the user's is the target: nothing to write.
+        let entries = [entry(1, Decision::No), entry(2, Decision::User)];
+        assert_eq!(plan(&entries, &pinned(7, PinOrigin::Reassigned), false, None), Step::Settled);
+        // A newer answer overrides an older decision of the user's.
+        let entries = [entry(1, Decision::User), entry(2, Decision::No)];
+        assert_eq!(
+            plan(&entries, &pinned(7, PinOrigin::Reassigned), false, None),
+            Step::Write(Write::Decline)
+        );
+        // A pin no entry wrote is no decision to override.
+        let entries = [entry(2, Decision::No)];
+        assert_eq!(
+            plan(&entries, &pinned(7, PinOrigin::Reassigned), false, None),
+            Step::Record(ImportAnswerOutcome::Superseded)
+        );
+        let entries = [entry(2, Decision::Later)];
+        assert_eq!(
+            plan(&entries, &pinned(7, PinOrigin::Confirmed), false, None),
+            Step::Record(ImportAnswerOutcome::Applied)
+        );
+    }
+
+    #[test]
+    fn the_target_waits_for_its_frames_and_for_matching() {
+        let waiting = Entry { waiting: true, ..entry(2, Decision::No) };
+        assert_eq!(plan(&[entry(1, accept()), waiting], &suggested(7), false, None), Step::Wait);
+        assert_eq!(plan(&[entry(2, Decision::No)], &PinState::Unresolved, true, None), Step::Wait);
+    }
+
+    #[test]
+    fn a_settled_target_is_left_alone() {
+        let applied = Entry { applied: true, ..entry(2, Decision::No) };
+        assert_eq!(plan(&[entry(1, accept()), applied], &USER_NO, false, None), Step::Settled);
+        let superseded = Entry { superseded: true, ..entry(2, accept()) };
+        assert_eq!(plan(&[superseded], &PinState::Unresolved, false, Some(2)), Step::Settled);
     }
 
     #[test]
@@ -844,5 +931,10 @@ mod tests {
         assert!(!refused(&LibraryError::PersistenceFailure("the answer write failed".into())));
         assert!(refused(&LibraryError::InvalidInput("no suggestion to confirm".into())));
         assert!(!refused(&LibraryError::SourceUnavailable("gone".into())));
+        // A decline wraps its fault in the session it concerns.
+        let wrapped = LibraryError::PersistenceFailure("disk I/O error (code: 10)".into())
+            .concerning(Uuid::from_u128(9));
+        assert!(!refused(&wrapped));
+        assert!(refused(&refusal.concerning(Uuid::from_u128(9))));
     }
 }

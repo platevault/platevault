@@ -148,7 +148,7 @@ export function RunStep({ op }: { op: ImportOperation_Serialize }) {
             columns={refusedColumns}
             getRowId={(r) => r.id}
             rowLabel={(r) => r.file}
-            primaryRowAction={(r) => ({ id: "retry-answer", label: m.verb_retry(), run: () => importWrite(client, op.id, () => library.importRetryAnswer(op.id, r.refusal.answerSeq)) })}
+            primaryRowAction={(r) => (r.refusal.retry ? { id: "retry-answer", label: m.verb_retry(), run: () => importWrite(client, op.id, () => library.importRetryAnswer(op.id, r.refusal.answerSeq)) } : null)}
           />
         </Section>
       ) : null}

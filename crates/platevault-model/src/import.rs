@@ -767,6 +767,9 @@ pub struct ImportAnswerRefusal {
     /// The refusal's typed reason.
     pub code: LibraryErrorCode,
     pub reason: String,
+    /// The answer is still the target of the session's kind, so Retry of it
+    /// can still change the session; any other refusal is history.
+    pub retry: bool,
 }
 
 /// A new preview to record.

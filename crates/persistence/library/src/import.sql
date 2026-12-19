@@ -174,6 +174,68 @@ BEGIN
     SELECT RAISE(ABORT, 'import answer outcomes are append-only');
 END;
 
+-- #2407 r13, one sequence space: every import answer and every calibration
+-- decision the user makes on a session's kind (confirm, No, reassign) takes
+-- a seq from one counter, import_answers' AUTOINCREMENT sequence. The
+-- latest entry on a (session, kind) is its target. Additive tables, created
+-- at open like the rest of this file; nothing earlier changes.
+--
+-- A user's decision on a session's kind, with the seq it took.
+CREATE TABLE IF NOT EXISTS calibration_decisions (
+    seq INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('bias', 'dark', 'flat')),
+    decided_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS calibration_decisions_kind
+    ON calibration_decisions (session_id, kind, seq);
+
+CREATE TRIGGER IF NOT EXISTS calibration_decisions_never_changed
+BEFORE UPDATE ON calibration_decisions
+BEGIN
+    SELECT RAISE(ABORT, 'calibration decisions are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS calibration_decisions_never_removed
+BEFORE DELETE ON calibration_decisions
+BEGIN
+    SELECT RAISE(ABORT, 'calibration decisions are append-only');
+END;
+
+-- The (session, kind) each answer of a started import reached once its
+-- frames were in: an answer counts toward that kind's target from then on,
+-- whatever became of it. Appended and never changed or removed.
+CREATE TABLE IF NOT EXISTS import_answer_sessions (
+    answer_seq INTEGER NOT NULL REFERENCES import_answers (seq),
+    session_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('bias', 'dark', 'flat')),
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (answer_seq, session_id, kind)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS import_answer_sessions_kind
+    ON import_answer_sessions (session_id, kind, answer_seq);
+
+CREATE TRIGGER IF NOT EXISTS import_answer_sessions_never_changed
+BEFORE UPDATE ON import_answer_sessions
+BEGIN
+    SELECT RAISE(ABORT, 'import answer sessions are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS import_answer_sessions_never_removed
+BEFORE DELETE ON import_answer_sessions
+BEGIN
+    SELECT RAISE(ABORT, 'import answer sessions are append-only');
+END;
+
+-- A calibration answer with an outcome already reached its session.
+INSERT OR IGNORE INTO import_answer_sessions (answer_seq, session_id, kind, recorded_at)
+    SELECT p.answer_seq, p.session_id, json_extract(a.answer, '$.kind'), p.recorded_at
+    FROM import_answer_outcomes p JOIN import_answers a ON a.seq = p.answer_seq
+    WHERE json_extract(a.answer, '$.type') = 'calibration'
+        AND json_extract(a.answer, '$.kind') IN ('bias', 'dark', 'flat');
+
 -- A catalog written before the answers table kept each light's answers in
 -- its item detail: copy each one in once, as an answer about that item.
 -- Copied: the answers of items still to index, and those an indexed item
