@@ -597,6 +597,67 @@ mod tests {
         assert_eq!(*opener.0.borrow(), vec![("link", link)]);
     }
 
+    /// A link whose original is gone is still an entry: the opener gets the
+    /// link path itself, as for a live link.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_reaches_the_opener_as_the_entry() {
+        struct Recording(std::cell::RefCell<Vec<&'static str>>);
+        impl RevealOpener for Recording {
+            fn reveal_item(&self, _path: &Path) -> Result<(), String> {
+                self.0.borrow_mut().push("item");
+                Ok(())
+            }
+            fn reveal_link(&self, path: &Path) -> Result<(), String> {
+                assert!(path.ends_with("gone.fit"));
+                self.0.borrow_mut().push("link");
+                Ok(())
+            }
+            fn open_directory(&self, _directory: &Path) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let link = scratch.path().join("gone.fit");
+        std::os::unix::fs::symlink(scratch.path().join("offline.fit"), &link).unwrap();
+        let opener = Recording(std::cell::RefCell::default());
+
+        assert_eq!(
+            reveal(&opener, &NativePath::from_path(&link)).unwrap(),
+            RevealSelection::Target
+        );
+        assert_eq!(*opener.0.borrow(), ["link"]);
+    }
+
+    /// The opener gets a frame path as one unmodified value, whatever the name
+    /// holds: commas, spaces, a leading dash.
+    #[test]
+    fn awkward_file_names_reach_the_opener_unmodified() {
+        struct Recording(std::cell::RefCell<Vec<std::path::PathBuf>>);
+        impl RevealOpener for Recording {
+            fn reveal_item(&self, path: &Path) -> Result<(), String> {
+                self.0.borrow_mut().push(path.to_path_buf());
+                Ok(())
+            }
+            fn reveal_link(&self, path: &Path) -> Result<(), String> {
+                self.reveal_item(path)
+            }
+            fn open_directory(&self, _directory: &Path) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let opener = Recording(std::cell::RefCell::default());
+        for name in ["M31, night 1,Light.fit", "-Light 001.fit", "--select,x.fit"] {
+            let file = scratch.path().join(name);
+            std::fs::write(&file, b"frame").unwrap();
+
+            reveal(&opener, &NativePath::from_path(&file)).unwrap();
+
+            assert_eq!(opener.0.borrow().last(), Some(&file));
+        }
+    }
+
     #[test]
     fn a_missing_path_is_not_found_naming_it() {
         let scratch = tempfile::tempdir().unwrap();
