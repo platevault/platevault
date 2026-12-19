@@ -51,7 +51,9 @@ use sqlx::SqlitePool;
 use workflow_profiles::{
     args::{render, RenderContext},
     discover::discover_all,
-    launch::{pid_is_alive, verify_cwd_containment, LaunchError, ProcessSpawner, SpawnRequest},
+    launch::{
+        path_text, pid_is_alive, verify_cwd_containment, LaunchError, ProcessSpawner, SpawnRequest,
+    },
     seed,
 };
 
@@ -119,13 +121,13 @@ async fn read_bool_setting(pool: &SqlitePool, key: &str, default: bool) -> bool 
 // pragmatic choice (BLAKE3 is not in the workspace deps). This is flagged in
 // the decisions file. The hash field is opaque for correlation only.
 
-fn compute_args_hash(executable_path: &str, argv: &[String]) -> String {
+fn compute_args_hash(executable_path: &str, argv: &[std::ffi::OsString]) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(executable_path.as_bytes());
     hasher.update(b"\x00");
     for arg in argv {
-        hasher.update(arg.as_bytes());
+        hasher.update(arg.as_encoded_bytes());
         hasher.update(b"\x00");
     }
     hex::encode(hasher.finalize())
@@ -265,15 +267,18 @@ async fn resolve_tool_config(
 
 /// Resolve working directory and verify library-root containment (steps 3-4).
 ///
-/// Returns the canonical working-directory string, or `Err(ToolLaunchResponse)`
-/// when the resolved path falls outside all registered library roots.
+/// Returns the canonical working directory as a native path, with its text for
+/// the launch record and response, or `Err(ToolLaunchResponse)` when it is not
+/// valid UTF-8 (`path.non_utf8`: the record and response are text, and a lossy
+/// spelling would name another folder) or falls outside all registered library
+/// roots.
 // See `resolve_tool_config` above for why the large `Err` variant stays unboxed.
 #[allow(clippy::result_large_err)]
 async fn resolve_and_check_working_dir(
     pool: &SqlitePool,
     project_path: &str,
     project_id: &str,
-) -> Result<String, ToolLaunchResponse> {
+) -> Result<(std::path::PathBuf, String), ToolLaunchResponse> {
     let project_root = std::path::PathBuf::from(project_path);
     let active_source_view = resolve_active_source_view_folder(pool, project_id).await;
     let working_dir_path = resolve_working_folder(&project_root, active_source_view.as_deref())
@@ -284,6 +289,9 @@ async fn resolve_and_check_working_dir(
     // canonicalized to a Windows `\\?\` verbatim path would never prefix-match it.
     let canonical_cwd =
         dunce::canonicalize(&working_dir_path).unwrap_or_else(|_| working_dir_path.clone());
+    let cwd_text = path_text(&canonical_cwd)
+        .map_err(|e| error_response("path.non_utf8", e.to_string()))?
+        .to_owned();
     let all_roots = inv_repo::list_all_roots(pool)
         .await
         .map_err(|e| error_response("db.error", format!("{e}")))?;
@@ -305,14 +313,11 @@ async fn resolve_and_check_working_dir(
     if let Err(code) = verify_cwd_containment(&canonical_cwd, &root_refs) {
         return Err(error_response(
             code,
-            format!(
-                "Working directory '{}' is outside all registered library roots",
-                canonical_cwd.display()
-            ),
+            format!("Working directory '{cwd_text}' is outside all registered library roots"),
         ));
     }
 
-    Ok(canonical_cwd.to_string_lossy().into_owned())
+    Ok((canonical_cwd, cwd_text))
 }
 
 /// Spawn the process, persist the launch row, and emit the audit event (steps 7-9).
@@ -323,15 +328,16 @@ async fn spawn_and_record(
     spawner: &dyn ProcessSpawner,
     req: &ToolLaunchRequest,
     executable_path: &str,
-    argv: Vec<String>,
+    argv: Vec<std::ffi::OsString>,
     args_hash: String,
+    working_dir: &std::path::Path,
     working_dir_str: &str,
     bundle_id: Option<String>,
 ) -> Result<ToolLaunchResponse, String> {
     let spawn_req = SpawnRequest {
-        executable: executable_path.to_owned(),
+        executable: std::path::PathBuf::from(executable_path),
         args: argv,
-        working_dir: working_dir_str.to_owned(),
+        working_dir: working_dir.to_path_buf(),
         bundle_id,
     };
 
@@ -451,7 +457,7 @@ pub async fn launch(
     };
 
     // ── Steps 3-4: resolve working directory + containment ───────────────────
-    let working_dir_str =
+    let (working_dir, working_dir_str) =
         match resolve_and_check_working_dir(pool, &config.project.path, &req.project_id).await {
             Ok(dir) => dir,
             Err(resp) => return Ok(resp),
@@ -483,7 +489,7 @@ pub async fn launch(
     // ── Step 6: render args template ──────────────────────────────────────────
     let ctx = RenderContext {
         folder: if config.profile.supports_open_folder {
-            Some(working_dir_str.as_str())
+            Some(working_dir.as_path())
         } else {
             None
         },
@@ -510,6 +516,7 @@ pub async fn launch(
         &config.executable_path,
         argv,
         args_hash,
+        &working_dir,
         &working_dir_str,
         bundle_id,
     )
@@ -663,13 +670,14 @@ pub fn validate_path(path: &str) -> ToolPathValidation {
 /// Returns `Err(String)` on unexpected failure.
 pub fn discover(tool_id: Option<&str>) -> Result<ToolDiscoverResponse, String> {
     let results = discover_all();
+    // `discover_all` already skips (and logs) a candidate that is not valid
+    // UTF-8; the response is text, so none is converted lossily here either.
     let entries = results
         .into_iter()
         .filter(|r| tool_id.is_none_or(|id| r.tool_id == id))
-        .map(|r| ToolDiscoveryEntry {
-            tool_id: r.tool_id.clone(),
-            path: r.path.to_string_lossy().into_owned(),
-            available: r.available,
+        .filter_map(|r| {
+            let path = r.path.into_os_string().into_string().ok()?;
+            Some(ToolDiscoveryEntry { tool_id: r.tool_id, path, available: r.available })
         })
         .collect();
     Ok(ToolDiscoverResponse { entries })
@@ -838,7 +846,55 @@ mod tests {
         assert!(resp.launch_id.is_some());
         let calls = spawner.drain();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].executable, "/usr/bin/pixinsight");
+        assert_eq!(calls[0].executable, std::path::Path::new("/usr/bin/pixinsight"));
+    }
+
+    /// r11: the working directory is checked and spawned as the same native
+    /// path. One that canonicalizes to a non-UTF-8 folder (here through a
+    /// symlink) can't be written to the text launch record or response, so it
+    /// is refused with `path.non_utf8` and nothing is spawned; it is never
+    /// replaced by a lossy spelling.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn launch_refuses_a_working_dir_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let db = setup_db().await;
+        let bus = make_bus(db.pool().clone());
+        let spawner = FakeSpawner::ok();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let odd = root.join(std::ffi::OsStr::from_bytes(b"proj-\xff"));
+        std::fs::create_dir(&odd).unwrap();
+        let link = root.join("project");
+        std::os::unix::fs::symlink(&odd, &link).unwrap();
+
+        let project_id = domain_core::ids::new_id();
+        sqlx::query(
+            "INSERT INTO projects (id, name, tool, lifecycle, path, notes, channel_drift, created_at, updated_at) \
+             VALUES (?, 'Odd', 'Siril', 'setup_incomplete', ?, NULL, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+        )
+        .bind(&project_id)
+        .bind(link.to_str().unwrap())
+        .execute(db.pool())
+        .await
+        .unwrap();
+        insert_root(&db, root.to_str().unwrap()).await;
+        set_tool_path(&db, "siril", "/usr/bin/siril").await;
+
+        let req = ToolLaunchRequest {
+            project_id: project_id.clone(),
+            tool_id: "siril".to_owned(),
+            force: false,
+        };
+        let resp = launch(db.pool(), &bus, &spawner, req).await.unwrap();
+        assert_eq!(resp.status, ToolLaunchStatus::Error);
+        assert_eq!(resp.error.unwrap().code, "path.non_utf8");
+        assert!(spawner.drain().is_empty());
+        // Refused before anything is recorded.
+        assert!(tl_repo::get_latest_launch(db.pool(), &project_id, "siril")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     /// #726 (spec 011 FR-009): launch must pass the project's active
@@ -886,6 +942,10 @@ mod tests {
             resp.working_dir.as_deref().map(std::path::Path::new),
             Some(std::path::Path::new(&view_dir))
         );
+        // The checked folder is the one spawned, as a native path and operand.
+        let calls = spawner.drain();
+        assert_eq!(calls[0].working_dir, std::path::Path::new(&view_dir));
+        assert_eq!(calls[0].args, vec![std::ffi::OsString::from(&view_dir)]);
     }
 
     /// No generated view exists — must fall back to the project root exactly

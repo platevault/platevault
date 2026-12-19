@@ -18,8 +18,34 @@
 //! PID liveness uses `std::fs::metadata("/proc/<pid>")` on Linux and a
 //! best-effort path on other Unix platforms (no libc).
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
+// ── NonUtf8Path ───────────────────────────────────────────────────────────────
+
+/// A path that must cross a text boundary (configuration, IPC, the launch
+/// record) but is not valid UTF-8. It is refused, never converted lossily: a
+/// lossy spelling names a different path.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NonUtf8Path(pub PathBuf);
+
+impl std::fmt::Display for NonUtf8Path {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Display only: the path itself is carried unchanged in `self.0`.
+        write!(f, "path is not valid UTF-8: {}", self.0.display())
+    }
+}
+
+impl std::error::Error for NonUtf8Path {}
+
+/// The path as UTF-8 text, for a text boundary.
+///
+/// # Errors
+///
+/// Returns [`NonUtf8Path`] when the path is not valid UTF-8.
+pub fn path_text(path: &Path) -> Result<&str, NonUtf8Path> {
+    path.to_str().ok_or_else(|| NonUtf8Path(path.to_path_buf()))
+}
 // ── Error type ────────────────────────────────────────────────────────────────
 
 /// Errors that can occur during a spawn attempt.
@@ -47,11 +73,13 @@ impl std::fmt::Display for LaunchError {
 // ── SpawnRequest ──────────────────────────────────────────────────────────────
 
 /// Everything needed to spawn a single child process.
+///
+/// Paths and argv are native OS values, passed to `Command` unchanged.
 #[derive(Clone, Debug)]
 pub struct SpawnRequest {
-    pub executable: String,
-    pub args: Vec<String>,
-    pub working_dir: String,
+    pub executable: PathBuf,
+    pub args: Vec<OsString>,
+    pub working_dir: PathBuf,
     /// macOS bundle ID for `open -b` dispatch (may be `None`).
     pub bundle_id: Option<String>,
 }
@@ -267,9 +295,9 @@ mod tests {
 
     fn sample_req() -> SpawnRequest {
         SpawnRequest {
-            executable: "/usr/bin/pixinsight".to_owned(),
-            args: vec!["/mnt/library/project".to_owned()],
-            working_dir: "/mnt/library/project".to_owned(),
+            executable: PathBuf::from("/usr/bin/pixinsight"),
+            args: vec![OsString::from("/mnt/library/project")],
+            working_dir: PathBuf::from("/mnt/library/project"),
             bundle_id: None,
         }
     }

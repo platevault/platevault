@@ -93,9 +93,7 @@ fn bundle_executables(stdout: &[u8], exe: &str) -> Vec<PathBuf> {
 #[cfg(target_os = "macos")]
 fn applications_scan() -> Vec<DiscoveryResult> {
     let mut dirs: Vec<PathBuf> = vec![PathBuf::from("/Applications")];
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.push(Path::new(&home).join("Applications"));
-    }
+    dirs.extend(home_dirs(std::env::var_os("HOME"), &["Applications"]));
     // (tool_id, relative `.app` path under the dir, exe). PixInsight historically nests
     // under `PixInsight/PixInsight.app`; the flat form is kept as a fallback.
     let apps: &[(&str, &str, &str)] = &[
@@ -161,10 +159,10 @@ fn desktop_file_discover() -> Vec<DiscoveryResult> {
         PathBuf::from("/var/lib/flatpak/exports/share/applications"),
         PathBuf::from("/var/lib/snapd/desktop/applications"),
     ];
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.push(Path::new(&home).join(".local/share/applications"));
-        dirs.push(Path::new(&home).join(".local/share/flatpak/exports/share/applications"));
-    }
+    dirs.extend(home_dirs(
+        std::env::var_os("HOME"),
+        &[".local/share/applications", ".local/share/flatpak/exports/share/applications"],
+    ));
 
     let mut results: Vec<DiscoveryResult> = Vec::new();
     for dir in &dirs {
@@ -256,7 +254,7 @@ fn registry_discover() -> Vec<DiscoveryResult> {
         for &(tool_id, _name, _subdir, exe) in WINDOWS_TOOLS {
             let key_path = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}");
             if let Ok(k) = root.open_subkey(&key_path) {
-                if let Ok(p) = k.get_value::<String, _>("") {
+                if let Some(p) = reg_text(&k, "") {
                     push_if_exe(&mut results, tool_id, p.trim().trim_matches('"'));
                 }
             }
@@ -281,12 +279,12 @@ fn registry_discover() -> Vec<DiscoveryResult> {
                     continue;
                 }
                 // DisplayIcon is often the exe itself (with an optional ",<index>" suffix).
-                if let Ok(icon) = sub.get_value::<String, _>("DisplayIcon") {
+                if let Some(icon) = reg_text(&sub, "DisplayIcon") {
                     let icon_path = icon.split(',').next().unwrap_or("").trim().trim_matches('"');
                     push_if_exe(&mut results, tool_id, icon_path);
                 }
                 // InstallLocation is the install dir — probe `bin\<exe>` then `<exe>`.
-                if let Ok(loc) = sub.get_value::<String, _>("InstallLocation") {
+                if let Some(loc) = reg_text(&sub, "InstallLocation") {
                     let loc = loc.trim().trim_matches('"');
                     if !loc.is_empty() {
                         let base = Path::new(loc);
@@ -298,6 +296,26 @@ fn registry_discover() -> Vec<DiscoveryResult> {
         }
     }
     results
+}
+
+/// A registry path value, read wide and kept only when it is valid Unicode.
+/// `get_value::<String>` decodes with `from_utf16_lossy`, which would turn an
+/// unpaired surrogate into U+FFFD and name another file; such a value is
+/// skipped instead (discovery results go to configuration as text).
+#[cfg(target_os = "windows")]
+fn reg_text(key: &winreg::RegKey, name: &str) -> Option<String> {
+    let value: std::ffi::OsString = key.get_value(name).ok()?;
+    match value.into_string() {
+        Ok(text) => Some(text),
+        Err(raw) => {
+            tracing::warn!(
+                value = name,
+                path = %std::path::Path::new(&raw).display(),
+                "discovery skipped a registry path that is not valid Unicode"
+            );
+            None
+        }
+    }
 }
 
 /// Fallback: scan the default Program Files layout (`<Tool>\bin\<exe>` + non-`bin`).
@@ -397,12 +415,37 @@ fn discover_from_path(names: &[(&'static str, &str)]) -> Vec<DiscoveryResult> {
     results
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos", test))]
 fn dedup_by_tool(items: Vec<DiscoveryResult>) -> Vec<DiscoveryResult> {
     // spec 042 (T203): `unique_by` keeps the first occurrence of each key, which
     // is identical to the prior `HashSet`-insert filter (first match wins).
+    //
+    // A candidate whose path is not valid UTF-8 is skipped before dedup, so a
+    // later text path for the same tool still wins: discovery results go to
+    // configuration as text, and a lossy spelling would name another file.
     use itertools::Itertools as _;
-    items.into_iter().unique_by(|r| r.tool_id.clone()).collect()
+    items
+        .into_iter()
+        .filter(|r| {
+            let text = r.path.to_str().is_some();
+            if !text {
+                tracing::warn!(
+                    tool_id = %r.tool_id,
+                    path = %r.path.display(),
+                    "discovery skipped a candidate whose path is not valid UTF-8"
+                );
+            }
+            text
+        })
+        .unique_by(|r| r.tool_id.clone())
+        .collect()
+}
+
+/// `rels` under the home directory, joined natively: a home that is not valid
+/// UTF-8 is still a home. No home, no user directories.
+#[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
+fn home_dirs(home: Option<std::ffi::OsString>, rels: &[&str]) -> Vec<PathBuf> {
+    home.map(PathBuf::from).map_or_else(Vec::new, |h| rels.iter().map(|r| h.join(r)).collect())
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -487,5 +530,41 @@ mod tests {
     fn absolute_path_dirs_yields_nothing_when_no_element_is_absolute() {
         let var = path_var(&["", ".", "tools/bin", ""]);
         assert_eq!(absolute_path_dirs(&var).count(), 0);
+    }
+
+    /// r10: a home that is not valid UTF-8 keeps its user directories, joined
+    /// from the original bytes.
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_home_keeps_its_user_directories() {
+        use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+        let home = std::ffi::OsString::from_vec(b"/home/s\xffr".to_vec());
+        let dirs = home_dirs(Some(home), &["Applications", ".local/share/applications"]);
+        assert_eq!(
+            dirs,
+            [
+                Path::new(std::ffi::OsStr::from_bytes(b"/home/s\xffr/Applications")),
+                Path::new(std::ffi::OsStr::from_bytes(b"/home/s\xffr/.local/share/applications")),
+            ]
+        );
+        assert_eq!(home_dirs(None, &["Applications"]), Vec::<PathBuf>::new());
+    }
+
+    /// A non-UTF-8 candidate is not adopted, and does not hide a later text
+    /// candidate for the same tool.
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_candidate_is_skipped_before_dedup() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/opt/Ast\xffro/siril"));
+        let text = PathBuf::from("/usr/bin/siril");
+        let found = |path: &PathBuf| DiscoveryResult {
+            tool_id: "siril".to_owned(),
+            path: path.clone(),
+            available: true,
+        };
+        let kept = dedup_by_tool(vec![found(&odd), found(&text)]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].path, text);
     }
 }

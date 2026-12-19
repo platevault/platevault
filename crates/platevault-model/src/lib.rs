@@ -144,12 +144,15 @@ pub(crate) fn require_sha256(field: &str, value: &str) -> Result<(), LibraryErro
 /// The parts of a path relative to a folder `PlateVault` owns, refusing an
 /// empty path, an absolute one and parent traversal as a refusal of `field`,
 /// the path's place on the validated value.
-pub(crate) fn relative_parts(field: &str, path: &NativePath) -> Result<Vec<String>, LibraryError> {
+pub(crate) fn relative_parts(
+    field: &str,
+    path: &NativePath,
+) -> Result<Vec<std::ffi::OsString>, LibraryError> {
     let relative = path.relative_path().map_err(|error| error.within_field(field))?;
-    let parts: Vec<String> = relative
+    let parts: Vec<std::ffi::OsString> = relative
         .components()
         .filter_map(|part| match part {
-            Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            Component::Normal(name) => Some(name.to_owned()),
             _ => None,
         })
         .collect();
