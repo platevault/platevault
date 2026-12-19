@@ -64,6 +64,7 @@ describe("census route budgets", () => {
     assert.deepEqual(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { emptyOffsets: [], tableGaps: [252] }))), ["home: home-pending table background runs 252px past its rows"])
     assert.equal(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { emptyOffsets: [51.5] }))).length, 1)
     assert.deepEqual(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { emptyOffsets: [2] }))), [])
+    assert.deepEqual(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { emptyOffsets: [{ unmeasured: "fixed empty state" }] }))), ["home: home-pending empty state is unmeasured (fixed empty state)"])
     assert.equal(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { header: 33 }))).length, 1)
     assert.deepEqual(checkHomeCards("/", "1280px", home(swap(grid(), "home-tonight", { titleTop: 307.5 }))), ["home: titles of home-pending, home-tonight differ by 76.5px"])
     assert.deepEqual(checkHomeCards("/", "1280px at 125% zoom", home([])), [])
@@ -106,12 +107,14 @@ describe("census route budgets", () => {
   })
 
   it("fails the fixture run when the centre measure misses a displaced empty state", () => {
-    const reads = (centred, displaced, header = [4], floating = [4]) => ({
+    const reads = (centred, displaced, header = [4], floating = [4], transformed = [{ unmeasured: "transformed box" }], fixed = [{ unmeasured: "fixed empty state" }]) => ({
       cards: [
         { id: "fixture-centred", emptyOffsets: centred },
         { id: "fixture-displaced", emptyOffsets: displaced },
         { id: "fixture-table-header", emptyOffsets: header },
         { id: "fixture-floating", emptyOffsets: floating },
+        { id: "fixture-transformed", emptyOffsets: transformed },
+        { id: "fixture-fixed", emptyOffsets: fixed },
       ],
     })
     assert.deepEqual(checkFixtureCentre(reads([0], [4])), [])
@@ -121,7 +124,10 @@ describe("census route budgets", () => {
     assert.deepEqual(checkFixtureCentre(reads([0], [4], [2])), ["fixture fixture-table-header reads [2] expected [4]"])
     assert.equal(checkFixtureCentre(reads([0], [4], [4], [0])).length, 1)
     assert.equal(checkFixtureCentre(reads([3], [4])).length, 1)
-    assert.equal(checkFixtureCentre({}).length, 4)
+    // A transformed containing block hides the shift (r3 read 0) and a viewport-fixed state reads the page (r3 read 326): neither is a number.
+    assert.deepEqual(checkFixtureCentre(reads([0], [4], [4], [4], [0])), ['fixture fixture-transformed reads [0] expected ["unmeasured"]'])
+    assert.deepEqual(checkFixtureCentre(reads([0], [4], [4], [4], undefined, [326])), ['fixture fixture-fixed reads [326] expected ["unmeasured"]'])
+    assert.equal(checkFixtureCentre({}).length, 6)
   })
 
   it("pins the fixture's table counts to main's dt=1, raw=0 and marks the fixture table", () => {

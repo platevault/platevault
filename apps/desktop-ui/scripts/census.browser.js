@@ -106,18 +106,118 @@ window.__censusResult = (() => {
     for (let node = el; node && node !== stop; node = node.parentElement) if (flowless(node)) return true
     return false
   }
-  // The edges of the containing block a box is measured against: the content edge for an in-flow box, the padding edge for an out-of-flow one (its containing block is the nearest positioned ancestor's padding box).
-  const containingEdges = (el, stop) => {
-    let block = el.parentElement
-    if (flowless(el)) while (block && block !== stop && getComputedStyle(block).position === "static") block = block.parentElement
-    block = block ?? stop
-    const b = block.getBoundingClientRect()
-    const s = getComputedStyle(block)
-    const inFlow = !flowless(el)
-    return {
-      top: b.top + parseFloat(s.borderTopWidth) + (inFlow ? parseFloat(s.paddingTop) : 0),
-      bottom: b.bottom - parseFloat(s.borderBottomWidth) - (inFlow ? parseFloat(s.paddingBottom) : 0),
+  // emptyOffsets reads an offset only where layout boxes define it, and reports { unmeasured: reason } anywhere else, which the home rule fails.
+  // A rect is its layout box when nothing from it up to the card transforms, zooms, scrolls or insets it. The empty state's own
+  // transform or inset is the displacement being measured, so it is exempt. The empty state must be in flow in boxes that stack their
+  // children top to bottom, or absolute with a positioned, unfiltered, uncontained, non-grid containing block inside the card; a fixed
+  // one is never measured.
+  const moves = (s) => ["transform", "translate", "rotate", "scale", "offsetPath"].some((k) => s[k] && s[k] !== "none") || (s.zoom && s.zoom !== "1")
+  const insets = (s) => ["top", "right", "bottom", "left"].filter((k) => s[k] !== "auto" && parseFloat(s[k]) !== 0)
+  const scrolls = (s) => /auto|scroll|hidden/.test(s.overflowX + s.overflowY)
+  // shortcut: a sticky box with only top or left insets of 0 or less is at rest when its scroller is unscrolled, which holds while its
+  // normal position lies inside that scroller; upgrade if a card ever pulls a sticky box above its scroller with a negative margin.
+  const stickyAtRest = (node, s) => {
+    if (["bottom", "right"].some((k) => s[k] !== "auto") || ["top", "left"].some((k) => parseFloat(s[k]) > 0)) return false
+    for (let a = node.parentElement; a; a = a.parentElement) if (scrolls(getComputedStyle(a))) return a.scrollTop === 0 && a.scrollLeft === 0
+    return window.scrollX === 0 && window.scrollY === 0
+  }
+  /** Why el's rect is not its layout box, or null when it is. Above the card only a scale matters: it shrinks every reading. */
+  const notLayout = (el, box, self = null) => {
+    for (let node = el; node; node = node.parentElement) {
+      const s = getComputedStyle(node)
+      if (node !== self && moves(s)) return "transformed box"
+      if (node !== self && s.position === "relative" && insets(s).length > 0) return "inset relative box"
+      if (node !== self && s.position === "sticky" && !stickyAtRest(node, s)) return "stuck sticky box"
+      if (node !== el && (node.scrollTop !== 0 || node.scrollLeft !== 0)) return "scrolled box"
+      if (node === box) {
+        for (let up = box.parentElement; up; up = up.parentElement) if (moves(getComputedStyle(up))) return "transformed box around the card"
+        return null
+      }
     }
+    return "outside the card"
+  }
+  // A box whose in-flow children stack top to bottom in DOM order, one per line. A block container (a table cell included) or a flex
+  // column, with no reverse, wrap, columns, order, float or inline-level child; a table row with one cell; a row group of rows; a
+  // table of header, body then footer groups. Only there is every earlier sibling above the empty state's branch and every later one below.
+  const stacks = (node) => {
+    const s = getComputedStyle(node)
+    if (s.writingMode !== "horizontal-tb" || s.columnCount !== "auto" || s.columnWidth !== "auto") return "vertical or multicolumn box"
+    const kids = [...node.children].filter((child) => !flowless(child) && getComputedStyle(child).display !== "none").map((child) => getComputedStyle(child))
+    if (s.display === "table-row") return kids.length === 1 && kids[0].display === "table-cell" ? null : "table row with more than one cell"
+    if (/^table-(row|header|footer)-group$/.test(s.display)) return kids.every((c) => c.display === "table-row") ? null : "row group with a non-row child"
+    if (s.display === "table") {
+      const rank = { "table-header-group": 0, "table-row-group": 1, "table-row": 1, "table-footer-group": 2 }
+      const ranks = kids.map((c) => rank[c.display] ?? -1)
+      return ranks.every((n, i) => n >= 0 && (i === 0 || n >= ranks[i - 1])) ? null : "table groups out of order"
+    }
+    const flow = /^(block|flow-root|list-item|table-cell)$/.test(s.display) || (s.display === "flex" && s.flexDirection === "column" && s.flexWrap === "nowrap")
+    if (!flow) return `${s.display} ${s.flexDirection} box`
+    for (const c of kids) {
+      if (c.order !== "0" || c.float !== "none") return "reordered or floated child"
+      if (/^(inline|contents|table-)/.test(c.display)) return `${c.display} child`
+    }
+    return null
+  }
+  // Anything besides position that makes a box the containing block of an absolute descendant.
+  const holdsAbsolute = (s) =>
+    s.filter !== "none" ||
+    (s.backdropFilter ?? "none") !== "none" ||
+    s.perspective !== "none" ||
+    /layout|paint|strict|content/.test(s.contain) ||
+    /size/.test(s.containerType ?? "") ||
+    /transform|perspective|filter|translate|rotate|scale|contain|offset/.test(s.willChange) ||
+    (s.contentVisibility ?? "visible") !== "visible"
+  const mid = (top, bottom) => (top + bottom) / 2
+  const emptyOffset = (empty, { box, inner }) => {
+    const position = getComputedStyle(empty).position
+    if (position === "fixed") return { unmeasured: "fixed empty state" }
+    const own = notLayout(empty, box, empty)
+    if (own) return { unmeasured: own }
+    const e = empty.getBoundingClientRect()
+    if (position === "absolute") {
+      // Centred in its containing block's padding box, with no sibling or header taking room from it.
+      for (let node = empty.parentElement; node; node = node.parentElement) {
+        const s = getComputedStyle(node)
+        if (holdsAbsolute(s)) return { unmeasured: "filtered or contained containing block" }
+        if (s.position !== "static") {
+          if (/^inline|^contents$/.test(s.display)) return { unmeasured: "inline containing block" }
+          if (/grid/.test(s.display)) return { unmeasured: "grid containing block" }
+          const b = node.getBoundingClientRect()
+          return px(Math.abs(mid(e.top, e.bottom) - mid(b.top + parseFloat(s.borderTopWidth), b.bottom - parseFloat(s.borderBottomWidth))))
+        }
+        if (node === box) break
+      }
+      return { unmeasured: "containing block outside the card" }
+    }
+    if (outOfFlow(empty.parentElement, box)) return { unmeasured: "inside an out-of-flow box" }
+    // In flow: the room is what every box from its parent up to the card leaves it. At each level the box must stack its children;
+    // its content box bounds the room, its earlier in-flow children (the card's header, Tonight's darkness and Moon list) end it
+    // above and its later ones (a notice under the table) below.
+    const above = []
+    const below = []
+    const levels = []
+    for (let child = empty; child !== box; child = child.parentElement) {
+      const level = child.parentElement
+      const flat = stacks(level)
+      if (flat) return { unmeasured: `room does not stack top to bottom: ${flat}` }
+      levels.push(level)
+      const kids = [...level.children].filter((el) => visible(el) && !flowless(el))
+      const at = kids.indexOf(child)
+      above.push(...kids.slice(0, at))
+      below.push(...kids.slice(at + 1))
+    }
+    for (const el of [...above, ...below]) {
+      const reason = notLayout(el, box)
+      if (reason) return { unmeasured: `${reason} above or below it` }
+    }
+    const edges = levels.map((level) => {
+      const b = level.getBoundingClientRect()
+      const s = getComputedStyle(level)
+      return { top: b.top + parseFloat(s.borderTopWidth) + parseFloat(s.paddingTop), bottom: b.bottom - parseFloat(s.borderBottomWidth) - parseFloat(s.paddingBottom) }
+    })
+    const top = Math.max(...edges.map((x) => x.top), ...above.map((el) => el.getBoundingClientRect().bottom))
+    const bottom = Math.min(inner.bottom, ...edges.map((x) => x.bottom), ...below.map((el) => el.getBoundingClientRect().top))
+    return px(Math.abs(mid(e.top, e.bottom) - mid(top, bottom)))
   }
   const cards =
     route !== "/" && !route.startsWith("/targets/")
@@ -133,31 +233,7 @@ window.__censusResult = (() => {
             return visible(el) && opaque(el) && b.left <= inner.left + 1 && b.right >= inner.right - 1
           })
           const lowest = Math.max(...surfaces.map((el) => el.getBoundingClientRect().bottom), -Infinity)
-          const emptyOffsets = [...box.querySelectorAll("[data-slot=empty]")].filter(visible).map((empty) => {
-            const e = empty.getBoundingClientRect()
-            const above = [header, ...box.querySelectorAll("thead")].filter((el) => el && !outOfFlow(el, box) && el.getBoundingClientRect().bottom <= e.top + 1)
-            const top = Math.max(r.top, ...above.map((el) => el.getBoundingClientRect().bottom))
-            // An out-of-flow empty state centres in its own containing block, with no sibling or header taking room from it.
-            if (outOfFlow(empty, box)) {
-              const own = containingEdges(empty, box)
-              return px(Math.abs((e.top + e.bottom) / 2 - (own.top + own.bottom) / 2))
-            }
-            // A block above the empty state in normal flow and in its column (Tonight's darkness and Moon list) takes room too: the state centres in what is left.
-            // Out-of-flow siblings (absolute, fixed) and blocks in another column take none, and the room stays inside the containing block's content box.
-            const inColumn = (el) => {
-              const b = el.getBoundingClientRect()
-              return b.right > e.left + 1 && b.left < e.right - 1 && b.bottom <= e.top + 1 && !outOfFlow(el, box)
-            }
-            const before = []
-            for (let el = empty; el && el !== box; el = el.parentElement) for (let s = el.previousElementSibling; s; s = s.previousElementSibling) if (visible(s) && inColumn(s)) before.push(s)
-            const content = containingEdges(empty, box)
-            const roomTop = Math.max(top, content.top, ...before.map((el) => el.getBoundingClientRect().bottom))
-            // The room ends at the containing block's content box, or where the body's next in-flow block (a notice under the table) starts.
-            const holder = [...body.children].find((child) => child.contains(empty))
-            const after = holder ? [...body.children].slice([...body.children].indexOf(holder) + 1).filter((el) => visible(el) && !outOfFlow(el, box)) : []
-            const bottom = Math.min(inner.bottom, content.bottom, ...after.map((el) => el.getBoundingClientRect().top))
-            return px(Math.abs((e.top + e.bottom) / 2 - (roomTop + bottom) / 2))
-          })
+          const emptyOffsets = [...box.querySelectorAll("[data-slot=empty]")].filter(visible).map((empty) => emptyOffset(empty, { box, r, inner, header, body }))
           // Each empty state's text against the visible card: how far its centre sits from the room's centre, per axis.
           // A table's lone full-width state cell counts too, so an empty table that draws no empty state is measured, not skipped.
           const emptyCenters = [...box.querySelectorAll("[data-slot=empty], tbody > tr:only-child > td[colspan]")].filter(visible).map((empty) => {
