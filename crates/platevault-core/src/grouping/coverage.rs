@@ -164,14 +164,15 @@ pub(super) fn certain_separation(field: FieldOfView, threshold_percent: f64) -> 
     let smaller = solid_angle(&polygon) * (1.0 + 1e-9);
     let need = threshold_percent.max(0.0) + 1e-3;
     let share = |s: f64| 100.0 * std::f64::consts::TAU * (1.0 - (inner - s / 2.0).cos()) / smaller;
-    if !(share(0.0) >= need) {
+    let widest = share(0.0);
+    if widest.is_nan() || widest < need {
         return None;
     }
     // `share` falls as `s` grows on [0, 2 * inner]; bisect for the last `s`
     // that still meets `need`.
     let (mut low, mut high) = (0.0, 2.0 * inner);
     for _ in 0..60 {
-        let middle = (low + high) / 2.0;
+        let middle = f64::midpoint(low, high);
         if share(middle) >= need {
             low = middle;
         } else {

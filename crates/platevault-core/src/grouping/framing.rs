@@ -370,6 +370,29 @@ fn stamp(framing: &FramingEvidence, field: FieldOfView, threshold_percent: f64) 
     hasher.finish()
 }
 
+/// The frames in clusters around leaders: a frame joins the first angled
+/// leader within half of `certain`, else leads a cluster of its own, so any
+/// two frames of one cluster are within `certain` of each other (triangle
+/// inequality). Only frames that record a sky angle ever join.
+fn leader_clusters(angled: &[bool], centres: &Centres, certain: f64) -> Vec<Vec<usize>> {
+    let half = (certain / 2.0).cos();
+    let mut members: Vec<Vec<usize>> = Vec::new();
+    for node in 0..angled.len() {
+        let home = angled[node]
+            .then(|| {
+                members
+                    .iter()
+                    .position(|cluster| angled[cluster[0]] && centres.dot(cluster[0], node) >= half)
+            })
+            .flatten();
+        match home {
+            Some(at) => members[at].push(node),
+            None => members.push(vec![node]),
+        }
+    }
+    members
+}
+
 fn certified_sessions_by(
     pool: &[usize],
     frames: &[Frame<'_>],
@@ -379,13 +402,6 @@ fn certified_sessions_by(
     memo: Option<&PairMemo>,
     prune: bool,
 ) -> Vec<Vec<usize>> {
-    fn root(parent: &mut [usize], mut node: usize) -> usize {
-        while parent[node] != node {
-            parent[node] = parent[parent[node]];
-            node = parent[node];
-        }
-        node
-    }
     let count = pool.len();
     let mut parent: Vec<usize> = (0..count).collect();
     let mut uncertified = Vec::new();
@@ -407,32 +423,16 @@ fn certified_sessions_by(
     // separation, so any two frames of one cluster are within it of each
     // other (triangle inequality) and are Certified without a pair visit.
     // Every other frame leads a cluster of its own.
-    let mut members: Vec<Vec<usize>> = Vec::new();
-    if let (Some(certain), true) = (certain, fast) {
-        let half = (certain / 2.0).cos();
-        for node in 0..count {
-            let home = angled[node]
-                .then(|| {
-                    members.iter().position(|cluster| {
-                        let leader = cluster[0];
-                        angled[leader] && centres.dot(leader, node) >= half
-                    })
-                })
-                .flatten();
-            match home {
-                Some(at) => members[at].push(node),
-                None => members.push(vec![node]),
-            }
+    let members = match certain {
+        Some(certain) if fast => leader_clusters(&angled, &centres, certain),
+        _ => (0..count).map(|node| vec![node]).collect(),
+    };
+    for cluster in &members {
+        for &node in &cluster[1..] {
+            let (a, b) = (root(&mut parent, cluster[0]), root(&mut parent, node));
+            parent[a] = b;
         }
-        for cluster in &members {
-            for &node in &cluster[1..] {
-                let (a, b) = (root(&mut parent, cluster[0]), root(&mut parent, node));
-                parent[a] = b;
-            }
-            certified[cluster[0]] += cluster.len() * (cluster.len() - 1) / 2;
-        }
-    } else {
-        members = (0..count).map(|node| vec![node]).collect();
+        certified[cluster[0]] += cluster.len() * (cluster.len() - 1) / 2;
     }
     let mut remembered =
         memo.map(|memo| memo.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
@@ -507,12 +507,31 @@ fn certified_sessions_by(
             }
         }
     }
-    // A component holds a pair that is not Certified when one of its frames
-    // has an Unknown link, or two of its frames are Rejected for each other.
+    sessions_of(pool, &mut parent, &certified, &uncertified)
+}
+
+fn root(parent: &mut [usize], mut node: usize) -> usize {
+    while parent[node] != node {
+        parent[node] = parent[parent[node]];
+        node = parent[node];
+    }
+    node
+}
+
+/// The sessions of the components `parent` links: a component is one session
+/// when it is a clique of Certified pairs (`certified` counts them at their
+/// left frame) with no Unknown link (`uncertified`), else each frame is a
+/// session of its own.
+fn sessions_of(
+    pool: &[usize],
+    parent: &mut [usize],
+    certified: &[usize],
+    uncertified: &[usize],
+) -> Vec<Vec<usize>> {
     let mut components: Vec<Vec<usize>> = Vec::new();
-    let mut index_of = vec![usize::MAX; count];
-    for node in 0..count {
-        let top = root(&mut parent, node);
+    let mut index_of = vec![usize::MAX; pool.len()];
+    for node in 0..pool.len() {
+        let top = root(parent, node);
         if index_of[top] == usize::MAX {
             index_of[top] = components.len();
             components.push(Vec::new());
@@ -520,8 +539,8 @@ fn certified_sessions_by(
         components[index_of[top]].push(node);
     }
     let mut broken = vec![false; components.len()];
-    for node in uncertified {
-        broken[index_of[root(&mut parent, node)]] = true;
+    for &node in uncertified {
+        broken[index_of[root(parent, node)]] = true;
     }
     let mut sessions = Vec::new();
     for (component, broken) in components.into_iter().zip(broken) {
