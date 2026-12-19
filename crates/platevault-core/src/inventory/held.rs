@@ -86,13 +86,12 @@ impl HeldFile {
 
     #[cfg(target_os = "linux")]
     fn handle_volume(&self, recorded: Option<&VolumeIdentity>) -> Result<VolumeIdentity, String> {
-        use std::os::unix::fs::MetadataExt;
         let _ = recorded;
         let stat = rustix::fs::fstatfs(&self.handle).map_err(|error| format!("fstatfs {error}"))?;
         // `f_type` is a 32-bit magic number kept in a signed word.
         #[allow(clippy::cast_sign_loss)]
         let magic = stat.f_type as u64 & 0xFFFF_FFFF;
-        identity::held_linux_volume(self.meta.dev(), magic)
+        identity::held_volume(&self.shown, &self.meta, magic)
     }
 
     #[cfg(target_os = "macos")]

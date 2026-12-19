@@ -70,6 +70,12 @@ test-pacing = []
 # TMPDIR whose file system has stable folder IDs). Off by default and enabled
 # only on `[dev-dependencies]` edges or `--features`.
 test-volume-uuid = []
+# Replaces the OS volume probe with `testing::volumes::FakeVolumes`, which
+# qualifies every path as a local ext4 volume unless a test names another
+# with `testing::volumes::on`. The fake accepts any volume, so this feature
+# is enabled only on `[dev-dependencies]` edges; `scripts/check-dev-surface-absent.sh`
+# fails a release feature graph that carries it.
+test-volumes = []
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1.11"
