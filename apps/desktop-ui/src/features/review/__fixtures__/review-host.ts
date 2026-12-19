@@ -270,6 +270,8 @@ export interface ReviewHost {
   listHolds: Promise<void>[]
   /** While set, `pix_finish_review` answers once it settles. */
   finishHold: Promise<void> | null
+  /** While set, `pix_open_session_review` answers once it settles, as a slow catalog write would. */
+  openHold: Promise<void> | null
   /** While set, `pix_start_measurement` answers once it settles, as a slow catalog write would. */
   startHold: Promise<void> | null
   /** Each mark answers this many ms later, after a timer, as a catalog write over IPC does. */
@@ -314,6 +316,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
     hold: null,
     listHolds: [],
     finishHold: null,
+    openHold: null,
     startHold: null,
     markDelayMs: 0,
     unqueued: [],
@@ -324,7 +327,12 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
       host.frames = host.frames.map((f) => (queued.includes(f.asset.id) ? { ...f, state: frame(f.asset, 3.0).state } : f))
       host.run = { ...run, revision: run.revision + 1, state: "completed", counters: { ...run.counters, measured: run.counters.remaining, remaining: 0 }, finishedAt: "2026-10-13T08:20:00Z" }
     },
-    handle: (command, payload) => (command === "pix_session_review_list" && host.listHolds.length > 0 ? host.listHolds.shift()!.then(() => answer(command, payload)) : answer(command, payload)),
+    handle: (command, payload) =>
+      command === "pix_session_review_list" && host.listHolds.length > 0
+        ? host.listHolds.shift()!.then(() => answer(command, payload))
+        : command === "pix_open_session_review" && host.openHold
+          ? host.openHold.then(() => answer(command, payload))
+          : answer(command, payload),
     picked: wirePath(IMPORT_CSV),
     importReview: null,
     importHold: null,

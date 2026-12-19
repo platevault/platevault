@@ -2259,35 +2259,36 @@ impl Catalog {
                 }
                 digests => digests?,
             };
-        let evidence = write_txn!(self, |conn| {
+        write_txn!(self, |conn| {
             let asset = load_asset(conn, asset_id).await?;
             let (sha256, hashed) = digests
                 .get(&asset_id)
                 .cloned()
                 .ok_or_else(|| LibraryError::NoByteProof(format!("asset {asset_id}")))?;
             if !fingerprint_matches(&asset.fingerprint, &hashed) {
+                // A newer write of the row since the read was itself an
+                // observation and already invalidated the identity.
                 return Err(conflict(asset.id, asset.decision_revision));
             }
-            let mut fingerprint = asset.fingerprint.clone();
-            fingerprint.content_sha256 = Some(sha256.clone());
-            sqlx::query("UPDATE assets SET last_verified_at = ?1 WHERE id = ?2")
-                .bind(now()?)
-                .bind(asset_id.to_string())
-                .execute(&mut *conn)
-                .await?;
-            // A later observation passed this hash: it proves the bytes only
-            // when the identity it lost to holds the same digest.
-            if measurements::bind_identity(conn, asset_id, read_epoch, &sha256, true)
+            // A bind only by compare-and-set on the read's own epoch. A lost
+            // bind writes no digest; its disagreement, when there is one, is
+            // committed before the conflict is returned.
+            let bound = measurements::bind_identity(conn, asset_id, read_epoch, &sha256, true)
                 .await?
-                .is_none()
-                && measurements::identity(conn, asset_id).await?.current_digest.as_deref()
-                    != Some(sha256.as_str())
-            {
-                return Err(conflict(asset.id, asset.decision_revision));
+                .is_some();
+            if bound {
+                sqlx::query("UPDATE assets SET last_verified_at = ?1 WHERE id = ?2")
+                    .bind(now()?)
+                    .bind(asset_id.to_string())
+                    .execute(&mut *conn)
+                    .await?;
+                let mut fingerprint = asset.fingerprint.clone();
+                fingerprint.content_sha256 = Some(sha256.clone());
+                Ok(DigestEvidence { sha256, fingerprint })
+            } else {
+                Err(conflict(asset.id, asset.decision_revision))
             }
-            DigestEvidence { sha256, fingerprint }
-        });
-        Ok(evidence)
+        })
     }
 
     async fn current_digests<P>(
@@ -5064,10 +5065,9 @@ async fn refresh_asset(
         && stored.format == file.format
         && stored.observed == file.metadata;
     if unchanged {
-        clear_verified(conn, op.id, stored.id, &fingerprint, observed_at, returned, counts).await?;
         let mut retained = stored.fingerprint.clone();
         if retained.content_sha256.is_none() {
-            retained.content_sha256 = fingerprint.content_sha256;
+            retained.content_sha256.clone_from(&fingerprint.content_sha256);
         }
         sqlx::query(
             "UPDATE assets SET path_key = ?1, fingerprint = ?2, availability = 'available', \
@@ -5080,6 +5080,9 @@ async fn refresh_asset(
         .bind(stored.id.to_string())
         .execute(&mut *conn)
         .await?;
+        // After the row holds the digest, so the verification it records is
+        // judged against it (PIX-FR-01).
+        clear_verified(conn, op.id, stored.id, &fingerprint, observed_at, returned, counts).await?;
         return Ok(Change::Unchanged);
     }
     if let Some(previous) = stored.fingerprint.content_sha256.as_deref() {
@@ -5139,9 +5142,12 @@ async fn clear_verified(
     returned: bool,
     counts: &mut RunCounts,
 ) -> Result<()> {
-    if fingerprint.content_sha256.is_none() {
+    let Some(sha256) = fingerprint.content_sha256.as_deref() else {
         return Ok(());
-    }
+    };
+    // The scan hashed the bytes: a digest other than the bound one is an
+    // observation (PIX-FR-01), whichever branch wrote the row.
+    measurements::reconcile_hashed(conn, id, sha256).await?;
     let finished = sqlx::query(
         "UPDATE assets SET verification_pending = 0, last_verified_at = ?1 \
          WHERE id = ?2 AND verification_pending = 1",
@@ -7093,6 +7099,10 @@ async fn decide_quality(
     .bind(asset.id.to_string())
     .execute(&mut *conn)
     .await?;
+    if let Some(sha256) = fingerprint.content_sha256.as_deref().filter(|_| verified_at.is_some()) {
+        // The decision hashed the bytes with no epoch: it reconciles, never binds.
+        measurements::reconcile_hashed(conn, asset.id, sha256).await?;
+    }
     sqlx::query(
         "INSERT INTO quality_decisions (asset_id, quality, basis, decision_revision, decided_at) \
          VALUES (?1, ?2, ?3, ?4, ?5)",

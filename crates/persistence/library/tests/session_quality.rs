@@ -257,3 +257,33 @@ async fn a_units_tie_always_picks_the_same_units() {
         );
     }
 }
+
+/// Astra fix4 repro 4: restoring bytes brings back their own measurement in
+/// Sessions too. A measured at 4 px, B at 8 px, then A restored and its digest
+/// bound: the session detail reads 4 px, as Review does.
+#[tokio::test]
+async fn sessions_read_the_record_of_restored_bytes() {
+    let w = world().await;
+    let path = w.fx.root.join(FRAMES[2]);
+    let original = std::fs::read(&path).unwrap();
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let rewrite = |bytes: &[u8]| {
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+    };
+    let id = w.assets[2].id;
+    w.measure(2, 4.0, Units::Px).await;
+    let mut other = original.clone();
+    other[0] ^= 0x01;
+    rewrite(&other);
+    w.catalog.open_contained(id, DiskProbe, |_| Ok(())).await.unwrap();
+    w.measure(2, 8.0, Units::Px).await;
+    assert_eq!(night_two(&w.browse(None).await).measurements.fwhm.median, Some(8.0));
+    rewrite(&original);
+    w.catalog.open_contained(id, DiskProbe, |_| Ok(())).await.unwrap();
+    let browse = w.browse(None).await;
+    let row = night_two(&browse);
+    assert_eq!(row.measurements.fwhm.median, Some(4.0), "the restored bytes' record");
+    let detail = w.catalog.session(row.session.id).await.unwrap();
+    assert_eq!(detail.summary.measurements.fwhm.median, Some(4.0));
+}

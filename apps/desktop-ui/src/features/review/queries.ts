@@ -110,29 +110,41 @@ export function sessionReviewQuery(sessionId: string, names: NameTemplate = name
   return libraryQuery("pixSessionReviewList", sessionId, "all", null, names)
 }
 
-/** The list, with names read by the remembered Name preset; read again while frames await their rehash. */
+/**
+ * The list, with names read by the remembered Name preset; read again while frames await their rehash.
+ * Review opening on the session is an observation of its frames (PIX-AC-10): sent once per visit, never by a
+ * listing or a poll. The list is read only once the open has committed, and only a read after it is shown, so a
+ * list cached from an earlier visit, or read before a refused open, never presents its values (PIX-FR-01).
+ */
 export function useSessionReview(sessionId: string) {
   const { namePreset } = useReviewPrefs()
-  return useQuery({
+  // Shared by the visit's observers, which mount together; each new visit opens again, a cached open never counts.
+  const open = useQuery({ ...libraryQuery("pixOpenSessionReview", sessionId), staleTime: Infinity, gcTime: 0, retry: false, refetchOnMount: "always" })
+  const opened = open.isSuccess && !open.isFetching
+  const list = useQuery({
     ...sessionReviewQuery(sessionId, nameTemplate(namePreset)),
+    enabled: opened,
     // A listing writes nothing, so this poll only reads; a rehash that cannot finish (a locked or offline file) stays Verifying.
     refetchInterval: (query) => (query.state.data?.frames.some((f) => f.state.state === "verifying") ? VERIFY_POLL_MS : false),
   })
+  const client = useQueryClient()
+  useEffect(() => {
+    // Only a read after this visit's open is shown: the open makes any earlier list stale.
+    if (opened) void client.invalidateQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) })
+  }, [client, opened, open.dataUpdatedAt, sessionId])
+  const committed = opened && list.isSuccess && list.dataUpdatedAt >= open.dataUpdatedAt
+  const error = open.error ?? (committed ? null : list.error)
+  return {
+    data: committed ? list.data : undefined,
+    error,
+    isPending: !committed && error === null,
+    status: committed ? ("success" as const) : error ? ("error" as const) : ("pending" as const),
+    isFetchedAfterMount: committed && list.isFetchedAfterMount,
+    refetch: () => (open.isError ? open.refetch() : list.refetch()),
+  }
 }
 
 const VERIFY_POLL_MS = 2000
-
-/**
- * Review opening on the session is an observation of its frames (PIX-AC-10): sent once per open, never by a
- * listing or a poll; each frame reads Verifying until its rehash settles, then the list is read again.
- */
-export function useOpenReview(sessionId: string) {
-  const client = useQueryClient()
-  useEffect(() => {
-    const reread = () => client.invalidateQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) })
-    void library.pixOpenSessionReview(sessionId).then(reread, reread)
-  }, [client, sessionId])
-}
 
 /**
  * One thumbnail state per frame under the view's display stretch; read only while a thumbnail view shows.

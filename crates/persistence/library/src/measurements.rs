@@ -562,6 +562,8 @@ pub async fn identity(conn: &mut SqliteConnection, id: Uuid) -> Result<ContentId
 /// one write transaction, bump the epoch and clear the current digest, so any
 /// hash that read before it can no longer bind. `pending` records that a hash
 /// of the current bytes is owed (Verifying) rather than not planned (Stale).
+/// An observation of changed bytes other than an open (a refused read, a
+/// watcher event) owes no hash: it reads Stale until a hash binds.
 pub async fn invalidate_identity(
     conn: &mut SqliteConnection,
     asset_id: Uuid,
@@ -574,6 +576,27 @@ pub async fn invalidate_identity(
     )
     .bind(asset_id.to_string())
     .bind(i64::from(pending))
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// A writer hashed the asset's bytes but read no epoch (a scan, a quality
+/// decision): it cannot bind, but a digest other than the bound current one
+/// is an observation that the bound digest is wrong, so the identity takes a
+/// new epoch with no digest. The row's own digest may still read the hashed
+/// one: it is history, never proof (PIX-FR-01).
+pub async fn reconcile_hashed(
+    conn: &mut SqliteConnection,
+    asset_id: Uuid,
+    sha256: &str,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE asset_identity SET epoch = epoch + 1, current_digest = NULL \
+         WHERE asset_id = ?1 AND current_digest IS NOT NULL AND current_digest <> ?2",
+    )
+    .bind(asset_id.to_string())
+    .bind(sha256)
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -730,25 +753,21 @@ impl Catalog {
     }
 
     /// Review opened on `shown` (PIX-AC-10): an observation of each, so each
-    /// that owes no hash yet is invalidated with a hash owed, durably, in one
-    /// write; frames already owing one keep their state. Returns the frames
-    /// that owe a hash now, with the epoch their hasher reads at.
+    /// takes its own new epoch with no digest and a hash owed, durably, in one
+    /// write. No two opens share an epoch: a hash read for an earlier open can
+    /// no longer bind. Returns each frame with the epoch its hasher reads at.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unwritable catalog.
     pub async fn observe_for_review(&self, shown: &[Uuid]) -> Result<Vec<(Uuid, i64)>> {
         let ids: BTreeSet<Uuid> = shown.iter().copied().collect();
         let owed = write_txn!(self, |conn| {
-            let before = identities(conn, &ids).await?;
             for id in &ids {
-                if !before.get(id).is_some_and(|identity| identity.pending) {
-                    invalidate_identity(conn, *id, true).await?;
-                }
+                invalidate_identity(conn, *id, true).await?;
             }
             identities(conn, &ids)
                 .await?
                 .into_iter()
-                .filter(|(_, identity)| identity.pending)
                 .map(|(id, identity)| (id, identity.epoch))
                 .collect::<Vec<_>>()
         });
@@ -1114,13 +1133,25 @@ pub async fn current_records(
     .await?;
     rows.iter()
         .map(|text| {
-            let stored = from_json::<StoredRecord>(text)?;
-            let id = stored.latest.asset_id;
-            let current =
-                identities.get(&id).and_then(|identity| identity.current_digest.as_deref());
-            Ok((id, stored.for_digest(current)))
+            let record = record_for(text, identities)?;
+            Ok((record.asset_id, record))
         })
         .collect()
+}
+
+/// One stored `measurement_records.record`: the record of its asset's current
+/// digest (latest or earlier), else its latest. Every reader picks a record
+/// through this, then judges it by [`validity`], so restoring bytes brings
+/// their own record back (PIX-FR-01).
+pub(crate) fn record_for(
+    text: &str,
+    identities: &HashMap<Uuid, ContentIdentity>,
+) -> Result<MeasurementRecord> {
+    let stored = from_json::<StoredRecord>(text)?;
+    let current = identities
+        .get(&stored.latest.asset_id)
+        .and_then(|identity| identity.current_digest.as_deref());
+    Ok(stored.for_digest(current))
 }
 
 async fn queued_assets(

@@ -1460,6 +1460,35 @@ describe("Review measurement (PIX-FR-01, J22 S1-S4)", () => {
   })
 
   // Astra n2ikv fix4 break-it: Review's observation is its open, so a poll or a later listing never re-invalidates.
+  // Astra n2ikv fix4 repro 5: no value shows before this visit's open commits, not even one cached by an earlier visit,
+  // and a refused open shows none at all.
+  it("shows no measured value until the visit's open commits, and none when it is refused", async () => {
+    const client = createQueryClient()
+    const first = await renderReview({ client })
+    expect(cell(1)).toContain(m.status_measured())
+    first.view.unmount()
+    let release = () => {}
+    host.openHold = new Promise((resolve) => (release = resolve))
+    const second = mountReview({ client })
+    const listed = commandsSent(host, "pix_session_review_list").length
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)))
+    expect(commandsSent(host, "pix_session_review_list")).toHaveLength(listed)
+    expect(screen.queryByText(m.review_value_px({ value: "2.80" }))).toBeNull()
+    expect(screen.queryAllByRole("row", { name: new RegExp(m.status_measured()) })).toEqual([])
+    release()
+    await waitFor(() => expect(cell(1)).toContain(m.status_measured()))
+    expect(commandsSent(host, "pix_open_session_review")).toHaveLength(2)
+    second.unmount()
+
+    host = installReviewHost()
+    host.refuse = { pix_open_session_review: refusalOf("source_unavailable") }
+    mountReview({ client })
+    await waitFor(() => expect(commandsSent(host, "pix_open_session_review")).toHaveLength(1))
+    await waitFor(() => expect(screen.getByRole("button", { name: m.verb_retry() })).toBeInTheDocument())
+    expect(commandsSent(host, "pix_session_review_list")).toEqual([])
+    expect(screen.queryByText(m.review_value_px({ value: "2.80" }))).toBeNull()
+  })
+
   it("opens Review once per session, never on a listing", async () => {
     await renderReview()
     await waitFor(() => expect(commandsSent(host, "pix_open_session_review").map((c) => c.args)).toEqual([{ sessionId: SESSION_ID }]))

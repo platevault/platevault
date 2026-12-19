@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqliteConnection;
 use uuid::Uuid;
 
-use super::{from_json, json_ids, Result};
+use super::{json_ids, Result};
 
 /// Logical captures of a session in each recorded quality state. A capture
 /// counts once however many copies it has.
@@ -114,18 +114,21 @@ pub async fn session_measurements(
     let ids: BTreeSet<Uuid> = by_id.keys().copied().collect();
     let identities = crate::measurements::identities(conn, &ids).await?;
     let rows: Vec<String> = sqlx::query_scalar(
-        "SELECT record FROM measurement_records WHERE outcome = 'measured' \
-         AND asset_id IN (SELECT value FROM json_each(?1)) ORDER BY measured_at, id",
+        "SELECT record FROM measurement_records \
+         WHERE asset_id IN (SELECT value FROM json_each(?1)) ORDER BY measured_at, id",
     )
     .bind(json_ids(&ids)?)
     .fetch_all(&mut *conn)
     .await?;
-    // The newest measured record of each copy that is valid for its durable
-    // content identity wins (the one validity rule, PIX-FR-01); a value that
-    // is not Valid is left out.
+    // Each stored row's record of the copy's current digest, latest or earlier,
+    // judged by the one validity rule (PIX-FR-01); the newest measured Valid
+    // record of each copy wins, and a value that is not Valid is left out.
     let mut latest: HashMap<Uuid, MeasurementRecord> = HashMap::new();
     for text in &rows {
-        let record: MeasurementRecord = from_json(text)?;
+        let record = crate::measurements::record_for(text, &identities)?;
+        if !matches!(record.outcome, MeasurementOutcome::Measured { .. }) {
+            continue;
+        }
         let current = by_id.get(&record.asset_id).is_some_and(|asset| {
             let identity = identities.get(&asset.id).cloned().unwrap_or_default();
             crate::measurements::validity(asset, &identity, Some(&record), &record.method)

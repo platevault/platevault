@@ -733,13 +733,14 @@ impl Shared {
     }
 
     /// Opening Review on frames is an observation of them (PIX-AC-10): one
-    /// durable write invalidates each with a hash owed
+    /// durable write gives each its own new epoch with a hash owed
     /// (`Catalog::observe_for_review`), so it reads Verifying, across a
     /// restart too. A background task then hashes each owed frame's current
     /// bytes, one at a time (`Catalog::open_contained`, which binds the digest
     /// by a compare-and-set on the epoch its read began at, or invalidates on a
-    /// changed source); any other failure leaves the hash owed for the next
-    /// open. Listing frames observes nothing.
+    /// changed source). A hash that lost to a newer open is not proof: the
+    /// worker hashes again at the newest owed epoch. Any other failure leaves
+    /// the hash owed for the next open. Listing frames observes nothing.
     async fn mark_for_review(shared: &Arc<Self>, assets: &[Uuid]) -> Result<(), LibraryError> {
         let owed = shared.catalog.observe_for_review(assets).await?;
         let fresh: Vec<Uuid> = {
@@ -752,21 +753,53 @@ impl Shared {
         let shared = Arc::clone(shared);
         tokio::spawn(async move {
             for id in fresh {
-                if !shared.shutdown.load(Ordering::Acquire) {
-                    shared.rehash(id).await;
-                }
-                lock(&shared.hashing).remove(&id);
+                shared.service(id).await;
             }
         });
         Ok(())
     }
 
+    /// Hash `id` until no hash is owed at its newest epoch, or a read fails.
+    /// The frame leaves the worker set before its identity is read again, so an
+    /// open that lands meanwhile either finds it gone and spawns its own worker,
+    /// or its epoch is seen here and hashed (no open is stranded).
+    async fn service(&self, id: Uuid) {
+        // shortcut: a frame rewritten faster than it hashes keeps losing; the
+        // cap leaves it owed (Verifying) for the next open.
+        for _ in 0..8 {
+            if self.shutdown.load(Ordering::Acquire) {
+                break;
+            }
+            let before = match self.catalog.content_identity(id).await {
+                Ok(identity) if identity.pending => identity.epoch,
+                _ => break,
+            };
+            if !self.rehash(id).await {
+                break;
+            }
+            lock(&self.hashing).remove(&id);
+            match self.catalog.content_identity(id).await {
+                Ok(identity) if identity.pending && identity.epoch != before => {
+                    if !lock(&self.hashing).insert(id) {
+                        return;
+                    }
+                }
+                _ => return,
+            }
+        }
+        lock(&self.hashing).remove(&id);
+    }
+
     /// Hash one owed frame's current bytes for Review; the read binds or
-    /// invalidates the identity itself.
-    async fn rehash(&self, id: Uuid) {
+    /// invalidates the identity itself. Whether the read completed.
+    async fn rehash(&self, id: Uuid) -> bool {
         let probe = self.probe().await;
-        if let Err(error) = self.catalog.open_contained(id, probe, |_| Ok(())).await {
-            tracing::debug!(%error, asset = %id, "review rehash left the hash owed");
+        match self.catalog.open_contained(id, probe, |_| Ok(())).await {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::debug!(%error, asset = %id, "review rehash left the hash owed");
+                false
+            }
         }
     }
 

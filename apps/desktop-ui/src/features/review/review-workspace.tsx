@@ -57,7 +57,7 @@ import { admitted, afterHeightKey, bucketOf, countOf, currentAfterMark, currentI
 import { namePresetLabel, NAME_PRESETS, type NamePreset } from "./name-presets"
 import { setReviewPrefs, useReviewPrefs } from "./prefs"
 import { grayBmpUrl, grayTile } from "./pixels"
-import { type Restore, useMeasurement, useOpenReview, useReviewWrites, useSessionReview, useThumbnails } from "./queries"
+import { type Restore, useMeasurement, useReviewWrites, useSessionReview, useThumbnails } from "./queries"
 import { ImportMeasurementsDialog } from "./import-measurements"
 import { StarDetails } from "./star-details"
 import { type ThresholdChoice, ThresholdDialog } from "./threshold-dialog"
@@ -114,7 +114,6 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   // Measure frames and Cancel have their own runner, so a mark that settles meanwhile cannot clear their pending start (J22 S1).
   const measureRunner = useAction()
   const review = useSessionReview(sessionId)
-  useOpenReview(sessionId)
   const writes = useReviewWrites(sessionId)
   const measurement = useMeasurement(sessionId)
 
