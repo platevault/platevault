@@ -720,6 +720,8 @@ async fn a_missing_copy_stays_inside_its_logical_capture() {
     let member = detail.members.iter().find(|m| m.copies.contains(&reviewed.id)).unwrap();
     assert_eq!(member.copies.len(), 2, "the Missing copy stays listed in its capture");
     assert_eq!(member.applicable_quality, ApplicableQuality::Usable);
+    assert_eq!(member.copy_qualities.len(), 2, "every copy carries its own result");
+    assert_eq!(member.copy_qualities[&reviewed.id], ApplicableQuality::Usable);
     let after: Vec<String> = kept.iter().map(|path| support::digest(path)).collect();
     assert_eq!(after, originals);
 }
