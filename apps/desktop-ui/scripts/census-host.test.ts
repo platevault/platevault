@@ -25,6 +25,12 @@ describe("census mock host", () => {
     expect(rig?.equipment.id).toBe("rig-1")
   })
 
+  it("answers project_plan_criteria with an effective override revision of 0 for an unsaved override", async () => {
+    const read = (await Promise.resolve(handle("project_plan_criteria", {}))) as { revision: number; effective: { overrideRevision: number | null } }
+    expect(read.revision).toBe(0)
+    expect(read.effective.overrideRevision).toBe(read.revision)
+  })
+
   it("answers library_trashed_assets in two pages on the keyset cursor, and none for another session", () => {
     type Page = { rows: { asset: { id: string } }[]; next: string | null }
     const first = handle("library_trashed_assets", { sessionId: SESSION_ID, after: null, limit: 500 }) as Page

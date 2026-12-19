@@ -2413,6 +2413,8 @@ describe("Sessions list: verified duplicates (LIB-FR-22)", () => {
   it("keeps the membership reads across a sort and a search while the new page loads", async () => {
     const base = summary()
     const one = { ...base, duplicates: { copies: 3, bytes: 4_200_000 } }
+    // Two rows: DataTable renders a sort button only above one row.
+    const two = { ...base, session: { ...base.session, id: "22222222-2222-2222-2222-222222222222", key: "capture-v1|type=light|night=2026-09-13@date-loc-noon|filter=OIII|exposure_s=300" }, duplicates: null }
     const primary: string[] = []
     const membership: unknown[] = []
     const held: Array<() => void> = []
@@ -2426,8 +2428,8 @@ describe("Sessions list: verified duplicates (LIB-FR-22)", () => {
         return browseReply([])
       }
       primary.push(`${query.sort?.column}/${query.search ?? ""}`)
-      if (!hold) return browseReply([one])
-      return new Promise((resolve) => held.push(() => resolve(browseReply([one]))))
+      if (!hold) return browseReply([one, two])
+      return new Promise((resolve) => held.push(() => resolve(browseReply([one, two]))))
     })
     const { user, router } = renderAt("/sessions")
     await screen.findAllByRole("rowheader")

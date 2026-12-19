@@ -29,7 +29,7 @@ import { useFollowLink, CurrentLink } from "@/components/app/links"
 import { StatusBadge } from "@/components/app/status"
 import { ReadinessBadge } from "@/components/domain/readiness-badge"
 import { DetailPage } from "@/components/templates/detail-page"
-import { fileName, formatCount, formatDateTime, formatExposure } from "@/lib/format"
+import { formatCount, formatDateTime, formatExposure } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog } from "./add-to-project"
 import { CorrectMetadataDialog } from "./correct-metadata"
@@ -42,6 +42,7 @@ import { SessionCalibration } from "./session-calibration"
 import { sessionFacts } from "./session-facts"
 import { admissionReadiness } from "./words"
 import { sessionLabel } from "@/components/domain/session-label"
+import { nameText, pathText } from "@/lib/path-text"
 
 function stepOf(value: string | undefined): IntakeStep | null {
   return INTAKE_STEPS.find((step) => step === value) ?? null
@@ -185,7 +186,7 @@ const QUALITY: Record<Asset_Serialize["quality"], "unreviewed" | "usable" | "unu
 function FramesTable({ assets }: { assets: Asset_Serialize[] }) {
   const m = useMessages()
   const columns: Column<Asset_Serialize>[] = [
-    { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (a) => a.relativePath.display, cell: (a) => fileName(a.relativePath.display) },
+    { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (a) => pathText(a.relativePath), cell: (a) => nameText(a.relativePath) },
     { id: "filter", header: m.run_field_filter(), sortValue: (a) => a.effective.filter, cell: (a) => a.effective.filter ?? "–" },
     { id: "exposure", header: m.session_column_exposure(), align: "right", sortValue: (a) => a.effective.exposureSeconds, cell: (a) => (a.effective.exposureSeconds !== null ? formatExposure(a.effective.exposureSeconds) : "–") },
     { id: "quality", header: m.session_column_quality(), sortValue: (a) => a.quality, cell: (a) => <StatusBadge kind="quality" value={QUALITY[a.quality]} /> },

@@ -33,8 +33,9 @@ import { DarkLine, MoonLine, moonOf, siteTimeRange } from "@/components/domain/s
 import type { DetailSection } from "@/components/templates/detail-page"
 import { formatHours, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { PlanCriteriaOverrides } from "./plan-criteria-override"
 import { type ProjectPlanningState, useProjectPlanning } from "./planning"
-import type { ProjectHeader } from "./queries"
+import { isLocked, type ProjectHeader } from "./queries"
 
 type Search = Record<string, string | undefined>
 
@@ -121,6 +122,7 @@ function PlanningBox({ header, state, siteId, onPick }: { header: ProjectHeader;
   return (
     <>
       <KeyValueList columns={2} items={items} />
+      <PlanCriteriaOverrides projectId={header.id} locked={isLocked(header.lifecycle)} />
       {state.state === "loading" ? (
         <TableSkeleton rows={2} columns={4} label={m.common_loading()} />
       ) : state.state === "failed" ? (
