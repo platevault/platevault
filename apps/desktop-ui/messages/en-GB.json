@@ -806,6 +806,7 @@
   ],
   "home_column_needs": "Needs",
   "session_add_to_project": "Add to Project",
+  "session_reveal": "Reveal",
   "session_target_changed": "This session's Target changed. Check the Target and add again.",
   "session_label": "Session",
   "session_adds_subject": "Adds subject {name}, with the Project's goals",
@@ -927,6 +928,23 @@
   "sessions_group": "Group",
   "sessions_group_none": "No grouping",
   "sessions_group_night": "By night",
+  "sessions_group_rig": "By rig",
+  "sessions_group_rig_count": [
+    {
+      "declarations": [
+        "input count",
+        "input rig",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{rig} · {count} session",
+        "countPlural=*": "{rig} · {count} sessions"
+      }
+    }
+  ],
   "sessions_group_night_count": [
     {
       "declarations": [
@@ -1703,6 +1721,8 @@
   ],
   "plan_show_all": "Show all",
   "plan_dark": "Dark",
+  "plan_criteria": "Criteria",
+  "plan_criteria_reset": "Use library default",
   "plan_dark_none": "none",
   "targets_browse_catalogues": "Browse catalogues",
   "tonight_night": "Night",
