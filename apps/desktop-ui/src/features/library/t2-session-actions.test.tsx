@@ -86,12 +86,13 @@ function renderAt(path: string, ui: { dialog?: () => React.ReactNode } = {}) {
     createRoute({ getParentRoute: () => root, path: "/dialog", component: () => <>{ui.dialog?.()}</>, validateSearch: routeSearch("/projects") }),
   ])
   const router = createRouter({ routeTree: tree, stringifySearch, history: createMemoryHistory({ initialEntries: [path] }) })
+  const client = createQueryClient()
   render(
-    <QueryClientProvider client={createQueryClient()}>
+    <QueryClientProvider client={client}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
   )
-  return { router, user: userEvent.setup() }
+  return { router, client, user: userEvent.setup() }
 }
 
 const original = globalThis.ResizeObserver
@@ -196,6 +197,36 @@ describe("Create Project from a session (PRJ-FR-08)", () => {
     const create = screen.getByRole("button", { name: new RegExp(`^${m.newproject_create()}`) })
     await waitFor(() => expect(create).not.toHaveAttribute("aria-disabled", "true"))
     await user.click(create)
+    await waitFor(() => expect(router.state.location.pathname).toBe("/projects"))
+    expect(router.state.location.search).toEqual({ new: "open", target: "t-ngc7000", targetName: "NGC 7000", rig: "rig-redcat" })
+  })
+
+  it("keeps Create Project unavailable and shows Retry when a refetch of the association read fails over cached data", async () => {
+    let failing = false
+    host((command) => {
+      if (command === "project_list") return []
+      if (command === "pix_session_intake") {
+        if (failing) throw { code: "persistence_failure", identity: null, scope: null, retry: "none", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null }
+        return admission("rig-redcat")
+      }
+      return null
+    })
+    const session = { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 7 }
+    const { user, router, client } = renderAt("/dialog", {
+      dialog: () => <AddToProjectDialog session={session} target={{ id: "t-ngc7000", designation: "NGC 7000" }} sessionName="Wide field" open onOpenChange={() => undefined} />,
+    })
+    const create = () => screen.getByRole("button", { name: new RegExp(`^${m.newproject_create()}`) })
+    await waitFor(() => expect(create()).not.toHaveAttribute("aria-disabled", "true"))
+    failing = true
+    await act(() => client.refetchQueries({ queryKey: ["library"] }))
+    const retry = await screen.findByRole("button", { name: m.verb_retry() })
+    expect(create()).toHaveAttribute("aria-disabled", "true")
+    await user.click(create())
+    expect(router.state.location.pathname).toBe("/dialog")
+    failing = false
+    await user.click(retry)
+    await waitFor(() => expect(create()).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(create())
     await waitFor(() => expect(router.state.location.pathname).toBe("/projects"))
     expect(router.state.location.search).toEqual({ new: "open", target: "t-ngc7000", targetName: "NGC 7000", rig: "rig-redcat" })
   })

@@ -73,8 +73,8 @@ export function AddToProjectDialog({
   const noOpenProject = projects.isSuccess && openProjects.length === 0
   // Create Project there opens New Project with this session's Target and confirmed rig.
   const admission = useQuery({ ...admissionQuery(session.sessionId), enabled: open && noOpenProject })
-  // Create Project needs both reads: a failed one keeps it unavailable, a successful one without a Target or rig still opens the sheet.
-  const createReadError = (admission.data === undefined ? admission.error : null) ?? (target === null && read.data === undefined ? read.error : null)
+  // Create Project needs both reads: the latest read failing, even over cached data, keeps it unavailable; a successful read without a Target or rig still opens the sheet.
+  const createReadError = admission.error ?? (target === null ? read.error : null)
   const retryCreateReads = () => void Promise.all([admission.refetch(), ...(target === null ? [read.refetch()] : [])])
   const ready = addition !== undefined && named !== null && !changed
   const reason = noOpenProject ? m.target_no_open_project() : preview.error ? readError(m, preview.error) : read.error ? readError(m, read.error) : changed ? m.session_target_changed() : m.home_reading()
