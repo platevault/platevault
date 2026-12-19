@@ -336,6 +336,8 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
     const refused = host.refuse[command]
     if (refused) return Promise.reject(refused)
     switch (command) {
+      case "pix_open_session_review":
+        return null
       case "pix_session_review_list": {
         const counts = countsOf(host.frames)
         const list: SessionReviewList_Serialize = { sessionId: SESSION_ID, groupingRevision: host.groupingRevision, filter: "all", counts, frames: structuredClone(host.frames) }
@@ -343,7 +345,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         const names = args.names as { kind: "file_name" } | { kind: "tokens"; template: string } | null | undefined
         if (names?.kind === "tokens") list.frames.forEach((f) => (f.display = { ...f.display, name: names.template }))
         // The host reads a frame Pending while the Running run holds it and it has no record yet.
-        if (host.run?.state === "running") for (const f of list.frames) if (queued.includes(f.asset.id) && f.state.state === "not_measured") f.state.state = "pending"
+        if (host.run?.state === "running") for (const f of list.frames) if (queued.includes(f.asset.id) && (f.state.state === "not_measured" || f.state.state === "verifying")) f.state.state = "pending"
         return list
       }
       case "pix_session_review_mark": {
@@ -368,8 +370,10 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
       }
       case "pix_start_measurement": {
         const { assets } = args as { assets: string[] }
-        // The host skips a frame with a valid record, a failure included (platevault-core start_measurement).
-        const fresh = assets.filter((id) => host.frames.find((f) => f.asset.id === id)?.state.state === "not_measured" && !host.unqueued.includes(id))
+        // The host skips a frame with a valid record, a failure included (platevault-core start_measurement);
+        // a frame awaiting its rehash (Verifying) has none and is queued.
+        const waiting = (id: string) => ["not_measured", "verifying"].includes(host.frames.find((f) => f.asset.id === id)?.state.state ?? "")
+        const fresh = assets.filter((id) => waiting(id) && !host.unqueued.includes(id))
         const joined = host.run?.state === "running" ? host.run : null
         queued = joined ? [...queued, ...fresh.filter((id) => !queued.includes(id))] : fresh
         const added = { requested: fresh.length, alreadyCached: assets.length - fresh.length, measured: 0, failed: 0, unavailable: 0, remaining: fresh.length }

@@ -76,7 +76,8 @@ impl World {
             },
             measured_at: "2026-10-05T10:00:00Z".into(),
         };
-        self.catalog.record_measurement(run.operation_id, &record).await.unwrap();
+        let epoch = self.catalog.content_identity(asset.id).await.unwrap().epoch;
+        self.catalog.record_measurement_read(run.operation_id, &record, epoch).await.unwrap();
         self.catalog.finish_measurement_run(run.operation_id, RunState::Completed).await.unwrap();
     }
 

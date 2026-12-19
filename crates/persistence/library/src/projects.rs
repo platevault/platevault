@@ -1254,11 +1254,13 @@ pub async fn progress_basis(
     let live: HashMap<Uuid, &Asset> = assets.iter().map(|asset| (asset.id, asset)).collect();
     let captures = CaptureView::read(conn, &[], &assets).await?;
     let (of_asset, copies) = content_frames(&captures, &assets);
+    let copy_ids: BTreeSet<Uuid> = copies.iter().flatten().map(|copy| copy.id).collect();
+    let identities = measurements::identities(conn, &copy_ids).await?;
     let mut records =
-        measurements::current_records(conn, copies.iter().flatten(), &method.name).await?;
+        measurements::current_records(conn, &copy_ids, &identities, &method.name).await?;
     let mut kinds: HashMap<Uuid, Option<ColorKind>> = HashMap::new();
     let mut frames: Vec<Frame> =
-        copies.iter().map(|copies| frame_of(copies, &mut records, method)).collect();
+        copies.iter().map(|copies| frame_of(copies, &mut records, &identities, method)).collect();
     for held in held {
         let capture = &held.capture;
         let live_copies: Vec<&Asset> =
@@ -1367,6 +1369,7 @@ fn root(parent: &HashMap<String, String>, key: &str) -> String {
 fn frame_of(
     copies: &[Asset],
     records: &mut HashMap<Uuid, MeasurementRecord>,
+    identities: &HashMap<Uuid, measurements::ContentIdentity>,
     method: &MeasurementMethod,
 ) -> Frame {
     let primary = copies
@@ -1378,7 +1381,8 @@ fn frame_of(
     let effective = &primary.effective;
     let fwhm_arcsec = copies.iter().find_map(|copy| {
         let record = records.remove(&copy.id)?;
-        if measurements::validity(copy, Some(&record), method, false) != RecordValidity::Valid {
+        let identity = identities.get(&copy.id).cloned().unwrap_or_default();
+        if measurements::validity(copy, &identity, Some(&record), method) != RecordValidity::Valid {
             return None;
         }
         let MeasurementOutcome::Measured { metrics, .. } = record.outcome else { return None };

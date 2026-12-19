@@ -57,7 +57,7 @@ import { admitted, afterHeightKey, bucketOf, countOf, currentAfterMark, currentI
 import { namePresetLabel, NAME_PRESETS, type NamePreset } from "./name-presets"
 import { setReviewPrefs, useReviewPrefs } from "./prefs"
 import { grayBmpUrl, grayTile } from "./pixels"
-import { type Restore, useMeasurement, useReviewWrites, useSessionReview, useThumbnails } from "./queries"
+import { type Restore, useMeasurement, useOpenReview, useReviewWrites, useSessionReview, useThumbnails } from "./queries"
 import { ImportMeasurementsDialog } from "./import-measurements"
 import { StarDetails } from "./star-details"
 import { type ThresholdChoice, ThresholdDialog } from "./threshold-dialog"
@@ -114,6 +114,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   // Measure frames and Cancel have their own runner, so a mark that settles meanwhile cannot clear their pending start (J22 S1).
   const measureRunner = useAction()
   const review = useSessionReview(sessionId)
+  useOpenReview(sessionId)
   const writes = useReviewWrites(sessionId)
   const measurement = useMeasurement(sessionId)
 
@@ -278,8 +279,9 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   // Measurement from Review (PIX-FR-01, J22 S1-S4): only Measure frames starts it, the current frame first; Cancel stops it.
   const run = measurement.run
   const measuring = run?.state === "running"
-  // The host queues only frames without a valid record; a failed frame keeps its failure until its file changes.
-  const toMeasure = frames.filter((f) => f.state.state === "not_measured")
+  // The host queues every frame without a valid record, a frame awaiting its rehash too; a failed frame keeps its
+  // failure until its file changes.
+  const toMeasure = frames.filter((f) => f.state.state === "not_measured" || f.state.state === "verifying")
   const unreadable = frames.filter((f) => f.state.state === "failed").length
   const notMeasured = toMeasure.length
   const leftLine = notMeasured > 0 ? m.measure_frames_not_measured({ count: notMeasured }) : m.measure_all_have_value()

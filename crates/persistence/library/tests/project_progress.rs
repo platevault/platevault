@@ -834,7 +834,8 @@ async fn fwhm_bar_in_arcseconds_converts_through_each_frames_pixel_scale() {
         let asset = by_name(&assets, name);
         let record =
             record(asset, &root.join(name), run.operation_id, sequence as u64 + 1, *fwhm, *failed);
-        world.catalog.record_measurement(run.operation_id, &record).await.unwrap();
+        let epoch = world.catalog.content_identity(asset.id).await.unwrap().epoch;
+        world.catalog.record_measurement_read(run.operation_id, &record, epoch).await.unwrap();
     }
     world.catalog.finish_measurement_run(run.operation_id, RunState::Completed).await.unwrap();
 

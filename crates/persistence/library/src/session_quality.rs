@@ -112,6 +112,7 @@ pub async fn session_measurements(
 ) -> Result<SessionMeasurements> {
     let by_id: HashMap<Uuid, &Asset> = copies.iter().map(|copy| (copy.id, *copy)).collect();
     let ids: BTreeSet<Uuid> = by_id.keys().copied().collect();
+    let identities = crate::measurements::identities(conn, &ids).await?;
     let rows: Vec<String> = sqlx::query_scalar(
         "SELECT record FROM measurement_records WHERE outcome = 'measured' \
          AND asset_id IN (SELECT value FROM json_each(?1)) ORDER BY measured_at, id",
@@ -119,13 +120,15 @@ pub async fn session_measurements(
     .bind(json_ids(&ids)?)
     .fetch_all(&mut *conn)
     .await?;
-    // The newest measured record of each copy that is valid for its current
-    // content identity wins (the one validity rule, PIX-FR-01).
+    // The newest measured record of each copy that is valid for its durable
+    // content identity wins (the one validity rule, PIX-FR-01); a value that
+    // is not Valid is left out.
     let mut latest: HashMap<Uuid, MeasurementRecord> = HashMap::new();
     for text in &rows {
         let record: MeasurementRecord = from_json(text)?;
         let current = by_id.get(&record.asset_id).is_some_and(|asset| {
-            crate::measurements::validity(asset, Some(&record), &record.method, false)
+            let identity = identities.get(&asset.id).cloned().unwrap_or_default();
+            crate::measurements::validity(asset, &identity, Some(&record), &record.method)
                 == platevault_model::RecordValidity::Valid
         });
         if current {

@@ -66,6 +66,20 @@ CREATE TABLE IF NOT EXISTS measurement_records (
     UNIQUE (asset_id, method_name)
 ) STRICT;
 
+-- Each asset's current content identity (PIX-FR-01): `current_digest` is the
+-- SHA-256 of its current bytes, NULL when unknown. Every observation that the
+-- bytes may have changed bumps `epoch` and clears the digest in one write; a
+-- hasher binds its digest only while `epoch` still equals the epoch it read
+-- before hashing, so a later invalidation always wins. `pending` marks a hash
+-- owed (Review showed the frame): Verifying, durably. An asset with no row is
+-- at epoch 0 with no digest. Measurement validity is derived from this row.
+CREATE TABLE IF NOT EXISTS asset_identity (
+    asset_id TEXT PRIMARY KEY NOT NULL REFERENCES assets (id),
+    epoch INTEGER NOT NULL CHECK (epoch >= 0),
+    current_digest TEXT,
+    pending INTEGER NOT NULL CHECK (pending IN (0, 1))
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS measurement_imports (
     id TEXT PRIMARY KEY NOT NULL,
     sequence INTEGER NOT NULL UNIQUE,

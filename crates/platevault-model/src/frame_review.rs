@@ -601,7 +601,11 @@ pub struct MeasurementRecord {
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum FrameStateKind {
     Cached,
+    // Queued in a measurement run; only the run's own queue sets it.
     Pending,
+    // A hash of the current bytes is owed before its record can read valid;
+    // not a measurement run's membership (PIX-AC-10).
+    Verifying,
     Failed,
     Unavailable,
     NotMeasured,
@@ -1410,11 +1414,10 @@ impl FrameState {
         if asset.availability != Availability::Available {
             state.state = FrameStateKind::Unavailable;
             state.reason = Some(availability_reason(asset.availability).to_owned());
-        } else if validity == RecordValidity::Verifying {
-            state.state = FrameStateKind::Pending;
-            state.reason = Some("verifying".to_owned());
         } else if pending {
             state.state = FrameStateKind::Pending;
+        } else if validity == RecordValidity::Verifying {
+            state.state = FrameStateKind::Verifying;
         }
         state
     }

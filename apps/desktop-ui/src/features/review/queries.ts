@@ -52,7 +52,8 @@ export function useMeasurement(sessionId: string) {
   const [startedFor, setStarted] = useState<{ sessionId: string; operationId: string } | null>(null)
   const started = startedFor?.sessionId === sessionId ? startedFor.operationId : null
   // The library runs one measurement at a time and a run names no session: the Running newest run is this session's
-  // only while the host reads one of its frames Pending, which it does for a frame that run holds and has not settled.
+  // only while the host reads one of its frames Pending, which it does only for a frame that run's queue holds and has
+  // not settled. A frame awaiting its rehash reads Verifying, never Pending, so it claims no run (PIX-AC-10).
   // Both reads must come from this visit: the cache keeps the list across visits, and a Pending row from an earlier
   // run would claim whatever run is going now.
   // shortcut: a joined run whose frames here have all settled is not recovered; store the operation id per session if
@@ -109,10 +110,28 @@ export function sessionReviewQuery(sessionId: string, names: NameTemplate = name
   return libraryQuery("pixSessionReviewList", sessionId, "all", null, names)
 }
 
-/** The list, with names read by the remembered Name preset. */
+/** The list, with names read by the remembered Name preset; read again while frames await their rehash. */
 export function useSessionReview(sessionId: string) {
   const { namePreset } = useReviewPrefs()
-  return useQuery(sessionReviewQuery(sessionId, nameTemplate(namePreset)))
+  return useQuery({
+    ...sessionReviewQuery(sessionId, nameTemplate(namePreset)),
+    // A listing writes nothing, so this poll only reads; a rehash that cannot finish (a locked or offline file) stays Verifying.
+    refetchInterval: (query) => (query.state.data?.frames.some((f) => f.state.state === "verifying") ? VERIFY_POLL_MS : false),
+  })
+}
+
+const VERIFY_POLL_MS = 2000
+
+/**
+ * Review opening on the session is an observation of its frames (PIX-AC-10): sent once per open, never by a
+ * listing or a poll; each frame reads Verifying until its rehash settles, then the list is read again.
+ */
+export function useOpenReview(sessionId: string) {
+  const client = useQueryClient()
+  useEffect(() => {
+    const reread = () => client.invalidateQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) })
+    void library.pixOpenSessionReview(sessionId).then(reread, reread)
+  }, [client, sessionId])
 }
 
 /**

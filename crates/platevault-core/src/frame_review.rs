@@ -82,23 +82,11 @@ struct Shared {
     progress: broadcast::Sender<MeasurementProgress>,
     budget: Arc<Semaphore>,
     workers: usize,
-    /// Frames a Review list showed whose current bytes have not been rehashed
-    /// since: the one validity rule's `unverified` input (PIX-AC-10). Kept in
-    /// memory: each listing marks again, so a restart loses nothing.
-    verifying: StdMutex<HashMap<Uuid, Rehash>>,
+    /// Frames a Review rehash task holds: not queued for another.
+    hashing: StdMutex<HashSet<Uuid>>,
     /// Parks a worker between a commit and its next dequeue; tests only.
     #[cfg(test)]
     park: Option<Arc<tests::Park>>,
-}
-
-/// Where a listed frame's Review rehash stands.
-#[derive(Clone, Copy)]
-enum Rehash {
-    Running,
-    /// Listed again while running: rehash once more after.
-    Again,
-    /// Failed without settling; the next listing retries.
-    Failed,
 }
 
 fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
@@ -157,7 +145,7 @@ impl FrameReview {
                 progress,
                 budget: Arc::new(Semaphore::new(DECODE_BUDGET_MIB as usize)),
                 workers,
-                verifying: StdMutex::default(),
+                hashing: StdMutex::default(),
                 #[cfg(test)]
                 park: None,
             }),
@@ -738,82 +726,48 @@ impl Shared {
             .map_or_else(InventoryProbe::default, |active| active.probe.clone())
     }
 
-    /// The catalog's frame records, with each validity derived by the one rule
-    /// (`persistence_library::validity`) given the frames awaiting a rehash
-    /// since a Review list showed them.
+    /// The catalog's frame records; each validity is derived by the one rule
+    /// from the asset's durable identity (`persistence_library::validity`).
     async fn records(&self, assets: &[Uuid]) -> Result<Vec<FrameRecordBasis>, LibraryError> {
-        let mut records = self.catalog.frame_records(assets, &self.method).await?;
-        let verifying: HashSet<Uuid> = lock(&self.verifying).keys().copied().collect();
-        for basis in &mut records {
-            basis.validity = persistence_library::validity(
-                &basis.asset,
-                basis.record.as_ref(),
-                &self.method,
-                verifying.contains(&basis.asset.id),
-            );
-        }
-        Ok(records)
+        self.catalog.frame_records(assets, &self.method).await
     }
 
-    /// Showing frames in a Review list is an observation of them (PIX-AC-10):
-    /// each reads verifying while a background task rehashes its current
-    /// bytes, one frame at a time. A matching rehash keeps the identity and a
-    /// conflict clears it (`Catalog::verify_digest`); both end verifying. Any
-    /// other failure, such as a locked or offline source, keeps the frame
-    /// verifying until a later listing's rehash succeeds. A listing while a
-    /// frame's rehash runs rehashes it once more afterwards.
-    fn mark_for_review(shared: &Arc<Self>, assets: &[Uuid]) {
+    /// Opening Review on frames is an observation of them (PIX-AC-10): one
+    /// durable write invalidates each with a hash owed
+    /// (`Catalog::observe_for_review`), so it reads Verifying, across a
+    /// restart too. A background task then hashes each owed frame's current
+    /// bytes, one at a time (`Catalog::open_contained`, which binds the digest
+    /// by a compare-and-set on the epoch its read began at, or invalidates on a
+    /// changed source); any other failure leaves the hash owed for the next
+    /// open. Listing frames observes nothing.
+    async fn mark_for_review(shared: &Arc<Self>, assets: &[Uuid]) -> Result<(), LibraryError> {
+        let owed = shared.catalog.observe_for_review(assets).await?;
         let fresh: Vec<Uuid> = {
-            let mut verifying = lock(&shared.verifying);
-            assets
-                .iter()
-                .copied()
-                .filter(|id| {
-                    let rehash = verifying.entry(*id).or_insert(Rehash::Failed);
-                    match *rehash {
-                        Rehash::Failed => {
-                            *rehash = Rehash::Running;
-                            true
-                        }
-                        Rehash::Running | Rehash::Again => {
-                            *rehash = Rehash::Again;
-                            false
-                        }
-                    }
-                })
-                .collect()
+            let mut hashing = lock(&shared.hashing);
+            owed.into_iter().map(|(id, _)| id).filter(|id| hashing.insert(*id)).collect()
         };
         if fresh.is_empty() {
-            return;
+            return Ok(());
         }
         let shared = Arc::clone(shared);
         tokio::spawn(async move {
-            let mut work: VecDeque<Uuid> = fresh.into();
-            while let Some(id) = work.pop_front() {
-                if shared.shutdown.load(Ordering::Acquire) {
-                    break;
+            for id in fresh {
+                if !shared.shutdown.load(Ordering::Acquire) {
+                    shared.rehash(id).await;
                 }
-                let probe = shared.probe().await;
-                let verified = shared.catalog.verify_digest(id, probe).await;
-                let settled = match &verified {
-                    Ok(_) => true,
-                    Err(error) => error.code() == crate::LibraryErrorCode::IdentityConflict,
-                };
-                let mut verifying = lock(&shared.verifying);
-                match verifying.get(&id) {
-                    Some(Rehash::Again) => {
-                        verifying.insert(id, Rehash::Running);
-                        work.push_back(id);
-                    }
-                    _ if settled => {
-                        verifying.remove(&id);
-                    }
-                    _ => {
-                        verifying.insert(id, Rehash::Failed);
-                    }
-                }
+                lock(&shared.hashing).remove(&id);
             }
         });
+        Ok(())
+    }
+
+    /// Hash one owed frame's current bytes for Review; the read binds or
+    /// invalidates the identity itself.
+    async fn rehash(&self, id: Uuid) {
+        let probe = self.probe().await;
+        if let Err(error) = self.catalog.open_contained(id, probe, |_| Ok(())).await {
+            tracing::debug!(%error, asset = %id, "review rehash left the hash owed");
+        }
     }
 
     async fn frame_states(&self, assets: &[Uuid]) -> Result<Vec<FrameState>, LibraryError> {
@@ -923,7 +877,7 @@ impl Shared {
             return Ok(());
         }
         let settled = match measured {
-            Ok((basis, outcome, identity)) => {
+            Ok((basis, outcome, epoch)) => {
                 let record = MeasurementRecord {
                     id: Uuid::new_v4(),
                     asset_id: queued.asset,
@@ -934,7 +888,7 @@ impl Shared {
                     outcome,
                     measured_at: now()?,
                 };
-                self.catalog.record_measurement_read(run, &record, identity.as_deref()).await?
+                self.catalog.record_measurement_read(run, &record, epoch).await?
             }
             Err(error) => {
                 let code = error.code();
@@ -961,7 +915,7 @@ impl Shared {
         self: &Arc<Self>,
         queued: Queued,
         probe: InventoryProbe,
-    ) -> Result<(InputBasis, MeasurementOutcome, Option<String>), LibraryError> {
+    ) -> Result<(InputBasis, MeasurementOutcome, i64), LibraryError> {
         let shared = Arc::clone(self);
         let runtime = Handle::current();
         let read = self
@@ -982,15 +936,15 @@ impl Shared {
                 }
             })
             .await?;
-        // The identity the read began under, so its commit never overwrites a
-        // newer observation.
-        let identity = read.asset.fingerprint.content_sha256.clone();
+        // The identity epoch the read began at: its digest binds only while
+        // no later observation bumped it.
+        let epoch = read.epoch;
         let container = format_of(queued.container);
         let (image, budget) = match read.value {
             Ok(admitted) => admitted,
             Err(error) => {
                 let basis = InputBasis { fingerprint: read.fingerprint, container, decoded: None };
-                return Ok((basis, failed_outcome(&error), identity));
+                return Ok((basis, failed_outcome(&error), epoch));
             }
         };
         let decoded = decoded_basis(&image)?;
@@ -1003,7 +957,7 @@ impl Shared {
             measurement
         })
         .await?;
-        Ok((basis, outcome(measurement, &self.method), identity))
+        Ok((basis, outcome(measurement, &self.method), epoch))
     }
 
     /// Mark the run Failed after a catalog write failed and stop its workers.
@@ -1127,7 +1081,7 @@ struct Decoded {
 
 impl Decoded {
     fn new(read: ContainedRead<px::DecodedImage>) -> Result<Self, LibraryError> {
-        let ContainedRead { value: image, asset, sha256, fingerprint } = read;
+        let ContainedRead { value: image, asset, sha256, fingerprint, .. } = read;
         if image.planes.is_empty() {
             return Err(LibraryError::MetadataUnreadable("the image has no plane".into()));
         }

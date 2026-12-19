@@ -1303,7 +1303,7 @@ fn change_bytes(root: &Path, name: &str, same_stats: bool) {
 async fn verified(review: &FrameReview, assets: &[Uuid]) -> Vec<FrameState> {
     for _ in 0..2000 {
         let states = review.frame_states(assets).await.unwrap();
-        if states.iter().all(|state| state.reason.as_deref() != Some("verifying")) {
+        if states.iter().all(|state| state.state != FrameStateKind::Verifying) {
             return states;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1332,9 +1332,10 @@ async fn review_rehashes_shown_frames_and_the_queue_measures_what_changed() {
     let states = review.frame_states(&assets).await.unwrap();
     assert!(states.iter().all(|state| state.state == FrameStateKind::Cached), "{states:?}");
 
-    // Review lists them: none reads cached before its rehash confirms it.
+    // Review opens on them: none reads cached before its rehash confirms it.
     let sessions = indexed.library().catalog().list_sessions(&SessionQuery::default()).await;
     let session = sessions.unwrap()[0].session.id;
+    review.open_session_review(session).await.unwrap();
     let list = review
         .session_review_list(
             session,
@@ -1392,8 +1393,9 @@ async fn a_verification_conflict_ends_validity_and_queues_the_frame() {
     finished(review, run.operation_id).await;
     change_bytes(&indexed.root, &indexed.names[0], true);
     let catalog = indexed.library().catalog();
-    let conflict = catalog.verify_digest(assets[0], support_probe()).await.unwrap_err();
-    assert_eq!(conflict.code(), LibraryErrorCode::IdentityConflict);
+    // A same-stats rewrite: the verification hashes other bytes (a conflict
+    // with a recorded digest, else a digest that is not the record's).
+    let _ = catalog.verify_digest(assets[0], support_probe()).await;
     let states = review.frame_states(&assets).await.unwrap();
     assert_eq!(states[0].state, FrameStateKind::NotMeasured, "a conflict ends validity");
     assert_eq!(states[1].state, FrameStateKind::Cached);
@@ -1406,4 +1408,111 @@ async fn a_verification_conflict_ends_validity_and_queues_the_frame() {
 
 fn support_probe() -> platevault_core::library::InventoryProbe {
     platevault_core::library::InventoryProbe::default()
+}
+
+/// Astra n2ikv fix3 repro 2a: a preview of bytes rewritten under equal stats
+/// is an observation; the frame no longer reads cached and Measure measures
+/// it instead of counting it cached.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_preview_revokes_identity_and_measure_measures_the_frame() {
+    let indexed = Indexed::new(|root| write_frames(root, 1)).await;
+    let review = indexed.review();
+    let assets = indexed.assets();
+    let run = review.start_measurement(&assets, &[]).await.unwrap();
+    finished(review, run.operation_id).await;
+    change_bytes(&indexed.root, &indexed.names[0], true);
+    // The preview hashes the current bytes: an observation, refused or not.
+    let _ = review.open_frame(assets[0]).await;
+    let states = review.frame_states(&assets).await.unwrap();
+    assert_eq!(states[0].state, FrameStateKind::NotMeasured, "a refused preview ends validity");
+    assert_eq!(
+        scan_support::scan_to_end(indexed.library(), indexed.location).await.state,
+        ScanState::Completed
+    );
+    let run = review.start_measurement(&assets, &[]).await.unwrap();
+    let again = finished(review, run.operation_id).await;
+    assert_eq!(again.counters, counters(1, 0, 1, 0), "measured, not counted cached");
+}
+
+/// Astra n2ikv fix3 repro 3: Review listed a changed frame and the process
+/// exited before or after its rehash. On reopen the frame never reads cached,
+/// Measure measures it, and the session columns leave its old value out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listed_frame_stays_unproven_across_exit_and_reopen() {
+    let mut indexed = Indexed::new(|root| write_frames(root, 1)).await;
+    let assets = indexed.assets();
+    let run = indexed.review().start_measurement(&assets, &[]).await.unwrap();
+    finished(indexed.review(), run.operation_id).await;
+    change_bytes(&indexed.root, &indexed.names[0], true);
+    let sessions = indexed.library().catalog().list_sessions(&SessionQuery::default()).await;
+    let session = sessions.unwrap()[0].session.id;
+    indexed.review().open_session_review(session).await.unwrap();
+    let list = indexed
+        .review()
+        .session_review_list(
+            session,
+            ReviewFilter::All,
+            &ReviewSort::default(),
+            &NameTemplate::FileName,
+        )
+        .await
+        .unwrap();
+    assert_ne!(list.frames[0].state.state, FrameStateKind::Cached);
+    // Exit at once: the Review rehash may or may not have committed.
+    indexed.reopen().await;
+    let states = indexed.review().frame_states(&assets).await.unwrap();
+    assert!(
+        matches!(states[0].state, FrameStateKind::Verifying | FrameStateKind::NotMeasured),
+        "durably unproven after reopen: {:?}",
+        states[0]
+    );
+    let summary = indexed.library().catalog().session(session).await.unwrap();
+    assert_eq!(
+        summary.summary.measurements.fwhm.frames, 0,
+        "session columns leave a value that is not valid out"
+    );
+    let run = indexed.review().start_measurement(&assets, &[]).await.unwrap();
+    let again = finished(indexed.review(), run.operation_id).await;
+    assert_eq!(again.counters, counters(1, 0, 1, 0), "Measure measures the unproven frame");
+}
+
+/// n2ikv fix4 break-it blocker: each Review open is its own observation. A
+/// frame rehashed by one open and then rewritten under equal stats, with no
+/// event, never reads cached at the next open; a listing alone writes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_review_open_observes_its_frames_again() {
+    let indexed = Indexed::new(|root| write_frames(root, 1)).await;
+    let review = indexed.review();
+    let assets = indexed.assets();
+    let run = review.start_measurement(&assets, &[]).await.unwrap();
+    finished(review, run.operation_id).await;
+    let sessions = indexed.library().catalog().list_sessions(&SessionQuery::default()).await;
+    let session = sessions.unwrap()[0].session.id;
+    review.open_session_review(session).await.unwrap();
+    assert_eq!(verified(review, &assets).await[0].state, FrameStateKind::Cached);
+
+    change_bytes(&indexed.root, &indexed.names[0], true);
+    let catalog = indexed.library().catalog();
+    let before = catalog.content_identity(assets[0]).await.unwrap();
+    let list = review
+        .session_review_list(
+            session,
+            ReviewFilter::All,
+            &ReviewSort::default(),
+            &NameTemplate::FileName,
+        )
+        .await
+        .unwrap();
+    assert_eq!(list.frames[0].state.state, FrameStateKind::Cached, "no observation yet");
+    assert_eq!(
+        catalog.content_identity(assets[0]).await.unwrap(),
+        before,
+        "a listing writes nothing"
+    );
+
+    review.open_session_review(session).await.unwrap();
+    let states = verified(review, &assets).await;
+    assert_eq!(states[0].state, FrameStateKind::NotMeasured, "the second open sees the change");
+    let run = review.start_measurement(&assets, &[]).await.unwrap();
+    assert_eq!(finished(review, run.operation_id).await.counters, counters(1, 0, 1, 0));
 }

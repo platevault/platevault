@@ -117,6 +117,7 @@ impl Shell {
                 desktop_shell::commands::project_wrap_up::project_duplicate,
                 desktop_shell::commands::frame_review::pix_session_intake,
                 desktop_shell::commands::frame_review::pix_session_review_list,
+                desktop_shell::commands::frame_review::pix_open_session_review,
                 desktop_shell::commands::frame_review::pix_session_review_mark,
                 desktop_shell::commands::frame_review::pix_finish_review,
                 desktop_shell::commands::frame_review::pix_reopen_review,
@@ -523,6 +524,7 @@ fn intake_family_takes_its_arguments() {
         NOT_FOUND,
         session,
     );
+    shell.refuses("pix_open_session_review", &asked, NOT_FOUND, session);
     shell.refuses(
         "pix_finish_review",
         &json!({ "sessionId": session, "expectedGroupingRevision": 1 }),

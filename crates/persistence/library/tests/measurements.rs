@@ -170,6 +170,14 @@ async fn dump(fx: &Fixture) -> BTreeMap<String, Vec<String>> {
     dump
 }
 
+/// A dump less `asset_identity` and `assets` (its digest mirror), which every
+/// completed or refused contained read may write (PIX-FR-01).
+fn without_identity(mut dump: BTreeMap<String, Vec<String>>) -> BTreeMap<String, Vec<String>> {
+    dump.remove("asset_identity");
+    dump.remove("assets");
+    dump
+}
+
 async fn table_names(path: &std::path::Path) -> Vec<String> {
     let url = format!("sqlite://{}?mode=ro", path.display());
     let mut conn = sqlx::SqliteConnection::connect(&url).await.unwrap();
@@ -269,7 +277,11 @@ async fn contained_reads_hash_exactly_the_consumed_bytes_and_refuse_links_and_ch
         .unwrap();
     assert_eq!(whole.value, bytes);
     assert_eq!(whole.sha256, read.sha256);
-    assert_eq!(dump(&ix.fx).await, before, "a contained read writes no row");
+    assert_eq!(
+        without_identity(dump(&ix.fx).await),
+        without_identity(before.clone()),
+        "a contained read writes no row but the content identity"
+    );
     assert!(ix.catalog.asset(first.id).await.unwrap().last_verified_at.is_none());
 
     std::fs::remove_file(ix.path(1)).unwrap();
@@ -298,7 +310,8 @@ async fn contained_reads_hash_exactly_the_consumed_bytes_and_refuse_links_and_ch
         .await;
     assert_eq!(kind(&changed.expect_err("a changed source is refused")), "identity_conflict");
     ix.refresh().await;
-    assert_eq!(dump(&ix.fx).await, before);
+    // A refused changed source writes only the identity invalidation.
+    assert_eq!(without_identity(dump(&ix.fx).await), without_identity(before));
 }
 
 /// Main's D19 rule: a contained read is of the recorded file. A file swapped
@@ -354,7 +367,11 @@ async fn open_contained_refuses_replaced_file_with_equal_stats() {
     let read = ix.catalog.open_contained(ix.assets[1].id, DiskProbe, read_all).await.unwrap();
     assert_eq!(read.value, bytes, "the recorded file is read as it is now");
     assert_eq!(read.sha256, sha_of(&rewritten));
-    assert_eq!(dump(&ix.fx).await, before, "a contained read writes no row");
+    assert_eq!(
+        without_identity(dump(&ix.fx).await),
+        without_identity(before),
+        "a contained read writes no row but the content identity"
+    );
 }
 
 fn state(basis: &persistence_library::FrameRecordBasis) -> FrameState {
@@ -398,8 +415,8 @@ async fn frame_record_validity_follows_fingerprints_digests_methods_and_availabi
     for basis in &records {
         assert_eq!(
             basis.validity,
-            RecordValidity::Valid,
-            "the measuring read's digest is the asset's identity"
+            RecordValidity::Stale,
+            "a record committed with no hash bound reads valid only once the bytes rehash"
         );
         assert!(basis.record.is_some(), "the record stays visible");
         assert!(!basis.queued);
@@ -426,10 +443,8 @@ async fn frame_record_validity_follows_fingerprints_digests_methods_and_availabi
     assert!(bumped.iter().all(|basis| basis.validity == RecordValidity::Stale));
     assert!(bumped.iter().all(|basis| state(basis).state == FrameStateKind::NotMeasured));
 
-    // A rehash of other bytes than the identity's clears it: no record of the
-    // frame reads valid until its current bytes are measured.
-    let conflict = ix.catalog.verify_digest(ix.assets[1].id, DiskProbe).await.unwrap_err();
-    assert_eq!(kind(&conflict), "identity_conflict");
+    // A rehash of the current bytes binds a digest that is not the record's.
+    ix.catalog.verify_digest(ix.assets[1].id, DiskProbe).await.unwrap();
     let records = ix.catalog.frame_records(&ids, &method()).await.unwrap();
     assert_eq!(records[0].validity, RecordValidity::Valid);
     assert_eq!(records[1].validity, RecordValidity::Stale);
@@ -525,15 +540,7 @@ async fn one_run_runs_at_a_time_and_counters_issues_and_interruption_are_durable
     let run = ix.catalog.record_run_issue(run.operation_id, &issue).await.unwrap();
     assert_eq!((run.counters.unavailable, run.counters.remaining), (1, 1));
     assert_eq!(run.issues, vec![issue.clone()]);
-    let mut after = dump(&ix.fx).await;
-    let mut expected = before.clone();
-    assert!(after.remove("assets").is_some() && expected.remove("assets").is_some());
-    assert_eq!(
-        after, expected,
-        "measurement writes touch only measurement tables and the asset's identity"
-    );
-    ix.refresh().await;
-    assert_eq!(ix.assets[0].fingerprint.content_sha256.as_deref(), measured.basis.sha256());
+    assert_eq!(dump(&ix.fx).await, before, "measurement writes touch only measurement tables");
 
     // The source changed after it was read: an issue instead of a record.
     let stale = record(&ix.assets[2], run.operation_id, 2, &sha_of(&ix.path(2)), false);
@@ -761,6 +768,11 @@ async fn reviewed_imports_confirm_once_within_candidates_and_against_unchanged_a
     ));
     assert_eq!(ix.catalog.import_review(review.review_id).await.unwrap(), review);
 
+    // Imported values match only a known current digest (PIX-FR-01).
+    for asset in ix.assets.clone() {
+        ix.catalog.verify_digest(asset.id, DiskProbe).await.unwrap();
+    }
+    ix.refresh().await;
     let before = dump(&ix.fx).await;
     let resolve = [RowResolution { index: 2, asset_id: ix.assets[2].id }];
     let confirmed =
@@ -805,6 +817,27 @@ async fn reviewed_imports_confirm_once_within_candidates_and_against_unchanged_a
     let drifted = reopened.imported_values(&ids[..1]).await.unwrap();
     assert_eq!(drifted[0].drift, Drift::Differs);
     assert_eq!(drifted[0].value, Some(2.5));
+
+    // Astra n2ikv fix3 repro 5: bytes rewritten under equal stats, then a
+    // refused or an unproven identity: drift never reads Matches.
+    let other_id = values.iter().find(|v| v.asset_id != ix.assets[0].id).unwrap().asset_id;
+    let index = ix.assets.iter().position(|asset| asset.id == other_id).unwrap();
+    let other = &[other_id][..];
+    let path = ix.fx.root.join(FRAMES[index]);
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[0] ^= 0x01;
+    std::fs::write(&path, &bytes).unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+    assert_eq!(
+        reopened.imported_values(other).await.unwrap()[0].drift,
+        Drift::Matches,
+        "no observation yet"
+    );
+    let _ = reopened.verify_digest(other[0], DiskProbe).await;
+    assert_eq!(reopened.imported_values(other).await.unwrap()[0].drift, Drift::Unknown);
+    reopened.invalidate_content(other[0]).await.unwrap();
+    assert_eq!(reopened.imported_values(other).await.unwrap()[0].drift, Drift::Unknown);
 }
 
 /// A refused import review names its known field (spec 063 FR-045).
@@ -847,12 +880,14 @@ fn rewrite_keeping_mtime(
     std::fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
 }
 
-/// Measure `index` in a run of its own from its current bytes.
+/// Measure `index` in a run of its own from its current bytes, as a worker
+/// does: the read's epoch first, then the record and its digest by CAS.
 async fn measure(ix: &Indexed, index: usize) -> MeasurementRecord {
     let asset = &ix.assets[index];
     let run = ix.catalog.begin_measurement_run(&method(), &[asset.id], 0).await.unwrap();
+    let epoch = ix.catalog.content_identity(asset.id).await.unwrap().epoch;
     let measured = record(asset, run.operation_id, 1, &sha_of(&ix.path(index)), false);
-    ix.catalog.record_measurement(run.operation_id, &measured).await.unwrap();
+    ix.catalog.record_measurement_read(run.operation_id, &measured, epoch).await.unwrap();
     ix.catalog.finish_measurement_run(run.operation_id, RunState::Completed).await.unwrap();
     measured
 }
@@ -872,12 +907,10 @@ async fn earlier_records_stay_history_per_content_digest_and_read_valid_when_byt
     let mut replaced = original.clone();
     replaced[0] ^= 0x01;
     rewrite_keeping_mtime(&ix, 0, &replaced, modified);
-    let conflict = ix.catalog.verify_digest(ix.assets[0].id, DiskProbe).await.unwrap_err();
-    assert_eq!(kind(&conflict), "identity_conflict");
-    ix.refresh().await;
-    assert_eq!(ix.assets[0].fingerprint.content_sha256, None);
+    ix.catalog.verify_digest(ix.assets[0].id, DiskProbe).await.unwrap();
     let id = [ix.assets[0].id];
     let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].identity.current_digest, Some(sha_of(&ix.path(0))));
     assert_eq!(records[0].validity, RecordValidity::Stale, "other bytes never read valid");
     let second = measure(&ix, 0).await;
     let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
@@ -926,8 +959,8 @@ async fn earlier_records_stay_history_per_content_digest_and_read_valid_when_byt
     rewrite_keeping_mtime(&ix, 0, &other, modified);
     scan(&ix.catalog, &ix.fx, &ix.location, &FRAMES).await;
     ix.refresh().await;
-    assert_eq!(ix.assets[0].fingerprint.content_sha256, None);
     let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].identity.current_digest, None, "the rescan invalidated it");
     assert_eq!(records[0].record.as_ref(), Some(&third), "the latest stays the record");
     assert_ne!(Some(sha_of(&ix.path(0)).as_str()), third.basis.sha256());
     assert_eq!(records[0].validity, RecordValidity::Stale, "equal stats never read valid");
@@ -938,43 +971,44 @@ async fn earlier_records_stay_history_per_content_digest_and_read_valid_when_byt
 /// digest, replaces another bytes' digest, and finishes a pending rehash.
 #[tokio::test]
 async fn a_measured_record_observes_its_stream_digest_as_the_asset_identity() {
-    let mut ix = indexed().await;
+    let ix = indexed().await;
     let id = [ix.assets[0].id];
-    assert_eq!(ix.assets[0].fingerprint.content_sha256, None);
     let sha = sha_of(&ix.path(0));
 
-    // Bound as given: valid at once.
+    // Bound by CAS on the read's epoch: valid at once.
     let run = ix.catalog.begin_measurement_run(&method(), &id, 0).await.unwrap();
+    let epoch = ix.catalog.content_identity(id[0]).await.unwrap().epoch;
     let measured = record(&ix.assets[0], run.operation_id, 1, &sha, false);
-    ix.catalog.record_measurement(run.operation_id, &measured).await.unwrap();
+    ix.catalog.record_measurement_read(run.operation_id, &measured, epoch).await.unwrap();
     ix.catalog.finish_measurement_run(run.operation_id, RunState::Completed).await.unwrap();
-    ix.refresh().await;
-    assert_eq!(ix.assets[0].fingerprint.content_sha256.as_deref(), Some(sha.as_str()));
     let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].identity.current_digest.as_deref(), Some(sha.as_str()));
     assert_eq!(records[0].validity, RecordValidity::Valid);
 
-    // Another digest read under equal stats replaces the identity.
+    // A read whose epoch an observation passed binds nothing, and the record
+    // it commits reads Stale.
     let run = ix.catalog.begin_measurement_run(&method(), &id, 0).await.unwrap();
-    let other_sha = "ab".repeat(32);
-    let again = record(&ix.assets[0], run.operation_id, 1, &other_sha, false);
-    ix.catalog.record_measurement(run.operation_id, &again).await.unwrap();
+    let epoch = ix.catalog.content_identity(id[0]).await.unwrap().epoch;
+    ix.catalog.invalidate_content(id[0]).await.unwrap();
+    let late = record(&ix.assets[0], run.operation_id, 1, &sha, false);
+    ix.catalog.record_measurement_read(run.operation_id, &late, epoch).await.unwrap();
     ix.catalog.finish_measurement_run(run.operation_id, RunState::Completed).await.unwrap();
-    ix.refresh().await;
-    assert_eq!(ix.assets[0].fingerprint.content_sha256.as_deref(), Some(other_sha.as_str()));
     let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
-    assert_eq!(records[0].record.as_ref(), Some(&again));
-    assert_eq!(records[0].validity, RecordValidity::Valid);
+    assert_eq!(records[0].record.as_ref(), Some(&late));
+    assert_eq!(records[0].identity.current_digest, None);
+    assert_eq!(records[0].validity, RecordValidity::Stale, "a later invalidation wins");
 
-    // A pending rehash is finished by the measuring read.
-    let pending = [ix.assets[1].id];
-    set_pending(&ix, pending[0], true).await;
-    let run = ix.catalog.begin_measurement_run(&method(), &pending, 0).await.unwrap();
+    // A hash owed for Review is settled by the measuring read.
+    let owed = [ix.assets[1].id];
+    ix.catalog.observe_for_review(&owed).await.unwrap();
+    let run = ix.catalog.begin_measurement_run(&method(), &owed, 0).await.unwrap();
+    let epoch = ix.catalog.content_identity(owed[0]).await.unwrap().epoch;
     let sha1 = sha_of(&ix.path(1));
     let other = record(&ix.assets[1], run.operation_id, 1, &sha1, false);
-    ix.catalog.record_measurement(run.operation_id, &other).await.unwrap();
-    ix.refresh().await;
-    assert_eq!(ix.assets[1].fingerprint.content_sha256.as_deref(), Some(sha1.as_str()));
-    assert!(!ix.assets[1].verification_pending);
+    ix.catalog.record_measurement_read(run.operation_id, &other, epoch).await.unwrap();
+    let identity = ix.catalog.content_identity(owed[0]).await.unwrap();
+    assert_eq!(identity.current_digest.as_deref(), Some(sha1.as_str()));
+    assert!(!identity.pending);
 }
 
 /// Mark `asset` rehash pending, as a rehash run does, keeping its digest.
@@ -1027,11 +1061,43 @@ async fn a_pending_rehash_proves_no_digest_for_validity_or_import() {
     assert_eq!(records[0].validity, RecordValidity::Verifying);
     assert_eq!(candidate(ix.catalog.import_candidates(&id).await.unwrap()), None);
 
-    // The rehash finishes it.
-    ix.catalog.verify_digest(id[0], DiskProbe).await.unwrap();
+    // A hash owed for Review: Verifying with no digest, and no import digest;
+    // the Review read binds the current bytes again.
+    set_pending(&ix, id[0], false).await;
+    ix.catalog.observe_for_review(&id).await.unwrap();
     let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
-    assert!(!records[0].asset.verification_pending);
+    assert_eq!(records[0].identity.current_digest, None);
+    assert_eq!(records[0].validity, RecordValidity::Verifying);
+    assert_eq!(candidate(ix.catalog.import_candidates(&id).await.unwrap()), None);
+    ix.catalog.open_contained(id[0], DiskProbe, |_| Ok(())).await.unwrap();
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
     assert_eq!(records[0].validity, RecordValidity::Valid);
+}
+
+/// break-it 4b N3: a catalog from before the identity table keeps the trust
+/// it had: an asset no observation touched reads its row's bound digest, so
+/// its record stays Valid after the upgrade, until an observation.
+#[tokio::test]
+async fn an_upgraded_catalog_keeps_its_bound_digests_until_an_observation() {
+    let ix = indexed().await;
+    let id = [ix.assets[0].id];
+    let run = ix.catalog.begin_measurement_run(&method(), &id, 0).await.unwrap();
+    let sha = sha_of(&ix.path(0));
+    let measured = record(&ix.assets[0], run.operation_id, 1, &sha, false);
+    store_without_observing(&ix, &measured).await;
+    let url = format!("sqlite://{}", ix.fx.db.display());
+    let mut conn = sqlx::SqliteConnection::connect(&url).await.unwrap();
+    sqlx::query("UPDATE assets SET fingerprint = json_set(fingerprint, '$.contentSha256', ?1) WHERE id = ?2")
+        .bind(&sha)
+        .bind(id[0].to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].validity, RecordValidity::Valid, "the pre-upgrade trust stands");
+    ix.catalog.invalidate_content(id[0]).await.unwrap();
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].validity, RecordValidity::Stale, "an observation ends it");
 }
 
 /// Store `record` as a record committed before the measuring read observed
@@ -1058,11 +1124,12 @@ async fn store_without_observing(ix: &Indexed, record: &MeasurementRecord) {
 }
 
 /// The state matrix of the one validity rule over byte changes and catalog
-/// observations (PIX-AC-10, PIX-FR-01; n2ikv fix3). The rule never reads the
-/// disk: it compares the record's digest with the asset's content identity,
-/// which each observation that the bytes may have changed clears or replaces.
-/// Without an observation the identity stands, and any Review showing of such
-/// a record reads Verifying (`unverified`), never Valid, until a rehash.
+/// observations (PIX-AC-10, PIX-FR-01; n2ikv fix4). The rule never reads the
+/// disk: it compares the record's digest with the asset's durable identity
+/// (`asset_identity`), which each observation that the bytes may have changed
+/// invalidates (epoch bump, digest NULL) and each completed hash binds by a
+/// compare-and-set on its read epoch. Without an observation the identity
+/// stands: the one accepted cell.
 #[tokio::test]
 async fn validity_matrix_over_byte_changes_and_observations() {
     #[derive(Clone, Copy, Debug)]
@@ -1076,21 +1143,30 @@ async fn validity_matrix_over_byte_changes_and_observations() {
         Nothing,
         Verify,
         Rescan,
+        Preview,
+        Review,
     }
     use Bytes::{OtherStats, SameStats, Unchanged};
     use RecordValidity::{Stale, Valid};
-    use Seen::{Nothing, Rescan, Verify};
+    use Seen::{Nothing, Preview, Rescan, Review, Verify};
     let cells = [
         (Unchanged, Nothing, Valid),
         (Unchanged, Verify, Valid),
         (Unchanged, Rescan, Valid),
-        // No observation: the identity stands; Review rehashes it (core).
+        (Unchanged, Preview, Valid),
+        (Unchanged, Review, Valid),
+        // No observation: the identity stands (accepted).
         (SameStats, Nothing, Valid),
         (SameStats, Verify, Stale),
+        // A rescan sees equal stats and hashes nothing: no observation.
         (SameStats, Rescan, Valid),
+        (SameStats, Preview, Stale),
+        (SameStats, Review, Stale),
         (OtherStats, Nothing, Valid),
         (OtherStats, Verify, Stale),
         (OtherStats, Rescan, Stale),
+        (OtherStats, Preview, Stale),
+        (OtherStats, Review, Stale),
     ];
     for (bytes, seen, expected) in cells {
         let mut ix = indexed().await;
@@ -1113,27 +1189,83 @@ async fn validity_matrix_over_byte_changes_and_observations() {
         match seen {
             Nothing => {}
             Verify => {
-                let verified = ix.catalog.verify_digest(id[0], DiskProbe).await;
-                match bytes {
-                    Unchanged => assert!(verified.is_ok(), "{cell}"),
-                    _ => assert_eq!(kind(&verified.unwrap_err()), "identity_conflict", "{cell}"),
-                }
+                let _ = ix.catalog.verify_digest(id[0], DiskProbe).await;
             }
             Rescan => {
                 scan(&ix.catalog, &ix.fx, &ix.location, &FRAMES).await;
+            }
+            Preview => {
+                let _ = ix.catalog.open_contained(id[0], DiskProbe, |_| Ok(())).await;
+            }
+            Review => {
+                let owed = ix.catalog.observe_for_review(&id).await.unwrap();
+                assert_eq!(owed.len(), 1, "{cell}: a hash is owed");
+                let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+                assert_eq!(records[0].validity, RecordValidity::Verifying, "{cell}");
+                let _ = ix.catalog.open_contained(id[0], DiskProbe, |_| Ok(())).await;
             }
         }
         ix.refresh().await;
         let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
         assert_eq!(records[0].record.as_ref(), Some(&measured), "{cell}: kept as history");
         assert_eq!(records[0].validity, expected, "{cell}");
-        let shown = persistence_library::validity(
-            &records[0].asset,
-            records[0].record.as_ref(),
-            &method(),
-            true,
-        );
-        let expected_shown = if expected == Valid { RecordValidity::Verifying } else { Stale };
-        assert_eq!(shown, expected_shown, "{cell}: as Review shows it before its rehash");
     }
+}
+
+/// Astra fix3 repro 1: a verifier paused after hashing the original bytes
+/// resumes after the bytes changed under equal stats and another verifier
+/// saw them. The late digest never binds: a later observation always wins.
+#[tokio::test]
+async fn a_late_verifier_never_restores_a_rejected_digest() {
+    let ix = indexed().await;
+    let id = [ix.assets[0].id];
+    let measured = measure(&ix, 0).await;
+    // Verifier A: its epoch and hash of the original bytes.
+    let a = ix.catalog.content_identity(id[0]).await.unwrap();
+    let original_sha = sha_of(&ix.path(0));
+    let modified = std::fs::metadata(ix.path(0)).unwrap().modified().unwrap();
+    let mut changed = std::fs::read(ix.path(0)).unwrap();
+    changed[0] ^= 0x01;
+    rewrite_keeping_mtime(&ix, 0, &changed, modified);
+    // Verifier B sees the new bytes.
+    let _ = ix.catalog.verify_digest(id[0], DiskProbe).await;
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].validity, RecordValidity::Stale);
+    // A resumes and tries to bind the digest it hashed before the change.
+    let bound = ix.catalog.bind_content(id[0], a.epoch, &original_sha).await.unwrap();
+    assert_eq!(bound, None, "a late verifier is a no-op");
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].record.as_ref(), Some(&measured));
+    assert_eq!(records[0].validity, RecordValidity::Stale, "changed bytes never read valid");
+
+    // The other order: A commits first, then B's hash of other bytes fails its
+    // compare-and-set. The two hashes disagree: no digest stands.
+    let ix = indexed().await;
+    let measured = measure(&ix, 1).await;
+    let id = [ix.assets[1].id];
+    let start = ix.catalog.content_identity(id[0]).await.unwrap();
+    let other = "ab".repeat(32);
+    let first = ix.catalog.bind_content(id[0], start.epoch, measured.basis.sha256().unwrap());
+    assert!(first.await.unwrap().is_some());
+    let second = ix.catalog.bind_content(id[0], start.epoch, &other).await.unwrap();
+    assert_eq!(second, None);
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].identity.current_digest, None);
+    assert_eq!(records[0].validity, RecordValidity::Stale);
+}
+
+/// Astra fix3 repro 3 (persistence half): the hash Review owes survives the
+/// process: a reopened catalog still reads the frame Verifying, never Valid,
+/// and Sessions and Projects leave its value out.
+#[tokio::test]
+async fn a_review_owed_hash_survives_a_reopen() {
+    let ix = indexed().await;
+    let id = [ix.assets[0].id];
+    measure(&ix, 0).await;
+    ix.catalog.observe_for_review(&id).await.unwrap();
+    ix.catalog.close().await.unwrap();
+    let reopened = Catalog::open(&ix.fx.db).await.unwrap();
+    let records = reopened.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].validity, RecordValidity::Verifying);
+    assert!(records[0].identity.pending);
 }
