@@ -642,6 +642,10 @@ pub struct ImportItemRecord {
     /// left untouched, never settled as applied.
     #[serde(default)]
     pub unapplied: Vec<ImportDecisionKind>,
+    /// Execution settled this item's decisions: each applied or recorded in
+    /// `unapplied`. An indexed item without it is replayed by Retry.
+    #[serde(default)]
+    pub decided: bool,
 }
 
 /// A library session as an import's Start froze it: the members and the

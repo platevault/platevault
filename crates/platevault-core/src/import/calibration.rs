@@ -487,6 +487,7 @@ impl Library {
     #[allow(clippy::cognitive_complexity)]
     pub(super) async fn apply_import_calibration(
         &self,
+        op: Uuid,
         indexed: &[(&ImportItemRecord, Uuid)],
         reviewed: &HashMap<Uuid, BTreeSet<Uuid>>,
     ) -> Result<Vec<(u32, ImportDecisionKind)>, LibraryError> {
@@ -515,7 +516,7 @@ impl Library {
                 }
                 _ => None,
             };
-            let write = SessionWrite::Frozen(members);
+            let write = SessionWrite::Frozen { op, members };
             let held = self.catalog().sessions_holding(members).await?;
             let outcome = match held.as_slice() {
                 [session] => {
@@ -536,6 +537,8 @@ impl Library {
             if record.item.repin_opt_ins.is_empty() {
                 continue;
             }
+            // The calibration files the review showed together.
+            let Some(files) = reviewed.get(asset_id) else { continue };
             let held = BTreeSet::from([*asset_id]);
             let Some((input, kind)) = self.catalog().input_holding(&Rules, &held).await? else {
                 // The raw set the ticks were for did not form: none applied.
@@ -546,7 +549,7 @@ impl Library {
                 continue;
             };
             for opt in &record.item.repin_opt_ins {
-                let outcome = self.apply_repin(record, opt, input, kind).await;
+                let outcome = self.apply_repin(op, record, opt, (input, kind), files).await;
                 if let Err(error) = outcome {
                     tracing::warn!(%error, session_id = %opt.session_id, "import repin not applied");
                     let decided = ImportDecisionKind::Repin { session_id: opt.session_id };
@@ -604,14 +607,17 @@ impl Library {
 
     /// One ticked repin, to the library session as Start froze it: its
     /// reviewed kind state, and exactly its frozen members (the guard
-    /// checks them in the write). A session Start did not freeze is a
-    /// `Conflict`.
+    /// checks them in the write), with the raw set holding exactly the
+    /// calibration `files` the review showed. A session Start did not
+    /// freeze, or another set of files, is a `Conflict`. A receiver already
+    /// pinned to the input (a replay after a crash) is applied.
     async fn apply_repin(
         &self,
+        op: Uuid,
         record: &ImportItemRecord,
         opt: &ImportRepinOptIn,
-        input: InputRef,
-        kind: InputKind,
+        (input, kind): (InputRef, InputKind),
+        files: &BTreeSet<Uuid>,
     ) -> Result<(), LibraryError> {
         let refused =
             || LibraryError::Conflict { id: opt.session_id, current: 0, successors: Vec::new() };
@@ -620,15 +626,26 @@ impl Library {
             .iter()
             .find(|frozen| frozen.session_id == opt.session_id)
             .ok_or_else(refused)?;
+        let InputRef::RawSet { session_id: set, .. } = input else { return Err(refused()) };
+        let members: BTreeSet<Uuid> =
+            self.catalog().session(set).await?.assets.iter().map(|asset| asset.id).collect();
+        if members != *files {
+            tracing::info!(session_id = %opt.session_id, "import repin skipped: the raw set holds other files than review showed");
+            return Err(refused());
+        }
         let status =
             self.catalog().session_calibration(opt.session_id, InventoryProbe::default()).await?;
-        if *status.calibration.kind(kind) != opt.reviewed {
+        let current = status.calibration.kind(kind);
+        if matches!(current, PinState::Pinned { target, .. } if target.input == input) {
+            return Ok(());
+        }
+        if *current != opt.reviewed {
             tracing::info!(session_id = %opt.session_id, "import repin skipped: the session changed since review");
             return Err(refused());
         }
         self.catalog()
             .reassign_calibration_as(
-                SessionWrite::Frozen(&frozen.members),
+                SessionWrite::Frozen { op, members: &frozen.members },
                 opt.session_id,
                 kind,
                 input,

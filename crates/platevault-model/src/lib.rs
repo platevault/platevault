@@ -717,10 +717,17 @@ impl LibraryError {
     }
 }
 
+/// The abort message the catalog's session-hold triggers raise when a write
+/// reaches a library session a started import holds and the writing
+/// transaction is not that import's (spec 071, astro_plan-c3vln).
+pub const SESSION_HELD: &str = "session held by an import";
+
 impl From<sqlx::Error> for LibraryError {
     fn from(error: sqlx::Error) -> Self {
         if matches!(error, sqlx::Error::RowNotFound) {
             Self::NotFound("catalog record".into())
+        } else if matches!(&error, sqlx::Error::Database(db) if db.message() == SESSION_HELD) {
+            Self::Conflict { id: uuid::Uuid::nil(), current: 0, successors: Vec::new() }
         } else {
             Self::PersistenceFailure(error.to_string())
         }

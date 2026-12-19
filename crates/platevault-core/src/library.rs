@@ -820,9 +820,22 @@ impl Library {
         corrections: &[CorrectionInput],
         margins: &FramingMargins,
     ) -> Result<CorrectionPreview, LibraryError> {
+        self.preview_correction_owned(None, expected, corrections, margins).await
+    }
+
+    /// [`Self::preview_correction_within`] by import `owner`'s worker.
+    pub(crate) async fn preview_correction_owned(
+        &self,
+        owner: Option<Uuid>,
+        expected: &[ExpectedAsset],
+        corrections: &[CorrectionInput],
+        margins: &FramingMargins,
+    ) -> Result<CorrectionPreview, LibraryError> {
         let refusals = self.refuse_undeliverable(expected, corrections, None).await?;
-        let preview =
-            self.catalog.preview_correction(expected, corrections, Intake(margins)).await?;
+        let preview = self
+            .catalog
+            .preview_correction_as(owner, expected, corrections, Intake(margins))
+            .await?;
         self.patched_entry_refusals.lock().await.insert(
             preview.id,
             PatchedEntryRefusalBasis {
@@ -860,6 +873,17 @@ impl Library {
         expected: &[crate::ExpectedAsset],
         margins: &FramingMargins,
     ) -> Result<ConfirmedCorrection, LibraryError> {
+        self.confirm_correction_owned(None, preview_id, expected, margins).await
+    }
+
+    /// [`Self::confirm_correction_within`] by import `owner`'s worker.
+    pub(crate) async fn confirm_correction_owned(
+        &self,
+        owner: Option<Uuid>,
+        preview_id: Uuid,
+        expected: &[crate::ExpectedAsset],
+        margins: &FramingMargins,
+    ) -> Result<ConfirmedCorrection, LibraryError> {
         let preview = self.catalog.correction_preview(preview_id).await?;
         let cached = self.patched_entry_refusals.lock().await.remove(&preview_id);
         let cached = cached.filter(|basis| {
@@ -879,8 +903,10 @@ impl Library {
                 })
         });
         self.refuse_undeliverable(expected, &preview.corrections, cached).await?;
-        let outcome =
-            self.catalog.confirm_correction(preview_id, expected, Intake(margins)).await?;
+        let outcome = self
+            .catalog
+            .confirm_correction_as(owner, preview_id, expected, Intake(margins))
+            .await?;
         let association_refresh = match self.refresh_sessions(&outcome).await {
             Ok(()) => None,
             Err(error) => Some(error.response(Some(preview_id), None)),

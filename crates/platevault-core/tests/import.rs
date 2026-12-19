@@ -2435,11 +2435,12 @@ async fn an_unrelated_scan_never_inherits_an_import_camera() {
     assert_eq!(raw_set_sessions(library).await[0].1, None, "the scanned set keeps no camera");
 }
 
-/// Ruling 3: a raw set confirmed on B while Move transfers its A frame
-/// leaves the frame in the library, Failed with `CameraMismatch`; the
-/// import settles and the set still reads B.
+/// Ruling 3, under the r12 hold: a raw set the import's landed A frame is in
+/// is held by the import while it runs, so confirming it on B from the
+/// library during the transfer is a `Conflict` and changes nothing; the
+/// import settles with its own answer.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_raw_set_confirmed_elsewhere_during_the_transfer_fails_the_item_and_settles() {
+async fn a_raw_set_confirmed_elsewhere_during_the_transfer_conflicts_and_the_import_settles() {
     let fixture = Fixture::new().await;
     let library = Arc::clone(&fixture.library);
     let (a, b) = two_cameras(&library).await;
@@ -2469,7 +2470,12 @@ async fn a_raw_set_confirmed_elsewhere_during_the_transfer_fails_the_item_and_se
                         .map(|asset| asset.id)
                         .collect();
                     let sessions = library.catalog().sessions_holding(&assets).await.unwrap();
-                    library.catalog().confirm_session_camera(&sessions, b.id).await.unwrap();
+                    let refused = library.catalog().confirm_session_camera(&sessions, b.id).await;
+                    assert!(
+                        matches!(refused, Err(LibraryError::Conflict { .. })),
+                        "{:?}",
+                        refused.map(drop)
+                    );
                 });
             });
         }));
@@ -2478,10 +2484,9 @@ async fn a_raw_set_confirmed_elsewhere_during_the_transfer_fails_the_item_and_se
     let done = library.run_import(started.id, as_dyn(&Arc::new(trash))).await.unwrap();
     assert_eq!(done.state, ImportState::Settled, "never left Running");
     let dark_1 = item(&done, "darks/dark_1.fits");
-    assert_eq!(dark_1.phase, ImportItemPhase::Failed);
-    assert_eq!(reason_code(dark_1), Some(ReasonCode::CameraMismatch));
+    assert_ne!(reason_code(dark_1), Some(ReasonCode::CameraMismatch));
     assert!(dark_1.landed && destination.is_file(), "the frame is in the library");
-    assert_eq!(raw_set_cameras(&library).await, [b.id]);
+    assert!(!raw_set_cameras(&library).await.contains(&b.id), "B was never confirmed");
 }
 
 /// Ruling 3: any other error after Start settles the import too. With the
@@ -6901,4 +6906,297 @@ async fn a_rig_version_never_declines_darks_of_a_held_session() {
         (held.generation, &held.dark),
         "a held session's darks changed while the job runs: add_rig_version={added:?}"
     );
+}
+
+// ── r12: holds in storage ──────────────────────────────────────────────────────────
+//
+// The r11 review's five repros, then each write its audit lists, refused by
+// the hold triggers while a job holds the session.
+
+async fn raw_catalog(fixture: &Fixture) -> sqlx::SqliteConnection {
+    use sqlx::Connection;
+    let db = fixture.temp.path().join("catalog.sqlite");
+    sqlx::SqliteConnection::connect(&format!("sqlite://{}", db.display())).await.unwrap()
+}
+
+async fn expected_session(fixture: &Fixture, session_id: Uuid) -> ExpectedSession {
+    let sessions = light_sessions(fixture).await;
+    let session = sessions.iter().find(|session| session.id == session_id).unwrap();
+    ExpectedSession {
+        session_id: session.id,
+        grouping_revision: session.grouping_revision,
+        decision_revision: session.decision_revision,
+    }
+}
+
+/// Repro 1: a second same-session flat indexed at the destination after
+/// Start joins the raw set; the repin pins only the files the review showed.
+#[tokio::test]
+async fn a_repin_never_pins_a_raw_set_holding_a_flat_the_review_never_showed() {
+    let fixture = Fixture::new().await;
+    let (session_id, _, started) = Box::pin(repin_started(&fixture)).await;
+    let landing = fixture.destination(item(&started, "flat_Ha_001.fits"));
+    flat(&landing.with_file_name("flat_Ha_002.fits"), "Ha", "2026-04-12T21:00:05");
+    scan_support::scan_to_end(&fixture.library, fixture.calibration_id.unwrap()).await;
+
+    let done = fixture.library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    let (_, calibration) = session_flat(&fixture).await;
+    assert!(matches!(calibration.flat, PinState::Declined { .. }), "{:?}", calibration.flat);
+    let kind = ImportDecisionKind::Repin { session_id };
+    assert_eq!(unapplied(&fixture, done.id, "flat_Ha_001.fits").await, [kind]);
+}
+
+/// Repro 2: a second job for a receiver another started job holds is a
+/// Conflict at Start; only one holder per receiver.
+#[tokio::test]
+async fn a_second_job_for_a_held_receiver_conflicts_at_start() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (session_id, _, first) = Box::pin(repin_started(&fixture)).await;
+    let second = fixture.preview().await;
+    let lead = second.receiving[0].items[0];
+    let ticked = library
+        .choose_import_repin(second.id, second.revision, lead, session_id, true)
+        .await
+        .unwrap();
+    let started = library.start_import(ticked.id, ticked.revision, ImportMode::Copy).await;
+    let started = started.map(|view| view.state);
+    assert!(matches!(started, Err(LibraryError::Conflict { .. })), "{started:?}");
+    let (_, calibration) = session_flat(&fixture).await;
+    assert!(matches!(calibration.flat, PinState::Declined { .. }), "nothing changed");
+    let done = library.run_import(first.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+}
+
+/// Repro 3: camera confirmation on a held session is refused and advances
+/// nothing.
+#[tokio::test]
+async fn a_camera_confirmation_on_a_held_session_conflicts() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (session_id, _, _started) = Box::pin(repin_started(&fixture)).await;
+    let saved =
+        library.catalog().save_cameras(&[camera("ZWO ASI2600MM Pro", Some("main"))]).await.unwrap();
+    let expected = expected_session(&fixture, session_id).await;
+    let confirmed =
+        library.catalog().confirm_session_camera(&[expected.clone()], saved[0].id).await;
+    let confirmed = confirmed.map(drop);
+    assert!(matches!(confirmed, Err(LibraryError::Conflict { .. })), "{confirmed:?}");
+    let after = expected_session(&fixture, session_id).await;
+    assert_eq!(after.decision_revision, expected.decision_revision, "nothing advanced");
+}
+
+/// Repro 4: the hold is visible in the transaction that makes the import's
+/// session visible, before indexing records its asset: a user decision on
+/// it then is a Conflict.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_held_from_the_scan_that_makes_it_visible() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let started = library.start_import(preview.id, preview.revision, ImportMode::Move).await;
+    let started = started.unwrap();
+    let refused = Arc::new(Mutex::new(None));
+    let mut trash = FakeTrash::new(&fixture.temp.path().join("bin"));
+    {
+        let (library, captures, refused) =
+            (Arc::clone(&library), fixture.captures_id, Arc::clone(&refused));
+        let handle = tokio::runtime::Handle::current();
+        trash.on_support = Some(Box::new(move |_| {
+            tokio::task::block_in_place(|| {
+                handle.block_on(async {
+                    scan_support::scan_to_end(&library, captures).await;
+                    let sessions =
+                        library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+                    let session = &sessions[0].session;
+                    let status = library
+                        .catalog()
+                        .session_calibration(session.id, InventoryProbe::default())
+                        .await
+                        .unwrap();
+                    let at = [(session.id, status.calibration.generation)];
+                    let declined = library.catalog().decline_calibration(&at, InputKind::Flat);
+                    *refused.lock() = Some(declined.await.map(drop));
+                });
+            });
+        }));
+    }
+    let done = library.run_import(started.id, as_dyn(&Arc::new(trash))).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    let refused = refused.lock().take().expect("the hook ran");
+    assert!(matches!(refused, Err(LibraryError::Conflict { .. })), "{refused:?}");
+    let (session_id, calibration) = session_flat(&fixture).await;
+    assert!(!matches!(calibration.flat, PinState::Declined { .. }), "nothing changed");
+    let at = [(session_id, calibration.generation)];
+    let declined = library.catalog().decline_calibration(&at, InputKind::Flat).await;
+    assert!(declined.is_ok(), "released once the job settled: {declined:?}");
+}
+
+/// Repro 5: a crash after the indexed checkpoint, before No flats was
+/// applied. Reopening turns the ownerless Running job Interrupted, still
+/// holding its session; Retry replays the pending No on the indexed item.
+#[tokio::test]
+async fn a_crash_after_the_indexed_checkpoint_recovers_and_retry_replays_the_decision() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let no = Some(ImportCalibrationChoice::No);
+    let answered = library
+        .choose_import_calibration(preview.id, preview.revision, seq, InputKind::Flat, no, None)
+        .await
+        .unwrap();
+    let done = fixture.run(&answered, ImportMode::Copy, &fixture.trash()).await;
+    assert_eq!(done.state, ImportState::Settled);
+    let (session_id, applied) = session_flat(&fixture).await;
+    assert!(matches!(applied.flat, PinState::Declined { .. }), "premise: applied once");
+
+    // The state a crash right after the checkpoint leaves: indexed, the No
+    // not applied nor settled, the job Running and holding its session.
+    let mut conn = raw_catalog(&fixture).await;
+    let id = done.id.to_string();
+    let session = session_id.to_string();
+    sqlx::query(
+        "UPDATE session_calibration_kinds SET state = 'unresolved', input_session_id = NULL, \
+         input_master_id = NULL, input_revision = NULL, pin = '{\"state\":\"unresolved\"}' \
+         WHERE session_id = ?1 AND kind = 'flat'",
+    )
+    .bind(&session)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE import_items SET detail = json_set(detail, '$.decided', json('false')) WHERE op_id = ?1")
+        .bind(&id)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE import_operations SET state = 'running', settled_at = NULL WHERE id = ?1")
+        .bind(&id)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO session_holds (session_id, op_id) VALUES (?1, ?2)")
+        .bind(&session)
+        .bind(&id)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::Connection::close(conn).await.unwrap();
+
+    let db = fixture.temp.path().join("catalog.sqlite");
+    persistence_library::Catalog::open(&db).await.unwrap().close().await.unwrap();
+    let reopened = library.import_operation(done.id).await.unwrap();
+    assert_eq!(reopened.state, ImportState::Interrupted, "no owner is alive: Retry is offered");
+    let (_, crashed) = session_flat(&fixture).await;
+    assert!(matches!(crashed.flat, PinState::Unresolved), "premise: {:?}", crashed.flat);
+    let at = [(session_id, crashed.generation)];
+    let refused = library.catalog().decline_calibration(&at, InputKind::Dark).await.map(drop);
+    assert!(matches!(refused, Err(LibraryError::Conflict { .. })), "still held: {refused:?}");
+
+    let retried = library.run_import(done.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(retried.state, ImportState::Settled);
+    let (_, replayed) = session_flat(&fixture).await;
+    assert!(matches!(replayed.flat, PinState::Declined { .. }), "{:?}", replayed.flat);
+    assert_eq!(unapplied(&fixture, done.id, "ha_001.fits").await, []);
+    let at = [(session_id, replayed.generation)];
+    let declined = library.catalog().decline_calibration(&at, InputKind::Dark).await;
+    assert!(declined.is_ok(), "released once settled: {declined:?}");
+}
+
+/// The audit: every table holding a decision a frozen job applies refuses a
+/// write on a held session (insert, update, delete) from any transaction
+/// but the holding job's worker's; that one passes. Calibration defaults,
+/// suggestions, withdrawal and reconciliation write `session_calibration_kinds`;
+/// Target and rig confirmation, association suggestions, assessment and
+/// invalidation write `associations`; camera confirmation `session_cameras`;
+/// rig versions `session_rig_versions`.
+#[tokio::test]
+async fn every_decision_table_refuses_a_write_on_a_held_session() {
+    let fixture = Fixture::new().await;
+    let (session_id, _, started) = Box::pin(repin_started(&fixture)).await;
+    let session = session_id.to_string();
+    let mut conn = raw_catalog(&fixture).await;
+    let writes = [
+        "UPDATE session_calibration_kinds SET decided_at = decided_at WHERE session_id = ?1",
+        "DELETE FROM session_calibration_kinds WHERE session_id = ?1",
+        "INSERT INTO session_calibration_kinds (session_id, kind, state, pin, decided_at) \
+         VALUES (?1, 'flat', 'unresolved', '{\"state\":\"unresolved\"}', 'x')",
+        "INSERT INTO associations (session_id, kind, state, evidence, provenance, \
+         observation_basis, decision_revision, updated_at) \
+         VALUES (?1, 'target', 'suggested', '[]', '{}', '{}', 1, 'x')",
+        "INSERT INTO associations (session_id, kind, state, evidence, provenance, \
+         observation_basis, decision_revision, updated_at) \
+         VALUES (?1, 'equipment', 'suggested', '[]', '{}', '{}', 1, 'x')",
+        "INSERT INTO session_cameras (session_id, camera_id, basis, recorded_at) \
+         VALUES (?1, 'c', 'confirmed', 'x')",
+        "INSERT INTO session_rig_versions (session_id, rig_version_id, recorded_at) \
+         VALUES (?1, 'v', 'x')",
+    ];
+    for write in writes {
+        let refused = sqlx::query(write).bind(&session).execute(&mut conn).await;
+        let message = refused.map(drop).map_err(|error| error.to_string());
+        assert!(
+            message.as_ref().is_err_and(|text| text.contains(SESSION_HELD)),
+            "{write}: {message:?}"
+        );
+    }
+    // The holding job's worker passes the hold (and rolls back here).
+    let mut txn = sqlx::Connection::begin(&mut conn).await.unwrap();
+    sqlx::query("INSERT INTO session_hold_owner (id, op_id) VALUES (1, ?1)")
+        .bind(started.id.to_string())
+        .execute(&mut *txn)
+        .await
+        .unwrap();
+    let owned = sqlx::query(writes[0]).bind(&session).execute(&mut *txn).await;
+    assert!(owned.is_ok(), "{owned:?}");
+    txn.rollback().await.unwrap();
+    // Another job's worker does not.
+    let mut txn = sqlx::Connection::begin(&mut conn).await.unwrap();
+    sqlx::query("INSERT INTO session_hold_owner (id, op_id) VALUES (1, ?1)")
+        .bind(Uuid::new_v4().to_string())
+        .execute(&mut *txn)
+        .await
+        .unwrap();
+    let other = sqlx::query(writes[0]).bind(&session).execute(&mut *txn).await;
+    assert!(other.is_err(), "another job's worker is refused");
+    txn.rollback().await.unwrap();
+}
+
+/// The audit through the library's own writes: Target and rig confirmation
+/// are Conflict on a held session, and matching leaves it pending until the
+/// job settles.
+#[tokio::test]
+async fn associations_and_matching_obey_the_hold() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let target = saved_target_north(library, "Zeta Near", 1.0).await;
+    let (session_id, _, started) = Box::pin(repin_started(&fixture)).await;
+    let expected = expected_session(&fixture, session_id).await;
+    let associated = library.catalog().associate_target(&[expected.clone()], target.id).await;
+    let associated = associated.map(drop);
+    assert!(matches!(associated, Err(LibraryError::Conflict { .. })), "{associated:?}");
+
+    let mut conn = raw_catalog(&fixture).await;
+    sqlx::query("UPDATE session_calibration SET matching_pending = 1 WHERE session_id = ?1")
+        .bind(session_id.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    library.match_pending_calibration().await.unwrap();
+    assert_eq!(matching_pending(&mut conn, session_id).await, 1, "a held session is not matched");
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    library.match_pending_calibration().await.unwrap();
+    assert_eq!(matching_pending(&mut conn, session_id).await, 0, "matched once released");
+}
+
+async fn matching_pending(conn: &mut sqlx::SqliteConnection, session_id: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT matching_pending FROM session_calibration WHERE session_id = ?1")
+        .bind(session_id.to_string())
+        .fetch_one(conn)
+        .await
+        .unwrap()
 }

@@ -110,6 +110,25 @@ impl Catalog {
         R: CalibrationRules + ?Sized,
         P: SourceProbe,
     {
+        self.match_pending_calibration_as(None, rules, probe).await
+    }
+
+    /// [`Self::match_pending_calibration`] in import `owner`'s worker
+    /// transaction: the sessions it holds are matched too. A session another
+    /// import holds is left pending until that import settles.
+    ///
+    /// # Errors
+    /// As for [`Self::match_pending_calibration`].
+    pub async fn match_pending_calibration_as<R, P>(
+        &self,
+        owner: Option<Uuid>,
+        rules: &R,
+        probe: P,
+    ) -> Result<Vec<Uuid>>
+    where
+        R: CalibrationRules + ?Sized,
+        P: SourceProbe,
+    {
         let probe = std::sync::Arc::new(self.verify_adopted_masters(probe).await?);
         // A match is written only while the master checks it was planned
         // from are current; one planned before a newer rehash is discarded
@@ -125,6 +144,9 @@ impl Catalog {
             };
             let digests = hash_frames(work, std::sync::Arc::clone(&probe)).await?;
             let matched = write_txn!(self, |conn| {
+                if let Some(op) = owner {
+                    crate::import::own(conn, op).await?;
+                }
                 if self.master_revision() == revision {
                     Some(reconcile(conn, rules, &digests, &checked).await?)
                 } else {
@@ -1281,11 +1303,20 @@ const fn waiting(state: &PinState) -> bool {
 
 // ── Matching ─────────────────────────────────────────────────────────────────
 
-/// The current sessions whose matching is pending, in id order.
-async fn pending_sessions(conn: &mut SqliteConnection) -> Result<Vec<Uuid>> {
-    let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT session_id FROM session_calibration WHERE matching_pending = 1 ORDER BY session_id",
-    )
+/// The current sessions whose matching is pending, in id order. A session an
+/// import holds is matched only by that import's worker (`writable`), though
+/// its frames are hashed beforehand like any other's.
+async fn pending_sessions(conn: &mut SqliteConnection, writable: bool) -> Result<Vec<Uuid>> {
+    let held = if writable {
+        " AND session_id NOT IN (SELECT session_id FROM session_holds \
+         WHERE op_id IS NOT (SELECT op_id FROM session_hold_owner WHERE id = 1))"
+    } else {
+        ""
+    };
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT session_id FROM session_calibration WHERE matching_pending = 1{held} \
+         ORDER BY session_id"
+    )))
     .fetch_all(&mut *conn)
     .await?;
     ids.iter().map(|id| parse_uuid(id)).collect()
@@ -1360,7 +1391,7 @@ async fn unhashed_work<R: CalibrationRules + ?Sized>(
     rules: &R,
     checked: &MasterChecks,
 ) -> Result<Vec<FrameWork>> {
-    let pending = pending_sessions(conn).await?;
+    let pending = pending_sessions(conn, false).await?;
     if pending.is_empty() {
         return Ok(Vec::new());
     }
@@ -1729,7 +1760,7 @@ async fn reconcile<R: CalibrationRules + ?Sized>(
     digests: &Digests,
     checked: &MasterChecks,
 ) -> Result<Vec<Uuid>> {
-    let pending = pending_sessions(conn).await?;
+    let pending = pending_sessions(conn, true).await?;
     if pending.is_empty() {
         return Ok(Vec::new());
     }

@@ -206,6 +206,9 @@ macro_rules! write_txn {
         let mut txn = writer.begin_with("BEGIN IMMEDIATE").await?;
         let $conn: &mut SqliteConnection = &mut txn;
         let value = $body;
+        // An import worker's ownership of its held sessions lasts one
+        // transaction (`session_hold_owner`); it never outlives the commit.
+        $crate::import::disown(&mut txn).await?;
         txn.commit().await?;
         drop(writer);
         value
@@ -1370,6 +1373,7 @@ impl Catalog {
         regroup(&mut txn, &changed.regroup, &changed.before, &mut grouping, Cause::Scan(op.id))
             .await?;
         invalidate_inferences(&mut txn, &changed.evidence).await?;
+        import::publish_holds(&mut txn).await?;
         mark_location_observed(&mut txn, location.id).await?;
         let status = load_operation(&mut txn, op.id).await?;
         txn.commit().await?;
@@ -1889,6 +1893,23 @@ impl Catalog {
         &self,
         expected: &[ExpectedAsset],
         corrections: &[CorrectionInput],
+        grouping: G,
+    ) -> Result<CorrectionPreview>
+    where
+        G: Grouping,
+    {
+        self.preview_correction_as(None, expected, corrections, grouping).await
+    }
+
+    /// [`Self::preview_correction`] in import `owner`'s worker transaction.
+    ///
+    /// # Errors
+    /// As for [`Self::preview_correction`].
+    pub async fn preview_correction_as<G>(
+        &self,
+        owner: Option<Uuid>,
+        expected: &[ExpectedAsset],
+        corrections: &[CorrectionInput],
         mut grouping: G,
     ) -> Result<CorrectionPreview>
     where
@@ -1898,6 +1919,9 @@ impl Catalog {
         let proposal = {
             let mut writer = self.writer().await?;
             let mut txn = writer.begin_with("BEGIN IMMEDIATE").await?;
+            if let Some(op) = owner {
+                import::own(&mut txn, op).await?;
+            }
             let proposal = correct_in_txn(
                 &mut txn,
                 expected,
@@ -1952,6 +1976,25 @@ impl Catalog {
         &self,
         preview_id: Uuid,
         expected: &[ExpectedAsset],
+        grouping: G,
+    ) -> Result<CorrectionOutcome>
+    where
+        G: Grouping,
+    {
+        self.confirm_correction_as(None, preview_id, expected, grouping).await
+    }
+
+    /// [`Self::confirm_correction`] in import `owner`'s worker transaction
+    /// ([`import::own`]): the review's own frame types reach the sessions
+    /// that import holds.
+    ///
+    /// # Errors
+    /// As for [`Self::confirm_correction`].
+    pub async fn confirm_correction_as<G>(
+        &self,
+        owner: Option<Uuid>,
+        preview_id: Uuid,
+        expected: &[ExpectedAsset],
         mut grouping: G,
     ) -> Result<CorrectionOutcome>
     where
@@ -1959,6 +2002,9 @@ impl Catalog {
     {
         let correction_id = Uuid::new_v4();
         let outcome = write_txn!(self, |conn| {
+            if let Some(op) = owner {
+                import::own(conn, op).await?;
+            }
             let preview = load_preview(conn, preview_id).await?;
             if preview.confirmed_correction.is_some() {
                 return Err(LibraryError::InvalidInput(
@@ -3392,6 +3438,7 @@ async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
             .await?;
     }
     calibration::recover_adoptions(&mut txn).await?;
+    import::recover_imports(&mut txn).await?;
     txn.commit().await?;
     Ok(())
 }
@@ -4512,6 +4559,7 @@ where
     .await?;
     regroup(conn, &changed.regroup, &changed.before, grouping, Cause::Scan(op.id)).await?;
     invalidate_inferences(conn, &changed.evidence).await?;
+    import::publish_holds(conn).await?;
     mark_location_observed(conn, location.id).await?;
     let op = load_operation_row(conn, op.id).await?;
     let mut incomplete = recorded_incomplete(&op, observation)?;
@@ -6911,6 +6959,7 @@ where
         None => (None, Vec::new()),
     };
     invalidate_inferences(conn, &changed).await?;
+    import::publish_holds(conn).await?;
     let ids: BTreeSet<Uuid> = by_asset.keys().copied().collect();
     let assets = load_assets(conn, &ids).await?;
     let current: BTreeSet<Uuid> = current_session_of(conn, &ids).await?.into_values().collect();

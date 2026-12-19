@@ -79,6 +79,8 @@ struct StoredDetail {
     frozen: Vec<FrozenSession>,
     #[serde(default)]
     unapplied: Vec<ImportDecisionKind>,
+    #[serde(default)]
+    decided: bool,
 }
 
 impl Catalog {
@@ -583,16 +585,18 @@ pub enum SessionWrite<'a> {
     /// The user, from the library: refused while an import job holds the
     /// session.
     User,
-    /// An import job applying its frozen decision: only to the session with
-    /// exactly these members, the ones the review showed.
-    Frozen(&'a BTreeSet<Uuid>),
+    /// Import `op`'s worker applying its frozen decision: only to the
+    /// session with exactly these members, the ones the review showed. The
+    /// write's transaction owns `op`'s held sessions ([`own`]).
+    Frozen { op: Uuid, members: &'a BTreeSet<Uuid> },
 }
 
-/// The one guard every write of a library session's decisions passes, in
-/// the write's transaction: `Conflict`, changing nothing, when a `User`
-/// write reaches a session a started, unsettled import holds (a session one
-/// of its indexed frames is in, or one Start froze for its repin), or when
-/// a `Frozen` write's session no longer has exactly the frozen members.
+/// The guard a write of a library session's decisions passes, in the write's
+/// transaction: `Conflict`, changing nothing, when a `User` write reaches a
+/// session an import holds (`session_holds`), or when a `Frozen` write's
+/// session no longer has exactly the frozen members. The storage triggers
+/// on every decision table refuse the same writes on their own; this names
+/// the session in the `Conflict`.
 pub async fn guard_session_write(
     conn: &mut SqliteConnection,
     session_id: Uuid,
@@ -609,28 +613,83 @@ pub async fn guard_session_write(
         successors: Vec::new(),
     };
     match write {
-        SessionWrite::Frozen(members) => {
+        SessionWrite::Frozen { op, members } => {
             if live_members(conn, session_id).await? != *members {
                 return Err(refused());
             }
+            own(conn, op).await?;
         }
         SessionWrite::User => {
-            let held: Option<i64> = sqlx::query_scalar(
-                "SELECT 1 FROM import_items i JOIN import_operations o ON o.id = i.op_id \
-                 WHERE o.state IN ('running', 'interrupted') AND ( \
-                 EXISTS (SELECT 1 FROM json_each(i.detail, '$.frozen') f \
-                         WHERE json_extract(f.value, '$.sessionId') = ?1) \
-                 OR json_extract(i.detail, '$.indexedAsset') IN \
-                    (SELECT id FROM assets WHERE session_id = ?1)) LIMIT 1",
-            )
-            .bind(session_id.to_string())
-            .fetch_optional(&mut *conn)
-            .await?;
-            if held.is_some() {
+            let owner: Option<String> =
+                sqlx::query_scalar("SELECT op_id FROM session_hold_owner WHERE id = 1")
+                    .fetch_optional(&mut *conn)
+                    .await?;
+            let owner = owner.as_deref().map(parse_uuid).transpose()?;
+            if holder(conn, session_id).await?.is_some_and(|op| Some(op) != owner) {
                 return Err(refused());
             }
         }
     }
+    Ok(())
+}
+
+/// The import holding `session_id`, if any.
+async fn holder(conn: &mut SqliteConnection, session_id: Uuid) -> Result<Option<Uuid>> {
+    let op: Option<String> =
+        sqlx::query_scalar("SELECT op_id FROM session_holds WHERE session_id = ?1")
+            .bind(session_id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
+    op.as_deref().map(parse_uuid).transpose()
+}
+
+/// Make the current transaction import `op`'s worker: the hold triggers let
+/// it write the sessions `op` holds. Only that worker calls it; `write_txn!`
+/// clears it before every commit ([`disown`]).
+pub async fn own(conn: &mut SqliteConnection, op: Uuid) -> Result<()> {
+    sqlx::query("INSERT OR REPLACE INTO session_hold_owner (id, op_id) VALUES (1, ?1)")
+        .bind(op.to_string())
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// End the current transaction's ownership ([`own`]).
+pub async fn disown(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query("DELETE FROM session_hold_owner").execute(&mut *conn).await?;
+    Ok(())
+}
+
+/// Opening the catalog turns every Running import Interrupted: no worker of
+/// this process runs it yet, so its owner is gone. Its holds stay, and
+/// Retry resumes it. A stray worker ownership is cleared.
+pub(crate) async fn recover_imports(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query(
+        "UPDATE import_operations SET state = 'interrupted', updated_at = ?1 \
+         WHERE state = 'running'",
+    )
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
+    disown(conn).await
+}
+
+/// Hold, in the transaction that makes them visible, the library sessions a
+/// started import's landed lights are in: one holder per session, so a
+/// session another import holds keeps that holder. Run where a regroup
+/// publishes membership (a scan's batch and its finish, a correction).
+pub(crate) async fn publish_holds(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO session_holds (session_id, op_id) \
+         SELECT DISTINCT a.session_id, i.op_id FROM import_operations o \
+         JOIN import_items i ON i.op_id = o.id \
+         JOIN assets a ON a.location_id = i.destination_location_id \
+             AND a.path_key = i.destination_path \
+         WHERE o.state IN ('running', 'interrupted') \
+             AND json_extract(i.detail, '$.landed') = 1 AND a.session_id IS NOT NULL",
+    )
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
@@ -664,6 +723,17 @@ async fn freeze_receivers(
             let (_, current) = operation_head(conn, id).await?;
             return Err(conflict(id, current));
         }
+        // One holder per receiver: a session another import holds is
+        // that import's until it settles.
+        if holder(conn, session.session_id).await?.is_some_and(|op| op != id) {
+            let (_, current) = operation_head(conn, id).await?;
+            return Err(conflict(id, current));
+        }
+        sqlx::query("INSERT OR IGNORE INTO session_holds (session_id, op_id) VALUES (?1, ?2)")
+            .bind(session.session_id.to_string())
+            .bind(id.to_string())
+            .execute(&mut *conn)
+            .await?;
     }
     let record = load_import(conn, id).await?;
     for mut item in record.items {
@@ -805,6 +875,7 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         shown: record.shown.clone(),
         frozen: record.frozen.clone(),
         unapplied: record.unapplied.clone(),
+        decided: record.decided,
     }
 }
 
@@ -1041,6 +1112,7 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
         shown: detail.shown,
         frozen: detail.frozen,
         unapplied: detail.unapplied,
+        decided: detail.decided,
     })
 }
 

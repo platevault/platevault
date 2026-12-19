@@ -2131,8 +2131,6 @@ impl Library {
         let mut waiting = false;
         let mut indexed = Vec::new();
         let mut decisions = Vec::new();
-        let mut filed: HashMap<Uuid, BTreeMap<u32, Uuid>> = HashMap::new();
-        let mut answered = Vec::new();
         let mut skipped = Vec::new();
         for record in landed {
             let (Some(location_id), Some(path), Some(written)) = (
@@ -2162,45 +2160,81 @@ impl Library {
                 frame_type: recorded_type(&record.item),
                 framing_label: record.item.framing_label.clone(),
             });
-            if let Some(target_id) = record.item.target_id {
-                filed.entry(target_id).or_default().insert(record.item.seq, asset_id);
-            }
-            answered.push((record, asset_id));
             let mut next = record.clone();
             next.item.indexed = true;
             next.indexed_asset = Some(asset_id);
             indexed.push(next);
         }
-        self.record_decisions(&decisions, &margins).await?;
+        self.record_decisions(id, &decisions, &margins).await?;
+        self.record_indexed(id, &indexed, skipped, &decisions).await?;
+        // The review's frame types regroup the frames: match the sessions
+        // that regroup made, as this import's worker (it holds them). Import
+        // never waits on it.
+        if let Err(error) = self
+            .catalog()
+            .match_pending_calibration_as(Some(id), &Rules, InventoryProbe::default())
+            .await
+        {
+            tracing::warn!(%error, "calibration matching failed; the sessions stay pending");
+        }
+        // Then every decision of an indexed item not yet settled, from this
+        // pass or one a crash or an interruption cut short.
+        self.apply_pending(id, &offline).await?;
+        Ok(waiting)
+    }
+
+    /// Apply each indexed item's decisions not yet settled (`decided`), and
+    /// record them settled: applied, or in `unapplied`. An item whose review
+    /// session still waits on a light is left to the pass that indexes it.
+    async fn apply_pending(&self, id: Uuid, offline: &HashSet<Uuid>) -> Result<(), LibraryError> {
+        let record = self.catalog().import_record(id).await?;
+        let pending: Vec<(&ImportItemRecord, Uuid)> = record
+            .items
+            .iter()
+            .filter(|item| !item.decided)
+            .filter_map(|item| item.indexed_asset.map(|asset| (item, asset)))
+            .collect();
+        if pending.is_empty() {
+            return Ok(());
+        }
         // Each indexed light's session as the review showed it: the assets of
         // every light it was shown with (its `shown` binding). A decision
         // reaches only a library session holding exactly these, once all of
         // them are indexed.
-        let (reviewed, never) = reviewed_members(&record.items, &indexed, &offline);
-        let mut unapplied = self.file_under_targets(&filed, &reviewed).await?;
-        unapplied.extend(never);
-        self.record_indexed(id, &indexed, skipped, &decisions).await?;
-        // The review's frame types regroup the frames: match the sessions
-        // that regroup made, after its commit. Import never waits on it.
-        self.match_calibration_after_commit().await;
-        // Then what the user answered in review: confirmations, Nos and the
+        let members = reviewed_members(&record.items, offline);
+        let seqs: HashSet<u32> = pending.iter().map(|(item, _)| item.item.seq).collect();
+        let mut filed: HashMap<Uuid, BTreeMap<u32, Uuid>> = HashMap::new();
+        for (item, asset) in &pending {
+            if let Some(target_id) = item.item.target_id {
+                filed.entry(target_id).or_default().insert(item.item.seq, *asset);
+            }
+        }
+        let mut unapplied = self.file_under_targets(id, &filed, &members.reviewed).await?;
+        unapplied.extend(members.never.into_iter().filter(|(seq, _)| seqs.contains(seq)));
+        // What the user answered in review: confirmations, Nos and the
         // ticked repins. Import never fails on calibration.
-        match self.apply_import_calibration(&answered, &reviewed).await {
+        match self.apply_import_calibration(id, &pending, &members.reviewed).await {
             Ok(refused) => unapplied.extend(refused),
             Err(error) => tracing::warn!(%error, "import calibration choices not applied"),
         }
-        self.record_unapplied(id, unapplied).await?;
-        Ok(waiting)
+        let decided: HashSet<u32> = pending
+            .iter()
+            .filter(|(_, asset)| !members.waiting.contains(asset))
+            .map(|(item, _)| item.item.seq)
+            .collect();
+        self.record_outcome(id, &decided, unapplied).await
     }
 
-    /// Record on its items each decision execution left untouched because
-    /// its library session was not the one the review showed.
-    async fn record_unapplied(
+    /// Record the items `decided` settled, with each decision execution left
+    /// untouched because its library session was not the one the review
+    /// showed.
+    async fn record_outcome(
         &self,
         id: Uuid,
+        decided: &HashSet<u32>,
         unapplied: Vec<(u32, ImportDecisionKind)>,
     ) -> Result<(), LibraryError> {
-        if unapplied.is_empty() {
+        if decided.is_empty() && unapplied.is_empty() {
             return Ok(());
         }
         let record = self.catalog().import_record(id).await?;
@@ -2211,7 +2245,8 @@ impl Library {
                 .filter(|(seq, _)| *seq == item.item.seq)
                 .map(|(_, kind)| kind)
                 .collect();
-            if kinds.is_empty() {
+            let settles = decided.contains(&item.item.seq) && !item.decided;
+            if kinds.is_empty() && !settles {
                 continue;
             }
             for kind in kinds {
@@ -2219,6 +2254,7 @@ impl Library {
                     item.unapplied.push(kind.clone());
                 }
             }
+            item.decided |= settles;
             changed.push(item);
         }
         self.catalog().record_import_progress(id, &changed).await?;
@@ -2245,6 +2281,7 @@ impl Library {
     /// is left as it is, and the Target is returned as not applied.
     async fn file_under_targets(
         &self,
+        op: Uuid,
         filed: &HashMap<Uuid, BTreeMap<u32, Uuid>>,
         reviewed: &HashMap<Uuid, BTreeSet<Uuid>>,
     ) -> Result<Vec<(u32, ImportDecisionKind)>, LibraryError> {
@@ -2261,7 +2298,7 @@ impl Library {
                 }
             }
             for (members, seqs) in by_session {
-                let outcome = self.file_session(*target_id, members, &mut saved).await;
+                let outcome = self.file_session(op, *target_id, members, &mut saved).await;
                 match outcome {
                     Ok(()) => {}
                     Err(LibraryError::Conflict { .. }) => unapplied
@@ -2276,6 +2313,7 @@ impl Library {
     /// Confirm `target_id` on the one session holding exactly `members`.
     async fn file_session(
         &self,
+        op: Uuid,
         target_id: Uuid,
         members: &BTreeSet<Uuid>,
         saved: &mut Option<Arc<Vec<TargetCandidate>>>,
@@ -2301,7 +2339,7 @@ impl Library {
         }
         self.catalog()
             .associate_target_as(
-                SessionWrite::Frozen(members),
+                SessionWrite::Frozen { op, members },
                 std::slice::from_ref(session),
                 target.id,
             )
@@ -2447,6 +2485,7 @@ impl Library {
     /// import's `margins`, which it records as its own (D-W107).
     async fn record_decisions(
         &self,
+        op: Uuid,
         decisions: &[ReviewDecision],
         margins: &FramingMargins,
     ) -> Result<(), LibraryError> {
@@ -2478,8 +2517,9 @@ impl Library {
         if corrections.is_empty() {
             return Ok(());
         }
-        let preview = self.preview_correction_within(&expected, &corrections, margins).await?;
-        self.confirm_correction_within(preview.id, &expected, margins).await?;
+        let preview =
+            self.preview_correction_owned(Some(op), &expected, &corrections, margins).await?;
+        self.confirm_correction_owned(Some(op), preview.id, &expected, margins).await?;
         Ok(())
     }
 
@@ -2911,6 +2951,7 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
         shown: None,
         frozen: Vec::new(),
         unapplied: Vec::new(),
+        decided: false,
     }
 }
 
@@ -3099,33 +3140,32 @@ pub(crate) fn classify(
         .then_some(NamingFrameType::Light)
 }
 
+/// The review sessions of a job's indexed lights ([`reviewed_members`]).
+struct Reviewed {
+    /// Each indexed asset of a complete review session: its members.
+    reviewed: HashMap<Uuid, BTreeSet<Uuid>>,
+    /// The decisions of the lights of a session a light will never join.
+    never: Vec<(u32, ImportDecisionKind)>,
+    /// The indexed assets of a session still waiting on a light.
+    waiting: HashSet<Uuid>,
+}
+
 /// Each indexed light's session as the review showed it: the assets of every
-/// light the job imports that was shown with it (the same `shown` binding),
-/// from `items` as recorded and `indexed` just now. A light shown alone, or a
-/// frame shown in no session, is its own.
+/// light the job imports that was shown with it (the same `shown` binding).
+/// A light shown alone, or a frame shown in no session, is its own.
 ///
-/// Only a session whose every imported light is indexed is returned: one
+/// Only a session whose every imported light is indexed is `reviewed`: one
 /// still waiting on a light (to transfer, or on an offline destination) is
-/// left to the pass that indexes it. One a light will never join (it failed,
-/// or its copy changed) is returned as not applied: each decision its
-/// indexed lights carry (`unapplied`), never a decision on the subset.
-fn reviewed_members(
-    items: &[ImportItemRecord],
-    indexed: &[ImportItemRecord],
-    offline: &HashSet<Uuid>,
-) -> (HashMap<Uuid, BTreeSet<Uuid>>, Vec<(u32, ImportDecisionKind)>) {
+/// left to the pass that indexes it (`waiting`). One a light will never join
+/// (it failed, or its copy changed) is not applied: each decision its
+/// indexed lights carry is `never`, never a decision on the subset.
+fn reviewed_members(items: &[ImportItemRecord], offline: &HashSet<Uuid>) -> Reviewed {
     #[derive(Default)]
     struct Group {
         members: BTreeSet<Uuid>,
         waiting: bool,
         never: bool,
     }
-    let now: HashMap<u32, Uuid> = indexed
-        .iter()
-        .filter_map(|record| record.indexed_asset.map(|asset| (record.item.seq, asset)))
-        .collect();
-    let asset_of =
-        |record: &ImportItemRecord| now.get(&record.item.seq).copied().or(record.indexed_asset);
     // Whether the job imports the item at all: Start made it Pending.
     let imported = |record: &ImportItemRecord| {
         matches!(
@@ -3148,7 +3188,7 @@ fn reviewed_members(
     for record in items.iter().filter(|record| imported(record)) {
         let Some(shown) = &record.shown else { continue };
         let group = by_shown.entry(shown).or_default();
-        match asset_of(record) {
+        match record.indexed_asset {
             Some(asset) => {
                 group.members.insert(asset);
             }
@@ -3156,12 +3196,11 @@ fn reviewed_members(
             None => group.never = true,
         }
     }
-    let mut reviewed = HashMap::new();
-    let mut unapplied = Vec::new();
+    let mut out = Reviewed { reviewed: HashMap::new(), never: Vec::new(), waiting: HashSet::new() };
     for record in items {
-        let Some(asset) = asset_of(record) else { continue };
+        let Some(asset) = record.indexed_asset else { continue };
         let Some(shown) = &record.shown else {
-            reviewed.insert(asset, BTreeSet::from([asset]));
+            out.reviewed.insert(asset, BTreeSet::from([asset]));
             continue;
         };
         let Some(group) = by_shown.get(shown) else { continue };
@@ -3170,17 +3209,22 @@ fn reviewed_members(
             for choice in &record.item.calibration_choice {
                 if choice.choice != ImportCalibrationChoice::Later {
                     let kind = ImportDecisionKind::Calibration { input: choice.kind };
-                    unapplied.push((seq, kind));
+                    out.never.push((seq, kind));
                 }
             }
             if record.item.target_id.is_some() {
-                unapplied.push((seq, ImportDecisionKind::Target));
+                out.never.push((seq, ImportDecisionKind::Target));
             }
-        } else if !group.waiting {
-            reviewed.insert(asset, group.members.clone());
+            for opt in &record.item.repin_opt_ins {
+                out.never.push((seq, ImportDecisionKind::Repin { session_id: opt.session_id }));
+            }
+        } else if group.waiting {
+            out.waiting.insert(asset);
+        } else {
+            out.reviewed.insert(asset, group.members.clone());
         }
     }
-    (reviewed, unapplied)
+    out
 }
 
 /// A landed copy indexing found missing or replaced at its destination,
