@@ -2,20 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! A camera's Mono or OSC kind and sensor geometry live on the camera (J15 S2,
-//! spec 072 PLAN-EQ-FR-02/05; astro_plan-p7vfk, schema version 36):
+//! spec 072 PLAN-EQ-FR-02/05; astro_plan-p7vfk):
 //! - a camera no rig mounts saves and reads them back after a reopen, and
 //!   refuses a zero, negative or non-finite value;
 //! - a rig whose latest version mounts the camera reads them from the camera,
-//!   and saving the rig's own values never changes the camera;
-//! - a version 35 catalog takes each value the rigs mounting the camera agree
-//!   on, and leaves it unknown where they disagree or none has one.
+//!   and saving the rig's own values never changes the camera.
 #![cfg(unix)]
 
 mod support;
 
 use std::path::Path;
 
-use persistence_library::{Catalog, SCHEMA_VERSION};
+use persistence_library::Catalog;
 use platevault_model::{
     AssociationState, Camera, ColorKind, Equipment, LibraryError, OpticsSignature, Provenance,
     RigVersion, RotatorPresence,
@@ -206,10 +204,6 @@ async fn a_rig_reads_the_kind_and_sensor_of_the_camera_its_latest_version_mounts
     conn.close().await.unwrap();
 }
 
-// ── Version 36 upgrade ───────────────────────────────────────────────────────
-
-const AT: &str = "2026-01-01T00:00:00Z";
-
 async fn exec(conn: &mut SqliteConnection, sql: &'static str, binds: &[&str]) {
     let mut query = sqlx::query(sql);
     for bind in binds {
@@ -218,147 +212,6 @@ async fn exec(conn: &mut SqliteConnection, sql: &'static str, binds: &[&str]) {
     query.execute(&mut *conn).await.unwrap();
 }
 
-async fn v35_camera(conn: &mut SqliteConnection, id: Uuid, model: &str, alias: &str) {
-    exec(
-        conn,
-        "INSERT INTO cameras (id, model, model_key, alias, alias_key, no_darks, no_bias, \
-         revision, updated_at) VALUES (?1, ?2, lower(?2), ?3, lower(?3), 0, 0, 1, ?4)",
-        &[&id.to_string(), model, alias, AT],
-    )
-    .await;
-}
-
-/// A rig with `geometry` (kind, pixel size, width, height; `""` is unknown)
-/// and one version mounting `camera` from `valid_from`.
-async fn v35_rig(
-    conn: &mut SqliteConnection,
-    camera: Uuid,
-    valid_from: &str,
-    geometry: [&str; 4],
-) -> Uuid {
-    let id = Uuid::new_v4();
-    exec(
-        conn,
-        "INSERT INTO equipment (id, name, camera, color_kind, pixel_size_um, sensor_width_px, \
-         sensor_height_px, state, provenance, decision_revision, updated_at) \
-         VALUES (?1, ?1, 'ASI2600MM', nullif(?2, ''), CAST(nullif(?3, '') AS REAL), \
-         CAST(nullif(?4, '') AS INTEGER), CAST(nullif(?5, '') AS INTEGER), 'confirmed', \
-         '{\"source\":\"user\"}', 1, ?6)",
-        &[&id.to_string(), geometry[0], geometry[1], geometry[2], geometry[3], AT],
-    )
-    .await;
-    v35_version(conn, id, camera, valid_from).await;
-    id
-}
-
-async fn v35_version(conn: &mut SqliteConnection, rig: Uuid, camera: Uuid, valid_from: &str) {
-    let optics = format!("{{\"cameraId\":\"{camera}\"}}");
-    exec(
-        conn,
-        "INSERT INTO rig_versions (id, equipment_id, valid_from, camera_id, optics, rotator, \
-         created_at) VALUES (?1, ?2, ?3, ?4, ?5, 'absent', ?6)",
-        &[
-            &Uuid::new_v4().to_string(),
-            &rig.to_string(),
-            valid_from,
-            &camera.to_string(),
-            &optics,
-            AT,
-        ],
-    )
-    .await;
-}
-
 async fn raw(db: &Path) -> SqliteConnection {
     SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(db)).await.unwrap()
-}
-
-/// `cameras` columns as `pragma_table_info` lists them.
-async fn camera_columns(db: &Path) -> Vec<(String, String, i64)> {
-    let mut conn = raw(db).await;
-    let columns =
-        sqlx::query_as("SELECT name, type, \"notnull\" FROM pragma_table_info('cameras')")
-            .fetch_all(&mut conn)
-            .await
-            .unwrap();
-    conn.close().await.unwrap();
-    columns
-}
-
-#[tokio::test]
-async fn a_version_35_catalog_takes_the_geometry_its_rigs_agree_on() {
-    let fx = Fixture::new();
-    let options = SqliteConnectOptions::new().filename(&fx.db).create_if_missing(true);
-    let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
-    sqlx::raw_sql(include_str!("fixtures/catalog_v35.sql")).execute(&mut conn).await.unwrap();
-    let (agreed, split, unused, remounted, unholdable) =
-        (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    v35_camera(&mut conn, agreed, "ASI2600MM", "A").await;
-    v35_camera(&mut conn, split, "ASI2600MM", "B").await;
-    v35_camera(&mut conn, unused, "ASI2600MM", "C").await;
-    v35_camera(&mut conn, remounted, "ASI2600MM", "D").await;
-    v35_camera(&mut conn, unholdable, "ASI2600MM", "E").await;
-    // Two rigs agree on everything but the height, which only one gives.
-    v35_rig(&mut conn, agreed, "2026-01-01", ["mono", "3.76", "6248", "4176"]).await;
-    v35_rig(&mut conn, agreed, "2026-01-01", ["mono", "3.76", "6248", ""]).await;
-    // Two rigs agree on the kind only.
-    v35_rig(&mut conn, split, "2026-01-01", ["osc", "3.76", "6248", "4176"]).await;
-    v35_rig(&mut conn, split, "2026-01-01", ["osc", "4.63", "4144", "2822"]).await;
-    // Rigs agree on a width no u32 holds, and disagree on the pixel size by
-    // a value below zero that version 35 kept: every value counts.
-    v35_rig(&mut conn, unholdable, "2026-01-01", ["mono", "3.76", "4294967296", ""]).await;
-    v35_rig(&mut conn, unholdable, "2026-01-01", ["mono", "-1", "4294967296", ""]).await;
-    // An infinite pixel size every rig agrees on is not one the camera holds.
-    let infinite = Uuid::new_v4();
-    v35_camera(&mut conn, infinite, "ASI2600MM", "F").await;
-    v35_rig(&mut conn, infinite, "2026-01-01", ["", "1e999", "", ""]).await;
-    // A rig that once mounted `remounted` now mounts `agreed`: only its latest
-    // version counts, so `remounted` takes nothing from it.
-    let moved = v35_rig(&mut conn, remounted, "2026-01-01", ["mono", "3.76", "6248", "4176"]).await;
-    v35_version(&mut conn, moved, agreed, "2026-06-01").await;
-    conn.close().await.unwrap();
-
-    let catalog = Catalog::open(&fx.db).await.unwrap();
-    let read = |id| {
-        let catalog = &catalog;
-        async move { catalog.camera(id).await.unwrap() }
-    };
-    let agreed_camera = read(agreed).await;
-    assert_eq!(
-        geometry(&agreed_camera),
-        (Some(ColorKind::Mono), Some(3.76), Some(6248), Some(4176)),
-        "three rigs mount it now and agree on each value one of them gives"
-    );
-    assert_eq!(agreed_camera.revision, 1, "the backfill does not bump the revision");
-    assert_eq!(geometry(&read(split).await), (Some(ColorKind::Osc), None, None, None));
-    assert_eq!(geometry(&read(unused).await), (None, None, None, None), "no rig");
-    assert_eq!(
-        geometry(&read(unholdable).await),
-        (Some(ColorKind::Mono), None, None, None),
-        "a width no u32 holds, and a pixel size the rigs disagree on, stay unknown"
-    );
-    assert_eq!(geometry(&read(infinite).await), (None, None, None, None), "infinite");
-    assert_eq!(geometry(&read(remounted).await), (None, None, None, None), "superseded");
-    catalog.close().await.unwrap();
-
-    let mut conn = raw(&fx.db).await;
-    let version: i64 =
-        sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
-            .fetch_one(&mut conn)
-            .await
-            .unwrap();
-    conn.close().await.unwrap();
-    assert_eq!(version, SCHEMA_VERSION, "upgraded to the current version");
-
-    let fresh = Fixture::new();
-    Catalog::open(&fresh.db).await.unwrap().close().await.unwrap();
-    assert_eq!(camera_columns(&fx.db).await, camera_columns(&fresh.db).await, "as a fresh one");
-
-    // A second open changes nothing.
-    let again = Catalog::open(&fx.db).await.unwrap();
-    assert_eq!(
-        geometry(&again.camera(split).await.unwrap()),
-        (Some(ColorKind::Osc), None, None, None)
-    );
-    again.close().await.unwrap();
 }

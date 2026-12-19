@@ -224,7 +224,7 @@ async fn measurement_tables_install_at_the_schema_version_and_older_catalogs_are
     .await
     .unwrap();
     sqlx::query("INSERT INTO catalog_meta (key, value) VALUES ('schema_version', ?1)")
-        .bind(persistence_library::UPGRADE_FROM - 1)
+        .bind(persistence_library::SCHEMA_VERSION + 1)
         .execute(&mut conn)
         .await
         .unwrap();
@@ -232,7 +232,7 @@ async fn measurement_tables_install_at_the_schema_version_and_older_catalogs_are
     match Catalog::open(&older).await {
         Err(LibraryError::InvalidInput(message)) => {
             assert!(
-                message.contains(&(persistence_library::UPGRADE_FROM - 1).to_string()),
+                message.contains(&(persistence_library::SCHEMA_VERSION + 1).to_string()),
                 "{message}"
             );
         }

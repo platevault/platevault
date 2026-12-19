@@ -170,6 +170,49 @@ fn r5_a_frame_that_covers_two_rejected_frames_joins_neither() {
     assert_eq!(on_rig(&lights(false), field, 85.0), vec![vec![0, 1, 2]], "all pairs certify");
 }
 
+/// astro_plan-vjuxg: unsolved lights (no sky angle) share a session on a
+/// rig only where the overlap holds at any angle (`certain_separation`).
+/// A 1 x 1 degree field at 30 % proves it within a few arcminutes; frames
+/// 30' apart overlap at some angles but are Unknown, so they stay apart, and
+/// at 90 % nothing is proven at any separation.
+#[test]
+fn unsolved_lights_group_only_where_the_overlap_holds_at_any_angle() {
+    let field = FieldOfView { width_deg: 1.0, height_deg: 1.0 };
+    let night = |separation: f64| {
+        vec![
+            light(0, 100.0, 0.0, None),
+            light(1, 100.0, separation * ARCMIN, None),
+            light(2, 100.0, 2.0 * separation * ARCMIN, None),
+        ]
+    };
+    assert_eq!(on_rig(&night(1.0), field, 30.0), vec![vec![0, 1, 2]]);
+    assert_eq!(on_rig(&night(30.0), field, 30.0), vec![vec![0], vec![1], vec![2]]);
+    assert_eq!(on_rig(&night(1.0), field, 90.0), vec![vec![0], vec![1], vec![2]]);
+}
+
+/// A solved light never joins an unsolved one beyond the proof, and hiding
+/// an angle never merges: the unsolved verdict is the angle-free proof, which
+/// a solved pair inside the same separation also satisfies.
+#[test]
+fn unsolved_lights_keep_hide_monotonicity() {
+    let field = FieldOfView { width_deg: 1.0, height_deg: 1.0 };
+    let night = |hidden: bool| {
+        vec![
+            light(0, 100.0, 0.0, Some(0.0)),
+            light(1, 100.0, 1.0 * ARCMIN, if hidden { None } else { Some(0.0) }),
+            light(2, 100.0, 20.0 * ARCMIN, Some(90.0)),
+        ]
+    };
+    let full = on_rig(&night(false), field, 30.0);
+    let hidden = on_rig(&night(true), field, 30.0);
+    for pair in [(0, 1), (0, 2), (1, 2)] {
+        let together = |sessions: &[Vec<u128>]| {
+            sessions.iter().any(|s| s.contains(&pair.0) && s.contains(&pair.1))
+        };
+        assert!(!together(&hidden) || together(&full), "{pair:?}: {full:?} -> {hidden:?}");
+    }
+}
+
 /// r4 finding 3: two squares that share an edge and no area are never
 /// certified, however low the threshold.
 #[test]
@@ -351,29 +394,34 @@ fn a_scan_of_four_thousand_frames_at_one_pointing_regroups_inside_its_bound() {
 /// of the last two sit below their time before (57 s and 46 s).
 #[test]
 fn a_scan_dithered_by_four_arcmin_regroups_inside_its_bound() {
-    scan_of_four_thousand_dithered_frames(0.06, true, 1, [10.0, 60.0]);
+    scan_of_four_thousand_dithered_frames(0.06, 1, 1, [10.0, 60.0]);
 }
 
 #[test]
 fn a_scan_dithered_by_seven_arcmin_regroups_inside_its_bound() {
-    scan_of_four_thousand_dithered_frames(0.12, true, 1, [15.0, 120.0]);
+    scan_of_four_thousand_dithered_frames(0.12, 1, 1, [15.0, 120.0]);
 }
 
 #[test]
 fn a_scan_dithered_past_the_certain_separation_regroups_inside_its_bound() {
-    scan_of_four_thousand_dithered_frames(0.3, true, 1, [30.0, 300.0]);
+    scan_of_four_thousand_dithered_frames(0.3, 1, 1, [30.0, 300.0]);
 }
 
 #[test]
 fn a_scan_where_half_the_frames_have_no_sky_angle_regroups_inside_its_bound() {
-    scan_of_four_thousand_dithered_frames(0.06, false, 4000, [30.0, 240.0]);
+    scan_of_four_thousand_dithered_frames(0.06, 2, 1, [30.0, 240.0]);
+}
+
+#[test]
+fn a_scan_where_no_frame_has_a_sky_angle_regroups_inside_its_bound() {
+    scan_of_four_thousand_dithered_frames(0.06, 0, 1, [30.0, 240.0]);
 }
 
 /// 4000 frames dithered by `span` degrees, regrouped after each of 63
 /// batches, form `sessions` sessions within `bounds` (release, debug).
 fn scan_of_four_thousand_dithered_frames(
     span: f64,
-    all_angled: bool,
+    angled_one_in: u64,
     sessions: usize,
     bounds: [f64; 2],
 ) {
@@ -390,7 +438,8 @@ fn scan_of_four_thousand_dithered_frames(
                 f64::from(u32::try_from(mixed >> 32).unwrap()) / 4_294_967_296.0
             };
             let (ra, dec) = (100.0 + unit(1) * span, 10.0 + unit(7_919) * span * 0.66);
-            let sky = (all_angled || index % 2 == 0).then(|| unit(31) * 180.0);
+            let sky = (angled_one_in != 0 && u64::from(index) % angled_one_in == 0)
+                .then(|| unit(31) * 180.0);
             light(u128::from(index), ra, dec, sky)
         })
         .collect();
@@ -404,8 +453,10 @@ fn scan_of_four_thousand_dithered_frames(
         last = members(&on_rigs.group(&lights[..end], &[]));
     }
     let elapsed = started.elapsed();
-    eprintln!("4000 frames, dither {span} deg, angled {all_angled}, 63 regroups: {elapsed:?}");
-    assert_eq!(last.len(), sessions, "dither {span}, angled {all_angled}");
+    eprintln!(
+        "4000 frames, dither {span} deg, angled one in {angled_one_in}, 63 regroups: {elapsed:?}"
+    );
+    assert_eq!(last.len(), sessions, "dither {span}, angled one in {angled_one_in}");
     let bound = bounds[usize::from(cfg!(debug_assertions))];
     assert!(elapsed.as_secs_f64() < bound, "dither {span}: 63 regroups took {elapsed:?}");
 }

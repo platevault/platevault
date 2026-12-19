@@ -25,21 +25,6 @@ pub const MAX_NAME_CHARS: usize = 200;
 /// Longest notes text, in characters.
 pub const MAX_NOTES_CHARS: usize = 10_000;
 
-/// Version 34 catalogs have no name or notes: both columns start unset, which
-/// reads as the derived label and no notes.
-///
-/// # Errors
-/// `PersistenceFailure` when the catalog cannot be written.
-pub async fn upgrade_from_34(conn: &mut SqliteConnection) -> Result<()> {
-    sqlx::query(
-        "ALTER TABLE sessions ADD COLUMN name TEXT CHECK (name IS NULL OR length(trim(name)) > 0)",
-    )
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query("ALTER TABLE sessions ADD COLUMN notes TEXT").execute(&mut *conn).await?;
-    Ok(())
-}
-
 /// `value` trimmed, `None` when blank, refused past `max` characters.
 fn clean(field: &str, value: Option<&str>, max: usize) -> Result<Option<String>> {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
