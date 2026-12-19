@@ -98,13 +98,16 @@ export const commands = {
  */
 "duplicates" | null, offset: number, limit: number) => typedError<SessionSummary[], ErrorResponse>(__TAURI_INVOKE("library_list_sessions", { locationId, includeSuperseded, filter, offset, limit })),
 	/**
-	 *  The Sessions "Trashed" filter's frames, newest trash first: each kept record
-	 *  with its last-observed metadata and the operation that trashed it (LIB-FR-18).
+	 *  One page of a session's Trashed frames, newest trash first, from one
+	 *  snapshot: each kept record with its last-observed metadata and the
+	 *  operation that trashed it (LIB-FR-18, LIB-AC-19). `after` is the page
+	 *  before's `next` cursor; `limit` is capped at the library's page cap.
 	 * 
 	 *  # Errors
-	 *  `PersistenceFailure` when the catalog cannot be read.
+	 *  `InvalidInput` for an unknown cursor; `PersistenceFailure` when the catalog
+	 *  cannot be read.
 	 */
-	libraryTrashedAssets: (sessionId: string | null, offset: number, limit: number) => typedError<TrashedAsset_Serialize[], ErrorResponse>(__TAURI_INVOKE("library_trashed_assets", { sessionId, offset, limit })),
+	libraryTrashedAssets: (sessionId: string, after: string | null, limit: number) => typedError<TrashedPage_Serialize, ErrorResponse>(__TAURI_INVOKE("library_trashed_assets", { sessionId, after, limit })),
 	/**
 	 *  Session assets, observed/effective metadata, associations, lineage and
 	 *  offline target assessments.
@@ -324,12 +327,13 @@ export const commands = {
 	/**
 	 *  Durable Activity in one common status vocabulary, newest first: scans, measurement
 	 *  runs, Imports, transfers, refusals and failed saves, read in one snapshot. A
-	 *  location filter lists that location's scans only.
+	 *  location filter lists that location's scans only; a Project filter lists the
+	 *  rows that name that Project as their subject, cut before the page is taken.
 	 * 
 	 *  # Errors
 	 *  `PersistenceFailure` when the catalog cannot be read.
 	 */
-	activityListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit })),
+	activityListOperations: (locationId: string | null, offset: number, limit: number, projectId: string | null) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit, projectId })),
 	/**
 	 *  The transfers and archive moves running now, newest first: the cheap read
 	 *  the status bar polls, whose cost follows the running work, not the history.
@@ -801,7 +805,6 @@ export const commands = {
 	 * 
 	 *  # Errors
 	 *  `Conflict` when the Project or the Library moved since the sheet;
-	 *  `InputWriteRisk` when the Project's profile isn't evidenced read-only,
 	 *  `SymlinksUnavailable` when Windows Developer Mode is off and
 	 *  `LinksUnsupported` when the processing location holds no links, for a
 	 *  Symlinks View;
@@ -1079,6 +1082,20 @@ export const commands = {
 	 */
 	archiveDefaultSet: (location: string | null, expectedRevision: number) => typedError<WorkflowSettingsRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("archive_default_set", { location, expectedRevision })),
 	/**
+	 *  Make default (063 FR-029): make `location` the Default archive over the
+	 *  settings' `expected_revision` and answer the Undo that puts the earlier
+	 *  settings back while they are still at the revision this write left.
+	 * 
+	 *  # Errors
+	 *  As [`archive_default_set`].
+	 */
+	archiveDefaultMake: (location: string, expectedRevision: number) => typedError<{
+	id: string,
+	store: UndoStore,
+	entity: string,
+	afterVersion: number,
+} | null, ErrorResponse>(__TAURI_INVOKE("archive_default_make", { location, expectedRevision })),
+	/**
 	 *  Archive's review of the selected sessions for `destination`. Read-only.
 	 * 
 	 *  # Errors
@@ -1338,6 +1355,15 @@ export const commands = {
 /**  A naming-token template resolved with its fallbacks (STO-IMP-FR-07). */
 { kind: "tokens"; template: string } | null) => typedError<SessionReviewList_Serialize, ErrorResponse>(__TAURI_INVOKE("pix_session_review_list", { sessionId, filter, sort, names })),
 	/**
+	 *  Review opened on the session (PIX-AC-10): each of its live frames reads
+	 *  Verifying until a rehash of its current bytes settles it. Sent once per
+	 *  open; listings and polls observe nothing.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown session; `InvalidInput` for a superseded session.
+	 */
+	pixOpenSessionReview: (sessionId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("pix_open_session_review", { sessionId })),
+	/**
 	 *  One P, X or U library-quality mark from the session's intake Review; the
 	 *  asset must be a live frame of the session. Library-wide, like
 	 *  `pix_review_mark`.
@@ -1359,12 +1385,23 @@ export const commands = {
 	 */
 	pixFinishReview: (sessionId: string, expectedGroupingRevision: number) => typedError<number, ErrorResponse>(__TAURI_INVOKE("pix_finish_review", { sessionId, expectedGroupingRevision })),
 	/**
-	 *  Reopen Review for a Ready session; only its review record goes.
+	 *  Reopen Review for a Ready session; only its review record goes. Answers
+	 *  the Undo that puts the record back (063 FR-029), `None` when there was none.
+	 * 
+	 *  The session must still be at the grouping revision the caller saw: a
+	 *  session regrouped and finished again since refuses with `Conflict` and
+	 *  keeps its newer record.
 	 * 
 	 *  # Errors
-	 *  `NotFound` for an unknown session; `InvalidInput` unless the session is Ready.
+	 *  `NotFound` for an unknown session; `Conflict` for a stale grouping
+	 *  revision; `InvalidInput` unless the session is Ready.
 	 */
-	pixReopenReview: (sessionId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("pix_reopen_review", { sessionId })),
+	pixReopenReview: (sessionId: string, expectedGroupingRevision: number) => typedError<{
+	id: string,
+	store: UndoStore,
+	entity: string,
+	afterVersion: number,
+} | null, ErrorResponse>(__TAURI_INVOKE("pix_reopen_review", { sessionId, expectedGroupingRevision })),
 	/**
 	 *  Raw sets, adopted masters and detected candidates in group order, with
 	 *  evidence, missing evidence, availability counts and provenance. Retired
@@ -1470,6 +1507,16 @@ export const commands = {
 	 */
 	calibrationReassign: (sessionId: string, kind: InputKind, input: InputRef, expectedGeneration: number, cautions: MatchCaution[]) => typedError<SessionCalibration_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_reassign", { sessionId, kind, input, expectedGeneration, cautions })),
 	/**
+	 *  Remove the session's `kind` pin outright at the calibration generation the
+	 *  user saw: the kind returns to no input assigned (J11 S6). No file changes.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown session; `Conflict` (with successors for a
+	 *  superseded session) for another generation than `expected_generation`;
+	 *  `InvalidInput` when the kind is not pinned or the session is in a Project.
+	 */
+	calibrationUnassign: (sessionId: string, kind: InputKind, expectedGeneration: number) => typedError<SessionCalibration_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_unassign", { sessionId, kind, expectedGeneration })),
+	/**
 	 *  Confirm the session's `kind` suggestion at the calibration generation the
 	 *  user saw: it is pinned as the user confirmed it.
 	 * 
@@ -1547,6 +1594,15 @@ export const commands = {
 	 *  `NotFound` for an unknown master.
 	 */
 	calibrationMasterVersions: (masterId: string) => typedError<AdoptedMaster_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_master_versions", { masterId })),
+	/**
+	 *  Who uses a library master with all its versions (CAL-FR-16): the Projects
+	 *  Hide refuses on and the sessions pinned to any version, which Hide would
+	 *  release. Read-only.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master.
+	 */
+	calibrationMasterUse: (masterId: string) => typedError<CalibrationInputUse, ErrorResponse>(__TAURI_INVOKE("calibration_master_use", { masterId })),
 	/**
 	 *  Every raw set's calibration process; one without a process gets one
 	 *  awaiting Stack.
@@ -1628,10 +1684,11 @@ export const commands = {
 	 */
 	applyFrameTypeSuggestion: (sessionId: string, expected: ExpectedAsset_Deserialize[], choices: FrameTypeChoice[]) => typedError<ConfirmedCorrection_Serialize, ErrorResponse>(__TAURI_INVOKE("apply_frame_type_suggestion", { sessionId, expected, choices })),
 	/**
-	 *  Every handoff profile by name.
+	 *  Every handoff profile by name, the detected applications among them
+	 *  (PREP-FR-01): the list is complete whichever page reads it first.
 	 * 
 	 *  # Errors
-	 *  `PersistenceFailure` when the catalog cannot be read.
+	 *  `PersistenceFailure` when the catalog cannot be read or written.
 	 */
 	prepareProfiles: () => typedError<Profile[], ErrorResponse>(__TAURI_INVOKE("prepare_profiles")),
 	/**
@@ -1666,11 +1723,11 @@ export const commands = {
 	 */
 	prepareProfileCheck: (profileId: string) => typedError<ProfileCheck, ErrorResponse>(__TAURI_INVOKE("prepare_profile_check", { profileId })),
 	/**
-	 *  Applications installed in the standard places (PREP-FR-01). Records
-	 *  nothing; the user adds one as a profile.
+	 *  Applications installed in the standard places (PREP-FR-01), each recorded
+	 *  as a profile with no launch arguments unless a profile already covers it.
 	 * 
 	 *  # Errors
-	 *  None at runtime; the lookup reads the file system only.
+	 *  `PersistenceFailure` when the catalog cannot be written.
 	 */
 	prepareProfileDetect: () => typedError<DetectedApplication[], ErrorResponse>(__TAURI_INVOKE("prepare_profile_detect")),
 	/**
@@ -1736,6 +1793,20 @@ export const commands = {
 	 */
 	namingSave: (frameType: NamingFrameType, template: string) => typedError<NamingTemplate, ErrorResponse>(__TAURI_INVOKE("naming_save", { frameType, template })),
 	/**
+	 *  Use default (063 FR-029): drop the frame type's override and answer the
+	 *  Undo that puts it back, refused after any later save of that frame type;
+	 *  `None` when it had none.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the write or its record cannot commit.
+	 */
+	namingUseDefault: (frameType: NamingFrameType) => typedError<{
+	id: string,
+	store: UndoStore,
+	entity: string,
+	afterVersion: number,
+} | null, ErrorResponse>(__TAURI_INVOKE("naming_use_default", { frameType })),
+	/**
 	 *  Delete every override and return the per-type defaults.
 	 * 
 	 *  # Errors
@@ -1792,6 +1863,16 @@ export const commands = {
 	 */
 	importRecheck: (id: string, expectedRevision: number) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_recheck", { id, expectedRevision })),
 	/**
+	 *  Add the frames of another folder to a preview, so missing calibration
+	 *  can come from outside the source.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a folder inside the source or one with no new frame;
+	 *  `Conflict` for a stale revision; `SourceUnavailable` while either folder is
+	 *  offline.
+	 */
+	importAddFolder: (id: string, expectedRevision: number, path: NativePathWire) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_add_folder", { id, expectedRevision, path })),
+	/**
 	 *  Set or clear a preview item's frame type.
 	 * 
 	 *  # Errors
@@ -1817,8 +1898,8 @@ export const commands = {
 	 *  background; poll [`import_status`] for progress and outcomes.
 	 * 
 	 *  # Errors
-	 *  `Conflict` when the preview changed since it was shown; `InvalidInput`
-	 *  when nothing is Ready or the import already started.
+	 *  `Conflict` when the preview changed since it was shown or the import
+	 *  already started; `InvalidInput` when nothing is Ready.
 	 */
 	importStart: (id: string, expectedRevision: number, mode: ImportMode) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_start", { id, expectedRevision, mode })),
 	/**
@@ -1895,6 +1976,20 @@ export const commands = {
 	maxRotationDeg: number | null,
 } | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_set_split_limits", { id, expectedRevision, limits })),
 	/**
+	 *  Use Settings (063 FR-029): drop the import's own split limits over
+	 *  `expected_revision` and answer the Undo that puts them back while the
+	 *  import is still at the revision this write left; `None` when it had none.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision.
+	 */
+	importUseSettingsSplit: (id: string, expectedRevision: number) => typedError<{
+	id: string,
+	store: UndoStore,
+	entity: string,
+	afterVersion: number,
+} | null, ErrorResponse>(__TAURI_INVOKE("import_use_settings_split", { id, expectedRevision })),
+	/**
 	 *  Choose the Target the session holding item `seq` files under, or
 	 *  Unclassified (`null`), in place of the one its pointing matches.
 	 * 
@@ -1918,6 +2013,12 @@ export const commands = {
 	/**  The import's items forming it; empty for a library input. */
 	items: number[],
 	captured?: string | null,
+	/**
+	 *  The library input's revision the review showed (a raw set's
+	 *  grouping revision); `None` for a raw set of this import. Start is a
+	 *  `Conflict` once the input moved on, and execution confirms only it.
+	 */
+	revision?: number | null,
 } | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_calibration", { id, expectedRevision, seq, kind, choice, shown })),
 	/**
 	 *  Tick or untick one library session to repin to the raw set that
@@ -1992,6 +2093,21 @@ export const commands = {
 	 *  `InvalidInput` for an empty value; `NotFound` for an unknown rig.
 	 */
 	rigFilterSetHidden: (equipmentId: string, value: string, hidden: boolean) => typedError<null, ErrorResponse>(__TAURI_INVOKE("rig_filter_set_hidden", { equipmentId, value, hidden })),
+	/**
+	 *  Not now (`hidden`) or Show for several unknown FILTER values on a rig, in
+	 *  one transaction: all of them are written or none. Answers the Undo
+	 *  (063 FR-029) that puts the rig's hidden values back exactly, refused after
+	 *  any later hide or show on the rig; `None` when nothing changed.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an empty value; `NotFound` for an unknown rig.
+	 */
+	rigFiltersSetHidden: (equipmentId: string, values: string[], hidden: boolean) => typedError<{
+	id: string,
+	store: UndoStore,
+	entity: string,
+	afterVersion: number,
+} | null, ErrorResponse>(__TAURI_INVOKE("rig_filters_set_hidden", { equipmentId, values, hidden })),
 	/**
 	 *  Every saved rig as [`rig_filters_get`] reads one, by name.
 	 * 
@@ -2522,7 +2638,27 @@ export const commands = {
 	 *  # Errors
 	 *  `PersistenceFailure` when the store can't be written.
 	 */
-	libraryRestoreDefaultPreferences: () => typedError<PreferencesView, ErrorResponse>(__TAURI_INVOKE("library_restore_default_preferences")),
+	libraryRestoreDefaultPreferences: () => typedError<PreferencesReset, ErrorResponse>(__TAURI_INVOKE("library_restore_default_preferences")),
+	/**
+	 *  Undo a reversible action (063 FR-029) with the token it answered: one
+	 *  write that puts back everything the action replaced while its entity is
+	 *  still at the version the action left. Answers the preferences in effect
+	 *  for a preferences Undo, `None` for a library one.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a token that is unknown, used or stale, with nothing
+	 *  changed; as the entity's own save otherwise.
+	 */
+	libraryUndo: (token: UndoToken) => typedError<{
+	preferences: AppearancePreferences,
+	fallbacks: PreferenceFallback[],
+	/**
+	 *  The store's revision this view is at (063 FR-029): every save from any
+	 *  window moves it, so a window applies a reply only when it is at least
+	 *  the revision it already shows. Absent (0) for a view read at start.
+	 */
+	revision?: number,
+} | null, ErrorResponse>(__TAURI_INVOKE("library_undo", { token })),
 	/**
 	 *  Where this library stands with first-run setup: not started until the
 	 *  user leaves setup by any exit.
@@ -2560,6 +2696,20 @@ export const commands = {
 	 *  any of them.
 	 */
 	workflowSettingsSave: (settings: WorkflowSettings_Deserialize, expectedRevision: number) => typedError<WorkflowSettingsRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("workflow_settings_save", { settings, expectedRevision })),
+	/**
+	 *  [`workflow_settings_save`] that answers its Undo (063 FR-029): the
+	 *  settings it replaced go back while they are still at the revision this
+	 *  save left; `None` when it changed nothing.
+	 * 
+	 *  # Errors
+	 *  As [`workflow_settings_save`].
+	 */
+	workflowSettingsSaveUndoable: (settings: WorkflowSettings_Deserialize, expectedRevision: number) => typedError<{
+	id: string,
+	store: UndoStore,
+	entity: string,
+	afterVersion: number,
+} | null, ErrorResponse>(__TAURI_INVOKE("workflow_settings_save_undoable", { settings, expectedRevision })),
 	/**
 	 *  The lookup settings at their revision; online off with CDS Sesame at
 	 *  revision 0 while none are saved.
@@ -3131,23 +3281,15 @@ export type ApplyBlocker =
  */
 { blocker: "links_unsupported"; path: NativePathWire } | 
 /**
- *  Symlinks mode where the profile the Project's View opens in isn't
- *  evidenced to leave its inputs unchanged: its input behaviour is
- *  unknown, write-prone, or read-only without a recorded proof (D04).
- *  Through a symlink the application could change an original, so the
- *  input-write risk is named, Symlinks is refused, and the sheet offers
- *  Use copies for this Project without switching the mode
- *  (PREP-FR-02, PREP-AC-11; D-W81). A Project with no profile set meets
- *  no such refusal.
- */
-{ blocker: "input_write_risk"; profileId: string; inputBehavior: InputBehavior } | 
-/**
  *  An original the build needs is on a location that is offline now
  *  (VSEL-AC-31, STO-FR-08).
  */
 { blocker: "original_offline"; path: NativePathWire; locationId: string } | 
-/**  A light original is missing or no longer matches its recorded basis. */
-{ blocker: "original_changed"; path: NativePathWire; detail: string } | 
+/**
+ *  A light original is missing, can't be read or no longer matches its
+ *  recorded basis.
+ */
+{ blocker: "original_changed"; path: NativePathWire; change: OriginalChange } | 
 /**
  *  A pinned calibration file changed or went missing; the pin stays and
  *  the session links to Reassign (D-W113). `path` names the first such
@@ -3156,8 +3298,12 @@ export type ApplyBlocker =
 { blocker: "pin_drift"; sessionId: string; kind: InputKind; path: NativePathWire | null; health: PinHealth } | 
 /**  A held session's calibration is no longer settled. */
 { blocker: "calibration_unsettled"; sessionId: string; kinds: InputKind[] } | 
-/**  Two groups or two filter values would share one folder. */
-{ blocker: "folder_clash"; detail: string } | 
+/**
+ *  Two groups would share one folder, or a group or filter name leaves
+ *  no folder name. `name` is the group or filter; for a shared folder
+ *  `other` is the second group and `folder` the folder both would use.
+ */
+{ blocker: "folder_clash"; clash: FolderClashKind; name: string; other: string | null; folder: string | null } | 
 /**
  *  An original's file name is not an entry name on every platform, such
  *  as the Windows device name `CON.fits` (STO-IMP-AC-08). The original
@@ -4373,6 +4519,16 @@ export type CalibrationInputDetail_Serialize = {
 	excluded: InputMember_Serialize[],
 } & CalibrationInputSummary_Serialize;
 
+/**
+ *  A Project that holds a calibration input through its sessions or its
+ *  Closed snapshot.
+ */
+export type CalibrationInputProject = {
+	projectId: string,
+	name: string,
+	lifecycle: ProjectLifecycle,
+};
+
 /**  One listed input: a raw set, an adopted master or a detected candidate. */
 export type CalibrationInputSummary = CalibrationInputSummary_Serialize | CalibrationInputSummary_Deserialize;
 
@@ -4426,6 +4582,17 @@ export type CalibrationInputSummary_Serialize = {
 	ageDays: number | null,
 	/**  Whether this dark/bias master or candidate exceeds the configured CAL-FR-15 threshold. */
 	old: boolean,
+};
+
+/**
+ *  Who uses a master or raw set (CAL-FR-16/17, provisional): Hide and Move
+ *  to Trash are refused while any Project is listed, and otherwise their
+ *  confirmation lists the sessions pinned to it, which then need
+ *  calibration again.
+ */
+export type CalibrationInputUse = {
+	projects: CalibrationInputProject[],
+	sessions: string[],
 };
 
 /**
@@ -4563,6 +4730,16 @@ export type CapabilityEvidence = {
 	 */
 	inputBehavior?: InputBehavior,
 	proofs?: CapabilityProof[],
+	/**
+	 *  How Apply delivers corrected header values to this application
+	 *  (PREP-FR-03). `Configuration` needs a recorded `Configuration` proof.
+	 */
+	correctionRoute?: CorrectionRoute,
+	/**
+	 *  Capabilities known not to work with this application, for the Apply
+	 *  sheet to name (PREP-AC-07). A capability with a proof is not here.
+	 */
+	unsupported?: Capability[],
 };
 
 /**  One recorded piece of capability evidence: what was observed, and where. */
@@ -5129,12 +5306,13 @@ export type CorrectionPreview_Serialize = {
 };
 
 /**
- *  How corrected header values reach an application (PREP-FR-03). Apply
- *  plans isolated patched copies for every profile: a Configuration proof
- *  only says the application can load the View, not that it takes corrected
- *  values from its settings.
+ *  How corrected header values reach an application (PREP-FR-03). Every
+ *  profile reports `PatchedCopies` until `Configuration` evidence is recorded
+ *  for it. Apply plans isolated patched copies on either route: no
+ *  configuration delivery is built, and a Configuration proof only says the
+ *  application can load the View.
  */
-export type CorrectionRoute = "patched_copies";
+export type CorrectionRoute = "patched_copies" | "configuration";
 
 /**  Coverage is split by session, location and availability, not just session. */
 export type CoverageContribution = {
@@ -5793,6 +5971,15 @@ export type FlatRules = {
 	windowNights: number,
 };
 
+/**  Which folder name [`ApplyBlocker::FolderClash`] refuses. */
+export type FolderClashKind = 
+/**  Two groups' folders would read the same, compared without case. */
+"shared_folder" | 
+/**  A group's name leaves no folder name. */
+"group_name" | 
+/**  A filter value leaves no folder name. */
+"filter_name";
+
 /**  One entry directly inside a browsed folder. */
 export type FolderEntry = {
 	path: NativePathWire,
@@ -6036,7 +6223,7 @@ export type FrameStars_Serialize = {
 export type FrameState = FrameState_Serialize | FrameState_Deserialize;
 
 /**  Derived frame state; never stored. */
-export type FrameStateKind = "cached" | "pending" | "failed" | "unavailable" | "not_measured";
+export type FrameStateKind = "cached" | "pending" | "verifying" | "failed" | "unavailable" | "not_measured";
 
 /**  One frame's measurement state with built-in and imported values. */
 export type FrameState_Deserialize = {
@@ -6225,6 +6412,11 @@ export type GoalGrade_Deserialize = {
 	 *  absent when the goal is not good or marginal.
 	 */
 	window: ObservingWindow_Deserialize | null,
+	/**
+	 *  The Moon's separation from the Target at the middle of `window`, in
+	 *  degrees; absent without a window.
+	 */
+	moonSeparationDeg: number | null,
 	/**  The subject's deadline seen from the graded night (PRJ-FR-23). */
 	deadline: DeadlineProgress_Deserialize | null,
 };
@@ -6251,6 +6443,11 @@ export type GoalGrade_Serialize = {
 	 *  absent when the goal is not good or marginal.
 	 */
 	window: ObservingWindow_Serialize | null,
+	/**
+	 *  The Moon's separation from the Target at the middle of `window`, in
+	 *  degrees; absent without a window.
+	 */
+	moonSeparationDeg: number | null,
 	/**  The subject's deadline seen from the graded night (PRJ-FR-23). */
 	deadline: DeadlineProgress_Serialize | null,
 };
@@ -6617,7 +6814,12 @@ export type ImportBlock =
 /**  The file is no longer in the source. */
 { kind: "source_missing" } | 
 /**  A library frame may hold these bytes but could not be hashed to prove it. */
-{ kind: "duplicate_unproven"; assetId: string; detail: string };
+{ kind: "duplicate_unproven"; assetId: string; detail: string } | 
+/**
+ *  The file was left out and has changed since: left out again or taken
+ *  in, it is answered for the file as it is now.
+ */
+{ kind: "changed_since_left_out" };
 
 /**
  *  What the user chose for one calibration kind of a new light session in
@@ -6642,6 +6844,12 @@ export type ImportCalibrationInput_Deserialize = {
 	/**  The import's items forming it; empty for a library input. */
 	items: number[],
 	captured?: string | null,
+	/**
+	 *  The library input's revision the review showed (a raw set's
+	 *  grouping revision); `None` for a raw set of this import. Start is a
+	 *  `Conflict` once the input moved on, and execution confirms only it.
+	 */
+	revision?: number | null,
 };
 
 /**
@@ -6654,6 +6862,12 @@ export type ImportCalibrationInput_Serialize = {
 	/**  The import's items forming it; empty for a library input. */
 	items: number[],
 	captured: string | null,
+	/**
+	 *  The library input's revision the review showed (a raw set's
+	 *  grouping revision); `None` for a raw set of this import. Start is a
+	 *  `Conflict` once the input moved on, and execution confirms only it.
+	 */
+	revision: number | null,
 };
 
 /**  A camera import review offers, named by its alias. */
@@ -7265,6 +7479,12 @@ export type ImportReview_Serialize = {
 export type ImportRig = {
 	equipmentId: string,
 	name: string,
+	/**
+	 *  The rig version the light's night reads, as routing resolved it.
+	 *  Start freezes it: matching after Start reads this version, whatever
+	 *  versions are added since. `None` on records written before it.
+	 */
+	versionId?: string | null,
 };
 
 /**  One CSV data row. */
@@ -7910,11 +8130,6 @@ export type LibraryErrorCode = "invalid_input" | "not_found" | "conflict" | "ide
 /**  A session the Project holds isn't Ready, so Apply waits. */
 "session_not_ready" | 
 /**
- *  The Project's profile isn't evidenced read-only, so Symlinks is
- *  refused and Copies offered.
- */
-"input_write_risk" | 
-/**
  *  Adoption met `PlateVault`'s own unregistered copy at the destination; a
  *  reviewed Move to Trash for that copy is offered.
  */
@@ -8163,10 +8378,19 @@ export type MasterRefusalReason =
 "settings_differ" | "no_capture_date" | 
 /**  Several cameras of this model; name the camera first. */
 "camera_ambiguous" | 
+/**  The records of its bytes chose different cameras; name the camera first. */
+"camera_conflict" | 
 /**  Hide of a master that is already hidden. */
 "already_hidden" | 
 /**  Hide of a master a Project uses; `projects` names them. */
-"used_by_project";
+"used_by_project" | 
+/**
+ *  Hide or Restore of a master a Closed (or Closing) Project generated
+ *  (RES-FR-07, CAL-FR-16); `projects` names it.
+ */
+"project_closed" | 
+/**  As `ProjectClosed`, for an Archived Project. */
+"project_archived";
 
 /**  Why an offered input is not pinned automatically. */
 export type MatchCaution = 
@@ -8459,11 +8683,11 @@ export type NewSessions = {
 /**  A Project's one Next action: the first rule of PRJ-FR-18 that applies. */
 export type NextAction = 
 /**
- *  Rule 1, "Review N new frames": the Project's candidates hold `frames`
- *  Unreviewed frames; it opens frame review on them filtered to
- *  Unreviewed (PIX-FR-18).
+ *  Rule 1, "N sessions need review": `sessions` of the Project's
+ *  candidates hold Unreviewed frames; it opens frame review on them
+ *  filtered to Unreviewed (PIX-FR-18).
  */
-{ kind: "review_new_frames"; frames: number; context: ReviewContext; filter: ReviewFilter } | 
+{ kind: "review_new_frames"; sessions: number; context: ReviewContext; filter: ReviewFilter } | 
 /**
  *  Rule 2: the Project waits on the user and opens at `step`, the step of
  *  the first wait.
@@ -8792,6 +9016,17 @@ export type OpticsSignature = {
 	reducerId: string | null,
 };
 
+/**  What [`ApplyBlocker::OriginalChanged`] found. */
+export type OriginalChange = 
+/**  The bytes no longer match the basis recorded when it was added. */
+"changed" | 
+/**  The file is missing or can't be read. */
+"unreadable" | 
+/**  Every copy of the capture is in the Trash. */
+"trashed" | 
+/**  Every copy of the capture is retired. */
+"retired";
+
 /**  One corner of a [`PanelOutline`], in ICRS degrees. */
 export type OutlineCorner = {
 	raDeg: number | null,
@@ -9097,6 +9332,8 @@ export type PickerRow = {
 	/**  An add puts the rig on the Project's rigs (VSEL-AC-18). */
 	addsRig: boolean,
 	basis: AdmissionBasis,
+	/**  The session's decision revision when read; an add names it. */
+	decisionRevision: number,
 	/**  What keeps it from being added for now, such as calibration not settled. */
 	blockers: AdmissionBlocker[],
 	fov: PickerFov | null,
@@ -9579,6 +9816,15 @@ export type PreferenceFallback = {
 export type PreferenceField = "theme" | "systemThemes" | "language" | "singleKeyShortcuts" | "automaticUpdateChecks" | "releaseCandidates";
 
 /**
+ *  Restore defaults of the appearance preferences: the preferences now in
+ *  effect, and its Undo (`None` when they already were the defaults).
+ */
+export type PreferencesReset = {
+	view: PreferencesView,
+	undo: UndoToken | null,
+};
+
+/**
  *  The preferences in effect, with what the store read as a default when
  *  the app started. A fallback stays listed for the session, and the
  *  stored value stays on disk until that preference is next changed.
@@ -9586,6 +9832,12 @@ export type PreferenceField = "theme" | "systemThemes" | "language" | "singleKey
 export type PreferencesView = {
 	preferences: AppearancePreferences,
 	fallbacks: PreferenceFallback[],
+	/**
+	 *  The store's revision this view is at (063 FR-029): every save from any
+	 *  window moves it, so a window applies a reply only when it is at least
+	 *  the revision it already shows. Absent (0) for a view read at start.
+	 */
+	revision?: number,
 };
 
 /**  The filters a saved preset restores. */
@@ -9781,8 +10033,8 @@ export type Profile = {
 	executable: NativePathWire | null,
 	args: string[],
 	/**
-	 *  How Apply delivers this profile's corrected values. Read by the
-	 *  Applications page; Apply matches on the same enum.
+	 *  How Apply delivers this profile's corrected values: the route in
+	 *  `capability_evidence`, read by the Applications page and by Apply.
 	 */
 	correctionRoute: CorrectionRoute,
 	capabilityEvidence: CapabilityEvidence,
@@ -10071,6 +10323,13 @@ export type ProjectGroup = {
 	/**  `None` reads "Framing unknown". */
 	framing: FramingEvidence | null,
 	position: number,
+	/**
+	 *  The Targets of the sessions the group holds, read from its members
+	 *  (PRJ-FR-31, VSEL-AC-17): a framing group belongs to the subject whose
+	 *  sessions anchored it. Empty for a group that holds none, which no
+	 *  new session joins.
+	 */
+	subjectIds: string[],
 };
 
 /**
@@ -10383,6 +10642,8 @@ export type ProjectSuggestion = {
 	targetId: string,
 	rigId: string,
 	basis: AdmissionBasis,
+	/**  The session's decision revision when suggested; an add names it. */
+	decisionRevision: number,
 	blockers: AdmissionBlocker[],
 };
 
@@ -10450,12 +10711,15 @@ export type ProjectWait =
  */
 export type ProjectWarning = 
 /**
- *  The Project's light sessions on the subject on `rig_id` in `channel`
- *  find darks that differ from them only in exposure: every dark not
- *  incompatible on another criterion has another exposure. Exposures are
- *  canonical decimal seconds, ascending.
+ *  The Project's light sessions joined on `target_id` on `rig_id` in
+ *  `channel` find darks that differ from them only in exposure: every
+ *  dark not incompatible on another criterion has another exposure.
+ *  `subject_id` is that Target's subject, `None` once it is no longer a
+ *  subject: a held session keeps counting after its subject or rig is
+ *  removed or re-pointed (PRJ-FR-02). Exposures are canonical decimal
+ *  seconds, ascending.
  */
-{ kind: "exposure_mismatch"; subjectId: string; rigId: string; channel: string | null; lightExposures: string[]; darkExposures: string[] };
+{ kind: "exposure_mismatch"; targetId: string; subjectId: string | null; rigId: string; channel: string | null; lightExposures: string[]; darkExposures: string[] };
 
 /**  An open Project's pending changes and Next action. */
 export type ProjectWork = {
@@ -11740,12 +12004,18 @@ export type SessionAdmission_Serialize = {
 	blockers: AdmissionBlocker[],
 };
 
-/**  A Sessions browse page. */
+/**
+ *  A Sessions browse page. `rows` stops at `limit` or at the reply's byte
+ *  budget, whichever comes first; each row's `session.assetIds` holds at most
+ *  8 ids, the first by id, and its `assetCount` the full count.
+ */
 export type SessionBrowse = {
 	rows: SessionSummary[],
 	total: number,
 	groups: GroupTotal[],
 	facets: SessionFacets,
+	/**  The cursor of the page after this one; `None` on the last page. */
+	next: string | null,
 };
 
 /**
@@ -11758,12 +12028,39 @@ export type SessionBrowseQuery = {
 	status?: SessionFilter | null,
 	rig?: RigFacet | null,
 	withIssues?: boolean,
+	/**
+	 *  Keep only sessions with an issue of this severity that is not
+	 *  dismissed; replaces `with_issues`. Session-owned issues count; with
+	 *  `library_issues`, so do the Library counts the session is a member of
+	 *  (Needs a Target, Not in any Project, Needs calibration).
+	 */
+	severity?: IssueSeverity | null,
+	libraryIssues?: boolean,
+	/**
+	 *  Show dismissed: keep only sessions holding a dismissed issue, own or a
+	 *  Library count they are a member of; replaces `with_issues`.
+	 */
+	dismissedIssues?: boolean,
+	/**  Keep only these sessions (a link's own set, such as Pending work). */
+	sessionIds?: string[] | null,
 	/**  Sessions holding a capture in this quality state (VSEL-FR-05). */
 	quality?: Quality | null,
 	search?: string | null,
 	sort?: SessionSort,
 	group?: SessionGroup,
-	offset: number,
+	/**
+	 *  Keyset paging: the `next` cursor of the page before, `None` for the
+	 *  first page. The page holds the matches strictly after the cursor in the
+	 *  browse's total order (the group, the sort, the default order, then the
+	 *  session id), at most `limit`. A cursor belongs to the query that
+	 *  returned it. There is no offset: a session that leaves the set after it
+	 *  was read never shifts the ones not yet read, so a session matched for
+	 *  the whole walk is read exactly once; one that joins the set ahead of the
+	 *  cursor shows on the next walk, one that joins behind it on this one. A
+	 *  session whose own sort value changes mid-walk may move across the
+	 *  cursor.
+	 */
+	after?: string | null,
 	limit: number,
 };
 
@@ -11952,6 +12249,11 @@ export type SessionGroup = "none" | "night" | "rig";
 export type SessionIntake = {
 	sessionId: string,
 	groupingRevision: number,
+	/**
+	 *  The session's decision revision: a Target, rig or quality decision moves
+	 *  it without moving the basis, so an add names it (PRJ-FR-08).
+	 */
+	decisionRevision: number,
 	/**  A regroup replaced the session; its successors are current. */
 	superseded: boolean,
 	/**
@@ -12000,6 +12302,11 @@ export type SessionMember = {
 	copies: string[],
 	contentSha256: string | null,
 	applicableQuality: ApplicableQuality,
+	/**
+	 *  Each physical copy's own applicable decision (`Asset::applicable_quality`):
+	 *  a copy whose bytes changed reads so even when a sibling's decision applies.
+	 */
+	copyQualities: { [key in string]: ApplicableQuality },
 	/**
 	 *  Unhashed and matching a copy in another location by size, capture key and a
 	 *  known start time; totals stay provisional until it is hashed.
@@ -12057,8 +12364,11 @@ export type SessionSort = {
 	descending: boolean,
 };
 
-/**  A Sessions sort column; `rig` puts No rig last in both directions. */
-export type SessionSortColumn = "session" | "night" | "filter" | "exposure" | "frames" | "availability" | "provisional" | "rig";
+/**
+ *  A Sessions sort column; `rig` puts No rig last in both directions.
+ *  `duplicates` orders by the extra copies a session holds (LIB-FR-22), none as 0.
+ */
+export type SessionSortColumn = "session" | "night" | "filter" | "exposure" | "frames" | "duplicates" | "availability" | "provisional" | "rig";
 
 export type SessionSummary = {
 	session: Session,
@@ -12092,11 +12402,14 @@ export type SessionSummary = {
 /**
  *  One session to add, at the admission basis the user saw (`None` takes
  *  the current one), on the Target the user saw it on: the add refuses it
- *  with `StalePrefill` when the session's current Target is another.
+ *  with `StalePrefill` when the session's current Target is another. The
+ *  add refuses the whole batch with `Conflict` when a decision has changed a
+ *  session since `decision_revision` was read (PRJ-FR-08).
  */
 export type SessionToAdd = {
 	sessionId: string,
 	expected?: AdmissionBasis | null,
+	decisionRevision: number,
 	targetId: string,
 };
 
@@ -13480,6 +13793,21 @@ export type TrashedAsset_Serialize = {
 	episode: TrashEpisode,
 };
 
+/**  One page of Trashed frames; `next` reads the page after it, `None` at the end. */
+export type TrashedPage = TrashedPage_Serialize | TrashedPage_Deserialize;
+
+/**  One page of Trashed frames; `next` reads the page after it, `None` at the end. */
+export type TrashedPage_Deserialize = {
+	rows: TrashedAsset_Deserialize[],
+	next: string | null,
+};
+
+/**  One page of Trashed frames; `next` reads the page after it, `None` at the end. */
+export type TrashedPage_Serialize = {
+	rows: TrashedAsset_Serialize[],
+	next: string | null,
+};
+
 /**  Why notification permission is unavailable. */
 export type UnavailableReason = 
 /**  macOS authorizes only a process with a bundle identifier. */
@@ -13495,6 +13823,24 @@ export type UnavailableReason =
 export type UndeliverableCorrection = {
 	field: string,
 	refusal: PatchRefusal,
+};
+
+/**  Which store holds the entity an [`UndoToken`] restores. */
+export type UndoStore = 
+/**  The library catalog or an import. */
+"library" | 
+/**  The per-user appearance preferences, shared by every window. */
+"preferences";
+
+/**
+ *  What a reversible action answers: the entity it changed, as
+ *  `<kind>/<id>`, and the version it left.
+ */
+export type UndoToken = {
+	id: string,
+	store: UndoStore,
+	entity: string,
+	afterVersion: number,
 };
 
 /**  Why a goal has no grade. */

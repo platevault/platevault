@@ -57,7 +57,7 @@ function demoActions(m: Messages, names: string[]) {
     unavailable: { action: m.sessions_cant_archive(), reason: m.sessions_in_a_project({ count: 2 }), blockers: names.slice(0, 2).map((label) => ({ label })) },
   }
   // A rule refused it and nothing was written: a Refusal beside the trigger.
-  const remove: Action = { id: "remove", label: m.run_remove(), run: () => libraryFailure("input_write_risk", "none") }
+  const remove: Action = { id: "remove", label: m.run_remove(), run: () => libraryFailure("session_not_ready", "none") }
   // The same call may succeed again: the error with Retry.
   const fail: Action = { id: "rescan-fail", label: m.location_rescan(), run: () => libraryFailure("access_denied", "retry", "libraryStartScan") }
   const trash: Action = {

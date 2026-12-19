@@ -43,6 +43,7 @@ use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
 use uuid::Uuid;
 
+use super::held_frames::hidden_trashed_copies;
 use super::projects::{candidates, commit_revision, next_project_revision, require_project};
 use super::rigs::require_optics_records;
 use super::workflow_settings::read_workflow_settings;
@@ -68,12 +69,17 @@ pub struct NewGroup {
 /// (`target_id`). The add re-reads the session's current Target in its
 /// transaction and refuses another with `StalePrefill`: a Target edit
 /// (D-W124) need not change the basis, so `expected` cannot catch it.
+/// `decision_revision` is the session's decision revision the user saw: a
+/// decision since the preview (a Target confirmation, say) refuses the whole
+/// add with `Conflict`, because the basis does not move with decisions
+/// (PRJ-FR-08).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionAdd {
     pub session_id: Uuid,
     pub group_id: Uuid,
     pub placement: SessionPlacement,
     pub expected: Option<AdmissionBasis>,
+    pub decision_revision: Revision,
     pub target_id: Uuid,
 }
 
@@ -102,13 +108,16 @@ impl Catalog {
     ///
     /// # Errors
     /// `Conflict` for a stale Project revision, a superseded session (with
-    /// its successors) or a basis other than `expected`; `StalePrefill` for
+    /// its successors), a session whose decision revision is not the add's
+    /// `decision_revision` or a basis other than `expected`; `StalePrefill` for
     /// a session whose current Target is not its add's `target_id`, which
     /// refuses the whole batch; `NotFound` for an
     /// unknown Project, group or session; `InvalidInput` for a Project that
     /// isn't open, a session listed twice or already held, a capture or copy
     /// another held session holds, a group no add uses or a name another
-    /// group has, and every admission blocker.
+    /// group has, and every admission blocker; `SourceUnavailable` for a
+    /// session that is not available (offline, missing, unreadable), which
+    /// refuses the whole batch.
     pub async fn add_project_sessions(
         &self,
         id: Uuid,
@@ -120,7 +129,7 @@ impl Catalog {
             let next = begin_edit(conn, id, expected).await?;
             add_members(conn, id, groups, adds).await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -147,7 +156,7 @@ impl Catalog {
             }
             drop_empty_framing_groups(conn, id).await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -173,7 +182,7 @@ impl Catalog {
             move_sessions(conn, id, sessions, group_id).await?;
             drop_empty_framing_groups(conn, id).await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -198,7 +207,7 @@ impl Catalog {
             move_sessions(conn, id, sessions, group.id).await?;
             drop_empty_framing_groups(conn, id).await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -240,7 +249,7 @@ impl Catalog {
                 .execute(&mut *conn)
                 .await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -263,7 +272,7 @@ impl Catalog {
             require_group(conn, id, group_id).await?;
             rename(conn, id, group_id, name).await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -300,7 +309,7 @@ impl Catalog {
                 rename(conn, id, group_id, name).await?;
             }
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -341,7 +350,7 @@ impl Catalog {
                 write_inclusion(conn, id, *key, CaptureInclusion::chosen(choice, quality)).await?;
             }
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -393,7 +402,7 @@ impl Catalog {
             .execute(&mut *conn)
             .await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -437,7 +446,7 @@ impl Catalog {
             }
             restore_basis(conn, &desired, &applied).await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -486,7 +495,7 @@ impl Catalog {
             }
             discard_one(conn, &desired, &applied, change).await?;
             commit_revision(conn, id, next).await?;
-            read_desired(conn, id).await?
+            read_desired_for_display(conn, id).await?
         });
         Ok(desired)
     }
@@ -915,6 +924,18 @@ pub async fn add_members(
             "new group {} gets no session",
             group.name.as_str()
         )));
+    }
+    // Every add is validated before any write: a decision that moved since
+    // the preview and a session now on another Target are typed errors here,
+    // never masked by an insert error or left to roll back.
+    session_filters::require_current_decisions(conn, adds).await?;
+    for add in adds {
+        session_filters::require_current_target(conn, add.session_id, add.target_id).await?;
+    }
+    // An offline (or missing, unreadable) session cannot join: one leaves the
+    // whole batch and the Project revision unchanged.
+    for add in adds {
+        crate::require_available_session(conn, add.session_id).await?;
     }
     for group in groups {
         insert_group(conn, project, group).await?;
@@ -1390,7 +1411,9 @@ async fn carry_into(
 
 // ── Reads ────────────────────────────────────────────────────────────────────
 
-/// The desired state of Project `id` in the caller's snapshot.
+/// The desired state of Project `id` in the caller's snapshot, with every held
+/// copy: the membership reconciliation, Discard and Apply read. The page reads
+/// [`read_desired_for_display`].
 ///
 /// # Errors
 /// `NotFound` for an unknown Project; `PersistenceFailure` for a corrupt
@@ -1447,6 +1470,7 @@ pub async fn read_desired(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
                 .transpose()?,
             position: u32::try_from(group.try_get::<i64, _>("position")?)
                 .map_err(|_| LibraryError::PersistenceFailure("corrupt group position".into()))?,
+            subject_ids: Vec::new(),
         });
     }
     let mut sessions = Vec::new();
@@ -1469,7 +1493,13 @@ pub async fn read_desired(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
             added_at: member.try_get("added_at")?,
         });
     }
-    let captures = read_captures(conn, id).await?.into_values().flatten().collect();
+    for member in &sessions {
+        if let Some(group) = groups.iter_mut().find(|group| group.id == member.group_id) {
+            if !group.subject_ids.contains(&member.target_id) {
+                group.subject_ids.push(member.target_id);
+            }
+        }
+    }
     Ok(ProjectDesired {
         project_id: id,
         revision: revision(row.try_get("revision")?)?,
@@ -1477,8 +1507,37 @@ pub async fn read_desired(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
         settings,
         groups,
         sessions,
-        captures,
+        captures: read_captures(conn, id).await?.into_values().flatten().collect(),
     })
+}
+
+/// [`read_desired`] as the open Project's page shows it: without the Trashed
+/// copies [`hidden_trashed_copies`] names (PRJ-AC-17). A display rule only.
+/// Never feed this to reconciliation, Discard, `restore_basis`, `Carried::of`
+/// or Apply: a hidden copy is still held, and dropping it from membership
+/// would change what Discard restores.
+///
+/// # Errors
+/// As [`read_desired`].
+pub async fn read_desired_for_display(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+) -> Result<ProjectDesired> {
+    let mut desired = read_desired(conn, id).await?;
+    let hidden = hidden_trashed_copies(conn, id).await?;
+    desired.captures = std::mem::take(&mut desired.captures)
+        .into_iter()
+        .filter_map(|capture| without_hidden(capture, &hidden))
+        .collect();
+    Ok(desired)
+}
+
+/// `capture` without the copies in `hidden`; `None` when that leaves it none,
+/// since a light whose every copy is hidden is itself not listed.
+fn without_hidden(mut capture: ProjectCapture, hidden: &BTreeSet<Uuid>) -> Option<ProjectCapture> {
+    let held = capture.copies.len();
+    capture.copies.retain(|copy| !hidden.contains(&copy.asset_id));
+    (capture.copies.len() == held || !capture.copies.is_empty()).then_some(capture)
 }
 
 /// The Project's held captures by session, each with its copies, in
@@ -2429,6 +2488,7 @@ pub fn suggestion_of(
             grouping_revision: admission.intake.grouping_revision,
             calibration_generation: admission.calibration.generation,
         },
+        decision_revision: admission.intake.decision_revision,
         blockers: admission.blockers.clone(),
     }
 }

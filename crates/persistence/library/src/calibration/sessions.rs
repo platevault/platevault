@@ -28,11 +28,11 @@ use platevault_model::{
     pin_matches, Asset, Availability, CalibrationHealth, CalibrationInputProject,
     CalibrationInputUse, CalibrationNeed, CalibrationRules, Camera, CameraBasis, CameraLink,
     CameraResolution, CaptureEvidence, CaptureKey, DeclineOrigin, InputForm, InputKind, InputRef,
-    LibraryError, LibraryErrorCode, LightRig, MasterRefusal, MasterRefusalReason, MatchCamera,
-    MatchCaution, MatchOffer, ObservationFingerprint, PendingChange, PinHealth, PinOrigin,
-    PinState, PinTarget, PinnedFile, ProcessingMasterOffer, ProjectBasis, ProjectLifecycle,
-    Revision, SessionCalibration, SessionCalibrationStatus, SessionInput, SessionLight,
-    SessionNeeds, WorkflowSettings,
+    LibraryError, LibraryErrorCode, LightRig, MasterOrigin, MasterRefusal, MasterRefusalReason,
+    MatchCamera, MatchCaution, MatchOffer, ObservationFingerprint, PendingChange, PinHealth,
+    PinOrigin, PinState, PinTarget, PinnedFile, ProcessingMasterOffer, ProjectBasis,
+    ProjectLifecycle, Revision, SessionCalibration, SessionCalibrationStatus, SessionInput,
+    SessionLight, SessionNeeds, WorkflowSettings,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -43,6 +43,7 @@ use super::inventory::{self, CopyCheck, Listed, MasterChecks};
 use super::versions::{record_of, record_versions, refused};
 use super::{light_capture, load_master, night_of};
 use crate::admission::read_calibration;
+use crate::import::SessionWrite;
 use crate::project_output::require_open;
 use crate::rigs::cameras::{
     link_session_camera_by_model, load_cameras, load_derived_camera, load_session_camera,
@@ -71,11 +72,14 @@ const DATE: &[time::format_description::BorrowedFormatItem<'static>] =
 /// Digests hashed for matching, by asset, with the observation they hashed.
 type Digests = HashMap<Uuid, (String, ObservationFingerprint)>;
 
-/// One light session a Project holds, with the subject it joined on and its
-/// group's rig.
+/// One light session a Project holds, with the Target it joined on, that
+/// Target's subject while it is still one, and its group's rig. A held
+/// session keeps its Target and group when its subject or rig is removed or
+/// re-pointed (PRJ-FR-02).
 #[derive(Clone, Debug)]
 pub struct HeldLight {
-    pub subject_id: Uuid,
+    pub target_id: Uuid,
+    pub subject_id: Option<Uuid>,
     pub rig_id: Uuid,
     pub light: SessionLight,
 }
@@ -106,6 +110,25 @@ impl Catalog {
         R: CalibrationRules + ?Sized,
         P: SourceProbe,
     {
+        self.match_pending_calibration_as(None, rules, probe).await
+    }
+
+    /// [`Self::match_pending_calibration`] in import `owner`'s worker
+    /// transaction: the sessions it holds are matched too. A session another
+    /// import holds is left pending until that import settles.
+    ///
+    /// # Errors
+    /// As for [`Self::match_pending_calibration`].
+    pub async fn match_pending_calibration_as<R, P>(
+        &self,
+        owner: Option<Uuid>,
+        rules: &R,
+        probe: P,
+    ) -> Result<Vec<Uuid>>
+    where
+        R: CalibrationRules + ?Sized,
+        P: SourceProbe,
+    {
         let probe = std::sync::Arc::new(self.verify_adopted_masters(probe).await?);
         // A match is written only while the master checks it was planned
         // from are current; one planned before a newer rehash is discarded
@@ -121,6 +144,9 @@ impl Catalog {
             };
             let digests = hash_frames(work, std::sync::Arc::clone(&probe)).await?;
             let matched = write_txn!(self, |conn| {
+                if let Some(op) = owner {
+                    crate::import::own(conn, op).await?;
+                }
                 if self.master_revision() == revision {
                     Some(reconcile(conn, rules, &digests, &checked).await?)
                 } else {
@@ -373,7 +399,7 @@ impl Catalog {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         load_session_row(&mut snapshot, session_id).await?;
-        let calibration = read_calibration(&mut snapshot, session_id).await?;
+        let calibration = crate::admission::shown_calibration(&mut snapshot, session_id).await?;
         let health = read_health(&mut snapshot, &calibration).await?;
         snapshot.rollback().await?;
         let needs = calibration.needs(|kind| health.kind(kind));
@@ -401,7 +427,9 @@ impl Catalog {
     }
 
     /// The light sessions Project `project_id` holds and every dark they may
-    /// use, for its exposure-mismatch warning (PRJ-FR-11). Nothing is hashed:
+    /// use, for its exposure-mismatch warning (PRJ-FR-11). Every held session
+    /// counts, whether or not its Target is still a subject and its rig still
+    /// listed; those without come after the rest. Nothing is hashed:
     /// a dark frame without a recorded digest reads an empty one. Read-only.
     ///
     /// # Errors
@@ -418,12 +446,15 @@ impl Catalog {
         let (settings, _) = read_workflow_settings(&mut snapshot).await?;
         let cameras = load_cameras(&mut snapshot).await?;
         let rows = sqlx::query(
-            "SELECT ps.session_id, s.id AS subject_id, g.rig_id FROM project_sessions ps \
-             JOIN project_subjects s ON s.project_id = ps.project_id AND s.target_id = ps.target_id \
+            "SELECT ps.session_id, ps.target_id, s.id AS subject_id, g.rig_id \
+             FROM project_sessions ps \
              JOIN project_groups g ON g.project_id = ps.project_id AND g.id = ps.group_id \
+             LEFT JOIN project_subjects s \
+               ON s.project_id = ps.project_id AND s.target_id = ps.target_id \
              LEFT JOIN project_rigs r ON r.project_id = ps.project_id AND r.equipment_id = g.rig_id \
              WHERE ps.project_id = ?1 \
-             ORDER BY s.position, r.position, ps.added_at, ps.session_id",
+             ORDER BY s.position IS NULL, s.position, r.position IS NULL, r.position, \
+               ps.added_at, ps.session_id",
         )
         .bind(project_id.to_string())
         .fetch_all(&mut *snapshot)
@@ -434,8 +465,10 @@ impl Catalog {
             let Some(light) = session_light(&mut snapshot, session_id, &cameras).await? else {
                 continue;
             };
+            let subject_id: Option<String> = row.try_get("subject_id")?;
             lights.push(HeldLight {
-                subject_id: parse_uuid(&row.try_get::<String, _>("subject_id")?)?,
+                target_id: parse_uuid(&row.try_get::<String, _>("target_id")?)?,
+                subject_id: subject_id.as_deref().map(parse_uuid).transpose()?,
                 rig_id: parse_uuid(&row.try_get::<String, _>("rig_id")?)?,
                 light,
             });
@@ -451,16 +484,35 @@ impl Catalog {
     /// Confirm a kind's suggestion: it is pinned as the user confirmed it,
     /// with any unknown criterion recorded in its evaluation (CAL-FR-05).
     /// The adopted masters' copies are rehashed first: a suggested master
-    /// whose copy is missing or drifted is refused, never pinned (CAL-FR-08).
+    /// whose copy is missing or drifted is refused, never pinned (CAL-FR-08),
+    /// and so is one whose bytes' records chose different cameras.
     ///
     /// # Errors
     /// `NotFound` for an unknown session; `Conflict` (with successors for a
     /// superseded session) when the generation is not `expected`, and with
     /// none when a rehash changed the master checks after they were read;
     /// `InvalidInput` when the kind has no suggestion or its master's copy
-    /// is missing or drifted.
+    /// is missing or drifted; `MasterRefused` (`CameraConflict`) for a
+    /// master whose bytes' records chose different cameras.
     pub async fn confirm_calibration<P: SourceProbe>(
         &self,
+        session_id: Uuid,
+        kind: InputKind,
+        expected: Revision,
+        probe: P,
+    ) -> Result<SessionCalibration> {
+        self.confirm_calibration_as(SessionWrite::User, session_id, kind, expected, probe).await
+    }
+
+    /// [`Self::confirm_calibration`] by `write`: an import job's frozen
+    /// decision reaches only the session as it froze it.
+    ///
+    /// # Errors
+    /// As for [`Self::confirm_calibration`]; `Conflict` from the session
+    /// guard ([`SessionWrite`]).
+    pub async fn confirm_calibration_as<P: SourceProbe>(
+        &self,
+        write: SessionWrite<'_>,
         session_id: Uuid,
         kind: InputKind,
         expected: Revision,
@@ -471,16 +523,24 @@ impl Catalog {
         #[cfg(feature = "test-counters")]
         pause::before_confirm_write(session_id).await;
         let confirmed = write_txn!(self, |conn| {
-            let calibration = require_generation(conn, session_id, expected).await?;
+            let calibration = require_generation(conn, session_id, expected, write).await?;
             let PinState::Suggested { target, .. } = calibration.kind(kind) else {
                 return Err(LibraryError::InvalidInput(format!(
                     "session {session_id} has no {} suggestion to confirm",
                     kind.as_str()
                 )));
             };
+            // A frozen Accept confirms only the input its review showed.
+            if write.input().is_some_and(|input| input != target.input.id()) {
+                return Err(LibraryError::Conflict {
+                    id: session_id,
+                    current: calibration.generation,
+                    successors: Vec::new(),
+                });
+            }
             self.require_current_master(conn, &target.input, revision).await?;
             let state = PinState::Pinned { target: target.clone(), origin: PinOrigin::Confirmed };
-            write_kind(conn, session_id, kind, &state, &now()?).await?;
+            write_kind_as(conn, session_id, kind, &state, &now()?, "user").await?;
             read_calibration(conn, session_id).await?
         });
         Ok(confirmed)
@@ -499,11 +559,25 @@ impl Catalog {
         sessions: &[(Uuid, Revision)],
         kind: InputKind,
     ) -> Result<Vec<SessionCalibration>> {
+        self.decline_calibration_as(SessionWrite::User, sessions, kind).await
+    }
+
+    /// [`Self::decline_calibration`] by `write`.
+    ///
+    /// # Errors
+    /// As for [`Self::decline_calibration`]; `Conflict` from the session
+    /// guard ([`SessionWrite`]).
+    pub async fn decline_calibration_as(
+        &self,
+        write: SessionWrite<'_>,
+        sessions: &[(Uuid, Revision)],
+        kind: InputKind,
+    ) -> Result<Vec<SessionCalibration>> {
         let declined = write_txn!(self, |conn| {
             let at = now()?;
             let mut declined = Vec::with_capacity(sessions.len());
             for &(session_id, expected) in sessions {
-                let calibration = decline_kind(conn, session_id, expected, kind, &at)
+                let calibration = decline_kind(conn, session_id, expected, kind, &at, write)
                     .await
                     .map_err(|error| error.concerning(session_id))?;
                 declined.push(calibration);
@@ -534,6 +608,40 @@ impl Catalog {
     #[allow(clippy::too_many_arguments)]
     pub async fn reassign_calibration<R, P>(
         &self,
+        session_id: Uuid,
+        kind: InputKind,
+        input: InputRef,
+        expected: Revision,
+        reviewed: Option<&[MatchCaution]>,
+        rules: &R,
+        probe: P,
+    ) -> Result<SessionCalibration>
+    where
+        R: CalibrationRules + ?Sized,
+        P: SourceProbe,
+    {
+        self.reassign_calibration_as(
+            SessionWrite::User,
+            session_id,
+            kind,
+            input,
+            expected,
+            reviewed,
+            rules,
+            probe,
+        )
+        .await
+    }
+
+    /// [`Self::reassign_calibration`] by `write`.
+    ///
+    /// # Errors
+    /// As for [`Self::reassign_calibration`]; `Conflict` from the session
+    /// guard ([`SessionWrite`]).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn reassign_calibration_as<R, P>(
+        &self,
+        write: SessionWrite<'_>,
         session_id: Uuid,
         kind: InputKind,
         input: InputRef,
@@ -578,7 +686,14 @@ impl Catalog {
             )));
         }
         let reassigned = write_txn!(self, |conn| {
-            require_generation(conn, session_id, expected).await?;
+            require_generation(conn, session_id, expected, write).await?;
+            if write.input().is_some_and(|reviewed| reviewed != input.id()) {
+                return Err(LibraryError::Conflict {
+                    id: input.id(),
+                    current: input.revision(),
+                    successors: Vec::new(),
+                });
+            }
             self.require_current_master(conn, &input, revision).await?;
             let offer =
                 reassigned(conn, rules, session_id, kind, input, &digests, &checked).await?;
@@ -600,10 +715,55 @@ impl Catalog {
             let at = now()?;
             record_digests(conn, &target, &at).await?;
             let state = PinState::Pinned { target, origin: PinOrigin::Reassigned };
-            write_kind(conn, session_id, kind, &state, &at).await?;
+            write_kind_as(conn, session_id, kind, &state, &at, "user").await?;
             read_calibration(conn, session_id).await?
         });
         Ok(reassigned)
+    }
+
+    /// Remove a kind's pin outright (J11 S6): the kind returns to no input
+    /// assigned and the session needs calibration again. No file is touched.
+    /// Refused for a session in a Project, which keeps only settled sessions
+    /// (PRJ-FR-09): reassign it there instead.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown session; `Conflict` (with successors for a
+    /// superseded session) for a generation other than `expected`;
+    /// `InvalidInput` when the kind is not pinned, or the session is in a
+    /// Project (the Projects are named).
+    pub async fn unassign_calibration(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+        expected: Revision,
+    ) -> Result<SessionCalibration> {
+        let unassigned = write_txn!(self, |conn| {
+            let calibration =
+                require_generation(conn, session_id, expected, SessionWrite::User).await?;
+            if !matches!(calibration.kind(kind), PinState::Pinned { .. }) {
+                return Err(LibraryError::InvalidInput(format!(
+                    "session {session_id} has no {} pin to remove",
+                    kind.as_str()
+                )));
+            }
+            let projects: Vec<String> = sqlx::query_scalar(
+                "SELECT p.name FROM projects p JOIN project_sessions ps ON ps.project_id = p.id \
+                 WHERE ps.session_id = ?1 ORDER BY p.name, p.id",
+            )
+            .bind(session_id.to_string())
+            .fetch_all(&mut *conn)
+            .await?;
+            if !projects.is_empty() {
+                return Err(LibraryError::InvalidInput(format!(
+                    "session {session_id} is in the Project(s) {}; reassign its {} instead",
+                    projects.join(", "),
+                    kind.as_str()
+                )));
+            }
+            write_kind_as(conn, session_id, kind, &PinState::Unresolved, &now()?, "user").await?;
+            read_calibration(conn, session_id).await?
+        });
+        Ok(unassigned)
     }
 
     /// The calibration changes the sessions of an open Project have since
@@ -833,6 +993,7 @@ impl Catalog {
                 ));
             }
             let record = record_of(conn, master_id).await?;
+            refuse_locked_project(conn, master_id, record).await?;
             let input = InputRef::Master { master_id, revision: master.revision };
             let used = record_input_use(conn, &input).await?;
             if !used.projects.is_empty() {
@@ -881,6 +1042,7 @@ impl Catalog {
                 )));
             }
             let record = record_of(conn, master_id).await?;
+            refuse_locked_project(conn, master_id, record).await?;
             sqlx::query(
                 "UPDATE adopted_masters SET hidden_at = NULL WHERE id = ?1 OR id IN \
                  (SELECT version_id FROM adopted_master_versions WHERE master_id = ?1)",
@@ -1035,6 +1197,34 @@ impl Catalog {
     }
 }
 
+/// Hide and Restore refuse a master a Project generated once that Project
+/// is no longer open (RES-FR-07, CAL-FR-16): the link is the master's
+/// provenance, `MasterOrigin::Processing`, so no extra record exists. Every
+/// version of the record is checked; a master with another origin, or one
+/// whose Project is gone, stays hideable.
+async fn refuse_locked_project(
+    conn: &mut SqliteConnection,
+    master_id: Uuid,
+    record: Uuid,
+) -> Result<()> {
+    for version in record_versions(conn, record).await? {
+        let MasterOrigin::Processing { project_id, .. } = &version.provenance.origin else {
+            continue;
+        };
+        let project: Option<(String, String)> =
+            sqlx::query_as("SELECT name, lifecycle FROM projects WHERE id = ?1")
+                .bind(project_id.to_string())
+                .fetch_optional(&mut *conn)
+                .await?;
+        let Some((name, lifecycle)) = project else { continue };
+        let lifecycle: ProjectLifecycle = from_text(&lifecycle)?;
+        if !lifecycle.is_open() {
+            return Err(MasterRefusal::project_locked(master_id, lifecycle, &name));
+        }
+    }
+    Ok(())
+}
+
 // ── Ingestion hooks ──────────────────────────────────────────────────────────
 
 /// Record a session ingestion created, inside the ingestion transaction. A
@@ -1160,11 +1350,20 @@ const fn waiting(state: &PinState) -> bool {
 
 // ── Matching ─────────────────────────────────────────────────────────────────
 
-/// The current sessions whose matching is pending, in id order.
-async fn pending_sessions(conn: &mut SqliteConnection) -> Result<Vec<Uuid>> {
-    let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT session_id FROM session_calibration WHERE matching_pending = 1 ORDER BY session_id",
-    )
+/// The current sessions whose matching is pending, in id order. A session an
+/// import holds is matched only by that import's worker (`writable`), though
+/// its frames are hashed beforehand like any other's.
+async fn pending_sessions(conn: &mut SqliteConnection, writable: bool) -> Result<Vec<Uuid>> {
+    let held = if writable {
+        " AND session_id NOT IN (SELECT session_id FROM session_holds \
+         WHERE op_id IS NOT (SELECT op_id FROM session_hold_owner WHERE id = 1))"
+    } else {
+        ""
+    };
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT session_id FROM session_calibration WHERE matching_pending = 1{held} \
+         ORDER BY session_id"
+    )))
     .fetch_all(&mut *conn)
     .await?;
     ids.iter().map(|id| parse_uuid(id)).collect()
@@ -1239,7 +1438,7 @@ async fn unhashed_work<R: CalibrationRules + ?Sized>(
     rules: &R,
     checked: &MasterChecks,
 ) -> Result<Vec<FrameWork>> {
-    let pending = pending_sessions(conn).await?;
+    let pending = pending_sessions(conn, false).await?;
     if pending.is_empty() {
         return Ok(Vec::new());
     }
@@ -1608,7 +1807,7 @@ async fn reconcile<R: CalibrationRules + ?Sized>(
     digests: &Digests,
     checked: &MasterChecks,
 ) -> Result<Vec<Uuid>> {
-    let pending = pending_sessions(conn).await?;
+    let pending = pending_sessions(conn, true).await?;
     if pending.is_empty() {
         return Ok(Vec::new());
     }
@@ -1682,6 +1881,16 @@ async fn require_usable_master(
     checked: &MasterChecks,
 ) -> Result<()> {
     let InputRef::Master { master_id, .. } = *input else { return Ok(()) };
+    if camera_conflict(conn, master_id).await? {
+        return Err(refused(
+            MasterRefusalReason::CameraConflict,
+            master_id,
+            format!(
+                "the records of the bytes of {} chose different cameras; name the camera",
+                input_label(input)
+            ),
+        ));
+    }
     let problem = match inventory::copy_states(conn, checked).await?.get(&master_id) {
         Some(CopyCheck::Missing) => "is missing",
         Some(CopyCheck::Drifted) => "holds other bytes than it was adopted with",
@@ -1902,7 +2111,9 @@ async fn session_light(
 }
 
 /// Every raw set and adopted master a light session may use. Superseded raw
-/// sets, drifted or missing masters and detected candidates are never inputs. A frame
+/// sets, drifted or missing masters, masters whose bytes' records chose
+/// different cameras ([`camera_conflict`]) and detected candidates are never
+/// inputs. A frame
 /// with no recorded digest takes the one matching hashed, if its
 /// observation is unchanged, and otherwise an empty digest that keeps a
 /// target from being written.
@@ -1927,7 +2138,7 @@ async fn session_inputs<R: CalibrationRules + ?Sized>(
         }
         let Some(input) = summary.input.input() else { continue };
         if let InputRef::Master { master_id, .. } = input {
-            if !master_verified(checked, master_id) {
+            if !master_verified(checked, master_id) || camera_conflict(conn, master_id).await? {
                 continue;
             }
         }
@@ -1950,6 +2161,25 @@ async fn session_inputs<R: CalibrationRules + ?Sized>(
         });
     }
     Ok(inputs)
+}
+
+/// Whether the records of a master's bytes chose different cameras
+/// (`camera_for` is Conflict, astro_plan-00yon). The one check for every
+/// path that offers or pins a master: [`session_inputs`] leaves such a
+/// master out of the candidate set, so no match, suggestion, auto-assign or
+/// better match names it, and [`require_usable_master`] refuses to pin it
+/// (`MasterRefused` with `CameraConflict`), and
+/// [`crate::admission::shown_calibration`] shows a suggestion of it as
+/// unresolved.
+pub async fn camera_conflict(conn: &mut SqliteConnection, master_id: Uuid) -> Result<bool> {
+    use super::adoption::camera::{camera_for, CameraFor};
+
+    let sha256: String =
+        sqlx::query_scalar("SELECT content_sha256 FROM adopted_masters WHERE id = ?1")
+            .bind(master_id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+    Ok(camera_for(conn, &sha256).await? == CameraFor::Conflict)
 }
 
 /// The pinned side of a pin, ranked as recorded, never as the set is now. A
@@ -2119,20 +2349,23 @@ async fn decline_kind(
     expected: Revision,
     kind: InputKind,
     at: &str,
+    write: SessionWrite<'_>,
 ) -> Result<SessionCalibration> {
     let state = PinState::Declined { origin: DeclineOrigin::User };
-    let calibration = require_generation(conn, session_id, expected).await?;
+    let calibration = require_generation(conn, session_id, expected, write).await?;
     if *calibration.kind(kind) != state {
         write_kind(conn, session_id, kind, &state, at).await?;
     }
     read_calibration(conn, session_id).await
 }
 
-/// The session's calibration when its generation is `expected`.
+/// The session's calibration when its generation is `expected`, past the
+/// session guard for `write` ([`crate::import::guard_session_write`]).
 async fn require_generation(
     conn: &mut SqliteConnection,
     session_id: Uuid,
     expected: Revision,
+    write: SessionWrite<'_>,
 ) -> Result<SessionCalibration> {
     let row = load_session_row(conn, session_id).await?;
     let calibration = read_calibration(conn, session_id).await?;
@@ -2155,7 +2388,93 @@ async fn require_generation(
             successors: Vec::new(),
         });
     }
+    crate::import::guard_session_write(conn, session_id, write).await?;
     Ok(calibration)
+}
+
+/// Version 39 to 40 (J11 S6): a catalog whose `session_calibration_history`
+/// predates the `actor` column gains it, each saved row marked "legacy" (its
+/// actor was never recorded) and kept as it is. The trigger that wrote rows
+/// without an actor is dropped; the schema creates the one that writes it. A
+/// catalog with no history table, or one that already has the column, is
+/// left to the schema, so the step is safe on any catalog.
+pub async fn upgrade_from_39(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query("DROP TRIGGER IF EXISTS session_calibration_kinds_history")
+        .execute(&mut *conn)
+        .await?;
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('session_calibration_history')")
+            .fetch_all(&mut *conn)
+            .await?;
+    if columns.is_empty() {
+        return Ok(());
+    }
+    if columns.iter().any(|name| name == "actor") {
+        return widen_actor_check(conn).await;
+    }
+    sqlx::query(
+        "ALTER TABLE session_calibration_history ADD COLUMN actor TEXT NOT NULL \
+         DEFAULT 'legacy' CHECK (actor IN ('user', 'system', 'legacy', 'unknown'))",
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// A history table whose `actor` check predates "unknown" and "legacy"
+/// (#2354 at fe58c0c97) is rebuilt with the wider check, every row kept with
+/// its sequence, pins and actor; the schema recreates the index and triggers
+/// the drop removed. A table with the wider check is left as it is.
+async fn widen_actor_check(conn: &mut SqliteConnection) -> Result<()> {
+    let ddl: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'session_calibration_history'",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if ddl.contains("'unknown'") {
+        return Ok(());
+    }
+    // AUTOINCREMENT's counter outlives the deleted highest row; the copy
+    // below only restores the highest surviving one.
+    let issued: Option<i64> = sqlx::query_scalar(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'session_calibration_history'",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    sqlx::raw_sql(
+        "CREATE TABLE session_calibration_history_widened (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('bias', 'dark', 'flat')),
+            before_pin TEXT NOT NULL,
+            after_pin TEXT NOT NULL,
+            actor TEXT NOT NULL CHECK (actor IN ('user', 'system', 'legacy', 'unknown')),
+            recorded_at TEXT NOT NULL
+        ) STRICT;
+        INSERT INTO session_calibration_history_widened
+            (sequence, session_id, kind, before_pin, after_pin, actor, recorded_at)
+            SELECT sequence, session_id, kind, before_pin, after_pin, actor, recorded_at
+            FROM session_calibration_history ORDER BY sequence;
+        DROP TABLE session_calibration_history;
+        ALTER TABLE session_calibration_history_widened RENAME TO session_calibration_history;",
+    )
+    .execute(&mut *conn)
+    .await?;
+    if let Some(issued) = issued {
+        let raised = sqlx::query(
+            "UPDATE sqlite_sequence SET seq = MAX(seq, ?1) WHERE name = 'session_calibration_history'",
+        )
+        .bind(issued)
+        .execute(&mut *conn)
+        .await?;
+        if raised.rows_affected() == 0 {
+            sqlx::query("INSERT INTO sqlite_sequence (name, seq) VALUES ('session_calibration_history', ?1)")
+                .bind(issued)
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 /// Write one kind's state; the schema advances the session's generation.
@@ -2165,6 +2484,20 @@ async fn write_kind(
     kind: InputKind,
     state: &PinState,
     at: &str,
+) -> Result<()> {
+    write_kind_as(conn, session_id, kind, state, at, "system").await
+}
+
+/// `write_kind` for a change `actor` ("user" or "system") made. The
+/// schema's trigger records a pin change in the session's calibration history
+/// with the actor named in `session_calibration_actor` (J11 S6).
+async fn write_kind_as(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    kind: InputKind,
+    state: &PinState,
+    at: &str,
+    actor: &str,
 ) -> Result<()> {
     if let Some(target) = state.target() {
         target.validate()?;
@@ -2178,6 +2511,10 @@ async fn write_kind(
         }
         None => (None, None, None),
     };
+    sqlx::query("INSERT OR REPLACE INTO session_calibration_actor (id, actor) VALUES (1, ?1)")
+        .bind(actor)
+        .execute(&mut *conn)
+        .await?;
     sqlx::query(
         "UPDATE session_calibration_kinds SET state = ?3, input_session_id = ?4, \
          input_master_id = ?5, input_revision = ?6, pin = ?7, decided_at = ?8 \
@@ -2193,6 +2530,7 @@ async fn write_kind(
     .bind(at)
     .execute(&mut *conn)
     .await?;
+    sqlx::query("DELETE FROM session_calibration_actor").execute(&mut *conn).await?;
     sqlx::query("UPDATE session_calibration SET updated_at = ?2 WHERE session_id = ?1")
         .bind(session_id.to_string())
         .bind(at)
@@ -2474,7 +2812,7 @@ pub async fn session_needs(
     conn: &mut SqliteConnection,
     session_id: Uuid,
 ) -> Result<Vec<CalibrationNeed>> {
-    let calibration = read_calibration(conn, session_id).await?;
+    let calibration = crate::admission::shown_calibration(conn, session_id).await?;
     let health = read_health(conn, &calibration).await?;
     Ok(calibration.needs(|kind| health.kind(kind)))
 }
@@ -2604,27 +2942,33 @@ async fn record_input_use(
     Ok(CalibrationInputUse { projects, sessions: sessions.into_iter().collect() })
 }
 
-/// The camera a master names (LIB-FR-26), resolved as matching resolves it.
+/// The camera a master names (LIB-FR-26), resolved as matching resolves it:
+/// by `adoption::camera::camera_for` the master's digest, whatever its row
+/// stores (astro_plan-00yon). A chosen camera is its camera; a conflict
+/// leaves it out until the user names the camera; only with no choice does
+/// it match by its header model.
 pub(super) async fn master_camera(
     conn: &mut SqliteConnection,
     master_id: Uuid,
     cameras: &[Camera],
 ) -> Result<MatchCamera> {
+    use super::adoption::camera::{camera_for, CameraFor};
+
     let master = load_master(conn, master_id).await?;
-    let row = sqlx::query("SELECT camera_id, camera_basis FROM adopted_masters WHERE id = ?1")
-        .bind(master_id.to_string())
-        .fetch_one(&mut *conn)
-        .await?;
-    let link = match (
-        row.try_get::<Option<String>, _>("camera_id")?,
-        row.try_get::<Option<String>, _>("camera_basis")?,
-    ) {
-        (Some(camera_id), Some(basis)) => {
-            Some(CameraLink { camera_id: parse_uuid(&camera_id)?, basis: from_text(&basis)? })
-        }
-        _ => None,
-    };
-    Ok(match_camera(cameras, link, master.observed.camera.as_deref()))
+    let sha256: String =
+        sqlx::query_scalar("SELECT content_sha256 FROM adopted_masters WHERE id = ?1")
+            .bind(master_id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+    Ok(match camera_for(conn, &sha256).await? {
+        CameraFor::Chosen(camera_id) => match_camera(
+            cameras,
+            Some(CameraLink { camera_id, basis: CameraBasis::Confirmed }),
+            None,
+        ),
+        CameraFor::Conflict => MatchCamera::Ambiguous,
+        CameraFor::None => match_camera(cameras, None, master.observed.camera.as_deref()),
+    })
 }
 
 async fn release_input(conn: &mut SqliteConnection, input: &InputRef) -> Result<Vec<Uuid>> {
@@ -2650,6 +2994,9 @@ async fn release_input(conn: &mut SqliteConnection, input: &InputRef) -> Result<
     for row in rows {
         let session_id = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
         let kind: InputKind = from_text(&row.try_get::<String, _>("kind")?)?;
+        // Hide and Move to Trash are the user's: a session an import job
+        // holds keeps its decisions until the job ends.
+        crate::import::guard_session_write(conn, session_id, SessionWrite::User).await?;
         write_kind(conn, session_id, kind, &PinState::Unresolved, &at).await?;
         released.insert(session_id);
     }

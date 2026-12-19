@@ -61,7 +61,7 @@ Owners: PREP, RES.
 - PixInsight/WBPP, Siril and SETI Astro Suite Pro are required profile targets.
 - Their installed/documented capability evidence must precede verified-profile claims.
 - Generic Open in does not claim a verified profile.
-- Input-write behavior that is unknown or write-prone blocks Linked and Direct-source use; isolated Copy or supported Clone is offered. Amended by D-W81: it blocks Symlinks, and Copies is offered; Direct source and a separate Clone mode are removed, and Copies clone where the volume supports it.
+- Input-write behavior that is unknown or write-prone blocks Linked and Direct-source use; isolated Copy or supported Clone is offered. Amended by D-W81: it blocks Symlinks, and Copies is offered; Direct source and a separate Clone mode are removed, and Copies clone where the volume supports it. Lifted by the owner ruling of 2026-12-18: any application the user picks opens the originals directly, and no input behavior blocks a mode or a launch (PREP-AC-11).
 - A profile incapable of exact membership cannot receive an overinclusive folder.
 - Unsupported configuration or product-input kinds remain explicitly blocked.
 - One preparation may mix input modes per item. Items that cannot use the chosen mode are listed with paths and footprint, and each per-item change needs explicit approval (PREP-FR-08); no item changes mode silently.

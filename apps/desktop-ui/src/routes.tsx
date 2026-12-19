@@ -36,6 +36,7 @@ import { DesignSystemPage } from "@/app/catalogue/design-system-page"
 import { AppShell, NotFoundPage, RootLayout, RouteErrorPage, ShellErrorPage } from "@/app/shell"
 import { HomePage } from "@/features/library/home-page"
 import { ImportSheet, importSheetRedirect } from "@/features/library/import-sheet"
+import { CalibrationPage } from "@/features/library/calibration-page"
 import { SessionPage } from "@/features/library/session-page"
 import { SessionsPage } from "@/features/library/sessions-page"
 import { DuplicatesReviewPage } from "@/features/library/duplicates-review"
@@ -61,7 +62,7 @@ import { NamingPage } from "@/features/settings/naming-page"
 import { SetupPage } from "@/features/settings/setup-pages"
 import { SitesPage } from "@/features/settings/sites-page"
 import { TargetLookupPage } from "@/features/settings/target-lookup-page"
-import { overlaySearch, type RoutePath, routeSearch, stringSearch } from "@/lib/route-contract"
+import { overlaySearch, type RoutePath, routeSearch, stringifySearch, stringSearch } from "@/lib/route-contract"
 
 
 /** Pages that draw their own frame: they hang off the root, outside the app window. */
@@ -101,7 +102,7 @@ function shellRouteTree(pages: (appWindow: AnyRoute) => AnyRoute[], frameless: F
 
 /** The shell's router over `pages`; the app passes its built pages, a test its own. */
 export function createShellRouter(history: RouterHistory, pages: (appWindow: AnyRoute) => AnyRoute[], frameless: FramelessPages = () => [], overlay?: Overlay, options: { strictSearch?: boolean } = {}) {
-  return createRouter({ routeTree: shellRouteTree(pages, frameless, overlay, options.strictSearch), history, scrollRestoration: true, defaultErrorComponent: RouteErrorPage, search: { strict: options.strictSearch ?? false } })
+  return createRouter({ routeTree: shellRouteTree(pages, frameless, overlay, options.strictSearch), history, scrollRestoration: true, defaultErrorComponent: RouteErrorPage, stringifySearch, search: { strict: options.strictSearch ?? false } })
 }
 
 type SectionOf<P> = P extends `/settings${infer Section extends `/${string}`}` ? Section : never
@@ -170,6 +171,7 @@ function appPages(appWindow: AnyRoute, behind: () => AnyRouter["state"]["resolve
     createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: () => <ProjectPage developerMode={DeveloperModeCheck} />, validateSearch: routeSearch("/projects/$projectId") }),
     createRoute({ getParentRoute: () => appWindow, path: "/targets", component: TargetsPage, validateSearch: routeSearch("/targets") }),
     createRoute({ getParentRoute: () => appWindow, path: "/targets/$targetId", component: TargetPage, validateSearch: routeSearch("/targets/$targetId") }),
+    createRoute({ getParentRoute: () => appWindow, path: "/calibration", component: CalibrationPage, validateSearch: routeSearch("/calibration") }),
     createRoute({ getParentRoute: () => appWindow, path: "/activity", component: ActivityPage, validateSearch: routeSearch("/activity") }),
     // FR-042: pages the palette does not list; their old paths land on the page that holds the content.
     createRoute({ getParentRoute: () => appWindow, path: "/plan", beforeLoad: () => { throw redirect({ to: "/targets", replace: true }) } }),

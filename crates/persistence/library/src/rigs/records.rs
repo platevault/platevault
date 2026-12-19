@@ -13,7 +13,7 @@ use platevault_model::{
     Telescope,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use sqlx::{Connection, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{

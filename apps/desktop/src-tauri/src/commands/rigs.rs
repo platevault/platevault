@@ -654,6 +654,27 @@ pub async fn rig_filter_set_hidden(
         .map_err(fail(Some(equipment_id)))
 }
 
+/// Not now (`hidden`) or Show for several unknown FILTER values on a rig, in
+/// one transaction: all of them are written or none. Answers the Undo
+/// (063 FR-029) that puts the rig's hidden values back exactly, refused after
+/// any later hide or show on the rig; `None` when nothing changed.
+///
+/// # Errors
+/// `InvalidInput` for an empty value; `NotFound` for an unknown rig.
+#[tauri::command]
+#[specta::specta]
+pub async fn rig_filters_set_hidden(
+    library: State<'_, Arc<Library>>,
+    equipment_id: Uuid,
+    values: Vec<String>,
+    hidden: bool,
+) -> Reply<Option<platevault_core::UndoToken>> {
+    library
+        .set_rig_filters_hidden(equipment_id, &values, hidden)
+        .await
+        .map_err(fail(Some(equipment_id)))
+}
+
 #[cfg(test)]
 mod tests {
     use platevault_core::{Camera, ColorKind, LibraryError};

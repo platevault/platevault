@@ -34,6 +34,16 @@ describe("readFailureMessage", () => {
 })
 
 describe("failureMessage", () => {
+  it("words a camera_conflict refusal as a camera conflict, whatever its code", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const failure = {
+      source: "library",
+      command: "confirmCalibration",
+      error: { code: "invalid_input", retry: "none", successors: [], masterRefusal: { reason: "camera_conflict", master: "m", projects: [] } },
+    } as unknown as LibraryFailure
+    expect(failureMessage(m, failure)).toBe("Camera conflict")
+  })
+
   it("falls back to the generic message for an unknown code, and logs it", () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {})
     expect(failureMessage(m, failureWith("brand_new_code"))).toBe(m.action_failure_unknown())

@@ -232,7 +232,16 @@ impl ApplyControl for ReopenOnReserve<'_> {
     fn reserved(&self, _operation_id: uuid::Uuid) {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
-                self.world.catalog().reopen_session_review(self.session).await.unwrap();
+                let grouping = self
+                    .world
+                    .catalog()
+                    .session(self.session)
+                    .await
+                    .unwrap()
+                    .summary
+                    .session
+                    .grouping_revision;
+                self.world.catalog().reopen_session_review(self.session, grouping).await.unwrap();
             });
         });
         self.done.store(true, Ordering::SeqCst);

@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 use platevault_model::{CameraBasis, CameraLink, CaptureKey, LibraryError, RigVersion};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use sqlx::{Connection, Row};
+use sqlx::Row;
 use time::Date;
 use uuid::Uuid;
 
@@ -86,6 +86,14 @@ impl Catalog {
                 }
                 insert_rig_version(conn, version).await?;
                 for session in unversioned_sessions(conn, version.rig_id).await? {
+                    // The user's write: a session an import job holds keeps
+                    // its decisions until the job ends.
+                    crate::import::guard_session_write(
+                        conn,
+                        session,
+                        crate::import::SessionWrite::User,
+                    )
+                    .await?;
                     record_session_rig_version(conn, session, version.rig_id).await?;
                     crate::calibration::rig_recorded(conn, session).await?;
                 }

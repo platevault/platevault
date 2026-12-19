@@ -133,6 +133,7 @@ fn group(n: u128, name: &str) -> ProjectGroup {
         optics: optics(),
         framing: None,
         position: 0,
+        subject_ids: Vec::new(),
     }
 }
 
@@ -252,6 +253,7 @@ fn ready_intake(session: Uuid) -> SessionIntake {
     SessionIntake {
         session_id: session,
         grouping_revision: 1,
+        decision_revision: 0,
         superseded: false,
         target_confirmed: true,
         rig_id: Some(id(60)),

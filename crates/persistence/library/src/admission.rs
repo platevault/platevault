@@ -107,7 +107,7 @@ async fn admission_from(
     conn: &mut SqliteConnection,
     intake: SessionIntake,
 ) -> Result<SessionAdmission> {
-    let calibration = read_calibration(conn, intake.session_id).await?;
+    let calibration = shown_calibration(conn, intake.session_id).await?;
     let (health, offline) = calibration::read_observations(conn, &calibration).await?;
     let blockers = session_blockers(&intake, &calibration);
     Ok(SessionAdmission { intake, calibration, health, offline, blockers })
@@ -171,6 +171,7 @@ pub async fn require_admission(
 pub async fn read_intake(conn: &mut SqliteConnection, session_id: Uuid) -> Result<SessionIntake> {
     let mut row = load_session_row(conn, session_id).await?;
     let grouping_revision = row.session.grouping_revision;
+    let decision_revision = row.session.decision_revision;
     let superseded = row.superseded_by.is_some();
     let assets: Vec<Asset> = scoped_members(conn, &mut row, Members::Live).await?;
     let targets = CurrentTargets::read(conn).await?;
@@ -195,6 +196,7 @@ pub async fn read_intake(conn: &mut SqliteConnection, session_id: Uuid) -> Resul
     Ok(SessionIntake {
         session_id,
         grouping_revision,
+        decision_revision,
         superseded,
         target_confirmed,
         rig_id,
@@ -606,6 +608,27 @@ pub async fn read_calibration(
             .await?;
     for kind in kinds {
         set_pin(&mut calibration, &kind)?;
+    }
+    Ok(calibration)
+}
+
+/// The session's calibration as a read shows it: a suggestion of a master
+/// whose bytes' records chose different cameras reads unresolved, so no view
+/// offers its Confirm. The stored suggestion stays, and a Confirm of it is
+/// refused (`CameraConflict`, astro_plan-00yon).
+pub async fn shown_calibration(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+) -> Result<SessionCalibration> {
+    let mut calibration = read_calibration(conn, session_id).await?;
+    for slot in [&mut calibration.dark, &mut calibration.flat, &mut calibration.bias] {
+        if let PinState::Suggested { target, .. } = slot {
+            if let platevault_model::InputRef::Master { master_id, .. } = target.input {
+                if calibration::camera_conflict(conn, master_id).await? {
+                    *slot = PinState::Unresolved;
+                }
+            }
+        }
     }
     Ok(calibration)
 }

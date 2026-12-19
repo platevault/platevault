@@ -19,6 +19,7 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
 import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, type MeasurementRun, type NameTemplate, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize, type ThumbnailEntry_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
+import { afterUndo } from "@/components/app/reversible"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 import { bucketOf, countsOf, labelAfterMark } from "./model"
 import { nameTemplate } from "./name-presets"
@@ -51,7 +52,8 @@ export function useMeasurement(sessionId: string) {
   const [startedFor, setStarted] = useState<{ sessionId: string; operationId: string } | null>(null)
   const started = startedFor?.sessionId === sessionId ? startedFor.operationId : null
   // The library runs one measurement at a time and a run names no session: the Running newest run is this session's
-  // only while the host reads one of its frames Pending, which it does for a frame that run holds and has not settled.
+  // only while the host reads one of its frames Pending, which it does only for a frame that run's queue holds and has
+  // not settled. A frame awaiting its rehash reads Verifying, never Pending, so it claims no run (PIX-AC-10).
   // Both reads must come from this visit: the cache keeps the list across visits, and a Pending row from an earlier
   // run would claim whatever run is going now.
   // shortcut: a joined run whose frames here have all settled is not recovered; store the operation id per session if
@@ -108,11 +110,53 @@ export function sessionReviewQuery(sessionId: string, names: NameTemplate = name
   return libraryQuery("pixSessionReviewList", sessionId, "all", null, names)
 }
 
-/** The list, with names read by the remembered Name preset. */
+/**
+ * The list, with names read by the remembered Name preset; read again while frames await their rehash.
+ * Review opening on the session is an observation of its frames (PIX-AC-10): sent once per visit, never by a
+ * listing or a poll. The list is read only once the open has committed, and only a read after it is shown, so a
+ * list cached from an earlier visit, or read before a refused open, never presents its values (PIX-FR-01).
+ */
 export function useSessionReview(sessionId: string) {
   const { namePreset } = useReviewPrefs()
-  return useQuery(sessionReviewQuery(sessionId, nameTemplate(namePreset)))
+  const client = useQueryClient()
+  // Shared by the visit's observers, which mount together; each new visit opens again, a cached open never counts.
+  // Its key is outside the library's, so no library-wide invalidation sends a second open in one visit. A list read
+  // still in flight is canceled first, and the list waits for the open, so every list read shown began after it.
+  const open = useQuery({
+    queryKey: ["reviewOpen", sessionId] as const,
+    queryFn: async () => {
+      await client.cancelQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) })
+      return data(library.pixOpenSessionReview(sessionId))
+    },
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+    refetchOnMount: "always",
+  })
+  const opened = open.isSuccess && !open.isFetching
+  const list = useQuery({
+    ...sessionReviewQuery(sessionId, nameTemplate(namePreset)),
+    enabled: opened,
+    // A listing writes nothing, so this poll only reads; a rehash that cannot finish (a locked or offline file) stays Verifying.
+    refetchInterval: (query) => (query.state.data?.frames.some((f) => f.state.state === "verifying") ? VERIFY_POLL_MS : false),
+  })
+  useEffect(() => {
+    // Only a read after this visit's open is shown: the open makes any earlier list stale.
+    if (opened) void client.invalidateQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) })
+  }, [client, opened, open.dataUpdatedAt, sessionId])
+  const committed = opened && list.isSuccess && list.dataUpdatedAt >= open.dataUpdatedAt
+  const error = open.error ?? (committed ? null : list.error)
+  return {
+    data: committed ? list.data : undefined,
+    error,
+    isPending: !committed && error === null,
+    status: committed ? ("success" as const) : error ? ("error" as const) : ("pending" as const),
+    isFetchedAfterMount: committed && list.isFetchedAfterMount,
+    refetch: () => (open.isError ? open.refetch() : list.refetch()),
+  }
 }
+
+const VERIFY_POLL_MS = 2000
 
 /**
  * One thumbnail state per frame under the view's display stretch; read only while a thumbnail view shows.
@@ -155,12 +199,21 @@ export function withMarked(list: SessionReviewList_Serialize, asset: Asset_Seria
   return { ...list, frames, counts: countsOf(frames) }
 }
 
+/** One written mark, for its Undo: the frame went from `was` to `set` and the library answered at `revision`. */
+export interface Restore {
+  assetId: string
+  was: Quality
+  revision: number
+}
+
 /** One mark queue per session, shared by every Name preset's list. */
 const queues = new Map<string, Promise<unknown>>()
 
 /** What a mark did: how many frames it marked before it finished or was refused. */
 export interface MarkOutcome {
   marked: number
+  /** Every mark that was written: the quality the frame held when its write ran, and the revision the library answered. */
+  written: Restore[]
   /** The frame the library refused, when it refused one. */
   failed?: ReviewFrame_Serialize
   /** On a refusal: the frames the library holds marked, read again after the refusal. */
@@ -186,6 +239,7 @@ export function useReviewWrites(sessionId: string) {
         client.invalidateQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) }),
         client.invalidateQueries({ queryKey: libraryKey("librarySession", sessionId) }),
         client.invalidateQueries({ queryKey: libraryKey("libraryListSessions") }),
+        client.invalidateQueries({ queryKey: libraryKey("librarySessionsBrowse") }),
         client.invalidateQueries({ queryKey: libraryKey("homeDashboard") }),
         // A mark moves a Project's "Review N new frames" on the Projects list as on Home.
         client.invalidateQueries({ queryKey: libraryKey("projectRows") }),
@@ -202,25 +256,60 @@ export function useReviewWrites(sessionId: string) {
     }
     async function markNow(frames: readonly ReviewFrame_Serialize[], quality: Quality, onlyUnreviewed: boolean): Promise<MarkOutcome> {
       let marked = 0
+      const written: Restore[] = []
       for (const frame of frames) {
         // Read when this frame's turn comes: a frame marked since the caller chose its list keeps its mark.
         if (onlyUnreviewed && !stillUnreviewed(frame)) continue
-        const result = await library.pixSessionReviewMark(sessionId, { asset: expected(latest(frame)), quality })
+        const before = latest(frame)
+        const result = await library.pixSessionReviewMark(sessionId, { asset: expected(before), quality })
         if (!result.ok) {
           // A refusal (often a stale revision) waits for the re-read, so the next mark names what the library holds now.
           await refresh()
           const list = lists().find(([, l]) => l)?.[1]
-          return { marked, failed: frame, saved: list?.frames.filter((f) => f.label !== "unreviewed").length, result }
+          return { marked, written, failed: frame, saved: list?.frames.filter((f) => f.label !== "unreviewed").length, result }
         }
         // A re-read still in flight began before this mark: drop it, so it cannot put back the revision this mark replaced.
         await client.cancelQueries({ queryKey: listsKey })
         client.setQueriesData<SessionReviewList_Serialize>({ queryKey: listsKey }, (list) => (list ? withMarked(list, result.data.asset) : list))
         marked += 1
+        written.push({ assetId: frame.asset.id, was: before.quality, revision: result.data.asset.decisionRevision })
       }
       void refresh()
-      return { marked, result: { ok: true, data: marked } }
+      return { marked, written, result: { ok: true, data: marked } }
+    }
+    /**
+     * Puts each frame back to the quality it had before a mark (Undo, 063 FR-029). A frame another write has touched since
+     * (its revision is no longer the one the mark returned) keeps that change. A refused write skips its frame and the rest
+     * still go back; a lost write stops and re-reads the list first (afterUndo).
+     */
+    async function restoreNow(changes: readonly Restore[]): Promise<ActionResult<number>> {
+      let restored = 0
+      let refused: ActionResult<number> | undefined
+      for (const { assetId, was, revision } of changes) {
+        const current = held({ asset: { id: assetId } } as ReviewFrame_Serialize)
+        if (!current || current.asset.decisionRevision !== revision) continue
+        const result = await library.pixSessionReviewMark(sessionId, { asset: expected(current.asset), quality: was })
+        if (!result.ok) {
+          // A lost reply may have committed: stop and re-read, never replay it. A refusal is this frame's alone; the others still go back.
+          if (result.failure.source === "ipc") return afterUndo(result, refresh)
+          refused ??= result
+          continue
+        }
+        await client.cancelQueries({ queryKey: listsKey })
+        client.setQueriesData<SessionReviewList_Serialize>({ queryKey: listsKey }, (list) => (list ? withMarked(list, result.data.asset) : list))
+        restored += 1
+      }
+      if (refused) return afterUndo(refused, refresh)
+      void refresh()
+      return { ok: true, data: restored }
     }
     return {
+      /** The frames of a mark back to their prior quality, queued behind earlier marks. */
+      restore(changes: readonly Restore[]): Promise<ActionResult<number>> {
+        const run = (queues.get(sessionId) ?? Promise.resolve()).then(() => restoreNow(changes))
+        queues.set(sessionId, run.catch(() => undefined))
+        return run
+      },
       /**
        * One mark per frame, in order; stops at the first refusal. With `onlyUnreviewed`, a frame the list no longer holds
        * Unreviewed when its turn comes is left alone, and `marked` counts the frames actually marked.

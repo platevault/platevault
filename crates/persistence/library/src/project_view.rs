@@ -25,7 +25,7 @@ use platevault_model::{
     ManifestEntry, ManifestState, NativePath, PreviousItem, PreviousItemReason, PreviousItemReview,
     Profile, ProjectBasis, ProjectLifecycle, ProjectOperation, ProjectOperationKind, Revision,
     SessionPlacement, SessionReadiness, SettledPin, UnresolvedInput, UnresolvedReason, ViewDrift,
-    ViewManifest, ViewMode, ViewStatus, WorkflowSettings,
+    ViewManifest, ViewMode, ViewStatus,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1105,7 +1105,7 @@ async fn settings_keywords(conn: &mut SqliteConnection) -> Result<GroupKeywords>
             .fetch_optional(&mut *conn)
             .await?;
     let keywords = settings
-        .map(|text| from_json::<WorkflowSettings>(&text))
+        .map(|text| crate::workflow_settings::decode_document(&text))
         .transpose()?
         .map(|settings| settings.keywords)
         .unwrap_or_default();

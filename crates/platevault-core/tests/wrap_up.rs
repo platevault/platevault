@@ -198,6 +198,14 @@ async fn clean_up_rows_name_other_project_references_and_retained_original_evide
     let adds = [SessionToAdd {
         session_id: ha,
         expected: None,
+        decision_revision: world
+            .catalog()
+            .session(ha)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: world.library.catalog().session_current_target(ha).await.unwrap().unwrap(),
     }];
     world.library.add_project_sessions(other.id, expected, &adds, None).await.unwrap();
@@ -328,6 +336,14 @@ async fn clean_up_counts_other_projects_pins_and_only_the_previous_entries_that_
     let adds = [SessionToAdd {
         session_id: gain_0,
         expected: None,
+        decision_revision: world
+            .catalog()
+            .session(gain_0)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: world.library.catalog().session_current_target(gain_0).await.unwrap().unwrap(),
     }];
     world.library.add_project_sessions(other.project, expected, &adds, None).await.unwrap();
@@ -383,6 +399,14 @@ async fn an_unresolved_pin_does_not_drop_the_protection_of_a_still_pinned_one() 
     let adds = [SessionToAdd {
         session_id: gain_0,
         expected: None,
+        decision_revision: world
+            .catalog()
+            .session(gain_0)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: world.library.catalog().session_current_target(gain_0).await.unwrap().unwrap(),
     }];
     world.library.add_project_sessions(other.project, expected, &adds, None).await.unwrap();
@@ -417,6 +441,14 @@ async fn a_placed_leftover_names_the_original_it_was_placed_from() {
     let adds = [SessionToAdd {
         session_id: ha,
         expected: None,
+        decision_revision: world
+            .catalog()
+            .session(ha)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: world.library.catalog().session_current_target(ha).await.unwrap().unwrap(),
     }];
     world.library.add_project_sessions(other.project, expected, &adds, None).await.unwrap();
@@ -849,6 +881,14 @@ async fn clean_up_refuses_a_review_once_another_project_references_a_copy() {
     let adds = [SessionToAdd {
         session_id: ha,
         expected: None,
+        decision_revision: world
+            .catalog()
+            .session(ha)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: world.library.catalog().session_current_target(ha).await.unwrap().unwrap(),
     }];
     world.library.add_project_sessions(other.id, expected, &adds, None).await.unwrap();
@@ -2355,6 +2395,14 @@ async fn archive_refuses_a_session_another_open_project_holds() {
     let adds = [SessionToAdd {
         session_id: ha,
         expected: None,
+        decision_revision: world
+            .catalog()
+            .session(ha)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: world.library.catalog().session_current_target(ha).await.unwrap().unwrap(),
     }];
     world.library.add_project_sessions(other.id, expected, &adds, None).await.unwrap();
@@ -3308,6 +3356,7 @@ async fn a_repointed_kept_view_opens_and_a_link_replaced_since_does_not() {
                     capability: Capability::Input,
                     evidence: "opens View/ read-only".into(),
                 }],
+                ..CapabilityEvidence::default()
             },
         })
         .await
@@ -3381,6 +3430,7 @@ async fn clean_up_waits_until_a_pending_open_has_started_its_process() {
                     capability: Capability::Input,
                     evidence: "opens View/ read-only".into(),
                 }],
+                ..CapabilityEvidence::default()
             },
         })
         .await
@@ -3455,6 +3505,7 @@ async fn a_repointed_link_is_checked_against_the_archive_record_not_the_apply_di
                     capability: Capability::Input,
                     evidence: "opens View/ read-only".into(),
                 }],
+                ..CapabilityEvidence::default()
             },
         })
         .await
@@ -3957,7 +4008,19 @@ async fn archive_moves_suggested_and_archived_held_sessions_and_leaves_the_open_
             let expected = library.catalog().project_desired(project).await.unwrap().revision;
             let target_id =
                 library.catalog().session_current_target(session).await.unwrap().unwrap();
-            let adds = [SessionToAdd { session_id: session, expected: None, target_id }];
+            let adds = [SessionToAdd {
+                session_id: session,
+                expected: None,
+                decision_revision: library
+                    .catalog()
+                    .session(session)
+                    .await
+                    .unwrap()
+                    .summary
+                    .session
+                    .decision_revision,
+                target_id,
+            }];
             library.add_project_sessions(project, expected, &adds, None).await.unwrap();
         }
     };

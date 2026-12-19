@@ -82,9 +82,15 @@ struct Shared {
     progress: broadcast::Sender<MeasurementProgress>,
     budget: Arc<Semaphore>,
     workers: usize,
+    /// Frames a Review rehash task holds: not queued for another.
+    hashing: StdMutex<HashSet<Uuid>>,
     /// Parks a worker between a commit and its next dequeue; tests only.
     #[cfg(test)]
     park: Option<Arc<tests::Park>>,
+}
+
+fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The in-memory queue of the catalog's Running run.
@@ -139,6 +145,7 @@ impl FrameReview {
                 progress,
                 budget: Arc::new(Semaphore::new(DECODE_BUDGET_MIB as usize)),
                 workers,
+                hashing: StdMutex::default(),
                 #[cfg(test)]
                 park: None,
             }),
@@ -148,7 +155,8 @@ impl FrameReview {
     }
 
     /// One state per asset in request order, with built-in and imported
-    /// values. A catalog read only: starts no run and reads no source.
+    /// values. Starts no run and reads no source; a frame a Review list
+    /// showed reads verifying until its rehash finishes (`review_list`).
     ///
     /// # Errors
     /// `NotFound` for an unknown asset; `InvalidInput` for an asset listed
@@ -182,11 +190,18 @@ impl FrameReview {
     }
 
     /// Reopen Review for a Ready session, deleting only its session review row.
+    /// The session must still be at `expected_grouping_revision`. The removed
+    /// row is the Undo's to put back (063 FR-029), held by `library`.
     ///
     /// # Errors
-    /// `NotFound` for an unknown session; `InvalidInput` unless the session is Ready.
-    pub async fn reopen_review(&self, session_id: Uuid) -> Result<(), LibraryError> {
-        self.shared.catalog.reopen_session_review(session_id).await
+    /// `NotFound` for an unknown session; `Conflict` for a stale grouping
+    /// revision; `InvalidInput` unless the session is Ready.
+    pub async fn reopen_review(
+        &self,
+        session_id: Uuid,
+        expected_grouping_revision: platevault_model::Revision,
+    ) -> Result<Option<persistence_library::Undo>, LibraryError> {
+        self.shared.catalog.reopen_session_review(session_id, expected_grouping_revision).await
     }
 
     /// The Running run, if any.
@@ -224,7 +239,7 @@ impl FrameReview {
                 "priority asset {outside} is not one of the requested assets"
             )));
         }
-        let records = self.shared.catalog.frame_records(assets, &self.shared.method).await?;
+        let records = self.shared.records(assets).await?;
         if let Some(trashed) =
             records.iter().find(|basis| basis.asset.availability == Availability::Trashed)
         {
@@ -292,11 +307,13 @@ impl FrameReview {
         if active.end.is_some() {
             return Err(run_conflict(&catalog.measurement_run(active.id).await?));
         }
-        // A frame this run already measured is counted by it once.
+        // A frame this run already measured or holds is counted by it once,
+        // even when restored bytes read an earlier run's record valid.
         let cached = order
             .iter()
             .filter(|basis| {
                 basis.validity == RecordValidity::Valid
+                    && !active.held.contains(&basis.asset.id)
                     && basis.record.as_ref().is_some_and(|record| record.run_id != active.id)
             })
             .count() as u64;
@@ -716,8 +733,83 @@ impl Shared {
             .map_or_else(InventoryProbe::default, |active| active.probe.clone())
     }
 
+    /// The catalog's frame records; each validity is derived by the one rule
+    /// from the asset's durable identity (`persistence_library::validity`).
+    async fn records(&self, assets: &[Uuid]) -> Result<Vec<FrameRecordBasis>, LibraryError> {
+        self.catalog.frame_records(assets, &self.method).await
+    }
+
+    /// Opening Review on frames is an observation of them (PIX-AC-10): one
+    /// durable write gives each its own new epoch with a hash owed
+    /// (`Catalog::observe_for_review`), so it reads Verifying, across a
+    /// restart too. A background task then hashes each owed frame's current
+    /// bytes, one at a time (`Catalog::open_contained`, which binds the digest
+    /// by a compare-and-set on the epoch its read began at, or invalidates on a
+    /// changed source). A hash that lost to a newer open is not proof: the
+    /// worker hashes again at the newest owed epoch. Any other failure leaves
+    /// the hash owed for the next open. Listing frames observes nothing.
+    async fn mark_for_review(shared: &Arc<Self>, assets: &[Uuid]) -> Result<(), LibraryError> {
+        let owed = shared.catalog.observe_for_review(assets).await?;
+        let fresh: Vec<Uuid> = {
+            let mut hashing = lock(&shared.hashing);
+            owed.into_iter().map(|(id, _)| id).filter(|id| hashing.insert(*id)).collect()
+        };
+        if fresh.is_empty() {
+            return Ok(());
+        }
+        let shared = Arc::clone(shared);
+        tokio::spawn(async move {
+            for id in fresh {
+                shared.service(id).await;
+            }
+        });
+        Ok(())
+    }
+
+    /// Hash `id` until no hash is owed at its newest epoch, or a read fails.
+    /// The frame leaves the worker set before its identity is read again, so an
+    /// open that lands meanwhile either finds it gone and spawns its own worker,
+    /// or its epoch is seen here and hashed (no open is stranded).
+    async fn service(&self, id: Uuid) {
+        // shortcut: a frame rewritten faster than it hashes keeps losing; the
+        // cap leaves it owed (Verifying) for the next open.
+        for _ in 0..8 {
+            if self.shutdown.load(Ordering::Acquire) {
+                break;
+            }
+            let before = match self.catalog.content_identity(id).await {
+                Ok(identity) if identity.pending => identity.epoch,
+                _ => break,
+            };
+            self.rehash(id).await;
+            lock(&self.hashing).remove(&id);
+            // A newer open passed this hash (a lost compare-and-set reads as a
+            // failure): its epoch is serviced here, so no open is stranded.
+            match self.catalog.content_identity(id).await {
+                Ok(identity) if identity.pending && identity.epoch != before => {
+                    if !lock(&self.hashing).insert(id) {
+                        return;
+                    }
+                }
+                _ => return,
+            }
+        }
+        lock(&self.hashing).remove(&id);
+    }
+
+    /// Hash one owed frame's current bytes for Review, as a verification: its
+    /// digest binds by a compare-and-set on the epoch the hash began at and
+    /// settles a rehash a scan owes too, or a changed source invalidates the
+    /// identity. A failure leaves the hash owed.
+    async fn rehash(&self, id: Uuid) {
+        let probe = self.probe().await;
+        if let Err(error) = self.catalog.verify_digest(id, probe).await {
+            tracing::debug!(%error, asset = %id, "review rehash left the hash owed");
+        }
+    }
+
     async fn frame_states(&self, assets: &[Uuid]) -> Result<Vec<FrameState>, LibraryError> {
-        let records = self.catalog.frame_records(assets, &self.method).await?;
+        let records = self.records(assets).await?;
         let mut imported = self.imported(assets).await?;
         Ok(records
             .iter()
@@ -737,8 +829,7 @@ impl Shared {
     }
 
     async fn record_basis(&self, asset: Uuid) -> Result<FrameRecordBasis, LibraryError> {
-        self.catalog
-            .frame_records(&[asset], &self.method)
+        self.records(&[asset])
             .await?
             .pop()
             .ok_or_else(|| LibraryError::NotFound(format!("asset {asset}")))
@@ -824,7 +915,7 @@ impl Shared {
             return Ok(());
         }
         let settled = match measured {
-            Ok((basis, outcome)) => {
+            Ok((basis, outcome, epoch)) => {
                 let record = MeasurementRecord {
                     id: Uuid::new_v4(),
                     asset_id: queued.asset,
@@ -835,7 +926,7 @@ impl Shared {
                     outcome,
                     measured_at: now()?,
                 };
-                self.catalog.record_measurement(run, &record).await?
+                self.catalog.record_measurement_read(run, &record, epoch).await?
             }
             Err(error) => {
                 let code = error.code();
@@ -862,7 +953,7 @@ impl Shared {
         self: &Arc<Self>,
         queued: Queued,
         probe: InventoryProbe,
-    ) -> Result<(InputBasis, MeasurementOutcome), LibraryError> {
+    ) -> Result<(InputBasis, MeasurementOutcome, i64), LibraryError> {
         let shared = Arc::clone(self);
         let runtime = Handle::current();
         let read = self
@@ -883,12 +974,15 @@ impl Shared {
                 }
             })
             .await?;
+        // The identity epoch the read began at: its digest binds only while
+        // no later observation bumped it.
+        let epoch = read.epoch;
         let container = format_of(queued.container);
         let (image, budget) = match read.value {
             Ok(admitted) => admitted,
             Err(error) => {
                 let basis = InputBasis { fingerprint: read.fingerprint, container, decoded: None };
-                return Ok((basis, failed_outcome(&error)));
+                return Ok((basis, failed_outcome(&error), epoch));
             }
         };
         let decoded = decoded_basis(&image)?;
@@ -901,7 +995,7 @@ impl Shared {
             measurement
         })
         .await?;
-        Ok((basis, outcome(measurement, &self.method)))
+        Ok((basis, outcome(measurement, &self.method), epoch))
     }
 
     /// Mark the run Failed after a catalog write failed and stop its workers.
@@ -1025,7 +1119,7 @@ struct Decoded {
 
 impl Decoded {
     fn new(read: ContainedRead<px::DecodedImage>) -> Result<Self, LibraryError> {
-        let ContainedRead { value: image, asset, sha256, fingerprint } = read;
+        let ContainedRead { value: image, asset, sha256, fingerprint, .. } = read;
         if image.planes.is_empty() {
             return Err(LibraryError::MetadataUnreadable("the image has no plane".into()));
         }

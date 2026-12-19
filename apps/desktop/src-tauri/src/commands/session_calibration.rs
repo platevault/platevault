@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::{
-    AdoptedMaster, BetterMatch, InputKind, InputRef, MatchCaution, MatchOffer, Revision,
-    SessionCalibration, SessionNeeds,
+    AdoptedMaster, BetterMatch, CalibrationInputUse, InputKind, InputRef, MatchCaution, MatchOffer,
+    Revision, SessionCalibration, SessionNeeds,
 };
 use tauri::State;
 use uuid::Uuid;
@@ -61,6 +61,28 @@ pub async fn calibration_reassign(
 ) -> Reply<SessionCalibration> {
     library
         .reassign_calibration(session_id, kind, input, expected_generation, Some(&cautions))
+        .await
+        .map_err(fail(Some(session_id)))
+}
+
+/// Remove the session's `kind` pin outright at the calibration generation the
+/// user saw: the kind returns to no input assigned (J11 S6). No file changes.
+///
+/// # Errors
+/// `NotFound` for an unknown session; `Conflict` (with successors for a
+/// superseded session) for another generation than `expected_generation`;
+/// `InvalidInput` when the kind is not pinned or the session is in a Project.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_unassign(
+    library: State<'_, Arc<Library>>,
+    session_id: Uuid,
+    kind: InputKind,
+    expected_generation: Revision,
+) -> Reply<SessionCalibration> {
+    library
+        .catalog()
+        .unassign_calibration(session_id, kind, expected_generation)
         .await
         .map_err(fail(Some(session_id)))
 }
@@ -165,6 +187,21 @@ pub async fn calibration_master_versions(
     master_id: Uuid,
 ) -> Reply<Vec<AdoptedMaster>> {
     library.master_versions(master_id).await.map_err(fail(Some(master_id)))
+}
+
+/// Who uses a library master with all its versions (CAL-FR-16): the Projects
+/// Hide refuses on and the sessions pinned to any version, which Hide would
+/// release. Read-only.
+///
+/// # Errors
+/// `NotFound` for an unknown master.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_master_use(
+    library: State<'_, Arc<Library>>,
+    master_id: Uuid,
+) -> Reply<CalibrationInputUse> {
+    library.master_use(master_id).await.map_err(fail(Some(master_id)))
 }
 
 /// Inputs the ranking places strictly above a session's pin, per session and

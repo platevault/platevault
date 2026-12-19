@@ -98,6 +98,27 @@ pub async fn import_recheck(
         .map_err(fail(Some(id)))
 }
 
+/// Add the frames of another folder to a preview, so missing calibration
+/// can come from outside the source.
+///
+/// # Errors
+/// `InvalidInput` for a folder inside the source or one with no new frame;
+/// `Conflict` for a stale revision; `SourceUnavailable` while either folder is
+/// offline.
+#[tauri::command]
+#[specta::specta]
+pub async fn import_add_folder(
+    library: State<'_, Arc<Library>>,
+    id: Uuid,
+    expected_revision: u64,
+    path: NativePath,
+) -> Reply<ImportOperation> {
+    library
+        .add_import_folder(id, expected_revision, path, ImportCheck::default())
+        .await
+        .map_err(fail(Some(id)))
+}
+
 /// Set or clear a preview item's frame type.
 ///
 /// # Errors
@@ -213,6 +234,22 @@ pub async fn import_set_split_limits(
     library.set_import_split_limits(id, expected_revision, limits).await.map_err(fail(Some(id)))
 }
 
+/// Use Settings (063 FR-029): drop the import's own split limits over
+/// `expected_revision` and answer the Undo that puts them back while the
+/// import is still at the revision this write left; `None` when it had none.
+///
+/// # Errors
+/// `Conflict` for a stale revision.
+#[tauri::command]
+#[specta::specta]
+pub async fn import_use_settings_split(
+    library: State<'_, Arc<Library>>,
+    id: Uuid,
+    expected_revision: u64,
+) -> Reply<Option<platevault_core::UndoToken>> {
+    library.use_settings_split(id, expected_revision).await.map_err(fail(Some(id)))
+}
+
 /// Choose the Target the session holding item `seq` files under, or
 /// Unclassified (`null`), in place of the one its pointing matches.
 ///
@@ -305,8 +342,8 @@ pub async fn import_choose_camera(
 /// background; poll [`import_status`] for progress and outcomes.
 ///
 /// # Errors
-/// `Conflict` when the preview changed since it was shown; `InvalidInput`
-/// when nothing is Ready or the import already started.
+/// `Conflict` when the preview changed since it was shown or the import
+/// already started; `InvalidInput` when nothing is Ready.
 #[tauri::command]
 #[specta::specta]
 pub async fn import_start(

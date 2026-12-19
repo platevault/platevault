@@ -9,7 +9,8 @@
 //! only suggest itself to, or may be opted in for.
 
 use platevault_model::{
-    DeclineOrigin, InputKind, KindMatch, PinState, RigVersion, SessionInput, SessionLight,
+    CameraBasis, CameraLink, DeclineOrigin, InputKind, KindMatch, PinState, RigVersion,
+    SessionInput, SessionLight,
 };
 use sqlx::Connection;
 use time::Date;
@@ -25,30 +26,40 @@ use platevault_model::{CalibrationRules, EvidenceField, LightRig, Revision};
 
 /// A light session the import review shows, not yet in the catalog. Its
 /// `camera` is resolved from `camera_model` against the rigs' cameras, and
-/// its rig's versions from `rig_id`.
+/// its rig's versions from `rig_id`. `rig_version_id` is the version import
+/// routing resolved for its night: matching reads it while the rig still has
+/// it, whatever versions were added since.
 #[derive(Clone, Debug)]
 pub struct DraftLight {
     pub light: SessionLight,
     pub camera_model: Option<String>,
     pub rig_id: Option<Uuid>,
+    pub rig_version_id: Option<Uuid>,
 }
 
 /// A raw set the import brings in, not yet in the catalog. Its `camera` is
-/// resolved from `camera_model`.
+/// resolved from `camera_choice` when the user chose one, else from
+/// `camera_model`.
 #[derive(Clone, Debug)]
 pub struct DraftInput {
     pub input: SessionInput,
     pub camera_model: Option<String>,
+    /// The camera the user chose for a dark or bias whose model names several
+    /// cameras: confirmed, as indexing will confirm it on the raw set.
+    pub camera_choice: Option<Uuid>,
 }
 
 /// A library session an incoming raw set is offered to, with the
-/// calibration generation a repin checks.
+/// calibration generation a repin checks and the session's members, the
+/// lights a repin would reach.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Receiver {
     pub session_id: Uuid,
     pub generation: Revision,
     pub filter: Option<String>,
     pub night: Option<Date>,
+    /// The member asset ids, sorted.
+    pub members: Vec<String>,
 }
 
 /// What one incoming raw set will do to the library's sessions.
@@ -107,7 +118,10 @@ impl Catalog {
             .iter()
             .map(|draft| {
                 let mut input = draft.input.clone();
-                input.camera = match_camera(&facts.cameras, None, draft.camera_model.as_deref());
+                let link = draft
+                    .camera_choice
+                    .map(|camera_id| CameraLink { camera_id, basis: CameraBasis::Confirmed });
+                input.camera = match_camera(&facts.cameras, link, draft.camera_model.as_deref());
                 input
             })
             .collect();
@@ -120,8 +134,22 @@ impl Catalog {
             light.camera = match_camera(&facts.cameras, None, draft.camera_model.as_deref());
             if let Some(rig_id) = draft.rig_id {
                 let versions = load_rig_versions(&mut snapshot, rig_id).await?;
-                let version = RigVersion::for_night(&versions, light.night).cloned();
+                let version = draft
+                    .rig_version_id
+                    .and_then(|id| versions.iter().find(|version| version.id == id))
+                    .or_else(|| RigVersion::for_night(&versions, light.night))
+                    .cloned();
                 light.rig = Some(LightRig { rig_id, version, versions });
+                // As `session_light` reads a session once indexed: the camera
+                // its rig version recorded is the light's, not a model match.
+                if let Some(camera_id) = light
+                    .rig
+                    .as_ref()
+                    .and_then(|rig| rig.version.as_ref())
+                    .and_then(|version| version.optics.camera_id)
+                {
+                    light.camera = platevault_model::MatchCamera::Known { camera_id };
+                }
             }
             let camera = match light.camera {
                 platevault_model::MatchCamera::Known { camera_id } => {
@@ -168,11 +196,18 @@ impl Catalog {
                 continue;
             };
             let calibration = read_calibration(&mut snapshot, session_id).await?;
+            let members: Vec<String> = sqlx::query_scalar(
+                "SELECT asset_id FROM session_members WHERE session_id = ?1 ORDER BY asset_id",
+            )
+            .bind(session_id.to_string())
+            .fetch_all(&mut *snapshot)
+            .await?;
             let receiver = Receiver {
                 session_id,
                 generation: calibration.generation,
                 filter: light.capture.values.get(&EvidenceField::Filter).map(|v| v.value.clone()),
                 night: light.night,
+                members,
             };
             for (index, input) in incoming.iter().enumerate() {
                 let kind = input.kind;

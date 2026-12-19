@@ -720,6 +720,8 @@ async fn a_missing_copy_stays_inside_its_logical_capture() {
     let member = detail.members.iter().find(|m| m.copies.contains(&reviewed.id)).unwrap();
     assert_eq!(member.copies.len(), 2, "the Missing copy stays listed in its capture");
     assert_eq!(member.applicable_quality, ApplicableQuality::Usable);
+    assert_eq!(member.copy_qualities.len(), 2, "every copy carries its own result");
+    assert_eq!(member.copy_qualities[&reviewed.id], ApplicableQuality::Usable);
     let after: Vec<String> = kept.iter().map(|path| support::digest(path)).collect();
     assert_eq!(after, originals);
 }
@@ -1203,8 +1205,15 @@ async fn retiring_an_offline_location_keeps_projects_and_counts_its_folder_once_
     // If its availability changes after the review, confirmation needs a new one.
     let (location, review) = rereview_after_return(&library, &review, &root).await;
 
-    // A second Project holding the copies after the review makes it stale.
+    // A second Project holding the copies after the review makes it stale. An
+    // offline session cannot join a Project, so the folder returns for the add
+    // and is unplugged again.
+    std::fs::rename(&unplugged, &root).unwrap();
+    assert_eq!(scan_to_end(&library, location.id).await.state, ScanState::Completed);
     let second = project_holding(&library, "M 31 again", (m31, rig), summary.session.id).await;
+    std::fs::rename(&root, &unplugged).unwrap();
+    assert_eq!(scan_to_end(&library, location.id).await.state, ScanState::Failed);
+    let location = catalog.location(location.id).await.unwrap();
     let stale = library.retire_location(review.id, location.id, review.expected_revision).await;
     assert_eq!(stale.unwrap_err().code().as_str(), "conflict");
     assert_eq!(catalog.location(location.id).await.unwrap().lifecycle, LocationLifecycle::Active);

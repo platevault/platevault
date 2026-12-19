@@ -59,37 +59,49 @@ fn spotlight_discover() -> Vec<DiscoveryResult> {
     let mut results: Vec<DiscoveryResult> = Vec::new();
     for &(tool_id, bundle_id, exe) in MACOS_TOOLS {
         let query = format!("kMDItemCFBundleIdentifier == '{bundle_id}'");
-        let Ok(out) = Command::new("/usr/bin/mdfind").arg(&query).output() else { continue };
+        let Ok(out) = Command::new("/usr/bin/mdfind").arg("-0").arg(&query).output() else {
+            continue;
+        };
         if !out.status.success() {
             continue;
         }
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        for line in stdout.lines() {
-            let app = line.trim();
-            if app.is_empty() {
-                continue;
-            }
-            let exe_path = Path::new(app).join("Contents").join("MacOS").join(exe);
-            if exe_path.exists() {
-                results.push(DiscoveryResult {
-                    tool_id: tool_id.to_owned(),
-                    available: true,
-                    path: exe_path,
-                });
-                break; // first hit per tool is enough
-            }
+        // First usable hit per tool: filter before choosing, so an unusable
+        // first hit does not hide a later valid installation.
+        if let Some(path) = first_usable_bundle(&out.stdout, exe) {
+            results.push(DiscoveryResult { tool_id: tool_id.to_owned(), available: true, path });
         }
     }
     results
+}
+
+/// The first bundle executable in `mdfind -0` output that [`usable`] accepts.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn first_usable_bundle(stdout: &[u8], exe: &str) -> Option<PathBuf> {
+    bundle_executables(stdout, exe).into_iter().find(|p| usable(p))
+}
+
+/// The executable inside each `.app` bundle of `mdfind -0` output: paths
+/// separated by NUL, so a bundle path holding a newline stays one path. The
+/// bytes are the OS's own; a name that isn't valid text is kept as it is.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn bundle_executables(stdout: &[u8], exe: &str) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    stdout
+        .split(|byte| *byte == 0)
+        .filter(|bundle| !bundle.is_empty())
+        .map(|bundle| {
+            Path::new(std::ffi::OsStr::from_bytes(bundle)).join("Contents").join("MacOS").join(exe)
+        })
+        .collect()
 }
 
 /// Fallback: scan `/Applications` and `~/Applications` for the known `.app` names.
 #[cfg(target_os = "macos")]
 fn applications_scan() -> Vec<DiscoveryResult> {
     let mut dirs: Vec<PathBuf> = vec![PathBuf::from("/Applications")];
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.push(Path::new(&home).join("Applications"));
-    }
+    dirs.extend(home_dirs(std::env::var_os("HOME"), &["Applications"]));
     // (tool_id, relative `.app` path under the dir, exe). PixInsight historically nests
     // under `PixInsight/PixInsight.app`; the flat form is kept as a fallback.
     let apps: &[(&str, &str, &str)] = &[
@@ -121,14 +133,14 @@ pub fn discover_all() -> Vec<DiscoveryResult> {
     // Application-based detection: PATH (the canonical CLI mechanism, great for Siril),
     // the freedesktop `.desktop` registry (the standard "installed apps" index — covers
     // non-standard locations), plus known install dirs and Flatpak/Snap export wrappers.
-    let candidates: &[(&str, &str)] = &[
-        ("pixinsight", "/opt/PixInsight/bin/PixInsight"),
-        ("pixinsight", "/usr/local/bin/PixInsight"),
-        ("siril", "/usr/bin/siril"),
-        ("siril", "/usr/local/bin/siril"),
-        ("siril", "/snap/bin/siril"),
+    let candidates: &[(&str, &Path)] = &[
+        ("pixinsight", Path::new("/opt/PixInsight/bin/PixInsight")),
+        ("pixinsight", Path::new("/usr/local/bin/PixInsight")),
+        ("siril", Path::new("/usr/bin/siril")),
+        ("siril", Path::new("/usr/local/bin/siril")),
+        ("siril", Path::new("/snap/bin/siril")),
         // Flatpak export wrappers are directly executable (they shell out to `flatpak run`).
-        ("siril", "/var/lib/flatpak/exports/bin/org.free_astro.Siril"),
+        ("siril", Path::new("/var/lib/flatpak/exports/bin/org.free_astro.Siril")),
     ];
     let mut results = probe_candidates(candidates);
     // PATH search.
@@ -155,10 +167,10 @@ fn desktop_file_discover() -> Vec<DiscoveryResult> {
         PathBuf::from("/var/lib/flatpak/exports/share/applications"),
         PathBuf::from("/var/lib/snapd/desktop/applications"),
     ];
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.push(Path::new(&home).join(".local/share/applications"));
-        dirs.push(Path::new(&home).join(".local/share/flatpak/exports/share/applications"));
-    }
+    dirs.extend(home_dirs(
+        std::env::var_os("HOME"),
+        &[".local/share/applications", ".local/share/flatpak/exports/share/applications"],
+    ));
 
     let mut results: Vec<DiscoveryResult> = Vec::new();
     for dir in &dirs {
@@ -208,7 +220,7 @@ fn resolve_executable(cmd: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     // Bound to a local because the borrowing iterator, as a tail expression, would be
     // dropped after `path_var` rather than before it.
-    let found = absolute_path_dirs(&path_var).map(|dir| dir.join(cmd)).find(|c| c.exists());
+    let found = absolute_path_dirs(&path_var).map(|dir| dir.join(cmd)).find(|c| usable(c));
     found
 }
 
@@ -250,7 +262,7 @@ fn registry_discover() -> Vec<DiscoveryResult> {
         for &(tool_id, _name, _subdir, exe) in WINDOWS_TOOLS {
             let key_path = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}");
             if let Ok(k) = root.open_subkey(&key_path) {
-                if let Ok(p) = k.get_value::<String, _>("") {
+                if let Some(p) = reg_text(&k, "") {
                     push_if_exe(&mut results, tool_id, p.trim().trim_matches('"'));
                 }
             }
@@ -275,12 +287,12 @@ fn registry_discover() -> Vec<DiscoveryResult> {
                     continue;
                 }
                 // DisplayIcon is often the exe itself (with an optional ",<index>" suffix).
-                if let Ok(icon) = sub.get_value::<String, _>("DisplayIcon") {
+                if let Some(icon) = reg_text(&sub, "DisplayIcon") {
                     let icon_path = icon.split(',').next().unwrap_or("").trim().trim_matches('"');
                     push_if_exe(&mut results, tool_id, icon_path);
                 }
                 // InstallLocation is the install dir — probe `bin\<exe>` then `<exe>`.
-                if let Ok(loc) = sub.get_value::<String, _>("InstallLocation") {
+                if let Some(loc) = reg_text(&sub, "InstallLocation") {
                     let loc = loc.trim().trim_matches('"');
                     if !loc.is_empty() {
                         let base = Path::new(loc);
@@ -294,21 +306,37 @@ fn registry_discover() -> Vec<DiscoveryResult> {
     results
 }
 
+/// A registry path value, read wide and kept only when it is valid Unicode.
+/// `get_value::<String>` decodes with `from_utf16_lossy`, which would turn an
+/// unpaired surrogate into U+FFFD and name another file; such a value is
+/// skipped instead (discovery results go to configuration as text).
+#[cfg(target_os = "windows")]
+fn reg_text(key: &winreg::RegKey, name: &str) -> Option<String> {
+    let value: std::ffi::OsString = key.get_value(name).ok()?;
+    match value.into_string() {
+        Ok(text) => Some(text),
+        Err(raw) => {
+            tracing::warn!(
+                value = name,
+                path = %std::path::Path::new(&raw).display(),
+                "discovery skipped a registry path that is not valid Unicode"
+            );
+            None
+        }
+    }
+}
+
 /// Fallback: scan the default Program Files layout (`<Tool>\bin\<exe>` + non-`bin`).
 #[cfg(target_os = "windows")]
 fn program_files_scan() -> Vec<DiscoveryResult> {
-    let mut dirs: Vec<String> = Vec::new();
-    if let Ok(pf) = std::env::var("ProgramFiles") {
-        dirs.push(pf);
-    } else {
-        dirs.push(r"C:\Program Files".to_owned());
-    }
-    if let Ok(pf86) = std::env::var("ProgramFiles(x86)") {
-        dirs.push(pf86);
+    let mut dirs: Vec<PathBuf> = vec![std::env::var_os("ProgramFiles")
+        .map_or_else(|| PathBuf::from(r"C:\Program Files"), PathBuf::from)];
+    if let Some(pf86) = std::env::var_os("ProgramFiles(x86)") {
+        dirs.push(PathBuf::from(pf86));
     }
     let mut results: Vec<DiscoveryResult> = Vec::new();
     for dir in &dirs {
-        let pf = Path::new(dir);
+        let pf = dir.as_path();
         for &(tool_id, _name, subdir, exe) in WINDOWS_TOOLS {
             push_if_exe_path(&mut results, tool_id, pf.join(subdir).join("bin").join(exe));
             push_if_exe_path(&mut results, tool_id, pf.join(subdir).join(exe));
@@ -347,12 +375,15 @@ pub fn discover_all() -> Vec<DiscoveryResult> {
 // Only `discover_all()` on Linux uses this helper; keep it available for the
 // unit test on every platform.
 #[cfg(any(target_os = "linux", test))]
-fn probe_candidates(candidates: &[(&str, &str)]) -> Vec<DiscoveryResult> {
+fn probe_candidates(candidates: &[(&str, &Path)]) -> Vec<DiscoveryResult> {
     let mut results = Vec::new();
-    for &(tool_id, path_str) in candidates {
-        let path = PathBuf::from(path_str);
+    for &(tool_id, path) in candidates {
         if path.exists() {
-            results.push(DiscoveryResult { tool_id: tool_id.to_owned(), available: true, path });
+            results.push(DiscoveryResult {
+                tool_id: tool_id.to_owned(),
+                available: true,
+                path: path.to_path_buf(),
+            });
         }
     }
     results
@@ -392,12 +423,51 @@ fn discover_from_path(names: &[(&'static str, &str)]) -> Vec<DiscoveryResult> {
     results
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos", test))]
 fn dedup_by_tool(items: Vec<DiscoveryResult>) -> Vec<DiscoveryResult> {
     // spec 042 (T203): `unique_by` keeps the first occurrence of each key, which
     // is identical to the prior `HashSet`-insert filter (first match wins).
+    //
+    // A candidate [`usable_text`] rejects (not valid UTF-8, not absolute) is
+    // skipped before dedup, so a later usable path for the same tool still
+    // wins: discovery results go to configuration as text, and a lossy
+    // spelling would name another file.
     use itertools::Itertools as _;
-    items.into_iter().unique_by(|r| r.tool_id.clone()).collect()
+    items
+        .into_iter()
+        .filter(|r| {
+            let ok = usable_text(&r.path);
+            if !ok {
+                tracing::warn!(
+                    tool_id = %r.tool_id,
+                    path = %r.path.display(),
+                    "discovery skipped a candidate that is not a usable executable path"
+                );
+            }
+            ok
+        })
+        .unique_by(|r| r.tool_id.clone())
+        .collect()
+}
+
+/// A path configuration can hold: text that [`crate::validate_executable`]
+/// accepts unaltered. Every producer has already checked existence.
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos", test))]
+fn usable_text(path: &Path) -> bool {
+    path.to_str().is_some_and(|text| crate::validate_executable(text).is_ok())
+}
+
+/// A discovery candidate worth choosing: [`usable_text`], and it exists.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn usable(path: &Path) -> bool {
+    usable_text(path) && path.exists()
+}
+
+/// `rels` under the home directory, joined natively: a home that is not valid
+/// UTF-8 is still a home. No home, no user directories.
+#[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
+fn home_dirs(home: Option<std::ffi::OsString>, rels: &[&str]) -> Vec<PathBuf> {
+    home.map(PathBuf::from).map_or_else(Vec::new, |h| rels.iter().map(|r| h.join(r)).collect())
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -427,8 +497,36 @@ mod tests {
 
     #[test]
     fn probe_nonexistent_returns_empty() {
-        let results = probe_candidates(&[("pixinsight", "/no/such/path/PixInsight")]);
+        let results = probe_candidates(&[("pixinsight", Path::new("/no/such/path/PixInsight"))]);
         assert!(results.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bundle_executables_split_on_nul_not_newline() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let out = b"/Apps/Odd\nName.app\0/Apps/Ast\xffro.app\0\0";
+        assert_eq!(
+            bundle_executables(out, "Siril"),
+            [
+                PathBuf::from("/Apps/Odd\nName.app/Contents/MacOS/Siril"),
+                Path::new(std::ffi::OsStr::from_bytes(b"/Apps/Ast\xffro.app"))
+                    .join("Contents/MacOS/Siril"),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_candidate_that_is_not_text_is_probed_unaltered() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let odd = dir.path().join(std::ffi::OsStr::from_bytes(b"Ast\xffro-siril"));
+        std::fs::write(&odd, b"").unwrap();
+        assert!(odd.to_str().is_none());
+        let results = probe_candidates(&[("siril", odd.as_path())]);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].path, odd);
     }
 
     /// `join_paths` writes the host separator, so the malformed shapes under test
@@ -454,5 +552,63 @@ mod tests {
     fn absolute_path_dirs_yields_nothing_when_no_element_is_absolute() {
         let var = path_var(&["", ".", "tools/bin", ""]);
         assert_eq!(absolute_path_dirs(&var).count(), 0);
+    }
+
+    /// r10: a home that is not valid UTF-8 keeps its user directories, joined
+    /// from the original bytes.
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_home_keeps_its_user_directories() {
+        use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+        let home = std::ffi::OsString::from_vec(b"/home/s\xffr".to_vec());
+        let dirs = home_dirs(Some(home), &["Applications", ".local/share/applications"]);
+        assert_eq!(
+            dirs,
+            [
+                Path::new(std::ffi::OsStr::from_bytes(b"/home/s\xffr/Applications")),
+                Path::new(std::ffi::OsStr::from_bytes(b"/home/s\xffr/.local/share/applications")),
+            ]
+        );
+        assert_eq!(home_dirs(None, &["Applications"]), Vec::<PathBuf>::new());
+    }
+
+    /// A non-UTF-8 candidate is not adopted, and does not hide a later text
+    /// candidate for the same tool.
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_candidate_is_skipped_before_dedup() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/opt/Ast\xffro/siril"));
+        let text = PathBuf::from("/usr/bin/siril");
+        let found = |path: &PathBuf| DiscoveryResult {
+            tool_id: "siril".to_owned(),
+            path: path.clone(),
+            available: true,
+        };
+        let kept = dedup_by_tool(vec![found(&odd), found(&text)]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].path, text);
+    }
+
+    /// r11 finding 3: a non-UTF-8 first Spotlight hit does not hide a valid
+    /// second installation in the same `mdfind -0` result.
+    #[cfg(unix)]
+    #[test]
+    fn spotlight_skips_a_non_text_first_hit_and_keeps_the_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().as_os_str().as_encoded_bytes().to_vec();
+        let odd_app = [root.as_slice(), b"/Ast\xffro.app"].concat();
+        let good_app = [root.as_slice(), b"/Siril.app"].concat();
+        for app in [&odd_app, &good_app] {
+            use std::os::unix::ffi::OsStrExt as _;
+            let exe = Path::new(std::ffi::OsStr::from_bytes(app)).join("Contents/MacOS");
+            std::fs::create_dir_all(&exe).unwrap();
+            std::fs::write(exe.join("Siril"), b"").unwrap();
+        }
+        let out = [odd_app.as_slice(), b"\0", good_app.as_slice(), b"\0"].concat();
+
+        let picked = first_usable_bundle(&out, "Siril").expect("second bundle is usable");
+
+        assert_eq!(picked, dir.path().join("Siril.app/Contents/MacOS/Siril"));
     }
 }

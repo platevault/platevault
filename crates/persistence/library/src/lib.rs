@@ -87,6 +87,7 @@ const SCHEMA: &str = schema_modules![
     "project_output.sql",
     "project_wrap_up.sql",
     "issues.sql",
+    "entity_versions.sql",
 ];
 /// The one version of the whole [`SCHEMA`] list, recorded by `schema.sql`'s
 /// `catalog_meta` row. There are no migrations: a catalog recording any other
@@ -160,11 +161,16 @@ const SCHEMA: &str = schema_modules![
 /// decided each correction (`corrections.source`, `corrections.confidence`,
 /// spec 053 FR-010): a version 38 catalog is upgraded to it
 /// (`upgrade_from_38`), every existing correction a `manual_override` with no
-/// confidence. Version 40 is held by another open change (a step, a no-op
-/// here until it lands). Version 41 makes the plan global, as PLAN-TGT-FR-18
-/// rules: a Target is planned or not, whatever the night. `target_plan` and
-/// `target_plan_members` replace the per-night tables, and a version 40
-/// catalog is upgraded to it (`planning::upgrade_from_40`) with every Target
+/// confidence. Version 40 records who changed a calibration pin
+/// (`session_calibration_history.actor`, J11 S6); a version 39 catalog's saved
+/// history rows are kept, marked "legacy" (`calibration::upgrade_from_39`).
+/// Version 41 records the framing margins an import started with
+/// (`import_operations.started_margins`, LIB-FR-24); a version 40 catalog is
+/// upgraded to it (`import::upgrade_from_40`), its started imports keeping
+/// none. Version 42 makes the plan global, as PLAN-TGT-FR-18 rules: a Target
+/// is planned or not, whatever the night. `target_plan` and
+/// `target_plan_members` replace the per-night tables, and a version 41
+/// catalog is upgraded to it (`planning::upgrade_from_41`) with every Target
 /// any night's plan held. Every schema
 /// change takes the next version, and an older catalog is upgraded one
 /// version at a time ([`upgrade_step`]); a version
@@ -172,7 +178,7 @@ const SCHEMA: &str = schema_modules![
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 41;
+pub const SCHEMA_VERSION: i64 = 42;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -196,19 +202,80 @@ fn record_open_for_probe() {
 }
 const READER_CONNECTIONS: u32 = 4;
 const MAX_PAGE: u32 = 1000;
+/// The most bytes one list reply carries as JSON, its `next` cursor included.
+/// Each row is counted with the cursor the reply would end on if it stopped
+/// there, so the reply never passes this. A page always holds one row, so a
+/// walk moves on: a row that alone is larger than the budget goes on a page of
+/// its own, and that reply is the one exception to the cap. The other is a
+/// reply whose envelope (group totals, facets) is itself over the cap: it is
+/// never cut, and the page holds its one row. shortcut: spec 073 and 064 name
+/// no reply size, so 512 KiB is the r6 review's figure; replace it when a spec
+/// sets one.
+const MAX_REPLY_BYTES: usize = 512 * 1024;
+
+/// What one reply has used of its [`MAX_REPLY_BYTES`].
+struct ReplyBudget {
+    used: usize,
+    rows: usize,
+}
+
+impl ReplyBudget {
+    /// The budget of a reply that is `envelope`, serialized with no rows and a
+    /// null `next`, plus its rows.
+    fn new(envelope: &impl Serialize) -> Result<Self> {
+        Ok(Self { used: json_len(envelope)?, rows: 0 })
+    }
+
+    /// Whether `row` fits, and takes it if so. `cursor` is the `next` the
+    /// reply would carry if it ended at `row`, `None` when `row` is the last
+    /// there is. The first row always fits.
+    fn take(&mut self, row: &impl Serialize, cursor: Option<&str>) -> Result<bool> {
+        let bytes = json_len(row)?.saturating_add(usize::from(self.rows > 0));
+        // A cursor takes the place of the 4 bytes of `null`.
+        let next = match cursor {
+            Some(cursor) => json_len(&cursor)?.saturating_sub(4),
+            None => 0,
+        };
+        let total = self.used.saturating_add(bytes).saturating_add(next);
+        if self.rows > 0 && total > MAX_REPLY_BYTES {
+            return Ok(false);
+        }
+        self.used = self.used.saturating_add(bytes);
+        self.rows += 1;
+        Ok(true)
+    }
+}
+
+/// `value`'s size as JSON, the form the shell replies in.
+fn json_len(value: &impl Serialize) -> Result<usize> {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value)?;
+    Ok(count.0)
+}
 const HASH_BUFFER: usize = 1 << 20;
 
 /// Run one writer transaction: `BEGIN IMMEDIATE`, body, `COMMIT`. An early `?`
 /// drops the transaction, which queues its rollback before the writer is reused.
+/// The commit consumes the [`WriteTxn`] and the writer it holds, so no
+/// statement can follow it on that handle.
 macro_rules! write_txn {
     ($catalog:expr, |$conn:ident| $body:expr) => {{
-        let mut writer = $catalog.writer().await?;
-        let mut txn = writer.begin_with("BEGIN IMMEDIATE").await?;
-        let $conn: &mut SqliteConnection = &mut txn;
+        let mut txn = $crate::WriteTxn::begin($catalog.writer().await?).await?;
+        let $conn: &mut SqliteConnection = txn.conn();
         let value = $body;
-        txn.commit().await?;
-        drop(writer);
-        value
+        // An import worker's ownership of its held sessions lasts one
+        // transaction (`session_hold_owner`); it never outlives the commit.
+        $crate::import::disown_and_commit(txn, value).await?
     }};
 }
 
@@ -220,17 +287,98 @@ macro_rules! write_txn {
 macro_rules! audited_txn {
     ($catalog:expr, $audit:expr, $snapshot:path, |$conn:ident| $body:expr) => {{
         let audit: &$crate::settings_activity::Audit = $audit;
-        let mut writer = $catalog.writer().await?;
-        let mut txn = writer.begin_with("BEGIN IMMEDIATE").await?;
-        let $conn: &mut SqliteConnection = &mut txn;
+        let mut txn = $crate::WriteTxn::begin($catalog.writer().await?).await?;
+        let $conn: &mut SqliteConnection = txn.conn();
         let before = $snapshot(&mut *$conn).await?;
         let value = $body;
         let after = $snapshot(&mut *$conn).await?;
         let row = $crate::settings_audit::record_audited(&mut *$conn, audit, before, after).await?;
-        txn.commit().await?;
-        drop(writer);
-        (value, row)
+        txn.commit_with((value, row)).await?
     }};
+}
+
+/// One write transaction on the writer (063 FR-029): it holds the writer for
+/// its whole life, and [`Self::commit`] takes it by value, so no statement can
+/// run on the handle after the commit. Dropped open, it queues a rollback.
+///
+/// A statement on the handle after the commit does not compile:
+///
+/// ```compile_fail,E0382
+/// async fn late(mut txn: persistence_library::WriteTxn<'_>) {
+///     txn.commit().await.unwrap();
+///     let _ = sqlx::query("SELECT 1").execute(txn.conn()).await;
+/// }
+/// ```
+///
+/// while the same statement before it does:
+///
+/// ```no_run
+/// async fn early(mut txn: persistence_library::WriteTxn<'_>) {
+///     let _ = sqlx::query("SELECT 1").execute(txn.conn()).await;
+///     txn.commit().await.unwrap();
+/// }
+/// ```
+#[doc(hidden)]
+pub struct WriteTxn<'a> {
+    writer: Option<MutexGuard<'a, SqliteConnection>>,
+}
+
+impl<'a> WriteTxn<'a> {
+    /// `BEGIN IMMEDIATE` on `writer`.
+    async fn begin(mut writer: MutexGuard<'a, SqliteConnection>) -> Result<Self> {
+        use sqlx::SqlSafeStr as _;
+        use sqlx_core::transaction::TransactionManager as _;
+        sqlx::sqlite::SqliteTransactionManager::begin(
+            &mut writer,
+            Some("BEGIN IMMEDIATE".into_sql_str()),
+        )
+        .await?;
+        Ok(Self { writer: Some(writer) })
+    }
+
+    /// The connection the transaction runs on.
+    ///
+    /// # Panics
+    /// Never: only [`Self::commit`] takes the writer, and it consumes `self`.
+    pub fn conn(&mut self) -> &mut SqliteConnection {
+        self.writer.as_mut().expect("a write transaction holds its writer until commit")
+    }
+
+    /// `COMMIT`, then release the writer.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the commit fails; the transaction is then rolled back.
+    ///
+    /// # Panics
+    /// Never, as [`Self::conn`].
+    pub async fn commit(mut self) -> Result<()> {
+        use sqlx_core::transaction::TransactionManager as _;
+        // The writer stays held until COMMIT is acknowledged: a failed or
+        // cancelled commit then queues its rollback on drop, as sqlx's own
+        // `Transaction` does.
+        sqlx::sqlite::SqliteTransactionManager::commit(self.conn()).await?;
+        drop(self.writer.take());
+        committed_for_test();
+        Ok(())
+    }
+
+    /// [`Self::commit`], answering `value` once committed.
+    ///
+    /// # Errors
+    /// As [`Self::commit`].
+    pub async fn commit_with<T>(self, value: T) -> Result<T> {
+        self.commit().await?;
+        Ok(value)
+    }
+}
+
+impl Drop for WriteTxn<'_> {
+    fn drop(&mut self) {
+        use sqlx_core::transaction::TransactionManager as _;
+        if let Some(writer) = self.writer.as_mut() {
+            sqlx::sqlite::SqliteTransactionManager::start_rollback(writer);
+        }
+    }
 }
 
 /// [`audited_txn!`] whose committed row is announced to the catalog's edit
@@ -323,24 +471,37 @@ pub use calibration::{
 extern crate self as persistence_library;
 #[cfg(feature = "test-counters")]
 mod test_pauses;
+
+/// Marks a commit of [`write_txn!`] or [`audited_txn!`] for the test fence
+/// [`Catalog::fence_after_commit_for_test`]; nothing without `test-counters`.
+#[doc(hidden)]
+#[inline]
+pub fn committed_for_test() {
+    #[cfg(feature = "test-counters")]
+    test_pauses::committed();
+}
 #[cfg(all(test, unix))]
 #[path = "../tests/support/mod.rs"]
 mod test_support;
 mod trash;
-pub use trash::{TrashEpisode, TrashedAsset, TrashedFrame, TrashedQuery};
+pub use trash::{TrashEpisode, TrashedAsset, TrashedFrame, TrashedPage, TrashedQuery};
 mod frame_thumbnails;
 mod measurements;
 mod projects;
 pub use projects::ProgressBasis;
 
 pub use frame_thumbnails::{StoredThumbnail, ThumbnailBasis};
-pub use measurements::{FrameRecordBasis, ImportReviewInput};
+pub use measurements::{validity, ContentIdentity, FrameRecordBasis, ImportReviewInput};
 mod review_lists;
 pub use review_lists::{CorrectionEntryAsset, ReviewAsset, ReviewBasis, ReviewCapture};
 mod activity_feed;
 #[doc(hidden)]
 pub use activity_feed::RUNNING_IDS_SQL;
 mod import;
+pub use import::SessionWrite;
+mod json_patch;
+pub use import::{ImportBefore, RawRows};
+pub use json_patch::patch_text;
 mod session_filters;
 mod session_quality;
 mod sessions_browse;
@@ -408,8 +569,10 @@ pub use settings_activity::{NamingChange, SettingsAttempt, SettingsOutcome, SETT
 pub use settings_audit::SETTINGS_TABLES;
 mod plan_criteria;
 pub use plan_criteria::{LIBRARY_CRITERIA_ID, UPGRADE_FROM};
+mod undo;
+pub use undo::{Preimage, Undo};
 mod workflow_settings;
-pub use workflow_settings::WORKFLOW_SETTINGS_ID;
+pub use workflow_settings::{absent_document, ABSENT_KEY, WORKFLOW_SETTINGS_ID};
 // First-run setup: not started, finished or deferred (setup.sql).
 mod setup;
 // Wrap up's catalog side: step records, Clean up removals, Trash and archive
@@ -612,6 +775,9 @@ pub struct SessionMember {
     pub copies: Vec<Uuid>,
     pub content_sha256: Option<String>,
     pub applicable_quality: ApplicableQuality,
+    /// Each physical copy's own applicable decision (`Asset::applicable_quality`):
+    /// a copy whose bytes changed reads so even when a sibling's decision applies.
+    pub copy_qualities: BTreeMap<Uuid, ApplicableQuality>,
     /// Unhashed and matching a copy in another location by size, capture key and a
     /// known start time; totals stay provisional until it is hashed.
     pub duplicate_candidate: bool,
@@ -879,6 +1045,8 @@ impl Catalog {
     }
 
     async fn reader(&self) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>> {
+        #[cfg(feature = "test-counters")]
+        test_pauses::touched();
         Ok(self.readers.acquire().await?)
     }
 
@@ -897,6 +1065,8 @@ impl Catalog {
     /// `PersistenceFailure` when the replacement cannot be opened durably; the
     /// unusable writer then stays in place and the next call tries again.
     async fn writer(&self) -> Result<MutexGuard<'_, SqliteConnection>> {
+        #[cfg(feature = "test-counters")]
+        test_pauses::touched();
         let mut writer = self.writer.lock().await;
         if writer.ping().await.is_err() || writer.is_in_transaction() {
             let fresh = connect_writer(&self.writer_options).await?;
@@ -1888,6 +2058,23 @@ impl Catalog {
         &self,
         expected: &[ExpectedAsset],
         corrections: &[CorrectionInput],
+        grouping: G,
+    ) -> Result<CorrectionPreview>
+    where
+        G: Grouping,
+    {
+        self.preview_correction_as(None, expected, corrections, grouping).await
+    }
+
+    /// [`Self::preview_correction`] in import `owner`'s worker transaction.
+    ///
+    /// # Errors
+    /// As for [`Self::preview_correction`].
+    pub async fn preview_correction_as<G>(
+        &self,
+        owner: Option<Uuid>,
+        expected: &[ExpectedAsset],
+        corrections: &[CorrectionInput],
         mut grouping: G,
     ) -> Result<CorrectionPreview>
     where
@@ -1897,6 +2084,9 @@ impl Catalog {
         let proposal = {
             let mut writer = self.writer().await?;
             let mut txn = writer.begin_with("BEGIN IMMEDIATE").await?;
+            if let Some(op) = owner {
+                import::own(&mut txn, op).await?;
+            }
             let proposal = correct_in_txn(
                 &mut txn,
                 expected,
@@ -1951,6 +2141,25 @@ impl Catalog {
         &self,
         preview_id: Uuid,
         expected: &[ExpectedAsset],
+        grouping: G,
+    ) -> Result<CorrectionOutcome>
+    where
+        G: Grouping,
+    {
+        self.confirm_correction_as(None, preview_id, expected, grouping).await
+    }
+
+    /// [`Self::confirm_correction`] in import `owner`'s worker transaction
+    /// ([`import::own`]): the review's own frame types reach the sessions
+    /// that import holds.
+    ///
+    /// # Errors
+    /// As for [`Self::confirm_correction`].
+    pub async fn confirm_correction_as<G>(
+        &self,
+        owner: Option<Uuid>,
+        preview_id: Uuid,
+        expected: &[ExpectedAsset],
         mut grouping: G,
     ) -> Result<CorrectionOutcome>
     where
@@ -1958,6 +2167,9 @@ impl Catalog {
     {
         let correction_id = Uuid::new_v4();
         let outcome = write_txn!(self, |conn| {
+            if let Some(op) = owner {
+                import::own(conn, op).await?;
+            }
             let preview = load_preview(conn, preview_id).await?;
             if preview.confirmed_correction.is_some() {
                 return Err(LibraryError::InvalidInput(
@@ -2172,6 +2384,10 @@ impl Catalog {
     }
 
     /// Hash one asset's current source and bind the digest to its observation.
+    /// The digest becomes the asset's durable current digest only by a
+    /// compare-and-set on the identity epoch read before hashing, so a later
+    /// invalidation always wins; a source that differs from its observation
+    /// invalidates the identity (PIX-FR-01).
     ///
     /// # Errors
     /// Source access errors; `IdentityConflict` when bytes changed since observation.
@@ -2179,36 +2395,55 @@ impl Catalog {
     where
         P: SourceProbe,
     {
-        let expected = {
+        let (expected, read_epoch) = {
             let mut conn = self.reader().await?;
             let asset = load_asset(&mut conn, asset_id).await?;
-            ExpectedAsset {
+            let epoch = measurements::identity(&mut conn, asset_id).await?.epoch;
+            let expected = ExpectedAsset {
                 asset_id,
                 decision_revision: asset.decision_revision,
                 fingerprint: asset.fingerprint,
-            }
+            };
+            (expected, epoch)
         };
-        let digests = self.current_digests(std::slice::from_ref(&expected), probe).await?;
-        let evidence = write_txn!(self, |conn| {
+        let digests =
+            match Box::pin(self.current_digests(std::slice::from_ref(&expected), probe)).await {
+                Err(error) if error.code() == LibraryErrorCode::IdentityConflict => {
+                    self.invalidate_content(asset_id).await?;
+                    return Err(error);
+                }
+                digests => digests?,
+            };
+        write_txn!(self, |conn| {
             let asset = load_asset(conn, asset_id).await?;
             let (sha256, hashed) = digests
                 .get(&asset_id)
                 .cloned()
                 .ok_or_else(|| LibraryError::NoByteProof(format!("asset {asset_id}")))?;
             if !fingerprint_matches(&asset.fingerprint, &hashed) {
+                // A newer write of the row since the read was itself an
+                // observation and already invalidated the identity.
                 return Err(conflict(asset.id, asset.decision_revision));
             }
-            let mut fingerprint = asset.fingerprint.clone();
-            fingerprint.content_sha256 = Some(sha256.clone());
-            sqlx::query("UPDATE assets SET fingerprint = ?1, last_verified_at = ?2 WHERE id = ?3")
-                .bind(to_json(&fingerprint)?)
-                .bind(now()?)
-                .bind(asset_id.to_string())
-                .execute(&mut *conn)
-                .await?;
-            DigestEvidence { sha256, fingerprint }
-        });
-        Ok(evidence)
+            // A bind only by compare-and-set on the read's own epoch. A lost
+            // bind writes no digest; its disagreement, when there is one, is
+            // committed before the conflict is returned.
+            let bound = measurements::bind_identity(conn, asset_id, read_epoch, &sha256, true)
+                .await?
+                .is_some();
+            if bound {
+                sqlx::query("UPDATE assets SET last_verified_at = ?1 WHERE id = ?2")
+                    .bind(now()?)
+                    .bind(asset_id.to_string())
+                    .execute(&mut *conn)
+                    .await?;
+                let mut fingerprint = asset.fingerprint.clone();
+                fingerprint.content_sha256 = Some(sha256.clone());
+                Ok(DigestEvidence { sha256, fingerprint })
+            } else {
+                Err(conflict(asset.id, asset.decision_revision))
+            }
+        })
     }
 
     async fn current_digests<P>(
@@ -2409,7 +2644,22 @@ impl Catalog {
         expected: &[ExpectedSession],
         target_id: Uuid,
     ) -> Result<Vec<Association>> {
-        self.confirm_association(expected, AssociationKind::Target, target_id).await
+        self.confirm_association(expected, AssociationKind::Target, target_id, SessionWrite::User)
+            .await
+    }
+
+    /// [`Self::associate_target`] by `write`: an import job's frozen Target
+    /// reaches only sessions with exactly its members.
+    ///
+    /// # Errors
+    /// As for [`Self::associate_target`]; `Conflict` from the session guard.
+    pub async fn associate_target_as(
+        &self,
+        write: SessionWrite<'_>,
+        expected: &[ExpectedSession],
+        target_id: Uuid,
+    ) -> Result<Vec<Association>> {
+        self.confirm_association(expected, AssociationKind::Target, target_id, write).await
     }
 
     /// [`Self::save_equipment_as`] with no submission.
@@ -2474,7 +2724,13 @@ impl Catalog {
         expected: &[ExpectedSession],
         equipment_id: Uuid,
     ) -> Result<Vec<Association>> {
-        self.confirm_association(expected, AssociationKind::Equipment, equipment_id).await
+        self.confirm_association(
+            expected,
+            AssociationKind::Equipment,
+            equipment_id,
+            SessionWrite::User,
+        )
+        .await
     }
 
     /// Record automatic association evidence. Confirmed associations and the
@@ -2550,10 +2806,14 @@ impl Catalog {
         expected: &[ExpectedSession],
         kind: AssociationKind,
         subject: Uuid,
+        write: SessionWrite<'_>,
     ) -> Result<Vec<Association>> {
         let confirmed = write_txn!(self, |conn| {
             require_subject(conn, kind, subject).await?;
             let sessions = check_expected_sessions(conn, expected).await?;
+            for session in expected {
+                import::guard_session_write(conn, session.session_id, write).await?;
+            }
             let updated_at = now()?;
             let mut confirmed = Vec::with_capacity(sessions.len());
             for session in &sessions {
@@ -3326,10 +3586,9 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         36 => projects::upgrade_from_36(conn).await?,
         37 => calibration::upgrade_from_37(conn).await?,
         38 => upgrade_from_38(conn).await?,
-        // shortcut: 39 is held by #2404 (v40); a no-op here, replaced by its
-        // step when it lands and this one renumbers.
-        39 => {}
-        40 => planning::upgrade_from_40(conn).await?,
+        39 => calibration::upgrade_from_39(conn).await?,
+        40 => import::upgrade_from_40(conn).await?,
+        41 => planning::upgrade_from_41(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
@@ -3368,6 +3627,7 @@ async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
             .await?;
     }
     calibration::recover_adoptions(&mut txn).await?;
+    import::recover_imports(&mut txn).await?;
     txn.commit().await?;
     Ok(())
 }
@@ -4988,10 +5248,9 @@ async fn refresh_asset(
         && stored.format == file.format
         && stored.observed == file.metadata;
     if unchanged {
-        clear_verified(conn, op.id, stored.id, &fingerprint, observed_at, returned, counts).await?;
         let mut retained = stored.fingerprint.clone();
         if retained.content_sha256.is_none() {
-            retained.content_sha256 = fingerprint.content_sha256;
+            retained.content_sha256.clone_from(&fingerprint.content_sha256);
         }
         sqlx::query(
             "UPDATE assets SET path_key = ?1, fingerprint = ?2, availability = 'available', \
@@ -5004,6 +5263,9 @@ async fn refresh_asset(
         .bind(stored.id.to_string())
         .execute(&mut *conn)
         .await?;
+        // After the row holds the digest, so the verification it records is
+        // judged against it (PIX-FR-01).
+        clear_verified(conn, op.id, stored.id, &fingerprint, observed_at, returned, counts).await?;
         return Ok(Change::Unchanged);
     }
     if let Some(previous) = stored.fingerprint.content_sha256.as_deref() {
@@ -5017,6 +5279,10 @@ async fn refresh_asset(
                 .execute(&mut *conn)
                 .await?;
         }
+    }
+    // Changed stats: the bytes may have changed (PIX-FR-01).
+    if !fingerprint_matches(&stored.fingerprint, &fingerprint) {
+        measurements::invalidate_identity(conn, stored.id, false).await?;
     }
     let sequence = stored.observation_revision + 1;
     let effective = effective_metadata(conn, stored.id, &file.metadata).await?;
@@ -5059,9 +5325,12 @@ async fn clear_verified(
     returned: bool,
     counts: &mut RunCounts,
 ) -> Result<()> {
-    if fingerprint.content_sha256.is_none() {
+    let Some(sha256) = fingerprint.content_sha256.as_deref() else {
         return Ok(());
-    }
+    };
+    // The scan hashed the bytes: a digest other than the bound one is an
+    // observation (PIX-FR-01), whichever branch wrote the row.
+    measurements::reconcile_hashed(conn, id, sha256).await?;
     let finished = sqlx::query(
         "UPDATE assets SET verification_pending = 0, last_verified_at = ?1 \
          WHERE id = ?2 AND verification_pending = 1",
@@ -6251,6 +6520,20 @@ async fn current_member_assets(
     rows.iter().map(asset_from_row).collect()
 }
 
+/// The session's live copies are all available, as its summary reads it.
+///
+/// # Errors
+/// `SourceUnavailable` naming the session and its availability otherwise.
+pub(crate) async fn require_available_session(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+) -> Result<()> {
+    match session_availability(&current_member_assets(conn, session_id).await?) {
+        Availability::Available => Ok(()),
+        state => Err(LibraryError::SourceUnavailable(format!("session {session_id} is {state:?}"))),
+    }
+}
+
 async fn load_session_row(conn: &mut SqliteConnection, id: Uuid) -> Result<SessionRow> {
     let row = sqlx::query(
         "SELECT id, capture_key, grouping_revision, decision_revision, provisional, date_basis, \
@@ -6801,6 +7084,26 @@ async fn effective_metadata(
     apply_corrections(observed, &corrections)
 }
 
+/// A correction is the user's write: the sessions its frames are in keep
+/// their decisions while an import job holds them ([`SessionWrite::User`]).
+async fn guard_corrected_sessions(
+    conn: &mut SqliteConnection,
+    corrections: &[CorrectionInput],
+) -> Result<()> {
+    for correction in corrections {
+        let session: Option<String> =
+            sqlx::query_scalar("SELECT session_id FROM assets WHERE id = ?1")
+                .bind(correction.asset_id.to_string())
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten();
+        if let Some(session) = session {
+            import::guard_session_write(conn, parse_uuid(&session)?, SessionWrite::User).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn correct_in_txn<G>(
     conn: &mut SqliteConnection,
     expected: &[ExpectedAsset],
@@ -6813,6 +7116,7 @@ where
     G: Grouping,
 {
     check_expected_assets(conn, expected).await?;
+    guard_corrected_sessions(conn, corrections).await?;
     let created_at = now()?;
     let mut by_asset: BTreeMap<Uuid, Vec<(usize, &CorrectionInput)>> = BTreeMap::new();
     for (index, correction) in corrections.iter().enumerate() {
@@ -6933,12 +7237,20 @@ async fn invalidate_inferences(
     conn: &mut SqliteConnection,
     changed: &BTreeSet<Uuid>,
 ) -> Result<()> {
+    // Every regroup ends here: hold the sessions it made visible for the
+    // started imports their landed lights belong to, in its transaction.
+    import::publish_holds(conn).await?;
     if changed.is_empty() {
         return Ok(());
     }
     let sessions: BTreeSet<Uuid> = current_session_of(conn, changed).await?.into_values().collect();
     let updated_at = now()?;
     for session in sessions {
+        // shortcut: a session another import holds keeps its suggestions;
+        // the refresh after that import settles reassesses its Target.
+        if import::held_by_another(conn, session).await? {
+            continue;
+        }
         for mut association in load_associations(conn, session).await? {
             if matches!(
                 association.state,
@@ -7013,6 +7325,10 @@ async fn decide_quality(
     .bind(asset.id.to_string())
     .execute(&mut *conn)
     .await?;
+    if let Some(sha256) = fingerprint.content_sha256.as_deref().filter(|_| verified_at.is_some()) {
+        // The decision hashed the bytes with no epoch: it reconciles, never binds.
+        measurements::reconcile_hashed(conn, asset.id, sha256).await?;
+    }
     sqlx::query(
         "INSERT INTO quality_decisions (asset_id, quality, basis, decision_revision, decided_at) \
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -7827,6 +8143,10 @@ impl CaptureView {
                         .then(|| digests.first().map(|digest| (*digest).to_owned()))
                         .flatten(),
                     applicable_quality: capture_quality(&copies),
+                    copy_qualities: copies
+                        .iter()
+                        .map(|copy| (copy.id, copy.applicable_quality()))
+                        .collect(),
                     duplicate_candidate: present
                         .iter()
                         .any(|asset| self.candidates.contains(&asset.id)),
@@ -8874,6 +9194,10 @@ pub struct ContainedRead<T> {
     pub asset: Asset,
     pub sha256: String,
     pub fingerprint: ObservationFingerprint,
+    /// The asset's identity epoch after this read: read before the read began,
+    /// or the epoch its own bind moved it to. A digest from this read binds
+    /// again only while it is current.
+    pub epoch: i64,
 }
 
 impl Catalog {
@@ -8884,8 +9208,10 @@ impl Catalog {
     /// file id, size and nanosecond mtime before and after the read, and
     /// `require_unchanged_contained` must hold once it ends. Bytes rewritten
     /// in place under equal stats are read and reported by their current
-    /// digest; a file swapped in with equal stats is refused. Writes no row and
-    /// never calls `verify_digest`.
+    /// digest; a file swapped in with equal stats is refused. Never calls
+    /// `verify_digest`. Its only writes are to the asset's content identity
+    /// (PIX-FR-01): a refused changed source invalidates it, and the digest
+    /// of a completed read binds by a compare-and-set on the epoch read first.
     ///
     /// # Errors
     /// `NotFound` for an unknown asset; `SourceUnavailable` for a Retired or
@@ -8904,12 +9230,14 @@ impl Catalog {
         T: Send + 'static,
         F: FnOnce(&mut dyn Read) -> Result<T> + Send + 'static,
     {
-        let (asset, location) = {
+        let (asset, location, identity) = {
             let mut conn = self.reader().await?;
             let asset = load_asset(&mut conn, asset_id).await?;
             let location = load_location(&mut conn, asset.location_id).await?;
-            (asset, location)
+            let identity = measurements::identity(&mut conn, asset_id).await?;
+            (asset, location, identity)
         };
+        let mut epoch = identity.epoch;
         let refused = match asset.availability {
             Availability::Retired => Some("the asset's location is retired"),
             Availability::Trashed => Some("the asset is in the Trash"),
@@ -8925,12 +9253,28 @@ impl Catalog {
         let relative = asset.relative_path.relative_path()?;
         let root = SourceRoot::new(location)?;
         let recorded = asset.fingerprint.clone();
-        let (value, sha256, fingerprint) = blocking(move || {
+        let read = blocking(move || {
             read_contained_source(&root, &relative, &recorded, &probe, consume)
                 .map_err(|error| scoped(error, root.source(&relative), Some(asset_id)))
         })
-        .await?;
-        Ok(ContainedRead { value, asset, sha256, fingerprint })
+        .await;
+        let (value, sha256, fingerprint) = match read {
+            // The bytes may have changed: a preview, measuring or diagnostic
+            // read that sees it is an observation (PIX-FR-01).
+            Err(error) if error.code() == LibraryErrorCode::IdentityConflict => {
+                self.invalidate_content(asset_id).await?;
+                return Err(error);
+            }
+            read => read?,
+        };
+        // A read hashed the current bytes: an observation of them, bound by a
+        // compare-and-set so a later invalidation wins (PIX-FR-01).
+        if identity.current_digest.as_deref() != Some(sha256.as_str()) {
+            if let Some(bound) = self.bind_content(asset_id, epoch, &sha256).await? {
+                epoch = bound;
+            }
+        }
+        Ok(ContainedRead { value, asset, sha256, fingerprint, epoch })
     }
 }
 
@@ -9360,6 +9704,88 @@ fn db_size(value: u64) -> Result<i64> {
 fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<String> {
     serde_json::to_string(value)
         .map_err(|error| LibraryError::PersistenceFailure(format!("encode catalog value: {error}")))
+}
+
+/// The one deep merge every Undo-able settings write goes through (063
+/// FR-029): `next` is what this build writes, and every key of `old`, the
+/// stored value, that `next` lacks is kept, at every depth, so a newer
+/// build's fields survive this build's writes. An array element is matched
+/// by its stable key ([`ELEMENT_KEYS`], e.g. a choice's `role`), never by
+/// position; an element without one is an atomic value, written as it is.
+/// A value of another type is replaced whole.
+/// shortcut: a key this build leaves out when unset (`skip_serializing_if`)
+/// keeps its stored value; write it as `null` before relying on that.
+pub fn keep_unknown(old: &serde_json::Value, next: &mut serde_json::Value) {
+    use serde_json::Value;
+    match (old, next) {
+        (Value::Object(old), Value::Object(next)) => {
+            for (key, value) in old {
+                match next.get_mut(key) {
+                    Some(written) => keep_unknown(value, written),
+                    None => {
+                        next.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (Value::Array(old), Value::Array(next)) => {
+            // The n-th element with a key meets the n-th stored one with it.
+            let mut used = vec![false; old.len()];
+            for written in next {
+                let Some(key) = element_key(written) else { continue };
+                let stored = old
+                    .iter()
+                    .enumerate()
+                    .find(|(at, stored)| !used[*at] && element_key(stored) == Some(key));
+                if let Some((at, stored)) = stored {
+                    used[at] = true;
+                    keep_unknown(stored, written);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The fields that identify an array element across writes.
+pub const ELEMENT_KEYS: &[&str] = &["role"];
+
+/// An array element's stable key: its first [`ELEMENT_KEYS`] field.
+pub(crate) fn element_key(
+    element: &serde_json::Value,
+) -> Option<(&'static str, &serde_json::Value)> {
+    let element = element.as_object()?;
+    ELEMENT_KEYS.iter().find_map(|&name| element.get(name).map(|value| (name, value)))
+}
+
+/// The one writer of every stored JSON document (063 FR-029): `value`
+/// patched over `stored`, the raw recorded text ([`patch_text`]), after the
+/// [`keep_unknown`] merge, so every key and value the edit leaves alone keeps
+/// its stored bytes. `retired` top-level keys are dropped. A `stored` that
+/// isn't JSON, or none, is replaced with `value`.
+///
+/// # Errors
+/// `PersistenceFailure` when `value` cannot be encoded.
+pub fn patch_stored<T: Serialize + ?Sized>(
+    stored: Option<&str>,
+    value: &T,
+    retired: &[&str],
+) -> Result<String> {
+    let mut next = serde_json::to_value(value).map_err(|error| {
+        LibraryError::PersistenceFailure(format!("encode catalog value: {error}"))
+    })?;
+    let Some((text, Ok(mut old))) =
+        stored.map(|text| (text, serde_json::from_str::<serde_json::Value>(text)))
+    else {
+        return to_json(&next);
+    };
+    if let serde_json::Value::Object(old) = &mut old {
+        for key in retired {
+            old.remove(*key);
+        }
+    }
+    keep_unknown(&old, &mut next);
+    Ok(patch_text(text, &next))
 }
 
 fn from_json<T: DeserializeOwned>(text: &str) -> Result<T> {

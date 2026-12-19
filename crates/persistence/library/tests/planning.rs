@@ -742,7 +742,9 @@ async fn a_version_37_catalog_upgrades_its_nights_into_one_plan_without_losing_a
     let fx = Fixture::new();
     let (scratch, [ngc, ic, m31, silent]) =
         saved_targets(["NGC 7000", "IC 1396", "M 31", "M 42"]).await;
-    version_37_catalog(
+    catalog_at(
+        37,
+        V37,
         &fx.db,
         &scratch.db,
         &["2026-10-24", "2026-10-25", "2026-10-26"],
@@ -789,7 +791,9 @@ async fn a_version_37_catalog_upgrades_its_nights_into_one_plan_without_losing_a
 async fn a_version_37_upgrade_keeps_the_earliest_nights_order() {
     let fx = Fixture::new();
     let (scratch, [one, two, three]) = saved_targets(["M 1", "M 2", "M 3"]).await;
-    version_37_catalog(
+    catalog_at(
+        37,
+        V37,
         &fx.db,
         &scratch.db,
         &["2026-10-24", "2026-10-25"],
@@ -814,15 +818,56 @@ async fn a_version_37_upgrade_keeps_the_earliest_nights_order() {
 async fn a_version_37_catalog_with_empty_nights_upgrades_to_no_plan() {
     let fx = Fixture::new();
     let (scratch, []) = saved_targets([]).await;
-    version_37_catalog(&fx.db, &scratch.db, &["2026-10-24"], &[]).await;
+    catalog_at(37, V37, &fx.db, &scratch.db, &["2026-10-24"], &[]).await;
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let plan = catalog.plan().await.unwrap();
     assert_eq!((plan.targets.len(), plan.revision), (0, 0));
     catalog.close().await.unwrap();
 }
 
+/// A version 40 catalog upgrades through both the version 41 and version 42
+/// steps, and a version 41 catalog through the version 42 step alone: each
+/// ends at the current version with one plan holding every planned Target in
+/// the earliest night's order, and its other rows kept.
+#[tokio::test]
+async fn version_40_and_41_catalogs_upgrade_to_42_keeping_plan_membership() {
+    for (version, ddl) in [(40, V40), (41, V41)] {
+        let fx = Fixture::new();
+        let (scratch, [ngc, ic, m31]) = saved_targets(["NGC 7000", "IC 1396", "M 31"]).await;
+        catalog_at(
+            version,
+            ddl,
+            &fx.db,
+            &scratch.db,
+            &["2026-10-24", "2026-10-25"],
+            &[("2026-10-25", m31, 0), ("2026-10-25", ic, 1), ("2026-10-24", ngc, 0)],
+        )
+        .await;
+
+        let catalog = Catalog::open(&fx.db).await.unwrap();
+        let plan = catalog.plan().await.unwrap();
+        assert_eq!(plan.targets, [ngc, m31, ic], "v{version}");
+        assert_eq!(plan.revision, 1, "v{version}");
+        catalog.close().await.unwrap();
+
+        let mut conn = raw(&fx.db).await;
+        let (recorded, tables): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT value FROM catalog_meta WHERE key = 'schema_version'), \
+             (SELECT COUNT(*) FROM sqlite_master WHERE name IN ('night_plans', \
+             'night_plan_targets'))",
+        )
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+        conn.close().await.unwrap();
+        assert_eq!(recorded, persistence_library::SCHEMA_VERSION, "v{version}");
+        assert_eq!(recorded, 42, "v{version}");
+        assert_eq!(tables, 0, "v{version}: the per-night tables are dropped");
+    }
+}
+
 /// A scratch catalog holding saved Targets with these designations, for
-/// [`version_37_catalog`] to copy, and their ids in order.
+/// [`catalog_at`] to copy, and their ids in order.
 async fn saved_targets<const N: usize>(designations: [&str; N]) -> (Fixture, [Uuid; N]) {
     let scratch = Fixture::new();
     let catalog = Catalog::open(&scratch.db).await.unwrap();
@@ -835,11 +880,17 @@ async fn saved_targets<const N: usize>(designations: [&str; N]) -> (Fixture, [Uu
     (scratch, ids)
 }
 
-/// A version 37 catalog, created from that version's own DDL
-/// (`fixtures/catalog_v37.sql`), holding every Target row of the catalog at
+const V37: &str = include_str!("fixtures/catalog_v37.sql");
+const V40: &str = include_str!("fixtures/catalog_v40.sql");
+const V41: &str = include_str!("fixtures/catalog_v41.sql");
+
+/// A catalog at `version`, created from that version's own DDL `ddl`
+/// (`fixtures/catalog_v<version>.sql`), holding every Target row of the catalog at
 /// `targets`, the night plans `nights` and the rows `members` as
 /// `(night, Target, position)`.
-async fn version_37_catalog(
+async fn catalog_at(
+    version: i64,
+    ddl: &'static str,
     db: &Path,
     targets: &Path,
     nights: &[&str],
@@ -847,13 +898,13 @@ async fn version_37_catalog(
 ) {
     let options = SqliteConnectOptions::new().filename(db).create_if_missing(true);
     let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
-    sqlx::raw_sql(include_str!("fixtures/catalog_v37.sql")).execute(&mut conn).await.unwrap();
+    sqlx::raw_sql(ddl).execute(&mut conn).await.unwrap();
     let recorded: i64 =
         sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(recorded, 37, "the fixture records its own version");
+    assert_eq!(recorded, version, "the fixture records its own version");
     sqlx::query("ATTACH DATABASE ?1 AS scratch")
         .bind(targets.display().to_string())
         .execute(&mut conn)

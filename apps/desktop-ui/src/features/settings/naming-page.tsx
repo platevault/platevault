@@ -24,11 +24,12 @@ import { PathText } from "@/components/app/data"
 import { type TemplateToken, TextField, TokenTable } from "@/components/app/fields"
 import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
+import { undoable } from "@/components/app/reversible"
 import { SettingsSection } from "@/components/app/settings"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import type { Messages } from "@/lib/i18n"
 import { Read, readError } from "./parts"
-import { namingQuery, settingsWrite, workflowQuery } from "./queries"
+import { invalidateSettingsReads, namingQuery, settingsWrite, workflowQuery } from "./queries"
 
 export function frameTypeText(m: Messages, type: NamingFrameType): string {
   const words: Record<NamingFrameType, string> = {
@@ -200,12 +201,12 @@ function TemplateRow({ template }: { template: NamingTemplate }) {
               }}
             />
             <ActionButton
-              action={{
-                id: `use-default-${template.frameType}`,
-                label: defaultLabel,
-                unavailable: template.overridden ? undefined : { action: defaultLabel, reason: m.settings_at_defaults(), blockers: [] },
-                run: () => settingsWrite(client, () => library.namingSave(template.frameType, template.defaultTemplate)),
-              }}
+              action={undoable(
+                { id: `use-default-${template.frameType}`, label: defaultLabel, unavailable: template.overridden ? undefined : { action: defaultLabel, reason: m.settings_at_defaults(), blockers: [] } },
+                // The library drops the override and keeps the one it dropped, read in that transaction, for the Undo.
+                () => settingsWrite(client, () => library.namingUseDefault(template.frameType)),
+                { message: m.store_saved_naming_default({ type: name }), reread: () => invalidateSettingsReads(client) },
+              )}
             />
           </>
         }

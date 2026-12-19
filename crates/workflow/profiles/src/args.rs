@@ -4,10 +4,14 @@
 //! Args-template renderer (spec 011 T001, R3).
 //!
 //! Renders a `&[ArgsToken]` against a substitution context, returning a
-//! `Vec<String>` of concrete CLI arguments. Only the closed token vocabulary
-//! `{folder}` and `{file}` is supported.
+//! `Vec<OsString>` of concrete CLI arguments. Only the closed token vocabulary
+//! `{folder}` and `{file}` is supported. Path operands are native OS values and
+//! reach argv unchanged; they are never converted through text.
 //!
 //! Constitution III: this module only builds argv; it never spawns processes.
+
+use std::ffi::OsString;
+use std::path::Path;
 
 use crate::ArgsToken;
 
@@ -15,9 +19,9 @@ use crate::ArgsToken;
 #[derive(Clone, Debug, Default)]
 pub struct RenderContext<'a> {
     /// The resolved working folder path. Used for `ArgsToken::Folder`.
-    pub folder: Option<&'a str>,
+    pub folder: Option<&'a Path>,
     /// An optional selected file path. Used for `ArgsToken::File`.
-    pub file: Option<&'a str>,
+    pub file: Option<&'a Path>,
 }
 
 /// Render a `&[ArgsToken]` against the given context.
@@ -35,11 +39,11 @@ pub struct RenderContext<'a> {
 ///
 /// Returns a descriptive string when a substituted `Folder`/`File` value is not
 /// an absolute path.
-pub fn render(template: &[ArgsToken], ctx: &RenderContext<'_>) -> Result<Vec<String>, String> {
+pub fn render(template: &[ArgsToken], ctx: &RenderContext<'_>) -> Result<Vec<OsString>, String> {
     let mut out = Vec::with_capacity(template.len());
     for token in template {
         match token {
-            ArgsToken::Literal(s) => out.push(s.clone()),
+            ArgsToken::Literal(s) => out.push(OsString::from(s)),
             ArgsToken::Folder => {
                 if let Some(f) = ctx.folder {
                     out.push(absolute_operand("{folder}", f)?);
@@ -55,11 +59,15 @@ pub fn render(template: &[ArgsToken], ctx: &RenderContext<'_>) -> Result<Vec<Str
     Ok(out)
 }
 
-fn absolute_operand(token: &str, value: &str) -> Result<String, String> {
-    if std::path::Path::new(value).is_absolute() {
-        Ok(value.to_owned())
+fn absolute_operand(token: &str, value: &Path) -> Result<OsString, String> {
+    if value.is_absolute() {
+        Ok(value.as_os_str().to_owned())
     } else {
-        Err(format!("args-template token '{token}' requires an absolute path; got '{value}' (R3)"))
+        // Display only: the message names the refused operand.
+        Err(format!(
+            "args-template token '{token}' requires an absolute path; got '{}' (R3)",
+            value.display()
+        ))
     }
 }
 
@@ -68,6 +76,13 @@ fn absolute_operand(token: &str, value: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Test operands as paths.
+    fn p(s: &str) -> &Path {
+        Path::new(s)
+    }
+
+    const NONE: Vec<OsString> = Vec::new();
 
     // `render` requires an absolute operand, and absoluteness is platform-defined:
     // a POSIX literal has no drive prefix, so `is_absolute` is false on Windows.
@@ -84,21 +99,21 @@ mod tests {
     #[test]
     fn render_folder_token() {
         let tokens = &[ArgsToken::Folder];
-        let ctx = RenderContext { folder: Some(ABS_DIR), file: None };
+        let ctx = RenderContext { folder: Some(p(ABS_DIR)), file: None };
         assert_eq!(render(tokens, &ctx).unwrap(), vec![ABS_DIR]);
     }
 
     #[test]
     fn render_file_token() {
         let tokens = &[ArgsToken::File];
-        let ctx = RenderContext { folder: None, file: Some(ABS_FILE) };
+        let ctx = RenderContext { folder: None, file: Some(p(ABS_FILE)) };
         assert_eq!(render(tokens, &ctx).unwrap(), vec![ABS_FILE]);
     }
 
     #[test]
     fn render_literal_token() {
         let tokens = &[ArgsToken::Literal("--open".to_owned()), ArgsToken::Folder];
-        let ctx = RenderContext { folder: Some(ABS_DIR), file: None };
+        let ctx = RenderContext { folder: Some(p(ABS_DIR)), file: None };
         assert_eq!(render(tokens, &ctx).unwrap(), vec!["--open", ABS_DIR]);
     }
 
@@ -106,18 +121,18 @@ mod tests {
     fn render_omits_missing_folder() {
         let tokens = &[ArgsToken::Folder];
         let ctx = RenderContext { folder: None, file: None };
-        assert_eq!(render(tokens, &ctx).unwrap(), Vec::<String>::new());
+        assert_eq!(render(tokens, &ctx).unwrap(), NONE);
     }
 
     #[test]
     fn render_empty_template_returns_empty() {
-        assert_eq!(render(&[], &RenderContext::default()).unwrap(), Vec::<String>::new());
+        assert_eq!(render(&[], &RenderContext::default()).unwrap(), NONE);
     }
 
     #[test]
     fn render_rejects_relative_folder_operand() {
         let tokens = &[ArgsToken::Folder];
-        let ctx = RenderContext { folder: Some("-rf"), file: None };
+        let ctx = RenderContext { folder: Some(p("-rf")), file: None };
         let err = render(tokens, &ctx).unwrap_err();
         assert!(err.contains("{folder}"), "err: {err}");
         assert!(err.contains("absolute"), "err: {err}");
@@ -126,7 +141,7 @@ mod tests {
     #[test]
     fn render_rejects_relative_file_operand() {
         let tokens = &[ArgsToken::File];
-        let ctx = RenderContext { folder: None, file: Some("capture.fit") };
+        let ctx = RenderContext { folder: None, file: Some(p("capture.fit")) };
         let err = render(tokens, &ctx).unwrap_err();
         assert!(err.contains("{file}"), "err: {err}");
     }
@@ -136,7 +151,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn render_rejects_a_rooted_path_without_a_drive_prefix() {
-        let ctx = RenderContext { folder: Some("/mnt/library/project"), file: None };
+        let ctx = RenderContext { folder: Some(p("/mnt/library/project")), file: None };
         assert!(render(&[ArgsToken::Folder], &ctx).is_err());
     }
 
@@ -144,7 +159,7 @@ mod tests {
     fn render_siril_folder() {
         use crate::seed;
         let profile = seed::find("siril").unwrap();
-        let ctx = RenderContext { folder: Some(ABS_DIR), file: None };
+        let ctx = RenderContext { folder: Some(p(ABS_DIR)), file: None };
         let argv = render(&profile.args_template, &ctx).unwrap();
         assert_eq!(argv, vec![ABS_DIR]);
     }
@@ -155,8 +170,20 @@ mod tests {
         // args) rather than pass a broken {folder} token.
         use crate::seed;
         let profile = seed::find("pixinsight").unwrap();
-        let ctx = RenderContext { folder: Some(ABS_DIR), file: None };
+        let ctx = RenderContext { folder: Some(p(ABS_DIR)), file: None };
         let argv = render(&profile.args_template, &ctx).unwrap();
-        assert_eq!(argv, Vec::<String>::new());
+        assert_eq!(argv, NONE);
+    }
+
+    /// A folder operand that is not valid UTF-8 reaches argv byte-identical.
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_folder_operand_is_rendered_unchanged() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let folder = Path::new(std::ffi::OsStr::from_bytes(b"/mnt/lib\xffrary"));
+        assert!(folder.to_str().is_none());
+        let ctx = RenderContext { folder: Some(folder), file: Some(folder) };
+        let argv = render(&[ArgsToken::Folder, ArgsToken::File], &ctx).unwrap();
+        assert_eq!(argv, vec![folder.as_os_str(), folder.as_os_str()]);
     }
 }

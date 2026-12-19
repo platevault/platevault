@@ -6,6 +6,7 @@ members = [
   "crates/platevault-eject-windows",
   "crates/platevault-model",
   "crates/platevault-notify-macos",
+  "crates/platevault-picker-windows",
   "crates/platevault-pixels",
   "crates/persistence/library",
   "crates/app/cache",
@@ -93,6 +94,10 @@ sqlx = { version = "0.9", default-features = false, features = [
   "time",
   "json",
 ] }
+# The transaction manager trait sqlx does not re-export: persistence's
+# WriteTxn owns the writer across BEGIN/COMMIT (063 FR-029). Same crate sqlx
+# already pulls in.
+sqlx-core = { version = "0.9", default-features = false }
 # Dynamic query builder for the centralized persistence layer (persistence-layer
 # hardening, infra scaffolding). sea-query is a PURE builder with NO sqlx
 # dependency: it emits `(String, Values)` which we bind onto sqlx 0.9 ourselves.

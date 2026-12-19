@@ -8,7 +8,6 @@
 
 use platevault_model::{LibraryError, SetupExit, SetupLeft, SetupState};
 use sqlx::sqlite::SqliteConnection;
-use sqlx::Connection;
 
 use super::{now, Catalog, Result};
 

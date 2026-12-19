@@ -73,7 +73,6 @@ const LIBRARY_FAILURE: Record<LibraryErrorCode, (m: Messages) => string> = {
   correction_unpatchable: (m) => m.action_failure_correction_unpatchable(),
   correction_format_unpatchable: (m) => m.action_failure_correction_format_unpatchable(),
   session_not_ready: (m) => m.action_failure_session_not_ready(),
-  input_write_risk: (m) => m.action_failure_input_write_risk(),
   own_copy: (m) => m.action_failure_own_copy(),
 }
 
@@ -95,6 +94,7 @@ export function recordFailure(failure: RunFailure): void {
 export function failureMessage(m: Messages, failure: RunFailure): string {
   if (failure.source !== "library") return m.action_failure_unreachable()
   recordFailure(failure)
+  if (failure.error.masterRefusal?.reason === "camera_conflict") return m.action_failure_camera_conflict()
   const code = String(failure.error.code)
   const resolve = Object.hasOwn(LIBRARY_FAILURE, code) ? LIBRARY_FAILURE[code as LibraryErrorCode] : undefined
   return resolve ? resolve(m) : m.action_failure_unknown()

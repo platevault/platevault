@@ -407,6 +407,11 @@ pub struct ProjectGroup {
     /// `None` reads "Framing unknown".
     pub framing: Option<FramingEvidence>,
     pub position: u32,
+    /// The Targets of the sessions the group holds, read from its members
+    /// (PRJ-FR-31, VSEL-AC-17): a framing group belongs to the subject whose
+    /// sessions anchored it. Empty for a group that holds none, which no
+    /// new session joins.
+    pub subject_ids: Vec<Uuid>,
 }
 
 impl ProjectGroup {
@@ -710,6 +715,8 @@ pub struct ProjectSuggestion {
     pub target_id: Uuid,
     pub rig_id: Uuid,
     pub basis: AdmissionBasis,
+    /// The session's decision revision when suggested; an add names it.
+    pub decision_revision: Revision,
     pub blockers: Vec<AdmissionBlocker>,
 }
 

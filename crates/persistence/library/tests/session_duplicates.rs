@@ -19,7 +19,7 @@ use calibration_support::{
 };
 use persistence_library::{
     Catalog, SessionBrowse, SessionBrowseQuery, SessionDuplicates, SessionFilter, SessionQuery,
-    SourceProbe,
+    SessionSort, SessionSortColumn, SourceProbe,
 };
 use platevault_model::{LocationRole, ScanBatch, ScanObservation, ScanProgress, ScanState};
 use support::*;
@@ -227,5 +227,31 @@ async fn a_session_without_a_live_copy_takes_no_badge_from_another_session() {
         let t = w.catalog.session(w.t).await.unwrap();
         assert_eq!(t.summary.duplicates, None, "{availability}");
         assert_eq!(w.catalog.session(w.s).await.unwrap().summary.duplicates, Some(two));
+    }
+}
+
+/// The Duplicates column orders by copy count on the library's keyset: S
+/// holds two extra copies and T none, so descending reads S then T and
+/// ascending T then S, one row a page, each across the page boundary.
+#[tokio::test]
+async fn the_copy_count_sort_orders_across_a_page_boundary() {
+    let w = world().await;
+    w.hash().await;
+    for (descending, expected) in [(true, [w.s, w.t]), (false, [w.t, w.s])] {
+        let sort = SessionSort { column: SessionSortColumn::Duplicates, descending };
+        let mut walked = Vec::new();
+        let mut after = None;
+        loop {
+            let query =
+                SessionBrowseQuery { sort, limit: 1, after: after.clone(), ..Default::default() };
+            let page = w.catalog.sessions_browse(&query).await.unwrap();
+            assert_eq!(page.rows.len(), 1, "descending {descending}");
+            walked.push(page.rows[0].session.id);
+            if page.next.is_none() {
+                break;
+            }
+            after = page.next;
+        }
+        assert_eq!(walked, expected, "descending {descending}");
     }
 }

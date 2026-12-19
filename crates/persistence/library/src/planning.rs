@@ -1054,7 +1054,7 @@ pub async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettin
 /// Upgrade a version 31 catalog to version 32, in the schema transaction:
 /// retire the per-Target `target_plans` mark. It names no night, so it is not
 /// carried into any night's plan (D-W151); the per-night tables version 32
-/// introduced are created here, empty, for [`upgrade_from_40`] to read.
+/// introduced are created here, empty, for [`upgrade_from_41`] to read.
 ///
 /// # Errors
 /// `PersistenceFailure` when the catalog cannot be written.
@@ -1071,7 +1071,7 @@ pub async fn upgrade_from_31(conn: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
-/// Upgrade a version 40 catalog to version 41, in the schema transaction:
+/// Upgrade a version 41 catalog to version 42, in the schema transaction:
 /// the plan is global (PLAN-TGT-FR-18), so every Target in any night's plan
 /// joins it, and the per-night tables go. Each Target takes the place it held
 /// on its earliest night: its first `(night, position)` pair, both from one
@@ -1080,7 +1080,7 @@ pub async fn upgrade_from_31(conn: &mut SqliteConnection) -> Result<()> {
 ///
 /// # Errors
 /// `PersistenceFailure` when the catalog cannot be written.
-pub async fn upgrade_from_40(conn: &mut SqliteConnection) -> Result<()> {
+pub async fn upgrade_from_41(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::raw_sql(include_str!("target_plan.sql")).execute(&mut *conn).await?;
     let moved = sqlx::query(
         "INSERT INTO target_plan_members (target_id, position) \

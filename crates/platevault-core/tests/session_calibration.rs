@@ -780,6 +780,287 @@ async fn confirm_no_and_reassign_check_the_generation_the_user_saw() {
     assert_eq!(pinned(&reassigned.dark), Some((dark, PinOrigin::Reassigned)), "over a No too");
 }
 
+/// The (before, after) pin states recorded for `kind` of `session`, in order.
+async fn history(world: &World, session: Uuid, kind: InputKind) -> Vec<(PinState, PinState)> {
+    use sqlx::Connection as _;
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT before_pin, after_pin FROM session_calibration_history \
+         WHERE session_id = ?1 AND kind = ?2 ORDER BY sequence",
+    )
+    .bind(session.to_string())
+    .bind(kind.as_str())
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    rows.iter()
+        .map(|(before, after)| {
+            (serde_json::from_str(before).unwrap(), serde_json::from_str(after).unwrap())
+        })
+        .collect()
+}
+
+/// Who made each recorded change to `kind` of `session`, in order.
+async fn actors(world: &World, session: Uuid, kind: InputKind) -> Vec<String> {
+    use sqlx::Connection as _;
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "SELECT actor FROM session_calibration_history \
+         WHERE session_id = ?1 AND kind = ?2 ORDER BY sequence",
+    )
+    .bind(session.to_string())
+    .bind(kind.as_str())
+    .fetch_all(&mut conn)
+    .await
+    .unwrap()
+}
+
+/// J11 S6: a mis-assigned pin is replaced or removed outright. Removal returns
+/// the kind to no input assigned, the session needs calibration again, the
+/// history keeps the replaced and the removed pin, and no file changes.
+#[tokio::test]
+async fn removing_a_pin_leaves_the_kind_unassigned_and_the_history_keeps_each_pin() {
+    let world = world(false).await;
+    let mut calibration = calibration();
+    calibration.extend(frames(&CLOSER_DARKS, "DARK", None, 300.0, "2026-09-30"));
+    world.ingest(true, &calibration).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let files = || {
+        DARKS
+            .iter()
+            .chain(&CLOSER_DARKS)
+            .map(|path| std::fs::read(world.calibration.1.join(path)).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let bytes = files();
+    let seen = world.status().await.calibration;
+    let wrong = world.raw_set(DARKS[0]).await;
+    let right = world.raw_set(CLOSER_DARKS[0]).await;
+    let first = world
+        .library
+        .reassign_calibration(light, InputKind::Dark, wrong, seen.generation, None)
+        .await
+        .unwrap();
+    let replaced = world
+        .library
+        .reassign_calibration(light, InputKind::Dark, right, first.generation, None)
+        .await
+        .unwrap();
+    assert_eq!(pinned(&replaced.dark), Some((right, PinOrigin::Reassigned)));
+
+    let catalog = world.catalog();
+    let stale = catalog.unassign_calibration(light, InputKind::Dark, first.generation).await;
+    assert!(matches!(stale, Err(LibraryError::Conflict { .. })), "{stale:?}");
+    let removed =
+        catalog.unassign_calibration(light, InputKind::Dark, replaced.generation).await.unwrap();
+    assert_eq!(removed.dark, PinState::Unresolved, "no dark is assigned");
+    assert!(removed.generation > replaced.generation);
+    let again = catalog.unassign_calibration(light, InputKind::Dark, removed.generation).await;
+    assert!(matches!(again, Err(LibraryError::InvalidInput(_))), "{again:?}");
+    let (queue, _) = world.waiting().await;
+    assert!(queue.iter().any(|needs| needs.session_id == light), "{queue:?}");
+
+    let changes = history(&world, light, InputKind::Dark).await;
+    let tail: Vec<(Option<InputRef>, Option<InputRef>)> = changes[changes.len() - 3..]
+        .iter()
+        .map(|(before, after)| (before.target().map(|t| t.input), after.target().map(|t| t.input)))
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            (seen.dark.target().map(|t| t.input), Some(wrong)),
+            (Some(wrong), Some(right)),
+            (Some(right), None),
+        ],
+        "each change records the pin it replaced and the new one"
+    );
+    assert_eq!(changes.last().unwrap().1, PinState::Unresolved);
+    let actors = actors(&world, light, InputKind::Dark).await;
+    assert_eq!(
+        actors[actors.len() - 3..],
+        ["user", "user", "user"],
+        "an assign, a replacement and a removal are each the user's"
+    );
+    assert_eq!(files(), bytes, "no calibration file changes");
+}
+
+/// J11 S6 upgrade: a catalog whose calibration history has no actor column
+/// (PR #2354 at 330d9a752, stepped to version 39) opens at the current
+/// version. Each saved row keeps its sequence and pins and reads as "legacy";
+/// the next removal is recorded once, as the user's.
+#[tokio::test]
+async fn a_version_39_history_gains_the_actor_and_keeps_each_saved_row() {
+    use sqlx::Connection as _;
+    let world = world(false).await;
+    let mut calibration = calibration();
+    calibration.extend(frames(&CLOSER_DARKS, "DARK", None, 300.0, "2026-09-30"));
+    world.ingest(true, &calibration).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let seen = world.status().await.calibration;
+    let wrong = world.raw_set(DARKS[0]).await;
+    let pinned_once = world
+        .library
+        .reassign_calibration(light, InputKind::Dark, wrong, seen.generation, None)
+        .await
+        .unwrap();
+
+    // Back to that shape: no actor column, and the trigger that wrote each
+    // pin change without one; nor version 41's started margins.
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "DROP TRIGGER session_calibration_kinds_history_actor; \
+         ALTER TABLE session_calibration_history DROP COLUMN actor; \
+         ALTER TABLE import_operations DROP COLUMN started_margins; \
+         CREATE TRIGGER session_calibration_kinds_history \
+         AFTER UPDATE OF pin ON session_calibration_kinds \
+         WHEN NEW.pin IS NOT OLD.pin \
+         BEGIN \
+             INSERT INTO session_calibration_history \
+             (session_id, kind, before_pin, after_pin, recorded_at) \
+             VALUES (NEW.session_id, NEW.kind, OLD.pin, NEW.pin, NEW.decided_at); \
+         END; \
+         UPDATE catalog_meta SET value = 39 WHERE key = 'schema_version';",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let saved: Vec<(i64, String, String, String)> = sqlx::query_as(
+        "SELECT sequence, kind, before_pin, after_pin FROM session_calibration_history \
+         WHERE session_id = ?1 ORDER BY sequence",
+    )
+    .bind(light.to_string())
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    assert!(!saved.is_empty(), "the old catalog has saved history");
+    conn.close().await.unwrap();
+
+    persistence_library::Catalog::open(&world.db).await.unwrap().close().await.unwrap();
+    let removed = world
+        .catalog()
+        .unassign_calibration(light, InputKind::Dark, pinned_once.generation)
+        .await
+        .unwrap();
+    assert_eq!(removed.dark, PinState::Unresolved);
+
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    let version: i64 =
+        sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(version, persistence_library::SCHEMA_VERSION);
+    let rows: Vec<(i64, String, String, String, String)> = sqlx::query_as(
+        "SELECT sequence, kind, before_pin, after_pin, actor FROM session_calibration_history \
+         WHERE session_id = ?1 ORDER BY sequence",
+    )
+    .bind(light.to_string())
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    let kept: Vec<(i64, String, String, String)> = rows[..saved.len()]
+        .iter()
+        .map(|(sequence, kind, before, after, _)| {
+            (*sequence, kind.clone(), before.clone(), after.clone())
+        })
+        .collect();
+    assert_eq!(kept, saved, "each saved row keeps its sequence and pins");
+    assert!(
+        rows[..saved.len()].iter().all(|row| row.4 == "legacy"),
+        "a saved row's actor was never recorded: {rows:?}"
+    );
+    assert_eq!(rows.len(), saved.len() + 1, "one row for the removal: {rows:?}");
+    let last = rows.last().unwrap();
+    assert_eq!((last.1.as_str(), last.4.as_str()), ("dark", "user"), "the removal is the user's");
+    let after: PinState = serde_json::from_str(&last.3).unwrap();
+    assert_eq!(after, PinState::Unresolved);
+}
+
+/// J11 S6: every pin change writes exactly one history row, whoever makes it:
+/// matching is "system", a removal the user asked for is "user", and a change
+/// made straight in SQL, past the catalog's write path, is "unknown".
+#[tokio::test]
+async fn every_pin_change_writes_one_history_row_with_its_actor() {
+    use sqlx::Connection as _;
+    let world = world(false).await;
+    let mut calibration = calibration();
+    calibration.extend(frames(&CLOSER_DARKS, "DARK", None, 300.0, "2026-09-30"));
+    world.ingest(true, &calibration).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let matched = actors(&world, light, InputKind::Dark).await;
+    assert_eq!(matched, ["system"], "matching pinned the dark once");
+
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    // The pinned row as matching left it, put back in SQL below.
+    let pinned: (String, Option<String>, Option<String>, Option<i64>, String) = sqlx::query_as(
+        "SELECT state, input_session_id, input_master_id, input_revision, pin \
+         FROM session_calibration_kinds WHERE session_id = ?1 AND kind = 'dark'",
+    )
+    .bind(light.to_string())
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    let seen = world.status().await.calibration;
+    world.catalog().unassign_calibration(light, InputKind::Dark, seen.generation).await.unwrap();
+    assert_eq!(actors(&world, light, InputKind::Dark).await, ["system", "user"]);
+
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    let changed = sqlx::query(
+        "UPDATE session_calibration_kinds SET state = ?2, input_session_id = ?3, \
+         input_master_id = ?4, input_revision = ?5, pin = ?6 \
+         WHERE session_id = ?1 AND kind = 'dark'",
+    )
+    .bind(light.to_string())
+    .bind(&pinned.0)
+    .bind(&pinned.1)
+    .bind(&pinned.2)
+    .bind(pinned.3)
+    .bind(&pinned.4)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    conn.close().await.unwrap();
+    assert_eq!(
+        actors(&world, light, InputKind::Dark).await,
+        ["system", "user", "unknown"],
+        "the direct change is recorded once, its actor unknown"
+    );
+}
+
 #[tokio::test]
 async fn a_changed_pinned_flat_keeps_its_pin_and_waits_in_needs_calibration() {
     let world = world(false).await;
@@ -941,6 +1222,30 @@ async fn a_reassignment_shows_on_the_applied_project_and_writes_nothing_into_it(
     );
     assert_eq!(changes[0].source(), ChangeSource::Library);
     assert_eq!(revision().await, desired, "nothing is written into the Project");
+}
+
+/// A Project keeps only settled sessions (PRJ-FR-09), so a pin of one of its
+/// sessions is reassigned, never removed.
+#[tokio::test]
+async fn a_pin_of_a_session_in_a_project_is_not_removed() {
+    let world = apply_support::world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let catalog = world.catalog();
+    let ha = world.session_of(&world.captures, apply_support::HA[0]).await.id;
+    let before =
+        catalog.session_calibration(ha, InventoryProbe::default()).await.unwrap().calibration;
+    let kind = [InputKind::Dark, InputKind::Flat, InputKind::Bias]
+        .into_iter()
+        .find(|kind| matches!(before.kind(*kind), PinState::Pinned { .. }))
+        .expect("the applied session has a pin");
+    let refused = catalog.unassign_calibration(ha, kind, before.generation).await;
+    assert!(
+        matches!(&refused, Err(LibraryError::InvalidInput(reason)) if reason.contains("Project")),
+        "{refused:?}"
+    );
+    let after =
+        catalog.session_calibration(ha, InventoryProbe::default()).await.unwrap().calibration;
+    assert_eq!(after, before, "the refusal changes nothing");
 }
 
 #[tokio::test]

@@ -15,6 +15,7 @@
 //! and Launch Services ignores the caller's `current_dir`, so there is no
 //! portable cwd/argv assertion to make against it.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -25,21 +26,27 @@ use workflow_profiles::{seed, ArgsToken};
 
 /// What the child process reported about its own environment.
 struct Observed {
-    cwd: String,
-    args: Vec<String>,
+    cwd: OsString,
+    args: Vec<OsString>,
 }
 
-/// Spawn `spawn-stub` detached with `tool_args`, anchored at `working_dir`,
-/// and wait for the record it writes.
-fn spawn_and_observe(working_dir: &Path, tool_args: &[String], record: &Path) -> Observed {
-    let mut args = vec![record.to_string_lossy().into_owned()];
+/// Spawn `executable` (the `spawn-stub` binary) detached with `tool_args`,
+/// anchored at `working_dir`, and wait for the record it writes.
+fn spawn_with(
+    executable: &Path,
+    working_dir: &Path,
+    tool_args: &[OsString],
+    record: &Path,
+) -> Observed {
+    let mut args = vec![record.as_os_str().to_owned()];
     args.extend(tool_args.iter().cloned());
 
     RealSpawner
         .spawn(SpawnRequest {
-            executable: env!("CARGO_BIN_EXE_spawn-stub").to_owned(),
+            executable: workflow_profiles::validate_executable(executable)
+                .expect("the stub binary path is absolute"),
             args,
-            working_dir: working_dir.to_string_lossy().into_owned(),
+            working_dir: working_dir.to_path_buf(),
             bundle_id: None,
         })
         .expect("real spawn of the stub binary");
@@ -47,13 +54,30 @@ fn spawn_and_observe(working_dir: &Path, tool_args: &[String], record: &Path) ->
     read_record(record)
 }
 
+fn spawn_and_observe(working_dir: &Path, tool_args: &[OsString], record: &Path) -> Observed {
+    spawn_with(Path::new(env!("CARGO_BIN_EXE_spawn-stub")), working_dir, tool_args, record)
+}
+
+/// The stub's record bytes as an OS string: raw bytes on Unix, UTF-8 text
+/// elsewhere (see `spawn-stub`).
+#[cfg(unix)]
+fn os(bytes: &[u8]) -> OsString {
+    use std::os::unix::ffi::OsStringExt as _;
+    OsString::from_vec(bytes.to_vec())
+}
+
+#[cfg(not(unix))]
+fn os(bytes: &[u8]) -> OsString {
+    String::from_utf8(bytes.to_vec()).expect("stub record is text off Unix").into()
+}
+
 /// Poll for the stub's record file. The stub is detached, so there is no child
 /// handle to wait on.
 fn read_record(record: &Path) -> Observed {
     let deadline = Instant::now() + Duration::from_secs(10);
     let raw = loop {
-        if let Ok(text) = std::fs::read_to_string(record) {
-            break text;
+        if let Ok(bytes) = std::fs::read(record) {
+            break bytes;
         }
         assert!(Instant::now() < deadline, "stub never wrote {}", record.display());
         std::thread::sleep(Duration::from_millis(20));
@@ -61,12 +85,13 @@ fn read_record(record: &Path) -> Observed {
 
     let mut cwd = None;
     let mut args = Vec::new();
-    for line in raw.lines() {
-        let (key, value) = line.split_once('\t').expect("record line is key<TAB>value");
+    for line in raw.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        let tab = line.iter().position(|b| *b == b'\t').expect("record line is key<TAB>value");
+        let (key, value) = (&line[..tab], &line[tab + 1..]);
         match key {
-            "cwd" => cwd = Some(value.to_owned()),
-            "arg" => args.push(value.to_owned()),
-            other => panic!("unexpected record key {other}"),
+            b"cwd" => cwd = Some(os(value)),
+            b"arg" => args.push(os(value)),
+            other => panic!("unexpected record key {}", String::from_utf8_lossy(other)),
         }
     }
     Observed { cwd: cwd.expect("record carries a cwd line"), args }
@@ -74,10 +99,10 @@ fn read_record(record: &Path) -> Observed {
 
 /// The child's reported cwd and the expected path may differ by symlink
 /// resolution (`/tmp` → `/private/tmp` on macOS), so compare canonical forms.
-fn assert_same_dir(observed: &str, expected: &Path) {
+fn assert_same_dir(observed: &OsString, expected: &Path) {
     let lhs = Path::new(observed).canonicalize().expect("canonicalize observed cwd");
     let rhs = expected.canonicalize().expect("canonicalize expected cwd");
-    assert_eq!(lhs, rhs, "child cwd {observed} != {}", expected.display());
+    assert_eq!(lhs, rhs, "child cwd {} != {}", lhs.display(), rhs.display());
 }
 
 #[test]
@@ -111,13 +136,43 @@ fn real_spawn_anchors_cwd_and_argv_to_source_view_folder() {
     let profile = seed::find("siril").unwrap();
     assert_eq!(profile.args_template, vec![ArgsToken::Folder]);
     let working_dir = resolve_working_folder(&project_root, Some("_source_view")).unwrap();
-    let folder = working_dir.to_string_lossy().into_owned();
     let rendered =
-        render(&profile.args_template, &RenderContext { folder: Some(&folder), file: None })
+        render(&profile.args_template, &RenderContext { folder: Some(&working_dir), file: None })
             .unwrap();
 
     let observed = spawn_and_observe(&working_dir, &rendered, &tmp.path().join("siril.record"));
 
     assert_same_dir(&observed.cwd, &source_view);
-    assert_eq!(observed.args, vec![folder]);
+    assert_eq!(observed.args, vec![working_dir.into_os_string()]);
+}
+
+/// r10/r11: a non-UTF-8 executable, working directory and folder operand reach
+/// the OS byte-identical. The executable is a symlink to the stub under a name
+/// that is not text, so the record only appears if that exact path was started.
+/// (A symlink, not a copy: a copy's write handle leaks into children that
+/// parallel tests fork, and exec then fails with "text file busy".)
+#[cfg(unix)]
+#[test]
+fn real_spawn_passes_non_utf8_executable_cwd_and_folder_unchanged() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let odd = |name: &[u8]| tmp.path().join(std::ffi::OsStr::from_bytes(name));
+
+    let bin_dir = odd(b"bin-\xff");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let executable = bin_dir.join(std::ffi::OsStr::from_bytes(b"stub-\xfe"));
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_spawn-stub"), &executable).unwrap();
+
+    let project_root = odd(b"proj-\xfd");
+    std::fs::create_dir_all(&project_root).unwrap();
+    let working_dir: std::path::PathBuf = project_root.canonicalize().unwrap();
+    assert!(executable.to_str().is_none() && working_dir.to_str().is_none());
+
+    let rendered =
+        render(&[ArgsToken::Folder], &RenderContext { folder: Some(&working_dir), file: None })
+            .unwrap();
+    let observed = spawn_with(&executable, &working_dir, &rendered, &tmp.path().join("odd.record"));
+
+    assert_eq!(observed.cwd, working_dir.as_os_str());
+    assert_eq!(observed.args, vec![working_dir.into_os_string()]);
 }

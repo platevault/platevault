@@ -30,6 +30,7 @@ import { type ReactNode, useId, useState } from "react"
 import { type DetectedApplication, library, type NativePathWire, type Profile, type ProfileInput, type ProfileKind, type ViewMode } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
+import { undoable } from "@/components/app/reversible"
 import { ActionButton, useAction } from "@/components/app/actions"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { PathText } from "@/components/app/data"
@@ -41,7 +42,8 @@ import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import type { Messages } from "@/lib/i18n"
 import { DeveloperModeSection } from "./developer-mode"
 import { Read } from "./parts"
-import { profilesQuery, scopeKey, settingsWrite, workflowQuery } from "./queries"
+import { invalidateSettingsReads, profilesQuery, scopeKey, settingsWrite, workflowQuery } from "./queries"
+import { nameText, pathText } from "@/lib/path-text"
 
 const KINDS: readonly ProfileKind[] = ["wbpp", "siril", "seti", "generic"]
 const TOKENS = ["view"] as const
@@ -97,14 +99,15 @@ export function parseArgs(line: string): string[] {
 export function correctionsText(m: Messages, profile: Profile): string {
   switch (profile.correctionRoute) {
     case "patched_copies":
+    // Apply plans patched copies on either route, so both read as copies.
+    case "configuration":
       return m.apps_corrections_copies()
   }
 }
 
-/** The application name a picked executable names: its last path part without `.app` or `.exe`. */
-export function executableName(path: string): string {
-  const last = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? ""
-  return last.replace(/\.(app|exe)$/i, "")
+/** The application name a picked executable names: its last native path part without `.app` or `.exe`. */
+export function executableName(path: NativePathWire): string {
+  return nameText(path).replace(/\.(app|exe)$/i, "")
 }
 
 /** Two executables are the same by their native components, never by display text. */
@@ -115,7 +118,7 @@ function columns(m: Messages): Column<Profile>[] {
   return [
     { id: "name", header: m.apps_name(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (p) => p.name, cell: (p) => p.name },
     { id: "kind", header: m.apps_col_application(), sortValue: (p) => p.kind, cell: (p) => kindText(m, p.kind) },
-    { id: "path", header: m.apps_col_path(), truncate: true, sortValue: (p) => p.executable?.display ?? null, cell: (p) => (p.executable ? <PathText path={p.executable.display} truncate /> : m.apps_not_located()) },
+    { id: "path", header: m.apps_col_path(), truncate: true, sortValue: (p) => p.executable ? pathText(p.executable) : null, cell: (p) => (p.executable ? <PathText path={pathText(p.executable)} truncate /> : m.apps_not_located()) },
     { id: "args", header: m.apps_col_arguments(), truncate: true, sortValue: (p) => argsText(p.args), cell: (p) => (p.args.length > 0 ? <PathText path={argsText(p.args)} truncate /> : "–") },
     { id: "corrections", header: m.apps_corrected_values(), sortValue: (p) => correctionsText(m, p), cell: (p) => correctionsText(m, p) },
   ]
@@ -131,7 +134,7 @@ function detectedColumns(m: Messages): Column<Detection>[] {
   return [
     { id: "name", header: m.apps_name(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (d) => d.app.name, cell: (d) => d.app.name },
     { id: "kind", header: m.apps_col_application(), sortValue: (d) => d.app.kind, cell: (d) => kindText(m, d.app.kind) },
-    { id: "path", header: m.apps_col_path(), truncate: true, sortValue: (d) => d.app.executable.display, cell: (d) => <PathText path={d.app.executable.display} truncate /> },
+    { id: "path", header: m.apps_col_path(), truncate: true, sortValue: (d) => pathText(d.app.executable), cell: (d) => <PathText path={pathText(d.app.executable)} truncate /> },
     { id: "profile", header: m.apps_col_profile(), sortValue: (d) => d.profile?.name ?? null, cell: (d) => d.profile?.name ?? "–" },
   ]
 }
@@ -163,7 +166,8 @@ export function ApplicationsPage() {
   const [editing, setEditing] = useState<Editing | null>(null)
   const edited = editing?.kind === "edit" ? profiles.data?.find((p) => p.id === editing.id) : undefined
   const rowActions = (p: Profile): MenuItem[] => [{ id: "edit-profile", label: m.settings_edit(), opensDialog: true, run: () => setEditing({ kind: "edit", id: p.id }) }]
-  const detectedActions = (d: Detection): MenuItem[] => (d.profile ? [] : [{ id: "add-detected", label: m.apps_add(), opensDialog: true, run: () => setEditing({ kind: "new", seed: d.app }) }])
+  // No Add until a list read has confirmed the application is not already a profile.
+  const detectedActions = (d: Detection): MenuItem[] => (d.profile || profiles.data === undefined ? [] : [{ id: "add-detected", label: m.apps_add(), opensDialog: true, run: () => setEditing({ kind: "new", seed: d.app }) }])
   return (
     <SettingsPage title={m.settings_applications()}>
       <ListRead query={profiles} title={m.apps_list_title()}>
@@ -215,7 +219,15 @@ function ProjectDefaultsSection() {
                 { value: "symlinks", label: m.domain_mode_symlink() },
                 { value: "copies", label: m.domain_mode_copy() },
               ]}
-              onChange={(viewMode) => runner.run({ id: "default-view-mode", label, run: () => settingsWrite(client, () => library.workflowSettingsSave({ ...record.settings, viewMode }, record.revision)) })}
+              onChange={(viewMode) =>
+                runner.run(
+                  // Reversible (063 FR-029): saved over the revision this page shows; the library keeps what it replaced for the Undo.
+                  undoable({ id: "default-view-mode", label }, () => settingsWrite(client, () => library.workflowSettingsSaveUndoable({ ...record.settings, viewMode }, record.revision)), {
+                    message: m.settings_view_mode_notice({ mode: viewMode === "symlinks" ? m.domain_mode_symlink() : m.domain_mode_copy() }),
+                    reread: () => invalidateSettingsReads(client),
+                  }),
+                )
+              }
             />
             {runner.feedback}
           </>
@@ -266,7 +278,7 @@ function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile:
     icon: FileSearch,
     run: async () => {
       const picked = await library.libraryPickFile()
-      if (picked.ok && picked.data) set({ executable: picked.data, ...(values.named ? {} : { name: executableName(picked.data.display) }) }, ["executable"])
+      if (picked.ok && picked.data) set({ executable: picked.data, ...(values.named ? {} : { name: executableName(picked.data) }) }, ["executable"])
       return picked
     },
   }
@@ -297,7 +309,7 @@ function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile:
       <TextField
         label={m.apps_col_path()}
         tip={m.apps_path_tip()}
-        value={values.executable?.display ?? ""}
+        value={values.executable ? pathText(values.executable) : ""}
         onChange={() => {}}
         placeholder={m.apps_not_located()}
         readOnly

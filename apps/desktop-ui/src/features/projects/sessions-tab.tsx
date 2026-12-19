@@ -44,6 +44,7 @@ import { inputsQuery, invalidateProjectReads, isLocked, missingInputs, type Proj
 import { GoalsDialog } from "./goals-dialog"
 import { type FrameChoice, HeldCaptures, overrides, type SetFrameChoices, trashedCaptureKeys } from "./held-captures"
 import { HeldStatusCell } from "./held-status-cell"
+import { usePendingSection } from "./pending-panel"
 import { SessionPicker } from "./session-picker"
 import type { PickerAdd } from "./session-picker"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
@@ -94,6 +95,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
     // One subject is unambiguous without the record.
     return header.subjects.length === 1 ? header.subjects[0]! : m.project_unknown_subject()
   }
+  const pendingSection = usePendingSection(header)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const writes = useWrites(header.id, desired?.revision ?? 0)
   const details = useQueries({ queries: members.map((s) => libraryQuery("librarySession", s.sessionId)) })
@@ -122,9 +124,9 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
   ) : (
     (progress.data?.warnings ?? []).map((w) => (
       <Notice
-        key={`${w.subjectId}/${w.rigId}/${w.channel ?? ""}`}
+        key={`${w.targetId}/${w.rigId}/${w.channel ?? ""}`}
         tone="warning"
-        title={m.project_warning_exposure_mismatch({ subject: subjectName(w.subjectId), rig: rigName(w.rigId), channel: w.channel ?? "–", lights: w.lightExposures.join(", "), darks: w.darkExposures.join(", ") })}
+        title={m.project_warning_exposure_mismatch({ subject: w.subjectId === null ? m.project_unknown_subject() : subjectName(w.subjectId), rig: rigName(w.rigId), channel: w.channel ?? "–", lights: w.lightExposures.join(", "), darks: w.darkExposures.join(", ") })}
       />
     ))
   )
@@ -134,6 +136,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
     goalsSection(ctx, progress.data?.goals ?? [], subjectName, progressNotes, Boolean(progress.error)),
     groupsSection(ctx, inputs),
     heldSection(ctx),
+    pendingSection,
     suggestionsSection(ctx, inputs.suggestions, subjectName),
     subjectsSection(ctx),
   ]
@@ -197,10 +200,10 @@ function useWrites(projectId: string, revision: number): Writes {
     adding,
     removeSessions: (sessions) => write(() => library.projectRemoveSessions(projectId, revision, sessions)),
     moveSessions: (sessions, groupId) => write(() => library.projectMoveSessions(projectId, revision, sessions, groupId)),
-    // Each row carries the admission basis and the Target the user saw; the library refuses one that moved since.
+    // Each row carries the admission basis, decision revision and Target the user saw; the library refuses the whole add when one moved since.
     addSessions: (rows) => {
       setAdding(true)
-      return write(() => library.projectAddSessions(projectId, revision, rows.map((s) => ({ sessionId: s.sessionId, expected: s.basis, targetId: s.targetId })), null)).finally(() => setAdding(false))
+      return write(() => library.projectAddSessions(projectId, revision, rows.map((s) => ({ sessionId: s.sessionId, expected: s.basis, decisionRevision: s.decisionRevision, targetId: s.targetId })), null)).finally(() => setAdding(false))
     },
     createGroup: (rigId, name, sessions) => write(() => library.projectCreateGroup(projectId, revision, rigId, name, sessions)),
     splitGroup: (groupId, sessions, name) => write(() => library.projectSplitGroup(projectId, revision, groupId, sessions, name)),
@@ -461,6 +464,7 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
       batchActions={batchActions}
       groups={{ key: (r) => r.member.groupId, label: (key, inGroup) => `${ctx.groupName(key)} · ${m.project_sessions_count({ count: inGroup.length })}` }}
       scroll="none"
+      rowCount={false}
       empty={m.project_no_sessions()}
     />
   )

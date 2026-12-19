@@ -27,7 +27,19 @@ async fn applied() -> (World, Session, Session, ProjectDesired) {
     let mut adds = Vec::new();
     for id in [ha.id, oiii.id] {
         let target_id = world.library.catalog().session_current_target(id).await.unwrap().unwrap();
-        adds.push(SessionToAdd { session_id: id, expected: None, target_id });
+        adds.push(SessionToAdd {
+            session_id: id,
+            expected: None,
+            decision_revision: world
+                .catalog()
+                .session(id)
+                .await
+                .unwrap()
+                .summary
+                .session
+                .decision_revision,
+            target_id,
+        });
     }
     world.library.add_project_sessions(world.project, revision, &adds, None).await.unwrap();
     world.apply().await;
@@ -111,6 +123,14 @@ async fn a_session_added_since_the_view_goes() {
     let adds = [SessionToAdd {
         session_id: oiii.id,
         expected: None,
+        decision_revision: world
+            .catalog()
+            .session(oiii.id)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: world.library.catalog().session_current_target(oiii.id).await.unwrap().unwrap(),
     }];
     world.library.add_project_sessions(world.project, applied.revision, &adds, None).await.unwrap();
@@ -157,7 +177,7 @@ async fn a_removed_group_comes_back_alone() {
         .unwrap();
     let change = find(&world, |change| matches!(change, PendingChange::GroupRemoved { .. })).await;
     let after = discard_ok(&world, &change).await;
-    assert_eq!(after.groups, applied.groups);
+    assert_eq!(after.groups, emptied(&applied.groups));
     assert!(after.sessions.is_empty(), "the sessions' removals stay pending");
 }
 
@@ -233,6 +253,14 @@ async fn restored_a_and_added_to_b() -> (World, Uuid, Session, ProjectDesired) {
     let adds = [SessionToAdd {
         session_id: oiii.id,
         expected: None,
+        decision_revision: world
+            .catalog()
+            .session(oiii.id)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: world.library.catalog().session_current_target(oiii.id).await.unwrap().unwrap(),
     }];
     world
@@ -241,6 +269,12 @@ async fn restored_a_and_added_to_b() -> (World, Uuid, Session, ProjectDesired) {
         .await
         .unwrap();
     (world, a, oiii, applied)
+}
+
+/// The groups as a restored group reads: the sessions it held are removed,
+/// so it holds no subject (its subjects read from its members).
+fn emptied(groups: &[ProjectGroup]) -> Vec<ProjectGroup> {
+    groups.iter().map(|group| ProjectGroup { subject_ids: Vec::new(), ..group.clone() }).collect()
 }
 
 fn is_added(change: &PendingChange, session: Uuid) -> bool {
@@ -255,7 +289,7 @@ async fn discarding_an_addition_keeps_a_group_restored_before_it() {
     let before = pending(&world).await;
     let added = find(&world, |change| is_added(change, oiii.id)).await;
     let after = discard_ok(&world, &added).await;
-    assert_eq!(after.groups.iter().find(|held| held.id == a), Some(&applied.groups[0]));
+    assert_eq!(after.groups.iter().find(|held| held.id == a), Some(&emptied(&applied.groups)[0]));
     let left: Vec<_> = before.into_iter().filter(|change| change != &added).collect();
     assert_eq!(pending(&world).await, left, "only the addition went");
 }
@@ -267,7 +301,7 @@ async fn discarding_an_addition_then_a_group_removal_restores_the_group() {
     discard_ok(&world, &added).await;
     let removed = find(&world, |change| matches!(change, PendingChange::GroupRemoved { .. })).await;
     let after = discard_ok(&world, &removed).await;
-    assert_eq!(after.groups.iter().find(|held| held.id == a), Some(&applied.groups[0]));
+    assert_eq!(after.groups.iter().find(|held| held.id == a), Some(&emptied(&applied.groups)[0]));
     assert!(after.sessions.is_empty(), "the session's removal stays pending");
 }
 

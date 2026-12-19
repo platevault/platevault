@@ -185,6 +185,7 @@ async fn an_upgrade_from_version_36_keeps_every_row_and_value() {
          ALTER TABLE corrections DROP COLUMN confidence; \
          ALTER TABLE corrections DROP COLUMN source; \
          ALTER TABLE adoption_reviews DROP COLUMN spent_at; \
+         ALTER TABLE import_operations DROP COLUMN started_margins; \
          UPDATE catalog_meta SET value = 36 WHERE key = 'schema_version'",
     )
     .execute(&mut conn)
@@ -213,7 +214,7 @@ async fn an_upgrade_from_version_36_keeps_every_row_and_value() {
     };
     assert_eq!(version(&after), [format!("'schema_version'|{SCHEMA_VERSION}")]);
     let mut expected = before;
-    // The version 41 step drops the per-night tables the rollback restored.
+    // The version 42 step drops the per-night tables the rollback restored.
     expected.remove("night_plans");
     expected.remove("night_plan_targets");
     for rows in [&mut expected, &mut after] {

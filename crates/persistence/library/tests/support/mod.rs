@@ -21,6 +21,26 @@ use platevault_model::{
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+/// A seeded xorshift64 generator for the paging property tests: no dependency,
+/// and a failing seed replays.
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn next(&mut self) -> u64 {
+        let mut x = self.0.max(1);
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    /// A value in `0..n`; `n` must be above 0.
+    pub fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.next() % u64::try_from(n).unwrap()).unwrap()
+    }
+}
+
 pub fn volume() -> VolumeIdentity {
     VolumeIdentity {
         filesystem: "apfs".into(),
@@ -272,6 +292,44 @@ pub async fn scan(
     files: &[&str],
 ) -> ScanOperation {
     scan_with(catalog, fx, location, files, Vec::new(), ScanState::Completed).await
+}
+
+/// A content-verifying scan: frames holding a bound digest are hashed by it.
+pub async fn scan_hashed(
+    catalog: &Catalog,
+    fx: &Fixture,
+    location: &Location,
+    files: &[&str],
+) -> ScanOperation {
+    let operation = catalog.begin_content_verify_scan(location.id, None).await.unwrap();
+    let files: Vec<ScanFile> = files.iter().map(|relative| fx.scan_file(relative)).collect();
+    let root = DiskProbe.root_identity(location).unwrap();
+    let progress = ScanProgress {
+        discovered: files.len() as u64,
+        metadata_read: files.len() as u64,
+        ..ScanProgress::default()
+    };
+    let batch = ScanBatch { files: files.clone(), issues: Vec::new(), progress: progress.clone() };
+    catalog.apply_scan_batch(operation.id, &root, &batch, group).await.unwrap();
+    let observation = ScanObservation {
+        location_id: location.id,
+        root_identity: root,
+        incomplete_scopes: Vec::new(),
+        files,
+        issues: Vec::new(),
+        complete_scopes: vec![root_scope()],
+        progress,
+        state: ScanState::Completed,
+    };
+    catalog
+        .finish_scan(
+            operation.id,
+            &observation,
+            |location| DiskProbe.root_identity(location),
+            group,
+        )
+        .await
+        .unwrap()
 }
 
 pub fn by_name<'a>(assets: &'a [Asset], name: &str) -> &'a Asset {

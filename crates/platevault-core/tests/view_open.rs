@@ -67,6 +67,7 @@ fn read_only() -> CapabilityEvidence {
             capability: Capability::Input,
             evidence: "opens View/ read-only".into(),
         }],
+        ..CapabilityEvidence::default()
     }
 }
 
@@ -87,7 +88,11 @@ fn missing_program() -> std::path::PathBuf {
 
 /// The world with a profile chosen for its Project and its View applied.
 async fn opened(mode: ViewMode, program: Option<&Path>) -> (World, Profile) {
-    let world = world(mode).await;
+    opened_in(world(mode).await, program).await
+}
+
+/// [`opened`] over a world the caller built.
+async fn opened_in(world: World, program: Option<&Path>) -> (World, Profile) {
     let profile = world.catalog().create_profile(&profile_input("Siril", program)).await.unwrap();
     world
         .sql(
@@ -131,10 +136,59 @@ async fn a_ready_view_opens_in_the_chosen_application() {
     let seen = launcher.launches.lock().unwrap();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].profile_id, profile.id);
-    assert_eq!(seen[0].executable, program);
+    assert_eq!(seen[0].executable.as_path(), program);
     assert_eq!(seen[0].view, world.view());
     let view = world.view().to_string_lossy().into_owned();
     assert_eq!(seen[0].args, ["--dir", view.as_str(), "two words"]);
+}
+
+/// A View under a processing folder whose name isn't valid text opens: each
+/// `{view}` (whole argument or embedded) carries the exact native path.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_view_path_that_is_not_text_opens_with_the_exact_native_path() {
+    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+
+    let bin = tempfile::tempdir().unwrap();
+    let program = executable(bin.path());
+    let processing = Path::new("Work").join(std::ffi::OsStr::from_bytes(b"Processing-\xff"));
+    let world =
+        apply_support::world_in(ViewMode::Symlinks, Path::new("Astro-T7/Calibration"), &processing)
+            .await;
+    let (world, profile) = opened_in(world, Some(&program)).await;
+    world
+        .catalog()
+        .update_profile(
+            profile.id,
+            profile.revision,
+            &ProfileInput {
+                args: vec!["--dir".into(), "{view}".into(), "--in={view}/x".into(), "--on".into()],
+                ..profile_input("Siril", Some(&program))
+            },
+        )
+        .await
+        .unwrap();
+    let launcher = Recorder::default();
+
+    world.library.open_view(world.project, &launcher).await.unwrap();
+
+    let view = world.view();
+    assert!(view.to_str().is_none(), "the fixture is not UTF-8");
+    let seen = launcher.launches.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].view, view);
+    let mut embedded = b"--in=".to_vec();
+    embedded.extend_from_slice(view.as_os_str().as_bytes());
+    embedded.extend_from_slice(b"/x");
+    assert_eq!(
+        seen[0].args,
+        [
+            std::ffi::OsString::from("--dir"),
+            view.clone().into_os_string(),
+            std::ffi::OsString::from_vec(embedded),
+            std::ffi::OsString::from("--on"),
+        ]
+    );
 }
 
 /// PREP-AC-15: an original overwritten in place with its size and time kept
@@ -359,6 +413,7 @@ async fn lose_read_only_evidence(world: &World, profile: &Profile) {
         capability_evidence: CapabilityEvidence {
             input_behavior: InputBehavior::WriteProne,
             proofs: Vec::new(),
+            ..CapabilityEvidence::default()
         },
         ..profile_input(
             &profile.name,
@@ -368,26 +423,23 @@ async fn lose_read_only_evidence(world: &World, profile: &Profile) {
     world.catalog().update_profile(profile.id, profile.revision, &input).await.unwrap();
 }
 
-/// A profile changed after Apply to one not evidenced read-only can't open a
-/// Symlinks View, whose links still read the originals; a Copies View holds
-/// no link to them and still opens.
+/// Owner ruling 2026-12-18 (PREP-AC-11): the application the user chose opens
+/// the View, linked or copied, whatever its recorded input behaviour, even
+/// after the profile loses its read-only evidence.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_profile_changed_to_write_prone_after_apply_refuses_a_linked_view() {
+async fn a_profile_changed_to_write_prone_after_apply_still_opens_the_view() {
     let bin = tempfile::tempdir().unwrap();
-    let (world, profile) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
     let launcher = Recorder::default();
-    lose_read_only_evidence(&world, &profile).await;
+    for mode in [ViewMode::Symlinks, ViewMode::Copies] {
+        let (world, profile) = opened(mode, Some(&executable(bin.path()))).await;
+        lose_read_only_evidence(&world, &profile).await;
+        let before = launcher.count();
 
-    let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
+        world.library.open_view(world.project, &launcher).await.unwrap();
 
-    assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
-    assert_eq!(launcher.count(), 0, "nothing launched");
-
-    let (copies, profile) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
-    lose_read_only_evidence(&copies, &profile).await;
-    copies.library.open_view(copies.project, &launcher).await.unwrap();
-    assert_eq!(launcher.count(), 1);
+        assert_eq!(launcher.count(), before + 1, "{mode:?}");
+    }
 }
 
 /// PREP-FR-10: a link whose identity is intact but that no longer reads the
@@ -470,58 +522,6 @@ async fn a_relative_executable_is_refused_at_save_and_never_launched() {
 
 // ── PR 1975 round 2: what the application is handed ─────────────────────────
 
-/// A link in the View that the manifest doesn't list, to an original.
-#[cfg(unix)]
-fn add_extra_link(world: &World) -> PathBuf {
-    let link = world.view().join("extra-link.fits");
-    std::os::unix::fs::symlink(original(world), &link).unwrap();
-    link
-}
-
-/// The application is handed the whole `View/`, not the manifest's entries:
-/// a write-prone one must not receive an extra link to an original, in any
-/// View mode. Zero launches with it; one for a clean View; a plain extra
-/// file is no link and doesn't stop Open.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_write_prone_application_is_not_handed_an_extra_link_to_an_original() {
-    let bin = tempfile::tempdir().unwrap();
-    let launcher = Recorder::default();
-    for mode in [ViewMode::Copies, ViewMode::Symlinks] {
-        let (world, profile) = opened(mode, Some(&executable(bin.path()))).await;
-        lose_read_only_evidence(&world, &profile).await;
-        if mode == ViewMode::Copies {
-            // A clean Copies View opens; an ordinary extra file changes nothing.
-            fs::write(world.view().join("notes.txt"), b"mine").unwrap();
-            world.library.open_view(world.project, &launcher).await.unwrap();
-            assert_eq!(launcher.count(), 1, "clean Copies View, plain extra file");
-        }
-        let before = launcher.count();
-        let link = add_extra_link(&world);
-
-        let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
-
-        assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{mode:?}: {refused:?}");
-        assert_eq!(launcher.count(), before, "{mode:?}: nothing launched");
-        fs::remove_file(link).unwrap();
-    }
-}
-
-/// A read-only-evidenced application may be handed an extra link: it never
-/// writes through it.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_read_only_application_opens_a_view_with_an_extra_link() {
-    let bin = tempfile::tempdir().unwrap();
-    let (world, _) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
-    let launcher = Recorder::default();
-    add_extra_link(&world);
-
-    world.library.open_view(world.project, &launcher).await.unwrap();
-
-    assert_eq!(launcher.count(), 1);
-}
-
 /// The input proof qualifies one launch configuration: a different
 /// executable or different arguments keep no proof from the old one, unless
 /// the same update brings its own evidence; an unchanged launch keeps it.
@@ -547,9 +547,8 @@ async fn a_changed_launch_configuration_drops_the_old_input_proof() {
         .await
         .unwrap();
     assert!(!other_program.capability_evidence.inputs_read_only(), "{other_program:?}");
-    let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
-    assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
-    assert_eq!(launcher.count(), 0);
+    world.library.open_view(world.project, &launcher).await.unwrap();
+    assert_eq!(launcher.count(), 1, "the chosen application opens the View whatever its evidence");
 
     // Evidence given with the change is the user's new claim for it.
     let fresh = ProfileInput {
@@ -559,6 +558,7 @@ async fn a_changed_launch_configuration_drops_the_old_input_proof() {
                 capability: Capability::Input,
                 evidence: "observed again with the new program".into(),
             }],
+            ..CapabilityEvidence::default()
         },
         ..profile_input("Siril", Some(&other))
     };
@@ -732,30 +732,6 @@ async fn an_executable_only_another_user_may_run_is_not_ready() {
     );
 }
 
-/// The application is handed the whole `View/`: a hard link to an original
-/// looks like an ordinary file but writes through to it. A write-prone
-/// application is refused it; an independent copy is an ordinary extra file.
-/// On Windows the link count is read from the file's own handle (NTFS).
-#[cfg(any(unix, windows))]
-#[tokio::test]
-async fn a_write_prone_application_is_not_handed_a_hard_link_to_an_original() {
-    let bin = tempfile::tempdir().unwrap();
-    let launcher = Recorder::default();
-    let (world, profile) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
-    lose_read_only_evidence(&world, &profile).await;
-    fs::copy(original(&world), world.view().join("independent.fits")).unwrap();
-    world.library.open_view(world.project, &launcher).await.unwrap();
-    assert_eq!(launcher.count(), 1, "an independent copy is an ordinary extra file");
-
-    let hard = world.view().join("hard.fits");
-    fs::hard_link(original(&world), &hard).unwrap();
-    let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
-
-    assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
-    assert!(refused.to_string().contains("hard link"), "{refused}");
-    assert_eq!(launcher.count(), 1, "nothing launched with the hard link");
-}
-
 /// A `View` that is a link to the installed folder, or another folder put at
 /// its name, is not the installed folder, whatever the application's
 /// evidence: a read-only application is refused it too.
@@ -820,32 +796,6 @@ async fn a_volume_only_match_does_not_prove_the_installed_view() {
     assert_eq!(launcher.count(), 0);
 }
 
-/// A folder inside the View that can't be read is not shown safe for a
-/// write-prone application, but nothing says to remove it: it may hold no
-/// link at all.
-#[cfg(unix)]
-#[tokio::test]
-async fn an_unreadable_folder_in_the_view_is_refused_without_advice_to_remove_it() {
-    use std::os::unix::fs::PermissionsExt as _;
-    if rustix::process::geteuid().is_root() {
-        return; // root reads any folder
-    }
-    let bin = tempfile::tempdir().unwrap();
-    let (world, profile) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
-    lose_read_only_evidence(&world, &profile).await;
-    let launcher = Recorder::default();
-    let locked = world.view().join("locked");
-    fs::create_dir(&locked).unwrap();
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-
-    let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
-
-    assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
-    assert!(!refused.to_string().contains("remove"), "{refused}");
-    assert_eq!(launcher.count(), 0);
-}
-
 /// The input proof qualifies the launch it was observed on: changing the
 /// launch while only other evidence changes keeps no Input proof, and an
 /// unrelated proof edit or a reordered list on the same launch keeps it.
@@ -860,7 +810,11 @@ async fn a_changed_launch_with_other_evidence_edits_does_not_renew_the_input_pro
     let input = read_only().proofs[0].clone();
     let with = |proofs: Vec<CapabilityProof>, args: &[&str]| ProfileInput {
         args: args.iter().map(|a| (*a).to_owned()).collect(),
-        capability_evidence: CapabilityEvidence { input_behavior: InputBehavior::ReadOnly, proofs },
+        capability_evidence: CapabilityEvidence {
+            input_behavior: InputBehavior::ReadOnly,
+            proofs,
+            ..CapabilityEvidence::default()
+        },
         ..profile_input("Siril", Some(&program))
     };
 
@@ -916,7 +870,11 @@ async fn removing_or_relabelling_input_proofs_does_not_renew_them_for_a_new_laun
     let with =
         |behavior: InputBehavior, proofs: Vec<CapabilityProof>, args: &[&str]| ProfileInput {
             args: args.iter().map(|a| (*a).to_owned()).collect(),
-            capability_evidence: CapabilityEvidence { input_behavior: behavior, proofs },
+            capability_evidence: CapabilityEvidence {
+                input_behavior: behavior,
+                proofs,
+                ..CapabilityEvidence::default()
+            },
             ..profile_input("Siril", Some(&program))
         };
     let launch = ["--dir", "{view}", "two words"];

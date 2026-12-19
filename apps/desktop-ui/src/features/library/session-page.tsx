@@ -7,16 +7,17 @@
  * stands (Target, rig, review) as the library's admission reads it, the
  * session's darks, flats and bias pins
  * with the evidence each was matched on (session-calibration.tsx),
- * its frames and their effective values. The Session ▾ menu offers Correct
- * metadata… (correct-metadata.tsx) and Add to Project…. A session a
- * regroup replaced reads so, with links to its successors: it takes no
+ * its frames and their effective values. The Session ▾ menu offers Edit…,
+ * Correct metadata… (correct-metadata.tsx), Add to Project…, Create Project…
+ * (the New Project sheet prefilled with the session's confirmed Target and
+ * rig; the session is not added) and Reveal (selects the first frame). A session a * regroup replaced reads so, with links to its successors: it takes no
  * write, since every write names the revision it read.
  */
 import { useParams, useSearch } from "@tanstack/react-router"
 import { useQuery } from "@tanstack/react-query"
 import { Layers, ListChecks, PencilLine } from "lucide-react"
 import { type ReactNode, useState } from "react"
-import { type Asset_Serialize, failureOf, type LibrarySession_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
+import { type ApplicableQuality, type Asset_Serialize, failureOf, library, type LibrarySession_Serialize, type SessionAdmission_Serialize, type SessionMember } from "@/api/ipc"
 import type { SessionIntakeProps } from "@/app/shell-contract"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -28,18 +29,21 @@ import { useFollowLink, CurrentLink } from "@/components/app/links"
 import { StatusBadge } from "@/components/app/status"
 import { ReadinessBadge } from "@/components/domain/readiness-badge"
 import { DetailPage } from "@/components/templates/detail-page"
-import { fileName, formatCount, formatDateTime, formatExposure } from "@/lib/format"
+import { formatCount, formatDateTime, formatExposure } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog } from "./add-to-project"
+import { createProjectLink } from "./create-project"
 import { CorrectMetadataDialog } from "./correct-metadata"
 import { EditSessionDialog } from "./edit-session"
 import { readError } from "./parts"
-import { admissionQuery, holdingProjectsQuery, rigQuery, sessionQuery } from "./queries"
+import { admissionQuery, holdingProjectsQuery, locationsQuery, rigQuery, sessionQuery } from "./queries"
+import { sessionRevealTarget } from "./session-folders"
 import { INTAKE_STEPS, type IntakeStep, SessionIntake, confirmedTarget, expectedSession } from "./session-intake"
 import { SessionCalibration } from "./session-calibration"
 import { sessionFacts } from "./session-facts"
 import { admissionReadiness } from "./words"
 import { sessionLabel } from "@/components/domain/session-label"
+import { nameText, pathText } from "@/lib/path-text"
 
 function stepOf(value: string | undefined): IntakeStep | null {
   return INTAKE_STEPS.find((step) => step === value) ?? null
@@ -99,15 +103,23 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
   const rig = useQuery({ ...rigQuery(intake.rigId ?? ""), enabled: intake.rigId !== null })
   const target = confirmedTarget(session)
   const holding = useQuery(holdingProjectsQuery(summary.session.id)).data ?? []
+  const locations = useQuery({ ...locationsQuery(), enabled: summary.availability !== "trashed" }).data
   const trashed = summary.availability === "trashed"
   const superseded = admission.intake.superseded || summary.successors.length > 0
   const readiness = admissionReadiness(admission)
+  // J04 S6: one Reveal selects the first frame's file (its root when that frame is missing); a Trashed session's frames sit in the OS Trash, and a root known offline or in identity conflict is no source.
+  const revealTarget = trashed ? null : sessionRevealTarget(assets, (locations ?? []).map((state) => state.location))
+  const revealItems: MenuItem[] = revealTarget ? [{ id: "reveal", label: m.session_reveal(), run: () => library.libraryReveal(revealTarget) }] : []
   const intakeLink = (step: IntakeStep) => ({ to: "/sessions/$sessionId", params: { sessionId: summary.session.id }, search: { step } })
   const review: Action = { id: "review", label: m.session_review_frames(), icon: ListChecks, kind: readiness === "needs_review" ? "primary" : "standard", run: () => follow(intakeLink("review")) }
-  const menu: MenuItem[] = superseded || trashed ? [] : [
-    { id: "edit", label: m.session_edit(), icon: PencilLine, opensDialog: true, run: () => setEditing(true) },
-    { id: "correct", label: m.session_correct_metadata(), icon: PencilLine, opensDialog: true, run: () => setCorrecting(true) },
-    { id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setAdding(true) },
+  const menu: MenuItem[] = [
+    ...(superseded || trashed ? [] : [
+      { id: "edit", label: m.session_edit(), icon: PencilLine, opensDialog: true, run: () => setEditing(true) },
+      { id: "correct", label: m.session_correct_metadata(), icon: PencilLine, opensDialog: true, run: () => setCorrecting(true) },
+      { id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setAdding(true) },
+      { id: "create-project", label: m.newproject_create(), hint: m.session_create_project_hint(), opensDialog: true, run: () => follow(createProjectLink(target, intake.rigId)) },
+    ]),
+    ...revealItems,
   ]
   // LIB-FR-07/09: an unreadable folder keeps its last-observed values; say so rather than let them pass as verified.
   // A Trashed session is history too (064 inventory rule): never "readable now". The row labels folder access only; quality decisions stay history until reconfirmed (LIB-FR-09).
@@ -161,7 +173,7 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
           },
           { id: "notes", title: m.newproject_notes(), content: summary.session.notes ?? "–" },
           { id: "calibration", title: m.nav_calibration(), flush: true, content: <SessionCalibration session={session} admission={admission} label={label} /> },
-          { id: "frames", title: m.sessions_column_frames(), count: assets.length, flush: true, content: <FramesTable assets={assets} /> },
+          { id: "frames", title: m.sessions_column_frames(), count: assets.length, flush: true, content: <FramesTable assets={assets} members={session.detail.members} /> },
         ]}
       />
       {editing ? <EditSessionDialog session={session} onClose={() => setEditing(false)} /> : null}
@@ -173,13 +185,40 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
 
 const QUALITY: Record<Asset_Serialize["quality"], "unreviewed" | "usable" | "unusable"> = { unreviewed: "unreviewed", usable: "usable", unusable: "unusable" }
 
-function FramesTable({ assets }: { assets: Asset_Serialize[] }) {
+type FrameQuality = { value: "unreviewed" | "usable" | "unusable" | "changed-content" | "verification-pending"; previous: Asset_Serialize["quality"] | null }
+
+/** The frame's applicable quality from its own copy (Asset::applicable_quality): a decision whose bytes changed or whose rehash is unfinished reads so, with the decision it held. */
+function frameQuality(asset: Asset_Serialize, applicable: ApplicableQuality | undefined): FrameQuality {
+  if (typeof applicable === "object" && applicable !== null) {
+    if (applicable.changed_content) return { value: "changed-content", previous: applicable.changed_content.previous }
+    if (applicable.verification_pending) return { value: "verification-pending", previous: applicable.verification_pending.previous }
+  }
+  return { value: QUALITY[asset.quality], previous: null }
+}
+
+function FramesTable({ assets, members }: { assets: Asset_Serialize[]; members: SessionMember[] }) {
   const m = useMessages()
+  const applicable = new Map<string, ApplicableQuality>()
+  for (const member of members) for (const [id, quality] of Object.entries(member.copyQualities)) applicable.set(id, quality)
+  const qualityWord = (q: Asset_Serialize["quality"]) => (q === "usable" ? m.status_usable() : q === "unusable" ? m.status_unusable() : m.status_unreviewed())
+  const frameWord = (v: FrameQuality["value"]) => (v === "changed-content" ? m.status_changed_content() : v === "verification-pending" ? m.status_verification_pending() : qualityWord(v))
   const columns: Column<Asset_Serialize>[] = [
-    { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (a) => a.relativePath.display, cell: (a) => fileName(a.relativePath.display) },
+    { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (a) => pathText(a.relativePath), cell: (a) => nameText(a.relativePath) },
     { id: "filter", header: m.run_field_filter(), sortValue: (a) => a.effective.filter, cell: (a) => a.effective.filter ?? "–" },
     { id: "exposure", header: m.session_column_exposure(), align: "right", sortValue: (a) => a.effective.exposureSeconds, cell: (a) => (a.effective.exposureSeconds !== null ? formatExposure(a.effective.exposureSeconds) : "–") },
-    { id: "quality", header: m.session_column_quality(), sortValue: (a) => a.quality, cell: (a) => <StatusBadge kind="quality" value={QUALITY[a.quality]} /> },
+    {
+      id: "quality",
+      header: m.session_column_quality(),
+      sortValue: (a) => frameQuality(a, applicable.get(a.id)).value,
+      cell: (a) => {
+        const q = frameQuality(a, applicable.get(a.id))
+        // LIB-FR-09: a frame that is not readable now shows its decision as last observed.
+        const label = a.availability === "available" ? undefined : m.session_quality_last_observed({ quality: frameWord(q.value) })
+        return <StatusBadge kind="quality" value={q.value} label={label} tip={q.previous ? m.session_quality_was({ quality: qualityWord(q.previous) }) : undefined} />
+      },
+    },
+    { id: "last-observed", header: m.sessions_trashed_observed(), sortValue: (a) => a.lastObservedAt, cell: (a) => (a.lastObservedAt ? formatDateTime(a.lastObservedAt) : "–") },
+    { id: "last-verified", header: m.session_column_last_verified(), sortValue: (a) => a.lastVerifiedAt ?? null, cell: (a) => (a.lastVerifiedAt ? formatDateTime(a.lastVerifiedAt) : "–") },
     {
       id: "availability",
       header: m.session_column_availability(),

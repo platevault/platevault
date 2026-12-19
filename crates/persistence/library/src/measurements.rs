@@ -26,7 +26,8 @@ use uuid::Uuid;
 
 use super::{
     conflict, fingerprint_matches, from_json, from_text, json_ids, load_asset, load_assets,
-    load_location, now, parse_uuid, revision, to_json, to_text, Catalog, Result, MAX_PAGE,
+    load_location, now, parse_uuid, require_unchanged_contained, revision, to_json, to_text,
+    Catalog, Result, SourceRoot, MAX_PAGE,
 };
 
 /// The stable codes of issues the catalog records itself.
@@ -43,9 +44,57 @@ const IMPORTED_LABEL: &str = "SubframeSelector";
 pub struct FrameRecordBasis {
     pub asset: Asset,
     pub record: Option<MeasurementRecord>,
+    /// The asset's durable content identity the validity was derived from.
+    pub identity: ContentIdentity,
     pub validity: RecordValidity,
     /// A Running run holds the asset unsettled in its queue.
     pub queued: bool,
+}
+
+/// An asset's durable content identity (`asset_identity`, PIX-FR-01): the
+/// digest of its current bytes when known, the epoch every invalidation bumps,
+/// and whether a hash of the current bytes is owed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContentIdentity {
+    pub epoch: i64,
+    pub current_digest: Option<String>,
+    pub pending: bool,
+}
+
+/// A `measurement_records.record`: the asset's latest record for the method
+/// name, and the latest earlier record for each other content digest, newest
+/// first (PIX-FR-01). A record of the latest's digest is not kept twice, so
+/// restoring earlier bytes reads their record again. The latest is flattened,
+/// so a row stored before `earlier` existed reads with none.
+#[derive(Serialize, Deserialize)]
+struct StoredRecord {
+    #[serde(flatten)]
+    latest: MeasurementRecord,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<MeasurementRecord>,
+}
+
+impl StoredRecord {
+    /// Every record, newest first.
+    fn all(self) -> impl Iterator<Item = MeasurementRecord> {
+        std::iter::once(self.latest).chain(self.earlier)
+    }
+
+    /// The earlier record of the current digest when the latest is of other
+    /// bytes, else the latest. Only the durable identity picks history: equal
+    /// size and mtime are no proof of equal bytes.
+    fn for_digest(self, current: Option<&str>) -> MeasurementRecord {
+        let Some(sha256) = current else {
+            return self.latest;
+        };
+        if self.latest.basis.sha256() == Some(sha256) {
+            return self.latest;
+        }
+        self.earlier
+            .into_iter()
+            .find(|record| record.basis.sha256() == Some(sha256))
+            .unwrap_or(self.latest)
+    }
 }
 
 /// A parsed and matched import, stored as a durable `reviewed` proposal.
@@ -117,7 +166,8 @@ impl Catalog {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         let loaded = load_assets(&mut snapshot, &ids).await?;
-        let mut records = latest_records(&mut snapshot, &ids, &method.name).await?;
+        let mut identities = identities(&mut snapshot, &ids).await?;
+        let mut records = current_records(&mut snapshot, &ids, &identities, &method.name).await?;
         let queued = queued_assets(&mut snapshot, &ids).await?;
         snapshot.rollback().await?;
         drop(conn);
@@ -130,8 +180,15 @@ impl Catalog {
                     LibraryError::InvalidInput(format!("asset {id} is listed twice"))
                 })?;
                 let record = records.remove(id);
-                let validity = validity(&asset, record.as_ref(), method);
-                Ok(FrameRecordBasis { queued: queued.contains(id), asset, record, validity })
+                let identity = identities.remove(id).unwrap_or_default();
+                let validity = validity(&asset, &identity, record.as_ref(), method);
+                Ok(FrameRecordBasis {
+                    queued: queued.contains(id),
+                    asset,
+                    record,
+                    identity,
+                    validity,
+                })
             })
             .collect()
     }
@@ -220,9 +277,11 @@ impl Catalog {
     }
 
     /// Settle one queued frame with its record, replacing the asset's previous
-    /// record for the method name. When the asset is Retired or its current
-    /// fingerprint no longer matches the record's basis, no record is stored
-    /// and an issue is recorded instead. Counters and revision move with it.
+    /// record for the method name. Binds no content identity: the record reads
+    /// Valid only once a hasher binds its digest ([`Self::record_measurement_read`]
+    /// or a verification). When the asset is Retired or the catalog observed
+    /// other file stats since the read, no record is stored and an issue is
+    /// recorded instead. Counters and revision move with it.
     ///
     /// # Errors
     /// `Conflict` when the run is not Running or the frame is already settled;
@@ -232,6 +291,33 @@ impl Catalog {
         &self,
         run: Uuid,
         record: &MeasurementRecord,
+    ) -> Result<MeasurementRun> {
+        self.settle_record(run, record, None).await
+    }
+
+    /// [`Self::record_measurement`] for a measuring read that began at identity
+    /// epoch `read_epoch` ([`Self::content_identity`], read before the read).
+    /// Its digest, hashed from the bytes it decoded, binds as the asset's
+    /// current digest only while the epoch is still `read_epoch`: a later
+    /// invalidation always wins. A file that no longer matches its observation
+    /// at commit invalidates the identity instead.
+    ///
+    /// # Errors
+    /// As [`Self::record_measurement`].
+    pub async fn record_measurement_read(
+        &self,
+        run: Uuid,
+        record: &MeasurementRecord,
+        read_epoch: i64,
+    ) -> Result<MeasurementRun> {
+        self.settle_record(run, record, Some(read_epoch)).await
+    }
+
+    async fn settle_record(
+        &self,
+        run: Uuid,
+        record: &MeasurementRecord,
+        read_epoch: Option<i64>,
     ) -> Result<MeasurementRun> {
         if record.run_id != run {
             return Err(LibraryError::InvalidInput(format!(
@@ -255,9 +341,14 @@ impl Catalog {
             let asset = load_asset(conn, record.asset_id).await?;
             if asset.availability == Availability::Retired {
                 add_issue(conn, run, &issue(asset.id, RETIRED_ISSUE)).await?;
-            } else if fingerprint_matches(&asset.fingerprint, &record.basis.fingerprint) {
+            } else if same_observation(&asset.fingerprint, &record.basis.fingerprint) {
                 store_record(conn, record).await?;
+                if let Some(read_epoch) = read_epoch {
+                    bind_measured(conn, &asset, record, read_epoch).await?;
+                }
             } else {
+                // The catalog observed the file again since the read; its
+                // newer observation stands.
                 add_issue(conn, run, &issue(asset.id, CHANGED_ISSUE)).await?;
             }
             settle(conn, run, record.asset_id).await?;
@@ -348,16 +439,29 @@ impl Catalog {
         read_runs(&mut conn, offset, limit, || async {}).await
     }
 
+    /// A latest or earlier record by id.
+    ///
     /// # Errors
     /// `NotFound` for an unknown or replaced record.
     pub async fn measurement(&self, id: Uuid) -> Result<MeasurementRecord> {
         let mut conn = self.reader().await?;
-        let record: Option<String> =
+        let mut stored: Option<String> =
             sqlx::query_scalar("SELECT record FROM measurement_records WHERE id = ?1")
                 .bind(id.to_string())
                 .fetch_optional(&mut *conn)
                 .await?;
-        from_json(&record.ok_or_else(|| LibraryError::NotFound(format!("measurement {id}")))?)
+        if stored.is_none() {
+            stored = sqlx::query_scalar(
+                "SELECT record FROM measurement_records WHERE EXISTS (SELECT 1 FROM \
+                 json_each(record, '$.earlier') WHERE json_extract(value, '$.id') = ?1)",
+            )
+            .bind(id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
+        }
+        let not_found = || LibraryError::NotFound(format!("measurement {id}"));
+        let stored: StoredRecord = from_json(&stored.ok_or_else(not_found)?)?;
+        stored.all().find(|record| record.id == id).ok_or_else(not_found)
     }
 }
 
@@ -375,21 +479,299 @@ pub async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
+/// The one validity rule, derived on read from the asset's durable content
+/// identity and never stored (PIX-FR-01):
+/// - `Absent`: no record;
+/// - `Stale`: Retired, another method, or a known current digest that is not
+///   the record's, or no digest and no hash owed;
+/// - `Verifying`: no digest and a hash owed (`identity.pending`), or the
+///   record's digest while a scan owes a rehash (`verification_pending`);
+/// - `Valid`: the current digest is the record's and no rehash is owed.
+///
+/// Equal size and mtime are never proof of equal bytes.
+#[must_use]
 pub fn validity(
     asset: &Asset,
+    identity: &ContentIdentity,
     record: Option<&MeasurementRecord>,
     method: &MeasurementMethod,
 ) -> RecordValidity {
-    match record {
-        None => RecordValidity::Absent,
-        Some(record)
-            if asset.availability != Availability::Retired
-                && record.method == *method
-                && fingerprint_matches(&asset.fingerprint, &record.basis.fingerprint) =>
-        {
-            RecordValidity::Valid
+    let Some(record) = record else {
+        return RecordValidity::Absent;
+    };
+    if asset.availability == Availability::Retired || record.method != *method {
+        return RecordValidity::Stale;
+    }
+    match identity.current_digest.as_deref() {
+        Some(current) if Some(current) == record.basis.sha256() => {
+            if asset.verification_pending {
+                RecordValidity::Verifying
+            } else {
+                RecordValidity::Valid
+            }
         }
-        Some(_) => RecordValidity::Stale,
+        None if identity.pending => RecordValidity::Verifying,
+        _ => RecordValidity::Stale,
+    }
+}
+
+/// The current digest an import may be checked against: known, with no rehash
+/// owed.
+fn trusted_digest<'a>(asset: &Asset, identity: &'a ContentIdentity) -> Option<&'a str> {
+    identity.current_digest.as_deref().filter(|_| !asset.verification_pending)
+}
+
+/// The durable identities of `ids`. An asset no observation has touched yet
+/// (no row: an upgraded catalog, or a frame indexed since) is at epoch 0 with
+/// the digest its asset row last bound, the trust the catalog had before the
+/// identity table.
+pub async fn identities(
+    conn: &mut SqliteConnection,
+    ids: &BTreeSet<Uuid>,
+) -> Result<HashMap<Uuid, ContentIdentity>> {
+    let rows = sqlx::query(
+        "SELECT a.id AS asset_id, COALESCE(i.epoch, 0) AS epoch, \
+         CASE WHEN i.asset_id IS NULL THEN a.content_sha256 ELSE i.current_digest END \
+         AS current_digest, COALESCE(i.pending, 0) AS pending \
+         FROM assets a LEFT JOIN asset_identity i ON i.asset_id = a.id \
+         WHERE a.id IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(json_ids(ids)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                parse_uuid(&row.try_get::<String, _>("asset_id")?)?,
+                ContentIdentity {
+                    epoch: row.try_get("epoch")?,
+                    current_digest: row.try_get("current_digest")?,
+                    pending: row.try_get::<i64, _>("pending")? == 1,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// One asset's durable identity.
+pub async fn identity(conn: &mut SqliteConnection, id: Uuid) -> Result<ContentIdentity> {
+    Ok(identities(conn, &BTreeSet::from([id])).await?.remove(&id).unwrap_or_default())
+}
+
+/// An observation that the asset's bytes may have changed: in the caller's
+/// one write transaction, bump the epoch and clear the current digest, so any
+/// hash that read before it can no longer bind. `pending` records that a hash
+/// of the current bytes is owed (Verifying) rather than not planned (Stale).
+/// An observation of changed bytes other than an open (a refused read, a
+/// watcher event) owes no hash: it reads Stale until a hash binds.
+pub async fn invalidate_identity(
+    conn: &mut SqliteConnection,
+    asset_id: Uuid,
+    pending: bool,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO asset_identity (asset_id, epoch, current_digest, pending) \
+         VALUES (?1, 1, NULL, ?2) ON CONFLICT (asset_id) DO UPDATE SET \
+         epoch = epoch + 1, current_digest = NULL, pending = excluded.pending",
+    )
+    .bind(asset_id.to_string())
+    .bind(i64::from(pending))
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// A writer hashed the asset's bytes but read no epoch (a scan, a quality
+/// decision): it cannot bind, but a digest other than the bound current one
+/// is an observation that the bound digest is wrong, so the identity takes a
+/// new epoch with no digest. The row's own digest may still read the hashed
+/// one: it is history, never proof (PIX-FR-01).
+pub async fn reconcile_hashed(
+    conn: &mut SqliteConnection,
+    asset_id: Uuid,
+    sha256: &str,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE asset_identity SET epoch = epoch + 1, current_digest = NULL \
+         WHERE asset_id = ?1 AND current_digest IS NOT NULL AND current_digest <> ?2",
+    )
+    .bind(asset_id.to_string())
+    .bind(sha256)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// The asset row's last bound digest (`fingerprint.content_sha256`), which
+/// the restore hold, copy linking and import dedupe read: set by each bind, and
+/// cleared only when two hashes disagree. Validity never reads it.
+async fn set_asset_digest(
+    conn: &mut SqliteConnection,
+    asset_id: Uuid,
+    sha256: Option<&str>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE assets SET fingerprint = json_set(fingerprint, '$.contentSha256', ?2), \
+         verification_pending = CASE WHEN ?2 IS NULL THEN verification_pending ELSE 0 END \
+         WHERE id = ?1",
+    )
+    .bind(asset_id.to_string())
+    .bind(sha256)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Bind `sha256`, hashed from the asset's bytes by a read that began at
+/// `read_epoch`, as its current digest, only while the epoch is unchanged:
+/// a compare-and-set, so a later invalidation always wins. A bind is itself an
+/// observation and bumps the epoch, so of two hashes read at one epoch only
+/// the first to commit binds. Settles any owed hash. The new epoch when it
+/// bound. Only a verification (`verified`) also writes the asset row's
+/// bound digest; preview, thumbnail and measuring reads touch only the
+/// identity row.
+pub async fn bind_identity(
+    conn: &mut SqliteConnection,
+    asset_id: Uuid,
+    read_epoch: i64,
+    sha256: &str,
+    verified: bool,
+) -> Result<Option<i64>> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO asset_identity (asset_id, epoch, current_digest, pending) \
+         VALUES (?1, 0, NULL, 0)",
+    )
+    .bind(asset_id.to_string())
+    .execute(&mut *conn)
+    .await?;
+    let bound: Option<i64> = sqlx::query_scalar(
+        "UPDATE asset_identity SET current_digest = ?3, pending = 0, epoch = epoch + 1 \
+         WHERE asset_id = ?1 AND epoch = ?2 RETURNING epoch",
+    )
+    .bind(asset_id.to_string())
+    .bind(read_epoch)
+    .bind(sha256)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if bound.is_some() {
+        if verified {
+            set_asset_digest(conn, asset_id, Some(sha256)).await?;
+        }
+    } else {
+        // Another observation committed since this read. When it bound other
+        // bytes' digest, the two hashes disagree about the current bytes: no
+        // digest can be trusted, so the identity is invalidated.
+        let disagreed = sqlx::query(
+            "UPDATE asset_identity SET epoch = epoch + 1, current_digest = NULL \
+             WHERE asset_id = ?1 AND current_digest IS NOT NULL AND current_digest <> ?2",
+        )
+        .bind(asset_id.to_string())
+        .bind(sha256)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        if disagreed > 0 && verified {
+            set_asset_digest(conn, asset_id, None).await?;
+        }
+    }
+    Ok(bound)
+}
+
+impl Catalog {
+    /// One asset's durable content identity, read before a hash so its
+    /// binding can be a compare-and-set on the epoch.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn content_identity(&self, asset: Uuid) -> Result<ContentIdentity> {
+        let mut conn = self.reader().await?;
+        identity(&mut conn, asset).await
+    }
+
+    /// Bind `sha256`, hashed by a read that began at identity epoch
+    /// `read_epoch` ([`ContainedRead::epoch`](crate::ContainedRead)), as the
+    /// asset's current digest by a compare-and-set: a no-op once a later
+    /// observation bumped the epoch. The new epoch when it bound.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unwritable catalog.
+    pub async fn bind_content(
+        &self,
+        asset: Uuid,
+        read_epoch: i64,
+        sha256: &str,
+    ) -> Result<Option<i64>> {
+        let bound = write_txn!(self, |conn| {
+            bind_identity(conn, asset, read_epoch, sha256, false).await?
+        });
+        Ok(bound)
+    }
+
+    /// Record that the bytes of `asset` may have changed (a preview or
+    /// measuring read refused as changed, a watcher event for a known frame,
+    /// a re-import): one write that bumps the epoch and clears the digest.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unwritable catalog.
+    pub async fn invalidate_content(&self, asset: Uuid) -> Result<()> {
+        write_txn!(self, |conn| {
+            invalidate_identity(conn, asset, false).await?;
+        });
+        Ok(())
+    }
+
+    /// A live watcher event named these paths below `location` (PIX-FR-01):
+    /// each known frame at one may have changed, so its identity is
+    /// invalidated in one write. Returns how many frames were invalidated.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown location; `PersistenceFailure`.
+    pub async fn invalidate_content_at(
+        &self,
+        location: Uuid,
+        relative: &[std::path::PathBuf],
+    ) -> Result<usize> {
+        if relative.is_empty() {
+            return Ok(0);
+        }
+        let named: BTreeSet<&std::path::Path> =
+            relative.iter().map(std::path::PathBuf::as_path).collect();
+        let mut ids = Vec::new();
+        for asset in self.location_assets(location).await? {
+            if named.contains(asset.relative_path.relative_path()?.as_path()) {
+                ids.push(asset.id);
+            }
+        }
+        if !ids.is_empty() {
+            write_txn!(self, |conn| {
+                for id in &ids {
+                    invalidate_identity(conn, *id, false).await?;
+                }
+            });
+        }
+        Ok(ids.len())
+    }
+
+    /// Review opened on `shown` (PIX-AC-10): an observation of each, so each
+    /// takes its own new epoch with no digest and a hash owed, durably, in one
+    /// write. No two opens share an epoch: a hash read for an earlier open can
+    /// no longer bind. Returns each frame with the epoch its hasher reads at.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unwritable catalog.
+    pub async fn observe_for_review(&self, shown: &[Uuid]) -> Result<Vec<(Uuid, i64)>> {
+        let ids: BTreeSet<Uuid> = shown.iter().copied().collect();
+        let owed = write_txn!(self, |conn| {
+            for id in &ids {
+                invalidate_identity(conn, *id, true).await?;
+            }
+            identities(conn, &ids)
+                .await?
+                .into_iter()
+                .map(|(id, identity)| (id, identity.epoch))
+                .collect::<Vec<_>>()
+        });
+        Ok(owed)
     }
 }
 
@@ -645,13 +1027,62 @@ async fn add_issue(conn: &mut SqliteConnection, run: Uuid, issue: &RunIssue) -> 
     Ok(())
 }
 
-/// Replace the asset's record for the method name and count its outcome.
+/// Whether `recorded` and the measuring read's `read` observe one file state:
+/// the same stats and file identity. Their digests are left out: the read's
+/// digest is a new observation of the content, not a precondition on it.
+fn same_observation(recorded: &ObservationFingerprint, read: &ObservationFingerprint) -> bool {
+    let mut stats = recorded.clone();
+    stats.content_sha256 = None;
+    fingerprint_matches(&stats, read)
+}
+
+/// The measuring read hashed the bytes it decoded: in the transaction that
+/// commits the record its digest binds as the asset's current digest by a
+/// compare-and-set on the epoch the read began at (PIX-FR-01), so an earlier
+/// read never overwrites a later observation. A file that no longer matches
+/// its observation at commit may have changed since: that invalidates the
+/// identity instead. Any other source error binds nothing.
+async fn bind_measured(
+    conn: &mut SqliteConnection,
+    asset: &Asset,
+    record: &MeasurementRecord,
+    read_epoch: i64,
+) -> Result<()> {
+    let Some(sha256) = record.basis.sha256() else {
+        return Ok(());
+    };
+    let root = SourceRoot::new(load_location(conn, asset.location_id).await?)?;
+    let mut stats = asset.fingerprint.clone();
+    stats.content_sha256 = None;
+    match require_unchanged_contained(&root, &asset.relative_path.relative_path()?, &stats) {
+        Ok(()) => bind_identity(conn, asset.id, read_epoch, sha256, false).await.map(drop),
+        Err(error) if error.code() == LibraryErrorCode::IdentityConflict => {
+            invalidate_identity(conn, asset.id, false).await
+        }
+        Err(_) => Ok(()),
+    }
+}
+
+/// Make `record` the asset's latest for the method name, keep the previous
+/// records of other digests as earlier ones, and count its outcome. A record
+/// with no digest is not kept as an earlier one: it names no content.
 async fn store_record(conn: &mut SqliteConnection, record: &MeasurementRecord) -> Result<()> {
-    sqlx::query("DELETE FROM measurement_records WHERE asset_id = ?1 AND method_name = ?2")
-        .bind(record.asset_id.to_string())
-        .bind(&record.method.name)
-        .execute(&mut *conn)
-        .await?;
+    let previous: Option<String> = sqlx::query_scalar(
+        "DELETE FROM measurement_records WHERE asset_id = ?1 AND method_name = ?2 \
+         RETURNING record",
+    )
+    .bind(record.asset_id.to_string())
+    .bind(&record.method.name)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let earlier = match previous {
+        Some(previous) => from_json::<StoredRecord>(&previous)?
+            .all()
+            .filter(|old| old.basis.sha256().is_some_and(|sha| Some(sha) != record.basis.sha256()))
+            .collect(),
+        None => Vec::new(),
+    };
+    let stored = StoredRecord { latest: record.clone(), earlier };
     let outcome = match record.outcome {
         MeasurementOutcome::Measured { .. } => "measured",
         MeasurementOutcome::Failed { .. } => "failed",
@@ -668,7 +1099,7 @@ async fn store_record(conn: &mut SqliteConnection, record: &MeasurementRecord) -
     .bind(i64::from(record.method.version))
     .bind(outcome)
     .bind(record.basis.sha256())
-    .bind(to_json(record)?)
+    .bind(to_json(&stored)?)
     .bind(&record.measured_at)
     .execute(&mut *conn)
     .await?;
@@ -684,9 +1115,12 @@ async fn store_record(conn: &mut SqliteConnection, record: &MeasurementRecord) -
     Ok(())
 }
 
-pub async fn latest_records(
+/// Each asset's record for `method_name` that measured its current bytes,
+/// latest or earlier, else its latest record.
+pub async fn current_records(
     conn: &mut SqliteConnection,
     ids: &BTreeSet<Uuid>,
+    identities: &HashMap<Uuid, ContentIdentity>,
     method_name: &str,
 ) -> Result<HashMap<Uuid, MeasurementRecord>> {
     let rows: Vec<String> = sqlx::query_scalar(
@@ -698,8 +1132,26 @@ pub async fn latest_records(
     .fetch_all(&mut *conn)
     .await?;
     rows.iter()
-        .map(|text| from_json::<MeasurementRecord>(text).map(|record| (record.asset_id, record)))
+        .map(|text| {
+            let record = record_for(text, identities)?;
+            Ok((record.asset_id, record))
+        })
         .collect()
+}
+
+/// One stored `measurement_records.record`: the record of its asset's current
+/// digest (latest or earlier), else its latest. Every reader picks a record
+/// through this, then judges it by [`validity`], so restoring bytes brings
+/// their own record back (PIX-FR-01).
+pub fn record_for(
+    text: &str,
+    identities: &HashMap<Uuid, ContentIdentity>,
+) -> Result<MeasurementRecord> {
+    let stored = from_json::<StoredRecord>(text)?;
+    let current = identities
+        .get(&stored.latest.asset_id)
+        .and_then(|identity| identity.current_digest.as_deref());
+    Ok(stored.for_digest(current))
 }
 
 async fn queued_assets(
@@ -724,8 +1176,8 @@ async fn queued_assets(
 
 impl Catalog {
     /// Each non-Retired scope asset in scope order with its absolute native
-    /// path, path text, basename, fingerprint and a SHA-256 already recorded
-    /// for that fingerprint by the library or a measurement.
+    /// path, path text, basename, fingerprint and its content identity: the
+    /// SHA-256 last observed of its current bytes.
     ///
     /// # Errors
     /// `NotFound` for an unknown asset; `InvalidInput` for a path of another
@@ -738,7 +1190,7 @@ impl Catalog {
             .into_iter()
             .map(|asset| (asset.id, asset))
             .collect();
-        let recorded = recorded_digests(&mut conn, &ids).await?;
+        let identities = identities(&mut conn, &ids).await?;
         let mut locations: HashMap<Uuid, Location> = HashMap::new();
         let mut seen = BTreeSet::new();
         let mut candidates = Vec::with_capacity(ids.len());
@@ -752,16 +1204,10 @@ impl Catalog {
             }
             let root = locations[&asset.location_id].path.to_path_buf()?;
             let path = root.join(asset.relative_path.relative_path()?);
-            let sha256 = asset.fingerprint.content_sha256.clone().or_else(|| {
-                recorded.get(id).and_then(|digests| {
-                    digests
-                        .iter()
-                        .find(|(fingerprint, _)| {
-                            fingerprint_matches(&asset.fingerprint, fingerprint)
-                        })
-                        .map(|(_, sha256)| sha256.clone())
-                })
-            });
+            // The asset's durable current digest; none while unknown or a
+            // rehash is owed, and the row is held for review (PIX-FR-01).
+            let identity = identities.get(id).cloned().unwrap_or_default();
+            let sha256 = trusted_digest(asset, &identity).map(str::to_owned);
             candidates.push(ImportCandidate {
                 asset_id: *id,
                 path: NativePath::from_path(&path),
@@ -955,7 +1401,7 @@ impl Catalog {
                 .bind(id.to_string())
                 .fetch_all(&mut *conn)
                 .await?;
-            let values = imported_rows(&rows, &assets)?;
+            let values = imported_rows(&rows, &assets, &identities(conn, &attached).await?)?;
             let (attached, unattached) = review
                 .rows
                 .iter()
@@ -985,8 +1431,9 @@ impl Catalog {
             .bind(json_ids(&ids)?)
             .fetch_all(&mut *snapshot)
             .await?;
+        let identities = identities(&mut snapshot, &ids).await?;
         snapshot.rollback().await?;
-        imported_rows(&rows, &loaded)
+        imported_rows(&rows, &loaded, &identities)
     }
 }
 
@@ -1144,20 +1591,24 @@ fn reviewed_fingerprint(basis: &ImportBasis) -> ObservationFingerprint {
     fingerprint
 }
 
-/// `unknown` for an unavailable asset or when neither side has a digest;
-/// `differs` when the fingerprint or a recorded digest differs.
-fn drift(asset: &Asset, basis: Option<&ImportBasis>) -> Drift {
+/// `matches` only when the import's reviewed digest and the asset's known
+/// current digest (no rehash owed) are both present and equal; `differs` when
+/// the recorded stats differ; every other case, an unavailable asset too, is
+/// `unknown` (PIX-FR-01).
+fn drift(asset: &Asset, identity: &ContentIdentity, basis: Option<&ImportBasis>) -> Drift {
     let Some(basis) = basis else { return Drift::Unknown };
     if asset.availability != Availability::Available {
         return Drift::Unknown;
     }
     let reviewed = reviewed_fingerprint(basis);
-    if !fingerprint_matches(&asset.fingerprint, &reviewed) {
-        Drift::Differs
-    } else if reviewed.content_sha256.is_none() && asset.fingerprint.content_sha256.is_none() {
-        Drift::Unknown
-    } else {
-        Drift::Matches
+    let mut stats = reviewed.clone();
+    stats.content_sha256 = None;
+    if !fingerprint_matches(&asset.fingerprint, &stats) {
+        return Drift::Differs;
+    }
+    match (reviewed.content_sha256.as_deref(), trusted_digest(asset, identity)) {
+        (Some(reviewed), Some(current)) if reviewed == current => Drift::Matches,
+        _ => Drift::Unknown,
     }
 }
 
@@ -1239,30 +1690,11 @@ async fn load_bases(conn: &mut SqliteConnection, id: Uuid) -> Result<BTreeMap<Uu
         .collect()
 }
 
-/// Digests recorded by measurements, each with the fingerprint it was
-/// measured on.
-async fn recorded_digests(
-    conn: &mut SqliteConnection,
-    ids: &BTreeSet<Uuid>,
-) -> Result<HashMap<Uuid, Vec<(ObservationFingerprint, String)>>> {
-    let rows = sqlx::query(
-        "SELECT asset_id, content_sha256, json_extract(record, '$.basis.fingerprint') AS basis \
-         FROM measurement_records WHERE content_sha256 IS NOT NULL \
-         AND asset_id IN (SELECT value FROM json_each(?1))",
-    )
-    .bind(json_ids(ids)?)
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut digests: HashMap<Uuid, Vec<(ObservationFingerprint, String)>> = HashMap::new();
-    for row in &rows {
-        let asset = parse_uuid(&row.try_get::<String, _>("asset_id")?)?;
-        let fingerprint = from_json(&row.try_get::<String, _>("basis")?)?;
-        digests.entry(asset).or_default().push((fingerprint, row.try_get("content_sha256")?));
-    }
-    Ok(digests)
-}
-
-fn imported_rows(rows: &[SqliteRow], assets: &HashMap<Uuid, Asset>) -> Result<Vec<ImportedValue>> {
+fn imported_rows(
+    rows: &[SqliteRow],
+    assets: &HashMap<Uuid, Asset>,
+    identities: &HashMap<Uuid, ContentIdentity>,
+) -> Result<Vec<ImportedValue>> {
     rows.iter()
         .map(|row| {
             let asset_id = parse_uuid(&row.try_get::<String, _>("asset_id")?)?;
@@ -1296,7 +1728,11 @@ fn imported_rows(rows: &[SqliteRow], assets: &HashMap<Uuid, Asset>) -> Result<Ve
                 },
                 match_state: stored.match_state,
                 verification: ImportVerification::Unverified,
-                drift: drift(asset, basis.as_ref()),
+                drift: drift(
+                    asset,
+                    &identities.get(&asset_id).cloned().unwrap_or_default(),
+                    basis.as_ref(),
+                ),
                 imported_at: row.try_get::<Option<String>, _>("confirmed_at")?.ok_or_else(
                     || {
                         LibraryError::PersistenceFailure(format!(

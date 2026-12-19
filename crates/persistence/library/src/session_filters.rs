@@ -64,6 +64,33 @@ impl Catalog {
         Ok(counts)
     }
 
+    /// How many of a Project's candidate sessions are in the Library's Needs
+    /// review queue (PRJ-FR-18 rule 1, LIB-FR-17, LIB-FR-20), each once: the
+    /// default Sessions scope's live sessions, kept to the Project's
+    /// candidates and read through [`review_queue`], the one predicate the
+    /// Needs review filter and its count use. A session stays counted until
+    /// its review is finished.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown Project; `PersistenceFailure` when the
+    /// catalog cannot be read.
+    pub async fn candidate_sessions_needing_review(&self, project_id: Uuid) -> Result<u64> {
+        let mut conn = self.reader().await?;
+        let mut snapshot = conn.begin().await?;
+        require_project(&mut snapshot, project_id).await?;
+        let candidates: HashSet<Uuid> = super::projects::candidates(&mut snapshot, project_id)
+            .await?
+            .into_iter()
+            .map(|candidate| candidate.session_id)
+            .collect();
+        let mut listed = listed_sessions(&mut snapshot, false, None, Members::Live).await?;
+        listed.retain(|id| candidates.contains(id));
+        let standing = Standing::read(&mut snapshot, &listed).await?;
+        let queue = review_queue(&mut snapshot, &standing, listed).await?;
+        snapshot.rollback().await?;
+        Ok(u64::try_from(queue.len()).unwrap_or(u64::MAX))
+    }
+
     /// Create Project's prefill from a session: named after its confirmed
     /// Target or the one current Target holding its pointing, which is the
     /// one subject, with its confirmed rig when it has
@@ -223,6 +250,31 @@ pub async fn require_current_target(
     }
 }
 
+/// Every add still stands on the decision revision the user saw, in the
+/// caller's transaction: the whole batch is refused on the first session a
+/// decision has moved since its preview, and none joins. A superseded
+/// session is left to the admission rule, which names its successors.
+///
+/// # Errors
+/// `Conflict` naming the stale session with its current decision revision;
+/// `NotFound` for a session that no longer exists.
+pub async fn require_current_decisions(
+    conn: &mut SqliteConnection,
+    adds: &[SessionAdd],
+) -> Result<()> {
+    for add in adds {
+        let row = load_session_row(conn, add.session_id).await?;
+        if row.superseded_by.is_none() && row.session.decision_revision != add.decision_revision {
+            return Err(LibraryError::Conflict {
+                id: add.session_id,
+                current: row.session.decision_revision,
+                successors: Vec::new(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// A session row adds its one session, the one it was read for, on the
 /// Target the preview or prefill resolved.
 fn require_only(expected: &ExpectedSession, target_id: Uuid, adds: &[SessionAdd]) -> Result<()> {
@@ -371,9 +423,10 @@ pub async fn review_set(
         return Ok(HashSet::new());
     }
     let mut intakes: HashMap<Uuid, SessionIntake> = HashMap::with_capacity(wanted.len());
-    let rows = sqlx::query("SELECT id, grouping_revision, superseded_by FROM sessions")
-        .fetch_all(&mut *conn)
-        .await?;
+    let rows =
+        sqlx::query("SELECT id, grouping_revision, decision_revision, superseded_by FROM sessions")
+            .fetch_all(&mut *conn)
+            .await?;
     for row in &rows {
         let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
         if !wanted.contains(&id) {
@@ -383,6 +436,7 @@ pub async fn review_set(
         let intake = SessionIntake {
             session_id: id,
             grouping_revision: revision(row.try_get("grouping_revision")?)?,
+            decision_revision: revision(row.try_get("decision_revision")?)?,
             superseded,
             target_confirmed: true,
             rig_id: rigs.get(&id).copied(),

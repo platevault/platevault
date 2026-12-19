@@ -8,12 +8,16 @@
 //! Project revision it read.
 //!
 //! A group holds one rig with one optical setup (a rig version starts a new
-//! group only when its optics change) and one framing. A new session joins
-//! the framing group of its rig and optics whose anchor framing lies nearest
+//! group only when its optics change), one framing and one subject: a
+//! Project of several subjects keeps each subject's sessions in their own
+//! groups (VSEL-AC-17). A group is reused automatically only when it holds
+//! exactly one Target and that is the session's; a group of none or of
+//! several (a user's move can make one) is never chosen. A new session joins the framing group of its rig,
+//! optics and subject whose anchor framing lies nearest
 //! within the margins, compared with the rule intake splits sessions by;
 //! anchors are compared non-transitively, so drift never chains groups
 //! together. Otherwise it anchors a new group. A session without pointing
-//! joins its rig's first group of that optics flagged "Framing unknown"
+//! joins its rig's first group of that optics and subject flagged "Framing unknown"
 //! (provisional, PRJ-FR-31). A user's group and a user's move are never
 //! recomputed: placement only considers framing groups, and only for new
 //! sessions.
@@ -29,7 +33,7 @@ use crate::grouping::framing_offset;
 use crate::layout::{folder_token, group_folder, name_key};
 use crate::{
     AdmissionBasis, FramingEvidence, FramingMargins, GroupKeywords, GroupName, GroupOrigin,
-    LibraryError, OpticsSignature, ProjectDesired, ProjectGroup, SessionPlacement,
+    LibraryError, OpticsSignature, ProjectDesired, ProjectGroup, Revision, SessionPlacement,
 };
 use targeting::matching::PANEL_OVERLAP_TOLERANCE_PERCENT;
 
@@ -47,6 +51,8 @@ pub struct SessionToPlace {
     pub framing: Option<FramingEvidence>,
     /// The basis the user reviewed, carried to the add.
     pub expected: Option<AdmissionBasis>,
+    /// The decision revision the user saw, carried to the add.
+    pub decision_revision: Revision,
     /// The Target the user saw the session on, carried to the add.
     pub target_id: Uuid,
 }
@@ -65,6 +71,23 @@ struct Candidate {
     origin: GroupOrigin,
     optics: OpticsSignature,
     framing: Option<FramingEvidence>,
+    /// The Targets of the sessions it holds. A group of zero or several
+    /// Targets is never chosen automatically (VSEL-AC-17): with none its
+    /// subject is not recorded and a guess could merge two subjects into one
+    /// group, and a mixed group (a user's move, or an older automatic
+    /// placement) belongs to no one subject, so a new session gets a group of
+    /// its own and the memberships stay as they are.
+    /// shortcut: derived from members, no stored subject; a Project that
+    /// empties a group and re-adds its subject gets a new group until the
+    /// subject is persisted on the group.
+    subjects: Vec<Uuid>,
+}
+
+impl Candidate {
+    /// The group holds exactly one distinct Target, and it is `target`.
+    fn holds_only(&self, target: Uuid) -> bool {
+        !self.subjects.is_empty() && self.subjects.iter().all(|subject| *subject == target)
+    }
 }
 
 impl From<&ProjectGroup> for Candidate {
@@ -75,6 +98,7 @@ impl From<&ProjectGroup> for Candidate {
             origin: group.origin,
             optics: group.optics.clone(),
             framing: group.framing,
+            subjects: group.subject_ids.clone(),
         }
     }
 }
@@ -98,6 +122,7 @@ pub fn place_sessions(
             candidate.origin == GroupOrigin::Framing
                 && candidate.rig_id == session.rig_id
                 && candidate.optics == session.optics
+                && candidate.holds_only(session.target_id)
         };
         let joined = match &session.framing {
             Some(framing) => nearest(candidates.iter().filter(fits), framing, margins)
@@ -126,6 +151,7 @@ pub fn place_sessions(
                 origin: group.origin,
                 optics: group.optics.clone(),
                 framing: group.framing,
+                subjects: vec![session.target_id],
             });
             names.push(name);
             let placement = if session.framing.is_some() {
@@ -142,6 +168,7 @@ pub fn place_sessions(
             group_id,
             placement,
             expected: session.expected,
+            decision_revision: session.decision_revision,
             target_id: session.target_id,
         });
     }
@@ -493,6 +520,7 @@ mod tests {
             optics: OpticsSignature::new(None, None, None, None).unwrap(),
             framing: Some(framing),
             position: 0,
+            subject_ids: Vec::new(),
         };
         [group(1, left), group(2, framing(44.3 + f64::midpoint(low, high)))]
     }
@@ -588,6 +616,7 @@ mod tests {
                 field: Some(FieldOfView { width_deg: 2.0, height_deg: 1.0 }),
             }),
             position: 0,
+            subject_ids: Vec::new(),
         }
     }
 

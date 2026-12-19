@@ -37,7 +37,7 @@ function inputs(over: { lifecycle?: "open" | "closed" | "archived"; heldFrames?:
       revision: 4,
       lifecycle: over.lifecycle ?? "open",
       settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
-      groups: [{ id: G1, rigId: "rig-redcat", name: "RedCat · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
+      groups: [{ id: G1, rigId: "rig-redcat", name: "RedCat · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0, subjectIds: ["t-old"] }],
       sessions: [{ sessionId: "s1", groupId: G1, placement: "framing", targetId: "t-old", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-09-20T00:00:00Z" }],
       captures,
     },
@@ -64,7 +64,7 @@ const detail = (unusable: readonly number[] = [3]) => ({
   },
   targetAssessments: [],
 })
-const admission = { intake: { sessionId: "s1", groupingRevision: 1, superseded: false, targetConfirmed: true, rigId: "rig", reviewFinished: true, unreviewedFrames: 0, changedFrames: 0 }, blockers: [] }
+const admission = { intake: { sessionId: "s1", groupingRevision: 1, decisionRevision: 1, superseded: false, targetConfirmed: true, rigId: "rig", reviewFinished: true, unreviewedFrames: 0, changedFrames: 0 }, blockers: [] }
 const record = { id: P, name: "NGC 7000 HOO", notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z", subjects: [{ id: "sub", targetId: "t-ngc7000", designation: "NGC 7000", name: null }], rigIds: ["rig-redcat"], goals: [] }
 
 const ioFailure = { code: "persistence_failure", retry: "retry", identity: null, scope: null, currentRevision: null, successors: [], window: null, correction: null, field: null }
