@@ -1,0 +1,60 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# Nightly and on demand: the full supply-chain audit and CodeQL. CodeQL runs
+# here because the shared codeql.yml refuses other events. The supply-chain
+# SARIF goes to code scanning. No ruleset waits for this workflow; its
+# failures show on the nightly run.
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # off the hour, UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  # Full audit of every lockfile, so a new advisory against an unchanged
+  # lockfile shows up. Same report-only list as ci.yml `supply-chain-audit`:
+  # cargo-deny fails the run, osv-scanner and zizmor report to code scanning.
+  supply-chain:
+    name: Supply chain (full)
+    permissions:
+      contents: read
+    uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    with:
+      mode: full
+      report-only: osv-scanner zizmor
+      sarif: true
+      cache: true
+
+  # CodeQL advanced setup, one leg per language, build mode none. The
+  # categories (/language:<lang>) match the former codeql.yml, so existing
+  # code-scanning alerts carry over.
+  codeql:
+    name: CodeQL
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    uses: srobroek/ci-workflows/.github/workflows/codeql.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    with:
+      languages: '["actions", "javascript-typescript", "python", "rust"]'
+      cache: true
+
+  sarif-upload:
+    name: Upload supply-chain SARIF
+    needs: supply-chain
+    if: ${{ !cancelled() && needs.supply-chain.outputs.sarif == 'true' }}
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    uses: srobroek/ci-workflows/.github/workflows/sarif-upload.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    with:
+      artifact-name: sarif-supply-chain
+      category-prefix: supply-chain
