@@ -957,8 +957,7 @@ impl Library {
             let _ = self.catalog().set_import_state(id, ImportState::Interrupted).await;
             return;
         };
-        // Running: an error after Start. Interrupted: the user gave it up.
-        if !matches!(record.state, ImportState::Running | ImportState::Interrupted) {
+        if record.state != ImportState::Running {
             return;
         }
         let open: Vec<ImportItemRecord> = record
@@ -1254,21 +1253,13 @@ impl Library {
     /// failed-work issue is recorded dismissed (D-W158); a settled import
     /// never changes again, so it stays dismissed. Dismissing it again keeps
     /// the first record. Nothing else changes; its own page still shows it.
-    /// Dismissing an interrupted import gives it up: it settles as an error
-    /// after Start does, which releases the library sessions it held.
     ///
     /// # Errors
     /// `NotFound` for an unknown import; `InvalidInput` for a preview, a
-    /// running import and one that settled cleanly; `PersistenceFailure` when
-    /// the catalog cannot be read or written.
-    pub async fn import_dismiss(self: &Arc<Self>, id: Uuid) -> Result<(), LibraryError> {
-        let record = self.catalog().import_record(id).await?;
-        if record.state == ImportState::Interrupted {
-            let _runner = Runner::claim(id)?;
-            let given_up = LibraryError::InvalidInput("the import was given up".into());
-            self.fail_import(id, &given_up).await;
-            self.after_release(id).await;
-        }
+    /// running or interrupted import (which Retry resumes) and one that
+    /// settled cleanly; `PersistenceFailure` when the catalog cannot be read
+    /// or written.
+    pub async fn import_dismiss(&self, id: Uuid) -> Result<(), LibraryError> {
         let record = self.catalog().import_record(id).await?;
         let items: Vec<ImportItem> = record.items.into_iter().map(|item| item.item).collect();
         let refused = match list_state(record.state, &summarize(&items)) {

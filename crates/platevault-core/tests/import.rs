@@ -7241,6 +7241,7 @@ async fn redteam_control_a_scan_without_a_hold_matches_new_sessions() {
 /// An Interrupted job whose source never returns holds its receiver for
 /// good: it can't be dismissed, and nothing else releases the hold.
 #[tokio::test]
+#[ignore = "r12 open question: Dismiss refuses an interrupted import (owner's answer 2026-11-02); a give-up needs a ruling"]
 async fn redteam_an_interrupted_job_whose_source_is_gone_can_release_its_holds() {
     let fixture = Fixture::new().await;
     let library = &fixture.library;
