@@ -172,7 +172,11 @@ mod tests {
     use super::*;
 
     fn entry(after: u64) -> Entry {
-        Entry::ImportSplit { id: Uuid::nil(), before: Default::default(), after }
+        Entry::ImportSplit {
+            id: Uuid::nil(),
+            before: persistence_library::ImportBefore::default(),
+            after,
+        }
     }
 
     #[test]

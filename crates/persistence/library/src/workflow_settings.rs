@@ -270,10 +270,10 @@ async fn restore_stored(
 
 /// The stored document of a row whose settings were never saved: an Undo
 /// back to "no row" keeps the row, so its revision keeps counting up.
-pub(crate) const NO_DOCUMENT: &str = "null";
+pub const NO_DOCUMENT: &str = "null";
 
 /// A stored settings document as the settings it holds ([`NO_DOCUMENT`]: the defaults).
-pub(crate) fn decode_document(text: &str) -> Result<WorkflowSettings> {
+pub fn decode_document(text: &str) -> Result<WorkflowSettings> {
     if text == NO_DOCUMENT {
         return Ok(WorkflowSettings::default());
     }
