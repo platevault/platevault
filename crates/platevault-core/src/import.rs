@@ -957,7 +957,8 @@ impl Library {
             let _ = self.catalog().set_import_state(id, ImportState::Interrupted).await;
             return;
         };
-        if record.state != ImportState::Running {
+        // Running: an error after Start. Interrupted: the user gave it up.
+        if !matches!(record.state, ImportState::Running | ImportState::Interrupted) {
             return;
         }
         let open: Vec<ImportItemRecord> = record
