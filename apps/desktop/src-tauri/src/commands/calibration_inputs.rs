@@ -18,6 +18,7 @@
 use std::sync::Arc;
 
 use persistence_library::{CalibrationInputDetail, CalibrationInputSummary, InputQuery};
+use platevault_core::calibration_import::{MasterImportPick, MasterImportResult, MasterImportRow};
 use platevault_core::library::Library;
 use platevault_core::{
     AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource, AdoptionState,
@@ -223,4 +224,41 @@ pub async fn calibration_custody_facts(
     library: State<'_, Arc<Library>>,
 ) -> Reply<Vec<CustodyFact>> {
     library.calibration_custody_facts().await.map_err(fail(None))
+}
+
+/// Preview the picked master files (CAL-FR-13, CAL-AC-15): each file's kind,
+/// camera, gain, offset, temperature and exposure from its headers and its
+/// match against the library (New, New version, Duplicate), or why it is no
+/// master. Writes and imports nothing.
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be read; `InvalidInput` for a
+/// chosen camera no rig holds.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_import_masters_preview(
+    library: State<'_, Arc<Library>>,
+    picks: Vec<MasterImportPick>,
+) -> Reply<Vec<MasterImportRow>> {
+    library.calibration_import_masters_preview(picks).await.map_err(fail(None))
+}
+
+/// Confirm an import: copy each new or new-version master into the
+/// Calibration location `location_id` under the adoption custody rules,
+/// skipping a Duplicate and naming what is not imported. One file failing
+/// leaves the others to run.
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be read.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_import_masters_confirm(
+    library: State<'_, Arc<Library>>,
+    location_id: Uuid,
+    picks: Vec<MasterImportPick>,
+) -> Reply<Vec<MasterImportResult>> {
+    library
+        .calibration_import_masters_confirm(location_id, picks)
+        .await
+        .map_err(fail(Some(location_id)))
 }

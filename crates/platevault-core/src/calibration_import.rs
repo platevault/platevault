@@ -1,0 +1,352 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Import masters (spec 068 CAL-FR-13): master files the user picked with the
+//! native dialog, read once each for a preview of their headers and how they
+//! stand against the library (New, New version, Duplicate), and then, on
+//! confirmation only, copied into a Calibration location under the adoption
+//! custody rules. Previewing writes nothing.
+
+use std::path::Path;
+
+use persistence_library::{CameraChoice, ImportRead, ImportVerdict};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::calibration::Rules;
+use crate::inventory::observe_root_identity;
+use crate::library::{blocking, InventoryProbe, Library};
+use crate::project_output::{header_from_prefix, read_hashed};
+use crate::{
+    AdoptionDestination, CalibrationRules, CaptureMetadata, EntryKind, InputKind, LibraryError,
+    NativePath,
+};
+
+/// One picked file, and the camera the user named for it when the rigs hold
+/// several of its model.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct MasterImportPick {
+    pub path: NativePath,
+    #[serde(default)]
+    pub camera_id: Option<Uuid>,
+}
+
+/// Why a picked file is named and not imported.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum NotMasterReason {
+    /// Neither a FITS nor an XISF file.
+    NotAnImage,
+    /// Its headers and name identify no calibration file.
+    NotCalibration,
+    /// A raw calibration frame, which Import masters does not take.
+    RawFrame,
+}
+
+/// How one picked file stands.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum MasterImportStatus {
+    New,
+    NewVersion { master_id: Uuid },
+    Duplicate { master_id: Uuid },
+    NotMaster { reason: NotMasterReason },
+    Unreadable { message: String },
+}
+
+/// One preview row: the headers read from the file and its match.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct MasterImportRow {
+    pub path: NativePath,
+    pub file_name: String,
+    pub kind: Option<InputKind>,
+    pub camera: Option<String>,
+    pub gain: Option<f64>,
+    pub offset: Option<i64>,
+    pub set_temperature_c: Option<f64>,
+    pub exposure_seconds: Option<f64>,
+    pub status: MasterImportStatus,
+    /// The cameras of the file's model, when the rigs hold two or more and
+    /// none is chosen (LIB-FR-26); empty otherwise.
+    pub choose_camera: Vec<CameraChoice>,
+}
+
+/// What confirming did with one picked file.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum MasterImportOutcome {
+    /// Imported as a new library master.
+    Imported { master_id: Uuid },
+    /// Imported and added as a version of `of` (CAL-FR-14).
+    ImportedVersion { master_id: Uuid, of: Uuid },
+    /// Its bytes are already a library master's: skipped.
+    SkippedDuplicate { master_id: Uuid },
+    /// The rigs hold several cameras of its model and none was chosen: not imported.
+    CameraNeeded,
+    /// Not a master: named and not imported.
+    NotImported { status: MasterImportStatus },
+    /// The copy or the registration failed; the library names why.
+    Failed { message: String },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct MasterImportResult {
+    pub path: NativePath,
+    pub outcome: MasterImportOutcome,
+}
+
+/// A picked file read once.
+struct Picked {
+    read: ImportRead,
+    file_name: String,
+}
+
+enum Read {
+    Master(Box<Picked>),
+    Row(Box<MasterImportRow>),
+}
+
+fn row(path: &NativePath, file_name: String, status: MasterImportStatus) -> MasterImportRow {
+    MasterImportRow {
+        path: path.clone(),
+        file_name,
+        kind: None,
+        camera: None,
+        gain: None,
+        offset: None,
+        set_temperature_c: None,
+        exposure_seconds: None,
+        status,
+        choose_camera: Vec::new(),
+    }
+}
+
+fn describe(
+    path: &NativePath,
+    file_name: String,
+    kind: InputKind,
+    observed: &CaptureMetadata,
+    status: MasterImportStatus,
+) -> MasterImportRow {
+    MasterImportRow {
+        kind: Some(kind),
+        camera: observed.camera.clone(),
+        gain: observed.gain,
+        offset: observed.offset,
+        set_temperature_c: observed.set_temperature_c,
+        exposure_seconds: observed.exposure_seconds,
+        ..row(path, file_name, status)
+    }
+}
+
+/// Read one picked file: no-follow, hashed once, its header classified from
+/// the same bytes. A file that is no master is a row, not an error.
+fn read_pick(pick: &MasterImportPick) -> Read {
+    let file_name = pick
+        .path
+        .to_path_buf()
+        .ok()
+        .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| pick.path.display());
+    let unreadable = |message: String| {
+        Read::Row(Box::new(row(
+            &pick.path,
+            file_name.clone(),
+            MasterImportStatus::Unreadable { message },
+        )))
+    };
+    let not_master = |reason| {
+        Read::Row(Box::new(row(
+            &pick.path,
+            file_name.clone(),
+            MasterImportStatus::NotMaster { reason },
+        )))
+    };
+    let Ok(path) = pick.path.to_path_buf() else {
+        return unreadable("the path is not a native path".into());
+    };
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return unreadable("the path names no file".into());
+    };
+    let relative = Path::new(name);
+    let identity = match observe_root_identity(folder) {
+        Ok(identity) => identity,
+        Err(error) => return unreadable(error.to_string()),
+    };
+    let (evidence, prefix) = match read_hashed(folder, &path) {
+        Ok(read) => read,
+        Err(error) => return unreadable(error.to_string()),
+    };
+    let Some(sha256) = evidence.sha256.clone().filter(|_| evidence.kind == EntryKind::File) else {
+        return unreadable("the path is not a regular file".into());
+    };
+    let Some(observed) = header_from_prefix(&path, &prefix) else {
+        return not_master(NotMasterReason::NotAnImage);
+    };
+    let Some(classification) = Rules.classify(&observed, &NativePath::from_path(relative)) else {
+        return not_master(NotMasterReason::NotCalibration);
+    };
+    if classification.master.is_none() {
+        return Read::Row(Box::new(describe(
+            &pick.path,
+            file_name,
+            classification.kind,
+            &observed,
+            MasterImportStatus::NotMaster { reason: NotMasterReason::RawFrame },
+        )));
+    }
+    Read::Master(Box::new(Picked {
+        read: ImportRead {
+            folder: folder.to_path_buf(),
+            folder_identity: identity,
+            relative_path: NativePath::from_path(relative),
+            fingerprint: evidence.fingerprint,
+            sha256,
+            classification,
+            observed,
+        },
+        file_name,
+    }))
+}
+
+fn status_of(verdict: &ImportVerdict) -> MasterImportStatus {
+    match verdict {
+        ImportVerdict::New => MasterImportStatus::New,
+        ImportVerdict::NewVersion { master_id } => {
+            MasterImportStatus::NewVersion { master_id: *master_id }
+        }
+        ImportVerdict::Duplicate { master_id } => {
+            MasterImportStatus::Duplicate { master_id: *master_id }
+        }
+    }
+}
+
+impl Library {
+    /// Preview the picked files (CAL-FR-13): each file's kind, camera, gain,
+    /// offset, temperature and exposure from its headers, and its match
+    /// against the library. Read-only: nothing is written or imported.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read; `InvalidInput`
+    /// for a chosen camera no rig holds.
+    pub async fn calibration_import_masters_preview(
+        &self,
+        picks: Vec<MasterImportPick>,
+    ) -> Result<Vec<MasterImportRow>, LibraryError> {
+        let mut rows = Vec::with_capacity(picks.len());
+        for pick in picks {
+            let owned = pick.clone();
+            let read = blocking(move || Ok(read_pick(&owned))).await?;
+            rows.push(match read {
+                Read::Row(row) => *row,
+                Read::Master(picked) => {
+                    let sha256 = picked.read.sha256.clone();
+                    let chosen = match pick.camera_id {
+                        Some(camera) => Some(camera),
+                        None => self.catalog().camera_chosen_for(&sha256).await?,
+                    };
+                    let matched = self.catalog().match_import(&picked.read, chosen).await?;
+                    MasterImportRow {
+                        choose_camera: matched.choose_camera,
+                        ..describe(
+                            &pick.path,
+                            picked.file_name,
+                            picked.read.classification.kind,
+                            &picked.read.observed,
+                            status_of(&matched.verdict),
+                        )
+                    }
+                }
+            });
+        }
+        Ok(rows)
+    }
+
+    /// Confirm an import: each picked file is read again, matched again and
+    /// imported into the Calibration location `location_id` under its file
+    /// name, by the same review and confirmation as any adoption. A Duplicate
+    /// is skipped, a file that is no master or still needs its camera is
+    /// named and not imported, and a New version is added to its master
+    /// (CAL-FR-14). One file failing leaves the others to run.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn calibration_import_masters_confirm(
+        &self,
+        location_id: Uuid,
+        picks: Vec<MasterImportPick>,
+    ) -> Result<Vec<MasterImportResult>, LibraryError> {
+        let mut results = Vec::with_capacity(picks.len());
+        for pick in picks {
+            let path = pick.path.clone();
+            let outcome = match self.import_one(location_id, &pick).await {
+                Ok(outcome) => outcome,
+                Err(error) => MasterImportOutcome::Failed { message: error.to_string() },
+            };
+            results.push(MasterImportResult { path, outcome });
+        }
+        Ok(results)
+    }
+
+    async fn import_one(
+        &self,
+        location_id: Uuid,
+        pick: &MasterImportPick,
+    ) -> Result<MasterImportOutcome, LibraryError> {
+        let owned = pick.clone();
+        let picked = match blocking(move || Ok(read_pick(&owned))).await? {
+            Read::Row(row) => return Ok(MasterImportOutcome::NotImported { status: row.status }),
+            Read::Master(picked) => picked,
+        };
+        let sha256 = picked.read.sha256.clone();
+        let chosen = match pick.camera_id {
+            Some(camera) => Some(camera),
+            None => self.catalog().camera_chosen_for(&sha256).await?,
+        };
+        let matched = self.catalog().match_import(&picked.read, chosen).await?;
+        let of = match matched.verdict {
+            ImportVerdict::Duplicate { master_id } => {
+                return Ok(MasterImportOutcome::SkippedDuplicate { master_id });
+            }
+            ImportVerdict::NewVersion { master_id } => Some(master_id),
+            ImportVerdict::New => None,
+        };
+        if !matched.choose_camera.is_empty() {
+            return Ok(MasterImportOutcome::CameraNeeded);
+        }
+        if let Some(camera) = pick.camera_id {
+            self.catalog().choose_import_camera(&sha256, camera).await?;
+        }
+        let destination =
+            AdoptionDestination { location_id, relative_path: picked.read.relative_path.clone() };
+        let review = self
+            .catalog()
+            .review_import_adoption(&picked.read, &destination, InventoryProbe::default())
+            .await?;
+        let operation = self.calibration_adopt(review.id, review.revision).await?;
+        let Some(master_id) = operation.master_id else {
+            return Ok(MasterImportOutcome::Failed {
+                message: operation.error.map_or_else(
+                    || "the copy did not complete".to_owned(),
+                    |error| format!("{:?}", error.code),
+                ),
+            });
+        };
+        Ok(match of {
+            Some(of) => {
+                self.add_master_version(of, master_id).await?;
+                MasterImportOutcome::ImportedVersion { master_id, of }
+            }
+            None => MasterImportOutcome::Imported { master_id },
+        })
+    }
+}

@@ -333,7 +333,7 @@ fn header_prefix_limit(path: &Path) -> usize {
 
 /// [`header_metadata`] of `prefix`, the leading bytes of the file at `path`
 /// already read, so the header is of exactly those bytes.
-fn header_from_prefix(path: &Path, prefix: &[u8]) -> Option<CaptureMetadata> {
+pub(crate) fn header_from_prefix(path: &Path, prefix: &[u8]) -> Option<CaptureMetadata> {
     let extension = path.extension()?.to_string_lossy().to_ascii_lowercase();
     let raw = if FitsExtractor.supports_extension(&extension) {
         FitsExtractor.extract_from_prefix(path, prefix)
@@ -350,7 +350,10 @@ fn header_from_prefix(path: &Path, prefix: &[u8]) -> Option<CaptureMetadata> {
 /// adapter reads, taken from that same read. The seam tests replace.
 type ReadHashed<'a> = &'a dyn Fn(&Path, &Path) -> Result<(EntryEvidence, Vec<u8>), LibraryError>;
 
-fn read_hashed(root: &Path, path: &Path) -> Result<(EntryEvidence, Vec<u8>), LibraryError> {
+pub(crate) fn read_hashed(
+    root: &Path,
+    path: &Path,
+) -> Result<(EntryEvidence, Vec<u8>), LibraryError> {
     observe_with_prefix(Some(root), path, header_prefix_limit(path))
 }
 

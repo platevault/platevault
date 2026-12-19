@@ -14,10 +14,11 @@ use std::sync::Arc;
 use platevault_model::{
     AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionPhase, AdoptionReview,
     AdoptionSource, AdoptionState, Availability, CalibrationRules, CandidateRef, CaptureMetadata,
-    Classification, CreatedFile, FileIdentity, ItemReason, LibraryError, LibraryErrorCode,
-    Location, LocationLifecycle, LocationRole, MasterOfferState, MasterOrigin, MasterProvenance,
-    NativePath, ObservationFingerprint, OfferedSource, OwnCopyTrashOutcome, ProcessingMasterOffer,
-    ReasonCode, RetryAction, ReviewState, ReviewedSource, Revision, SourcePlace, VolumeKind,
+    Classification, CreatedFile, FileIdentity, ImportedSource, ItemReason, LibraryError,
+    LibraryErrorCode, Location, LocationLifecycle, LocationRole, MasterOfferState, MasterOrigin,
+    MasterProvenance, NativePath, ObservationFingerprint, OfferedSource, OwnCopyTrashOutcome,
+    ProcessingMasterOffer, ReasonCode, RetryAction, ReviewState, ReviewedSource, Revision,
+    SourcePlace, VolumeKind,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -49,6 +50,7 @@ impl Catalog {
     /// for a stale source; `NotFound` for a missing folder; `SourceUnavailable`
     /// for an offline location; `IdentityConflict` scoped to an existing
     /// destination entry or a source that changed.
+    #[allow(clippy::too_many_lines)]
     pub async fn review_adoption<R, P>(
         &self,
         source: &AdoptionSource,
@@ -139,6 +141,7 @@ impl Catalog {
                 asset_id: Some(asset.id),
                 location_id: Some(asset.location_id),
                 offer: None,
+                import: None,
                 relative_path: asset.relative_path.clone(),
                 fingerprint,
                 sha256,
@@ -252,6 +255,7 @@ impl Catalog {
                     folder: NativePath::from_path(&read.folder),
                     folder_identity: read.folder_identity.clone(),
                 }),
+                import: None,
                 relative_path: offer.path.clone(),
                 fingerprint,
                 sha256: read.sha256.clone(),
@@ -274,6 +278,144 @@ impl Catalog {
             insert_review(conn, &review).await?;
         });
         Ok(review)
+    }
+
+    /// Durably review importing a master file the user picked outside the
+    /// library (CAL-FR-13), as itself: never through an asset. The caller
+    /// read the file once (`read`), hashing it and classifying its header
+    /// from the same bytes. Here the folder's identity is recorded and the
+    /// file is re-hashed through it at the read fingerprint, so the review
+    /// binds the folder, the file's identity and its SHA-256. The destination
+    /// must be vacant. No file is written.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a file that is not a master or a destination that is
+    /// not a Calibration location; `IdentityConflict` scoped to a source that
+    /// changed since it was read or an occupied destination;
+    /// `SourceUnavailable` for an offline destination.
+    pub async fn review_import_adoption<P: SourceProbe>(
+        &self,
+        read: &ImportRead,
+        destination: &AdoptionDestination,
+        probe: P,
+    ) -> Result<AdoptionReview> {
+        contained_write::require_supported()?;
+        let relative = destination.validate()?;
+        if read.classification.master.is_none() {
+            return Err(scoped(
+                LibraryError::InvalidInput("only masters are imported".into()),
+                read.relative_path.clone(),
+                None,
+            ));
+        }
+        let (target, leftovers) = {
+            let mut conn = self.reader().await?;
+            let mut snapshot = conn.begin().await?;
+            let target = load_location(&mut snapshot, destination.location_id).await?;
+            let leftovers = leftover_copies(&mut snapshot, destination).await?;
+            snapshot.rollback().await?;
+            (target, leftovers)
+        };
+        require_destination(&target)?;
+        let source_relative = read.relative_path.relative_path()?;
+        let target_root = SourceRoot::new(target)?;
+        let (folder, fingerprint, sha256) =
+            (read.folder.clone(), read.fingerprint.clone(), read.sha256.clone());
+        let identity = read.folder_identity.clone();
+        blocking(move || {
+            verify_online(&target_root, &probe)?;
+            contained_write::require_vacant(&target_root, &relative).map_err(|occupied| {
+                own_copy_refusal(&target_root, &relative, &probe, &leftovers).unwrap_or(occupied)
+            })?;
+            let root = SourceRoot::new(processing_location(&folder, Uuid::nil(), identity))?;
+            root.verify(&probe)?;
+            let now = current_digest(&root, &source_relative, &fingerprint, &probe)
+                .map_err(|error| scoped(error, root.source(&source_relative), None))?;
+            root.verify(&probe)?;
+            if now != sha256 {
+                return Err(scoped(
+                    LibraryError::IdentityConflict(
+                        "the picked master changed since it was read".into(),
+                    ),
+                    root.source(&source_relative),
+                    None,
+                ));
+            }
+            Ok(())
+        })
+        .await?;
+        let mut fingerprint = read.fingerprint.clone();
+        fingerprint.content_sha256 = Some(read.sha256.clone());
+        let review = AdoptionReview {
+            id: Uuid::new_v4(),
+            revision: 1,
+            state: ReviewState::Open,
+            source: ReviewedSource {
+                asset_id: None,
+                location_id: None,
+                offer: None,
+                import: Some(ImportedSource {
+                    folder: NativePath::from_path(&read.folder),
+                    folder_identity: read.folder_identity.clone(),
+                }),
+                relative_path: read.relative_path.clone(),
+                fingerprint,
+                sha256: read.sha256.clone(),
+            },
+            classification: read.classification.clone(),
+            observed: read.observed.clone(),
+            origin: MasterOrigin::Import {
+                folder: NativePath::from_path(&read.folder),
+                relative_path: read.relative_path.clone(),
+            },
+            destination: destination.clone(),
+            created_at: now()?,
+        };
+        write_txn!(self, |conn| {
+            require_destination(&load_location(conn, destination.location_id).await?)?;
+            require_unregistered(conn, destination).await?;
+            insert_review(conn, &review).await?;
+        });
+        Ok(review)
+    }
+
+    /// Every adopted master, versions included, hidden ones too: what an
+    /// import preview compares a picked file against (CAL-FR-13).
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn library_masters(&self) -> Result<Vec<AdoptedMaster>> {
+        let mut conn = self.reader().await?;
+        super::load_masters(&mut conn).await
+    }
+
+    /// Record that the bytes `sha256` were taken with `camera`, before an
+    /// import adopts them (CAL-FR-13, LIB-FR-26): a decision that answers no
+    /// earlier record, so a master of these bytes registers on that camera.
+    ///
+    /// # Errors
+    /// `NotFound` for a camera no rig holds; `PersistenceFailure`.
+    pub async fn choose_import_camera(&self, sha256: &str, camera: Uuid) -> Result<()> {
+        write_txn!(self, |conn| {
+            let known: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM cameras WHERE id = ?1)")
+                    .bind(camera.to_string())
+                    .fetch_one(&mut *conn)
+                    .await?;
+            if !known {
+                return Err(LibraryError::NotFound(format!("camera {camera}")));
+            }
+            sqlx::query(
+                "INSERT INTO master_camera_decisions (content_sha256, camera_id, answered, decided_at) \
+                 VALUES (?1, ?2, '[]', ?3)",
+            )
+            .bind(sha256)
+            .bind(camera.to_string())
+            .bind(now()?)
+            .execute(&mut *conn)
+            .await?;
+        });
+        Ok(())
     }
 
     /// Confirm a review: copy, install, re-read and register the master.
@@ -323,6 +465,11 @@ impl Catalog {
                         offered.folder_identity.clone(),
                     ))?
                 }
+                SourcePlace::Import(picked) => SourceRoot::new(processing_location(
+                    &picked.folder.to_path_buf()?,
+                    Uuid::nil(),
+                    picked.folder_identity.clone(),
+                ))?,
             };
             let target = load_location(&mut snapshot, review.destination.location_id).await?;
             snapshot.rollback().await?;
@@ -1208,6 +1355,22 @@ pub struct OfferRead {
     pub folder: PathBuf,
     pub folder_identity: FileIdentity,
     /// The offered file, below `folder`.
+    pub relative_path: NativePath,
+    pub fingerprint: ObservationFingerprint,
+    pub sha256: String,
+    pub classification: Classification,
+    pub observed: CaptureMetadata,
+}
+
+/// What the caller read of a picked master file, once (CAL-FR-13): the
+/// folder and its identity, and the file below it with the fingerprint and
+/// digest of that read and the header classified from the same bytes.
+#[derive(Clone, Debug)]
+pub struct ImportRead {
+    /// The absolute folder of the picked file.
+    pub folder: PathBuf,
+    pub folder_identity: FileIdentity,
+    /// The picked file, below `folder`.
     pub relative_path: NativePath,
     pub fingerprint: ObservationFingerprint,
     pub sha256: String,
