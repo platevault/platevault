@@ -628,7 +628,7 @@ pub async fn apply_for_session(
             expected,
             &corrections,
             &confidence,
-            OnRigs { margins: &margins, fields: &fields },
+            OnRigs { margins: &margins, fields: &fields, memo: None },
         )
         .await?;
     let association_refresh = match library.refresh_sessions(&outcome).await {

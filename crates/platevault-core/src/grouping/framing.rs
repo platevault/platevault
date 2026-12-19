@@ -173,28 +173,30 @@ pub fn framing_offset(
 /// Whether `frame` covers `anchor` by `threshold_percent` on the rig's
 /// `field` ([`coverage_certified`]); Unknown without a centre.
 fn verdict(
-    anchor: &Evidence<'_>,
-    frame: &Evidence<'_>,
+    anchor: Option<&FramingEvidence>,
+    frame: Option<&FramingEvidence>,
     field: FieldOfView,
     threshold_percent: f64,
 ) -> Coverage {
-    let framing = |evidence: &Evidence<'_>| {
-        evidence.centre.map(|centre| FramingEvidence {
-            ra_deg: centre.ra().degrees(),
-            dec_deg: centre.dec().degrees(),
-            rotator_deg: evidence.rotator_deg,
-            sky_angle_deg: evidence.sky_angle_deg,
-            field: None,
-        })
-    };
-    let (Some(anchor), Some(frame)) = (framing(anchor), framing(frame)) else {
+    let (Some(anchor), Some(frame)) = (anchor, frame) else {
         return Coverage::Unknown;
     };
     coverage_certified(
-        CoverageSide { framing: &anchor, rig_field: Some(field) },
-        CoverageSide { framing: &frame, rig_field: Some(field) },
+        CoverageSide { framing: anchor, rig_field: Some(field) },
+        CoverageSide { framing: frame, rig_field: Some(field) },
         threshold_percent,
     )
+}
+
+/// The recorded framing of a frame's evidence, built once per frame.
+fn framing_of(evidence: &Evidence<'_>) -> Option<FramingEvidence> {
+    evidence.centre.map(|centre| FramingEvidence {
+        ra_deg: centre.ra().degrees(),
+        dec_deg: centre.dec().degrees(),
+        rotator_deg: evidence.rotator_deg,
+        sky_angle_deg: evidence.sky_angle_deg,
+        field: None,
+    })
 }
 
 /// The sessions of `pool` on one rig `field`, from scratch (PRJ-FR-31): the
@@ -217,11 +219,137 @@ fn verdict(
 /// and A–C rejected, dropping C must leave {A, B} and dropping A must leave
 /// {B, C}, so the full set would have to hold both pairs, and A and C cannot
 /// share a session.
+///
+/// Cost: a pair is measured only when the declinations of the two centres
+/// differ by less than the sum of the two fields' cap radii. Declination
+/// difference never exceeds the centre separation, and a separation at least
+/// that sum is Rejected before anything is measured
+/// ([`coverage_certified`]), so the pruned pairs are exactly pairs that
+/// would be Rejected and the result is the same as measuring all of them.
+/// Sorting by declination holds at the poles and across the RA wrap, which
+/// a sort by RA would not. shortcut: frames all inside one field are still
+/// measured pairwise; add a spatial index only if a night of one pointing
+/// grows past what the regroup bound in the tests allows.
+///
+/// With a `memo` (one scan's), a pair already measured on the same two
+/// frames' evidence, field and threshold is read back instead of measured
+/// again: a scan regroups a key after every batch, and only the new frames'
+/// pairs are new. A verdict is a function of that evidence alone, so the
+/// result is unchanged.
 fn certified_sessions(
     pool: &[usize],
+    frames: &[Frame<'_>],
     evidence: &[Evidence<'_>],
     field: FieldOfView,
     threshold_percent: f64,
+    memo: Option<&PairMemo>,
+) -> Vec<Vec<usize>> {
+    certified_sessions_by(pool, frames, evidence, field, threshold_percent, memo, true)
+}
+
+/// Verdicts of frame pairs measured earlier in one scan, by the two frame
+/// ids; each is stamped with a hash of both frames' evidence, the field and
+/// the threshold, and is read back only on the same stamp.
+///
+/// shortcut: the stamp is a 64-bit hash, not the evidence itself, and the
+/// memo stops growing at [`PairMemo::LIMIT`] pairs (about 64 MB); a key
+/// larger than about 2000 frames measures its remaining pairs again each
+/// batch. Raise the limit or index frames densely when a night needs it.
+#[derive(Default)]
+pub struct PairMemo(std::sync::Mutex<std::collections::HashMap<(Uuid, Uuid), (u64, u8)>>);
+
+impl PairMemo {
+    const LIMIT: usize = 2_000_000;
+}
+
+/// Calls `visit(left, right)`, `left < right`, for every pair of pointed
+/// `framings` whose centres may lie less than `reach` radians apart: every
+/// such pair, and some farther ones. Sorted by declination, whose difference
+/// never exceeds the separation (poles and RA wrap included), then cut by
+/// the dot product of the centres.
+fn for_each_near_pair(
+    framings: &[Option<FramingEvidence>],
+    reach: f64,
+    mut visit: impl FnMut(usize, usize),
+) {
+    let pointed = |node: usize| framings[node].as_ref().expect("every frame is pointed");
+    let dec = |node: usize| pointed(node).dec_deg.to_radians();
+    let unit: Vec<[f64; 3]> = (0..framings.len())
+        .map(|node| {
+            let (ra, dec) = (pointed(node).ra_deg.to_radians(), dec(node));
+            [dec.cos() * ra.cos(), dec.cos() * ra.sin(), dec.sin()]
+        })
+        .collect();
+    // Centres at least `reach` apart have a dot product at most `cos(reach)`;
+    // the slack keeps rounding from pruning a pair.
+    let far = reach.cos() - 1e-9;
+    let mut by_dec: Vec<usize> = (0..framings.len()).collect();
+    by_dec.sort_by(|&a, &b| dec(a).total_cmp(&dec(b)));
+    for (at, &first) in by_dec.iter().enumerate() {
+        for &second in &by_dec[at + 1..] {
+            if dec(second) - dec(first) > reach {
+                break;
+            }
+            let (a, b) = (unit[first], unit[second]);
+            if a[0] * b[0] + a[1] * b[1] + a[2] * b[2] >= far {
+                visit(first.min(second), first.max(second));
+            }
+        }
+    }
+}
+
+/// The verdict of `key` when `known` holds it under `stamped`, else
+/// `measure()`, which is then remembered while there is room.
+fn remembered_verdict(
+    known: &mut std::collections::HashMap<(Uuid, Uuid), (u64, u8)>,
+    key: (Uuid, Uuid),
+    stamped: u64,
+    measure: impl FnOnce() -> Coverage,
+) -> Coverage {
+    match known.get(&key) {
+        Some(&(seen, 0)) if seen == stamped => return Coverage::Rejected,
+        Some(&(seen, 1)) if seen == stamped => return Coverage::Unknown,
+        Some(&(seen, 2)) if seen == stamped => return Coverage::Certified { percent: 0.0 },
+        _ => {}
+    }
+    let outcome = measure();
+    if known.len() < PairMemo::LIMIT || known.contains_key(&key) {
+        let code = match outcome {
+            Coverage::Rejected => 0,
+            Coverage::Unknown => 1,
+            Coverage::Certified { .. } => 2,
+        };
+        known.insert(key, (stamped, code));
+    }
+    outcome
+}
+
+/// A hash of what a pair's verdict reads from one frame.
+fn stamp(framing: &FramingEvidence, field: FieldOfView, threshold_percent: f64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for value in [
+        framing.ra_deg,
+        framing.dec_deg,
+        framing.sky_angle_deg.unwrap_or(f64::NAN),
+        field.width_deg,
+        field.height_deg,
+        threshold_percent,
+    ] {
+        value.to_bits().hash(&mut hasher);
+    }
+    framing.sky_angle_deg.is_some().hash(&mut hasher);
+    hasher.finish()
+}
+
+fn certified_sessions_by(
+    pool: &[usize],
+    frames: &[Frame<'_>],
+    evidence: &[Evidence<'_>],
+    field: FieldOfView,
+    threshold_percent: f64,
+    memo: Option<&PairMemo>,
+    prune: bool,
 ) -> Vec<Vec<usize>> {
     fn root(parent: &mut [usize], mut node: usize) -> usize {
         while parent[node] != node {
@@ -234,15 +362,54 @@ fn certified_sessions(
     let mut parent: Vec<usize> = (0..count).collect();
     let mut uncertified = Vec::new();
     let mut certified = vec![false; count * count];
-    for left in 0..count {
-        for right in left + 1..count {
-            match verdict(&evidence[pool[left]], &evidence[pool[right]], field, threshold_percent) {
-                Coverage::Rejected => continue,
-                Coverage::Unknown => uncertified.push(left),
-                Coverage::Certified { .. } => certified[left * count + right] = true,
+    let framings: Vec<Option<FramingEvidence>> =
+        pool.iter().map(|&frame| framing_of(&evidence[frame])).collect();
+    let mut remembered =
+        memo.map(|memo| memo.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    let stamps: Vec<u64> = framings
+        .iter()
+        .map(|framing| framing.as_ref().map_or(0, |f| stamp(f, field, threshold_percent)))
+        .collect();
+    let mut link = |left: usize, right: usize, parent: &mut Vec<usize>| {
+        let measure =
+            || verdict(framings[left].as_ref(), framings[right].as_ref(), field, threshold_percent);
+        let outcome = match remembered.as_mut() {
+            None => measure(),
+            Some(known) => {
+                let (first, second) = (frames[pool[left]].id, frames[pool[right]].id);
+                // Ordered by id, so the pair reads back whichever way round.
+                let (key, low, high) = if first <= second {
+                    ((first, second), stamps[left], stamps[right])
+                } else {
+                    ((second, first), stamps[right], stamps[left])
+                };
+                let stamped = low.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29) ^ high;
+                remembered_verdict(known, key, stamped, measure)
             }
-            let (a, b) = (root(&mut parent, left), root(&mut parent, right));
-            parent[a] = b;
+        };
+        match outcome {
+            Coverage::Rejected => return,
+            Coverage::Unknown => uncertified.push(left),
+            Coverage::Certified { .. } => certified[left * count + right] = true,
+        }
+        let (a, b) = (root(parent, left), root(parent, right));
+        parent[a] = b;
+    };
+    // Twice the cap radius, widened past rounding, when every frame is
+    // pointed and the field measures; otherwise every pair is measured.
+    let reach = super::coverage::field_cap(field)
+        .filter(|_| prune && framings.iter().all(Option::is_some))
+        .map(|cap| 2.0 * cap + 1e-9);
+    match reach {
+        Some(reach) => for_each_near_pair(&framings, reach, |left, right| {
+            link(left, right, &mut parent);
+        }),
+        None => {
+            for left in 0..count {
+                for right in left + 1..count {
+                    link(left, right, &mut parent);
+                }
+            }
         }
     }
     // A component holds a pair that is not Certified when one of its frames
@@ -361,6 +528,7 @@ pub(super) fn split<'a>(
     standing: &[Standing<'a>],
     margins: &FramingMargins,
     new_fields: &[Option<FieldOfView>],
+    memo: Option<&PairMemo>,
 ) -> Vec<Split> {
     let evidence: Vec<Evidence<'a>> = frames.iter().map(Evidence::of).collect();
     let order = capture_order(frames);
@@ -435,7 +603,15 @@ pub(super) fn split<'a>(
     }
     for (field, mut members) in pools {
         members.sort_by_key(|&member| rank[member]);
-        for session in certified_sessions(&members, &evidence, field, margins.min_overlap_percent) {
+        let sessions = certified_sessions(
+            &members,
+            frames,
+            &evidence,
+            field,
+            margins.min_overlap_percent,
+            memo,
+        );
+        for session in sessions {
             let anchor = session[0];
             framings.push(Framing {
                 label: None,
@@ -574,4 +750,84 @@ fn session_framing(
         label: framing.label.map(str::to_owned),
         split_limits: framing.limits,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A deterministic stream in [0, 1).
+    fn stream(seed: u64) -> impl FnMut() -> f64 {
+        let mut state = seed;
+        move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            f64::from(u32::try_from(state >> 32).unwrap()) / 4_294_967_296.0
+        }
+    }
+
+    fn pointed(ra: f64, dec: f64, sky: Option<f64>) -> Evidence<'static> {
+        Evidence {
+            centre: centre(Some(ra), Some(dec)),
+            rotator_deg: None,
+            sky_angle_deg: sky,
+            field: None,
+            label: None,
+        }
+    }
+
+    /// Pruning by declination only drops pairs that would be Rejected, and
+    /// the memo only returns verdicts it measured, so both return the
+    /// sessions the exhaustive pairing returns, at the equator, across the RA
+    /// wrap and at both poles, with and without sky angles.
+    #[test]
+    fn pruned_sessions_equal_unpruned_sessions() {
+        let field = FieldOfView { width_deg: 2.0, height_deg: 1.5 };
+        // (dec centre, dec spread, ra centre, ra spread), in degrees.
+        let regions = [
+            (0.0, 3.0, 100.0, 3.0),
+            (0.0, 3.0, 359.5, 3.0),
+            (89.0, 3.0, 10.0, 180.0),
+            (-89.0, 3.0, 200.0, 180.0),
+            (30.0, 40.0, 180.0, 40.0),
+        ];
+        for (seed, (dec0, dec_spread, ra0, ra_spread)) in regions.into_iter().enumerate() {
+            let mut next = stream(seed as u64 + 1);
+            for round in 0..40 {
+                let count = 3 + round % 14;
+                let evidence: Vec<Evidence<'static>> = (0..count)
+                    .map(|_| {
+                        let ra = (ra0 + (next() - 0.5) * ra_spread).rem_euclid(360.0);
+                        let dec = (dec0 + (next() - 0.5) * dec_spread).clamp(-90.0, 90.0);
+                        let sky = (next() < 0.8).then(|| next() * 180.0);
+                        pointed(ra, dec, sky)
+                    })
+                    .collect();
+                let metadata = crate::CaptureMetadata::default();
+                let frames: Vec<Frame<'_>> = (0..count)
+                    .map(|index| Frame {
+                        id: Uuid::from_u128(index as u128 + 1),
+                        name: "",
+                        metadata: &metadata,
+                    })
+                    .collect();
+                let pool: Vec<usize> = (0..count).collect();
+                let memo = PairMemo::default();
+                for threshold in [10.0, 50.0, 90.0] {
+                    let by = |memo, prune| {
+                        certified_sessions_by(
+                            &pool, &frames, &evidence, field, threshold, memo, prune,
+                        )
+                    };
+                    let full = by(None, false);
+                    let label = format!("region {seed} round {round} threshold {threshold}");
+                    assert_eq!(by(None, true), full, "pruned: {label}");
+                    // Measured into the memo, then read back from it.
+                    assert_eq!(by(Some(&memo), true), full, "memo: {label}");
+                    assert_eq!(by(Some(&memo), true), full, "memo read back: {label}");
+                }
+            }
+        }
+    }
 }

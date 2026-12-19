@@ -17,6 +17,7 @@ fn session(index: u128, framing: FramingEvidence, field: Option<FieldOfView>) ->
         framing: Some(framing),
         field,
         expected: None,
+        decision_revision: 0,
         target_id: Uuid::nil(),
     }
 }

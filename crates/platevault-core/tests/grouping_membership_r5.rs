@@ -275,3 +275,67 @@ proptest! {
         }
     }
 }
+
+/// r5 review: the from-scratch regroup of a rig key stays cheap for a large
+/// night. 4000 frames over a mosaic (neighbouring panels do not overlap, so
+/// most pairs are far apart) regroup in a fraction of the unpruned pairing.
+#[test]
+fn regroup_of_four_thousand_frames_stays_inside_its_bound() {
+    let field = FieldOfView { width_deg: 1.0, height_deg: 1.0 };
+    let lights: Vec<Asset> = (0..4000u16)
+        .map(|index| {
+            // 80 panels on a 10 x 8 grid 2 degrees apart, 50 frames each,
+            // dithered.
+            let panel = index % 80;
+            let dither = f64::from(index / 80) * 0.0005;
+            let (column, row) = (f64::from(panel % 10), f64::from(panel / 10));
+            light(u128::from(index), 100.0 + column * 2.0, -40.0 + row * 2.0 + dither, Some(0.0))
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    let sessions = on_rig(&lights, field, 90.0);
+    let elapsed = started.elapsed();
+    assert_eq!(sessions.len(), 80);
+    // The unpruned pairing took 3.9 s here in a debug build, the pruned one
+    // 0.3 s.
+    assert!(elapsed.as_secs_f64() < 2.0, "4000 frames regrouped in {elapsed:?}");
+}
+
+/// r5 review: a scan regroups its key after every batch. With the scan's pair
+/// memo the later batches measure only the pairs their new frames add, and
+/// the sessions are the ones the unmemoized regroup returns.
+#[test]
+fn scan_batches_with_a_pair_memo_match_and_beat_the_unmemoized_regroup() {
+    use persistence_library::Grouping as _;
+    use std::collections::HashMap;
+
+    let field = FieldOfView { width_deg: 2.0, height_deg: 1.5 };
+    let margins = FramingMargins { min_overlap_percent: 50.0, ..FramingMargins::default() };
+    // One pointing dithered inside a few arcminutes: every pair is measured.
+    let lights: Vec<Asset> = (0..600u16)
+        .map(|index| {
+            let offset = f64::from(index % 7) * 0.01;
+            let dec = 10.0 + f64::from(index % 5) * 0.01;
+            light(u128::from(index), 100.0 + offset, dec, Some(0.0))
+        })
+        .collect();
+    let fields: HashMap<Uuid, FieldOfView> = lights.iter().map(|asset| (asset.id, field)).collect();
+    let run = |memo: Option<&grouping::PairMemo>| {
+        let started = std::time::Instant::now();
+        let mut last = Vec::new();
+        for batch in 1..=6 {
+            let seen = &lights[..batch * 100];
+            let mut on_rigs = grouping::OnRigs { margins: &margins, fields: &fields, memo };
+            last = members(&on_rigs.group(seen, &[]));
+        }
+        (last, started.elapsed())
+    };
+    let (plain, plain_time) = run(None);
+    let memo = grouping::PairMemo::default();
+    let (memoized, memo_time) = run(Some(&memo));
+    assert_eq!(memoized, plain);
+    assert!(
+        memo_time.as_secs_f64() < plain_time.as_secs_f64() * 0.8,
+        "memo {memo_time:?} against {plain_time:?}"
+    );
+}

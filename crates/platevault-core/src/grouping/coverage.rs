@@ -124,6 +124,15 @@ fn half_sides(field: FieldOfView) -> Option<(f64, f64)> {
     (x.is_finite() && y.is_finite() && x > 0.0 && y > 0.0).then_some((x, y))
 }
 
+/// The angle, in radians, within which every point of `field` lies of its
+/// centre (the cap radius `ρ` of the module docs); `None` for a field that
+/// is not a measurable rectangle. Two framings on `field` whose centres lie
+/// at least twice this apart are [`Coverage::Rejected`] by
+/// [`coverage_certified`], whatever their sky angles.
+pub(super) fn field_cap(field: FieldOfView) -> Option<f64> {
+    half_sides(field).map(|(x, y)| x.hypot(y).atan())
+}
+
 type Vec3 = [f64; 3];
 
 fn dot(a: Vec3, b: Vec3) -> f64 {

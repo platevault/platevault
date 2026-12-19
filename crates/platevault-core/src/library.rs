@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::frame_review::FrameReview;
 #[cfg(test)]
 use crate::grouping::Intake;
-use crate::grouping::OnRigs;
+use crate::grouping::{OnRigs, PairMemo};
 use crate::import::mounted_root;
 use crate::inventory;
 use crate::patched_copy::{self, EntryFrame};
@@ -831,7 +831,7 @@ impl Library {
     ) -> Result<CorrectionPreview, LibraryError> {
         let refusals = self.refuse_undeliverable(expected, corrections, None).await?;
         let fields = self.rig_fields().await?;
-        let grouping = OnRigs { margins, fields: &fields };
+        let grouping = OnRigs { margins, fields: &fields, memo: None };
         let preview = self.catalog.preview_correction(expected, corrections, grouping).await?;
         self.patched_entry_refusals.lock().await.insert(
             preview.id,
@@ -890,7 +890,7 @@ impl Library {
         });
         self.refuse_undeliverable(expected, &preview.corrections, cached).await?;
         let fields = self.rig_fields().await?;
-        let grouping = OnRigs { margins, fields: &fields };
+        let grouping = OnRigs { margins, fields: &fields, memo: None };
         let outcome = self.catalog.confirm_correction(preview_id, expected, grouping).await?;
         let association_refresh = match self.refresh_sessions(&outcome).await {
             Ok(()) => None,
@@ -1216,6 +1216,9 @@ impl Library {
         // Sessions with a confirmed rig are grouped on its field (PRJ-FR-31).
         let fields = Arc::new(self.rig_fields().await?);
         let scan_fields = Arc::clone(&fields);
+        // The pair verdicts the batches measure, read back by the next batch.
+        let memo = Arc::new(PairMemo::default());
+        let scan_memo = Arc::clone(&memo);
         let catalog = Arc::clone(&self.catalog);
         let progress = self.progress.clone();
         let flag = Arc::clone(canceled);
@@ -1241,7 +1244,7 @@ impl Library {
                         id,
                         &identity,
                         &batch,
-                        OnRigs { margins: &margins, fields: &scan_fields },
+                        OnRigs { margins: &margins, fields: &scan_fields, memo: Some(&*scan_memo) },
                     ))?;
                     let _ = progress.send(applied);
                     if batch.progress.metadata_read >= next_assessment {
@@ -1266,7 +1269,7 @@ impl Library {
                         id,
                         &observation,
                         |location: &Location| root_probe.root_identity(location),
-                        OnRigs { margins: &margins, fields: &fields },
+                        OnRigs { margins: &margins, fields: &fields, memo: Some(&*memo) },
                     ))
                 })
                 .await?;

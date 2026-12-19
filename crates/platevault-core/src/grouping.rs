@@ -20,6 +20,7 @@ mod framing;
 
 pub use coverage::{coverage_certified, Coverage, CoverageSide};
 pub(crate) use framing::framing_offset;
+pub use framing::PairMemo;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -91,9 +92,10 @@ pub(crate) fn regroup_on_rigs(
     standing: &[StandingSession],
     margins: &FramingMargins,
     fields: &HashMap<Uuid, FieldOfView>,
+    memo: Option<&PairMemo>,
 ) -> GroupingResult {
     let names = file_names(assets.iter());
-    group_frames(&frames(assets.iter(), &names), standing, margins, Rig::Known(fields))
+    group_frames(&frames(assets.iter(), &names), standing, margins, Rig::Known(fields, memo))
 }
 
 /// The rig fields a grouping knows.
@@ -103,8 +105,9 @@ pub(crate) enum Rig<'f> {
     None,
     /// Every session and new frame is on this field.
     All(FieldOfView),
-    /// The field of a standing session's assets, by asset id.
-    Known(&'f HashMap<Uuid, FieldOfView>),
+    /// The field of a standing session's assets, by asset id, and the pair
+    /// verdicts one scan measured so far.
+    Known(&'f HashMap<Uuid, FieldOfView>, Option<&'f PairMemo>),
 }
 
 fn file_names<'a>(assets: impl Iterator<Item = &'a Asset>) -> Vec<String> {
@@ -159,11 +162,14 @@ impl persistence_library::Grouping for OnRig<'_> {
 pub struct OnRigs<'a> {
     pub margins: &'a FramingMargins,
     pub fields: &'a HashMap<Uuid, FieldOfView>,
+    /// The pair verdicts one scan measured, shared by its batches; `None`
+    /// measures every pair again.
+    pub memo: Option<&'a PairMemo>,
 }
 
 impl persistence_library::Grouping for OnRigs<'_> {
     fn group(&mut self, assets: &[Asset], standing: &[StandingSession]) -> GroupingResult {
-        regroup_on_rigs(assets, standing, self.margins, self.fields)
+        regroup_on_rigs(assets, standing, self.margins, self.fields, self.memo)
     }
 
     fn capture_order(&self, assets: &[&Asset]) -> Vec<usize> {
@@ -220,7 +226,7 @@ pub(crate) fn group_frames<'a>(
             let new_fields: Vec<Option<FieldOfView>> = match rig {
                 Rig::None => vec![None; local.len()],
                 Rig::All(field) => vec![Some(field); local.len()],
-                Rig::Known(known) => {
+                Rig::Known(known, _) => {
                     let mut fields = standing
                         .iter()
                         .filter_map(|session| session.field)
@@ -230,7 +236,11 @@ pub(crate) fn group_frames<'a>(
                     local.iter().map(|frame| known.get(&frame.id).copied().or(key_field)).collect()
                 }
             };
-            framing::split(&local, &standing, margins, &new_fields)
+            let memo = match rig {
+                Rig::Known(_, memo) => memo,
+                Rig::None | Rig::All(_) => None,
+            };
+            framing::split(&local, &standing, margins, &new_fields, memo)
         } else {
             vec![framing::Split {
                 members: (0..local.len()).collect(),
@@ -290,7 +300,7 @@ fn standing_in<'a>(
             let field = match rig {
                 Rig::None => None,
                 Rig::All(field) => Some(field),
-                Rig::Known(fields) => {
+                Rig::Known(fields, _) => {
                     session.asset_ids.iter().find_map(|id| fields.get(id).copied())
                 }
             };

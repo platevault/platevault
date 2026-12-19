@@ -258,7 +258,9 @@ async fn the_match_share_is_the_certified_coverage_on_the_rig_field() {
     }
     let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
     let target_id = world.catalog().session_current_target(held.id).await.unwrap().unwrap();
-    let add = [SessionToAdd { session_id: held.id, expected: None, target_id }];
+    let decision_revision =
+        world.catalog().session(held.id).await.unwrap().summary.session.decision_revision;
+    let add = [SessionToAdd { session_id: held.id, expected: None, decision_revision, target_id }];
     world.library.add_project_sessions(world.project, revision, &add, None).await.unwrap();
 
     let picker = world.library.project_session_picker(world.project).await.unwrap();
