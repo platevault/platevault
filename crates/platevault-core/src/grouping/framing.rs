@@ -287,22 +287,19 @@ pub(super) fn split<'a>(
     let mut unframed = Vec::new();
     let mut placed = vec![false; frames.len()];
     for session in standing {
-        match seeded(frames, &evidence, &rank, session, margins) {
-            Some(mut framing) => {
-                if let Some(anchor) = framing.anchor {
-                    framing.members.retain(|&member| !rejected(anchor, member));
-                }
-                for &member in &framing.members {
-                    placed[member] = true;
-                }
-                framings.push(framing);
+        if let Some(mut framing) = seeded(frames, &evidence, &rank, session, margins) {
+            if let Some(anchor) = framing.anchor {
+                framing.members.retain(|&member| !rejected(anchor, member));
             }
-            None => {
-                for &member in &session.members {
-                    placed[member] = true;
-                }
-                unframed.extend_from_slice(&session.members);
+            for &member in &framing.members {
+                placed[member] = true;
             }
+            framings.push(framing);
+        } else {
+            for &member in &session.members {
+                placed[member] = true;
+            }
+            unframed.extend_from_slice(&session.members);
         }
     }
     for &index in order.iter().filter(|&&index| !placed[index]) {
