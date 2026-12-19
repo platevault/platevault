@@ -1,0 +1,70 @@
+/**
+ * The goal progress lines: in project beside captured and goal, the time
+ * below bar, a mosaic subject's weakest panel and the channel ratio
+ * (PRJ-FR-03, PRJ-AC-03, PRJ-AC-07, PRJ-AC-13).
+ */
+import { cleanup, render, screen } from "@testing-library/react"
+import { afterEach, describe, expect, it } from "vitest"
+import type { GoalProgress, SubjectProgress } from "@/api/ipc"
+import { m } from "@/lib/i18n"
+import { progressLines } from "./sessions-tab"
+
+afterEach(cleanup)
+
+const SUBJECT = "sub-1"
+const tally = (seconds: number) => ({ frames: 0, seconds, unknownExposureFrames: 0, unknownImageTypeFrames: 0 })
+const H = 3600
+
+function goal(channel: string, goalSeconds: number, inProject: number, captured: number, over: Partial<GoalProgress> = {}): GoalProgress {
+  return {
+    goal: { id: `g-${channel}`, subjectId: SUBJECT, groupId: null, kind: "integration", channel, goalSeconds },
+    inProject: tally(inProject),
+    captured: tally(captured),
+    met: inProject >= goalSeconds,
+    qualityBars: [],
+    unknownForBar: 0,
+    belowBar: tally(0),
+    ...over,
+  } as GoalProgress
+}
+
+const ctx = { m, groupName: (id: string) => (id === "p2" ? "Panel 2" : "Panel 1") }
+const show = (goals: GoalProgress[], subjects: SubjectProgress[] = []) => render(<>{progressLines(ctx, goals, subjects, () => "NGC 7000")}</>)
+
+describe("goal progress lines", () => {
+  it("words in project, captured and goal exactly, and reads unmet", () => {
+    show([goal("Ha", 10 * H, 6 * H + 600, 9 * H + 900)])
+    expect(screen.getByText("Ha 6h10 in project · 9h15 captured · goal 10h")).toBeInTheDocument()
+    expect(screen.getByText(m.project_goal_unmet())).toBeInTheDocument()
+  })
+
+  it("never shows in project above captured", () => {
+    show([goal("Ha", 10 * H, 9 * H, 8 * H)])
+    expect(screen.getByText("Ha 8h in project · 8h captured · goal 10h")).toBeInTheDocument()
+  })
+
+  it("shows the time below bar", () => {
+    show([goal("Ha", 10 * H, 6 * H, 9 * H, { belowBar: tally(5400) })])
+    expect(screen.getByText("+1.5 h below bar")).toBeInTheDocument()
+  })
+
+  it("shows no below-bar text when none is below bar or the snapshot predates the field", () => {
+    show([goal("Ha", 10 * H, 6 * H, 9 * H, { belowBar: undefined })])
+    expect(screen.queryByText(/below bar/)).toBeNull()
+  })
+
+  it("shows a mosaic subject's weakest panel and incomplete", () => {
+    show([goal("Ha", 5 * H, 3 * H, 3 * H)], [{ subjectId: SUBJECT, complete: false, weakestGroup: "p2", channels: [] }])
+    expect(screen.getByText(/NGC 7000: incomplete/)).toHaveTextContent("Weakest panel: Panel 2")
+  })
+
+  it("shows the counted and goal channel ratios", () => {
+    show(
+      [goal("Ha", 10 * H, 8 * H, 8 * H), goal("OIII", 10 * H, 2 * H, 2 * H)],
+      [{ subjectId: SUBJECT, complete: false, weakestGroup: null, channels: [{ channel: "Ha", goalSeconds: 10 * H, countedSeconds: 8 * H }, { channel: "OIII", goalSeconds: 10 * H, countedSeconds: 2 * H }] }],
+    )
+    const line = screen.getByText(/NGC 7000: incomplete/)
+    expect(line).toHaveTextContent("Ha: 80 % counted · 50 % of goal")
+    expect(line).toHaveTextContent("OIII: 20 % counted · 50 % of goal")
+  })
+})
