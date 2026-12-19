@@ -1311,6 +1311,23 @@ fn same_stats_rewrite(ix: &Indexed, index: usize) -> (Vec<u8>, std::time::System
     (original, modified)
 }
 
+/// break-it 5 #1: Review's rehash is a verification, so it settles a rehash a
+/// scan owes too, and the frame never stays Verifying after it.
+#[tokio::test]
+async fn a_review_rehash_settles_a_scan_owed_rehash() {
+    let ix = indexed().await;
+    let id = [ix.assets[0].id];
+    measure(&ix, 0).await;
+    ix.catalog.verify_digest(id[0], DiskProbe).await.unwrap();
+    set_pending(&ix, id[0], true).await;
+    ix.catalog.observe_for_review(&id).await.unwrap();
+    ix.catalog.verify_digest(id[0], DiskProbe).await.unwrap();
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert!(!records[0].asset.verification_pending);
+    assert!(!records[0].identity.pending);
+    assert_eq!(records[0].validity, RecordValidity::Valid);
+}
+
 /// Astra fix4 repro 1: two Review opens never share an epoch. The first open's
 /// hasher read A; the bytes became B under equal stats; a second open came. The
 /// first hash binds nothing, and the frame stays Verifying until B is hashed.

@@ -118,8 +118,21 @@ export function sessionReviewQuery(sessionId: string, names: NameTemplate = name
  */
 export function useSessionReview(sessionId: string) {
   const { namePreset } = useReviewPrefs()
+  const client = useQueryClient()
   // Shared by the visit's observers, which mount together; each new visit opens again, a cached open never counts.
-  const open = useQuery({ ...libraryQuery("pixOpenSessionReview", sessionId), staleTime: Infinity, gcTime: 0, retry: false, refetchOnMount: "always" })
+  // Its key is outside the library's, so no library-wide invalidation sends a second open in one visit. A list read
+  // still in flight is canceled first, and the list waits for the open, so every list read shown began after it.
+  const open = useQuery({
+    queryKey: ["reviewOpen", sessionId] as const,
+    queryFn: async () => {
+      await client.cancelQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) })
+      return data(library.pixOpenSessionReview(sessionId))
+    },
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+    refetchOnMount: "always",
+  })
   const opened = open.isSuccess && !open.isFetching
   const list = useQuery({
     ...sessionReviewQuery(sessionId, nameTemplate(namePreset)),
@@ -127,7 +140,6 @@ export function useSessionReview(sessionId: string) {
     // A listing writes nothing, so this poll only reads; a rehash that cannot finish (a locked or offline file) stays Verifying.
     refetchInterval: (query) => (query.state.data?.frames.some((f) => f.state.state === "verifying") ? VERIFY_POLL_MS : false),
   })
-  const client = useQueryClient()
   useEffect(() => {
     // Only a read after this visit's open is shown: the open makes any earlier list stale.
     if (opened) void client.invalidateQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) })

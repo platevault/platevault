@@ -1143,7 +1143,7 @@ pub async fn current_records(
 /// digest (latest or earlier), else its latest. Every reader picks a record
 /// through this, then judges it by [`validity`], so restoring bytes brings
 /// their own record back (PIX-FR-01).
-pub(crate) fn record_for(
+pub fn record_for(
     text: &str,
     identities: &HashMap<Uuid, ContentIdentity>,
 ) -> Result<MeasurementRecord> {

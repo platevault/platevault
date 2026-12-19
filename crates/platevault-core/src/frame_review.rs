@@ -774,10 +774,10 @@ impl Shared {
                 Ok(identity) if identity.pending => identity.epoch,
                 _ => break,
             };
-            if !self.rehash(id).await {
-                break;
-            }
+            self.rehash(id).await;
             lock(&self.hashing).remove(&id);
+            // A newer open passed this hash (a lost compare-and-set reads as a
+            // failure): its epoch is serviced here, so no open is stranded.
             match self.catalog.content_identity(id).await {
                 Ok(identity) if identity.pending && identity.epoch != before => {
                     if !lock(&self.hashing).insert(id) {
@@ -790,16 +790,14 @@ impl Shared {
         lock(&self.hashing).remove(&id);
     }
 
-    /// Hash one owed frame's current bytes for Review; the read binds or
-    /// invalidates the identity itself. Whether the read completed.
-    async fn rehash(&self, id: Uuid) -> bool {
+    /// Hash one owed frame's current bytes for Review, as a verification: its
+    /// digest binds by a compare-and-set on the epoch the hash began at and
+    /// settles a rehash a scan owes too, or a changed source invalidates the
+    /// identity. A failure leaves the hash owed.
+    async fn rehash(&self, id: Uuid) {
         let probe = self.probe().await;
-        match self.catalog.open_contained(id, probe, |_| Ok(())).await {
-            Ok(_) => true,
-            Err(error) => {
-                tracing::debug!(%error, asset = %id, "review rehash left the hash owed");
-                false
-            }
+        if let Err(error) = self.catalog.verify_digest(id, probe).await {
+            tracing::debug!(%error, asset = %id, "review rehash left the hash owed");
         }
     }
 
