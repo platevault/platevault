@@ -33,16 +33,12 @@ GH
 chmod +x "$work/bin/gh"
 
 W="Frontend workspace tests ("
-P="UI mock-mode (Playwright) — shard "
-D="UI mock-mode (Playwright) — desktop-ui drivers and census"
 
-# jobs_json workspace playwright desktop -> {name, conclusion} array, each family one
-# conclusion (a family given as "" is absent).
+# jobs_json workspace -> {name, conclusion} array: the four workspace shards at one
+# conclusion ("" leaves them out), beside an unrelated job.
 jobs_json() {
-  jq -n --arg w "$1" --arg p "$2" --arg d "$3" --arg wn "$W" --arg pn "$P" --arg dn "$D" '
+  jq -n --arg w "$1" --arg wn "$W" '
     [ (if $w != "" then range(1; 5) | {name: ($wn + (. | tostring) + "/4)"), conclusion: $w} else empty end),
-      (if $p != "" then range(1; 4) | {name: ($pn + (. | tostring) + "/3"), conclusion: $p} else empty end),
-      (if $d != "" then {name: $dn, conclusion: $d} else empty end),
       {name: "Detect changes (CI)", conclusion: "success"} ]'
 }
 
@@ -62,47 +58,35 @@ case_() {
   fi
 }
 
-jobs_json success success success > "$work/jobs-1.json"
-case_ "queue run with every workspace and Playwright job green" true $'1\n'
+jobs_json success > "$work/jobs-1.json"
+case_ "queue run with every workspace shard green" true $'1\n'
 
-jobs_json skipped skipped skipped > "$work/jobs-2.json"
-case_ "green queue run that skipped all three families" false $'2\n'
+jobs_json skipped > "$work/jobs-2.json"
+case_ "green queue run that skipped the workspace tests" false $'2\n'
 
-jobs_json success skipped success > "$work/jobs-3.json"
-case_ "Playwright shards skipped" false $'3\n'
+jobs_json "" > "$work/jobs-3.json"
+case_ "workspace shards absent" false $'3\n'
 
-jobs_json success success failure > "$work/jobs-4.json"
-case_ "desktop-ui job failed" false $'4\n'
-
-jobs_json success success "" > "$work/jobs-5.json"
-case_ "desktop-ui job absent" false $'5\n'
-
-jobs_json cancelled success success > "$work/jobs-6.json"
+jobs_json cancelled > "$work/jobs-6.json"
 case_ "workspace shards cancelled" false $'6\n'
 
 # Partial evidence: remove one expected job from an otherwise green response.
-jobs_json success success success | jq 'map(select(.name != "Frontend workspace tests (3/4)"))' > "$work/jobs-7.json"
+jobs_json success | jq 'map(select(.name != "Frontend workspace tests (3/4)"))' > "$work/jobs-7.json"
 case_ "one workspace shard missing" false $'7\n'
 
-jobs_json success success success | jq 'map(select(.name != "UI mock-mode (Playwright) — shard 3/3"))' > "$work/jobs-8.json"
-case_ "one Playwright shard missing" false $'8\n'
+jobs_json success | jq 'map(select(.name == "Frontend workspace tests (2/4)" or .name == "Detect changes (CI)"))' > "$work/jobs-9.json"
+case_ "one shard only" false $'9\n'
 
-# The reviewer's repro: shard 2/4, shard 2/3 and the driver job only.
-jobs_json success success success | jq 'map(select(.name == "Frontend workspace tests (2/4)" or .name == "UI mock-mode (Playwright) — shard 2/3" or (.name | startswith("UI mock-mode (Playwright) — desktop"))))' > "$work/jobs-9.json"
-case_ "one shard per family only" false $'9\n'
-
-jobs_json success success success | jq '(.[] | select(.name == "Frontend workspace tests (4/4)") | .conclusion) = "failure"' > "$work/jobs-10.json"
+jobs_json success | jq '(.[] | select(.name == "Frontend workspace tests (4/4)") | .conclusion) = "failure"' > "$work/jobs-10.json"
 case_ "one workspace shard failed, the rest green" false $'10\n'
 
 # A shard that reran: a failed record beside a success still blocks.
-jobs_json success success success | jq '. + [{name: "Frontend workspace tests (1/4)", conclusion: "failure"}]' > "$work/jobs-11.json"
+jobs_json success | jq '. + [{name: "Frontend workspace tests (1/4)", conclusion: "failure"}]' > "$work/jobs-11.json"
 case_ "duplicate record with a failure" false $'11\n'
 
-# The expected names match the matrices in ci.yml.
+# The expected names match the matrix in ci.yml.
 CI=.github/workflows/ci.yml
 grep -q 'name: Frontend workspace tests (${{ matrix.shard }}/4)' "$CI" \
-  && grep -q 'name: UI mock-mode (Playwright) — shard ${{ matrix.shard }}/3' "$CI" \
-  && grep -q 'name: UI mock-mode (Playwright) — desktop-ui drivers and census' "$CI" \
   && echo "ok   expected job names match ci.yml" || { echo "FAIL: expected job names drifted from ci.yml"; fail=1; }
 
 case_ "no passed queue run" false ""

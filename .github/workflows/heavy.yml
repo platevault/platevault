@@ -1,0 +1,246 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# The heavy tier (T3, srobroek/ci-workflows docs/test-tiers.md): the suites that
+# left the merge queue because they cost more than they catch there. Three
+# workflows call this one, each from a job with the id `heavy`, so the gate is
+# `heavy / heavy-gate` in every run:
+#
+#   - ci.yml, on a pull request with the `ci:heavy` label;
+#   - nightly.yml, on the schedule when main moved since the last green
+#     nightly, and on every manual dispatch (any branch);
+#   - release-candidate.yml, for every candidate. Its verdict and the updater
+#     manifest need `heavy`, so a failed heavy job blocks the release.
+#
+# The heavy tier runs in full: no job here reads a path filter or a lane output.
+# The release suite of a candidate already runs every real-UI journey, so
+# release-candidate.yml turns the Real-UI smoke subset off.
+name: heavy
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: JSON runs-on value for the jobs below. Routing is best-effort; the callers pass none today, so the jobs run on ubuntu-latest.
+        type: string
+        default: '"ubuntu-latest"'
+      real-ui-smoke:
+        description: Run the Real-UI smoke subset (e2e.yml, suite `smoke`). release-candidate.yml passes false, because its release suite runs every journey.
+        type: boolean
+        default: true
+
+permissions: {}
+
+env:
+  CARGO_INCREMENTAL: 0
+  # Same debuginfo trim as ci.yml: line tables keep backtrace line numbers and
+  # keep target/ within the hosted runner's disk (issue #1250).
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  # The release-only plugin registration (`cfg(not(debug_assertions))`) is never
+  # compiled by the debug jobs. Linux has the Tauri system libs. The release PR's
+  # Release Gate builds the release binary too.
+  release-check:
+    name: Release desktop_shell check
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # On a PR, test the head commit, as the shared heavy-tier standard does.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-release-check-v1
+          system-deps: 'true'
+      # The guard probe loads jsdom from node_modules.
+      - uses: ./.github/actions/js-setup
+      - name: Release desktop_shell check (release-only code)
+        run: cargo check -p desktop_shell --release --locked
+      - name: Release context-menu guard probe (header + row)
+        run: node --test apps/desktop/src-tauri/tests/context_menu_guard.test.mjs
+
+  # The dev MCP bridge endpoint code exists only with `dev-tools`, and the
+  # desktop_shell pair (the binary the E2E harness launches) also needs `e2e` to
+  # run two copies at once. The default build has neither, so the endpoint unit
+  # tests and the two-app process tests run here, under Xvfb.
+  mcp-bridge:
+    name: MCP bridge endpoint tests (Xvfb)
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-mcp-bridge-v1
+          system-deps: 'true'
+          xvfb: 'true'
+          tools: nextest
+      - name: MCP bridge endpoint tests (Linux, Xvfb, e2e + dev-tools)
+        env:
+          PV_REQUIRE_DISPLAY: '1'
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x1024x24"
+          cargo nextest run --profile ci -p desktop_shell --features e2e,dev-tools --no-tests=fail
+          -E 'binary(mcp_bridge_endpoints) | test(/mcp_bridge_endpoint::/)'
+
+  # Perf regression gate (GF-6/C-9): the sqlx_stmts count of every perf-bench
+  # scenario must not rise above scripts/perf-baseline.json. In the merge queue
+  # this ran only when the change reached perf-bench's crate closure; the heavy
+  # tier runs it every time. Linux-only: the counter is deterministic, so the
+  # result does not depend on the OS.
+  perf-gate:
+    name: Perf baseline (perf-bench scenarios)
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Perf baseline ratchet
+        env:
+          PERF_N: "500"
+        run: bash scripts/check-perf-baseline.sh
+
+  # Mock-mode UI regression: Playwright over Vite and chromium, with mocks on and
+  # no backend or Tauri build. The real UI->IPC->backend journeys are e2e.yml.
+  # The tests/e2e suite is sharded with Playwright's own `--shard` (whole files
+  # per shard, since `fullyParallel` is off).
+  ui-e2e:
+    name: UI mock-mode (Playwright) — shard ${{ matrix.shard }}/3
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/js-setup
+      - name: Install Playwright chromium
+        run: pnpm --filter @astro-plan/desktop exec playwright install --with-deps chromium
+      - name: Mock-mode UI tests
+        run: pnpm --filter @astro-plan/desktop exec playwright test --shard=${{ matrix.shard }}/3
+
+  ui-e2e-desktop-ui:
+    name: UI mock-mode (Playwright) — desktop-ui drivers and census
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/js-setup
+      - name: Install Playwright chromium (desktop-ui)
+        run: pnpm --filter @platevault/desktop-ui exec playwright install --with-deps chromium
+      # J42 keyboard-only driver and Review table state layout (apps/desktop-ui/e2e): the @astro-plan/desktop job above runs tests/e2e, not this directory. The list line shows every case in the log.
+      - name: J42 keyboard driver (desktop-ui)
+        working-directory: apps/desktop-ui
+        run: |
+          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts e2e/targets-guidance-link.spec.ts --list
+          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts e2e/targets-guidance-link.spec.ts
+      # Rendered census budgets at 1440, 1280 and 1280 with browser zoom over every
+      # production route (scripts/census.mjs PRODUCTION_ROUTES; baseline in
+      # apps/desktop-ui/scripts/census-budget-baseline.json), each over the mock
+      # library host in apps/desktop-ui/scripts/census-host.ts at a fixed clock, so
+      # detail pages draw their seeded records; a page showing a load failure, or
+      # sending a command the host does not answer, fails. Dev server, not preview:
+      # the preview build cannot detect DataTable (astro-plan-ocyuc.21). Exits non-zero
+      # on any budget breach. The step accepts only the Vite server it started: the
+      # port must be free, the server must stay alive and must serve this run's marker.
+      - name: Rendered census budgets (desktop-ui, dev server)
+        working-directory: apps/desktop-ui
+        timeout-minutes: 15
+        env:
+          PV_CENSUS_URL: http://127.0.0.1:5180
+        run: |
+          log="$RUNNER_TEMP/census-dev.log"
+          if curl -sS --max-time 5 -o /dev/null "$PV_CENSUS_URL/" 2>/dev/null; then
+            echo "::error::Port 5180 already answers; the census would measure another server."
+            exit 1
+          fi
+          marker="census-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$RANDOM$RANDOM"
+          printf '%s' "$marker" > census-marker.txt
+          # setsid gives Vite its own process group, so teardown stops pnpm, Vite and esbuild together.
+          setsid pnpm dev > "$log" 2>&1 &
+          dev_pid=$!
+          stop_dev() {
+            kill -TERM -- "-$dev_pid" 2>/dev/null || true
+            for _ in $(seq 1 10); do kill -0 -- "-$dev_pid" 2>/dev/null || break; sleep 1; done
+            kill -KILL -- "-$dev_pid" 2>/dev/null || true
+            rm -f census-marker.txt
+          }
+          trap stop_dev EXIT
+          ready=
+          for _ in $(seq 1 90); do
+            if ! kill -0 "$dev_pid" 2>/dev/null; then
+              echo "::error::The Vite dev server exited before it was ready."
+              cat "$log"
+              exit 1
+            fi
+            if [ "$(curl -fsS --max-time 5 "$PV_CENSUS_URL/census-marker.txt" 2>/dev/null)" = "$marker" ]; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ -z "$ready" ]; then
+            echo "::error::The Vite dev server did not serve this run's marker within 90 s."
+            cat "$log"
+            exit 1
+          fi
+          pnpm census
+
+  # Three real-UI journeys on an e2e-feature Tauri build (e2e.yml, suite
+  # `smoke`): app boot and every top-level route, one inbox flow, one targets
+  # flow.
+  real-ui-smoke:
+    if: ${{ inputs.real-ui-smoke }}
+    uses: ./.github/workflows/e2e.yml
+    permissions:
+      contents: read
+    with:
+      suite: smoke
+
+  # The one gate of the tier. It fails unless every job above succeeded; only
+  # the smoke call may be skipped, and only when the caller turned it off.
+  heavy-gate:
+    if: ${{ always() }}
+    needs: [release-check, mcp-bridge, perf-gate, ui-e2e, ui-e2e-desktop-ui, real-ui-smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every heavy job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          SMOKE: ${{ inputs.real-ui-smoke }}
+        run: |
+          jq -r 'to_entries[] | "\(.key)=\(.value.result)"' <<<"$NEEDS"
+          jq -e --arg smoke "$SMOKE" '
+            to_entries
+            | all(.value.result == "success"
+                  or (.key == "real-ui-smoke" and $smoke == "false" and .value.result == "skipped"))
+          ' <<<"$NEEDS" > /dev/null

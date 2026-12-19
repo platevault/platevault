@@ -90,13 +90,41 @@ platform fails. Run it by hand from the Actions tab (`workflow_dispatch`) for a
 platform-specific change.
 
 `.github/workflows/e2e.yml` runs the Layer-2 real-UI suite independently:
-the Linux smoke tier is required on every PR and in the merge queue; the Windows
-journeys run only in a release candidate's release suite; macOS Real-UI is
-**`workflow_dispatch`-only** (not run on PRs or pushes to `main`) pending
-issue #489 — re-test it manually once the upstream blocker clears.
 
-The mock-Playwright suite runs as part of `pnpm -r --if-present test`/`lint`
-wiring in Stage A's frontend checks.
+- The Linux smoke subset runs in the heavy tier (below). Its required gate,
+  the Real-UI smoke (L3) context on ubuntu-latest, passes on PRs and in the
+  merge queue without it.
+- The Windows journeys run only in a release candidate's release suite.
+- The macOS journeys run only on `workflow_dispatch`, not on PRs or pushes to
+  `main`, until issue #489 is fixed upstream. Re-test them by hand then.
+
+### Heavy tier
+
+`.github/workflows/heavy.yml` holds the suites that left the merge queue:
+
+- mock-mode Playwright: three shards, plus the desktop-ui drivers and census;
+- the perf baseline;
+- the MCP bridge endpoint tests;
+- the release `desktop_shell` check;
+- the Real-UI smoke subset.
+
+On 2026-12-19 they were about a quarter of the queue's job-minutes. They did
+not lengthen its wall time, which the Rust test shards set. They run in full,
+with no path filter:
+
+- on a PR with the `ci:heavy` label, from `ci.yml`'s `heavy` job. The required
+  "UI mock-mode (Playwright)" gate then fails unless the heavy tier passes.
+- nightly, when `main` has a commit since the last green scheduled run, and on
+  every dispatch of `nightly.yml`, on any branch.
+- for every release candidate, without the smoke subset, because the release
+  suite's full journey matrix covers it. `release/rc` fails when the heavy tier
+  fails.
+
+A regression in these suites can land on `main`. The nightly run or the next
+candidate then reports it. The step summary of the nightly `since` job lists
+the commits since the last green nightly. Find the culprit there, then fix or
+revert it. To run the heavy tier before a PR merges, add the `ci:heavy` label
+to it.
 
 Fast checks and Layer 1 run before any E2E so backend failures surface first.
 

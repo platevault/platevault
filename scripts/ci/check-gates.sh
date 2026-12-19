@@ -32,18 +32,21 @@
 #   RUST FRONTEND SCRIPTS SPEC_CONTRACTS
 #                   needs.changes.outputs.{rust,frontend,scripts,spec_contracts}
 #   ALL_FILES       needs.changes.outputs.all_files (CSV of changed paths)
-#   EVENT           github.event_name. Decides which jobs are heavy, from the event
-#                   itself and not from a `changes` output that could come back
-#                   empty: on pull_request the heavy jobs (tests, Playwright, perf)
-#                   are idle by design; on merge_group and push they run, and the
-#                   gate fails unless each one the change needs succeeded. Any
-#                   other value, or none, fails.
+#   EVENT           github.event_name. Decides which jobs are queue lanes, from
+#                   the event itself and not from a `changes` output that could
+#                   come back empty: on pull_request the queue lanes (Rust and
+#                   vitest tests, doctests, catalog Xvfb) are idle by design; on
+#                   merge_group and push they run, and the gate fails unless each
+#                   one the change needs succeeded. Any other value, or none, fails.
 #   QUEUE_COVERED   needs.changes.outputs.queue_covered. 'true' only on a push whose
-#                   exact SHA already passed in the merge queue: the jobs that seed
-#                   no cache (ui-e2e, ui-e2e-desktop-ui, frontend-workspace-tests)
-#                   may then be skipped, never failed or cancelled. Empty or
-#                   'false' means they are needed as usual. Any other value, or
-#                   'true' on another event, fails.
+#                   exact SHA already passed in the merge queue: the job that seeds
+#                   no cache (frontend-workspace-tests) may then be skipped, never
+#                   failed or cancelled. Empty or 'false' means it is needed as
+#                   usual. Any other value, or 'true' on another event, fails.
+#   HEAVY_TIER      needs.changes.outputs.heavy_tier: 'true' on a pull request with
+#                   the `ci:heavy` label. The `heavy` job (heavy.yml) is then needed;
+#                   otherwise it may only be skipped. It must be exactly 'true' or
+#                   'false', and 'true' only on pull_request.
 # Exit: 0 pass, 1 fail, 2 bad input.
 set -euo pipefail
 
@@ -57,6 +60,7 @@ SPEC_CONTRACTS="${SPEC_CONTRACTS:-}"
 ALL_FILES="${ALL_FILES:-}"
 EVENT="${EVENT:-}"
 QUEUE_COVERED="${QUEUE_COVERED:-false}"
+HEAVY_TIER="${HEAVY_TIER:-}"
 case "$EVENT" in
   pull_request) HEAVY=false ;;
   merge_group | push) HEAVY=true ;;
@@ -83,7 +87,7 @@ expected() {
     rust-guards) [ "$RUST" = true ] || [ "$SCRIPTS" = true ] ;;
     clippy | generated-drift)
       [ "$RUST" = true ] ;;
-    release-check | rust-tests | rust-selection | rust-doctests | catalog-xvfb | mcp-bridge | perf-gate)
+    rust-tests | rust-selection | rust-doctests | catalog-xvfb)
       [ "$RUST" = true ] && [ "$HEAVY" = true ] ;;
     contracts-drift)
       [ "$RUST" != true ] && { [ "$FRONTEND" = true ] || [ "$SPEC_CONTRACTS" = true ]; } ;;
@@ -91,10 +95,13 @@ expected() {
       [ "$FRONTEND" = true ] ;;
     frontend-tests)
       [ "$FRONTEND" = true ] && [ "$HEAVY" = true ] ;;
-    frontend-workspace-tests | ui-e2e | ui-e2e-desktop-ui)
-      # A push covered by a queue run on the same SHA skips these three: they seed
-      # no cache. `${QUEUE_COVERED:-}` because the drift test sources this function alone.
+    frontend-workspace-tests)
+      # A push covered by a queue run on the same SHA skips it: it seeds no cache.
+      # `${QUEUE_COVERED:-}` because the drift test sources this function alone.
       [ "$FRONTEND" = true ] && [ "$HEAVY" = true ] && [ "${QUEUE_COVERED:-}" != true ] ;;
+    heavy)
+      # The heavy tier (heavy.yml) runs in full on a `ci:heavy` PR, whatever the lanes.
+      [ "${HEAVY_TIER:-}" = true ] ;;
     release-scripts)
       # Actions `contains()` ignores case, and this must decide exactly as the job's
       # own `if:` does, so both sides are lowercased before matching.
@@ -125,7 +132,7 @@ if [ "$changes_result" != success ]; then
 fi
 
 failed=0
-for lane in RUST FRONTEND SCRIPTS SPEC_CONTRACTS; do
+for lane in RUST FRONTEND SCRIPTS SPEC_CONTRACTS HEAVY_TIER; do
   case "${!lane}" in
     true | false) ;;
     *) echo "::error::lane output $lane is '${!lane}', expected true or false, so no lane decision can be trusted."; failed=1 ;;
@@ -134,12 +141,16 @@ done
 if [ "$failed" -ne 0 ]; then
   exit 1
 fi
+if [ "$HEAVY_TIER" = true ] && [ "$EVENT" != pull_request ]; then
+  echo "::error::HEAVY_TIER is true on a '$EVENT' run; only a pull request with the ci:heavy label runs the heavy tier in ci.yml."
+  exit 1
+fi
 # A job dropped from `needs` would never be inspected, so the gate names the jobs
 # it has to see.
 case "$GATE" in
   integration)
-    must_need="rust-guards clippy release-check rust-tests rust-selection rust-doctests catalog-xvfb mcp-bridge perf-gate generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests" ;;
-  ui) must_need="ui-e2e ui-e2e-desktop-ui release-scripts" ;;
+    must_need="rust-guards clippy rust-tests rust-selection rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests" ;;
+  ui) must_need="heavy release-scripts" ;;
 esac
 for job in $must_need; do
   if [ "$(jq -r --arg j "$job" 'has($j)' <<<"$NEEDS")" != true ]; then
