@@ -2594,7 +2594,7 @@ mod tests {
             .lines()
             .find_map(|line| mount_entry(line, &wanted))
             .unwrap_or_else(|| panic!("no mountinfo entry for device {wanted}"));
-        assert!(!entry.filesystem.is_empty());
+        assert_ne!(entry.filesystem, "");
         if let Ok(probed) = RealVolumes.probe(folder.path(), &meta) {
             if probed.kind != VolumeKind::Network {
                 assert_eq!(probed.volume.filesystem, entry.filesystem);
