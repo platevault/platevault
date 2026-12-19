@@ -301,41 +301,66 @@ fn regroup_of_four_thousand_frames_stays_inside_its_bound() {
     assert!(elapsed.as_secs_f64() < 2.0, "4000 frames regrouped in {elapsed:?}");
 }
 
-/// r5 review: a scan regroups its key after every batch. With the scan's pair
-/// memo the later batches measure only the pairs their new frames add, and
-/// the sessions are the ones the unmemoized regroup returns.
+/// r6 review: a scan regroups its key after every 64-file batch. One pointing
+/// dithered by arcminutes, where every pair is near, regroups in time linear
+/// in the frames: a pair inside the certain separation is Certified without
+/// a measurement, so no batch visits the pairs. 4000 frames in 63 batches
+/// took 123 s in release before; the bound is a hard one on a debug build.
 #[test]
-fn scan_batches_with_a_pair_memo_match_and_beat_the_unmemoized_regroup() {
+fn a_scan_of_four_thousand_frames_at_one_pointing_regroups_inside_its_bound() {
     use persistence_library::Grouping as _;
     use std::collections::HashMap;
 
     let field = FieldOfView { width_deg: 2.0, height_deg: 1.5 };
     let margins = FramingMargins { min_overlap_percent: 50.0, ..FramingMargins::default() };
-    // One pointing dithered inside a few arcminutes: every pair is measured.
-    let lights: Vec<Asset> = (0..600u16)
+    let lights: Vec<Asset> = (0..4000u16)
         .map(|index| {
             let offset = f64::from(index % 7) * 0.01;
             let dec = 10.0 + f64::from(index % 5) * 0.01;
+            light(u128::from(index), 100.0 + offset, dec, Some(f64::from(index % 3) * 20.0))
+        })
+        .collect();
+    let fields: HashMap<Uuid, FieldOfView> = lights.iter().map(|asset| (asset.id, field)).collect();
+    let memo = grouping::PairMemo::default();
+    let started = std::time::Instant::now();
+    let mut last = Vec::new();
+    for end in (64..=lights.len()).step_by(64).chain([lights.len()]) {
+        let mut on_rigs =
+            grouping::OnRigs { margins: &margins, fields: &fields, memo: Some(&memo) };
+        last = members(&on_rigs.group(&lights[..end], &[]));
+    }
+    let elapsed = started.elapsed();
+    eprintln!("4000 frames at one pointing, 63 regroups: {elapsed:?}");
+    assert_eq!(last, vec![(0..4000u128).collect::<Vec<_>>()], "one session of the whole night");
+    assert!(elapsed.as_secs_f64() < 10.0, "63 regroups of 4000 frames took {elapsed:?}");
+}
+
+/// The same night dithered over most of a field, so some pairs fall outside
+/// the certain separation and are measured: still the sessions of the exact
+/// pairing (the unit test proves equality), and still bounded.
+#[test]
+fn a_scan_of_one_thousand_frames_dithered_over_a_field_regroups_inside_its_bound() {
+    use persistence_library::Grouping as _;
+    use std::collections::HashMap;
+
+    let field = FieldOfView { width_deg: 2.0, height_deg: 1.5 };
+    let margins = FramingMargins { min_overlap_percent: 50.0, ..FramingMargins::default() };
+    let lights: Vec<Asset> = (0..1000u16)
+        .map(|index| {
+            let offset = f64::from(index % 31) * 0.01;
+            let dec = 10.0 + f64::from(index % 29) * 0.01;
             light(u128::from(index), 100.0 + offset, dec, Some(0.0))
         })
         .collect();
     let fields: HashMap<Uuid, FieldOfView> = lights.iter().map(|asset| (asset.id, field)).collect();
-    let run = |memo: Option<&grouping::PairMemo>| {
-        let started = std::time::Instant::now();
-        let mut last = Vec::new();
-        for batch in 1..=6 {
-            let seen = &lights[..batch * 100];
-            let mut on_rigs = grouping::OnRigs { margins: &margins, fields: &fields, memo };
-            last = members(&on_rigs.group(seen, &[]));
-        }
-        (last, started.elapsed())
-    };
-    let (plain, plain_time) = run(None);
     let memo = grouping::PairMemo::default();
-    let (memoized, memo_time) = run(Some(&memo));
-    assert_eq!(memoized, plain);
-    assert!(
-        memo_time.as_secs_f64() < plain_time.as_secs_f64() * 0.8,
-        "memo {memo_time:?} against {plain_time:?}"
-    );
+    let started = std::time::Instant::now();
+    for end in (64..=lights.len()).step_by(64).chain([lights.len()]) {
+        let mut on_rigs =
+            grouping::OnRigs { margins: &margins, fields: &fields, memo: Some(&memo) };
+        let _ = on_rigs.group(&lights[..end], &[]);
+    }
+    let elapsed = started.elapsed();
+    eprintln!("1000 frames dithered over a field, 16 regroups: {elapsed:?}");
+    assert!(elapsed.as_secs_f64() < 30.0, "16 regroups of 1000 frames took {elapsed:?}");
 }

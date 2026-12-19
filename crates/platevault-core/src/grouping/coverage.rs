@@ -133,6 +133,58 @@ pub(super) fn field_cap(field: FieldOfView) -> Option<f64> {
     half_sides(field).map(|(x, y)| x.hypot(y).atan())
 }
 
+/// A separation, in radians, within which two framings on `field` that both
+/// record a sky angle are certain to be [`Coverage::Certified`] at
+/// `threshold_percent`, whatever their angles; `None` when no such separation
+/// is proven (a threshold above what the bound reaches, or a field too wide
+/// to bound).
+///
+/// Proof: the field holds the gnomonic disc of radius `min(half_x, half_y)`
+/// at its centre, which is the spherical cap of radius `r = atan(min)`, at
+/// any sky angle. Two such caps whose centres are `s` apart both contain the
+/// cap of radius `r - s/2` about the midpoint of their centres (triangle
+/// inequality), so the overlap of the fields is at least that cap's area
+/// `2π(1 - cos(r - s/2))`. Both fields have the solid angle of `field`, so
+/// the covered share of the smaller one is at least that area over it. The
+/// bound is kept 1e-3 percentage points above the threshold, far past the
+/// error of [`measured_percent`], and `s` is shortened past rounding.
+/// `measured_percent` answers for caps up to 0.5 rad; a wider field has no
+/// bound here.
+///
+/// shortcut: the rotation of the fields is ignored, so a threshold above
+/// about 55% for a 4:3 field is never bounded and its pairs are measured;
+/// add a rotation-aware bound only with the same proof on the sphere.
+pub(super) fn certain_separation(field: FieldOfView, threshold_percent: f64) -> Option<f64> {
+    let (x, y) = half_sides(field)?;
+    if x.hypot(y).atan() > 0.5 {
+        return None;
+    }
+    let inner = x.min(y).atan();
+    let polygon = corners(unit_at(0.0, 0.0), (x, y), 0.0)?;
+    let smaller = solid_angle(&polygon) * (1.0 + 1e-9);
+    let need = threshold_percent.max(0.0) + 1e-3;
+    let share = |s: f64| 100.0 * std::f64::consts::TAU * (1.0 - (inner - s / 2.0).cos()) / smaller;
+    if !(share(0.0) >= need) {
+        return None;
+    }
+    // `share` falls as `s` grows on [0, 2 * inner]; bisect for the last `s`
+    // that still meets `need`.
+    let (mut low, mut high) = (0.0, 2.0 * inner);
+    for _ in 0..60 {
+        let middle = (low + high) / 2.0;
+        if share(middle) >= need {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    Some(low * (1.0 - 1e-6) - 1e-9).filter(|s| *s > 0.0)
+}
+
+fn unit_at(ra: f64, dec: f64) -> Vec3 {
+    [dec.cos() * ra.cos(), dec.cos() * ra.sin(), dec.sin()]
+}
+
 type Vec3 = [f64; 3];
 
 fn dot(a: Vec3, b: Vec3) -> f64 {
@@ -307,6 +359,73 @@ mod tests {
             let measured = solid_angle(&field);
             assert!((measured / expected - 1.0).abs() < 1e-9, "{w} {h}: {measured} {expected}");
         }
+    }
+
+    /// Every pair of framings closer than `certain_separation`, at any sky
+    /// angles, is Certified by the exact rule: on the equator, across the RA
+    /// wrap and at the poles, for several fields and thresholds, with the
+    /// pair placed on the very edge of the separation.
+    #[test]
+    fn pairs_within_the_certain_separation_are_certified() {
+        let mut state = 7_u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            f64::from(u32::try_from(state >> 32).unwrap()) / 4_294_967_296.0
+        };
+        let mut bounded = 0;
+        for (width, height) in [(2.0, 1.5), (0.5, 0.4), (4.0, 4.0), (6.0, 1.0)] {
+            let field = FieldOfView { width_deg: width, height_deg: height };
+            for threshold in [0.0, 10.0, 30.0, 50.0] {
+                let Some(reach) = certain_separation(field, threshold) else { continue };
+                bounded += 1;
+                for (ra0, dec0) in
+                    [(100.0, 0.0), (359.99, 10.0), (0.0, 89.9), (200.0, -89.95), (45.0, 60.0)]
+                {
+                    for _ in 0..200 {
+                        // A random bearing and a separation from 0 to the bound.
+                        let (bearing, distance) =
+                            (next() * std::f64::consts::TAU, reach * next().powf(0.3));
+                        let dec = (dec0_f(dec0) + distance * bearing.cos()).clamp(-1.57, 1.57);
+                        let ra =
+                            f64::to_radians(ra0) + distance * bearing.sin() / dec.cos().max(1e-3);
+                        let mut side = |ra: f64, dec: f64| FramingEvidence {
+                            ra_deg: ra.to_degrees().rem_euclid(360.0),
+                            dec_deg: dec.to_degrees(),
+                            rotator_deg: None,
+                            sky_angle_deg: Some(next() * 180.0),
+                            field: None,
+                        };
+                        let (a, b) = (side(f64::to_radians(ra0), dec0_f(dec0)), side(ra, dec));
+                        let verdict = coverage_certified(
+                            CoverageSide { framing: &a, rig_field: Some(field) },
+                            CoverageSide { framing: &b, rig_field: Some(field) },
+                            threshold,
+                        );
+                        let apart = sky::separation(centre(&a).unwrap(), centre(&b).unwrap())
+                            .degrees()
+                            .to_radians();
+                        if apart <= reach {
+                            assert!(
+                                matches!(verdict, Coverage::Certified { .. }),
+                                "{width}x{height} at {threshold}%: {verdict:?} {apart} <= {reach}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bounded >= 8, "the bound applies to most fields and thresholds: {bounded}");
+        assert_eq!(certain_separation(FieldOfView { width_deg: 2.0, height_deg: 1.5 }, 99.0), None);
+        assert_eq!(
+            certain_separation(FieldOfView { width_deg: 80.0, height_deg: 60.0 }, 10.0),
+            None
+        );
+    }
+
+    fn dec0_f(degrees: f64) -> f64 {
+        degrees.to_radians()
     }
 
     #[test]

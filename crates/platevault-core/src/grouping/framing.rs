@@ -227,9 +227,20 @@ fn framing_of(evidence: &Evidence<'_>) -> Option<FramingEvidence> {
 /// ([`coverage_certified`]), so the pruned pairs are exactly pairs that
 /// would be Rejected and the result is the same as measuring all of them.
 /// Sorting by declination holds at the poles and across the RA wrap, which
-/// a sort by RA would not. shortcut: frames all inside one field are still
-/// measured pairwise; add a spatial index only if a night of one pointing
-/// grows past what the regroup bound in the tests allows.
+/// a sort by RA would not.
+///
+/// Within `coverage::certain_separation` two frames that both record a sky angle are
+/// Certified by proof, not by measurement. Frames are clustered around
+/// leaders within half of it, so every pair inside a cluster is Certified
+/// without a visit, and only pairs of frames in clusters whose leaders are
+/// near are looked at (and measured exactly unless the same proof applies).
+/// A night of one pointing dithered by arcminutes is one cluster: linear.
+/// shortcut: frames spread farther than that separation (about 7 arcmin on a
+/// 2 x 1.5 degree field at 50%) fall into several clusters and their cross
+/// pairs are still measured pairwise, memoized per scan; a threshold above
+/// what the bound reaches (about 55% on a 4:3 field) measures every near
+/// pair. Add a rotation-aware bound, proven on the sphere, when that
+/// matters.
 ///
 /// With a `memo` (one scan's), a pair already measured on the same two
 /// frames' evidence, field and threshold is read back instead of measured
@@ -268,33 +279,50 @@ impl PairMemo {
 /// never exceeds the separation (poles and RA wrap included), then cut by
 /// the dot product of the centres.
 fn for_each_near_pair(
-    framings: &[Option<FramingEvidence>],
+    nodes: &[usize],
+    centres: &Centres,
     reach: f64,
     mut visit: impl FnMut(usize, usize),
 ) {
-    let pointed = |node: usize| framings[node].as_ref().expect("every frame is pointed");
-    let dec = |node: usize| pointed(node).dec_deg.to_radians();
-    let unit: Vec<[f64; 3]> = (0..framings.len())
-        .map(|node| {
-            let (ra, dec) = (pointed(node).ra_deg.to_radians(), dec(node));
-            [dec.cos() * ra.cos(), dec.cos() * ra.sin(), dec.sin()]
-        })
-        .collect();
     // Centres at least `reach` apart have a dot product at most `cos(reach)`;
     // the slack keeps rounding from pruning a pair.
     let far = reach.cos() - 1e-9;
-    let mut by_dec: Vec<usize> = (0..framings.len()).collect();
-    by_dec.sort_by(|&a, &b| dec(a).total_cmp(&dec(b)));
+    let mut by_dec = nodes.to_vec();
+    by_dec.sort_by(|&a, &b| centres.dec[a].total_cmp(&centres.dec[b]));
     for (at, &first) in by_dec.iter().enumerate() {
         for &second in &by_dec[at + 1..] {
-            if dec(second) - dec(first) > reach {
+            if centres.dec[second] - centres.dec[first] > reach {
                 break;
             }
-            let (a, b) = (unit[first], unit[second]);
-            if a[0] * b[0] + a[1] * b[1] + a[2] * b[2] >= far {
+            if centres.dot(first, second) >= far {
                 visit(first.min(second), first.max(second));
             }
         }
+    }
+}
+
+/// The centres of a pool's frames as unit vectors and declinations in
+/// radians; empty unless every frame is pointed.
+#[derive(Default)]
+struct Centres {
+    unit: Vec<[f64; 3]>,
+    dec: Vec<f64>,
+}
+
+impl Centres {
+    fn of(framings: &[Option<FramingEvidence>]) -> Self {
+        let mut centres = Self::default();
+        for framing in framings.iter().flatten() {
+            let (ra, dec) = (framing.ra_deg.to_radians(), framing.dec_deg.to_radians());
+            centres.unit.push([dec.cos() * ra.cos(), dec.cos() * ra.sin(), dec.sin()]);
+            centres.dec.push(dec);
+        }
+        centres
+    }
+
+    fn dot(&self, a: usize, b: usize) -> f64 {
+        let (a, b) = (self.unit[a], self.unit[b]);
+        a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
     }
 }
 
@@ -361,9 +389,51 @@ fn certified_sessions_by(
     let count = pool.len();
     let mut parent: Vec<usize> = (0..count).collect();
     let mut uncertified = Vec::new();
-    let mut certified = vec![false; count * count];
+    // Certified pairs, counted at their left frame; a component is a clique
+    // when its count is every pair of it.
+    let mut certified = vec![0_usize; count];
     let framings: Vec<Option<FramingEvidence>> =
         pool.iter().map(|&frame| framing_of(&evidence[frame])).collect();
+    let fast = prune && framings.iter().all(Option::is_some);
+    let centres = if fast { Centres::of(&framings) } else { Centres::default() };
+    let cap = super::coverage::field_cap(field).filter(|_| fast);
+    // Within this separation two frames that both record a sky angle are
+    // Certified without measuring (`certain_separation`).
+    let certain = cap.and_then(|_| super::coverage::certain_separation(field, threshold_percent));
+    let angled: Vec<bool> =
+        framings.iter().map(|f| f.as_ref().is_some_and(|f| f.sky_angle_deg.is_some())).collect();
+    let near = certain.map(f64::cos);
+    // Leaders: a frame joins the first angled leader within half that
+    // separation, so any two frames of one cluster are within it of each
+    // other (triangle inequality) and are Certified without a pair visit.
+    // Every other frame leads a cluster of its own.
+    let mut members: Vec<Vec<usize>> = Vec::new();
+    if let (Some(certain), true) = (certain, fast) {
+        let half = (certain / 2.0).cos();
+        for node in 0..count {
+            let home = angled[node]
+                .then(|| {
+                    members.iter().position(|cluster| {
+                        let leader = cluster[0];
+                        angled[leader] && centres.dot(leader, node) >= half
+                    })
+                })
+                .flatten();
+            match home {
+                Some(at) => members[at].push(node),
+                None => members.push(vec![node]),
+            }
+        }
+        for cluster in &members {
+            for &node in &cluster[1..] {
+                let (a, b) = (root(&mut parent, cluster[0]), root(&mut parent, node));
+                parent[a] = b;
+            }
+            certified[cluster[0]] += cluster.len() * (cluster.len() - 1) / 2;
+        }
+    } else {
+        members = (0..count).map(|node| vec![node]).collect();
+    }
     let mut remembered =
         memo.map(|memo| memo.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
     let stamps: Vec<u64> = framings
@@ -371,6 +441,14 @@ fn certified_sessions_by(
         .map(|framing| framing.as_ref().map_or(0, |f| stamp(f, field, threshold_percent)))
         .collect();
     let mut link = |left: usize, right: usize, parent: &mut Vec<usize>| {
+        if near
+            .is_some_and(|near| angled[left] && angled[right] && centres.dot(left, right) >= near)
+        {
+            certified[left] += 1;
+            let (a, b) = (root(parent, left), root(parent, right));
+            parent[a] = b;
+            return;
+        }
         let measure =
             || verdict(framings[left].as_ref(), framings[right].as_ref(), field, threshold_percent);
         let outcome = match remembered.as_mut() {
@@ -390,20 +468,37 @@ fn certified_sessions_by(
         match outcome {
             Coverage::Rejected => return,
             Coverage::Unknown => uncertified.push(left),
-            Coverage::Certified { .. } => certified[left * count + right] = true,
+            Coverage::Certified { .. } => certified[left] += 1,
         }
         let (a, b) = (root(parent, left), root(parent, right));
         parent[a] = b;
     };
     // Twice the cap radius, widened past rounding, when every frame is
     // pointed and the field measures; otherwise every pair is measured.
-    let reach = super::coverage::field_cap(field)
-        .filter(|_| prune && framings.iter().all(Option::is_some))
-        .map(|cap| 2.0 * cap + 1e-9);
+    let reach = cap.map(|cap| 2.0 * cap + 1e-9);
     match reach {
-        Some(reach) => for_each_near_pair(&framings, reach, |left, right| {
-            link(left, right, &mut parent);
-        }),
+        Some(reach) => {
+            // Two clusters hold a pair closer than `reach` only when their
+            // leaders are within `reach` plus the two clusters' radii (each
+            // under the certain separation) of each other.
+            let leaders: Vec<usize> = members.iter().map(|cluster| cluster[0]).collect();
+            let mut cluster_of = vec![usize::MAX; count];
+            for (at, &leader) in leaders.iter().enumerate() {
+                cluster_of[leader] = at;
+            }
+            let far = reach.cos() - 1e-9;
+            let slack = certain.unwrap_or(0.0);
+            let wide = (reach + slack).min(std::f64::consts::PI);
+            for_each_near_pair(&leaders, &centres, wide, |first, second| {
+                for &left in &members[cluster_of[first]] {
+                    for &right in &members[cluster_of[second]] {
+                        if centres.dot(left, right) >= far {
+                            link(left.min(right), left.max(right), &mut parent);
+                        }
+                    }
+                }
+            });
+        }
         None => {
             for left in 0..count {
                 for right in left + 1..count {
@@ -430,10 +525,9 @@ fn certified_sessions_by(
     }
     let mut sessions = Vec::new();
     for (component, broken) in components.into_iter().zip(broken) {
-        let clique = !broken
-            && component.iter().enumerate().all(|(position, &left)| {
-                component[position + 1..].iter().all(|&right| certified[left * count + right])
-            });
+        let pairs = component.len() * (component.len() - 1) / 2;
+        let clique =
+            !broken && component.iter().map(|&node| certified[node]).sum::<usize>() == pairs;
         if clique {
             sessions.push(component.into_iter().map(|node| pool[node]).collect());
         } else {
@@ -791,16 +885,25 @@ mod tests {
             (89.0, 3.0, 10.0, 180.0),
             (-89.0, 3.0, 200.0, 180.0),
             (30.0, 40.0, 180.0, 40.0),
+            // One pointing dithered by arcminutes, then by up to a field,
+            // at the equator, across the wrap and at the poles: every pair
+            // is near, so the clusters and the cross-cluster pairs both run.
+            (0.0, 0.05, 100.0, 0.05),
+            (0.0, 0.6, 359.9, 0.6),
+            (89.95, 0.1, 10.0, 360.0),
+            (-89.95, 0.1, 200.0, 360.0),
+            (45.0, 1.0, 45.0, 1.5),
         ];
+        let mut merged = 0;
         for (seed, (dec0, dec_spread, ra0, ra_spread)) in regions.into_iter().enumerate() {
             let mut next = stream(seed as u64 + 1);
             for round in 0..40 {
-                let count = 3 + round % 14;
+                let count = 3 + round % 14 + if round % 5 == 0 { 40 } else { 0 };
                 let evidence: Vec<Evidence<'static>> = (0..count)
                     .map(|_| {
                         let ra = (ra0 + (next() - 0.5) * ra_spread).rem_euclid(360.0);
                         let dec = (dec0 + (next() - 0.5) * dec_spread).clamp(-90.0, 90.0);
-                        let sky = (next() < 0.8).then(|| next() * 180.0);
+                        let sky = (round % 3 == 0 || next() < 0.9).then(|| next() * 180.0);
                         pointed(ra, dec, sky)
                     })
                     .collect();
@@ -821,6 +924,7 @@ mod tests {
                         )
                     };
                     let full = by(None, false);
+                    merged += usize::from(seed == 5 && full.iter().any(|s| s.len() > 1));
                     let label = format!("region {seed} round {round} threshold {threshold}");
                     assert_eq!(by(None, true), full, "pruned: {label}");
                     // Measured into the memo, then read back from it.
@@ -829,5 +933,6 @@ mod tests {
                 }
             }
         }
+        assert!(merged > 10, "the one-pointing region forms real sessions: {merged}");
     }
 }
