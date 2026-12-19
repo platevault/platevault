@@ -64,7 +64,14 @@ describe("census route budgets", () => {
     assert.deepEqual(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { emptyOffsets: [], tableGaps: [252] }))), ["home: home-pending table background runs 252px past its rows"])
     assert.equal(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { emptyOffsets: [51.5] }))).length, 1)
     assert.deepEqual(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { emptyOffsets: [2] }))), [])
+    assert.deepEqual(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { emptyOffsets: [-2] }))), [])
+    // The raw offset meets the budget: 2.004px rounded to 2 must still fail (r4).
+    assert.deepEqual(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { emptyOffsets: [2.003999948501587] }))), ["home: home-pending empty state sits 2px off centre"])
+    assert.equal(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { emptyOffsets: [-8] }))).length, 1)
     assert.deepEqual(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { emptyOffsets: [{ unmeasured: "fixed empty state" }] }))), ["home: home-pending empty state is unmeasured (fixed empty state)"])
+    // Unmeasured fails closed at every viewport, the one-column zoomed width included (r4).
+    for (const viewport of ["1440px", "1280px at 125% zoom"])
+      assert.deepEqual(checkHomeCards("/", viewport, home(swap(grid(), "home-pending", { emptyOffsets: [{ unmeasured: "fixed empty state" }] }))).slice(0, 1), ["home: home-pending empty state is unmeasured (fixed empty state)"])
     assert.equal(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { header: 33 }))).length, 1)
     assert.deepEqual(checkHomeCards("/", "1280px", home(swap(grid(), "home-tonight", { titleTop: 307.5 }))), ["home: titles of home-pending, home-tonight differ by 76.5px"])
     assert.deepEqual(checkHomeCards("/", "1280px at 125% zoom", home([])), [])
@@ -90,6 +97,10 @@ describe("census route budgets", () => {
     assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: 1.5, dy: 0 }] }))), [])
     assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: 103, dy: 0 }] }))), ["target: goals empty state is 103px off centre across and 0px down"])
     assert.equal(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: 0, dy: 9 }] }))).length, 1)
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: 0, dy: 2.004 }] }))), ["target: goals empty state is 0px off centre across and 2px down"])
+    // A scaled card reads unmeasured, which fails at every viewport (r4).
+    for (const viewport of ["1280px", "1280px at 125% zoom"])
+      assert.deepEqual(checkTargetRows("/targets/t-m31", viewport, at(swap(target(), "goals", { emptyCenters: [{ unmeasured: "transformed or zoomed box around the card" }] }))).slice(0, 1), ["target: goals empty state is unmeasured (transformed or zoomed box around the card)"])
     assert.equal(checkTargetRows("/targets/t-m31", "1280px", at([])).length, 3)
     assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px at 125% zoom", at([])), [])
     assert.deepEqual(checkTargetRows("/", "1280px", at([])), [])
@@ -107,7 +118,7 @@ describe("census route budgets", () => {
   })
 
   it("fails the fixture run when the centre measure misses a displaced empty state", () => {
-    const reads = (centred, displaced, header = [4], floating = [4], transformed = [{ unmeasured: "transformed box" }], fixed = [{ unmeasured: "fixed empty state" }]) => ({
+    const reads = (centred, displaced, header = [4], floating = [4], transformed = [{ unmeasured: "transformed box" }], fixed = [{ unmeasured: "fixed empty state" }], text = [4], unmarked = [{ unmeasured: "no data-census-room around it in the card" }]) => ({
       cards: [
         { id: "fixture-centred", emptyOffsets: centred },
         { id: "fixture-displaced", emptyOffsets: displaced },
@@ -115,6 +126,8 @@ describe("census route budgets", () => {
         { id: "fixture-floating", emptyOffsets: floating },
         { id: "fixture-transformed", emptyOffsets: transformed },
         { id: "fixture-fixed", emptyOffsets: fixed },
+        { id: "fixture-text", emptyOffsets: text },
+        { id: "fixture-unmarked", emptyOffsets: unmarked },
       ],
     })
     assert.deepEqual(checkFixtureCentre(reads([0], [4])), [])
@@ -127,7 +140,10 @@ describe("census route budgets", () => {
     // A transformed containing block hides the shift (r3 read 0) and a viewport-fixed state reads the page (r3 read 326): neither is a number.
     assert.deepEqual(checkFixtureCentre(reads([0], [4], [4], [4], [0])), ['fixture fixture-transformed reads [0] expected ["unmeasured"]'])
     assert.deepEqual(checkFixtureCentre(reads([0], [4], [4], [4], undefined, [326])), ['fixture fixture-fixed reads [326] expected ["unmeasured"]'])
-    assert.equal(checkFixtureCentre({}).length, 6)
+    // A bare text line above the room counted inside it masks 4px (r4), and an unmarked room must not read a number.
+    assert.deepEqual(checkFixtureCentre(reads([0], [4], [4], [4], undefined, undefined, [-4])), ["fixture fixture-text reads [-4] expected [4]"])
+    assert.deepEqual(checkFixtureCentre(reads([0], [4], [4], [4], undefined, undefined, [4], [0])), ['fixture fixture-unmarked reads [0] expected ["unmeasured"]'])
+    assert.equal(checkFixtureCentre({}).length, 8)
   })
 
   it("pins the fixture's table counts to main's dt=1, raw=0 and marks the fixture table", () => {
