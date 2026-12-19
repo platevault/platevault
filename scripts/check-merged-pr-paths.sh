@@ -41,6 +41,14 @@ merged_in_window() {
   [ "$merged_epoch" -ge "$SINCE_EPOCH" ] && [ "$merged_epoch" -le "$NOW_EPOCH" ]
 }
 
+# The only pull-request fields the sweep reads. The REST list carries about
+# 18 KB per pull request (30 MB for this repository's 1,700), and every lookup
+# below parses the whole snapshot again: that parsing, once per pull request and
+# per stacked ancestor, is what pushed the sweep past its 15-minute limit. Keeping
+# five fields makes the snapshot about 200 KB and each lookup milliseconds, with
+# the same pull requests and the same chronology.
+PULL_PROJECTION='[.[] | {number, state, base: {ref: .base.ref}, head: {ref: .head.ref}, merged_at}]'
+
 # Load one validated pull-request snapshot. Keeping every stacked child in the
 # snapshot makes deferrals durable without repeated metadata API calls.
 load_pull_snapshot() {
@@ -50,7 +58,8 @@ load_pull_snapshot() {
     -f state=all \
     -f sort=updated \
     -f direction=desc \
-    -f per_page=100) || return 1
+    -f per_page=100 \
+    --jq "$PULL_PROJECTION") || return 1
   PULL_SNAPSHOT=$(jq -s -c '
     if all(.[];
       type == "array"
@@ -83,11 +92,35 @@ merged_pr_numbers() {
     ' <<<"$PULL_SNAPSHOT"
 }
 
+# Fetch the file lists of the in-window main pull requests in parallel, into
+# FILE_CACHE. Each one is read once, and one request per pull request, run in
+# sequence, was most of the sweep's 15 minutes. A failed fetch leaves no cache
+# file, so added_paths_for_pr repeats that request and reports its error.
+# Stacked pull requests are fetched on demand: most of them are deferred or
+# settled and never need a file list.
+# shellcheck disable=SC2016 # the inner `sh -c` expands $1, $CACHE and $REPO
+prefetch_file_lists() {
+  FILE_CACHE=$(mktemp -d)
+  jq -r --argjson since "$SINCE_EPOCH" --argjson until "$NOW_EPOCH" '
+      .[]
+      | select(.merged_at != null and .base.ref == "main")
+      | select((.merged_at | fromdateiso8601) >= $since and (.merged_at | fromdateiso8601) <= $until)
+      | .number
+    ' <<<"$PULL_SNAPSHOT" \
+    | REPO="$REPO" CACHE="$FILE_CACHE" xargs -P "${PREFETCH_JOBS:-8}" -I{} sh -c \
+      'gh api --paginate "/repos/${REPO}/pulls/$1/files?per_page=100" >"$CACHE/$1.json" 2>/dev/null || rm -f "$CACHE/$1.json"' _ {} \
+    || true
+}
+
 # Print selected paths as a NUL-delimited stream. GitHub REST calls these
 # entries "added"; additions > 0 excludes malformed/empty additions records.
 added_paths_for_pr() {
   local pr="$1" files
-  files=$(gh api --paginate "/repos/${REPO}/pulls/${pr}/files?per_page=100") || return 1
+  if [ -n "${FILE_CACHE:-}" ] && [ -f "${FILE_CACHE}/${pr}.json" ]; then
+    files=$(<"${FILE_CACHE}/${pr}.json")
+  else
+    files=$(gh api --paginate "/repos/${REPO}/pulls/${pr}/files?per_page=100") || return 1
+  fi
   jq -e '
     type == "array"
     and all(.[];
@@ -396,6 +429,51 @@ self_test() {
     fail=1
   fi
 
+  # Stacked-PR chronology on a projected snapshot. #10 forwards `feat` to main
+  # on day 20; #11 merged into `feat` on day 5 (before the forward), #12 merged
+  # into `feat` on day 21 (after it), #13 sits on `wip`, whose forwarding PR #14
+  # is still open, and #15 sits on `ghost`, which no PR forwards.
+  local day=86400 full projected
+  NOW_EPOCH=$((30 * day))
+  SINCE_EPOCH=$((16 * day))
+  full='[
+    {"number":10,"state":"closed","base":{"ref":"main","sha":"x"},"head":{"ref":"feat","sha":"x"},"merged_at":"1970-01-21T00:00:00Z","title":"t","body":"b"},
+    {"number":11,"state":"closed","base":{"ref":"feat"},"head":{"ref":"c1"},"merged_at":"1970-01-06T00:00:00Z","user":{"login":"u"}},
+    {"number":12,"state":"closed","base":{"ref":"feat"},"head":{"ref":"c2"},"merged_at":"1970-01-22T00:00:00Z"},
+    {"number":13,"state":"closed","base":{"ref":"wip"},"head":{"ref":"c3"},"merged_at":"1970-01-10T00:00:00Z"},
+    {"number":14,"state":"open","base":{"ref":"main"},"head":{"ref":"wip"},"merged_at":null},
+    {"number":15,"state":"closed","base":{"ref":"ghost"},"head":{"ref":"c4"},"merged_at":"1970-01-11T00:00:00Z"}
+  ]'
+  projected=$(jq -c "$PULL_PROJECTION" <<<"$full")
+  if [ "$(jq -c '.[0] | keys' <<<"$projected")" = '["base","head","merged_at","number","state"]' ] \
+    && [ "$(jq -c '.[0].base | keys' <<<"$projected")" = '["ref"]' ]; then
+    echo "ok: the snapshot keeps only the fields the sweep reads"
+  else
+    echo "FAIL: the snapshot projection kept other fields"
+    fail=1
+  fi
+  PULL_SNAPSHOT=$projected
+  local want pr
+  for want in "10 check:1970-01-21T00:00:00Z" "11 check:1970-01-21T00:00:00Z" "12 check:1970-01-22T00:00:00Z" \
+    "13 defer:base 'wip' is awaiting PR #14 into 'main'" "15 defer:no forwarding PR identifies base 'ghost'"; do
+    pr=${want%% *}
+    got=$(stack_disposition "$pr")
+    if [ "$got" = "${want#* }" ]; then
+      echo "ok: PR #$pr is $got"
+    else
+      echo "FAIL: PR #$pr is '$got', wanted '${want#* }'"
+      fail=1
+    fi
+  done
+  got=$(merged_pr_numbers | tr '\n' ' ')
+  if [ "$got" = "10 11 12 13 15 " ]; then
+    echo "ok: the sweep keeps every merged stacked PR, however old"
+  else
+    echo "FAIL: merged_pr_numbers gave '$got'"
+    fail=1
+  fi
+  PULL_SNAPSHOT=
+
   if [ "$fail" -eq 0 ]; then
     echo "check-merged-pr-paths self-test: PASS"
   else
@@ -430,6 +508,8 @@ main() {
     echo "PASS: no merged PRs in the sweep window"
     return 0
   fi
+  prefetch_file_lists
+  trap 'rm -rf "${FILE_CACHE:-}"' EXIT
   while IFS= read -r pr; do
     [ -n "$pr" ] || continue
     if check_pr "$pr"; then

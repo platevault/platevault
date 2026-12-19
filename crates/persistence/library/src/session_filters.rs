@@ -64,6 +64,33 @@ impl Catalog {
         Ok(counts)
     }
 
+    /// How many of a Project's candidate sessions are in the Library's Needs
+    /// review queue (PRJ-FR-18 rule 1, LIB-FR-17, LIB-FR-20), each once: the
+    /// default Sessions scope's live sessions, kept to the Project's
+    /// candidates and read through [`review_queue`], the one predicate the
+    /// Needs review filter and its count use. A session stays counted until
+    /// its review is finished.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown Project; `PersistenceFailure` when the
+    /// catalog cannot be read.
+    pub async fn candidate_sessions_needing_review(&self, project_id: Uuid) -> Result<u64> {
+        let mut conn = self.reader().await?;
+        let mut snapshot = conn.begin().await?;
+        require_project(&mut snapshot, project_id).await?;
+        let candidates: HashSet<Uuid> = super::projects::candidates(&mut snapshot, project_id)
+            .await?
+            .into_iter()
+            .map(|candidate| candidate.session_id)
+            .collect();
+        let mut listed = listed_sessions(&mut snapshot, false, None, Members::Live).await?;
+        listed.retain(|id| candidates.contains(id));
+        let standing = Standing::read(&mut snapshot, &listed).await?;
+        let queue = review_queue(&mut snapshot, &standing, listed).await?;
+        snapshot.rollback().await?;
+        Ok(u64::try_from(queue.len()).unwrap_or(u64::MAX))
+    }
+
     /// Create Project's prefill from a session: named after its confirmed
     /// Target or the one current Target holding its pointing, which is the
     /// one subject, with its confirmed rig when it has

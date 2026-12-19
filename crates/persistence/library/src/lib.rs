@@ -159,14 +159,17 @@ const SCHEMA: &str = schema_modules![
 /// decided each correction (`corrections.source`, `corrections.confidence`,
 /// spec 053 FR-010): a version 38 catalog is upgraded to it
 /// (`upgrade_from_38`), every existing correction a `manual_override` with no
-/// confidence. Every schema
+/// confidence. Version 40 records who changed a calibration pin
+/// (`session_calibration_history.actor`, J11 S6); a version 39 catalog's saved
+/// history rows are kept, marked "legacy" (`calibration::upgrade_from_39`).
+/// Every schema
 /// change takes the next version, and an older catalog is upgraded one
 /// version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 39;
+pub const SCHEMA_VERSION: i64 = 40;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -190,6 +193,66 @@ fn record_open_for_probe() {
 }
 const READER_CONNECTIONS: u32 = 4;
 const MAX_PAGE: u32 = 1000;
+/// The most bytes one list reply carries as JSON, its `next` cursor included.
+/// Each row is counted with the cursor the reply would end on if it stopped
+/// there, so the reply never passes this. A page always holds one row, so a
+/// walk moves on: a row that alone is larger than the budget goes on a page of
+/// its own, and that reply is the one exception to the cap. The other is a
+/// reply whose envelope (group totals, facets) is itself over the cap: it is
+/// never cut, and the page holds its one row. shortcut: spec 073 and 064 name
+/// no reply size, so 512 KiB is the r6 review's figure; replace it when a spec
+/// sets one.
+const MAX_REPLY_BYTES: usize = 512 * 1024;
+
+/// What one reply has used of its [`MAX_REPLY_BYTES`].
+struct ReplyBudget {
+    used: usize,
+    rows: usize,
+}
+
+impl ReplyBudget {
+    /// The budget of a reply that is `envelope`, serialized with no rows and a
+    /// null `next`, plus its rows.
+    fn new(envelope: &impl Serialize) -> Result<Self> {
+        Ok(Self { used: json_len(envelope)?, rows: 0 })
+    }
+
+    /// Whether `row` fits, and takes it if so. `cursor` is the `next` the
+    /// reply would carry if it ended at `row`, `None` when `row` is the last
+    /// there is. The first row always fits.
+    fn take(&mut self, row: &impl Serialize, cursor: Option<&str>) -> Result<bool> {
+        let bytes = json_len(row)?.saturating_add(usize::from(self.rows > 0));
+        // A cursor takes the place of the 4 bytes of `null`.
+        let next = match cursor {
+            Some(cursor) => json_len(&cursor)?.saturating_sub(4),
+            None => 0,
+        };
+        let total = self.used.saturating_add(bytes).saturating_add(next);
+        if self.rows > 0 && total > MAX_REPLY_BYTES {
+            return Ok(false);
+        }
+        self.used = self.used.saturating_add(bytes);
+        self.rows += 1;
+        Ok(true)
+    }
+}
+
+/// `value`'s size as JSON, the form the shell replies in.
+fn json_len(value: &impl Serialize) -> Result<usize> {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value)?;
+    Ok(count.0)
+}
 const HASH_BUFFER: usize = 1 << 20;
 
 /// Run one writer transaction: `BEGIN IMMEDIATE`, body, `COMMIT`. An early `?`
@@ -321,7 +384,7 @@ mod test_pauses;
 #[path = "../tests/support/mod.rs"]
 mod test_support;
 mod trash;
-pub use trash::{TrashEpisode, TrashedAsset, TrashedFrame, TrashedQuery};
+pub use trash::{TrashEpisode, TrashedAsset, TrashedFrame, TrashedPage, TrashedQuery};
 mod frame_thumbnails;
 mod measurements;
 mod projects;
@@ -3321,6 +3384,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         36 => projects::upgrade_from_36(conn).await?,
         37 => calibration::upgrade_from_37(conn).await?,
         38 => upgrade_from_38(conn).await?,
+        39 => calibration::upgrade_from_39(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"

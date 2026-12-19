@@ -42,6 +42,7 @@ import type { Messages } from "@/lib/i18n"
 import { DeveloperModeSection } from "./developer-mode"
 import { Read } from "./parts"
 import { profilesQuery, scopeKey, settingsWrite, workflowQuery } from "./queries"
+import { nameText, pathText } from "@/lib/path-text"
 
 const KINDS: readonly ProfileKind[] = ["wbpp", "siril", "seti", "generic"]
 const TOKENS = ["view"] as const
@@ -101,10 +102,9 @@ export function correctionsText(m: Messages, profile: Profile): string {
   }
 }
 
-/** The application name a picked executable names: its last path part without `.app` or `.exe`. */
-export function executableName(path: string): string {
-  const last = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? ""
-  return last.replace(/\.(app|exe)$/i, "")
+/** The application name a picked executable names: its last native path part without `.app` or `.exe`. */
+export function executableName(path: NativePathWire): string {
+  return nameText(path).replace(/\.(app|exe)$/i, "")
 }
 
 /** Two executables are the same by their native components, never by display text. */
@@ -115,7 +115,7 @@ function columns(m: Messages): Column<Profile>[] {
   return [
     { id: "name", header: m.apps_name(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (p) => p.name, cell: (p) => p.name },
     { id: "kind", header: m.apps_col_application(), sortValue: (p) => p.kind, cell: (p) => kindText(m, p.kind) },
-    { id: "path", header: m.apps_col_path(), truncate: true, sortValue: (p) => p.executable?.display ?? null, cell: (p) => (p.executable ? <PathText path={p.executable.display} truncate /> : m.apps_not_located()) },
+    { id: "path", header: m.apps_col_path(), truncate: true, sortValue: (p) => p.executable ? pathText(p.executable) : null, cell: (p) => (p.executable ? <PathText path={pathText(p.executable)} truncate /> : m.apps_not_located()) },
     { id: "args", header: m.apps_col_arguments(), truncate: true, sortValue: (p) => argsText(p.args), cell: (p) => (p.args.length > 0 ? <PathText path={argsText(p.args)} truncate /> : "–") },
     { id: "corrections", header: m.apps_corrected_values(), sortValue: (p) => correctionsText(m, p), cell: (p) => correctionsText(m, p) },
   ]
@@ -131,7 +131,7 @@ function detectedColumns(m: Messages): Column<Detection>[] {
   return [
     { id: "name", header: m.apps_name(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (d) => d.app.name, cell: (d) => d.app.name },
     { id: "kind", header: m.apps_col_application(), sortValue: (d) => d.app.kind, cell: (d) => kindText(m, d.app.kind) },
-    { id: "path", header: m.apps_col_path(), truncate: true, sortValue: (d) => d.app.executable.display, cell: (d) => <PathText path={d.app.executable.display} truncate /> },
+    { id: "path", header: m.apps_col_path(), truncate: true, sortValue: (d) => pathText(d.app.executable), cell: (d) => <PathText path={pathText(d.app.executable)} truncate /> },
     { id: "profile", header: m.apps_col_profile(), sortValue: (d) => d.profile?.name ?? null, cell: (d) => d.profile?.name ?? "–" },
   ]
 }
@@ -266,7 +266,7 @@ function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile:
     icon: FileSearch,
     run: async () => {
       const picked = await library.libraryPickFile()
-      if (picked.ok && picked.data) set({ executable: picked.data, ...(values.named ? {} : { name: executableName(picked.data.display) }) }, ["executable"])
+      if (picked.ok && picked.data) set({ executable: picked.data, ...(values.named ? {} : { name: executableName(picked.data) }) }, ["executable"])
       return picked
     },
   }
@@ -297,7 +297,7 @@ function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile:
       <TextField
         label={m.apps_col_path()}
         tip={m.apps_path_tip()}
-        value={values.executable?.display ?? ""}
+        value={values.executable ? pathText(values.executable) : ""}
         onChange={() => {}}
         placeholder={m.apps_not_located()}
         readOnly

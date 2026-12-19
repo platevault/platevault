@@ -545,6 +545,46 @@ async fn held_frames_and_desired_read_one_snapshot() {
     world.catalog.close().await.unwrap();
 }
 
+/// PRJ-AC-17, PRJ-FR-16 (astro_plan-47l9j): an open Project lists no
+/// Trashed copy, in `desired.captures` or in its held frames, and a light
+/// whose every copy is Trashed goes with them. A Closed Project lists them,
+/// the held frame marked Trashed.
+#[tokio::test]
+async fn an_open_project_hides_trashed_copies_and_a_closed_one_marks_them() {
+    let world = world().await;
+    let (project, _) = held(&world).await;
+    let (before, held_before) =
+        world.catalog.project_desired_and_held_frames(project).await.unwrap();
+    assert!(!before.captures.is_empty() && !held_before.is_empty(), "{before:#?}");
+    let mut conn = raw(&world).await;
+    sqlx::query(
+        "UPDATE assets SET availability = 'trashed' WHERE id IN \
+         (SELECT asset_id FROM project_capture_copies WHERE project_id = ?1)",
+    )
+    .bind(project.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+
+    let (desired, held_open) =
+        world.catalog.project_desired_and_held_frames(project).await.unwrap();
+    assert_eq!(desired.lifecycle, ProjectLifecycle::Open);
+    assert!(desired.captures.is_empty(), "no Trashed light is listed: {desired:#?}");
+    assert!(held_open.is_empty(), "no Trashed copy is held: {held_open:?}");
+
+    close(&world.catalog, project).await;
+    let (closed, held_closed) =
+        world.catalog.project_desired_and_held_frames(project).await.unwrap();
+    assert_eq!(closed.captures, before.captures, "a Closed Project lists every light");
+    assert_eq!(held_copies(&held_closed), held_copies(&held_before));
+    assert!(
+        held_closed.iter().all(|frame| frame.state == platevault_model::HeldFrameState::Trashed),
+        "{held_closed:?}"
+    );
+    conn.close().await.unwrap();
+    world.catalog.close().await.unwrap();
+}
+
 /// astro_plan-d3t9w: a stored availability no state names is a corrupt record,
 /// never a live (Resolved) copy, even in an active location.
 #[tokio::test]

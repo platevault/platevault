@@ -12,13 +12,14 @@
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { data, library, type ActionResult, type NativePathWire, type ScanOperation } from "@/api/ipc"
+import { componentsKey } from "@/lib/native-path"
 import { libraryKey, libraryQuery } from "@/api/query"
 
 /** How many durable operations one Activity read lists per kind; the page names the rest it does not show. */
 export const ACTIVITY_PAGE = 200
 
-/** Activity's feed of everything the library recorded as one operation: archives and transfers read here. */
-export const activityFeedQuery = () => libraryQuery("activityListOperations", null, 0, ACTIVITY_PAGE)
+/** Activity's feed of everything the library recorded as one operation: archives and transfers read here. A Project's feed holds only the rows that name it, cut by the library before the page is taken. */
+export const activityFeedQuery = (projectId: string | null = null) => libraryQuery("activityListOperations", null, 0, ACTIVITY_PAGE, projectId)
 /** The transfers and archives running now: a bounded read of running rows only, so it is the one Activity polls; the feed is read again only when this set changes. */
 export const runningActivityQuery = () => ({ ...libraryQuery("activityRunningOperations"), refetchInterval: 3000 })
 /** The stored default reminder lead time, at its own revision. */
@@ -33,24 +34,8 @@ export const scansQuery = () => libraryQuery("libraryListOperations", null, 0, A
 /** Every location's frame count and footprint (LIB-FR-21), one read for the table. */
 export const footprintsQuery = () => libraryQuery("libraryLocationFootprints")
 
-/** A path's components as the library splits them (`components` in the catalog): `/` on Unix, `/` and `\` on Windows; empty and `.` parts dropped. */
-export function pathParts(path: NativePathWire): string[] {
-  const separators = path.encoding === "unix-bytes" ? [0x2f] : [0x2f, 0x5c]
-  const parts: string[] = []
-  let part: number[] = []
-  for (const unit of [...path.payload, separators[0]!]) {
-    if (separators.includes(unit)) {
-      if (part.length > 0 && !(part.length === 1 && part[0] === 0x2e)) parts.push(part.join(","))
-      part = []
-    } else part.push(unit)
-  }
-  return parts
-}
-
 /** A scope's identity: its encoding and native components. Display text is never identity (two names can display alike). */
-export function scopeKey(scope: NativePathWire): string {
-  return `${scope.encoding}:${pathParts(scope).join("/")}`
-}
+export const scopeKey = componentsKey
 
 /** One location's newest scan and the folders no finished scan has read since they failed. */
 export interface ScanHistory {

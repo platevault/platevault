@@ -22,12 +22,13 @@ import { Section } from "@/components/app/page"
 import { libraryCodeMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
 import { TipText } from "@/components/app/tips"
-import { fileName, formatCount } from "@/lib/format"
+import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { importPercent } from "./ingestions"
 import { importWrite } from "./queries"
 import { readReviewQueue } from "./review-queue"
 import { phaseText, reasonText } from "./words"
+import { nameText, pathText } from "@/lib/path-text"
 
 /** The phases an approved item passes through once Import starts. */
 const APPROVED: ReadonlySet<ImportItem["phase"]> = new Set(["pending", "landed", "copied", "moved", "source_kept", "failed", "uncertain"])
@@ -60,7 +61,7 @@ export function refusedAnswers(op: ImportOperation_Serialize): RefusedAnswer[] {
   for (const item of op.items)
     for (const refusal of item.answerRefusals) {
       const id = `${String(refusal.answerSeq)}:${refusal.sessionId}`
-      if (!rows.has(id)) rows.set(id, { id, file: fileName(item.relativePath.display), refusal })
+      if (!rows.has(id)) rows.set(id, { id, file: nameText(item.relativePath), refusal })
     }
   return [...rows.values()]
 }
@@ -89,7 +90,7 @@ export function RunStep({ op }: { op: ImportOperation_Serialize }) {
   const s = op.summary
   const items = op.items.filter((i) => APPROVED.has(i.phase))
   const columns: Column<ImportItem>[] = [
-    { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (i) => i.relativePath.display, cell: (i) => fileName(i.relativePath.display) },
+    { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (i) => pathText(i.relativePath), cell: (i) => nameText(i.relativePath) },
     { id: "state", header: m.import_column_state(), sortValue: (i) => i.phase, cell: (i) => <StatusBadge kind="item" value={itemStatus(i.phase)} label={phaseText(m, i.phase)} /> },
     { id: "reason", header: m.import_column_reason(), truncate: true, sortValue: (i) => i.reason?.code ?? null, cell: (i) => (i.reason ? reasonText(m, i.reason.code) : "") },
   ]
