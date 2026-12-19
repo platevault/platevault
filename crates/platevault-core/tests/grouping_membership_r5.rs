@@ -337,6 +337,79 @@ fn a_scan_of_four_thousand_frames_at_one_pointing_regroups_inside_its_bound() {
     assert!(elapsed.as_secs_f64() < 60.0, "63 regroups of 4000 frames took {elapsed:?}");
 }
 
+/// r7 review: 4000 frames regrouped after each of 63 batches, dithered by
+/// 0.06, 0.12 and 0.3 degree on a 2 x 1.5 degree field at 50% (wider than
+/// a leader cluster, and for 0.3 wider than the certain separation, so
+/// cross pairs are measured), and a 0.06 degree night where every other frame
+/// records no sky angle (nothing is certain, every pair is measured). The memo
+/// indexes frames densely, so a batch measures only the pairs that touch its
+/// new frames. Release before: 0.6 s, 1.4 s, 57 s and 46 s; the sessions are
+/// the exact pairing's (the unit tests in `framing.rs` prove equality).
+///
+/// Bounds, in seconds, are release then debug: 3x to 5x the time measured
+/// with the tests in parallel under a load average of 60. The release bounds
+/// of the last two sit below their time before (57 s and 46 s).
+#[test]
+fn a_scan_dithered_by_four_arcmin_regroups_inside_its_bound() {
+    scan_of_four_thousand_dithered_frames(0.06, true, 1, [10.0, 60.0]);
+}
+
+#[test]
+fn a_scan_dithered_by_seven_arcmin_regroups_inside_its_bound() {
+    scan_of_four_thousand_dithered_frames(0.12, true, 1, [15.0, 120.0]);
+}
+
+#[test]
+fn a_scan_dithered_past_the_certain_separation_regroups_inside_its_bound() {
+    scan_of_four_thousand_dithered_frames(0.3, true, 1, [30.0, 300.0]);
+}
+
+#[test]
+fn a_scan_where_half_the_frames_have_no_sky_angle_regroups_inside_its_bound() {
+    scan_of_four_thousand_dithered_frames(0.06, false, 4000, [30.0, 240.0]);
+}
+
+/// 4000 frames dithered by `span` degrees, regrouped after each of 63
+/// batches, form `sessions` sessions within `bounds` (release, debug).
+fn scan_of_four_thousand_dithered_frames(
+    span: f64,
+    all_angled: bool,
+    sessions: usize,
+    bounds: [f64; 2],
+) {
+    use persistence_library::Grouping as _;
+    use std::collections::HashMap;
+
+    let field = FieldOfView { width_deg: 2.0, height_deg: 1.5 };
+    let margins = FramingMargins { min_overlap_percent: 50.0, ..FramingMargins::default() };
+    let lights: Vec<Asset> = (0..4000u16)
+        .map(|index| {
+            // A fixed pseudo-random scatter over `span` x `span * 0.66`.
+            let unit = |salt: u64| {
+                let mixed = (u64::from(index) + salt).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                f64::from(u32::try_from(mixed >> 32).unwrap()) / 4_294_967_296.0
+            };
+            let (ra, dec) = (100.0 + unit(1) * span, 10.0 + unit(7_919) * span * 0.66);
+            let sky = (all_angled || index % 2 == 0).then(|| unit(31) * 180.0);
+            light(u128::from(index), ra, dec, sky)
+        })
+        .collect();
+    let fields: HashMap<Uuid, FieldOfView> = lights.iter().map(|asset| (asset.id, field)).collect();
+    let memo = grouping::PairMemo::default();
+    let started = std::time::Instant::now();
+    let mut last = Vec::new();
+    for end in (64..=lights.len()).step_by(64).chain([lights.len()]) {
+        let mut on_rigs =
+            grouping::OnRigs { margins: &margins, fields: &fields, memo: Some(&memo) };
+        last = members(&on_rigs.group(&lights[..end], &[]));
+    }
+    let elapsed = started.elapsed();
+    eprintln!("4000 frames, dither {span} deg, angled {all_angled}, 63 regroups: {elapsed:?}");
+    assert_eq!(last.len(), sessions, "dither {span}, angled {all_angled}");
+    let bound = bounds[usize::from(cfg!(debug_assertions))];
+    assert!(elapsed.as_secs_f64() < bound, "dither {span}: 63 regroups took {elapsed:?}");
+}
+
 /// The same night dithered over most of a field, so some pairs fall outside
 /// the certain separation and are measured: still the sessions of the exact
 /// pairing (the unit test proves equality), and still bounded.

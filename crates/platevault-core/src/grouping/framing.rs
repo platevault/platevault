@@ -258,19 +258,44 @@ fn certified_sessions(
     certified_sessions_by(pool, frames, evidence, field, threshold_percent, memo, true)
 }
 
-/// Verdicts of frame pairs measured earlier in one scan, by the two frame
-/// ids; each is stamped with a hash of both frames' evidence, the field and
-/// the threshold, and is read back only on the same stamp.
+/// Verdicts of frame pairs measured earlier in one scan. Each frame gets a
+/// dense index per id and stamp (a hash of its evidence, the field and the
+/// threshold), so a frame whose evidence changed is a new frame here and its
+/// old verdicts are never read. Row `i` holds a byte for every index below
+/// `i`: 0 not measured yet, else the verdict. A batch therefore measures only
+/// the pairs that touch its new frames and reads the rest back by two array
+/// indices.
 ///
 /// shortcut: the stamp is a 64-bit hash, not the evidence itself, and the
-/// memo stops growing at [`PairMemo::LIMIT`] pairs (about 64 MB); a key
-/// larger than about 2000 frames measures its remaining pairs again each
-/// batch. Raise the limit or index frames densely when a night needs it.
+/// memo indexes at most [`PairMemo::LIMIT`] frames (rows of n²/2 bytes,
+/// about 72 MB); frames past it are measured again each batch. Raise the
+/// limit when a scan holds more frames on one key.
 #[derive(Default)]
-pub struct PairMemo(std::sync::Mutex<std::collections::HashMap<(Uuid, Uuid), (u64, u8)>>);
+pub struct PairMemo(std::sync::Mutex<Verdicts>);
+
+#[derive(Default)]
+struct Verdicts {
+    index: std::collections::HashMap<(Uuid, u64), usize>,
+    rows: Vec<Vec<u8>>,
+}
 
 impl PairMemo {
-    const LIMIT: usize = 2_000_000;
+    const LIMIT: usize = 12_000;
+}
+
+impl Verdicts {
+    /// The dense index of `id` under `stamped`, registered when there is room.
+    fn index_of(&mut self, id: Uuid, stamped: u64) -> Option<usize> {
+        if let Some(&at) = self.index.get(&(id, stamped)) {
+            return Some(at);
+        }
+        let at = self.rows.len();
+        (at < PairMemo::LIMIT).then(|| {
+            self.rows.push(vec![0; at]);
+            self.index.insert((id, stamped), at);
+            at
+        })
+    }
 }
 
 /// Calls `visit(left, right)`, `left < right`, for every pair of pointed
@@ -326,29 +351,20 @@ impl Centres {
     }
 }
 
-/// The verdict of `key` when `known` holds it under `stamped`, else
-/// `measure()`, which is then remembered while there is room.
-fn remembered_verdict(
-    known: &mut std::collections::HashMap<(Uuid, Uuid), (u64, u8)>,
-    key: (Uuid, Uuid),
-    stamped: u64,
-    measure: impl FnOnce() -> Coverage,
-) -> Coverage {
-    match known.get(&key) {
-        Some(&(seen, 0)) if seen == stamped => return Coverage::Rejected,
-        Some(&(seen, 1)) if seen == stamped => return Coverage::Unknown,
-        Some(&(seen, 2)) if seen == stamped => return Coverage::Certified { percent: 0.0 },
+/// The verdict held at `slot`, else `measure()`, which is then stored there.
+fn remembered_verdict(slot: &mut u8, measure: impl FnOnce() -> Coverage) -> Coverage {
+    match *slot {
+        1 => return Coverage::Rejected,
+        2 => return Coverage::Unknown,
+        3 => return Coverage::Certified { percent: 0.0 },
         _ => {}
     }
     let outcome = measure();
-    if known.len() < PairMemo::LIMIT || known.contains_key(&key) {
-        let code = match outcome {
-            Coverage::Rejected => 0,
-            Coverage::Unknown => 1,
-            Coverage::Certified { .. } => 2,
-        };
-        known.insert(key, (stamped, code));
-    }
+    *slot = match outcome {
+        Coverage::Rejected => 1,
+        Coverage::Unknown => 2,
+        Coverage::Certified { .. } => 3,
+    };
     outcome
 }
 
@@ -436,10 +452,18 @@ fn certified_sessions_by(
     }
     let mut remembered =
         memo.map(|memo| memo.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-    let stamps: Vec<u64> = framings
-        .iter()
-        .map(|framing| framing.as_ref().map_or(0, |f| stamp(f, field, threshold_percent)))
-        .collect();
+    // Each pool frame's dense index in the memo, looked up once per regroup.
+    let dense: Vec<Option<usize>> = match remembered.as_mut() {
+        None => Vec::new(),
+        Some(known) => framings
+            .iter()
+            .zip(pool)
+            .map(|(framing, &frame)| {
+                let stamped = framing.as_ref().map_or(0, |f| stamp(f, field, threshold_percent));
+                known.index_of(frames[frame].id, stamped)
+            })
+            .collect(),
+    };
     let mut link = |left: usize, right: usize, parent: &mut Vec<usize>| {
         if near
             .is_some_and(|near| angled[left] && angled[right] && centres.dot(left, right) >= near)
@@ -451,19 +475,18 @@ fn certified_sessions_by(
         }
         let measure =
             || verdict(framings[left].as_ref(), framings[right].as_ref(), field, threshold_percent);
-        let outcome = match remembered.as_mut() {
-            None => measure(),
-            Some(known) => {
-                let (first, second) = (frames[pool[left]].id, frames[pool[right]].id);
-                // Ordered by id, so the pair reads back whichever way round.
-                let (key, low, high) = if first <= second {
-                    ((first, second), stamps[left], stamps[right])
-                } else {
-                    ((second, first), stamps[right], stamps[left])
-                };
-                let stamped = low.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29) ^ high;
-                remembered_verdict(known, key, stamped, measure)
+        let slots = remembered
+            .as_mut()
+            .zip(dense.get(left).copied().flatten())
+            .zip(dense.get(right).copied().flatten());
+        let outcome = match slots {
+            // The verdict is symmetric, so the pair is held once, in the
+            // row of the later index.
+            Some(((known, a), b)) if a != b => {
+                let (high, low) = (a.max(b), a.min(b));
+                remembered_verdict(&mut known.rows[high][low], measure)
             }
+            _ => measure(),
         };
         match outcome {
             Coverage::Rejected => return,
@@ -507,6 +530,8 @@ fn certified_sessions_by(
             }
         }
     }
+    // Release the scan's memo before the sessions are built.
+    drop(remembered);
     sessions_of(pool, &mut parent, &certified, &uncertified)
 }
 
@@ -953,5 +978,61 @@ mod tests {
             }
         }
         assert!(merged > 10, "the one-pointing region forms real sessions: {merged}");
+    }
+
+    /// A scan regroups a growing pool after every batch with one memo: each
+    /// regroup returns the exhaustive sessions of that prefix, including when
+    /// a frame's evidence changes between batches (it is a new frame to the
+    /// memo) and when some frames record no sky angle.
+    #[test]
+    fn batched_sessions_with_one_memo_equal_unpruned_sessions() {
+        let field = FieldOfView { width_deg: 2.0, height_deg: 1.5 };
+        let metadata = crate::CaptureMetadata::default();
+        let mut merged = 0;
+        // (spread in degrees, share of frames with a sky angle).
+        for (seed, (spread, angled)) in
+            [(0.06, 1.0), (0.12, 1.0), (0.3, 1.0), (0.06, 0.5), (0.6, 0.8), (2.0, 1.0)]
+                .into_iter()
+                .enumerate()
+        {
+            let mut next = stream(seed as u64 + 101);
+            for threshold in [10.0, 50.0, 90.0] {
+                let count = 90;
+                let mut evidence: Vec<Evidence<'static>> = (0..count)
+                    .map(|_| {
+                        let ra = 100.0 + next() * spread;
+                        let dec = 10.0 + next() * spread * 0.66;
+                        pointed(ra, dec, (next() < angled).then(|| next() * 180.0))
+                    })
+                    .collect();
+                let frames: Vec<Frame<'_>> = (0..count)
+                    .map(|index| Frame {
+                        id: Uuid::from_u128(index as u128 + 1),
+                        name: "",
+                        metadata: &metadata,
+                    })
+                    .collect();
+                let memo = PairMemo::default();
+                for end in (8..=count).step_by(8).chain([count]) {
+                    // A frame already seen is re-solved now and then.
+                    if end % 24 == 0 {
+                        let moved = (end / 3 + seed) % end;
+                        let ra = 100.0 + next() * spread;
+                        evidence[moved] = pointed(ra, 10.0, Some(next() * 180.0));
+                    }
+                    let pool: Vec<usize> = (0..end).collect();
+                    let by = |memo, prune| {
+                        certified_sessions_by(
+                            &pool, &frames, &evidence, field, threshold, memo, prune,
+                        )
+                    };
+                    let full = by(None, false);
+                    merged += usize::from(full.iter().any(|s| s.len() > 1));
+                    let label = format!("case {seed} threshold {threshold} prefix {end}");
+                    assert_eq!(by(Some(&memo), true), full, "batched: {label}");
+                }
+            }
+        }
+        assert!(merged > 20, "the batched cases form real sessions: {merged}");
     }
 }
