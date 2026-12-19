@@ -1,4 +1,5 @@
 name: Release candidate
+# Stays local: this repository's release-candidate pipeline with signing and the updater manifest; the shared release design is a separate migration.
 
 # Verifies one release candidate, the commit a rc/vX.Y.Z-rc.N tag points at
 # (docs/release/release-candidates.md). Cut release candidate creates the tag.

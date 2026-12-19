@@ -1,3 +1,11 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+#
+# Shared blocks from srobroek/ci-workflows: the runner selectors and the
+# supply-chain audit. The other jobs stay local: no shared block runs this
+# repository's lane planner (`changes`), ratchets, scoped test selection, Tauri
+# system libraries, Xvfb groups or the check-gates.sh aggregates that ruleset
+# 29349839 requires by name. Pool routing is best-effort: a routed job runs on
+# ubuntu-latest when the pool is busy or unreachable.
 name: CI
 
 # Feature 037 — automated real-stack verification on every change.
@@ -502,7 +510,7 @@ jobs:
   # binary and would put every single-test binary in shard 1 (see e2e.yml).
   rust-tests:
     name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/3)
-    needs: [changes]
+    needs: [changes, select-runner-shard-1, select-runner-shard-2, select-runner-shard-3]
     if: >-
       ${{ !cancelled()
       && needs.changes.result == 'success'
@@ -512,12 +520,14 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3]
-    # Hosted on purpose, not routed to the pool: the volume-identity tests read
-    # /dev/disk/by-uuid (crates/platevault-core/src/inventory/identity.rs,
-    # LINUX_BY_UUID), which the pool's rootless containers do not have, so every
-    # shard panics with IdentityConflict "volume identity is unqualified". Route
-    # this class back once the pool image provides a stable volume identity.
-    runs-on: ubuntu-latest
+    # Heavy class, one selector per shard (best-effort; see select-runner-light).
+    # Each shard reads its own selector's output, and falls back to ubuntu-latest
+    # when that selector failed, timed out or was skipped. The core tests run on
+    # fake volumes, so the pool's containers need no /dev/disk/by-uuid. The
+    # pool runs jobs as root, so the test step drops the capabilities that
+    # bypass file modes (see the step). If a shard fails there for a
+    # volume-identity reason, route it back to ubuntu-latest.
+    runs-on: ${{ fromJSON(needs[format('select-runner-shard-{0}', matrix.shard)].outputs.runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -547,6 +557,20 @@ jobs:
             echo "Running scoped tests for: $args"
           fi
           echo "SCOPE=$(printf '%s' "$args" | tr '\n' ' ')" >> "$GITHUB_ENV"
+          # The pool runs jobs as root, and root's capabilities bypass file
+          # modes, so the tests that make a file or folder unreadable or
+          # read-only would fail there. Run nextest as root without those
+          # capabilities: the modes then bind root as they bind any owner.
+          # Hosted runners are not root and run nextest as is.
+          as_tester=()
+          if [ "$(id -u)" = 0 ]; then
+            as_tester=(setpriv --bounding-set '-dac_override,-dac_read_search,-fowner' --)
+            if ! "${as_tester[@]}" true; then
+              echo "::error::This runner is root, and setpriv could not drop the capabilities that bypass file modes. Run this shard on ubuntu-latest."
+              exit 1
+            fi
+            echo "Running nextest as root without cap_dac_override, cap_dac_read_search and cap_fowner."
+          fi
           # An empty partition is legal, so a shard never fails for having no
           # tests. Whether the WHOLE selection was empty is decided once, by the
           # `rust-selection` job, from the counts the shards leave behind. (A
@@ -556,7 +580,7 @@ jobs:
           # $args is a word list of `-p <crate>` flags and has to split, so the
           # SC2086 quote would collapse it into one bad argument.
           # shellcheck disable=SC2086
-          cargo nextest run $args --profile ci --no-tests=pass --partition "hash:${SHARD}/${SHARDS}"
+          "${as_tester[@]}" cargo nextest run $args --profile ci --no-tests=pass --partition "hash:${SHARD}/${SHARDS}"
       # nextest always writes this report, with the count on the root element,
       # even for an empty partition. A report that is missing or has no valid count
       # fails the step: absent evidence is never read as 0 tests
@@ -725,19 +749,24 @@ jobs:
   # the light class, the jobs that name it in `needs`:
   #   select-runner-light  frontend-lint, frontend-typecheck, rust-guards,
   #                        contracts-drift, release-scripts   (min-idle 5)
-  # The heavy class (rust-tests, the three test shards) has no selector and stays on
-  # ubuntu-latest: its volume-identity tests need /dev/disk/by-uuid, which the
-  # pool's containers lack (see the comment on rust-tests). A class goes
-  # to the org's self-hosted x64 pool (labels below) only when at
+  # The heavy class is the three rust-tests shards, one selector each:
+  #   select-runner-shard-1..3  rust-tests shard 1..3   (heavy, min-idle 1)
+  # The shards read no /dev/disk/by-uuid any more: the core tests run on fake
+  # volumes (testing::volumes::FakeVolumes), and the real_volume_* probe tests
+  # are #[ignore]d and run hosted in platform-tests.yml and release-candidate.yml.
+  # A class goes to the org's self-hosted x64 pool (pool-x86, or
+  # pool-x86-large for heavy) only when at
   # least min-idle runners (the number of jobs in the class) were idle at
   # selection time; otherwise its jobs run on ubuntu-latest, as before. A
   # selected idle runner is not reserved: another run can take it between
   # selection and dispatch, and timeout-minutes bounds the run, not the queue
   # wait. Routing applies to every event, merge_group and push to main included.
   # Fork pull requests, Dependabot and pull_request_target always get
-  # ubuntu-latest (the action's `untrusted` default), with no API call and no key.
+  # ubuntu-latest (the selector's `untrusted` default), with no API call and no key.
+  # This is a public repository, so the fallback is never Blacksmith.
   #
-  # Failure-safe: the select step has continue-on-error, the selector jobs are
+  # Failure-safe: the shared selector (srobroek/ci-workflows select-runner.yml)
+  # answers the fallback when its step fails or has no key, the selector jobs are
   # never in a required gate's `needs`, and every routed job runs under
   # `!cancelled()` with `|| '"ubuntu-latest"'` as the runs-on default. A selector
   # that fails, times out or is skipped leaves an empty output, so its jobs run
@@ -749,22 +778,50 @@ jobs:
   select-runner-light:
     name: Select runner (light)
     if: ${{ !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
     permissions: {}
-    outputs:
-      runs-on: ${{ steps.select.outputs.runs-on }}
-    steps:
-      - id: select
-        continue-on-error: true
-        uses: meabed/select-runner@3ca913ac6067da12e02b01cf4b522178f258bf29 # v3.0.0
-        with:
-          # gh-runner-pool-select App (Self-hosted runners: read)
-          app-client-id: Iv23liL0O77mmlrJuQgw
-          app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
-          labels: self-hosted, linux, x64, pool-x86
-          fallback: ubuntu-latest
-          min-idle: 5
+    with:
+      class: light
+      min-idle: 5 # the five routed jobs above
+    secrets:
+      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+
+  # One heavy selector per rust-tests shard. The shards run only when `heavy`
+  # is true (every event but pull_request), so the selectors skip on pull
+  # requests too; they test the event directly instead of needing `changes`,
+  # so they run alongside it and add no wait to the shards.
+  select-runner-shard-1:
+    name: Select runner (rust-tests 1/3)
+    if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    permissions: {}
+    with:
+      class: heavy
+      min-idle: 1
+    secrets:
+      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+
+  select-runner-shard-2:
+    name: Select runner (rust-tests 2/3)
+    if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    permissions: {}
+    with:
+      class: heavy
+      min-idle: 1
+    secrets:
+      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+
+  select-runner-shard-3:
+    name: Select runner (rust-tests 3/3)
+    if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    permissions: {}
+    with:
+      class: heavy
+      min-idle: 1
+    secrets:
+      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
 
   # Frontend lint gates. Linux-only: Biome, ESLint, stylelint and the token/i18n
   # scripts read `.ts`/`.tsx`/`.css`, all pinned to `eol=lf` in .gitattributes,
@@ -1061,23 +1118,55 @@ jobs:
       - name: Self-test the copy check
         run: scripts/check-catalog-copy.test.sh
 
-  # Supply-chain gate: license compliance, duplicate-version policy, and security
-  # advisories via cargo-deny. Runs on the Rust lane only (deny.toml + Cargo.lock
-  # are both Rust artifacts). Linux-only: cargo-deny is OS-agnostic and running
-  # it on three platforms is pure redundancy.
+  # Supply-chain gate: the shared supply-chain block (srobroek/ci-workflows):
+  # cargo-deny (license, duplicate-version and advisory policy from deny.toml),
+  # plus osv-scanner over every lockfile, dependency review on pull requests
+  # and zizmor over the workflows. On pull_request and merge_group it audits
+  # only the ecosystems whose files the change touched; a merge group that
+  # touched none is a no-op success. A push to main is not audited again: the
+  # merge queue already audited that tree. nightly.yml runs the full audit, so
+  # a new advisory against an unchanged lockfile still shows up.
+  supply-chain-audit:
+    name: Supply chain audit
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && github.event_name != 'push' }}
+    uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@27d979ef9ecb8f83dadc5ff693a66b48b36ec86d # v1.2.0
+    permissions:
+      contents: read
+    with:
+      # osv-scanner and zizmor report but do not fail yet. The lockfiles carry
+      # known advisories that cargo-deny's policy does not gate on, and most
+      # workflows use tag-pinned actions (unpinned-uses). cargo-deny and
+      # dependency review (a PR that adds a vulnerable dependency) still fail.
+      # Drop an entry here once its findings are fixed.
+      report-only: osv-scanner zizmor
+      # cargo-deny has gated every change on the Rust lane, a new advisory
+      # against an unchanged Cargo.lock included. A full scan keeps that: the
+      # shared planner alone would audit Rust only when a Rust manifest,
+      # lockfile or policy file changed.
+      full-scan-reason: ${{ needs.changes.outputs.rust == 'true' && 'the Rust lane is active' || '' }}
+
+  # Stays local as a thin wrapper: ruleset 29349839 requires the context
+  # "Supply chain (cargo-deny)", and a reusable-workflow call reports as
+  # "<caller> / <job>". It passes only when the audit above succeeded.
   supply-chain:
     name: Supply chain (cargo-deny)
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    needs: [changes, supply-chain-audit]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && github.event_name != 'push' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
     steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check
-          # Cache the advisory DB so repeated runs do not re-fetch the full git
-          # history; the action manages the cache key automatically.
-          manifest-path: Cargo.toml
+      - name: The supply-chain audit succeeded
+        env:
+          RESULT: ${{ needs.supply-chain-audit.result }}
+          VERDICT: ${{ needs.supply-chain-audit.outputs.verdict }}
+        run: |
+          echo "supply-chain audit: result ${RESULT:-none}, verdict ${VERDICT:-none}"
+          if [ "$RESULT" != success ]; then
+            echo "::error::The supply-chain audit did not succeed (result: ${RESULT:-none}). Open the Supply chain audit job for the findings."
+            exit 1
+          fi
 
   # Perf regression gate (GF-6/C-9): checks that the sqlx_stmts count of every
   # perf-bench scenario did not increase relative to scripts/perf-baseline.json.

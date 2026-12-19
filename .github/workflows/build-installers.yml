@@ -1,4 +1,5 @@
 name: Build installers
+# Stays local: Tauri installers signed with Apple, SignPath and the updater key; no shared block signs Tauri bundles.
 
 # Builds, signs and uploads the desktop installers for one GitHub release, on
 # the Windows/macOS/Linux matrix. Both release paths call it, so a release

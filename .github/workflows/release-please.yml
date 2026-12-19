@@ -1,4 +1,5 @@
 name: Release Please
+# Stays local: release, signing, updater manifest and winget in one pipeline; the shared release design is a separate migration.
 
 # Maintains a release PR from Conventional Commits (feat/fix/...), updates
 # CHANGELOG.md, bumps the desktop app version in three synced files
