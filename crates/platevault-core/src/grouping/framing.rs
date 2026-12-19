@@ -386,21 +386,15 @@ fn stamp(framing: &FramingEvidence, field: FieldOfView, threshold_percent: f64) 
     hasher.finish()
 }
 
-/// The frames in clusters around leaders: a frame joins the first angled
-/// leader within half of `certain`, else leads a cluster of its own, so any
-/// two frames of one cluster are within `certain` of each other (triangle
-/// inequality). Only frames that record a sky angle ever join.
-fn leader_clusters(angled: &[bool], centres: &Centres, certain: f64) -> Vec<Vec<usize>> {
+/// The frames in clusters around leaders: a frame joins the first leader
+/// within half of `certain`, else leads a cluster of its own, so any two
+/// frames of one cluster are within `certain` of each other (triangle
+/// inequality). The proof holds at any sky angle, so unsolved frames join.
+fn leader_clusters(count: usize, centres: &Centres, certain: f64) -> Vec<Vec<usize>> {
     let half = (certain / 2.0).cos();
     let mut members: Vec<Vec<usize>> = Vec::new();
-    for node in 0..angled.len() {
-        let home = angled[node]
-            .then(|| {
-                members
-                    .iter()
-                    .position(|cluster| angled[cluster[0]] && centres.dot(cluster[0], node) >= half)
-            })
-            .flatten();
+    for node in 0..count {
+        let home = members.iter().position(|cluster| centres.dot(cluster[0], node) >= half);
         match home {
             Some(at) => members[at].push(node),
             None => members.push(vec![node]),
@@ -429,18 +423,15 @@ fn certified_sessions_by(
     let fast = prune && framings.iter().all(Option::is_some);
     let centres = if fast { Centres::of(&framings) } else { Centres::default() };
     let cap = super::coverage::field_cap(field).filter(|_| fast);
-    // Within this separation two frames that both record a sky angle are
-    // Certified without measuring (`certain_separation`).
+    // Within this separation two frames are Certified without measuring (`certain_separation`).
     let certain = cap.and_then(|_| super::coverage::certain_separation(field, threshold_percent));
-    let angled: Vec<bool> =
-        framings.iter().map(|f| f.as_ref().is_some_and(|f| f.sky_angle_deg.is_some())).collect();
     let near = certain.map(f64::cos);
-    // Leaders: a frame joins the first angled leader within half that
+    // Leaders: a frame joins the first leader within half that
     // separation, so any two frames of one cluster are within it of each
     // other (triangle inequality) and are Certified without a pair visit.
     // Every other frame leads a cluster of its own.
     let members = match certain {
-        Some(certain) if fast => leader_clusters(&angled, &centres, certain),
+        Some(certain) if fast => leader_clusters(count, &centres, certain),
         _ => (0..count).map(|node| vec![node]).collect(),
     };
     for cluster in &members {
@@ -465,9 +456,7 @@ fn certified_sessions_by(
             .collect(),
     };
     let mut link = |left: usize, right: usize, parent: &mut Vec<usize>| {
-        if near
-            .is_some_and(|near| angled[left] && angled[right] && centres.dot(left, right) >= near)
-        {
+        if near.is_some_and(|near| centres.dot(left, right) >= near) {
             certified[left] += 1;
             let (a, b) = (root(parent, left), root(parent, right));
             parent[a] = b;

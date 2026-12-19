@@ -169,7 +169,9 @@ fn hidden(
 /// Missing data only lowers the verdict: over a grid of fields, centres,
 /// orientations and thresholds (the equator, the pole, the RA wrap, the r2
 /// and r3 probes), hiding any set of inputs never certifies a pair the full
-/// evidence does not certify, and never at another percentage.
+/// evidence does not certify. A hidden sky angle certifies only by the
+/// angle-free bound (astro_plan-vjuxg), never above the measured percentage;
+/// any other hidden input certifies at the measured percentage or not at all.
 #[test]
 fn hiding_any_input_never_raises_the_verdict() {
     let fields = [
@@ -201,6 +203,21 @@ fn hiding_any_input_never_raises_the_verdict() {
                             for mask in 1..(1 << HIDE) {
                                 let (ha, hfa, hb, hfb) = hidden(mask, (a, field, b, field));
                                 let partial = verdict(&ha, hfa, &hb, hfb, threshold);
+                                let angle_hidden =
+                                    ha.sky_angle_deg.is_none() || hb.sky_angle_deg.is_none();
+                                if let (
+                                    Coverage::Certified { percent: bound },
+                                    Coverage::Certified { percent: measured },
+                                ) = (partial, full)
+                                {
+                                    if angle_hidden {
+                                        assert!(
+                                            bound <= measured + 1e-6,
+                                            "hiding {mask:06b}: bound {bound} over {measured}"
+                                        );
+                                        continue;
+                                    }
+                                }
                                 if let Coverage::Certified { .. } = partial {
                                     assert_eq!(
                                         partial, full,
