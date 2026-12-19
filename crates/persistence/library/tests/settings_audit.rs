@@ -460,6 +460,7 @@ const NOT_SETTINGS: &[&str] = &[
     "activity_records",
     "adopted_master_versions",
     "adopted_masters",
+    "master_camera_decisions",
     "adoption_operations",
     "adoption_reviews",
     "apply_foreign_items",

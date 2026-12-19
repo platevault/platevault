@@ -453,9 +453,9 @@ mod calibration;
 use calibration::pinned_calibration_kinds;
 
 pub use calibration::{
-    CalibrationInputDetail, CalibrationInputSummary, CalibrationPreview, DraftInput, DraftKind,
-    DraftLight, HeldLight, InputCopy, InputGroup, InputMember, InputQuery, OfferRead, OwnCopyBasis,
-    OwnCopyTrashAttempt, ProjectDarkBasis, Receiver, Receiving, StoredMaster,
+    CalibrationInputDetail, CalibrationInputSummary, CalibrationPreview, CameraChoice, DraftInput,
+    DraftKind, DraftLight, HeldLight, InputCopy, InputGroup, InputMember, InputQuery, OfferRead,
+    OwnCopyBasis, OwnCopyTrashAttempt, ProjectDarkBasis, Receiver, Receiving, StoredMaster,
 };
 #[cfg(all(test, unix))]
 extern crate self as persistence_library;

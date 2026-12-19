@@ -33,7 +33,7 @@ import { EyeOff, SlidersHorizontal } from "lucide-react"
 import { type ActionResult, type CalibrationInputSummary_Serialize, type ErrorResponse, type InputKind, type InputRef, library, type MatchOffer_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
-import type { Action, Column } from "@/components/app/contracts"
+import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { BoxTable } from "@/components/app/box"
 import { EmptyState, type PageNotice } from "@/components/app/feedback"
@@ -68,6 +68,8 @@ function refusalNotice(m: Messages, result: ActionResult<unknown>): string | nul
   const projects = refusal.projects.join(", ")
   if (refusal.reason === "project_closed") return m.calibration_project_locked({ project: projects, state: m.status_closed() })
   if (refusal.reason === "project_archived") return m.calibration_project_locked({ project: projects, state: m.status_archived() })
+  if (refusal.reason === "no_camera_conflict") return m.calibration_no_camera_conflict()
+  if (refusal.reason === "camera_outside_conflict") return m.calibration_camera_outside_conflict()
   return m.calibration_hide_refused({ projects })
 }
 
@@ -79,6 +81,11 @@ function masterName(master: Master): string {
 }
 
 const masterId = (master: Master) => (master.input.form === "master" ? master.input.masterId : "")
+
+/** The camera column: the cameras a conflict names, else the header's camera. */
+function cameraText(master: Master): string {
+  return master.cameraConflict.length ? master.cameraConflict.map((choice) => choice.name).join(" / ") : (master.group.camera ?? "")
+}
 
 function kindLabel(m: Messages, kind: InputKind): string {
   return kind === "dark" ? m.calibration_kind_dark() : kind === "flat" ? m.calibration_kind_flat() : m.calibration_kind_bias()
@@ -147,11 +154,22 @@ export function CalibrationPage() {
       return result
     },
   })
+  const resolve = (master: Master): MenuItem[] =>
+    master.cameraConflict.map((choice) => ({
+      id: `resolve-${masterId(master)}-${choice.cameraId}`,
+      label: m.calibration_resolve_camera({ camera: choice.name }),
+      hint: m.calibration_resolve_camera_hint({ camera: choice.name }),
+      run: async () => {
+        const result = await settle(() => library.calibrationResolveMasterCamera(masterId(master), choice.cameraId))
+        setRefusal(refusalNotice(m, result))
+        return result
+      },
+    }))
   const notice: PageNotice | null = refusal ? { tone: "warning", title: refusal } : usage.error ? { tone: "warning", title: readError(m, usage.error) } : null
   const columns: Column<Master>[] = [
     { id: "master", header: m.calibration_master(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: masterName, cell: masterName },
     { id: "kind", header: m.calibration_column_kind(), sortValue: (r) => r.kind, cell: (r) => kindLabel(m, r.kind) },
-    { id: "camera", header: m.calibration_key_camera(), sortValue: (r) => r.group.camera ?? "", cell: (r) => r.group.camera ?? "–" },
+    { id: "camera", header: m.calibration_key_camera(), sortValue: cameraText, cell: (r) => (r.cameraConflict.length ? <span title={m.calibration_camera_conflict_hint()}>{cameraText(r)}</span> : cameraText(r) || "–") },
     { id: "frames", header: m.calibration_frames(), align: "right", sortValue: (r) => r.master?.stackCount ?? 0, cell: (r) => (r.master?.stackCount != null ? formatCount(r.master.stackCount) : "–") },
     { id: "availability", header: m.session_column_availability(), sortValue: (r) => r.state.availability, cell: (r) => <StatusBadge kind="availability" value={availabilityValue(r.state.availability)} /> },
   ]
@@ -182,6 +200,7 @@ export function CalibrationPage() {
         activeRowId: open ? masterId(open) : null,
         onRowClick: showingHidden ? undefined : (row) => setMaster(masterId(row)),
         primaryRowAction: showingHidden ? restore : undefined,
+        rowActions: showingHidden ? undefined : resolve,
         loading: list.isPending,
         error: list.error ? { message: readError(m, list.error), onRetry: () => void list.refetch() } : undefined,
         toolbar: { search: { label: m.calibration_filter_label(), placeholder: m.calibration_filter_placeholder(), value: query, onChange: setQuery }, matchCount: rows.length },

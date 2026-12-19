@@ -1579,6 +1579,17 @@ export const commands = {
 	 */
 	calibrationRestoreMaster: (masterId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("calibration_restore_master", { masterId })),
 	/**
+	 *  Name the camera of a master whose records chose different cameras
+	 *  (CAL-FR-05): the choice is recorded as a new decision, never by editing a
+	 *  record, and the master is matchable again.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master; `InvalidInput` with a master refusal
+	 *  (`no_camera_conflict`, `camera_outside_conflict`) for a master whose
+	 *  records do not conflict or a camera they did not choose.
+	 */
+	calibrationResolveMasterCamera: (masterId: string, cameraId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("calibration_resolve_master_camera", { masterId, cameraId })),
+	/**
 	 *  Add an adopted master as a dated version of a library master (CAL-FR-14,
 	 *  CAL-AC-16). No pin moves. Returns the record's versions in capture order.
 	 * 
@@ -4553,6 +4564,12 @@ export type CalibrationInputSummary_Deserialize = {
 	ageDays: number | null,
 	/**  Whether this dark/bias master or candidate exceeds the configured CAL-FR-15 threshold. */
 	old: boolean,
+	/**
+	 *  The cameras the records of an adopted master's bytes chose when they
+	 *  disagree, by name (`camera_for` is Conflict); empty otherwise. The user
+	 *  names one with `calibration_resolve_master_camera`.
+	 */
+	cameraConflict: CameraChoice[],
 };
 
 /**  One listed input: a raw set, an adopted master or a detected candidate. */
@@ -4579,6 +4596,12 @@ export type CalibrationInputSummary_Serialize = {
 	ageDays: number | null,
 	/**  Whether this dark/bias master or candidate exceeds the configured CAL-FR-15 threshold. */
 	old: boolean,
+	/**
+	 *  The cameras the records of an adopted master's bytes chose when they
+	 *  disagree, by name (`camera_for` is Conflict); empty otherwise. The user
+	 *  names one with `calibration_resolve_master_camera`.
+	 */
+	cameraConflict: CameraChoice[],
 };
 
 /**
@@ -4657,6 +4680,13 @@ export type Camera = {
 	sensorWidthPx?: number | null,
 	sensorHeightPx?: number | null,
 	revision: number,
+};
+
+/**  A camera the user can name for a master whose records chose several. */
+export type CameraChoice = {
+	cameraId: string,
+	/**  The camera's alias, else its model. */
+	name: string,
 };
 
 /**  Editable fields for one camera create or update. */
@@ -8358,7 +8388,11 @@ export type MasterRefusalReason =
  */
 "project_closed" | 
 /**  As `ProjectClosed`, for an Archived Project. */
-"project_archived";
+"project_archived" | 
+/**  Resolve of a master whose camera records do not conflict. */
+"no_camera_conflict" | 
+/**  Resolve with a camera the records of the master did not choose. */
+"camera_outside_conflict";
 
 /**  Why an offered input is not pinned automatically. */
 export type MatchCaution = 

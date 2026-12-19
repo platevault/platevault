@@ -134,6 +134,20 @@ pub struct CalibrationInputSummary {
     pub age_days: Option<u32>,
     /// Whether this dark/bias master or candidate exceeds the configured CAL-FR-15 threshold.
     pub old: bool,
+    /// The cameras the records of an adopted master's bytes chose when they
+    /// disagree, by name (`camera_for` is Conflict); empty otherwise. The user
+    /// names one with `calibration_resolve_master_camera`.
+    pub camera_conflict: Vec<CameraChoice>,
+}
+
+/// A camera the user can name for a master whose records chose several.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct CameraChoice {
+    pub camera_id: Uuid,
+    /// The camera's alias, else its model.
+    pub name: String,
 }
 
 /// One input with its members and its Library-Unusable members.
@@ -181,7 +195,8 @@ impl Catalog {
     ) -> Result<Vec<CalibrationInputSummary>> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        let listed = inventory::list_inputs(&mut snapshot, rules, &self.master_checks()).await?;
+        let listed =
+            Box::pin(inventory::list_inputs(&mut snapshot, rules, &self.master_checks())).await?;
         snapshot.rollback().await?;
         let limit = if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) };
         Ok(listed
@@ -207,7 +222,8 @@ impl Catalog {
     ) -> Result<CalibrationInputDetail> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        let listed = inventory::list_inputs(&mut snapshot, rules, &self.master_checks()).await?;
+        let listed =
+            Box::pin(inventory::list_inputs(&mut snapshot, rules, &self.master_checks())).await?;
         snapshot.rollback().await?;
         let listed = listed
             .into_iter()

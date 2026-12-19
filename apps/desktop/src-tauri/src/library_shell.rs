@@ -306,6 +306,7 @@ macro_rules! library_commands {
             crate::commands::session_calibration::calibration_better_matches,
             crate::commands::session_calibration::calibration_candidates,
             crate::commands::session_calibration::calibration_restore_master,
+            crate::commands::session_calibration::calibration_resolve_master_camera,
             crate::commands::session_calibration::calibration_add_master_version,
             crate::commands::session_calibration::calibration_master_versions,
             crate::commands::session_calibration::calibration_master_use,
