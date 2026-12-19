@@ -28,11 +28,11 @@ use platevault_model::{
     pin_matches, Asset, Availability, CalibrationHealth, CalibrationInputProject,
     CalibrationInputUse, CalibrationNeed, CalibrationRules, Camera, CameraBasis, CameraLink,
     CameraResolution, CaptureEvidence, CaptureKey, DeclineOrigin, InputForm, InputKind, InputRef,
-    LibraryError, LibraryErrorCode, LightRig, MasterRefusal, MasterRefusalReason, MatchCamera,
-    MatchCaution, MatchOffer, ObservationFingerprint, PendingChange, PinHealth, PinOrigin,
-    PinState, PinTarget, PinnedFile, ProcessingMasterOffer, ProjectBasis, ProjectLifecycle,
-    Revision, SessionCalibration, SessionCalibrationStatus, SessionInput, SessionLight,
-    SessionNeeds, WorkflowSettings,
+    LibraryError, LibraryErrorCode, LightRig, MasterOrigin, MasterRefusal, MasterRefusalReason,
+    MatchCamera, MatchCaution, MatchOffer, ObservationFingerprint, PendingChange, PinHealth,
+    PinOrigin, PinState, PinTarget, PinnedFile, ProcessingMasterOffer, ProjectBasis,
+    ProjectLifecycle, Revision, SessionCalibration, SessionCalibrationStatus, SessionInput,
+    SessionLight, SessionNeeds, WorkflowSettings,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -378,7 +378,7 @@ impl Catalog {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         load_session_row(&mut snapshot, session_id).await?;
-        let calibration = read_calibration(&mut snapshot, session_id).await?;
+        let calibration = crate::admission::shown_calibration(&mut snapshot, session_id).await?;
         let health = read_health(&mut snapshot, &calibration).await?;
         snapshot.rollback().await?;
         let needs = calibration.needs(|kind| health.kind(kind));
@@ -463,14 +463,16 @@ impl Catalog {
     /// Confirm a kind's suggestion: it is pinned as the user confirmed it,
     /// with any unknown criterion recorded in its evaluation (CAL-FR-05).
     /// The adopted masters' copies are rehashed first: a suggested master
-    /// whose copy is missing or drifted is refused, never pinned (CAL-FR-08).
+    /// whose copy is missing or drifted is refused, never pinned (CAL-FR-08),
+    /// and so is one whose bytes' records chose different cameras.
     ///
     /// # Errors
     /// `NotFound` for an unknown session; `Conflict` (with successors for a
     /// superseded session) when the generation is not `expected`, and with
     /// none when a rehash changed the master checks after they were read;
     /// `InvalidInput` when the kind has no suggestion or its master's copy
-    /// is missing or drifted.
+    /// is missing or drifted; `MasterRefused` (`CameraConflict`) for a
+    /// master whose bytes' records chose different cameras.
     pub async fn confirm_calibration<P: SourceProbe>(
         &self,
         session_id: Uuid,
@@ -998,6 +1000,7 @@ impl Catalog {
                 ));
             }
             let record = record_of(conn, master_id).await?;
+            refuse_locked_project(conn, master_id, record).await?;
             let input = InputRef::Master { master_id, revision: master.revision };
             let used = record_input_use(conn, &input).await?;
             if !used.projects.is_empty() {
@@ -1046,6 +1049,7 @@ impl Catalog {
                 )));
             }
             let record = record_of(conn, master_id).await?;
+            refuse_locked_project(conn, master_id, record).await?;
             sqlx::query(
                 "UPDATE adopted_masters SET hidden_at = NULL WHERE id = ?1 OR id IN \
                  (SELECT version_id FROM adopted_master_versions WHERE master_id = ?1)",
@@ -1198,6 +1202,34 @@ impl Catalog {
         .await?;
         offers.iter().map(|offer| from_json(offer)).collect()
     }
+}
+
+/// Hide and Restore refuse a master a Project generated once that Project
+/// is no longer open (RES-FR-07, CAL-FR-16): the link is the master's
+/// provenance, `MasterOrigin::Processing`, so no extra record exists. Every
+/// version of the record is checked; a master with another origin, or one
+/// whose Project is gone, stays hideable.
+async fn refuse_locked_project(
+    conn: &mut SqliteConnection,
+    master_id: Uuid,
+    record: Uuid,
+) -> Result<()> {
+    for version in record_versions(conn, record).await? {
+        let MasterOrigin::Processing { project_id, .. } = &version.provenance.origin else {
+            continue;
+        };
+        let project: Option<(String, String)> =
+            sqlx::query_as("SELECT name, lifecycle FROM projects WHERE id = ?1")
+                .bind(project_id.to_string())
+                .fetch_optional(&mut *conn)
+                .await?;
+        let Some((name, lifecycle)) = project else { continue };
+        let lifecycle: ProjectLifecycle = from_text(&lifecycle)?;
+        if !lifecycle.is_open() {
+            return Err(MasterRefusal::project_locked(master_id, lifecycle, &name));
+        }
+    }
+    Ok(())
 }
 
 // ── Ingestion hooks ──────────────────────────────────────────────────────────
@@ -1847,6 +1879,16 @@ async fn require_usable_master(
     checked: &MasterChecks,
 ) -> Result<()> {
     let InputRef::Master { master_id, .. } = *input else { return Ok(()) };
+    if camera_conflict(conn, master_id).await? {
+        return Err(refused(
+            MasterRefusalReason::CameraConflict,
+            master_id,
+            format!(
+                "the records of the bytes of {} chose different cameras; name the camera",
+                input_label(input)
+            ),
+        ));
+    }
     let problem = match inventory::copy_states(conn, checked).await?.get(&master_id) {
         Some(CopyCheck::Missing) => "is missing",
         Some(CopyCheck::Drifted) => "holds other bytes than it was adopted with",
@@ -2067,7 +2109,9 @@ async fn session_light(
 }
 
 /// Every raw set and adopted master a light session may use. Superseded raw
-/// sets, drifted or missing masters and detected candidates are never inputs. A frame
+/// sets, drifted or missing masters, masters whose bytes' records chose
+/// different cameras ([`camera_conflict`]) and detected candidates are never
+/// inputs. A frame
 /// with no recorded digest takes the one matching hashed, if its
 /// observation is unchanged, and otherwise an empty digest that keeps a
 /// target from being written.
@@ -2092,7 +2136,7 @@ async fn session_inputs<R: CalibrationRules + ?Sized>(
         }
         let Some(input) = summary.input.input() else { continue };
         if let InputRef::Master { master_id, .. } = input {
-            if !master_verified(checked, master_id) {
+            if !master_verified(checked, master_id) || camera_conflict(conn, master_id).await? {
                 continue;
             }
         }
@@ -2115,6 +2159,25 @@ async fn session_inputs<R: CalibrationRules + ?Sized>(
         });
     }
     Ok(inputs)
+}
+
+/// Whether the records of a master's bytes chose different cameras
+/// (`camera_for` is Conflict, astro_plan-00yon). The one check for every
+/// path that offers or pins a master: [`session_inputs`] leaves such a
+/// master out of the candidate set, so no match, suggestion, auto-assign or
+/// better match names it, and [`require_usable_master`] refuses to pin it
+/// (`MasterRefused` with `CameraConflict`), and
+/// [`crate::admission::shown_calibration`] shows a suggestion of it as
+/// unresolved.
+pub async fn camera_conflict(conn: &mut SqliteConnection, master_id: Uuid) -> Result<bool> {
+    use super::adoption::camera::{camera_for, CameraFor};
+
+    let sha256: String =
+        sqlx::query_scalar("SELECT content_sha256 FROM adopted_masters WHERE id = ?1")
+            .bind(master_id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+    Ok(camera_for(conn, &sha256).await? == CameraFor::Conflict)
 }
 
 /// The pinned side of a pin, ranked as recorded, never as the set is now. A
@@ -2743,7 +2806,7 @@ pub async fn session_needs(
     conn: &mut SqliteConnection,
     session_id: Uuid,
 ) -> Result<Vec<CalibrationNeed>> {
-    let calibration = read_calibration(conn, session_id).await?;
+    let calibration = crate::admission::shown_calibration(conn, session_id).await?;
     let health = read_health(conn, &calibration).await?;
     Ok(calibration.needs(|kind| health.kind(kind)))
 }
@@ -2873,27 +2936,33 @@ async fn record_input_use(
     Ok(CalibrationInputUse { projects, sessions: sessions.into_iter().collect() })
 }
 
-/// The camera a master names (LIB-FR-26), resolved as matching resolves it.
+/// The camera a master names (LIB-FR-26), resolved as matching resolves it:
+/// by `adoption::camera::camera_for` the master's digest, whatever its row
+/// stores (astro_plan-00yon). A chosen camera is its camera; a conflict
+/// leaves it out until the user names the camera; only with no choice does
+/// it match by its header model.
 pub(super) async fn master_camera(
     conn: &mut SqliteConnection,
     master_id: Uuid,
     cameras: &[Camera],
 ) -> Result<MatchCamera> {
+    use super::adoption::camera::{camera_for, CameraFor};
+
     let master = load_master(conn, master_id).await?;
-    let row = sqlx::query("SELECT camera_id, camera_basis FROM adopted_masters WHERE id = ?1")
-        .bind(master_id.to_string())
-        .fetch_one(&mut *conn)
-        .await?;
-    let link = match (
-        row.try_get::<Option<String>, _>("camera_id")?,
-        row.try_get::<Option<String>, _>("camera_basis")?,
-    ) {
-        (Some(camera_id), Some(basis)) => {
-            Some(CameraLink { camera_id: parse_uuid(&camera_id)?, basis: from_text(&basis)? })
-        }
-        _ => None,
-    };
-    Ok(match_camera(cameras, link, master.observed.camera.as_deref()))
+    let sha256: String =
+        sqlx::query_scalar("SELECT content_sha256 FROM adopted_masters WHERE id = ?1")
+            .bind(master_id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+    Ok(match camera_for(conn, &sha256).await? {
+        CameraFor::Chosen(camera_id) => match_camera(
+            cameras,
+            Some(CameraLink { camera_id, basis: CameraBasis::Confirmed }),
+            None,
+        ),
+        CameraFor::Conflict => MatchCamera::Ambiguous,
+        CameraFor::None => match_camera(cameras, None, master.observed.camera.as_deref()),
+    })
 }
 
 async fn release_input(conn: &mut SqliteConnection, input: &InputRef) -> Result<Vec<Uuid>> {

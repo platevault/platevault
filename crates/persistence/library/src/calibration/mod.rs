@@ -40,6 +40,7 @@ pub use adoption::{
     recover_adoptions, upgrade_from_37, OfferRead, OwnCopyBasis, OwnCopyTrashAttempt,
 };
 pub use process::StoredMaster;
+pub use sessions::camera_conflict;
 pub use sessions::{
     calibration_arrived, calibration_queue, master_adopted, read_observations, rig_recorded,
     session_ingested, session_needs, sessions_needs, upgrade_from_39, CalibrationPreview,
