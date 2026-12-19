@@ -669,6 +669,9 @@ pub struct SessionMember {
     pub copies: Vec<Uuid>,
     pub content_sha256: Option<String>,
     pub applicable_quality: ApplicableQuality,
+    /// Each physical copy's own applicable decision (`Asset::applicable_quality`):
+    /// a copy whose bytes changed reads so even when a sibling's decision applies.
+    pub copy_qualities: BTreeMap<Uuid, ApplicableQuality>,
     /// Unhashed and matching a copy in another location by size, capture key and a
     /// known start time; totals stay provisional until it is hashed.
     pub duplicate_candidate: bool,
@@ -7895,6 +7898,10 @@ impl CaptureView {
                         .then(|| digests.first().map(|digest| (*digest).to_owned()))
                         .flatten(),
                     applicable_quality: capture_quality(&copies),
+                    copy_qualities: copies
+                        .iter()
+                        .map(|copy| (copy.id, copy.applicable_quality()))
+                        .collect(),
                     duplicate_candidate: present
                         .iter()
                         .any(|asset| self.candidates.contains(&asset.id)),

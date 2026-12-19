@@ -60,6 +60,17 @@ function holdersOf(use: { sessions: string[]; projects: { projectId: string; nam
   return new Map([...use.sessions.map((id) => [`session:${id}`, labels.get(id) ?? id] as const), ...use.projects.map((p) => [`project:${p.projectId}`, p.name] as const)])
 }
 
+/** The terse reason a Hide or Restore was refused by the library, or null when it was not refused. */
+function refusalNotice(m: Messages, result: ActionResult<unknown>): string | null {
+  if (result.ok || result.failure.source !== "library") return null
+  const refusal = result.failure.error.masterRefusal
+  if (!refusal) return null
+  const projects = refusal.projects.join(", ")
+  if (refusal.reason === "project_closed") return m.calibration_project_locked({ project: projects, state: m.status_closed() })
+  if (refusal.reason === "project_archived") return m.calibration_project_locked({ project: projects, state: m.status_archived() })
+  return m.calibration_hide_refused({ projects })
+}
+
 /** The master's file name; the id stands in while the library records no origin. */
 function masterName(master: Master): string {
   const origin = master.provenance?.origin.relativePath
@@ -122,13 +133,21 @@ export function CalibrationPage() {
         shown.current = held
         if (unseen) return { ok: false, failure: { source: "library", command: "calibrationMasterUse", error: CHANGED_ELSEWHERE } }
         const result = await settle(() => library.calibrationHideMaster(masterId(master)))
-        setRefusal(!result.ok && result.failure.source === "library" ? (result.failure.error.masterRefusal?.projects.join(", ") ?? null) : null)
+        setRefusal(refusalNotice(m, result))
         return result
       },
     }
   }
-  const restore = (row: Master): Action => ({ id: `restore-${masterId(row)}`, label: m.verb_restore(), run: () => settle(() => library.calibrationRestoreMaster(masterId(row))) })
-  const notice: PageNotice | null = refusal ? { tone: "warning", title: m.calibration_hide_refused({ projects: refusal }) } : usage.error ? { tone: "warning", title: readError(m, usage.error) } : null
+  const restore = (row: Master): Action => ({
+    id: `restore-${masterId(row)}`,
+    label: m.verb_restore(),
+    run: async () => {
+      const result = await settle(() => library.calibrationRestoreMaster(masterId(row)))
+      setRefusal(refusalNotice(m, result))
+      return result
+    },
+  })
+  const notice: PageNotice | null = refusal ? { tone: "warning", title: refusal } : usage.error ? { tone: "warning", title: readError(m, usage.error) } : null
   const columns: Column<Master>[] = [
     { id: "master", header: m.calibration_master(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: masterName, cell: masterName },
     { id: "kind", header: m.calibration_column_kind(), sortValue: (r) => r.kind, cell: (r) => kindLabel(m, r.kind) },

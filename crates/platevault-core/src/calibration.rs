@@ -619,7 +619,7 @@ fn session_camera(light: &SessionLight, input: &SessionInput) -> CriterionResult
             }
             CriterionResult {
                 verdict: Verdict::Unknown,
-                note: Some("several cameras are this model: name the camera".to_owned()),
+                note: Some("the camera is not known: name the camera".to_owned()),
                 ..header
             }
         }

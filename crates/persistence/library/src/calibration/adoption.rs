@@ -32,6 +32,8 @@ use crate::{
     SourceRoot, MAX_PAGE,
 };
 
+pub(super) mod camera;
+
 impl Catalog {
     /// Durably review adopting one detected master into a Calibration location.
     ///
@@ -151,6 +153,7 @@ impl Catalog {
             require_unadopted(conn, asset.id, &asset.relative_path).await?;
             require_destination(&load_location(conn, destination.location_id).await?)?;
             require_unregistered(conn, destination).await?;
+            camera::prove(conn, &review.source).await?;
             insert_review(conn, &review).await?;
         });
         Ok(review)
@@ -1341,6 +1344,7 @@ async fn start_operation(
 ) -> Result<()> {
     let current = load_review(conn, review.id).await?;
     require_open(&current, expected)?;
+    camera::prove(conn, &review.source).await?;
     if review_spent(conn, review.id).await? {
         return Err(spent_refusal(&current, scope));
     }
@@ -1393,30 +1397,10 @@ async fn register(
     if let Some(offered) = &review.source.offer {
         require_offer_open(conn, offered.offer_id, &review.source.sha256).await?;
     }
-    let camera_id = import_camera_choice(conn, &review.source).await?;
-    sqlx::query(
-        "INSERT INTO adopted_masters (id, revision, kind, location_id, path_key, fingerprint, \
-         content_sha256, classification, observed, review_id, source_asset_id, provenance, \
-         adopted_at, camera_id, camera_basis) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-    )
-    .bind(master.id.to_string())
-    .bind(db_revision(master.revision)?)
-    .bind(master.kind.as_str())
-    .bind(master.location_id.to_string())
-    .bind(path_key(&master.relative_path))
-    .bind(to_json(&master.fingerprint)?)
-    .bind(&review.source.sha256)
-    .bind(to_json(&master.classification)?)
-    .bind(to_json(&master.observed)?)
-    .bind(review.id.to_string())
-    .bind(review.source.asset_id.map(|id| id.to_string()))
-    .bind(to_json(&master.provenance)?)
-    .bind(&master.provenance.adopted_at)
-    .bind(camera_id.map(|id| id.to_string()))
-    .bind(camera_id.map(|_| "confirmed"))
-    .execute(&mut *conn)
-    .await?;
+    // The camera is proven in this writer, so no operation can start
+    // relocating the file between the proof and the write (astro_plan-00yon).
+    let camera = camera::prove(conn, &review.source).await?;
+    insert_master(conn, review, master, review.source.asset_id, camera).await?;
     sqlx::query(
         "UPDATE adoption_reviews SET state = 'adopted', revision = revision + 1 \
          WHERE id = ?1 AND state = 'open'",
@@ -1441,37 +1425,6 @@ async fn register(
     load_operation(conn, id).await
 }
 
-/// The camera import review chose for the master file under review, the
-/// same answer its raw frames' sessions are confirmed on (LIB-FR-26,
-/// LIB-AC-28): the indexed import items whose landed copy indexing found as
-/// the reviewed asset, when they name one camera that still exists. The
-/// asset ID is the key, so a verified remap or a case-only rename keeps the
-/// answer; the SHA-256 must agree too, as evidence only. Another scanned copy
-/// of these bytes is another asset and borrows no answer. `None` leaves the
-/// master matching by its header model.
-async fn import_camera_choice(
-    conn: &mut SqliteConnection,
-    source: &ReviewedSource,
-) -> Result<Option<Uuid>> {
-    let Some(asset_id) = source.asset_id else { return Ok(None) };
-    let chosen: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT json_extract(i.detail, '$.camera.chosen') FROM import_items i \
-         WHERE json_extract(i.detail, '$.indexedAsset') = ?1 AND i.sha256 = ?2 \
-         AND json_extract(i.detail, '$.indexed') = 1 \
-         AND json_extract(i.detail, '$.camera.chosen') IS NOT NULL \
-         AND EXISTS (SELECT 1 FROM cameras c \
-                     WHERE c.id = json_extract(i.detail, '$.camera.chosen'))",
-    )
-    .bind(asset_id.to_string())
-    .bind(&source.sha256)
-    .fetch_all(&mut *conn)
-    .await?;
-    match chosen.as_slice() {
-        [one] => Ok(Some(parse_uuid(one)?)),
-        _ => Ok(None),
-    }
-}
-
 /// Register the master a calibration process stored (J36 Register; D-W93):
 /// one adopted review and one adopted master in one transaction, its
 /// provenance naming the stored file and no raw inputs. Processing offers of
@@ -1488,10 +1441,30 @@ pub async fn register_stored(
     require_destination(&load_location(conn, review.destination.location_id).await?)?;
     require_unregistered(conn, &review.destination).await?;
     insert_review(conn, review).await?;
+    let camera = camera::prove(conn, &review.source).await?;
+    insert_master(conn, review, master, None, camera).await?;
+    super::master_adopted(conn, &review.source.sha256).await?;
+    Ok(())
+}
+
+/// The one store write of an adopted master. Its camera is a
+/// [`camera::MasterCamera`], never an optional camera: a master without a
+/// camera needs the proof only [`camera::prove`] builds. The stored camera is
+/// re-read in the same writer, so a write that stored another one (a trigger,
+/// a defect) fails and rolls back.
+async fn insert_master(
+    conn: &mut SqliteConnection,
+    review: &AdoptionReview,
+    master: &AdoptedMaster,
+    source_asset_id: Option<Uuid>,
+    camera: camera::MasterCamera,
+) -> Result<()> {
+    let (camera_id, basis) = camera.columns(&review.source)?;
     sqlx::query(
         "INSERT INTO adopted_masters (id, revision, kind, location_id, path_key, fingerprint, \
          content_sha256, classification, observed, review_id, source_asset_id, provenance, \
-         adopted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?12)",
+         adopted_at, camera_id, camera_basis) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
     )
     .bind(master.id.to_string())
     .bind(db_revision(master.revision)?)
@@ -1503,11 +1476,23 @@ pub async fn register_stored(
     .bind(to_json(&master.classification)?)
     .bind(to_json(&master.observed)?)
     .bind(review.id.to_string())
+    .bind(source_asset_id.map(|id| id.to_string()))
     .bind(to_json(&master.provenance)?)
     .bind(&master.provenance.adopted_at)
+    .bind(&camera_id)
+    .bind(basis)
     .execute(&mut *conn)
     .await?;
-    super::master_adopted(conn, &review.source.sha256).await?;
+    let stored: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT camera_id, camera_basis FROM adopted_masters WHERE id = ?1")
+            .bind(master.id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+    if stored != (camera_id.clone(), basis.map(str::to_owned)) {
+        return Err(LibraryError::PersistenceFailure(format!(
+            "adoption stored camera {stored:?} where it proved {camera_id:?}"
+        )));
+    }
     Ok(())
 }
 
@@ -2019,6 +2004,19 @@ mod tests {
         hex::encode(Sha256::digest(std::fs::read(path).unwrap()))
     }
 
+    /// Whether a handling record of the bytes `sha256` (an adopted master)
+    /// exists.
+    async fn handled(catalog: &Catalog, sha256: &str) -> bool {
+        let mut conn = catalog.reader().await.unwrap();
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM adopted_masters WHERE content_sha256 = ?1)",
+        )
+        .bind(sha256)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap()
+    }
+
     async fn masters(catalog: &Catalog) -> usize {
         let operations =
             catalog.list_adoptions(Some(AdoptionState::Completed), 0, 0).await.unwrap();
@@ -2139,12 +2137,14 @@ mod tests {
     #[tokio::test]
     async fn sqlite_full_before_registration_records_failure_and_registers_nothing() {
         let lib = library(400_000).await;
+        let sha = sha_of(&lib.dir.path().join("Processing/NGC7000/output/master_flat_Ha.fit"));
         let destination = into(&lib, "master_flat_Ha.fit");
         let review = lib
             .catalog
             .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
             .await
             .unwrap();
+        assert!(!handled(&lib.catalog, &sha).await, "never handled before the adoption");
         set_hook(Hook::FullBeforeRegister);
         let error = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
         assert_eq!(error.code(), LibraryErrorCode::PersistenceFailure, "{error}");
@@ -2157,6 +2157,9 @@ mod tests {
         assert_eq!(failed[0].error.as_ref().unwrap().scope, Some(NativePath::from_path(&copy)));
         assert!(copy.exists(), "the installed copy is left in place");
         assert_eq!(masters(&lib.catalog).await, 0, "no master row after reopen");
+        // astro_plan-00yon r6: the copy's bytes exist, but the commit that
+        // would record them failed: no handling record and no master row.
+        assert!(!handled(&lib.catalog, &sha).await, "no handling record without its row");
 
         let retried = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
         assert_eq!(
@@ -2165,6 +2168,7 @@ mod tests {
             "an unlimited retry resumes and registers"
         );
         assert_eq!(masters(&lib.catalog).await, 1);
+        assert!(handled(&lib.catalog, &sha).await, "the registered copy is a handling record");
     }
 
     /// CAL-AC-09: source bytes that change after the copy verified but before

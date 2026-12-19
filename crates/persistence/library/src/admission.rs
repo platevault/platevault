@@ -107,7 +107,7 @@ async fn admission_from(
     conn: &mut SqliteConnection,
     intake: SessionIntake,
 ) -> Result<SessionAdmission> {
-    let calibration = read_calibration(conn, intake.session_id).await?;
+    let calibration = shown_calibration(conn, intake.session_id).await?;
     let (health, offline) = calibration::read_observations(conn, &calibration).await?;
     let blockers = session_blockers(&intake, &calibration);
     Ok(SessionAdmission { intake, calibration, health, offline, blockers })
@@ -608,6 +608,27 @@ pub async fn read_calibration(
             .await?;
     for kind in kinds {
         set_pin(&mut calibration, &kind)?;
+    }
+    Ok(calibration)
+}
+
+/// The session's calibration as a read shows it: a suggestion of a master
+/// whose bytes' records chose different cameras reads unresolved, so no view
+/// offers its Confirm. The stored suggestion stays, and a Confirm of it is
+/// refused (`CameraConflict`, astro_plan-00yon).
+pub async fn shown_calibration(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+) -> Result<SessionCalibration> {
+    let mut calibration = read_calibration(conn, session_id).await?;
+    for slot in [&mut calibration.dark, &mut calibration.flat, &mut calibration.bias] {
+        if let PinState::Suggested { target, .. } = slot {
+            if let platevault_model::InputRef::Master { master_id, .. } = target.input {
+                if calibration::camera_conflict(conn, master_id).await? {
+                    *slot = PinState::Unresolved;
+                }
+            }
+        }
     }
     Ok(calibration)
 }

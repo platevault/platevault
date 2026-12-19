@@ -36,7 +36,7 @@ export function row(o: Opts): PickerRow {
       lastObservedAt: "2026-10-01T00:00:00Z",
     },
     assets,
-    members: qualities.map((q, i) => ({ copies: [assets[i]!.id], contentSha256: null, applicableQuality: q, duplicateCandidate: false })),
+    members: qualities.map((q, i) => ({ copies: [assets[i]!.id], contentSha256: null, applicableQuality: q, copyQualities: { [assets[i]!.id]: q }, duplicateCandidate: false })),
   } as unknown as SessionDetail_Serialize
   const read: ReadRow = {
     sessionId: o.id,
