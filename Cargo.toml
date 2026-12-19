@@ -6,6 +6,7 @@ members = [
   "crates/platevault-eject-windows",
   "crates/platevault-model",
   "crates/platevault-notify-macos",
+  "crates/platevault-picker-windows",
   "crates/platevault-pixels",
   "crates/persistence/library",
   "crates/app/cache",
