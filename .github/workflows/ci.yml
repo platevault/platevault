@@ -1138,7 +1138,9 @@ jobs:
   # with no change to its wall time). Here the tier runs only on a PR with the
   # `ci:heavy` label; nightly.yml runs it when main moved and on dispatch, and
   # release-candidate.yml runs it for every candidate, whose verdict needs it.
-  # Its jobs check out the PR head. Routing is best-effort: heavy.yml takes a
+  # The smoke subset is off here: e2e.yml's own run of the labelled PR runs it,
+  # so the required "Real-UI smoke (L3)" context reports the smoke result and
+  # this gate reports the rest. Routing is best-effort: heavy.yml takes a
   # `runs-on` input, and this call passes none, so the jobs run on ubuntu-latest.
   heavy:
     needs: changes
@@ -1146,6 +1148,8 @@ jobs:
     uses: ./.github/workflows/heavy.yml
     permissions:
       contents: read
+    with:
+      real-ui-smoke: false
 
   # Gate for the heavy tier on a PR, and for the release scripts. Published as
   # "UI mock-mode (Playwright)" — the context required by branch protection. The

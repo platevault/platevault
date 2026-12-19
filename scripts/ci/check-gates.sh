@@ -44,9 +44,10 @@
 #                   failed or cancelled. Empty or 'false' means it is needed as
 #                   usual. Any other value, or 'true' on another event, fails.
 #   HEAVY_TIER      needs.changes.outputs.heavy_tier: 'true' on a pull request with
-#                   the `ci:heavy` label. The `heavy` job (heavy.yml) is then needed;
-#                   otherwise it may only be skipped. It must be exactly 'true' or
-#                   'false', and 'true' only on pull_request.
+#                   the `ci:heavy` label. The `heavy` job (heavy.yml) is then needed.
+#                   Otherwise its `if:` skips it, and the gate accepts `skipped` or
+#                   `success`, never a failure. It must be exactly 'true' or 'false',
+#                   and 'true' only on pull_request.
 # Exit: 0 pass, 1 fail, 2 bad input.
 set -euo pipefail
 

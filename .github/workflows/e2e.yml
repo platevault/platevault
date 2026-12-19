@@ -19,13 +19,14 @@
 #   Tier 1 — L3 smoke (`suite: smoke`, the heavy tier): a small, fast subset on
 #     ubuntu-latest only (the stable lane). Covers app boot + all top-level
 #     routes, one inbox flow, and one targets flow — three journeys, serial,
-#     targeting <8 min wall-clock. heavy.yml calls this workflow with
-#     `suite: smoke`: on a PR with the `ci:heavy` label (ci.yml), nightly when
-#     main moved, and on a nightly dispatch (nightly.yml). It ran in every
-#     merge_group entry until it moved to the heavy tier (2026-12). The
-#     required branch-protection check "Real-UI smoke (L3) — ubuntu-latest" is
-#     published by the gate job e2e-smoke-gate-ubuntu, which passes on pull
-#     requests and queue entries without the smoke run; the worker publishes
+#     targeting <8 min wall-clock. It runs on a PR with the `ci:heavy` label
+#     (this workflow's own pull_request run), and wherever heavy.yml calls
+#     this workflow with `suite: smoke`: nightly when main moved, and on a
+#     nightly dispatch (nightly.yml). It ran in every merge_group entry until
+#     it moved to the heavy tier (2026-12). The required branch-protection
+#     check "Real-UI smoke (L3) — ubuntu-latest" is published by the gate job
+#     e2e-smoke-gate-ubuntu. It fails when a due smoke run fails, and passes on
+#     pull requests and queue entries without one; the worker publishes
 #     "… (L3) subset — …" so no two check runs share the required name.
 #
 #   Tier 2 — the release suite (`suite: release`): the full ubuntu (4 shards)
@@ -254,12 +255,13 @@ jobs:
   # (see the PR that introduced this comment: job 88177101061).
   changes:
     name: Detect changes (E2E)
-    # A chosen suite always runs, also when heavy.yml calls this workflow from a
-    # pull_request run of ci.yml.
+    # A chosen suite always runs. A PR with the `ci:heavy` label runs the
+    # smoke suite.
     if: >-
       ${{ !github.event.pull_request.draft
       && (github.event_name != 'pull_request'
       || inputs.suite != ''
+      || contains(github.event.pull_request.labels.*.name, 'ci:heavy')
       || contains(github.event.pull_request.labels.*.name, 'run-e2e')) }}
     runs-on: ubuntu-latest
     outputs:
@@ -309,7 +311,9 @@ jobs:
       - id: decide
         shell: bash
         env:
-          SUITE: ${{ inputs.suite }}
+          # A PR with the `ci:heavy` label runs the smoke suite (the heavy
+          # tier), so the required smoke gate below reports the smoke result.
+          SUITE: ${{ inputs.suite || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:heavy') && 'smoke') || '' }}
         run: |
           set -euo pipefail
           run=false
@@ -327,7 +331,7 @@ jobs:
       - id: suite
         shell: bash
         env:
-          SUITE: ${{ inputs.suite }}
+          SUITE: ${{ inputs.suite || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:heavy') && 'smoke') || '' }}
         run: |
           set -euo pipefail
           case "$SUITE" in
@@ -354,9 +358,12 @@ jobs:
   build-frontend:
     name: Build frontend (once)
     needs: changes
-    # A chosen suite consumes the dist; a push to main builds it to keep the
-    # cache warm. Nothing on a PR or a queue entry consumes it.
-    if: needs.changes.outputs.run == 'true' && (inputs.suite != '' || github.event_name == 'push')
+    # A chosen suite (or a `ci:heavy` PR's smoke) consumes the dist; a push to
+    # main builds it to keep the cache warm. Nothing else on a PR or a queue
+    # entry consumes it.
+    if: >-
+      needs.changes.outputs.run == 'true'
+      && (inputs.suite != '' || needs.changes.outputs.smoke == 'true' || github.event_name == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -411,9 +418,12 @@ jobs:
   build-app-ubuntu:
     name: Build app — ubuntu-latest
     needs: changes
-    # A chosen suite consumes the app; a push to main builds it to keep the
-    # cache warm. Nothing on a PR or a queue entry consumes it.
-    if: needs.changes.outputs.run == 'true' && (inputs.suite != '' || github.event_name == 'push')
+    # A chosen suite (or a `ci:heavy` PR's smoke) consumes the app; a push to
+    # main builds it to keep the cache warm. Nothing else on a PR or a queue
+    # entry consumes it.
+    if: >-
+      needs.changes.outputs.run == 'true'
+      && (inputs.suite != '' || needs.changes.outputs.smoke == 'true' || github.event_name == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -997,8 +1007,9 @@ jobs:
   # — the context required by branch protection for PRs (replaces the old
   # full-matrix "Real-UI journeys (L3) — ubuntu-latest" and "— windows-latest"
   # required contexts). Runs on pull_request and merge_group, where the smoke
-  # subset never runs and the gate passes once the detector is sound, and in
-  # `suite: smoke`, where the smoke job must succeed. Skipped on main
+  # subset runs only for a PR with the `ci:heavy` label and otherwise the gate
+  # passes once the detector is sound, and in `suite: smoke`. Whenever the
+  # smoke subset is due, the smoke job must succeed. Skipped on main
   # push and on the other suites, whose full gates cover those runs.
   #
   # `always()` alone (without `run == 'true'`) keeps this gate reporting a
@@ -1024,7 +1035,8 @@ jobs:
           RUN: ${{ needs.changes.outputs.run }}
           CHANGES: ${{ needs.changes.result }}
           EVENT: ${{ github.event_name }}
-          SUITE: ${{ inputs.suite }}
+          # Computed as in the detector, from the event and not from its outputs.
+          SUITE: ${{ inputs.suite || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:heavy') && 'smoke') || '' }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
           LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'run-e2e') }}
         run: |
@@ -1034,8 +1046,9 @@ jobs:
             echo "::error::draft: CI did not run. Mark the PR ready."
             exit 1
           fi
-          # The heavy tier's smoke run (heavy.yml, or a `smoke` dispatch): the
-          # detector and the three journeys must both have succeeded.
+          # The heavy tier's smoke run (heavy.yml, a `smoke` dispatch, or a PR
+          # with the `ci:heavy` label): the detector and the three journeys
+          # must both have succeeded.
           if [ "$SUITE" = smoke ]; then
             if [ "$CHANGES" != success ]; then
               echo "::error::Detect changes (E2E) concluded '$CHANGES'."

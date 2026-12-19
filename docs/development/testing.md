@@ -93,10 +93,12 @@ platform-specific change.
 
 - The Linux smoke subset runs in the heavy tier (below). Its required gate,
   the Real-UI smoke (L3) context on ubuntu-latest, passes on PRs and in the
-  merge queue without it.
-- The Windows journeys run only in a release candidate's release suite.
-- The macOS journeys run only on `workflow_dispatch`, not on PRs or pushes to
-  `main`, until issue #489 is fixed upstream. Re-test them by hand then.
+  merge queue when the smoke subset is not due.
+- The Windows journeys run in a release candidate's release suite, and on a
+  dispatch of `e2e.yml` with `suite: release`.
+- The macOS journeys run in a release candidate without blocking it, and on a
+  dispatch with `suite: release` or `suite: macos`. They do not block until
+  issue #489 is fixed upstream.
 
 ### Heavy tier
 
@@ -112,8 +114,10 @@ On 2026-12-19 they were about a quarter of the queue's job-minutes. They did
 not lengthen its wall time, which the Rust test shards set. They run in full,
 with no path filter:
 
-- on a PR with the `ci:heavy` label, from `ci.yml`'s `heavy` job. The required
-  "UI mock-mode (Playwright)" gate then fails unless the heavy tier passes.
+- on a PR with the `ci:heavy` label. There the `heavy` job of `ci.yml` runs
+  every suite but the smoke subset. The required "UI mock-mode (Playwright)"
+  gate fails unless that job passes. The PR's own run of `e2e.yml` runs the
+  smoke subset, and the required smoke gate fails unless it passes.
 - nightly, when `main` has a commit since the last green scheduled run, and on
   every dispatch of `nightly.yml`, on any branch.
 - for every release candidate, without the smoke subset, because the release

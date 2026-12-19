@@ -22,8 +22,10 @@ on:
 
 permissions: {}
 
+# Scheduled runs queue behind each other. Each dispatch gets its own group, so
+# a later dispatch never replaces a pending one.
 concurrency:
-  group: nightly
+  group: ${{ github.event_name == 'schedule' && 'nightly' || format('nightly-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
