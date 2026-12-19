@@ -35,7 +35,7 @@ import type {
 } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
-import { BoxTable } from "@/components/app/box"
+import { BoxEmpty, BoxTable } from "@/components/app/box"
 import type { Column, StepLink } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { ActionError, EmptyState, Notice, UnknownValue } from "@/components/app/feedback"
@@ -135,11 +135,11 @@ export function TonightGoals({ tonight, follow, onSetCriteria }: { tonight: Toni
   if (tonight.goals.length === 0) {
     // No Project page opens its add-goal dialog from a link yet, so the way in is a new Project, as Open work's.
     const action = <ActionButton action={{ id: "new-project", label: m.newproject_open_ellipsis(), opensDialog: true, run: () => follow({ to: "/projects", search: { new: "open" } }) }} />
+    // The sky list sits above; the empty state centres in the room left under it.
     return (
-      <>
-        {sky}
+      <BoxEmpty above={sky}>
         <EmptyState icon={FolderPlus} title={m.home_no_unfinished_goals()} action={action} />
-      </>
+      </BoxEmpty>
     )
   }
   const note = nextGoodNightNote(m, tonight.nextGoodNight)

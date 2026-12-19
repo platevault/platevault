@@ -358,6 +358,10 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     expect(within(t).getByText(siteTimeRange(darkness.startUtc, darkness.endUtc, ZONE))).toBeInTheDocument()
     const phrase = m.calendar_moon({ illumination: 42, phase: m.tonight_moon_phase_waxing_gibbous() })
     expect(within(t).getByText([phrase, m.tonight_moon_rises({ time: siteTime(MOONRISE, ZONE) }), m.tonight_moon_no_set()].join(" · "))).toBeInTheDocument()
+    // The empty state's census room is the space under the sky list, not the list too.
+    const room = within(t).getByText(m.home_no_unfinished_goals()).closest("[data-census-room]")
+    expect(room).not.toBeNull()
+    expect(room?.contains(within(t).getByText(siteTimeRange(darkness.startUtc, darkness.endUtc, ZONE)))).toBe(false)
   })
 
   it.each([
