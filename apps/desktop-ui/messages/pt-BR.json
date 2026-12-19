@@ -8587,6 +8587,7 @@
   "project_captured": "Capturado",
   "project_goals_read_failed": "Não foi possível ler o progresso das metas",
   "project_warning_exposure_mismatch": "Exposição incompatível para {subject} em {rig}, canal {channel}: lights {lights}, darks {darks}",
+  "project_warning_panel_balance": "Painéis de {subject} desequilibrados no canal {channel} (faixa ±{band} %): {panels}",
   "project_goal_unknown_for_bar": [
     {
       "declarations": [

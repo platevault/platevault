@@ -8047,6 +8047,7 @@
   "project_captured": "Captured",
   "project_goals_read_failed": "The goal progress couldn't be read",
   "project_warning_exposure_mismatch": "Exposure mismatch for {subject} on {rig}, channel {channel}: lights {lights}, darks {darks}",
+  "project_warning_panel_balance": "Panels of {subject} are out of balance in {channel} (band ±{band} %): {panels}",
   "project_goal_unknown_for_bar": [
     {
       "declarations": [

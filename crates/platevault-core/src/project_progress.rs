@@ -21,8 +21,9 @@ use crate::calibration::{exposure_mismatch, Rules};
 use crate::library::Library;
 use crate::subject_deadline::deadline_night;
 use crate::{
-    ChannelRatio, GoalProgress, GoalSpec, LibraryError, MeasurementMethod, Microseconds,
-    ProjectProgress, ProjectWarning, SubjectDeadlineProgress, SubjectProgress,
+    BalanceUnit, ChannelRatio, GoalProgress, GoalSpec, LibraryError, MeasurementMethod,
+    Microseconds, PanelAmount, ProjectProgress, ProjectWarning, SubjectDeadlineProgress,
+    SubjectProgress,
 };
 
 impl Library {
@@ -57,6 +58,7 @@ impl Library {
             Some(snapshot) => snapshot.goals,
             None => basis.goals,
         };
+        let band = self.catalog().project_balance_band(id).await?;
         let tonight = deadline_night(self.catalog().default_site().await?.as_ref())?;
         // The deadlines come from the basis's snapshot, so they match its
         // revision.
@@ -74,8 +76,12 @@ impl Library {
             project_id: basis.project_id,
             revision: basis.revision,
             subjects: subject_progress(&goals),
+            warnings: {
+                let mut warnings = exposure_warnings(&darks);
+                warnings.extend(balance_warnings(&goals, band));
+                warnings
+            },
             goals,
-            warnings: exposure_warnings(&darks),
             deadlines,
         })
     }
@@ -208,6 +214,58 @@ fn exposure_warnings(basis: &ProjectDarkBasis) -> Vec<ProjectWarning> {
         .collect()
 }
 
+/// One warning per subject and channel whose panel groups' counted amounts
+/// stray from their mean by more than `band` percent (PRJ-FR-24). Integration
+/// goals count "in project" seconds, frame-count goals frames; a channel needs
+/// goals in two or more panel groups. Computed from counts, so it stays after
+/// the goals are met (PRJ-AC-13) and never blocks completion.
+fn balance_warnings(goals: &[GoalProgress], band: u8) -> Vec<ProjectWarning> {
+    type Key = (Uuid, Option<String>, bool);
+    let mut rows: Vec<(Key, Vec<PanelAmount>)> = Vec::new();
+    for goal in goals {
+        let Some(group_id) = goal.goal.group_id else { continue };
+        let (channel, seconds, amount) = match &goal.goal.goal {
+            GoalSpec::Integration { channel, .. } => {
+                (channel.clone(), true, goal.in_project.seconds.0 / 1_000_000)
+            }
+            GoalSpec::FrameCount { channel, .. } => {
+                (channel.clone(), false, goal.in_project.frames)
+            }
+        };
+        let key = (goal.goal.subject_id, channel, seconds);
+        let at = rows.iter().position(|(other, _)| *other == key).unwrap_or_else(|| {
+            rows.push((key, Vec::new()));
+            rows.len() - 1
+        });
+        match rows[at].1.iter_mut().find(|panel| panel.group_id == group_id) {
+            Some(panel) => panel.amount = panel.amount.saturating_add(amount),
+            None => rows[at].1.push(PanelAmount { group_id, amount }),
+        }
+    }
+    rows.into_iter()
+        .filter(|(_, panels)| out_of_band(panels, band))
+        .map(|((subject_id, channel, seconds), panels)| ProjectWarning::PanelBalance {
+            subject_id,
+            channel,
+            unit: if seconds { BalanceUnit::Seconds } else { BalanceUnit::Frames },
+            band_percent: band,
+            panels,
+        })
+        .collect()
+}
+
+/// Any panel differs from the mean by more than `band` percent of it. Integer
+/// arithmetic: |amount * n - total| * 100 > band * total, with the mean total / n.
+fn out_of_band(panels: &[PanelAmount], band: u8) -> bool {
+    let count = panels.len() as u128;
+    let total: u128 = panels.iter().map(|panel| u128::from(panel.amount)).sum();
+    count >= 2
+        && total > 0
+        && panels.iter().any(|panel| {
+            (u128::from(panel.amount) * count).abs_diff(total) * 100 > u128::from(band) * total
+        })
+}
+
 /// Canonical decimal seconds, ascending by value.
 fn ascending(values: BTreeSet<String>) -> Vec<String> {
     let mut values: Vec<String> = values.into_iter().collect();
@@ -288,6 +346,37 @@ mod tests {
         assert_eq!(channels[0].goal_seconds, channels[1].goal_seconds);
         assert_eq!(channels[0].counted_seconds.0, 4 * channels[1].counted_seconds.0);
         assert_eq!(rows[0].weakest_group, None);
+    }
+
+    /// PRJ-FR-24 / PRJ-AC-13: 5 h and 3 h read out of balance at N 10, 5 h and
+    /// 4 h 50 balanced; the warning stays once both goals are met.
+    #[test]
+    fn panel_balance_warns_outside_the_band_and_stays_after_completion() {
+        let (subject, one, two) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let skewed = [goal(subject, Some(one), "Ha", 5, 5), goal(subject, Some(two), "Ha", 5, 3)];
+        let warnings = balance_warnings(&skewed, 10);
+        assert!(matches!(
+            warnings.as_slice(),
+            [ProjectWarning::PanelBalance { band_percent: 10, unit: BalanceUnit::Seconds, .. }]
+        ));
+        assert_eq!(balance_warnings(&skewed, 30), [], "inside a 30 % band");
+        let mut near = skewed;
+        near[1].in_project.seconds = Microseconds::from_whole_seconds(4 * 3600 + 3000).unwrap();
+        assert_eq!(balance_warnings(&near, 10), []);
+        // Both met, still unbalanced: complete, and the warning stays.
+        let met = [goal(subject, Some(one), "Ha", 5, 9), goal(subject, Some(two), "Ha", 5, 5)];
+        assert!(subject_progress(&met)[0].complete);
+        assert_eq!(balance_warnings(&met, 10).len(), 1);
+    }
+
+    /// One panel, or panels in different channels, have nothing to balance.
+    #[test]
+    fn panel_balance_needs_two_panels_in_one_channel() {
+        let (subject, one, two) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(balance_warnings(&[goal(subject, Some(one), "Ha", 5, 1)], 10), []);
+        let mixed = [goal(subject, Some(one), "Ha", 5, 5), goal(subject, Some(two), "OIII", 5, 1)];
+        assert_eq!(balance_warnings(&mixed, 10), []);
+        assert_eq!(balance_warnings(&[goal(subject, None, "Ha", 5, 5)], 10), []);
     }
 
     /// A snapshot written before `below_bar` existed still reads.

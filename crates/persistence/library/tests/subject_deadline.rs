@@ -165,6 +165,7 @@ async fn an_upgrade_from_version_36_keeps_every_row_and_value() {
         .await
         .unwrap();
     let template = GoalTemplateInput {
+        balance_band_percent: None,
         id: None,
         name: "Mine".into(),
         goals: vec![goal(ngc.candidate.id).goal],

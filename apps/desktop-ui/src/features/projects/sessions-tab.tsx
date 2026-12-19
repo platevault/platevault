@@ -122,13 +122,21 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
   const progressNotes = progress.error ? (
     <ActionError message={m.project_goals_read_failed()} onRetry={() => void progress.refetch()} />
   ) : (
-    (progress.data?.warnings ?? []).map((w) => (
-      <Notice
-        key={`${w.targetId}/${w.rigId}/${w.channel ?? ""}`}
-        tone="warning"
-        title={m.project_warning_exposure_mismatch({ subject: w.subjectId === null ? m.project_unknown_subject() : subjectName(w.subjectId), rig: rigName(w.rigId), channel: w.channel ?? "–", lights: w.lightExposures.join(", "), darks: w.darkExposures.join(", ") })}
-      />
-    ))
+    (progress.data?.warnings ?? []).map((w) =>
+      w.kind === "panel_balance" ? (
+        <Notice
+          key={`balance/${w.subjectId}/${w.channel ?? ""}/${w.unit}`}
+          tone="warning"
+          title={m.project_warning_panel_balance({ subject: subjectName(w.subjectId), channel: w.channel ?? "–", band: w.bandPercent, panels: w.panels.map((p) => `${groupName(p.groupId)} ${w.unit === "seconds" ? formatHours(p.amount) : formatCount(p.amount)}`).join(", ") })}
+        />
+      ) : (
+        <Notice
+          key={`${w.targetId}/${w.rigId}/${w.channel ?? ""}`}
+          tone="warning"
+          title={m.project_warning_exposure_mismatch({ subject: w.subjectId === null ? m.project_unknown_subject() : subjectName(w.subjectId), rig: rigName(w.rigId), channel: w.channel ?? "–", lights: w.lightExposures.join(", "), darks: w.darkExposures.join(", ") })}
+        />
+      ),
+    )
   )
   const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, rigKnown, sessionName, sessionSummary, groupName, writes, open: setDialog, liveQuality }
 

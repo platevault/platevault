@@ -194,6 +194,7 @@ macro_rules! library_commands {
             crate::commands::project_goals::project_set_goals,
             crate::commands::project_goals::project_apply_goal_template,
             crate::commands::project_goals::project_set_subject_deadline,
+            crate::commands::project_goals::project_set_balance_band,
             crate::commands::project_goals::target_season_window,
             crate::commands::project_goals::project_list,
             crate::commands::project_goals::project_rows,

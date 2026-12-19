@@ -67,6 +67,7 @@ fn profile(name: &str) -> ProfileInput {
 
 fn template(name: &str, id: Option<Uuid>) -> GoalTemplateInput {
     GoalTemplateInput {
+        balance_band_percent: None,
         id,
         name: name.into(),
         goals: vec![GoalSpec::Integration {

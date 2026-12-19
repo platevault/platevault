@@ -531,6 +531,14 @@ export const commands = {
 /**  The season the Target is visible in, from one night to another. */
 ({ kind: "season"; from: string; to: string }) & { night?: never } | null) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_set_subject_deadline", { projectId, expectedRevision, targetId, deadline })),
 	/**
+	 *  Set the Project's mosaic panel balance band, percent (PRJ-FR-24).
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision; `NotFound` for an unknown Project;
+	 *  `InvalidInput` for a band over 100.
+	 */
+	projectSetBalanceBand: (projectId: string, expectedRevision: number, percent: number) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_set_balance_band", { projectId, expectedRevision, percent })),
+	/**
 	 *  The Target's season window from tonight at the default site, which the
 	 *  subject editor pre-fills; `None` for a Target never visible or visible all
 	 *  year (PRJ-FR-23).
@@ -587,7 +595,7 @@ export const commands = {
 	 *  `InvalidInput` for invalid fields or a built-in id; `NotFound` for an
 	 *  unknown id; `Conflict` for a stale revision.
 	 */
-	goalTemplateSave: (id: string | null, name: string, goals: GoalSpec[], deadline: { kind: "finish_by"; night: string } | ({ kind: "season" }) & { night?: never } | null, expectedRevision: number | null) => typedError<GoalTemplate_Serialize, ErrorResponse>(__TAURI_INVOKE("goal_template_save", { id, name, goals, deadline, expectedRevision })),
+	goalTemplateSave: (id: string | null, name: string, goals: GoalSpec[], deadline: { kind: "finish_by"; night: string } | ({ kind: "season" }) & { night?: never } | null, balanceBandPercent: number | null, expectedRevision: number | null) => typedError<GoalTemplate_Serialize, ErrorResponse>(__TAURI_INVOKE("goal_template_save", { id, name, goals, deadline, balanceBandPercent, expectedRevision })),
 	/**
 	 *  Delete a user template; Projects keep the values copied from it.
 	 * 
@@ -4157,6 +4165,12 @@ export type Availability = "available" | "offline" | "missing" | "unreadable" | 
  */
 "trashed";
 
+/**
+ *  What a panel balance counts: seconds for integration goals, frames for
+ *  frame-count goals.
+ */
+export type BalanceUnit = "seconds" | "frames";
+
 /**  A band a filter passes, in the order the Targets Filters strip lists them. */
 export type Band = "L" | "R" | "G" | "B" | "Ha" | "SII" | "OIII";
 
@@ -6657,6 +6671,8 @@ export type GoalTemplate_Deserialize = {
 	 *  subject's own (PRJ-FR-23).
 	 */
 	deadline: DeadlineRule_Deserialize | null,
+	/**  The panel balance band applying it copies to the Project, percent. */
+	balanceBandPercent: number,
 };
 
 /**  A built-in or user goal template. Applying it copies its values. */
@@ -6671,6 +6687,8 @@ export type GoalTemplate_Serialize = {
 	 *  subject's own (PRJ-FR-23).
 	 */
 	deadline: DeadlineRule_Serialize | null,
+	/**  The panel balance band applying it copies to the Project, percent. */
+	balanceBandPercent: number,
 };
 
 /**
@@ -9351,6 +9369,12 @@ export type OwnCopyTrashReview = {
 	digest: string,
 };
 
+/**  One panel group's counted amount, whole seconds or frames per the unit. */
+export type PanelAmount = {
+	groupId: string,
+	amount: number,
+};
+
 /**  A mosaic panel group, by its framing, with its own goals' gaps. */
 export type PanelGaps = {
 	groupId: string,
@@ -10955,7 +10979,14 @@ export type ProjectWarning =
  *  removed or re-pointed (PRJ-FR-02). Exposures are canonical decimal
  *  seconds, ascending.
  */
-{ kind: "exposure_mismatch"; targetId: string; subjectId: string | null; rigId: string; channel: string | null; lightExposures: string[]; darkExposures: string[] };
+{ kind: "exposure_mismatch"; targetId: string; subjectId: string | null; rigId: string; channel: string | null; lightExposures: string[]; darkExposures: string[] } | 
+/**
+ *  A channel's counted amount differs between mosaic panels by more than
+ *  the band from the panels' mean (PRJ-FR-24). Never blocks completion;
+ *  it stays once the goals are met (PRJ-AC-13). `panels` lists every
+ *  panel group with a goal in the channel, in goal order.
+ */
+{ kind: "panel_balance"; subjectId: string; channel: string | null; unit: BalanceUnit; bandPercent: number; panels: PanelAmount[] };
 
 /**  An open Project's pending changes and Next action. */
 export type ProjectWork = {
@@ -10995,6 +11026,8 @@ export type Project_Deserialize = {
 	 *  source: its overrides over the library default (D-W175).
 	 */
 	planCriteria: EffectivePlanCriteria,
+	/**  The mosaic panel balance band, percent (PRJ-FR-24). */
+	balanceBandPercent: number,
 };
 
 /**
@@ -11028,6 +11061,8 @@ export type Project_Serialize = {
 	 *  source: its overrides over the library default (D-W175).
 	 */
 	planCriteria: EffectivePlanCriteria,
+	/**  The mosaic panel balance band, percent (PRJ-FR-24). */
+	balanceBandPercent: number,
 };
 
 export type Provenance = { source: "seed"; dataset: string } | { source: "user" } | { source: "provider"; name: string; id: string | null } | { source: "observed"; fields: string[] } | { source: "inferred"; rule: string };
