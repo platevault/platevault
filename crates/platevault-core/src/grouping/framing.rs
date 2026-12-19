@@ -31,10 +31,11 @@
 //! the sky angle modulo 180°. A rotation whose evidence is missing never
 //! splits. Intake without a rig never measures coverage: it is measured on
 //! the rig's field of view (PRJ-FR-31, PLAN-EQ-FR-05), so Project placement
-//! decides it ([`super::coverage_certified`]). Once a rig is confirmed for a
-//! session its frames are split again on that rig's field: a frame whose
-//! coverage with its anchor is rejected leaves the session and is grouped
-//! afresh (`regroup_on_rig`). Lights without
+//! decides it ([`super::coverage_certified`]). Once a rig's field is known
+//! for a session its membership is recomputed from scratch on that field
+//! whenever its inputs change (a scan, the rig's confirmation, a correction):
+//! frames share a session only when the coverage of every pair of them is
+//! Certified (`certified_sessions`). Lights without
 //! pointing stay in one session with no framing (record §9), and lights the
 //! user labelled form one framing per label whatever their pointing.
 
@@ -67,6 +68,8 @@ pub(super) struct Split {
 pub(super) struct Standing<'a> {
     pub members: Vec<usize>,
     pub framing: Option<&'a SessionFraming>,
+    /// The field of the rig confirmed for it; `None` when unknown.
+    pub field: Option<FieldOfView>,
 }
 
 /// What one frame says about its framing.
@@ -167,14 +170,14 @@ pub fn framing_offset(
     matches!(verdict, Coverage::Certified { .. }).then_some(offset.separation)
 }
 
-/// Whether `frame` is proven not to cover `anchor` by `threshold_percent` on
-/// the rig's `field`; `false` when the field or the coverage is unknown.
-fn rejected_on_rig(
+/// Whether `frame` covers `anchor` by `threshold_percent` on the rig's
+/// `field` ([`coverage_certified`]); Unknown without a centre.
+fn verdict(
     anchor: &Evidence<'_>,
     frame: &Evidence<'_>,
-    field: Option<FieldOfView>,
+    field: FieldOfView,
     threshold_percent: f64,
-) -> bool {
+) -> Coverage {
     let framing = |evidence: &Evidence<'_>| {
         evidence.centre.map(|centre| FramingEvidence {
             ra_deg: centre.ra().degrees(),
@@ -184,14 +187,86 @@ fn rejected_on_rig(
             field: None,
         })
     };
-    let (Some(field), Some(anchor), Some(frame)) = (field, framing(anchor), framing(frame)) else {
-        return false;
+    let (Some(anchor), Some(frame)) = (framing(anchor), framing(frame)) else {
+        return Coverage::Unknown;
     };
     coverage_certified(
         CoverageSide { framing: &anchor, rig_field: Some(field) },
         CoverageSide { framing: &frame, rig_field: Some(field) },
         threshold_percent,
-    ) == Coverage::Rejected
+    )
+}
+
+/// The sessions of `pool` on one rig `field`, from scratch (PRJ-FR-31): the
+/// frames linked by a coverage that is Certified or Unknown form components,
+/// and a component is one session only when every pair in it is Certified;
+/// otherwise each of its frames is a session of its own. Chaining through a
+/// neighbour never joins two frames.
+///
+/// Monotone: hiding an input turns a verdict into Unknown (never Certified,
+/// never Rejected from Certified), so components only grow and Certified
+/// pairs only shrink. A session after hiding is a component that is still
+/// all Certified; with full evidence it was then a component too (its links
+/// were all there, and nothing linked it further), so it was a session
+/// already. Removing or hiding an input splits sessions or leaves them; it
+/// never merges two.
+fn certified_sessions(
+    pool: &[usize],
+    evidence: &[Evidence<'_>],
+    field: FieldOfView,
+    threshold_percent: f64,
+) -> Vec<Vec<usize>> {
+    fn root(parent: &mut [usize], mut node: usize) -> usize {
+        while parent[node] != node {
+            parent[node] = parent[parent[node]];
+            node = parent[node];
+        }
+        node
+    }
+    let count = pool.len();
+    let mut parent: Vec<usize> = (0..count).collect();
+    let mut uncertified = Vec::new();
+    let mut certified = vec![false; count * count];
+    for left in 0..count {
+        for right in left + 1..count {
+            match verdict(&evidence[pool[left]], &evidence[pool[right]], field, threshold_percent) {
+                Coverage::Rejected => continue,
+                Coverage::Unknown => uncertified.push(left),
+                Coverage::Certified { .. } => certified[left * count + right] = true,
+            }
+            let (a, b) = (root(&mut parent, left), root(&mut parent, right));
+            parent[a] = b;
+        }
+    }
+    // A component holds a pair that is not Certified when one of its frames
+    // has an Unknown link, or two of its frames are Rejected for each other.
+    let mut components: Vec<Vec<usize>> = Vec::new();
+    let mut index_of = vec![usize::MAX; count];
+    for node in 0..count {
+        let top = root(&mut parent, node);
+        if index_of[top] == usize::MAX {
+            index_of[top] = components.len();
+            components.push(Vec::new());
+        }
+        components[index_of[top]].push(node);
+    }
+    let mut broken = vec![false; components.len()];
+    for node in uncertified {
+        broken[index_of[root(&mut parent, node)]] = true;
+    }
+    let mut sessions = Vec::new();
+    for (component, broken) in components.into_iter().zip(broken) {
+        let clique = !broken
+            && component.iter().enumerate().all(|(position, &left)| {
+                component[position + 1..].iter().all(|&right| certified[left * count + right])
+            });
+        if clique {
+            sessions.push(component.into_iter().map(|node| pool[node]).collect());
+        } else {
+            sessions.extend(component.into_iter().map(|node| vec![pool[node]]));
+        }
+    }
+    sessions
 }
 
 fn centre(ra_deg: Option<f64>, dec_deg: Option<f64>) -> Option<sky::Equatorial> {
@@ -263,21 +338,22 @@ struct Framing<'a> {
 }
 
 /// Split the lights of one night and capture key into sessions by framing.
-/// `standing` are the catalog's sessions among them, which keep their
-/// members; `margins` are the limits of this intake. With the rig's `field`
-/// known, a frame whose coverage with an anchor is [`Coverage::Rejected`]
-/// never joins that anchor's framing, and leaves a standing session it lies
-/// in (PRJ-FR-31): an unknown coverage keeps what the limits decide.
+/// `standing` are the catalog's sessions among them; `margins` are the
+/// limits of this intake; `new_field` is the rig field frames in no standing
+/// session are grouped on, `None` at intake without a rig.
+///
+/// On a known rig field the sessions are recomputed from scratch
+/// ([`certified_sessions`]): the pointed, unlabelled members of the standing
+/// sessions on that field, and the new frames when `new_field` is that field,
+/// form one pool. Without a field a standing session keeps its members and a
+/// new frame joins the nearest anchor within its limits (D-W107).
 pub(super) fn split<'a>(
     frames: &[Frame<'a>],
     standing: &[Standing<'a>],
     margins: &FramingMargins,
-    field: Option<FieldOfView>,
+    new_field: Option<FieldOfView>,
 ) -> Vec<Split> {
     let evidence: Vec<Evidence<'a>> = frames.iter().map(Evidence::of).collect();
-    let rejected = |anchor: usize, frame: usize| {
-        rejected_on_rig(&evidence[anchor], &evidence[frame], field, margins.min_overlap_percent)
-    };
     let order = capture_order(frames);
     let mut rank = vec![0; frames.len()];
     for (position, &index) in order.iter().enumerate() {
@@ -286,20 +362,33 @@ pub(super) fn split<'a>(
     let mut framings: Vec<Framing<'a>> = Vec::new();
     let mut unframed = Vec::new();
     let mut placed = vec![false; frames.len()];
+    // The rig pools, each with the limits recorded for its members.
+    let mut pools: Vec<(FieldOfView, Vec<usize>)> = Vec::new();
+    let mut limits = vec![margins.split; frames.len()];
+    let mut pool = |field: FieldOfView, index: usize| match pools
+        .iter_mut()
+        .find(|(known, _)| *known == field)
+    {
+        Some((_, members)) => members.push(index),
+        None => pools.push((field, vec![index])),
+    };
     for session in standing {
-        if let Some(mut framing) = seeded(frames, &evidence, &rank, session, margins) {
-            if let Some(anchor) = framing.anchor {
-                framing.members.retain(|&member| !rejected(anchor, member));
+        for &member in &session.members {
+            placed[member] = true;
+        }
+        match (seeded(frames, &evidence, &rank, session, margins), session.field) {
+            (Some(framing), Some(field)) if framing.label.is_none() => {
+                for &member in &session.members {
+                    if evidence[member].centre.is_some() {
+                        limits[member] = framing.limits;
+                        pool(field, member);
+                    } else {
+                        unframed.push(member);
+                    }
+                }
             }
-            for &member in &framing.members {
-                placed[member] = true;
-            }
-            framings.push(framing);
-        } else {
-            for &member in &session.members {
-                placed[member] = true;
-            }
-            unframed.extend_from_slice(&session.members);
+            (Some(framing), _) => framings.push(framing),
+            (None, _) => unframed.extend_from_slice(&session.members),
         }
     }
     for &index in order.iter().filter(|&&index| !placed[index]) {
@@ -322,9 +411,9 @@ pub(super) fn split<'a>(
             }
         } else if !pointed {
             unframed.push(index);
-        } else if let Some(framing) =
-            nearest(&mut framings, &evidence, &rank, frame, |anchor| !rejected(anchor, index))
-        {
+        } else if let Some(field) = new_field {
+            pool(field, index);
+        } else if let Some(framing) = nearest(&mut framings, &evidence, &rank, frame) {
             framing.members.push(index);
         } else {
             framings.push(Framing {
@@ -332,6 +421,18 @@ pub(super) fn split<'a>(
                 anchor: Some(index),
                 members: vec![index],
                 limits: margins.split,
+            });
+        }
+    }
+    for (field, mut members) in pools {
+        members.sort_by_key(|&member| rank[member]);
+        for session in certified_sessions(&members, &evidence, field, margins.min_overlap_percent) {
+            let anchor = session[0];
+            framings.push(Framing {
+                label: None,
+                anchor: Some(anchor),
+                members: session,
+                limits: limits[anchor],
             });
         }
     }
@@ -386,24 +487,20 @@ fn seeded<'a>(
     })
 }
 
-/// The framing whose anchor lies nearest within its own limits, among the
-/// anchors `admits` lets the frame join: by centre, then by rotation
-/// ([`Offset::nearer_than`]), then the framing whose anchor comes first in
-/// capture order (`rank`).
+/// The framing whose anchor lies nearest within its own limits: by centre,
+/// then by rotation ([`Offset::nearer_than`]), then the framing whose anchor
+/// comes first in capture order (`rank`).
 fn nearest<'f, 'a>(
     framings: &'f mut [Framing<'a>],
     evidence: &[Evidence<'_>],
     rank: &[usize],
     frame: &Evidence<'_>,
-    admits: impl Fn(usize) -> bool,
 ) -> Option<&'f mut Framing<'a>> {
     let mut best: Option<(Offset, usize, &'f mut Framing<'a>)> = None;
     for framing in framings {
-        let Some((offset, anchor)) =
-            framing.anchor.filter(|&anchor| admits(anchor)).and_then(|anchor| {
-                evidence[anchor].offset(frame, &framing.limits).map(|offset| (offset, rank[anchor]))
-            })
-        else {
+        let Some((offset, anchor)) = framing.anchor.and_then(|anchor| {
+            evidence[anchor].offset(frame, &framing.limits).map(|offset| (offset, rank[anchor]))
+        }) else {
             continue;
         };
         let nearer = best.as_ref().is_none_or(|(nearest, earliest, _)| {

@@ -29,8 +29,10 @@
 //!   Great circles project to straight lines there, so clipping one convex
 //!   polygon by the other gives the exact shape of the overlap. Its vertices
 //!   are mapped back to the sphere and every area is the spherical excess
-//!   (solid angle), never a plane area: certified at or above the threshold
-//!   (within its numeric tolerance), rejected below it.
+//!   (solid angle), never a plane area: rejected below the threshold by more
+//!   than its error bound; certified at or above it (within the bound) only
+//!   when the area is also proven positive, more than the bound above zero;
+//!   a zero-area contact at a threshold inside the bound is unknown.
 //! - **Anything else** (a sky angle missing on either side, a corner behind
 //!   the midpoint's horizon, a degenerate field) is unknown. ROTATANG alone
 //!   is not an orientation on the sky (the rig's offset and parity are not
@@ -94,10 +96,16 @@ pub fn coverage_certified(
     ) else {
         return Coverage::Unknown;
     };
-    if percent > 0.0 && percent + PANEL_OVERLAP_TOLERANCE_PERCENT >= threshold_percent {
+    if percent + PANEL_OVERLAP_TOLERANCE_PERCENT < threshold_percent {
+        return Coverage::Rejected;
+    }
+    // The area must be proven positive on its own, beyond the error bound:
+    // a clipping residual of touching edges is never certified, whatever
+    // the threshold. Inside the bound it is neither certified nor rejected.
+    if percent - PANEL_OVERLAP_TOLERANCE_PERCENT > 0.0 {
         Coverage::Certified { percent }
     } else {
-        Coverage::Rejected
+        Coverage::Unknown
     }
 }
 

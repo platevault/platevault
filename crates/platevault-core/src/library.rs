@@ -15,7 +15,9 @@ use tokio::sync::{broadcast, Mutex};
 use uuid::Uuid;
 
 use crate::frame_review::FrameReview;
+#[cfg(test)]
 use crate::grouping::Intake;
+use crate::grouping::OnRigs;
 use crate::import::mounted_root;
 use crate::inventory;
 use crate::patched_copy::{self, EntryFrame};
@@ -821,8 +823,9 @@ impl Library {
         margins: &FramingMargins,
     ) -> Result<CorrectionPreview, LibraryError> {
         let refusals = self.refuse_undeliverable(expected, corrections, None).await?;
-        let preview =
-            self.catalog.preview_correction(expected, corrections, Intake(margins)).await?;
+        let fields = self.rig_fields(None).await?;
+        let grouping = OnRigs { margins, fields: &fields };
+        let preview = self.catalog.preview_correction(expected, corrections, grouping).await?;
         self.patched_entry_refusals.lock().await.insert(
             preview.id,
             PatchedEntryRefusalBasis {
@@ -879,8 +882,9 @@ impl Library {
                 })
         });
         self.refuse_undeliverable(expected, &preview.corrections, cached).await?;
-        let outcome =
-            self.catalog.confirm_correction(preview_id, expected, Intake(margins)).await?;
+        let fields = self.rig_fields(None).await?;
+        let grouping = OnRigs { margins, fields: &fields };
+        let outcome = self.catalog.confirm_correction(preview_id, expected, grouping).await?;
         let association_refresh = match self.refresh_sessions(&outcome).await {
             Ok(()) => None,
             Err(error) => Some(error.response(Some(preview_id), None)),
@@ -1202,6 +1206,9 @@ impl Library {
             Some(margins) => margins,
             None => self.framing_margins().await?,
         };
+        // Sessions with a confirmed rig are grouped on its field (PRJ-FR-31).
+        let fields = Arc::new(self.rig_fields(Some(location.id)).await?);
+        let scan_fields = Arc::clone(&fields);
         let catalog = Arc::clone(&self.catalog);
         let progress = self.progress.clone();
         let flag = Arc::clone(canceled);
@@ -1227,7 +1234,7 @@ impl Library {
                         id,
                         &identity,
                         &batch,
-                        Intake(&margins),
+                        OnRigs { margins: &margins, fields: &scan_fields },
                     ))?;
                     let _ = progress.send(applied);
                     if batch.progress.metadata_read >= next_assessment {
@@ -1252,7 +1259,7 @@ impl Library {
                         id,
                         &observation,
                         |location: &Location| root_probe.root_identity(location),
-                        Intake(&margins),
+                        OnRigs { margins: &margins, fields: &fields },
                     ))
                 })
                 .await?;

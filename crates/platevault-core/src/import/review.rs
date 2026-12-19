@@ -101,7 +101,7 @@ pub(super) fn sessions(
             metadata: &light.metadata,
         })
         .collect();
-    group_frames(&frames, &[], margins, None)
+    group_frames(&frames, &[], margins, crate::grouping::Rig::None)
         .sessions
         .into_iter()
         .filter_map(|candidate| {

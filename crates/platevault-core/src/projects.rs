@@ -18,10 +18,11 @@
 //! (PRJ-FR-29; VSEL-FR-07), alongside the Sessions step's derived data.
 //!
 
-use std::collections::BTreeSet;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use persistence_library::{Catalog, NewGroup, SessionAdd};
+use persistence_library::{Catalog, NewGroup, SessionAdd, SessionQuery};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -472,6 +473,48 @@ impl Library {
             None => None,
         };
         Ok(rig_field_of_view(optics, camera.as_ref(), reducer.as_ref()))
+    }
+
+    /// The field of each confirmed rig with a known field, by the id of every
+    /// asset of the session it is confirmed for, in `location_id` (all
+    /// locations with `None`): what intake groups those sessions on
+    /// ([`crate::grouping::OnRigs`]).
+    ///
+    /// # Errors
+    /// When the catalog cannot be read.
+    pub(crate) async fn rig_fields(
+        &self,
+        location_id: Option<Uuid>,
+    ) -> Result<HashMap<Uuid, FieldOfView>, LibraryError> {
+        const PAGE: u32 = 500;
+        let catalog = self.catalog();
+        let mut fields = HashMap::new();
+        let mut equipment: HashMap<Uuid, Equipment> = HashMap::new();
+        let mut offset = 0;
+        loop {
+            let query =
+                SessionQuery { location_id, offset, limit: PAGE, ..SessionQuery::default() };
+            let page = catalog.list_sessions(&query).await?;
+            for summary in &page {
+                let session = &summary.session;
+                let Some(rig_id) = catalog.session_admission(session.id).await?.intake.rig_id
+                else {
+                    continue;
+                };
+                let rig = match equipment.entry(rig_id) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert(catalog.equipment(rig_id).await?),
+                };
+                let version = catalog.session_rig_version(session.id).await?.map(|v| v.optics);
+                if let Some(field) = self.rig_field(version.as_ref(), rig).await? {
+                    fields.extend(session.asset_ids.iter().map(|&id| (id, field)));
+                }
+            }
+            if page.len() < PAGE as usize {
+                return Ok(fields);
+            }
+            offset += PAGE;
+        }
     }
 
     /// The optics of the rig's latest version; unknown without one.
