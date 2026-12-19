@@ -142,6 +142,35 @@ async fn a_ready_view_opens_in_the_chosen_application() {
     assert_eq!(seen[0].args, ["--dir", view.as_str(), "two words"]);
 }
 
+/// PREP-FR-07: the tool starts in `Processing/<Tool>/`, made for a Project
+/// applied before that folder existed, while its input names the View; a link
+/// or file in the way refuses Open before anything starts.
+#[cfg(unix)]
+#[tokio::test]
+async fn open_starts_the_tool_in_its_processing_folder() {
+    let bin = tempfile::tempdir().unwrap();
+    let (world, _) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
+    let tool = world.folder().join("Processing/Siril");
+    assert!(tool.is_dir(), "Apply made it");
+    fs::remove_dir(&tool).unwrap();
+    let launcher = Recorder::default();
+
+    world.library.open_view(world.project, &launcher).await.unwrap();
+
+    assert!(tool.is_dir(), "Open made it for a Project applied without it");
+    {
+        let seen = launcher.launches.lock().unwrap();
+        assert_eq!(seen[0].working, tool);
+        assert_eq!(seen[0].view, world.view());
+    }
+
+    fs::remove_dir(&tool).unwrap();
+    fs::write(&tool, b"a file").unwrap();
+    world.library.open_view(world.project, &launcher).await.unwrap_err();
+    assert_eq!(launcher.count(), 1, "nothing started");
+    assert!(tool.is_file(), "the file is untouched");
+}
+
 /// A View under a processing folder whose name isn't valid text opens: each
 /// `{view}` (whole argument or embedded) carries the exact native path.
 #[cfg(unix)]
