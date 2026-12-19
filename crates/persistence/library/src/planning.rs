@@ -1051,59 +1051,6 @@ pub async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettin
     })
 }
 
-/// Upgrade a version 31 catalog to version 32, in the schema transaction:
-/// retire the per-Target `target_plans` mark. It names no night, so it is not
-/// carried into any night's plan (D-W151); the per-night tables version 32
-/// introduced are created here, empty, for [`upgrade_from_41`] to read.
-///
-/// # Errors
-/// `PersistenceFailure` when the catalog cannot be written.
-pub async fn upgrade_from_31(conn: &mut SqliteConnection) -> Result<()> {
-    sqlx::query("DROP TABLE IF EXISTS target_plans").execute(&mut *conn).await?;
-    sqlx::raw_sql(
-        "CREATE TABLE IF NOT EXISTS night_plans (night TEXT PRIMARY KEY NOT NULL, revision \
-         INTEGER NOT NULL, updated_at TEXT NOT NULL) STRICT; \
-         CREATE TABLE IF NOT EXISTS night_plan_targets (night TEXT NOT NULL, target_id TEXT NOT \
-         NULL, position INTEGER NOT NULL, PRIMARY KEY (night, target_id)) STRICT;",
-    )
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
-}
-
-/// Upgrade a version 41 catalog to version 42, in the schema transaction:
-/// the plan is global (PLAN-TGT-FR-18), so every Target in any night's plan
-/// joins it, and the per-night tables go. Each Target takes the place it held
-/// on its earliest night: its first `(night, position)` pair, both from one
-/// row, so a later night never reorders the earliest night's plan. No Target
-/// a user planned is lost.
-///
-/// # Errors
-/// `PersistenceFailure` when the catalog cannot be written.
-pub async fn upgrade_from_41(conn: &mut SqliteConnection) -> Result<()> {
-    sqlx::raw_sql(include_str!("target_plan.sql")).execute(&mut *conn).await?;
-    let moved = sqlx::query(
-        "INSERT INTO target_plan_members (target_id, position) \
-         WITH firsts AS (SELECT target_id, night, position, ROW_NUMBER() OVER \
-         (PARTITION BY target_id ORDER BY night, position) AS nth FROM night_plan_targets) \
-         SELECT target_id, ROW_NUMBER() OVER (ORDER BY night, position, target_id) - 1 \
-         FROM firsts WHERE nth = 1",
-    )
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
-    if moved > 0 {
-        sqlx::query("INSERT INTO target_plan (id, revision, updated_at) VALUES (1, 1, ?1)")
-            .bind(now()?)
-            .execute(&mut *conn)
-            .await?;
-    }
-    sqlx::raw_sql("DROP TABLE night_plan_targets; DROP TABLE night_plans;")
-        .execute(&mut *conn)
-        .await?;
-    Ok(())
-}
-
 // Store `lead_minutes` over revision `expected`, returning the lead time it
 // replaced and the new record.
 async fn write_lead_time(

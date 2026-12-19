@@ -78,8 +78,6 @@ BEGIN SELECT RAISE(ABORT, 'a superseded session never joins a Project; add its s
 -- with the bundled seed's extent where a saved Target stores none. That
 -- geometry cannot be read here, and a stored inferred association never
 -- gates, so this trigger does not read the Target association.
--- Version 33 replaced the version 32 trigger, which required an agreeing alias
--- and took qualified coordinates as geometry (`project_inputs::upgrade_from_32`).
 CREATE TRIGGER IF NOT EXISTS project_sessions_admit_ready
 BEFORE INSERT ON project_sessions
 WHEN NOT EXISTS (
