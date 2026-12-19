@@ -1,4 +1,5 @@
 name: Cut release candidate
+# Stays local: this repository's release-candidate flow (release App, candidate branch); the shared release design is a separate migration.
 
 # Tags a commit on main as the next release candidate, rc/vX.Y.Z-rc.N
 # (docs/release/release-candidates.md). The tag push starts

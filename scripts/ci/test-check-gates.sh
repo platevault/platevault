@@ -402,8 +402,7 @@ PY
     fail=1
   fi
 }
-# The guard is removed from the `if:` of a routed job (rust-selection no longer has a
-# selector upstream, since rust-tests is hosted).
+# The guard is removed from the `if:` of a routed job.
 routing_mutant "guard removed from rust-guards if:" rust-guards \
   're.sub(r"(?ms)(^    if: >-\n.*?)!cancelled\(\)(?=.*?^    [a-z-]+:)", r"\1true", body, count=1)'
 # Same on a routed job, with a new comment naming the guard above the `if:`.
@@ -449,13 +448,18 @@ routing_mutant "fallback label is the pool" rust-guards \
 routing_mutant "hosted default removed" rust-guards \
   're.sub(r"\s*\|\|\s*\x27\"[^\"]+\"\x27", "", body, count=1)'
 
-# The Rust test shards stay hosted: their volume-identity tests read /dev/disk/by-uuid,
-# which the pool's containers lack. Each mutant puts the class back on the pool, or
-# re-adds a heavy selector, and the routing check must name it.
-routing_mutant "rust-tests routed to the pool through a selector" rust-tests \
-  're.sub(r"(?m)^    runs-on: .*$", "    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || \x27\"ubuntu-latest\"\x27) }}", re.sub(r"(?m)^    needs: \[changes\]$", "    needs: [changes, select-runner-light]", body, count=1), count=1)'
+# The Rust test shards are the heavy class, one selector per shard. Each mutant
+# breaks that routing, and the routing check must name rust-tests.
+routing_mutant "rust-tests reverted to a literal ubuntu-latest" rust-tests \
+  're.sub(r"(?m)^    runs-on: .*$", "    runs-on: ubuntu-latest", body, count=1)'
 routing_mutant "rust-tests on a literal pool label" rust-tests \
   're.sub(r"(?m)^    runs-on: .*$", "    runs-on: [self-hosted, linux, x64, pool-x86-large]", body, count=1)'
+routing_mutant "rust-tests on the light selector" rust-tests \
+  're.sub(r"(?m)^    runs-on: .*$", "    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || \x27\"ubuntu-latest\"\x27) }}", body, count=1)'
+routing_mutant "rust-tests no longer needs shard 2's selector" rust-tests \
+  're.sub(r"select-runner-shard-2, ", "", body, count=1)'
+routing_mutant "rust-tests loses the hosted default" rust-tests \
+  're.sub(r"\s*\|\|\s*\x27\"[^\"]+\"\x27", "", body, count=1)'
 heavy_dir=$(mktemp -d)
 {
   cat .github/workflows/ci.yml
@@ -471,7 +475,7 @@ else
   fail=1
 fi
 rm -rf "$heavy_dir"
-# The real ci.yml: rust-tests runs on ubuntu-latest with no selector in its needs,
+# The real ci.yml: rust-tests reads its own shard's heavy selector, needs all three,
 # and all three shards are in the matrix the gate waits for.
 rust_tests_job=$(python3 -c '
 import re
@@ -479,12 +483,21 @@ s = open(".github/workflows/ci.yml", encoding="utf-8").read()
 m = re.search(r"^  rust-tests:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", s, re.M | re.S)
 print(m.group(1) if m else "")
 ')
-if grep -qE '^    runs-on: ubuntu-latest$' <<<"$rust_tests_job" \
-  && ! grep -qE '^    needs:.*select-runner' <<<"$rust_tests_job" \
+if grep -qF "    runs-on: \${{ fromJSON(needs[format('select-runner-shard-{0}', matrix.shard)].outputs.runs-on || '\"ubuntu-latest\"') }}" <<<"$rust_tests_job" \
+  && grep -qE '^    needs: \[changes, select-runner-shard-1, select-runner-shard-2, select-runner-shard-3\]$' <<<"$rust_tests_job" \
   && ! grep -qE '^    runs-on:.*(self-hosted|pool-x86)' <<<"$rust_tests_job"; then
-  echo "ok   rust-tests is hosted: literal ubuntu-latest, no selector, no pool label"
+  echo "ok   rust-tests reads its shard's heavy selector, needs all three, no literal pool label"
 else
-  echo "FAIL: rust-tests is not on a literal ubuntu-latest, or still names a selector or pool label"
+  echo "FAIL: rust-tests does not read its shard's selector with the hosted default, or misses a shard selector"
+  fail=1
+fi
+# On the pool the job is root: nextest must run without the capabilities that
+# bypass file modes, or the permission tests fail there.
+if grep -qF '"${as_tester[@]}" cargo nextest run' <<<"$rust_tests_job" \
+  && grep -qF "as_tester=(setpriv --bounding-set '-dac_override,-dac_read_search,-fowner' --)" <<<"$rust_tests_job"; then
+  echo "ok   rust-tests runs nextest without cap_dac_override, cap_dac_read_search and cap_fowner as root"
+else
+  echo "FAIL: rust-tests no longer drops the file-mode capabilities before nextest when root"
   fail=1
 fi
 if grep -qE '^        shard: \[1, 2, 3\]$' <<<"$rust_tests_job"; then

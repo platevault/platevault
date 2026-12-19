@@ -1,4 +1,5 @@
 name: Cache cleanup
+# Stays local: repository housekeeping (ref cache purge, closed-branch delete) with write grants; no shared block covers it.
 
 # Actions caches are restored by key with a ref-scoped fallback: a PR sees its
 # own `refs/pull/N/merge` entries, then its base branch, then the default

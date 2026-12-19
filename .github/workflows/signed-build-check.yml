@@ -1,4 +1,5 @@
 name: Signed build check
+# Stays local: signed macOS build check with signing secrets on repository_dispatch; no shared block covers it.
 
 # Builds the macOS app the way a release signs it, checks the signatures, and
 # writes the results to the run's job summary. It keeps no bundle: no release,

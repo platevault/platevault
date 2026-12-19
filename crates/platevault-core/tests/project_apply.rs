@@ -36,6 +36,60 @@ fn names(tree: &[String], folder: &str) -> Vec<String> {
         .collect()
 }
 
+fn layout_of(preview: &ApplyPreview) -> Vec<(String, LayoutState)> {
+    preview
+        .layout
+        .iter()
+        .map(|f| (f.path.to_path_buf().unwrap().display().to_string(), f.state))
+        .collect()
+}
+
+/// PREP-FR-06, PREP-AC-01: the preview lists the Project layout, and Apply
+/// makes `Processing/<Tool>/` and `Output/` beside `View/`; a refused Apply
+/// makes neither.
+#[tokio::test]
+async fn apply_makes_the_tool_and_output_folders_and_the_preview_lists_them() {
+    let world = world(ViewMode::Symlinks).await;
+    with_siril(&world).await;
+    let sep = std::path::MAIN_SEPARATOR;
+    let tool = format!("Processing{sep}Siril");
+    let before = world.preview().await;
+    assert_eq!(
+        layout_of(&before),
+        [
+            ("View".to_owned(), LayoutState::New),
+            (tool.clone(), LayoutState::New),
+            ("Output".to_owned(), LayoutState::New),
+        ]
+    );
+
+    let report = world.library.apply(&World::request(&before), &Unattended).await.unwrap();
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+    assert!(world.folder().join("Processing/Siril").is_dir());
+    assert!(world.folder().join("Output").is_dir());
+    assert!(!world.view().join("Processing").exists() && !world.view().join("Output").exists());
+    assert!(layout_of(&world.preview().await)
+        .iter()
+        .all(|(_, state)| *state == LayoutState::Present));
+}
+
+#[tokio::test]
+async fn a_refused_apply_makes_no_tool_or_output_folder() {
+    let world = world(ViewMode::Symlinks).await;
+    with_siril(&world).await;
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    fs::remove_dir(world.folder().join("Output")).unwrap();
+    fs::write(world.folder().join("Output"), b"a file").unwrap();
+    fs::remove_dir_all(world.folder().join("Processing")).unwrap();
+    let preview = world.preview().await;
+    assert!(!preview.blockers.is_empty(), "Output as a file is in the way");
+
+    world.library.apply(&World::request(&preview), &Unattended).await.unwrap_err();
+
+    assert!(!world.folder().join("Processing").exists(), "nothing made on a refusal");
+    assert_eq!(fs::read(world.folder().join("Output")).unwrap(), b"a file");
+}
+
 #[tokio::test]
 async fn the_first_apply_builds_the_night_layout_from_symlinks_to_the_originals() {
     let world = world(ViewMode::Symlinks).await;

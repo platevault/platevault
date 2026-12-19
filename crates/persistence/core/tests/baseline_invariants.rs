@@ -3,12 +3,9 @@
 
 //! Invariants for the pre-1.0 database reset.
 //!
-//! The schema is the 0001 baseline plus additive migrations. Version 1 shipped
-//! in the public v0.7.0 release candidates, so 0001 is frozen and later changes
-//! are new numbered files (see `docs/development/database-baseline-and-migrations.md`).
-//! These tests verify the database the full migration set produces.
-
-use std::collections::HashSet;
+//! The schema is the single 0001 baseline, edited in place until the first
+//! release (see `docs/development/database-baseline-and-migrations.md`). These
+//! tests verify the database it produces.
 
 use persistence_core::Database;
 
@@ -113,19 +110,11 @@ async fn representative_repository_queries_cover_seeded_and_empty_surfaces() {
 }
 
 #[test]
-fn migration_set_starts_at_baseline_with_unique_versions() {
-    let mut migrations = Database::migrator().iter();
-    let first = migrations.next().expect("baseline migration is embedded");
-    assert_eq!(first.version, 1);
-    assert_eq!(first.description, "initial schema");
-
-    let mut versions = HashSet::new();
-    for migration in migrations {
-        assert!(migration.version >= 2, "no migration shares version 1 with the baseline");
-        assert!(
-            versions.insert(migration.version),
-            "duplicate migration version {}",
-            migration.version
-        );
-    }
+fn migration_set_is_the_single_baseline() {
+    // Pre-release: the schema is edited in place, never extended with a
+    // second migration. This rule ends at the first release.
+    let migrations: Vec<_> = Database::migrator().iter().collect();
+    assert_eq!(migrations.len(), 1, "a schema change edits 0001 in place; add no migration");
+    assert_eq!(migrations[0].version, 1);
+    assert_eq!(migrations[0].description, "initial schema");
 }

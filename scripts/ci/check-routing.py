@@ -13,8 +13,9 @@ when the file is clean. Rules:
   or `always()`) in its job-level `if:`, because Actions skips a job without one when
   an ancestor failed or was skipped;
 * the five routed jobs named in ROUTED read their selector in `runs-on:`;
-* the jobs named in HOSTED (the Rust test shards) stay on a literal `ubuntu-latest`
-  and need no selector, and no selector job exists beyond the ones in SELECTOR_EVENTS;
+* each matrix job named in HEAVY (the Rust test shards) needs one heavy selector per
+  shard and reads its own shard's selector in `runs-on:`, with the hosted default, and
+  no selector job exists beyond the ones in SELECTOR_EVENTS;
 * each selector's `if:` runs it on every event the routing contract names (merge queue
   included);
 * `integration` and `ui-e2e-gate` never read or need a selector.
@@ -94,10 +95,12 @@ def needs_of(text):
 
 
 # What each selector's `if:` must evaluate to per event (a non-draft pull request).
-# Routing applies on every event, the merge queue included; the heavy shards do not
-# run on pull requests at all, so they have no selector (see HOSTED).
+# Routing applies on every event, the merge queue included. The heavy shards do not
+# run on pull requests at all, so their selectors skip there too (see HEAVY).
+SHARD_SELECTORS = ["select-runner-shard-1", "select-runner-shard-2", "select-runner-shard-3"]
 SELECTOR_EVENTS = {
     "select-runner-light": {"pull_request": True, "push": True, "merge_group": True},
+    **{sel: {"pull_request": False, "push": True, "merge_group": True} for sel in SHARD_SELECTORS},
 }
 
 
@@ -111,12 +114,19 @@ ROUTED = {
     "release-scripts": "select-runner-light",
 }
 
-# Jobs that must stay on a hosted runner. rust-tests (the three Rust test shards) run
-# the volume-identity tests, which read /dev/disk/by-uuid; the pool's rootless
-# containers lack it and every shard panics with IdentityConflict. Remove a job from
-# here, and add it to ROUTED with a selector, once the pool image provides a stable
-# volume identity.
-HOSTED = ["rust-tests"]
+# Matrix jobs routed to the heavy class, one selector per shard: the job needs every
+# selector, and its runs-on reads the selector of its own shard, with the hosted
+# default. The shards run the core tests on fake volumes, so they need no
+# /dev/disk/by-uuid; the real_volume_* probes stay hosted (platform-tests.yml,
+# release-candidate.yml). Move a job to HOSTED to pin it back on ubuntu-latest.
+HEAVY = {"rust-tests": SHARD_SELECTORS}
+SHARD_RUNS_ON = (
+    "${{ fromJSON(needs[format('select-runner-shard-{0}', matrix.shard)].outputs.runs-on"
+    " || '\"ubuntu-latest\"') }}"
+)
+
+# Jobs that must stay on a literal hosted runner and need no selector. Empty today.
+HOSTED = []
 
 
 def eval_selector_if(expr, event):
@@ -158,7 +168,7 @@ def check(path):
 
     bad = []
     for name, text in texts.items():
-        for sel in sorted(set(re.findall(r"needs\.(select-runner-\w+)\.outputs\.runs-on", text))):
+        for sel in sorted(set(re.findall(r"needs\.(select-runner-[\w-]+)\.outputs\.runs-on", text))):
             if sel not in graph[name]:
                 bad.append("%s reads %s but does not need it" % (name, sel))
             if not guarded(name):
@@ -176,6 +186,18 @@ def check(path):
             bad.append("%s: routed job not found in the workflow" % job)
         elif not re.search(r"needs\.%s\.outputs\.runs-on" % sel, job_key(texts[job], "runs-on") or ""):
             bad.append("%s runs-on does not read %s" % (job, sel))
+    for job, sels in HEAVY.items():
+        if job not in texts:
+            bad.append("%s: heavy job not found in the workflow" % job)
+            continue
+        for sel in sels:
+            if sel not in graph[job]:
+                bad.append("%s does not need %s" % (job, sel))
+        if not guarded(job):
+            bad.append("%s reads a shard selector without !cancelled() in its if:" % job)
+        runs_on = (job_key(texts[job], "runs-on") or "").strip()
+        if runs_on != SHARD_RUNS_ON:
+            bad.append("%s runs-on is '%s', want %s" % (job, runs_on, SHARD_RUNS_ON))
     for job in HOSTED:
         if job not in texts:
             bad.append("%s: hosted job not found in the workflow" % job)

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # Compare the required-status-check list hardcoded in pv-watch-queue.sh against
-# the repo's declared branch protection for `main` (astro-plan-lgyr).
+# the repo's declared required checks for `main` (astro-plan-lgyr).
 #
 # Two comparisons, because they answer different questions:
 #
@@ -13,8 +13,9 @@
 #      watcher against still-live protection instead would fail every correct
 #      synchronised PR, and applying protection first would only invert the
 #      mismatch. Offline and deterministic.
-#   2. `branch-protection-main.json` vs what the API reports live. This catches
-#      protection changed out of band, which leaves the declared policy stale and
+#   2. `branch-protection-main.json` vs the checks that ruleset RULESET_ID applies
+#      to `main` (GET rules/branches, so a disabled ruleset reads as none). This catches
+#      required checks changed out of band, which leaves the declared policy stale and
 #      the comparison in (1) measuring the wrong target.
 #
 # Why this exists: the queue scanner decides whether a PR is mergeable by
@@ -35,6 +36,7 @@ set -euo pipefail
 
 REPO="${PV_REPO:-platevault/platevault}"
 BRANCH="${PV_BRANCH:-main}"
+RULESET_ID="${PV_RULESET_ID:-29349839}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WATCHER="$SCRIPT_DIR/pv-watch-queue.sh"
 FIXTURE="$SCRIPT_DIR/tests/pv-watch-queue.bats"
@@ -132,21 +134,21 @@ if [ -n "$fixture_missing" ]; then
 fi
 echo "OK: the bats fixture names every required context."
 
-# --- (2) advisory: the checked-in policy vs live protection ------------------
+# --- (2) advisory: the checked-in policy vs the live ruleset -----------------
 
 command -v gh >/dev/null 2>&1 || {
-  echo "NOTE: gh not available; skipping the live branch-protection comparison."
+  echo "NOTE: gh not available; skipping the live ruleset comparison."
   exit 0
 }
 
 # Keep the API's exit status. An empty body from a successful call means
-# protection requires zero contexts, which is real drift; conflating it with an
+# the ruleset requires zero contexts, which is real drift; conflating it with an
 # unreachable API would hide the removal of the last required check.
 if ! live="$(
-  gh api "repos/$REPO/branches/$BRANCH/protection" \
-    --jq '.required_status_checks.checks // [] | .[] | "\(.context)\t\(.app_id // -1)"' 2>/dev/null
+  gh api "repos/$REPO/rules/branches/$BRANCH" \
+    --jq ".[] | select(.type == \"required_status_checks\" and .ruleset_id == $RULESET_ID) | .parameters.required_status_checks[] | \"\\(.context)\\t\\(.integration_id // -1)\"" 2>/dev/null
 )"; then
-  echo "NOTE: could not read branch protection for $REPO@$BRANCH (offline, or"
+  echo "NOTE: could not read ruleset $RULESET_ID of $REPO (offline, or"
   echo "      the token lacks repo scope); skipping the live comparison."
   exit 0
 fi
@@ -157,7 +159,7 @@ live_missing="$(comm -13 <(printf '%s\n' "$declared_apps") <(printf '%s\n' "$liv
 live_extra="$(comm -23 <(printf '%s\n' "$declared_apps") <(printf '%s\n' "$live"))"
 
 if [ -z "$live_missing" ] && [ -z "$live_extra" ]; then
-  echo "OK: $(basename "$POLICY") matches live protection on $REPO@$BRANCH."
+  echo "OK: $(basename "$POLICY") matches ruleset $RULESET_ID on $REPO@$BRANCH."
   exit 0
 fi
 
@@ -166,7 +168,7 @@ fi
 # protection is applied at merge, not at lint. Failing here would make `just lint`
 # red for exactly that PR -- the case the gating comparison above was rewritten to
 # admit.
-echo "WARN: live branch protection on $REPO@$BRANCH differs from $POLICY."
+echo "WARN: ruleset $RULESET_ID on $REPO@$BRANCH differs from $POLICY."
 [ -n "$live_missing" ] && {
   echo "  Required live but absent from the checked-in policy:"
   printf '    %s\n' "$live_missing"

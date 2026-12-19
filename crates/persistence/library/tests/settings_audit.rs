@@ -629,11 +629,7 @@ const ROW_WRITERS: &[(&str, &str)] = &[
 /// upgrades and seeds, and scan-observed availability (a volatile column the
 /// snapshot leaves out). Their callers are not checked.
 const OPEN_OR_OBSERVED: &[(&str, &str)] = &[
-    ("upgrade_from_30", "schema upgrade at open"),
-    ("upgrade_from_31", "schema upgrade at open"),
-    ("upgrade_from_35", "schema upgrade at open"),
     ("seed_library", "seeds the criteria row at open"),
-    ("activity_records_upgrade", "schema upgrade at open"),
     ("mark_location_unavailable", "scan-observed availability, not a setting"),
     ("set_location_unavailable", "scan-observed availability, not a setting"),
     ("mark_location_observed", "scan-observed availability, not a setting"),

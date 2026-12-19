@@ -1,4 +1,5 @@
 name: Coverage
+# Stays local: llvm-cov over this workspace for the release candidate; it uploads nowhere, so the codecov block does not apply.
 
 # Rust test coverage via cargo-llvm-cov.
 #
