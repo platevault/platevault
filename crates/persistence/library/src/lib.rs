@@ -208,8 +208,7 @@ macro_rules! write_txn {
         let value = $body;
         // An import worker's ownership of its held sessions lasts one
         // transaction (`session_hold_owner`); it never outlives the commit.
-        $crate::import::disown(&mut txn).await?;
-        txn.commit().await?;
+        $crate::import::disown_and_commit(txn).await?;
         drop(writer);
         value
     }};
@@ -1373,7 +1372,6 @@ impl Catalog {
         regroup(&mut txn, &changed.regroup, &changed.before, &mut grouping, Cause::Scan(op.id))
             .await?;
         invalidate_inferences(&mut txn, &changed.evidence).await?;
-        import::publish_holds(&mut txn).await?;
         mark_location_observed(&mut txn, location.id).await?;
         let status = load_operation(&mut txn, op.id).await?;
         txn.commit().await?;
@@ -4559,7 +4557,6 @@ where
     .await?;
     regroup(conn, &changed.regroup, &changed.before, grouping, Cause::Scan(op.id)).await?;
     invalidate_inferences(conn, &changed.evidence).await?;
-    import::publish_holds(conn).await?;
     mark_location_observed(conn, location.id).await?;
     let op = load_operation_row(conn, op.id).await?;
     let mut incomplete = recorded_incomplete(&op, observation)?;
@@ -6959,7 +6956,6 @@ where
         None => (None, Vec::new()),
     };
     invalidate_inferences(conn, &changed).await?;
-    import::publish_holds(conn).await?;
     let ids: BTreeSet<Uuid> = by_asset.keys().copied().collect();
     let assets = load_assets(conn, &ids).await?;
     let current: BTreeSet<Uuid> = current_session_of(conn, &ids).await?.into_values().collect();
@@ -7027,12 +7023,20 @@ async fn invalidate_inferences(
     conn: &mut SqliteConnection,
     changed: &BTreeSet<Uuid>,
 ) -> Result<()> {
+    // Every regroup ends here: hold the sessions it made visible for the
+    // started imports their landed lights belong to, in its transaction.
+    import::publish_holds(conn).await?;
     if changed.is_empty() {
         return Ok(());
     }
     let sessions: BTreeSet<Uuid> = current_session_of(conn, changed).await?.into_values().collect();
     let updated_at = now()?;
     for session in sessions {
+        // shortcut: a session another import holds keeps its suggestions;
+        // the refresh after that import settles reassesses its Target.
+        if import::held_by_another(conn, session).await? {
+            continue;
+        }
         for mut association in load_associations(conn, session).await? {
             if matches!(
                 association.state,

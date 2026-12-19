@@ -483,6 +483,8 @@ const NOT_SETTINGS: &[&str] = &[
     "import_operations",
     "import_sources",
     "import_transfers",
+    "session_holds",
+    "session_hold_owner",
     "issue_dismissals",
     "library_cleanup_items",
     "library_setup",

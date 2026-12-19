@@ -114,7 +114,9 @@ async fn recorded_version(db: &Path) -> i64 {
 async fn upgrades_to_41(db: &Path, id: Uuid) {
     let catalog = Catalog::open(db).await.unwrap();
     let record = catalog.import_record(id).await.unwrap();
-    assert_eq!(record.state, ImportState::Running);
+    // Opening recovers it: no worker of this process runs it, so it is
+    // Interrupted and Retry is offered.
+    assert_eq!(record.state, ImportState::Interrupted);
     assert_eq!(record.started_margins, None, "an earlier start recorded none");
     catalog.close().await.unwrap();
     assert_eq!((recorded_version(db).await, SCHEMA_VERSION), (41, 41));

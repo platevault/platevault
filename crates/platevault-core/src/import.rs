@@ -911,12 +911,36 @@ impl Library {
             }
         };
         match self.drive_import(id, mode, &record, &trash).await {
-            Ok(view) => Ok(view),
+            Ok(view) => {
+                if view.state == ImportState::Settled {
+                    self.after_release(id).await;
+                }
+                Ok(view)
+            }
             Err(error) => {
                 self.fail_import(id, &error).await;
+                self.after_release(id).await;
                 Err(error)
             }
         }
+    }
+
+    /// After an import settles and releases its library sessions: the
+    /// system work the hold deferred on them (Target suggestions in each
+    /// destination, calibration matching). Best effort, like after a scan.
+    async fn after_release(&self, id: Uuid) {
+        let Ok(record) = self.catalog().import_record(id).await else { return };
+        if record.state != ImportState::Settled {
+            return;
+        }
+        let locations: BTreeSet<Uuid> =
+            record.items.iter().filter_map(|item| item.item.destination_location_id).collect();
+        for location_id in locations {
+            if let Err(error) = self.refresh_target_suggestions(location_id).await {
+                tracing::warn!(%error, %location_id, "target suggestions not refreshed after import");
+            }
+        }
+        self.match_calibration_after_commit().await;
     }
 
     /// An error after Start never leaves the import Running: each approved
@@ -1229,13 +1253,21 @@ impl Library {
     /// failed-work issue is recorded dismissed (D-W158); a settled import
     /// never changes again, so it stays dismissed. Dismissing it again keeps
     /// the first record. Nothing else changes; its own page still shows it.
+    /// Dismissing an interrupted import gives it up: it settles as an error
+    /// after Start does, which releases the library sessions it held.
     ///
     /// # Errors
     /// `NotFound` for an unknown import; `InvalidInput` for a preview, a
-    /// running or interrupted import (which Retry resumes) and one that
-    /// settled cleanly; `PersistenceFailure` when the catalog cannot be read
-    /// or written.
-    pub async fn import_dismiss(&self, id: Uuid) -> Result<(), LibraryError> {
+    /// running import and one that settled cleanly; `PersistenceFailure` when
+    /// the catalog cannot be read or written.
+    pub async fn import_dismiss(self: &Arc<Self>, id: Uuid) -> Result<(), LibraryError> {
+        let record = self.catalog().import_record(id).await?;
+        if record.state == ImportState::Interrupted {
+            let _runner = Runner::claim(id)?;
+            let given_up = LibraryError::InvalidInput("the import was given up".into());
+            self.fail_import(id, &given_up).await;
+            self.after_release(id).await;
+        }
         let record = self.catalog().import_record(id).await?;
         let items: Vec<ImportItem> = record.items.into_iter().map(|item| item.item).collect();
         let refused = match list_state(record.state, &summarize(&items)) {
@@ -2209,11 +2241,11 @@ impl Library {
                 filed.entry(target_id).or_default().insert(item.item.seq, *asset);
             }
         }
-        let mut unapplied = self.file_under_targets(id, &filed, &members.reviewed).await?;
+        let mut unapplied = self.file_under_targets(id, &filed, &members.complete).await?;
         unapplied.extend(members.never.into_iter().filter(|(seq, _)| seqs.contains(seq)));
         // What the user answered in review: confirmations, Nos and the
         // ticked repins. Import never fails on calibration.
-        match self.apply_import_calibration(id, &pending, &members.reviewed).await {
+        match self.apply_import_calibration(id, &pending, &members.complete).await {
             Ok(refused) => unapplied.extend(refused),
             Err(error) => tracing::warn!(%error, "import calibration choices not applied"),
         }
@@ -3143,7 +3175,7 @@ pub(crate) fn classify(
 /// The review sessions of a job's indexed lights ([`reviewed_members`]).
 struct Reviewed {
     /// Each indexed asset of a complete review session: its members.
-    reviewed: HashMap<Uuid, BTreeSet<Uuid>>,
+    complete: HashMap<Uuid, BTreeSet<Uuid>>,
     /// The decisions of the lights of a session a light will never join.
     never: Vec<(u32, ImportDecisionKind)>,
     /// The indexed assets of a session still waiting on a light.
@@ -3196,11 +3228,11 @@ fn reviewed_members(items: &[ImportItemRecord], offline: &HashSet<Uuid>) -> Revi
             None => group.never = true,
         }
     }
-    let mut out = Reviewed { reviewed: HashMap::new(), never: Vec::new(), waiting: HashSet::new() };
+    let mut out = Reviewed { complete: HashMap::new(), never: Vec::new(), waiting: HashSet::new() };
     for record in items {
         let Some(asset) = record.indexed_asset else { continue };
         let Some(shown) = &record.shown else {
-            out.reviewed.insert(asset, BTreeSet::from([asset]));
+            out.complete.insert(asset, BTreeSet::from([asset]));
             continue;
         };
         let Some(group) = by_shown.get(shown) else { continue };
@@ -3221,7 +3253,7 @@ fn reviewed_members(items: &[ImportItemRecord], offline: &HashSet<Uuid>) -> Revi
         } else if group.waiting {
             out.waiting.insert(asset);
         } else {
-            out.reviewed.insert(asset, group.members.clone());
+            out.complete.insert(asset, group.members.clone());
         }
     }
     out

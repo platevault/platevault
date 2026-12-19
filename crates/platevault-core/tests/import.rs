@@ -6979,8 +6979,10 @@ async fn a_camera_confirmation_on_a_held_session_conflicts() {
     let saved =
         library.catalog().save_cameras(&[camera("ZWO ASI2600MM Pro", Some("main"))]).await.unwrap();
     let expected = expected_session(&fixture, session_id).await;
-    let confirmed =
-        library.catalog().confirm_session_camera(&[expected.clone()], saved[0].id).await;
+    let confirmed = library
+        .catalog()
+        .confirm_session_camera(std::slice::from_ref(&expected), saved[0].id)
+        .await;
     let confirmed = confirmed.map(drop);
     assert!(matches!(confirmed, Err(LibraryError::Conflict { .. })), "{confirmed:?}");
     let after = expected_session(&fixture, session_id).await;
@@ -7175,7 +7177,8 @@ async fn associations_and_matching_obey_the_hold() {
     let target = saved_target_north(library, "Zeta Near", 1.0).await;
     let (session_id, _, started) = Box::pin(repin_started(&fixture)).await;
     let expected = expected_session(&fixture, session_id).await;
-    let associated = library.catalog().associate_target(&[expected.clone()], target.id).await;
+    let associated =
+        library.catalog().associate_target(std::slice::from_ref(&expected), target.id).await;
     let associated = associated.map(drop);
     assert!(matches!(associated, Err(LibraryError::Conflict { .. })), "{associated:?}");
 
@@ -7199,4 +7202,109 @@ async fn matching_pending(conn: &mut sqlx::SqliteConnection, session_id: Uuid) -
         .fetch_one(conn)
         .await
         .unwrap()
+}
+
+// ── redteam r12 ──────────────────────────────────────────────────────────────
+
+/// A Library scan of a location holding a session an import holds: the
+/// post-scan Target assessment writes `associations` for the held session
+/// outside any owner, the trigger aborts, and `scan_location` returns before
+/// `match_calibration_after_commit`: an unrelated new session in that
+/// location is never matched.
+#[tokio::test]
+async fn redteam_a_scan_beside_a_held_session_still_matches_new_sessions() {
+    let fixture = Fixture::new().await;
+    let (held, _, _started) = Box::pin(repin_started(&fixture)).await;
+    light(&fixture.captures.join("other_001.fits"), Some("M31"), "L", "2026-05-20T22:00:00");
+    index_captures(&fixture).await;
+    let sessions = light_sessions(&fixture).await;
+    let other = sessions.iter().find(|s| s.id != held).expect("the new session").id;
+    let mut conn = raw_catalog(&fixture).await;
+    assert_eq!(matching_pending(&mut conn, other).await, 0, "the unheld session is matched");
+}
+
+/// Control: the same scan once the job settled matches the new session.
+#[tokio::test]
+async fn redteam_control_a_scan_without_a_hold_matches_new_sessions() {
+    let fixture = Fixture::new().await;
+    let (held, _, started) = Box::pin(repin_started(&fixture)).await;
+    let done = fixture.library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    light(&fixture.captures.join("other_001.fits"), Some("M31"), "L", "2026-05-20T22:00:00");
+    index_captures(&fixture).await;
+    let sessions = light_sessions(&fixture).await;
+    let other = sessions.iter().find(|s| s.id != held).expect("the new session").id;
+    let mut conn = raw_catalog(&fixture).await;
+    assert_eq!(matching_pending(&mut conn, other).await, 0, "the unheld session is matched");
+}
+
+/// An Interrupted job whose source never returns holds its receiver for
+/// good: it can't be dismissed, and nothing else releases the hold.
+#[tokio::test]
+async fn redteam_an_interrupted_job_whose_source_is_gone_can_release_its_holds() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (session_id, _, started) = Box::pin(repin_started(&fixture)).await;
+    let _gone = replace_folder(&fixture.card);
+    let interrupted = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(interrupted.state, ImportState::Interrupted, "premise");
+    let again = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(again.state, ImportState::Interrupted, "premise: Retry can't finish it");
+    let dismissed = library.import_dismiss(started.id).await;
+    assert!(dismissed.is_ok(), "the user can give the job up: {dismissed:?}");
+    let (_, calibration) = session_flat(&fixture).await;
+    let at = [(session_id, calibration.generation)];
+    let declined = library.catalog().decline_calibration(&at, InputKind::Dark).await;
+    assert!(declined.is_ok(), "released: {declined:?}");
+}
+
+async fn target_rows(fixture: &Fixture) -> Vec<(AssociationState, Option<Uuid>)> {
+    let mut rows = Vec::new();
+    for session in light_sessions(fixture).await {
+        for a in fixture.library.catalog().associations(session.id).await.unwrap() {
+            if a.kind == AssociationKind::Target {
+                rows.push((a.state, a.subject_id));
+            }
+        }
+    }
+    rows
+}
+
+/// The import's own index scan assesses Targets for the whole destination
+/// location; its own landed session is held, so the assessment aborts.
+/// Compare with a plain scan of the same light (control below).
+#[tokio::test]
+async fn redteam_an_imported_session_gets_its_target_suggestion() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let _target = saved_target_north(library, "Zeta Near", 1.0).await;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let done = fixture.run(&preview, ImportMode::Copy, &fixture.trash()).await;
+    assert_eq!(done.state, ImportState::Settled);
+    let rows = target_rows(&fixture).await;
+    assert_eq!(rows, [(AssociationState::Unresolved, None)], "assessed like a scan: {rows:?}");
+}
+
+#[tokio::test]
+async fn redteam_control_a_rescan_after_settle_assesses_the_imported_session() {
+    let fixture = Fixture::new().await;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let done = fixture.run(&preview, ImportMode::Copy, &fixture.trash()).await;
+    assert_eq!(done.state, ImportState::Settled);
+    index_captures(&fixture).await;
+    let rows = target_rows(&fixture).await;
+    assert_eq!(rows, [(AssociationState::Unresolved, None)], "{rows:?}");
+}
+
+#[tokio::test]
+async fn redteam_control_a_scanned_session_gets_its_target_suggestion() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let _target = saved_target_north(library, "Zeta Near", 1.0).await;
+    light(&fixture.captures.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    index_captures(&fixture).await;
+    let rows = target_rows(&fixture).await;
+    assert_eq!(rows, [(AssociationState::Unresolved, None)], "{rows:?}");
 }

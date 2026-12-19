@@ -1011,7 +1011,10 @@ impl Library {
         failure.map_or(Ok(()), Err)
     }
 
-    async fn refresh_target_suggestions(&self, location_id: Uuid) -> Result<(), LibraryError> {
+    pub(crate) async fn refresh_target_suggestions(
+        &self,
+        location_id: Uuid,
+    ) -> Result<(), LibraryError> {
         let saved = self.saved_targets_at().await?;
         let mut offset = 0_u32;
         loop {
@@ -1031,9 +1034,13 @@ impl Library {
             for id in ids {
                 match self.refresh_session_suggestion(id, saved.0, &saved.1).await {
                     // Still conflicting after every re-read: the session is marked for
-                    // review instead of keeping an assessment nobody recorded.
+                    // review instead of keeping an assessment nobody recorded. A
+                    // session an import holds is left to the refresh after it settles.
                     Err(LibraryError::Conflict { .. }) => {
-                        self.catalog.mark_assessment_conflict(id).await?;
+                        match self.catalog.mark_assessment_conflict(id).await {
+                            Err(LibraryError::Conflict { .. }) => {}
+                            other => drop(other?),
+                        }
                     }
                     other => other?,
                 }

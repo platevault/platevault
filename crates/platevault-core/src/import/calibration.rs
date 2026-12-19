@@ -645,7 +645,7 @@ impl Library {
         }
         self.catalog()
             .reassign_calibration_as(
-                SessionWrite::Frozen { op, members: &frozen.members },
+                SessionWrite::FrozenPin { op, members: &frozen.members, input: set, files },
                 opt.session_id,
                 kind,
                 input,
