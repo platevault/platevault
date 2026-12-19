@@ -39,9 +39,7 @@ use super::{
     path_from_key, revision, Catalog, Result, MAX_PAGE,
 };
 
-pub use adoption::{
-    recover_adoptions, ImportRead, OfferRead, OwnCopyBasis, OwnCopyTrashAttempt,
-};
+pub use adoption::{recover_adoptions, ImportRead, OfferRead, OwnCopyBasis, OwnCopyTrashAttempt};
 pub use import_match::{ImportMatch, ImportVerdict};
 pub use process::StoredMaster;
 pub use sessions::camera_conflict;
