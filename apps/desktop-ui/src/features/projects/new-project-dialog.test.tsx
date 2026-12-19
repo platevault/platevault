@@ -166,7 +166,7 @@ describe("New Project", () => {
     expect(screen.getByRole("checkbox", { name: "Esprit 100" })).not.toBeChecked()
     await user.click(createButton())
     await waitFor(() => expect(created).toHaveLength(1))
-    expect(created[0]).toEqual({ name: "Cygnus HOO", notes: null, subjects: [{ targetId: "t-ngc7000" }], rigIds: ["rig-redcat"], goals: [] })
+    expect(created[0]).toEqual({ name: "Cygnus HOO", notes: null, subjects: [{ targetId: "t-ngc7000" }], rigIds: ["rig-redcat"], goals: [], goalTemplateId: null })
     await waitFor(() => expect(router.state.location.pathname).toBe("/projects/p-new"))
   })
 
@@ -269,6 +269,18 @@ describe("New Project", () => {
       { targetId: "t-ngc7000", kind: "integration", channel: "Ha", goalSeconds: 36_000 },
       { targetId: "t-ngc7000", kind: "integration", channel: "OIII", goalSeconds: 36_000 },
     ])
+  })
+
+  // PRJ-AC-50: the Project remembers the template, so a subject added later with no goals gets them.
+  it("records the template the goals were copied from on the new Project", async () => {
+    const created = host()
+    const { user } = renderDialog()
+    await readySheet(user)
+    await applyTemplate(user, "HOO")
+    await screen.findByRole("group", { name: m.goal_channel_goal({ channel: "Ha" }) })
+    await user.click(createButton())
+    await waitFor(() => expect(created).toHaveLength(1))
+    expect(created[0]).toMatchObject({ goalTemplateId: "hoo" })
   })
 
   it.each([

@@ -55,11 +55,16 @@ function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: 
   const selectedRigIds = savedRigs ? rigIds.filter((id) => savedRigs.some((rig) => rig.id === id)) : []
   // Goals are set once for the sheet and copied to every subject on Create; a template copies its values in (PRJ-FR-01/03).
   const [goals, setGoals] = useState<GoalDraft>(NO_GOALS)
+  // The template the goals were copied from: the Project remembers it, so a subject added later with no goals gets its goals (PRJ-AC-50).
+  const [templateId, setTemplateId] = useState<string | null>(null)
   const templates = useQuery(libraryQuery("goalTemplateList"))
   const templatesFailure = templates.error ? failureOf(templates.error) : null
   const applyTemplate = (id: string) => {
     const template = templates.data?.find((t) => t.id === id)
-    if (template) setGoals(draftOf(template))
+    if (template) {
+      setGoals(draftOf(template))
+      setTemplateId(template.id)
+    }
   }
   const goalError = goals.values.map((goal) => goalKindsError(m, goal)).find(Boolean)
   const label = m.newproject_create()
@@ -80,6 +85,7 @@ function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: 
           subjects.map((s) => ({ targetId: s.targetId })),
           selectedRigIds,
           goalInputsOf(goals, subjects.map((s) => s.targetId)),
+          templateId,
         ),
       )
       if (result.ok) {

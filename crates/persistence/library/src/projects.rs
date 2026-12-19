@@ -46,8 +46,23 @@ impl Catalog {
     /// Target, unknown equipment, or a goal naming a Target or panel the input
     /// does not list.
     pub async fn create_project(&self, input: &ProjectInput) -> Result<Project> {
+        self.create_project_from_template(input, None).await
+    }
+
+    /// [`Self::create_project`] recording the goal template the goals were
+    /// copied from: the Project keeps the template's id and goals as they are
+    /// now, and a subject added later with no goals of its own gets them
+    /// (PRJ-FR-02, PRJ-AC-50). `None` records no template.
+    ///
+    /// # Errors
+    /// As [`Self::create_project`]; `NotFound` for an unknown template.
+    pub async fn create_project_from_template(
+        &self,
+        input: &ProjectInput,
+        template_id: Option<Uuid>,
+    ) -> Result<Project> {
         let project = write_txn!(self, |conn| {
-            let id = insert_project(conn, input).await?;
+            let id = insert_project_from_template(conn, input, template_id).await?;
             load_project(conn, id).await?
         });
         Ok(project)
@@ -183,7 +198,7 @@ impl Catalog {
     /// Copy a built-in or user template's values into the goals of one
     /// subject: of the mosaic panel group `group_id`, or the subject's own
     /// goals when `None`. A copied value replaces the same goal's value and
-    /// adds the others; the Project keeps no link to the template. Templates
+    /// adds the others; it does not change the template the Project was created from. Templates
     /// are never filtered by rig. A template's deadline rule sets the
     /// subject's deadline (PRJ-FR-23): its "Finish by" night, or for a season
     /// rule `season`, the Target's season window the caller read; `None` there
@@ -493,6 +508,19 @@ fn not_a_subject(project: Uuid, target: Uuid) -> LibraryError {
 /// # Errors
 /// As [`Catalog::create_project`].
 pub async fn insert_project(conn: &mut SqliteConnection, input: &ProjectInput) -> Result<Uuid> {
+    insert_project_from_template(conn, input, None).await
+}
+
+/// [`insert_project`] recording `template_id`'s goals on the Project, after its
+/// subjects and goals are written so that creating applies none of them.
+///
+/// # Errors
+/// As [`insert_project`]; `NotFound` for an unknown template.
+pub async fn insert_project_from_template(
+    conn: &mut SqliteConnection,
+    input: &ProjectInput,
+    template_id: Option<Uuid>,
+) -> Result<Uuid> {
     input.validate()?;
     let id = Uuid::new_v4();
     let at = now()?;
@@ -512,6 +540,17 @@ pub async fn insert_project(conn: &mut SqliteConnection, input: &ProjectInput) -
     write_subjects(conn, id, &input.subjects).await?;
     write_rigs(conn, id, &input.rig_ids).await?;
     write_goals(conn, id, &input.goals).await?;
+    if let Some(template_id) = template_id {
+        let template = load_template(conn, template_id).await?;
+        sqlx::query(
+            "UPDATE projects SET goal_template_id = ?2, goal_template_goals = ?3 WHERE id = ?1",
+        )
+        .bind(id.to_string())
+        .bind(template_id.to_string())
+        .bind(to_json(&template.goals)?)
+        .execute(&mut *conn)
+        .await?;
+    }
     Ok(id)
 }
 
@@ -598,6 +637,43 @@ async fn write_subjects(
     Ok(())
 }
 
+/// Give `target`'s subject, just added to `project`, the goals
+/// of the template the Project was created from, when it has no goals after
+/// its hidden ones came back (PRJ-AC-50), from either way a subject is added. A Project made with no template, or
+/// a subject that has goals, gets none.
+async fn give_template_goals(
+    conn: &mut SqliteConnection,
+    project: Uuid,
+    target: Uuid,
+) -> Result<()> {
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT goal_template_goals FROM projects WHERE id = ?1")
+            .bind(project.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+    let Some(stored) = stored else { return Ok(()) };
+    let has_goals: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM project_goals g JOIN project_subjects s ON s.id = g.subject_id \
+         WHERE s.project_id = ?1 AND s.target_id = ?2)",
+    )
+    .bind(project.to_string())
+    .bind(target.to_string())
+    .fetch_one(&mut *conn)
+    .await?;
+    if has_goals {
+        return Ok(());
+    }
+    let template_goals: Vec<GoalSpec> = from_json(&stored)?;
+    let mut goals = goal_inputs(conn, project).await?;
+    goals.extend(template_goals.iter().map(|goal| GoalInput {
+        target_id: target,
+        group_id: None,
+        goal: goal.normalized(),
+    }));
+    validate_goals(&goals)?;
+    write_goals(conn, project, &goals).await
+}
+
 /// Move the goals of `subject`, the subject of `target`, into the Project's
 /// hidden goals with their ids (D-W128): no read counts or shows them.
 async fn hide_goals(conn: &mut SqliteConnection, subject: Uuid, target: Uuid) -> Result<()> {
@@ -653,7 +729,7 @@ pub async fn restore_hidden_goals(
         .bind(target.to_string())
         .execute(&mut *conn)
         .await?;
-    Ok(())
+    give_template_goals(conn, project, target).await
 }
 
 /// Replace the rig list in order. A group on a removed rig stays with its
@@ -845,6 +921,18 @@ async fn copy_subjects(conn: &mut SqliteConnection, project: Uuid, source: &Proj
     Ok(())
 }
 
+/// Version 42 to 43: add the goal template a Project was created from
+/// (PRJ-AC-50), unset for every existing Project.
+pub async fn upgrade_from_42(conn: &mut SqliteConnection) -> Result<()> {
+    for statement in [
+        "ALTER TABLE projects ADD COLUMN goal_template_id TEXT",
+        "ALTER TABLE projects ADD COLUMN goal_template_goals TEXT",
+    ] {
+        sqlx::query(statement).execute(&mut *conn).await?;
+    }
+    Ok(())
+}
+
 /// Version 36 to 37: add the subject deadline and the goal template's
 /// deadline rule (PRJ-FR-23), both unset.
 pub async fn upgrade_from_36(conn: &mut SqliteConnection) -> Result<()> {
@@ -974,8 +1062,8 @@ pub async fn project_ids_in(
 
 pub async fn load_project(conn: &mut SqliteConnection, id: Uuid) -> Result<Project> {
     let row = sqlx::query(
-        "SELECT name, notes, lifecycle, closed_at, revision, created_at, updated_at FROM projects \
-         WHERE id = ?1",
+        "SELECT name, notes, lifecycle, closed_at, revision, created_at, updated_at, \
+         goal_template_id FROM projects WHERE id = ?1",
     )
     .bind(id.to_string())
     .fetch_optional(&mut *conn)
@@ -999,6 +1087,10 @@ pub async fn load_project(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
         subjects: load_subjects(conn, id).await?,
         rig_ids: rig_ids.iter().map(|rig| parse_uuid(rig)).collect::<Result<_>>()?,
         goals: goal_rows(conn, id).await?.into_iter().map(|row| row.goal).collect(),
+        goal_template_id: row
+            .try_get::<Option<String>, _>("goal_template_id")?
+            .map(|template| parse_uuid(&template))
+            .transpose()?,
         plan_criteria: crate::plan_criteria::read_project_for_display(conn, id).await?.effective,
     })
 }
@@ -1637,6 +1729,15 @@ async fn insert_duplicate_row(
     .bind(if request.notes { notes(source.notes.as_deref()) } else { None })
     .bind(&at)
     .bind(to_text(&defaults.view_mode)?)
+    .execute(&mut *conn)
+    .await?;
+    // The copy keeps the template its goals came from.
+    sqlx::query(
+        "UPDATE projects SET (goal_template_id, goal_template_goals) = \
+         (SELECT goal_template_id, goal_template_goals FROM projects WHERE id = ?2) WHERE id = ?1",
+    )
+    .bind(id.to_string())
+    .bind(source.id.to_string())
     .execute(&mut *conn)
     .await?;
     Ok(())

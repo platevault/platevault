@@ -70,7 +70,7 @@ async fn a_fresh_catalog_reads_the_seed_at_revision_1() {
 /// that version created it: the schema modules of the commit that shipped it,
 /// joined in `SCHEMA` order (`fixtures/catalog_v<N>.sql`). A new version adds
 /// its predecessor here.
-const KNOWN_VERSIONS: [(i64, &str); 12] = [
+const KNOWN_VERSIONS: [(i64, &str); 13] = [
     (30, include_str!("fixtures/catalog_v30.sql")),
     (31, include_str!("fixtures/catalog_v31.sql")),
     (32, include_str!("fixtures/catalog_v32.sql")),
@@ -83,6 +83,7 @@ const KNOWN_VERSIONS: [(i64, &str); 12] = [
     (39, include_str!("fixtures/catalog_v39.sql")),
     (40, include_str!("fixtures/catalog_v40.sql")),
     (41, include_str!("fixtures/catalog_v41.sql")),
+    (42, include_str!("fixtures/catalog_v42.sql")),
 ];
 
 /// The site [`old_catalog`] saves.

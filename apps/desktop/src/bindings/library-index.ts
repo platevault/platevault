@@ -455,9 +455,10 @@ export const commands = {
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for invalid fields or goal scope; `NotFound` for an unsaved
-	 *  Target, unknown equipment or a goal naming a Target or panel not listed.
+	 *  Target, unknown equipment, unknown goal template or a goal naming a Target or
+	 *  panel not listed.
 	 */
-	projectCreate: (name: string, notes: string | null, subjects: SubjectInput[], rigIds: string[], goals: GoalInput[]) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_create", { name, notes, subjects, rigIds, goals })),
+	projectCreate: (name: string, notes: string | null, subjects: SubjectInput[], rigIds: string[], goals: GoalInput[], goalTemplateId: string | null) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_create", { name, notes, subjects, rigIds, goals, goalTemplateId })),
 	/**
 	 *  Read a Project, including its subjects, rigs, goals and current lifecycle.
 	 * 
@@ -10794,6 +10795,11 @@ export type Project_Deserialize = {
 	/**  In order. */
 	goals: ProjectGoal[],
 	/**
+	 *  The goal template its goals were copied from at creation, if any: a
+	 *  subject added later with no goals gets that template's goals (PRJ-AC-50).
+	 */
+	goalTemplateId: string | null,
+	/**
 	 *  The planning criteria this Project plans under, with each field's
 	 *  source: its overrides over the library default (D-W175).
 	 */
@@ -10821,6 +10827,11 @@ export type Project_Serialize = {
 	rigIds: string[],
 	/**  In order. */
 	goals: ProjectGoal[],
+	/**
+	 *  The goal template its goals were copied from at creation, if any: a
+	 *  subject added later with no goals gets that template's goals (PRJ-AC-50).
+	 */
+	goalTemplateId: string | null,
 	/**
 	 *  The planning criteria this Project plans under, with each field's
 	 *  source: its overrides over the library default (D-W175).
