@@ -1593,6 +1593,7 @@ fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgress {
         met: false,
         quality_bars,
         unknown_for_bar: 0,
+        below_bar: GoalTally::default(),
     };
     let channel = goal.goal.channel();
     for frame in frames {
@@ -1618,12 +1619,29 @@ fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgress {
         }
         match admits(&progress.quality_bars, frame) {
             Some(true) => progress.in_project.count(frame.light, frame.exposure),
-            Some(false) => {}
+            Some(false) => {
+                if over_fwhm_bar(&progress.quality_bars, frame) {
+                    progress.below_bar.count(frame.light, frame.exposure);
+                }
+            }
             None => progress.unknown_for_bar += 1,
         }
     }
     progress.met = goal.goal.met_by(&progress.in_project);
     progress
+}
+
+/// Whether a FWHM bar refuses `frame` on a measured value while every Usable
+/// bar admits it, so a frame that is Unusable anyway is not "below bar".
+fn over_fwhm_bar(bars: &[QualityCriterion], frame: &Frame) -> bool {
+    let usable = bars.iter().all(|bar| {
+        *bar != QualityCriterion::UsableOnly || frame.quality == ApplicableQuality::Usable
+    });
+    usable
+        && bars.iter().any(|bar| {
+            matches!(bar, QualityCriterion::MaxFwhmMedian { max_arcsec }
+                if frame.fwhm_arcsec.is_some_and(|value| value > *max_arcsec))
+        })
 }
 
 /// Whether every bar admits `frame`; `None` when none refuses it and one cannot
