@@ -25,7 +25,7 @@ import { hashKey, type QueryClient } from "@tanstack/react-query"
 import { useSyncExternalStore } from "react"
 import { type ActionResult, type ApplyProgress, type ApplyReport_Serialize, type ApplyRequest, type ApplyStatus_Serialize, type ApplyWaiting, type ErrorResponse, type ForeignFile_Serialize, type LibraryFailure, library } from "@/api/ipc"
 import { applyPreviewQuery, invalidateProjectReads, projectWrite } from "./queries"
-import { pathText } from "./words"
+import { pathKey, samePath } from "@/lib/native-path"
 
 export type ApplyRun =
   | { phase: "starting" }
@@ -138,14 +138,14 @@ export async function retryApply(client: QueryClient, projectId: string, review:
   // A run dismissed or replaced meanwhile is left as it is.
   if (runs.get(projectId) !== run) return
   const { request, reviewed } = last
-  const now = new Map((fresh?.foreign ?? []).map((f) => [pathText(f.path), hashKey([f.evidence])]))
+  const now = new Map((fresh?.foreign ?? []).map((f) => [pathKey(f.path), hashKey([f.evidence])]))
   const unchanged =
     fresh !== null &&
     fresh.basisDigest === request.basisDigest &&
     fresh.desiredRevision === request.desiredRevision &&
     (request.ticked ?? []).every((path) => {
-      const seen = reviewed.find((f) => pathText(f.path) === pathText(path))
-      return seen !== undefined && now.get(pathText(path)) === hashKey([seen.evidence])
+      const seen = reviewed.find((f) => samePath(f.path, path))
+      return seen !== undefined && now.get(pathKey(path)) === hashKey([seen.evidence])
     })
   if (!unchanged) return review()
   set(projectId, null)

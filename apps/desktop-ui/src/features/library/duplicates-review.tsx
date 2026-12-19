@@ -20,7 +20,8 @@ import type { Column } from "@/components/app/contracts"
 import { ActionError, DetailSkeleton, EmptyState } from "@/components/app/feedback"
 import { sessionLabel } from "@/components/domain/session-label"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
-import { fileName, formatBytes } from "@/lib/format"
+import { formatBytes } from "@/lib/format"
+import { nameText, pathText } from "@/lib/path-text"
 import { readError } from "./parts"
 import { locationsQuery, sessionDuplicatesQuery, sessionQuery } from "./queries"
 
@@ -44,7 +45,7 @@ export function DuplicatesReviewPage() {
   const error = session.error ?? groups.error ?? locations.error
   const columns: Column<DuplicateCopy>[] = [
     { id: "location", header: m.duplicates_column_location(), rowHeader: true, sortValue: (c) => names.get(c.locationId) ?? null, cell: (c) => names.get(c.locationId) ?? "–" },
-    { id: "path", header: m.duplicates_column_path(), truncate: true, sortValue: (c) => c.relativePath.display, cell: (c) => c.relativePath.display },
+    { id: "path", header: m.duplicates_column_path(), truncate: true, sortValue: (c) => pathText(c.relativePath), cell: (c) => pathText(c.relativePath) },
     { id: "size", header: m.duplicates_column_size(), align: "right", sortValue: (c) => c.sizeBytes, cell: (c) => formatBytes(c.sizeBytes) },
   ]
   const table = (group: DuplicateCandidate) => <BoxTable label={groupName(group, own)} rows={group.copies} columns={columns} getRowId={(c) => c.assetId} empty={m.storage_no_duplicates()} />
@@ -68,5 +69,5 @@ export function DuplicatesReviewPage() {
 /** A group reads as the session's own copy's file name ("M-1.fits"), or the first copy's. */
 function groupName(group: DuplicateCandidate, own: Set<string>): string {
   const copy = group.copies.find((c) => own.has(c.assetId)) ?? group.copies[0]
-  return copy ? fileName(copy.relativePath.display) : ""
+  return copy ? nameText(copy.relativePath) : ""
 }

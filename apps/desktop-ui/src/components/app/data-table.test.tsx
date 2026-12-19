@@ -101,6 +101,20 @@ describe("DataTable", () => {
     expect(rowOrder()).toEqual(["Vega", "Altair", "Deneb"])
   })
 
+  it.each([0, 1])("renders plain column headers with %i rows", (count) => {
+    render(<DataTable label="Frames" rows={ROWS.slice(0, count)} columns={COLUMNS} getRowId={(row) => row.id} />)
+    for (const name of ["Name", "Size"]) {
+      expect(header(name)).not.toHaveAttribute("aria-sort")
+      expect(within(header(name)).queryByRole("button")).not.toBeInTheDocument()
+    }
+  })
+
+  it("keeps sorting at two rows", () => {
+    render(<DataTable label="Frames" rows={ROWS.slice(0, 2)} columns={COLUMNS} getRowId={(row) => row.id} />)
+    expect(header("Name")).toHaveAttribute("aria-sort", "none")
+    expect(within(header("Name")).getByRole("button", { name: "Name" })).toBeInTheDocument()
+  })
+
   it("toggles aria-sort and the row order on the active column only", async () => {
     const user = userEvent.setup()
     render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} />)
@@ -280,6 +294,14 @@ describe("DataTable", () => {
   it("a disabled toolbar select cannot open", () => {
     render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} toolbar={{ select: { label: "Destination", value: "nas", options: [{ value: "nas", label: "Archive NAS" }], onChange: vi.fn(), disabled: true } }} />)
     expect(screen.getByRole("button", { name: "Destination: Archive NAS" })).toBeDisabled()
+  })
+
+  it("ordered: keeps the host's row and group order and only marks the sorted header", () => {
+    // The host's source ordered these: by size descending, groups Z then A. A sort of the shown rows would reorder them.
+    const rows = [ROWS[0]!, ROWS[2]!, ROWS[1]!]
+    render(<DataTable label="Frames" rows={rows} columns={COLUMNS} getRowId={(row) => row.id} ordered sort={{ columnId: "name", direction: "asc" }} groups={{ key: (row) => (row.size > 1 ? "Z" : "A"), label: (key) => key }} />)
+    expect(rowOrder()).toEqual(["Z", "Vega", "Deneb", "A", "Altair"])
+    expect(header("Name")).toHaveAttribute("aria-sort", "ascending")
   })
 
   it("controlled sort: the host's sort orders the rows, a header click reports the next one, and sortRows matches", async () => {

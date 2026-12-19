@@ -69,7 +69,7 @@ use crate::{
     ApplyPreview, ApplyProgress, ApplyReport, ApplyRequest, ApplyStatus, ApplyStop, CorrectedField,
     CorrectedValue, EntryEvidence, EntryPlacement, EntrySource, ErrorResponse, ExpectedTree,
     FileIdentity, ForeignFile, ForeignItem, ForeignItemFailure, ForeignItemState, InputKind,
-    ItemReason, LibraryError, ManifestEntry, NativePath, PinHealth, PreviousItem,
+    ItemReason, LibraryError, ManifestEntry, NativePath, OriginalChange, PinHealth, PreviousItem,
     PreviousItemReview, ProfileKind, ReasonCode, Revision, SymlinkCapability, ViewFootprint,
     ViewManifest, ViewMode, ViewPlanEntry,
 };
@@ -1172,16 +1172,17 @@ fn folder_blockers(inputs: &ApplyInputs, folder: &Path, blockers: &mut Vec<Apply
     }
     if inputs.installed.is_none() {
         let occupied = fs::read_dir(folder).into_iter().flatten().flatten().any(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            !matches!(
-                name.as_ref(),
-                layout::PROCESSING_FOLDER
-                    | layout::OUTPUT_FOLDER
-                    | VIEW_BUILDING_FOLDER
-                    | VIEW_PREVIOUS_FOLDER
-                    | VIEW_KEPT_FOLDER
-            )
+            // Matched on the native name: a name that is no text is never a reserved one.
+            !entry.file_name().to_str().is_some_and(|name| {
+                matches!(
+                    name,
+                    layout::PROCESSING_FOLDER
+                        | layout::OUTPUT_FOLDER
+                        | VIEW_BUILDING_FOLDER
+                        | VIEW_PREVIOUS_FOLDER
+                        | VIEW_KEPT_FOLDER
+                )
+            })
         });
         if occupied {
             blockers
@@ -1220,9 +1221,9 @@ fn unresolved_gone(
         unresolved.push(gone.clone());
         blockers.push(ApplyBlocker::OriginalChanged {
             path: gone.path.clone(),
-            detail: match gone.reason {
-                crate::UnresolvedReason::Trashed => "is in the Trash".into(),
-                _ => "is retired".into(),
+            change: match gone.reason {
+                crate::UnresolvedReason::Trashed => OriginalChange::Trashed,
+                _ => OriginalChange::Retired,
             },
         });
     }
@@ -1282,7 +1283,7 @@ fn choose_copies(
                 Ok(now) if files::same_file(&now, &copy.fingerprint) => {}
                 Ok(_) => blockers.push(ApplyBlocker::OriginalChanged {
                     path: source.path.clone(),
-                    detail: "changed since it was added to the Project".into(),
+                    change: OriginalChange::Changed,
                 }),
                 Err(error) => {
                     tracing::warn!(path = %path.display(), %error, "an original can't be read");
@@ -1293,7 +1294,7 @@ fn choose_copies(
                     });
                     blockers.push(ApplyBlocker::OriginalChanged {
                         path: source.path.clone(),
-                        detail: "can't be read".into(),
+                        change: OriginalChange::Unreadable,
                     });
                 }
             }
@@ -1778,11 +1779,24 @@ impl Run<'_> {
 
     /// Record each failure for the report; how many there were.
     fn record(&mut self, failures: Vec<(PathBuf, ItemReason)>) -> u64 {
+        self.record_native(
+            failures
+                .into_iter()
+                .map(|(path, reason)| (NativePath::from_path(&path), reason))
+                .collect(),
+        )
+    }
+
+    /// [`Self::record`] for failures that already carry their native path,
+    /// kept exactly as they were found.
+    fn record_native(&mut self, failures: Vec<(NativePath, ItemReason)>) -> u64 {
         let count = u64::try_from(failures.len()).unwrap_or(u64::MAX);
-        self.failures.extend(failures.into_iter().map(|(path, reason)| ApplyFailure {
-            reason: files::reported(&path, &reason),
-            path: NativePath::from_path(&path),
-        }));
+        self.failures.extend(
+            failures.into_iter().map(|(path, reason)| ApplyFailure {
+                reason: files::reported(&path, &reason),
+                path,
+            }),
+        );
         count
     }
 
@@ -1952,7 +1966,7 @@ impl Run<'_> {
         let failures =
             blocking(move || Ok(files::verify_built(&building, &built, &snapshots))).await?;
         if !failures.is_empty() {
-            let count = self.record(failures);
+            let count = self.record_native(failures);
             return self.end(ApplyStop::BuildUnverified { count }).await;
         }
         let foreign = match self.foreign_inventory(ticked).await? {
