@@ -30,6 +30,7 @@ const master = (id: string, name: string, kind: string, hidden = false) => ({
   memberAssets: [],
   ageDays: null,
   old: false,
+  cameraConflict: [],
 })
 const libraryError = (code: string, masterRefusal: unknown = null) => ({ code, identity: "m-new", scope: null, retry: "none", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal, refused: [] })
 const SESSION = "11111111-1111-1111-1111-111111111111"
@@ -67,6 +68,10 @@ interface World {
   beforeRefusal?: () => void
   /** What the library reports as using a master across all its versions; by default the sessions whose admission pins it. */
   use?: (masterId: string) => unknown
+  /** The refusal Resolve answers with, in place of recording the camera. */
+  resolveRefusal?: unknown
+  /** Runs when Resolve records, as the library would stop reporting the conflict. */
+  onResolve?: () => void
   /** What matching offers the open master to the session, read at each Assign and Confirm. */
   offers?: { current: unknown[] }
 }
@@ -91,6 +96,12 @@ function open(calls: Record<string, unknown>[], world: World = {}, at = "/calibr
       const row = masters.find((r) => (r as ReturnType<typeof master>).input.masterId === fields.masterId) as ReturnType<typeof master>
       row.state.hidden = command === "calibration_hide_master"
       return command === "calibration_hide_master" ? [] : null
+    }
+    if (command === "calibration_resolve_master_camera") {
+      calls.push({ command, ...fields })
+      if (world.resolveRefusal) return Promise.reject(world.resolveRefusal)
+      world.onResolve?.()
+      return null
     }
     if (command === "calibration_master_use") {
       if (world.use) return world.use(fields.masterId as string)
@@ -288,6 +299,36 @@ describe("Calibration masters", () => {
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: m.calibration_hide_master() }))
     expect(await screen.findByText(m.calibration_hide_refused({ projects: "NGC 7000, M 31" }))).toBeInTheDocument()
     expect(screen.getByRole("complementary", { name: "right-dark.fits" })).toBeInTheDocument()
+  })
+  // astro_plan-m3ikd: a master whose records name different cameras shows them, and the user records one.
+  const conflicted = () => ({ ...master("m-new", "right-dark.fits", "dark"), cameraConflict: [{ cameraId: "cam-a", name: "ASI2600MM" }, { cameraId: "cam-b", name: "ASI294MM" }] })
+  it("shows the conflicting cameras and records the one the user picks", async () => {
+    const calls: Record<string, unknown>[] = []
+    const row = conflicted()
+    open(calls, { masters: [master("m-old", "old-dark.fits", "dark"), row], onResolve: () => (row.cameraConflict = []) }, "/calibration")
+    const line = await screen.findByRole("row", { name: /right-dark\.fits/ })
+    expect(within(line).getByText("ASI2600MM / ASI294MM")).toBeInTheDocument()
+    expect(within(line).getByRole("note", { name: m.info_tip_name({ label: "ASI2600MM / ASI294MM", tip: m.calibration_camera_conflict_hint() }) })).toBeInTheDocument()
+    const clean = screen.getByRole("row", { name: /old-dark\.fits/ })
+    expect(within(clean).queryByRole("button", { name: m.actions_for({ name: "old-dark.fits" }) })).not.toBeInTheDocument()
+    await userEvent.click(within(line).getByRole("button", { name: m.actions_for({ name: "right-dark.fits" }) }))
+    await userEvent.click(await screen.findByRole("menuitem", { name: m.calibration_resolve_camera({ camera: "ASI294MM" }) }))
+    await waitFor(() => expect(calls).toEqual([{ command: "calibration_resolve_master_camera", masterId: "m-new", cameraId: "cam-b" }]))
+    await waitFor(() => expect(within(screen.getByRole("row", { name: /right-dark\.fits/ })).queryByText(/ASI294MM/)).not.toBeInTheDocument())
+    expect(within(screen.getByRole("row", { name: /right-dark\.fits/ })).getByText("ASI2600MM")).toBeInTheDocument()
+  })
+
+  it.each([
+    ["no_camera_conflict", m.calibration_no_camera_conflict()],
+    ["camera_outside_conflict", m.calibration_camera_outside_conflict()],
+  ])("words a %s refusal and keeps the conflict shown", async (reason, words) => {
+    const calls: Record<string, unknown>[] = []
+    open(calls, { masters: [conflicted()], resolveRefusal: libraryError("invalid_input", { reason, master: "m-new", projects: [] }) }, "/calibration")
+    const line = await screen.findByRole("row", { name: /right-dark\.fits/ })
+    await userEvent.click(within(line).getByRole("button", { name: m.actions_for({ name: "right-dark.fits" }) }))
+    await userEvent.click(await screen.findByRole("menuitem", { name: m.calibration_resolve_camera({ camera: "ASI2600MM" }) }))
+    expect(await screen.findByText(words)).toBeInTheDocument()
+    expect(within(await screen.findByRole("row", { name: /right-dark\.fits/ })).getByText("ASI2600MM / ASI294MM")).toBeInTheDocument()
   })
   // RES-AC-29, CAL-FR-16: a master a Closed or Archived Project generated is refused on Hide and on Restore, with the reason; it keeps its state.
   it.each([

@@ -209,7 +209,12 @@ export function IngestionsTable({ ingestions }: { ingestions: ReturnType<typeof 
       getRowId={rowId}
       rowLabel={rowName}
       primaryRowAction={primary}
-      rowActions={(r) => [{ id: "open", label: m.verb_open(), run: () => open(r) }]}
+      rowActions={(r) => [
+        { id: "open", label: m.verb_open(), run: () => open(r) },
+        ...(r.kind === "import" && r.entry.state === "interrupted"
+          ? [{ id: "abandon", label: m.verb_abandon(), kind: "destructive" as const, confirm: { title: m.import_abandon_title(), confirm: { label: m.verb_abandon(), kind: "destructive" as const } }, run: () => importWrite(client, r.entry.id, () => library.importAbandon(r.entry.id)) }]
+          : []),
+      ]}
       onRowClick={open}
       loading={loading}
       error={error ? { message: readError(m, error), onRetry: refetch } : undefined}

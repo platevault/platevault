@@ -509,6 +509,10 @@ pub enum MasterRefusalReason {
     ProjectClosed,
     /// As `ProjectClosed`, for an Archived Project.
     ProjectArchived,
+    /// Resolve of a master whose camera records do not conflict.
+    NoCameraConflict,
+    /// Resolve with a camera the records of the master did not choose.
+    CameraOutsideConflict,
 }
 
 /// The View entries that differ from their Apply snapshot: the first few by

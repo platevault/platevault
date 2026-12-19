@@ -159,6 +159,24 @@ pub async fn calibration_restore_master(
     library.restore_master(master_id).await.map_err(fail(Some(master_id)))
 }
 
+/// Name the camera of a master whose records chose different cameras
+/// (CAL-FR-05): the choice is recorded as a new decision, never by editing a
+/// record, and the master is matchable again.
+///
+/// # Errors
+/// `NotFound` for an unknown master; `InvalidInput` with a master refusal
+/// (`no_camera_conflict`, `camera_outside_conflict`) for a master whose
+/// records do not conflict or a camera they did not choose.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_resolve_master_camera(
+    library: State<'_, Arc<Library>>,
+    master_id: Uuid,
+    camera_id: Uuid,
+) -> Reply<()> {
+    library.resolve_master_camera(master_id, camera_id).await.map_err(fail(Some(master_id)))
+}
+
 /// Add an adopted master as a dated version of a library master (CAL-FR-14,
 /// CAL-AC-16). No pin moves. Returns the record's versions in capture order.
 ///

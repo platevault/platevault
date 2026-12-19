@@ -150,7 +150,12 @@ pub async fn list_inputs<R: CalibrationRules + ?Sized>(
             let state = states.get(&master.id).copied();
             let record = master.version_of.unwrap_or(master.id);
             let captured = newest.get(&record).copied();
-            listed.push(master_listed(master, &location, state, captured, today, old_after_days));
+            // shortcut: one read per master; fold into one read when a library holds thousands.
+            let conflict =
+                Box::pin(super::adoption::camera::conflicting_cameras(conn, master.id)).await?;
+            let mut one = master_listed(master, &location, state, captured, today, old_after_days);
+            one.summary.camera_conflict = conflict;
+            listed.push(one);
         }
     }
 
@@ -367,6 +372,7 @@ async fn raw_set(
         member_assets: included_copies.iter().map(|copy| copy.id).collect(),
         age_days: None,
         old: false,
+        camera_conflict: Vec::new(),
     };
     Ok(Listed { summary, members, excluded })
 }
@@ -449,6 +455,7 @@ async fn candidate(
         member_assets: vec![asset.id],
         age_days: age.map(|age| age.days),
         old: age.is_some_and(|age| age.old),
+        camera_conflict: Vec::new(),
     };
     let members = vec![InputMember {
         member_key: asset.id,
@@ -501,6 +508,7 @@ fn master_listed(
         member_assets: master.asset_id.into_iter().collect(),
         age_days: age.map(|age| age.days),
         old: age.is_some_and(|age| age.old),
+        camera_conflict: Vec::new(),
     };
     Listed { summary, members: Vec::new(), excluded: Vec::new() }
 }
