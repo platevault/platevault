@@ -25,6 +25,8 @@
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback, useState } from 'react';
 import { PageTopBar, FilterToolbar, ListPageLayout } from '@/components';
+import { Btn } from '@/ui';
+import { ImportMastersDialog } from './ImportMastersDialog';
 import { m } from '@/lib/i18n';
 import type { FilterOption } from '@/components';
 import { useStaleSelectionCleanup } from '@/lib/use-stale-selection';
@@ -150,8 +152,19 @@ export function CalibrationPage() {
     setKindFilter('');
   }, []);
 
+  const [importOpen, setImportOpen] = useState(false);
+
   const topBar = (
     <PageTopBar
+      actions={
+        <Btn
+          size="sm"
+          onClick={() => setImportOpen(true)}
+          data-testid="import-masters-open"
+        >
+          {m.calibration_import_open()}
+        </Btn>
+      }
       filters={
         <FilterToolbar
           search={{
@@ -185,34 +198,43 @@ export function CalibrationPage() {
   );
 
   return (
-    <ListPageLayout
-      topBar={topBar}
-      dockId="calibration"
-      detail={
-        master != null ? (
-          <MasterDetail
-            master={master}
-            prefillSuggestion={prefillSuggestion}
-            agingThresholdDays={agingThresholdDays}
-          />
-        ) : undefined
-      }
-      onCloseDetail={master != null ? clearSelection : undefined}
-      detailLabel={m.calibration_master_details_label()}
-    >
-      <MastersTable
-        masters={visibleMasters}
-        loading={loading}
-        error={error}
-        selected={selected ?? null}
-        onSelect={onSelect}
-        sort={sort}
-        onSort={handleSort}
-        agingThresholdDays={agingThresholdDays}
-        dims={dims}
-        filterLabel={filterLabel}
-        onClearFilters={clearFilters}
-      />
-    </ListPageLayout>
+    <>
+      {importOpen && (
+        <ImportMastersDialog
+          open
+          onClose={() => setImportOpen(false)}
+          masters={masters}
+        />
+      )}
+      <ListPageLayout
+        topBar={topBar}
+        dockId="calibration"
+        detail={
+          master != null ? (
+            <MasterDetail
+              master={master}
+              prefillSuggestion={prefillSuggestion}
+              agingThresholdDays={agingThresholdDays}
+            />
+          ) : undefined
+        }
+        onCloseDetail={master != null ? clearSelection : undefined}
+        detailLabel={m.calibration_master_details_label()}
+      >
+        <MastersTable
+          masters={visibleMasters}
+          loading={loading}
+          error={error}
+          selected={selected ?? null}
+          onSelect={onSelect}
+          sort={sort}
+          onSort={handleSort}
+          agingThresholdDays={agingThresholdDays}
+          dims={dims}
+          filterLabel={filterLabel}
+          onClearFilters={clearFilters}
+        />
+      </ListPageLayout>
+    </>
   );
 }
