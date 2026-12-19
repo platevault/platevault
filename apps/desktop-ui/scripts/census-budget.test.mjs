@@ -95,11 +95,11 @@ describe("census route budgets", () => {
     assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "identity", { left: 21 }))), ["target: tonight | identity are not side by side"])
     assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { tableGaps: [40] }))), ["target: goals table background runs 40px past its rows"])
     assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: 1.5, dy: 0 }] }))), [])
-    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: 103, dy: 0 }] }))), ["target: goals empty state is 103px off centre across and 0px down"])
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: 103, dy: 0 }] }))), ["target: goals empty state is 103px right and 0px down from centre"])
     assert.equal(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: 0, dy: 9 }] }))).length, 1)
-    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: 0, dy: 2.004 }] }))), ["target: goals empty state is 0px off centre across and 2px down"])
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: 0, dy: 2.004 }] }))), ["target: goals empty state is 0px right and 2px down from centre"])
     // Readings are signed: a state above or left of its room's centre fails by magnitude (r5).
-    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: -0.5, dy: -19.5 }] }))), ["target: goals empty state is 0.5px off centre across and 19.5px down"])
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: -0.5, dy: -19.5 }] }))), ["target: goals empty state is 0.5px left and 19.5px up from centre"])
     assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: -2, dy: -0.5 }] }))), [])
     // No marked room fails closed, the one-column zoomed width included (r5).
     assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px at 125% zoom", at(swap(target(), "goals", { emptyCenters: [{ unmeasured: "no data-census-room around it in the card" }] }))), ["target: goals empty state is unmeasured (no data-census-room around it in the card)"])
