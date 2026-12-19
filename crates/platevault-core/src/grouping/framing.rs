@@ -140,7 +140,7 @@ impl<'a> Evidence<'a> {
     /// cannot overlap at any orientation are [`Coverage::Short`]. `rotation`
     /// is the rotation between the frames, 0° when unrecorded.
     /// shortcut: the worst case samples the direction of the offset every
-    /// `SWEEP_STEP_DEG`; a pair within that sampling error of the setting may
+    /// 3° (`SWEEP_DIRECTIONS`); a pair within that sampling error of the setting may
     /// read as Met. Refine the sweep if such a pair matters.
     fn coverage(&self, other: &Self, rotation: Option<f64>, min_percent: f64) -> Coverage {
         let (Some(left), Some(right), Some(left_field), Some(right_field)) =
@@ -179,9 +179,9 @@ enum Coverage {
     Unmeasured,
 }
 
-/// The step, in degrees, of the offset directions an unoriented pair is
-/// tried at.
-const SWEEP_STEP_DEG: f64 = 3.0;
+/// How many offset directions, evenly over a half turn, an unoriented pair
+/// is tried at: every 3°.
+const SWEEP_DIRECTIONS: u32 = 60;
 
 /// The footprint of `field` centred on `centre` at a sky position angle.
 fn footprint_at(
@@ -227,11 +227,10 @@ fn worst_case_meets(
     }
     let anchor = footprint_at(Uuid::nil(), left, 0.0, left_field)?;
     let offset = separation.to_radians().tan();
-    let steps = (180.0 / SWEEP_STEP_DEG).ceil() as u32;
     // A pair on one centre has no direction to try.
-    let directions = if offset == 0.0 { 1 } else { steps };
+    let directions = if offset == 0.0 { 1 } else { SWEEP_DIRECTIONS };
     for step in 0..directions {
-        let direction = (f64::from(step) * SWEEP_STEP_DEG).to_radians();
+        let direction = (f64::from(step) * 180.0 / f64::from(SWEEP_DIRECTIONS)).to_radians();
         let centre = sky::gnomonic_unproject(
             left,
             sky::GnomonicPoint { east: offset * direction.sin(), north: offset * direction.cos() },

@@ -661,11 +661,11 @@ fn the_rig_field_is_the_sensor_at_the_effective_focal_length() {
     };
     let reducer = Reducer { id: Uuid::from_u128(6), name: "0.8x".into(), factor: 0.8, revision: 0 };
     let plain = OpticsSignature::new(Some(camera.id), None, Some(250.0), None).unwrap();
-    let reduced =
+    let stepped_down =
         OpticsSignature::new(Some(camera.id), None, Some(250.0), Some(reducer.id)).unwrap();
 
     let bare = rig_field_of_view(&plain, Some(&camera), None).unwrap();
-    let wide = rig_field_of_view(&reduced, Some(&camera), Some(&reducer)).unwrap();
+    let wide = rig_field_of_view(&stepped_down, Some(&camera), Some(&reducer)).unwrap();
     let at_200 = rig_field_of_view(
         &OpticsSignature::new(Some(camera.id), None, Some(200.0), None).unwrap(),
         Some(&camera),
@@ -675,11 +675,11 @@ fn the_rig_field_is_the_sensor_at_the_effective_focal_length() {
     assert!((wide.width_deg - at_200.width_deg).abs() < 1e-9, "250 mm x 0.8 is 200 mm");
     assert!(wide.width_deg > bare.width_deg, "a reducer widens the field");
     assert!(
-        rig_field_of_view(&reduced, Some(&camera), None).is_none(),
+        rig_field_of_view(&stepped_down, Some(&camera), None).is_none(),
         "a named reducer is needed"
     );
     assert!(rig_field_of_view(&plain, None, None).is_none(), "no camera, no field");
-    let unsized_camera = Camera { sensor_width_px: None, ..camera.clone() };
+    let unsized_camera = Camera { sensor_width_px: None, ..camera };
     assert!(rig_field_of_view(&plain, Some(&unsized_camera), None).is_none());
 }
 
