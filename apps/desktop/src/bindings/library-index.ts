@@ -1951,6 +1951,12 @@ export const commands = {
 	/**  The import's items forming it; empty for a library input. */
 	items: number[],
 	captured?: string | null,
+	/**
+	 *  The library input's revision the review showed (a raw set's
+	 *  grouping revision); `None` for a raw set of this import. Start is a
+	 *  `Conflict` once the input moved on, and execution confirms only it.
+	 */
+	revision?: number | null,
 } | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_calibration", { id, expectedRevision, seq, kind, choice, shown })),
 	/**
 	 *  Tick or untick one library session to repin to the raw set that
@@ -6729,6 +6735,12 @@ export type ImportCalibrationInput_Deserialize = {
 	/**  The import's items forming it; empty for a library input. */
 	items: number[],
 	captured?: string | null,
+	/**
+	 *  The library input's revision the review showed (a raw set's
+	 *  grouping revision); `None` for a raw set of this import. Start is a
+	 *  `Conflict` once the input moved on, and execution confirms only it.
+	 */
+	revision?: number | null,
 };
 
 /**
@@ -6741,6 +6753,12 @@ export type ImportCalibrationInput_Serialize = {
 	/**  The import's items forming it; empty for a library input. */
 	items: number[],
 	captured: string | null,
+	/**
+	 *  The library input's revision the review showed (a raw set's
+	 *  grouping revision); `None` for a raw set of this import. Start is a
+	 *  `Conflict` once the input moved on, and execution confirms only it.
+	 */
+	revision: number | null,
 };
 
 /**  A camera import review offers, named by its alias. */
