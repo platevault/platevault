@@ -64,27 +64,28 @@ teardown() {
   [[ "$output" == *"no workflow job matches 'Nothing publishes this'"* ]]
 }
 
-@test "the PUT body carries strict, an empty contexts list, checks and the top-level keys" {
-  run jq -e '.required_status_checks.strict == false and .required_status_checks.contexts == [] and (.required_status_checks.checks | length) == 7 and has("enforce_admins") and has("required_pull_request_reviews") and has("restrictions")' "$CONFIG"
+@test "the file carries strict and the checks, and no classic-only key" {
+  run jq -e '(keys == ["required_status_checks"]) and .required_status_checks.strict == false and (.required_status_checks | has("contexts") | not) and (.required_status_checks.checks | length) == 7' "$CONFIG"
   [ "$status" -eq 0 ]
 }
 
-@test "a PUT body without contexts fails verify" {
-  jq 'del(.required_status_checks.contexts)' "$CONFIG" >"$CONFIG.new"
+@test "a file with a classic contexts list fails verify" {
+  jq '.required_status_checks.contexts = []' "$CONFIG" >"$CONFIG.new"
   mv "$CONFIG.new" "$CONFIG"
   run bash "$SCRIPT" verify
   [ "$status" -ne 0 ]
-  [[ "$output" == *"contexts must be []"* ]]
+  [[ "$output" == *"contexts is classic-only"* ]]
 }
 
-@test "a PUT body with names in contexts fails verify (they would carry no app binding)" {
-  jq '.required_status_checks.contexts = ["license/cla"]' "$CONFIG" >"$CONFIG.new"
+@test "a file with a classic top-level key fails verify" {
+  jq '.enforce_admins = false' "$CONFIG" >"$CONFIG.new"
   mv "$CONFIG.new" "$CONFIG"
   run bash "$SCRIPT" verify
   [ "$status" -ne 0 ]
+  [[ "$output" == *"unexpected top-level keys"* ]]
 }
 
-@test "a PUT body without strict fails verify" {
+@test "a file without strict fails verify" {
   jq 'del(.required_status_checks.strict)' "$CONFIG" >"$CONFIG.new"
   mv "$CONFIG.new" "$CONFIG"
   run bash "$SCRIPT" verify
@@ -92,8 +93,8 @@ teardown() {
   [[ "$output" == *"strict must be a boolean"* ]]
 }
 
-@test "apply refuses a PUT body without contexts before it calls gh" {
-  jq 'del(.required_status_checks.contexts)' "$CONFIG" >"$CONFIG.new"
+@test "apply refuses a file without strict before it calls gh" {
+  jq 'del(.required_status_checks.strict)' "$CONFIG" >"$CONFIG.new"
   mv "$CONFIG.new" "$CONFIG"
   mkdir -p "$TEST_ROOT/bin"
   printf '#!/usr/bin/env bash\necho gh-called >>"%s/gh.log"\nexit 1\n' "$TEST_ROOT" >"$TEST_ROOT/bin/gh"
@@ -103,20 +104,28 @@ teardown() {
   [ ! -f "$TEST_ROOT/gh.log" ]
 }
 
-# verify-live reads both layers through a gh stub that serves the two documents.
+# A gh stub that serves the ruleset, and the classic protection when $1 is "classic"
+# (otherwise the 404 GitHub returns for an unprotected branch). A PUT to the ruleset
+# is saved to put.json.
 live_stub() {
-  local classic_extra="$1" ruleset_extra="$2"
+  local ruleset_extra="$1" classic="${2:-none}"
   mkdir -p "$TEST_ROOT/bin"
-  jq -n --argjson extra "$classic_extra" --slurpfile cfg "$CONFIG" \
-    '{required_status_checks: {checks: ($cfg[0].required_status_checks.checks | map(if .app_id == -1 then .app_id = null else . end)) + $extra}}' \
-    >"$TEST_ROOT/classic.json"
   jq -n --argjson extra "$ruleset_extra" --slurpfile cfg "$CONFIG" \
-    '{rules: [{type: "required_status_checks", parameters: {required_status_checks: (($cfg[0].required_status_checks.checks | map({context, integration_id: (if .app_id == -1 then null else .app_id end)})) + $extra)}}]}' \
+    '{name: "main", target: "branch", enforcement: "active", conditions: {ref_name: {include: ["~DEFAULT_BRANCH"], exclude: []}}, bypass_actors: [],
+      rules: [{type: "deletion"},
+              {type: "required_status_checks", parameters: {strict_required_status_checks_policy: false, do_not_enforce_on_create: false,
+                required_status_checks: (($cfg[0].required_status_checks.checks | map(if .app_id == -1 then {context} else {context, integration_id: .app_id} end)) + $extra)}}]}' \
     >"$TEST_ROOT/ruleset.json"
+  if [ "$classic" = classic ]; then
+    echo '{"required_status_checks": {"checks": []}}' >"$TEST_ROOT/classic.json"
+  fi
   cat >"$TEST_ROOT/bin/gh" <<STUB
 #!/usr/bin/env bash
+if [ "\$2" = -X ] && [ "\$3" = PUT ]; then cat >"$TEST_ROOT/put.json"; exit 0; fi
 case "\$2" in
-  *branches/*/protection) f="$TEST_ROOT/classic.json" ;;
+  *branches/*/protection)
+    if [ -f "$TEST_ROOT/classic.json" ]; then f="$TEST_ROOT/classic.json"
+    else echo '{"message":"Branch not protected","status":"404"}'; echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1; fi ;;
   *rulesets/*) f="$TEST_ROOT/ruleset.json" ;;
   *) exit 2 ;;
 esac
@@ -130,27 +139,38 @@ STUB
   chmod +x "$TEST_ROOT/bin/gh"
 }
 
-@test "verify-live passes when the classic protection and the ruleset both match the file" {
-  live_stub '[]' '[]'
+@test "verify-live passes when the ruleset matches the file and no classic layer exists" {
+  live_stub '[]'
   PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" verify-live
   [ "$status" -eq 0 ]
-  [[ "$output" == *"classic: matches the file (7 checks)"* ]]
   [[ "$output" == *"ruleset: matches the file (7 checks)"* ]]
+  [[ "$output" == *"classic: none"* ]]
 }
 
-@test "verify-live fails when only the classic layer still has the Windows context" {
-  live_stub '[{"context": "Unit + integration (L1+L2) — windows-latest", "app_id": 15368}]' '[]'
-  PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" verify-live
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"classic differs from the file"* ]]
-  [[ "$output" == *"extra live:"*"windows-latest"* ]]
-  [[ "$output" == *"ruleset: matches the file"* ]]
-}
-
-@test "verify-live fails when only the ruleset still has the Windows context" {
-  live_stub '[]' '[{"context": "Unit + integration (L1+L2) — windows-latest", "integration_id": 15368}]'
+@test "verify-live fails when the ruleset still has the Windows context" {
+  live_stub '[{"context": "Unit + integration (L1+L2) — windows-latest", "integration_id": 15368}]'
   PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" verify-live
   [ "$status" -ne 0 ]
   [[ "$output" == *"ruleset differs from the file"* ]]
-  [[ "$output" == *"classic: matches the file"* ]]
+  [[ "$output" == *"extra live:"*"windows-latest"* ]]
+}
+
+@test "verify-live fails while a classic protection layer exists" {
+  live_stub '[]' classic
+  PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" verify-live
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"ruleset: matches the file"* ]]
+  [[ "$output" == *"classic protection is set"* ]]
+}
+
+@test "apply writes the file's checks into the ruleset and keeps its other rules" {
+  live_stub '[{"context": "Unit + integration (L1+L2) — windows-latest", "integration_id": 15368}]'
+  PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" apply
+  [ -f "$TEST_ROOT/put.json" ]
+  run jq -e '(.rules | map(.type)) == ["deletion", "required_status_checks"]
+    and (.rules[1].parameters.required_status_checks | length) == 7
+    and (.rules[1].parameters.required_status_checks | map(select(.context == "license/cla"))[0].integration_id) == 128106
+    and (.rules[1].parameters.required_status_checks | map(select(.context == "Real-UI smoke (L3) — ubuntu-latest"))[0] | has("integration_id") | not)
+    and .bypass_actors == [] and has("conditions")' "$TEST_ROOT/put.json"
+  [ "$status" -eq 0 ]
 }
