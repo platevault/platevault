@@ -963,6 +963,7 @@
   "session_observed_notice_title": "Mostrando valores da última observação",
   "session_observed_notice_detail": "A pasta não está legível agora, então metadados e decisões de qualidade ficam como na última observação. Não foram verificados.",
   "session_edit": "Editar",
+  "session_create_project_hint": "Preenchido com este Alvo e setup",
   "session_edit_name": "Nome",
   "session_notes": "Notas",
   "session_rig_evidence": "Evidências de setup de {name}",
@@ -3689,9 +3690,9 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "Revisar {n} frames novos",
-        "count=*, countPlural=one": "Revisar {n} frame novo",
-        "count=*, countPlural=*": "Revisar {n} frames novos"
+        "count=0, countPlural=*": "{n} sessões precisam de revisão",
+        "count=*, countPlural=one": "{n} sessão precisa de revisão",
+        "count=*, countPlural=*": "{n} sessões precisam de revisão"
       }
     }
   ],

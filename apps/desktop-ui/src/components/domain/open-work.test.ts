@@ -6,7 +6,7 @@ import { barSplit, goalAmount, PIP_STATE_CLASS, pipStates, STAGE_COLOR, STAGES, 
 const WAIT_CAL = { kind: "suggestion_needs_calibration", sessionId: "s1" } as const
 const WAIT_APPLY = { kind: "apply_not_finished", operationId: "op1", outcome: "failed" } as never
 const WAIT_VIEW = { kind: "previous_view_holds", files: 3 } as const
-const review: NextAction = { kind: "review_new_frames", frames: 4 } as never
+const review: NextAction = { kind: "review_new_frames", sessions: 4 } as never
 
 describe("stageOf", () => {
   it.each<[string, number, NextAction, Stage]>([
