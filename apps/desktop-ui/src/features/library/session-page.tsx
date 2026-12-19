@@ -187,7 +187,7 @@ const QUALITY: Record<Asset_Serialize["quality"], "unreviewed" | "usable" | "unu
 
 type FrameQuality = { value: "unreviewed" | "usable" | "unusable" | "changed-content" | "verification-pending"; previous: Asset_Serialize["quality"] | null }
 
-/** The frame's applicable quality from its logical capture (D16): a decision whose bytes changed or whose rehash is unfinished reads so, with the decision it held. */
+/** The frame's applicable quality from its own copy (Asset::applicable_quality): a decision whose bytes changed or whose rehash is unfinished reads so, with the decision it held. */
 function frameQuality(asset: Asset_Serialize, applicable: ApplicableQuality | undefined): FrameQuality {
   if (typeof applicable === "object" && applicable !== null) {
     if (applicable.changed_content) return { value: "changed-content", previous: applicable.changed_content.previous }
@@ -199,8 +199,9 @@ function frameQuality(asset: Asset_Serialize, applicable: ApplicableQuality | un
 function FramesTable({ assets, members }: { assets: Asset_Serialize[]; members: SessionMember[] }) {
   const m = useMessages()
   const applicable = new Map<string, ApplicableQuality>()
-  for (const member of members) for (const id of member.copies) applicable.set(id, member.applicableQuality)
+  for (const member of members) for (const [id, quality] of Object.entries(member.copyQualities)) applicable.set(id, quality)
   const qualityWord = (q: Asset_Serialize["quality"]) => (q === "usable" ? m.status_usable() : q === "unusable" ? m.status_unusable() : m.status_unreviewed())
+  const frameWord = (v: FrameQuality["value"]) => (v === "changed-content" ? m.status_changed_content() : v === "verification-pending" ? m.status_verification_pending() : qualityWord(v))
   const columns: Column<Asset_Serialize>[] = [
     { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (a) => pathText(a.relativePath), cell: (a) => nameText(a.relativePath) },
     { id: "filter", header: m.run_field_filter(), sortValue: (a) => a.effective.filter, cell: (a) => a.effective.filter ?? "–" },
@@ -211,7 +212,9 @@ function FramesTable({ assets, members }: { assets: Asset_Serialize[]; members: 
       sortValue: (a) => frameQuality(a, applicable.get(a.id)).value,
       cell: (a) => {
         const q = frameQuality(a, applicable.get(a.id))
-        return <StatusBadge kind="quality" value={q.value} tip={q.previous ? m.session_quality_was({ quality: qualityWord(q.previous) }) : undefined} />
+        // LIB-FR-09: a frame that is not readable now shows its decision as last observed.
+        const label = a.availability === "available" ? undefined : m.session_quality_last_observed({ quality: frameWord(q.value) })
+        return <StatusBadge kind="quality" value={q.value} label={label} tip={q.previous ? m.session_quality_was({ quality: qualityWord(q.previous) }) : undefined} />
       },
     },
     { id: "last-observed", header: m.sessions_trashed_observed(), sortValue: (a) => a.lastObservedAt, cell: (a) => (a.lastObservedAt ? formatDateTime(a.lastObservedAt) : "–") },

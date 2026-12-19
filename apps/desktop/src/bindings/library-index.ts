@@ -12111,6 +12111,11 @@ export type SessionMember = {
 	contentSha256: string | null,
 	applicableQuality: ApplicableQuality,
 	/**
+	 *  Each physical copy's own applicable decision (`Asset::applicable_quality`):
+	 *  a copy whose bytes changed reads so even when a sibling's decision applies.
+	 */
+	copyQualities: { [key in string]: ApplicableQuality },
+	/**
 	 *  Unhashed and matching a copy in another location by size, capture key and a
 	 *  known start time; totals stay provisional until it is hashed.
 	 */

@@ -922,6 +922,7 @@
   "session_column_availability": "Availability",
   "session_column_last_verified": "Last verified",
   "session_quality_was": "Was {quality}",
+  "session_quality_last_observed": "{quality}, last observed",
   "session_os_trash": "OS Trash",
   "session_column_copies": "Copies",
   "session_column_sha": "SHA-256",

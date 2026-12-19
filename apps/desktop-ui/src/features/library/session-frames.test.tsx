@@ -20,11 +20,11 @@ const LIGHTS = "11111111-1111-1111-1111-111111111111"
 
 const path = (display: string) => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
 const META = Object.fromEntries(["imageType", "filter", "object", "camera", "cameraId", "telescope", "exposureSeconds", "gain", "offset", "binningX", "binningY", "width", "height", "readoutMode", "setTemperatureC", "measuredTemperatureC", "dateObs", "dateLocal", "focalLengthMm", "pixelSizeUm"].map((k) => [k, null]))
-const asset = (id: string, quality: string, lastObservedAt: string, lastVerifiedAt: string | null) => ({
+const asset = (id: string, quality: string, lastObservedAt: string, lastVerifiedAt: string | null, availability = "available") => ({
   id,
   locationId: "L1",
   relativePath: path(`${id}.fits`),
-  availability: "available",
+  availability,
   quality,
   verificationPending: false,
   lastObservedAt,
@@ -32,7 +32,9 @@ const asset = (id: string, quality: string, lastObservedAt: string, lastVerified
   observed: { raw: {}, ...META },
   effective: { raw: {}, ...META },
 })
-const member = (id: string, applicableQuality: unknown) => ({ copies: [id], contentSha256: null, applicableQuality, duplicateCandidate: false })
+const member = (id: string, applicableQuality: unknown) => ({ copies: [id], contentSha256: null, applicableQuality, copyQualities: { [id]: applicableQuality }, duplicateCandidate: false })
+// Two physical copies of one capture: the capture reads `applicableQuality`, each copy its own result.
+const twin = (a: string, b: string, applicableQuality: unknown, copyQualities: Record<string, unknown>) => ({ copies: [a, b], contentSha256: null, applicableQuality, copyQualities, duplicateCandidate: false })
 
 const OBSERVED = "2026-09-12T20:00:00Z"
 const VERIFIED = "2026-09-13T08:30:00Z"
@@ -40,8 +42,8 @@ const VERIFIED = "2026-09-13T08:30:00Z"
 const session = {
   detail: {
     summary: { session: { id: LIGHTS, key: "capture-v1|type=light|night=2026-09-12@date-loc-noon", groupingRevision: 4, decisionRevision: 7, assetIds: [], provisional: [], dateBasis: "date-loc-noon" }, locationIds: [], assetCount: 4, captureCount: 4, availability: "available", successors: [] },
-    assets: [asset("pending", "usable", OBSERVED, VERIFIED), asset("changed", "unusable", OBSERVED, null), asset("plain", "usable", OBSERVED, VERIFIED), asset("fresh", "unreviewed", OBSERVED, null)],
-    members: [member("pending", { verification_pending: { previous: "usable" } }), member("changed", { changed_content: { previous: "unusable" } }), member("plain", "usable"), member("fresh", "unreviewed")],
+    assets: [asset("pending", "usable", OBSERVED, VERIFIED), asset("changed", "unusable", OBSERVED, null), asset("plain", "usable", OBSERVED, VERIFIED), asset("fresh", "unreviewed", OBSERVED, null), asset("offline", "usable", OBSERVED, VERIFIED, "offline"), asset("unreadable", "unusable", OBSERVED, VERIFIED, "unreadable"), asset("copy-a", "usable", OBSERVED, VERIFIED), asset("copy-b", "unusable", OBSERVED, null)],
+    members: [member("pending", { verification_pending: { previous: "usable" } }), member("changed", { changed_content: { previous: "unusable" } }), member("plain", "usable"), member("fresh", "unreviewed"), member("offline", "usable"), member("unreadable", "unusable"), twin("copy-a", "copy-b", "usable", { "copy-a": "usable", "copy-b": { changed_content: { previous: "unusable" } } })],
     associations: [],
     lineage: [],
   },
@@ -121,6 +123,34 @@ describe("Session › Frames evidence", () => {
     expect(row.getByText(m.status_usable())).toBeTruthy()
     expect(row.queryByText(m.status_changed_content())).toBeNull()
     expect(row.queryByText(m.status_verification_pending())).toBeNull()
+  })
+
+  it("labels an offline frame's decision as last observed, an online one not", async () => {
+    renderSession()
+    const offline = await rowOf("offline")
+    expect(offline.getByText(m.session_quality_last_observed({ quality: m.status_usable() }))).toBeTruthy()
+    expect(offline.queryByText(m.status_changed_content())).toBeNull()
+    const online = await rowOf("plain")
+    expect(online.getByText(m.status_usable())).toBeTruthy()
+    expect(online.queryByText(m.session_quality_last_observed({ quality: m.status_usable() }))).toBeNull()
+  })
+
+  it("labels an unreadable frame's decision as last observed", async () => {
+    renderSession()
+    const row = await rowOf("unreadable")
+    expect(row.getByText(m.session_quality_last_observed({ quality: m.status_unusable() }))).toBeTruthy()
+    expect(row.queryByText(m.status_changed_content())).toBeNull()
+  })
+
+  it("reads each copy's own decision when the capture's applies to another copy", async () => {
+    renderSession()
+    const applies = await rowOf("copy-a")
+    expect(applies.getByText(m.status_usable())).toBeTruthy()
+    const changed = await rowOf("copy-b")
+    expect(changed.getByText(m.status_changed_content())).toBeTruthy()
+    expect(changed.queryByText(m.status_unusable())).toBeNull()
+    await userEvent.hover(changed.getByText(m.status_changed_content()))
+    expect(await screen.findByText(m.session_quality_was({ quality: m.status_unusable() }))).toBeTruthy()
   })
 
   it("labels the evidence columns", async () => {

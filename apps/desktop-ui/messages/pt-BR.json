@@ -976,6 +976,7 @@
   "session_column_availability": "Disponibilidade",
   "session_column_last_verified": "Última verificação",
   "session_quality_was": "Era {quality}",
+  "session_quality_last_observed": "{quality}, última observação",
   "session_os_trash": "Lixeira do sistema",
   "session_column_copies": "Cópias",
   "session_column_sha": "SHA-256",
