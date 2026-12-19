@@ -1814,6 +1814,11 @@ impl Library {
     /// item's frame. An item with no approved digest has nothing to compare.
     async fn holds_approved_bytes(&self, asset_id: Uuid, record: &ImportItemRecord) -> bool {
         let Some(approved) = record.item.sha256.as_deref() else { return true };
+        // An import landing at the frame is an observation that its bytes may
+        // have changed: the verification below binds them again (PIX-FR-01).
+        if self.catalog().invalidate_content(asset_id).await.is_err() {
+            return false;
+        }
         let digest = self.catalog().verify_digest(asset_id, InventoryProbe::default()).await;
         matches!(&digest, Ok(evidence) if evidence.sha256 == approved)
     }

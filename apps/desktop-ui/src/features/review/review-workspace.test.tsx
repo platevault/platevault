@@ -696,8 +696,9 @@ describe("Finish review (409cm.6)", () => {
     press("Enter", { mod: true })
     await waitFor(() => expect(onFinished).toHaveBeenCalledTimes(1))
     expect(commandsSent(host, "pix_finish_review").map((c) => c.args)).toEqual([{ sessionId: SESSION_ID, expectedGroupingRevision: 4 }])
-    // Nothing of another step: no Target or Rig confirmation, no other write (the run list is read to find a live measurement).
-    expect(new Set(host.calls.map((c) => c.command))).toEqual(new Set(["pix_session_review_list", "pix_list_measurement_runs", "pix_open_frame", "pix_preview_tile", "pix_finish_review"]))
+    // Nothing of another step: no Target or Rig confirmation, no other write (the run list is read to find a live
+    // measurement; the open is Review's observation of its frames, PIX-AC-10).
+    expect(new Set(host.calls.map((c) => c.command))).toEqual(new Set(["pix_open_session_review", "pix_session_review_list", "pix_list_measurement_runs", "pix_open_frame", "pix_preview_tile", "pix_finish_review"]))
   })
 
   it("does not hand over when the grouping changed since the list was read", async () => {
@@ -1456,6 +1457,63 @@ describe("Review measurement (PIX-FR-01, J22 S1-S4)", () => {
     expect(screen.queryByRole("button", { name: m.verb_cancel() })).toBeNull()
     expect(statusLine()).toContain(m.measure_frames_not_measured({ count: 1 }))
     expect(commandsSent(host, "pix_measurement_status")).toEqual([])
+  })
+
+  // Astra n2ikv fix4 break-it: Review's observation is its open, so a poll or a later listing never re-invalidates.
+  // Astra n2ikv fix4 repro 5: no value shows before this visit's open commits, not even one cached by an earlier visit,
+  // and a refused open shows none at all.
+  it("shows no measured value until the visit's open commits, and none when it is refused", async () => {
+    const client = createQueryClient()
+    const first = await renderReview({ client })
+    expect(cell(1)).toContain(m.status_measured())
+    first.view.unmount()
+    let release = () => {}
+    host.openHold = new Promise((resolve) => (release = resolve))
+    const second = mountReview({ client })
+    const listed = commandsSent(host, "pix_session_review_list").length
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)))
+    expect(commandsSent(host, "pix_session_review_list")).toHaveLength(listed)
+    expect(screen.queryByText(m.review_value_px({ value: "2.80" }))).toBeNull()
+    expect(screen.queryAllByRole("row", { name: new RegExp(m.status_measured()) })).toEqual([])
+    release()
+    await waitFor(() => expect(cell(1)).toContain(m.status_measured()))
+    expect(commandsSent(host, "pix_open_session_review")).toHaveLength(2)
+    second.unmount()
+
+    host = installReviewHost()
+    host.refuse = { pix_open_session_review: refusalOf("source_unavailable") }
+    mountReview({ client })
+    await waitFor(() => expect(commandsSent(host, "pix_open_session_review")).toHaveLength(1))
+    await waitFor(() => expect(screen.getByRole("button", { name: m.verb_retry() })).toBeInTheDocument())
+    expect(commandsSent(host, "pix_session_review_list")).toEqual([])
+    expect(screen.queryByText(m.review_value_px({ value: "2.80" }))).toBeNull()
+  })
+
+  it("opens Review once per session, never on a listing", async () => {
+    await renderReview()
+    await waitFor(() => expect(commandsSent(host, "pix_open_session_review").map((c) => c.args)).toEqual([{ sessionId: SESSION_ID }]))
+    await waitFor(() => expect(commandsSent(host, "pix_session_review_list").length).toBeGreaterThan(0))
+    expect(commandsSent(host, "pix_open_session_review")).toHaveLength(1)
+  })
+
+  // Astra n2ikv fix3 repro 4: a frame awaiting its rehash is not a run's membership, and Measure includes it.
+  it("reads a verifying frame as no proof of another run and measures it with the unmeasured ones", async () => {
+    await renderReview({
+      prepare: (h) => {
+        h.run = { ...otherRun }
+        h.frames[0] = { ...h.frames[0]!, state: { ...h.frames[0]!.state, state: "verifying", values: [], measurementId: null, measuredAt: null, verification: null } }
+      },
+    })
+    await waitFor(() => expect(commandsSent(host, "pix_list_measurement_runs").length).toBeGreaterThan(0))
+    await waitFor(() => expect(measureButton()).not.toHaveAttribute("aria-disabled", "true"))
+    expect(screen.queryByRole("button", { name: m.verb_cancel() })).toBeNull()
+    expect(commandsSent(host, "pix_measurement_status")).toEqual([])
+    expect(cell(1)).toContain(m.status_verifying())
+    const user = userEvent.setup()
+    await user.click(measureButton())
+    await waitFor(() =>
+      expect(commandsSent(host, "pix_start_measurement").map((c) => (c.args as { assets: string[] }).assets.toSorted())).toEqual([["asset-1", "asset-6"]]),
+    )
   })
 
   it("joins another session's run from Measure frames, then shows its progress and cancels it", async () => {

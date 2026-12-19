@@ -284,6 +284,7 @@ macro_rules! library_commands {
             // session intake (064 LIB-FR-04/24)
             crate::commands::frame_review::pix_session_intake,
             crate::commands::frame_review::pix_session_review_list,
+            crate::commands::frame_review::pix_open_session_review,
             crate::commands::frame_review::pix_session_review_mark,
             crate::commands::frame_review::pix_finish_review,
             crate::commands::frame_review::pix_reopen_review,

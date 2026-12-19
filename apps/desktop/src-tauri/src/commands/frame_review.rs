@@ -420,6 +420,21 @@ pub async fn pix_session_review_list(
         .map_err(fail(Some(session_id)))
 }
 
+/// Review opened on the session (PIX-AC-10): each of its live frames reads
+/// Verifying until a rehash of its current bytes settles it. Sent once per
+/// open; listings and polls observe nothing.
+///
+/// # Errors
+/// `NotFound` for an unknown session; `InvalidInput` for a superseded session.
+#[tauri::command]
+#[specta::specta]
+pub async fn pix_open_session_review(
+    library: State<'_, Arc<Library>>,
+    session_id: Uuid,
+) -> Reply<()> {
+    library.frame_review().open_session_review(session_id).await.map_err(fail(Some(session_id)))
+}
+
 /// One P, X or U library-quality mark from the session's intake Review; the
 /// asset must be a live frame of the session. Library-wide, like
 /// `pix_review_mark`.
