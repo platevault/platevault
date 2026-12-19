@@ -119,7 +119,7 @@ async fn upgrades_to_41(db: &Path, id: Uuid) {
     assert_eq!(record.state, ImportState::Interrupted);
     assert_eq!(record.started_margins, None, "an earlier start recorded none");
     catalog.close().await.unwrap();
-    assert_eq!((recorded_version(db).await, SCHEMA_VERSION), (41, 41));
+    assert_eq!((recorded_version(db).await, SCHEMA_VERSION), (42, 42));
 
     let fresh = Fixture::new();
     Catalog::open(&fresh.db).await.unwrap().close().await.unwrap();

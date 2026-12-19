@@ -11,6 +11,13 @@ license.workspace = true
 # `unsafe` at that call site and `platevault_core` and `persistence_library`
 # keep the workspace `forbid`. Other Unix targets get no handle; Windows
 # doesn't build it.
+# Reads an entry on a filesystem with no handles as a stand-in handle
+# (`stand_in`). Enabled by `platevault_core/test-volumes` only, which stays on
+# `[dev-dependencies]` edges; `scripts/check-dev-surface-absent.sh` fails a
+# release graph that carries it.
+[features]
+test-volumes = []
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Owner-approved direct dependency (astro-plan-yju9s); the version already
 # locked through rustix's dependents.

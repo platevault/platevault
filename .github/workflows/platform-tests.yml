@@ -137,6 +137,12 @@ jobs:
       - name: Rust tests (L1+L2 — real SQLite, real migrations)
         run: cargo nextest run --workspace --profile ci
 
+      # The real OS volume probe (`real_volume_*`, #[ignore]d so the pool-routed
+      # L1+L2 runs never depend on the host's disks). These runners have real
+      # volumes. Run locally: docs/development/real-volume-tests.md.
+      - name: Rust tests (real volume probe)
+        run: cargo nextest run -p platevault_core --lib --profile ci --run-ignored only -E 'test(real_volume)'
+
   # The release publishing scripts on the runner OSes the release matrix uses,
   # keyless: real Windows paths with spaces and CRLF checkouts, and macOS's
   # runner. Linux runs in ci.yml. It reads no secret and writes no release.
