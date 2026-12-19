@@ -124,6 +124,23 @@ fn r4_coverage_is_measured_on_the_sphere() {
     }
 }
 
+/// r4 break-it 2: a corner a hair in front of the midpoint's horizon makes
+/// the plane coordinates huge and the clip inexact (99.999998822882 % for a
+/// true 100 %). Near the horizon nothing is measured: unknown, never
+/// rejected or certified.
+#[test]
+fn r4_a_corner_near_the_midpoint_horizon_is_unknown() {
+    let a =
+        framing(297.573_306_266_238_1, 43.501_130_564_837_19, None, Some(-11.146_664_302_140_38));
+    let b =
+        framing(312.372_844_380_448_56, 35.927_261_792_012_05, None, Some(-176.113_059_502_031_83));
+    let a_field =
+        Some(FieldOfView { width_deg: 85.772_423_418_398_48, height_deg: 73.897_669_249_269_25 });
+    let b_field =
+        Some(FieldOfView { width_deg: 144.614_928_188_644_3, height_deg: 168.837_255_531_100_03 });
+    assert_eq!(verdict(&a, a_field, &b, b_field, 100.0), Coverage::Unknown);
+}
+
 /// Every way to hide inputs of a pair: each side's rig field, sky angle and
 /// ROTATANG.
 const HIDE: usize = 6;

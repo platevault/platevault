@@ -168,10 +168,12 @@ impl Plane {
         ])
     }
 
-    /// The plane coordinates of `point`; `None` at or beyond the horizon.
+    /// The plane coordinates of `point`; `None` at or near the horizon, where
+    /// the coordinates grow past what the clip keeps exact (a depth of 1e-6 is
+    /// 89.99994° from the centre).
     fn project(&self, point: Vec3) -> Option<(f64, f64)> {
         let depth = dot(point, self.centre);
-        (depth > 1e-9).then(|| (dot(point, self.east) / depth, dot(point, self.north) / depth))
+        (depth > 1e-6).then(|| (dot(point, self.east) / depth, dot(point, self.north) / depth))
     }
 }
 
