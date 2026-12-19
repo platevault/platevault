@@ -35,7 +35,7 @@ const PATHS: &[&str] = &[
     "LibraryError::from_io",
     "LibraryError::InvalidInput",
     "LibraryError::SourceUnavailable",
-    "identity::held_linux_volume",
+    "identity::held_volume",
     "identity::held_mac_volume",
     "identity::windows_identity",
     "identity::held_file_id",
@@ -72,8 +72,12 @@ const PATH_TYPES: &[&str] =
     &["Path", "PathBuf", "OsStr", "OsString", "CStr", "CString", "str", "String", "u8"];
 
 /// The calls that may take the entry's name, by the function they are in:
-/// building an error anywhere, the one open in the openers.
+/// building an error anywhere, the one open in the openers. `identity::held_volume`
+/// takes the name only for the `test-volumes` fake, which picks a test's volume
+/// override by it; it never looks the name up (the real read uses the handle's
+/// device and `fstatfs` magic).
 const ERROR_BUILDERS: &[&str] = &[
+    "identity::held_volume",
     "LibraryError::from_io",
     "identity::unqualified",
     "identity::scoped",

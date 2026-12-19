@@ -52,8 +52,13 @@ pub fn of_path(path: &Path) -> io::Result<Option<String>> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
-        let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
-        linux::encode(libc::AT_FDCWD, &path, 0, linux::ROOM)
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        let real = linux::encode(libc::AT_FDCWD, &name, 0, linux::ROOM)?;
+        #[cfg(feature = "test-volumes")]
+        if real.is_none() {
+            return Ok(Some(stand_in(&std::fs::symlink_metadata(path)?)));
+        }
+        Ok(real)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -71,13 +76,31 @@ pub fn of_file(file: &impl AsFd) -> io::Result<Option<String>> {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
-        linux::encode(file.as_fd().as_raw_fd(), c"", libc::AT_EMPTY_PATH, linux::ROOM)
+        let real = linux::encode(file.as_fd().as_raw_fd(), c"", libc::AT_EMPTY_PATH, linux::ROOM)?;
+        #[cfg(feature = "test-volumes")]
+        if real.is_none() {
+            let open = std::fs::File::from(file.as_fd().try_clone_to_owned()?);
+            return Ok(Some(stand_in(&open.metadata()?)));
+        }
+        Ok(real)
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = file.as_fd();
         Ok(None)
     }
+}
+
+/// What a test build reads as the handle of an entry on a filesystem that
+/// encodes none (overlayfs, a container's root): a text from the inode alone,
+/// the same through a path and an open file, so the handle paths run in a
+/// container as on a disk. A real handle is never replaced.
+// shortcut: it cannot tell a reused inode number apart; tests of inode reuse
+// need a filesystem with real handles (the `real_volume_` tests).
+#[cfg(all(target_os = "linux", feature = "test-volumes"))]
+fn stand_in(meta: &std::fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    format!("fake{:x}", meta.ino())
 }
 
 #[cfg(target_os = "linux")]

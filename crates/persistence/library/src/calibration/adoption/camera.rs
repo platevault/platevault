@@ -10,7 +10,8 @@
 //!   Adoption stores it; matching uses it, whatever the master row says.
 //! - [`CameraFor::Conflict`]: records chose different cameras. Adoption
 //!   refuses with a typed `IdentityConflict`; matching leaves the master out
-//!   (`MatchCamera::Ambiguous`) until the user names the camera (CAL-FR-05).
+//!   (`MatchCamera::Ambiguous`) until the user names the camera (CAL-FR-05):
+//!   [`resolve`] appends a decision that names one of them.
 //! - [`CameraFor::None`]: no record chose one, whether the library handled
 //!   these bytes or not (CAL-FR-04/06/13: Import masters never asks the
 //!   camera of a master flat). Adoption stores no camera, and only then does
@@ -19,19 +20,29 @@
 //! A file's path and identity still decide one thing: whether an operation
 //! that has not settled may be moving this very file, in which case adoption
 //! waits. A wait never chooses a camera.
+//!
+//! A user's decision ([`resolve`], append-only in `master_camera_decisions`)
+//! is one more record of the digest, and it names the records it answers: the
+//! newest decision of a digest chooses its camera and stands for every record
+//! that existed when it was made. A record made after it, one it did not
+//! answer, chooses its own camera as before, so a later disagreement is a
+//! Conflict again.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use platevault_model::{
-    FileIdentity, LibraryError, ReviewedSource, TransferDestination, WrittenCopy,
+    FileIdentity, LibraryError, MasterRefusalReason, ReviewedSource, TransferDestination,
+    WrittenCopy,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::Row;
 use uuid::Uuid;
 
+use super::super::versions::refused;
+use super::super::CameraChoice;
 use crate::storage::StoredIdentity;
-use crate::{from_json, load_location, parse_uuid, path_from_key, scoped, Result};
+use crate::{from_json, load_location, now, parse_uuid, path_from_key, scoped, to_json, Result};
 
 /// The camera a master is stored on, bound to the reviewed file it was
 /// decided for. Built only by [`prove`].
@@ -119,20 +130,128 @@ pub(in crate::calibration) async fn camera_for(
     conn: &mut SqliteConnection,
     sha256: &str,
 ) -> Result<CameraFor> {
-    let chosen: Vec<String> = sqlx::query_scalar(
-        "SELECT json_extract(i.detail, '$.camera.chosen') FROM import_items i \
+    Ok(CameraFor::of(Box::pin(handling(conn, sha256)).await?.cameras))
+}
+
+/// What the records of one digest say, with the record of each choice.
+struct Handling {
+    /// The cameras chosen, after the newest decision.
+    cameras: BTreeSet<Uuid>,
+    /// Every record that chose a camera, answered by a decision or not.
+    records: Vec<String>,
+}
+
+async fn handling(conn: &mut SqliteConnection, sha256: &str) -> Result<Handling> {
+    let chosen: Vec<(String, String)> = sqlx::query_as(
+        "SELECT 'i:' || i.op_id || ':' || i.seq, json_extract(i.detail, '$.camera.chosen') \
+         FROM import_items i \
          WHERE i.sha256 = ?1 \
          AND json_extract(i.detail, '$.camera.chosen') IN (SELECT id FROM cameras) \
          AND (COALESCE(json_extract(i.detail, '$.indexed'), 0) = 1 \
               OR i.phase IN ('landed', 'copied', 'moved', 'source_kept')) \
-         UNION SELECT m.camera_id FROM adopted_masters m \
+         UNION ALL SELECT 'm:' || m.id, m.camera_id FROM adopted_masters m \
          WHERE m.content_sha256 = ?1 AND m.camera_basis = 'confirmed' \
          AND m.camera_id IN (SELECT id FROM cameras)",
     )
     .bind(sha256)
     .fetch_all(&mut *conn)
     .await?;
-    Ok(CameraFor::of(chosen.iter().map(|id| parse_uuid(id)).collect::<Result<Vec<_>>>()?))
+    let decision: Option<(String, bool, String)> = sqlx::query_as(
+        "SELECT camera_id, camera_id IN (SELECT id FROM cameras), answered \
+         FROM master_camera_decisions WHERE content_sha256 = ?1 ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(sha256)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let mut cameras = BTreeSet::new();
+    let answered: BTreeSet<String> = match decision {
+        Some((camera, live, answered)) => {
+            if live {
+                cameras.insert(parse_uuid(&camera)?);
+            }
+            from_json(&answered)?
+        }
+        None => BTreeSet::new(),
+    };
+    let mut records = Vec::with_capacity(chosen.len());
+    for (record, camera) in chosen {
+        if !answered.contains(&record) {
+            cameras.insert(parse_uuid(&camera)?);
+        }
+        records.push(record);
+    }
+    Ok(Handling { cameras, records })
+}
+
+/// The cameras the records of master `master_id`'s bytes disagree on, by
+/// name; empty unless [`camera_for`] its digest is a Conflict.
+pub(in crate::calibration) async fn conflicting_cameras(
+    conn: &mut SqliteConnection,
+    master_id: Uuid,
+) -> Result<Vec<CameraChoice>> {
+    let sha256: String =
+        sqlx::query_scalar("SELECT content_sha256 FROM adopted_masters WHERE id = ?1")
+            .bind(master_id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+    let cameras = Box::pin(handling(conn, &sha256)).await?.cameras;
+    if cameras.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let mut named = Vec::with_capacity(cameras.len());
+    for id in cameras {
+        let name: String =
+            sqlx::query_scalar("SELECT COALESCE(alias, model) FROM cameras WHERE id = ?1")
+                .bind(id.to_string())
+                .fetch_one(&mut *conn)
+                .await?;
+        named.push(CameraChoice { camera_id: id, name });
+    }
+    named.sort_by(|a, b| a.name.cmp(&b.name).then(a.camera_id.cmp(&b.camera_id)));
+    Ok(named)
+}
+
+/// Record the user's decision that the bytes of master `master_id` were
+/// taken with `camera` (CAL-FR-05): a new row, answering every record that
+/// chose a camera now, never an edit of one. Refused unless the records of
+/// the digest conflict and `camera` is one of the cameras they chose.
+pub(in crate::calibration) async fn resolve(
+    conn: &mut SqliteConnection,
+    master_id: Uuid,
+    camera: Uuid,
+) -> Result<()> {
+    let sha256: String =
+        sqlx::query_scalar("SELECT content_sha256 FROM adopted_masters WHERE id = ?1")
+            .bind(master_id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or_else(|| LibraryError::NotFound(format!("adopted master {master_id}")))?;
+    let handled = Box::pin(handling(conn, &sha256)).await?;
+    if handled.cameras.len() < 2 {
+        return Err(refused(
+            MasterRefusalReason::NoCameraConflict,
+            master_id,
+            format!("master {master_id} has no camera conflict"),
+        ));
+    }
+    if !handled.cameras.contains(&camera) {
+        return Err(refused(
+            MasterRefusalReason::CameraOutsideConflict,
+            master_id,
+            format!("camera {camera} is not one the records of master {master_id} chose"),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO master_camera_decisions (content_sha256, camera_id, answered, decided_at) \
+         VALUES (?1, ?2, ?3, ?4)",
+    )
+    .bind(&sha256)
+    .bind(camera.to_string())
+    .bind(to_json(&handled.records)?)
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Decide the camera of the file under review by [`camera_for`] its digest,

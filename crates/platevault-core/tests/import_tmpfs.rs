@@ -4,14 +4,12 @@
 //! astro_plan-00yon round 4: a managed copy through a link or rename on a
 //! tmpfs is adopted on the camera the import chose.
 //!
-//! The test needs `PLATEVAULT_TEST_VOLUME_UUID` to name the tmpfs volume, and
-//! the variable is process-wide. It lives in its own integration-test binary,
-//! so the variable cannot reach the tests in `import.rs`: a separate binary is
-//! a separate process under both `cargo test` and `cargo nextest`.
+//! The folder the hops go through reads as a volume without stable file IDs
+//! (`testing::volumes::on`), so no real tmpfs is needed.
 //!
 //! The fixtures below are the minimum of `import.rs`'s own, duplicated here.
 
-#![cfg(all(target_os = "linux", feature = "test-volume-uuid"))]
+#![cfg(feature = "test-volumes")]
 
 #[path = "support/scan.rs"]
 mod scan_support;
@@ -26,6 +24,7 @@ use std::time::Duration;
 use platevault_core::custody::trash::{MoveRefused, OsTrash};
 use platevault_core::import::ImportCheck;
 use platevault_core::library::Library;
+use platevault_core::testing::volumes::VolumeSpec;
 use platevault_core::*;
 use uuid::Uuid;
 
@@ -288,35 +287,24 @@ async fn managed_copy(fixture: &Fixture, from: &Path, root: &Path, relative: &st
     assert_eq!(done.items[0].outcome, Some(ItemOutcome::Copied), "{done:#?}");
 }
 
-/// A volume UUID for the tmpfs, named by the test itself: a workspace run
-/// (`cargo nextest run --workspace`, as the merge queue does) enables
-/// `test-volume-uuid` through the desktop shell's dev-dependency without
-/// setting the variable, and a runner has no `/dev/disk/by-uuid` link for
-/// `/dev/shm`. Reads the variable per call, so setting it before the first
-/// fixture is enough.
-// shortcut: sets process-wide env; safe because this binary holds only this test. Adding a
-// second test here shares the variable: move it to its own binary or inject the UUID instead.
-fn name_the_tmpfs_volume() {
-    if std::env::var_os("PLATEVAULT_TEST_VOLUME_UUID").is_none() {
-        std::env::set_var("PLATEVAULT_TEST_VOLUME_UUID", "0000-test");
-    }
-}
-
 /// A master imported on A, copied by a managed Copy to X on a tmpfs (no
 /// stable file IDs), X hard-linked or renamed to Z, and Z copied by a second
 /// managed Copy into the Calibration location. The hops cannot be proven by
 /// identity, but the bytes are digest-identical to those the import chose A
 /// for, and that record is the proof. The copy is adopted on A, and after A's
-/// model changes B still holds no master. Needs a volume UUID for the tmpfs,
-/// so it runs with `--features test-volume-uuid`.
+/// model changes B still holds no master. The folder X and Z live in reads as a
+/// volume without stable file IDs, as a tmpfs does.
 #[tokio::test]
 async fn a_managed_copy_through_a_link_or_rename_on_tmpfs_is_adopted_on_a() {
-    name_the_tmpfs_volume();
     for link in [true, false] {
         let fixture = Fixture::new().await;
         let library = Arc::clone(&fixture.library);
         let (a, b, calibration, original) = Box::pin(imported_master_on_a(&fixture)).await;
-        let shm = tempfile::tempdir_in("/dev/shm").unwrap();
+        let shm = tempfile::tempdir().unwrap();
+        let _no_stable_ids = platevault_core::testing::volumes::on(
+            shm.path(),
+            VolumeSpec { file_ids_stable: false, ..VolumeSpec::ext4("fake-tmpfs") },
+        );
         managed_copy(&fixture, &original, shm.path(), "x.fits").await;
         let (x, z) = (shm.path().join("x.fits"), shm.path().join("z.fits"));
         if link {

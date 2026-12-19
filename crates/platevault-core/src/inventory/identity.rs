@@ -28,6 +28,9 @@
 //! NFS and AFP keep them, an SMB server must report them, and `WebDAV` never
 //! does. Every probe also reports whether the volume is local, removable or a
 //! network share (LIB-FR-01, LIB-FR-19).
+// Under `test-volumes` `OsVolumes` answers from the fake, so the real probe's
+// helpers have no non-test caller. Only a test build carries that feature.
+#![cfg_attr(feature = "test-volumes", allow(dead_code))]
 
 use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
@@ -118,11 +121,87 @@ pub struct HandleVolume {
     pub mount: String,
 }
 
-/// This host's volume probe, run afresh on every call.
+/// This host's volume probe, run afresh on every call. It always reads the
+/// operating system; [`OsVolumes`] is the entry production code names.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RealVolumes;
+
+/// The volume probe every production caller names. It is [`RealVolumes`],
+/// except under the `test-volumes` feature, where it answers from
+/// `testing::volumes::FakeVolumes`, so a test needs no `/dev/disk/by-uuid`
+/// and no disk-backed temporary folder. The feature is on no release edge.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OsVolumes;
 
 impl VolumeProbe for OsVolumes {
+    fn probe(&self, path: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
+        #[cfg(feature = "test-volumes")]
+        {
+            crate::testing::volumes::FakeVolumes.probe(path, meta)
+        }
+        #[cfg(not(feature = "test-volumes"))]
+        {
+            RealVolumes.probe(path, meta)
+        }
+    }
+
+    fn handle_volume(&self, path: &Path, meta: &Metadata) -> Option<HandleVolume> {
+        #[cfg(feature = "test-volumes")]
+        {
+            crate::testing::volumes::FakeVolumes.handle_volume(path, meta)
+        }
+        #[cfg(not(feature = "test-volumes"))]
+        {
+            RealVolumes.handle_volume(path, meta)
+        }
+    }
+
+    fn probe_keyed(
+        &self,
+        path: &Path,
+        meta: &Metadata,
+    ) -> Result<(Probed, Option<CacheKey>), LibraryError> {
+        #[cfg(feature = "test-volumes")]
+        {
+            crate::testing::volumes::FakeVolumes.probe_keyed(path, meta)
+        }
+        #[cfg(not(feature = "test-volumes"))]
+        {
+            RealVolumes.probe_keyed(path, meta)
+        }
+    }
+}
+
+/// The volume of the held file at `path`, whose metadata is `meta` and whose
+/// `fstatfs` names the file system `magic`: [`held_linux_volume`], except under
+/// `test-volumes`, where the fake answers as it does for a scan of `path` and
+/// ignores `magic`.
+///
+/// # Errors
+/// Why the volume is unqualified.
+#[cfg(target_os = "linux")]
+pub(super) fn held_volume(
+    path: &Path,
+    meta: &Metadata,
+    magic: u64,
+) -> Result<VolumeIdentity, String> {
+    #[cfg(feature = "test-volumes")]
+    {
+        let _ = magic;
+        crate::testing::volumes::FakeVolumes
+            .probe(path, meta)
+            .map(|probed| probed.volume)
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(feature = "test-volumes"))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = path;
+        held_linux_volume(meta.dev(), magic)
+    }
+}
+
+impl VolumeProbe for RealVolumes {
     fn probe(&self, path: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
         let probed = probe_volume(path, meta)?;
         probed.volume.validate().map_err(|error| scoped(error, path))?;
@@ -1140,15 +1219,9 @@ fn linux_key(seen: Option<MountSeen>, probed: &Probed, complete: bool) -> Option
     linux_handle(seen, probed.volume.stable_id.clone()?)
 }
 
-/// [`linux_uuid_of`] over the host's `/dev/disk/by-uuid`. With the
-/// `test-volume-uuid` feature, `PLATEVAULT_TEST_VOLUME_UUID` names the UUID of
-/// every volume instead, for a container that has no `/dev/disk/by-uuid`.
+/// [`linux_uuid_of`] over the host's `/dev/disk/by-uuid`.
 #[cfg(target_os = "linux")]
 fn host_uuid_of(device: u64) -> std::io::Result<Option<String>> {
-    #[cfg(feature = "test-volume-uuid")]
-    if let Ok(uuid) = std::env::var("PLATEVAULT_TEST_VOLUME_UUID") {
-        return Ok(Some(uuid.to_ascii_lowercase()));
-    }
     linux_uuid_of(Path::new(LINUX_BY_UUID), device)
 }
 
@@ -1909,7 +1982,7 @@ mod tests {
         assert_eq!(probed.kind, VolumeKind::Local);
         assert_eq!(
             probed.volume.stable_id,
-            OsVolumes.handle_volume(dir.path(), &meta).map(|handle| handle.id)
+            RealVolumes.handle_volume(dir.path(), &meta).map(|handle| handle.id)
         );
         let verbatim = fs::canonicalize(dir.path()).unwrap();
         assert_eq!(probe_volume(&verbatim, &meta).unwrap().volume, probed.volume);
@@ -2030,7 +2103,7 @@ mod tests {
         assert_eq!(probed.kind, VolumeKind::Network, "{probed:?}");
         assert_eq!(
             probed.volume.stable_id,
-            OsVolumes.handle_volume(&root, &meta).map(|handle| handle.id),
+            RealVolumes.handle_volume(&root, &meta).map(|handle| handle.id),
             "{probed:?}"
         );
     }
@@ -2114,7 +2187,7 @@ mod tests {
     #[test]
     fn share_addresses_are_refused_before_the_filesystem_is_touched() {
         for address in ["smb://nas/astro", "//nas/astro", "afp://nas/astro"] {
-            let refused = observe(Path::new(address), &OsVolumes).err().unwrap();
+            let refused = observe(Path::new(address), &RealVolumes).err().unwrap();
             assert_eq!(refused.code().as_str(), "invalid_input", "{address}");
             assert!(refused.to_string().contains("mounts no share"), "{address}: {refused}");
         }
@@ -2449,7 +2522,7 @@ mod tests {
         let other = fs::symlink_metadata("/proc/self").unwrap();
         let _ = linux_mount_seen(rustix::fs::CWD, root, &own);
         assert_eq!(linux_mount_seen(rustix::fs::CWD, root, &other), None);
-        assert_eq!(OsVolumes.handle_volume(root, &other), None);
+        assert_eq!(RealVolumes.handle_volume(root, &other), None);
     }
 
     /// The live key names the mount the lookup reads afterwards, and exists
@@ -2461,11 +2534,11 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
         let meta = fs::symlink_metadata(root).unwrap();
-        let handle = OsVolumes.handle_volume(root, &meta);
+        let handle = RealVolumes.handle_volume(root, &meta);
         if let Some(handle) = &handle {
             assert!(handle.mount.starts_with("mount unique "), "{handle:?}");
         }
-        if let Ok((_, Some(key))) = OsVolumes.probe_keyed(root, &meta) {
+        if let Ok((_, Some(key))) = RealVolumes.probe_keyed(root, &meta) {
             assert_eq!(handle.as_ref(), Some(&key.handle));
         }
     }
@@ -2479,15 +2552,93 @@ mod tests {
     /// afresh, keeping nothing.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_linux_handle_agrees_with_the_probe_on_this_hosts_temp_folder() {
+    #[ignore = "real volume probe: platform-tests and release-candidate"]
+    fn real_volume_linux_handle_agrees_with_the_probe_on_the_temp_folder() {
         handle_agrees_with_probe(None);
+    }
+
+    /// The real probe of this host's temp folder, on any OS: it qualifies the
+    /// volume (and the identity passes `validate`) or refuses with
+    /// `IdentityConflict`, and never panics.
+    #[test]
+    #[ignore = "real volume probe: platform-tests and release-candidate"]
+    fn real_volume_probe_qualifies_or_refuses_the_temp_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let meta = fs::symlink_metadata(folder.path()).unwrap();
+        match RealVolumes.probe(folder.path(), &meta) {
+            Ok(probed) => probed.volume.validate().expect("a qualified volume validates"),
+            Err(refused) => {
+                assert!(format!("{refused:?}").contains("IdentityConflict"), "{refused:?}");
+            }
+        }
+    }
+
+    /// `/proc/self/mountinfo` has an entry for the temp folder's device and
+    /// the probe's file system type is that entry's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "real volume probe: platform-tests and release-candidate"]
+    fn real_volume_linux_mountinfo_describes_the_temp_folder_device() {
+        use std::os::unix::fs::MetadataExt;
+        let folder = tempfile::tempdir().unwrap();
+        let meta = fs::symlink_metadata(folder.path()).unwrap();
+        let wanted = linux_device_name(meta.dev());
+        let mountinfo = fs::read_to_string("/proc/self/mountinfo").unwrap();
+        let entry = mountinfo
+            .lines()
+            .find_map(|line| mount_entry(line, &wanted))
+            .unwrap_or_else(|| panic!("no mountinfo entry for device {wanted}"));
+        assert_ne!(entry.filesystem, "");
+        if let Ok(probed) = RealVolumes.probe(folder.path(), &meta) {
+            if probed.kind != VolumeKind::Network {
+                assert_eq!(probed.volume.filesystem, entry.filesystem);
+            }
+        }
+    }
+
+    /// The probe's volume id is the `/dev/disk/by-uuid` link of the temp
+    /// folder's device, or none when this host has no such link (tmpfs,
+    /// overlay, a missing by-uuid directory in a container).
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "real volume probe: platform-tests and release-candidate"]
+    fn real_volume_linux_volume_id_is_the_by_uuid_link_of_the_temp_device() {
+        use std::os::unix::fs::MetadataExt;
+        let folder = tempfile::tempdir().unwrap();
+        let meta = fs::symlink_metadata(folder.path()).unwrap();
+        let Ok(probed) = RealVolumes.probe(folder.path(), &meta) else {
+            return;
+        };
+        if probed.kind == VolumeKind::Network {
+            return;
+        }
+        let by_uuid = linux_uuid_of(Path::new(LINUX_BY_UUID), meta.dev()).ok().flatten();
+        assert_eq!(probed.volume.stable_id, by_uuid);
+    }
+
+    /// The probe's kind is the one `/sys` gives the temp folder's device.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "real volume probe: platform-tests and release-candidate"]
+    fn real_volume_linux_kind_is_the_sysfs_kind_of_the_temp_device() {
+        use std::os::unix::fs::MetadataExt;
+        let folder = tempfile::tempdir().unwrap();
+        let meta = fs::symlink_metadata(folder.path()).unwrap();
+        let Ok(probed) = RealVolumes.probe(folder.path(), &meta) else {
+            return;
+        };
+        if probed.kind != VolumeKind::Network {
+            let (kind, _) = linux_block_kind(Path::new("/sys"), &linux_device_name(meta.dev()));
+            assert_eq!(probed.kind, kind);
+        }
     }
 
     /// Review 5 of astro-plan-ocyuc.8: with `statx` failing `ENOSYS` (the
     /// `STATX_ENOSYS` seam), a local UUID is still probed but has no handle.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_linux_handle_agrees_with_the_probe_when_statx_is_missing() {
+    #[ignore = "real volume probe: platform-tests and release-candidate"]
+    fn real_volume_linux_handle_agrees_with_the_probe_when_statx_is_missing() {
         STATX_ENOSYS.with(|missing| missing.set(true));
         handle_agrees_with_probe(Some(false));
     }
@@ -2504,8 +2655,8 @@ mod tests {
         if let Some(unique) = unique {
             assert_eq!(seen_unique, unique, "the statx seam took effect");
         }
-        let handle = OsVolumes.handle_volume(path, &meta).map(|handle| handle.id);
-        match OsVolumes.probe(path, &meta) {
+        let handle = RealVolumes.handle_volume(path, &meta).map(|handle| handle.id);
+        match RealVolumes.probe(path, &meta) {
             Ok(probed) if probed.kind == VolumeKind::Network => {
                 assert_eq!(handle, None, "a share has no native id: {probed:?}");
             }
@@ -2514,7 +2665,7 @@ mod tests {
             }
             Ok(probed) => {
                 assert_eq!(handle, None, "no unique mount id, no handle: {probed:?}");
-                let cache = VolumeCache::default();
+                let cache = VolumeCache::over(RealVolumes);
                 let uncached = cache.probe(path, &meta).unwrap();
                 assert_eq!(
                     (&uncached.volume, uncached.kind),
@@ -2524,7 +2675,7 @@ mod tests {
                 assert_eq!(cache.roots.lock().unwrap().len(), 0, "and keeps nothing");
             }
             Err(refused) => {
-                let cached = VolumeCache::default().probe(path, &meta);
+                let cached = VolumeCache::over(RealVolumes).probe(path, &meta);
                 assert!(cached.is_err(), "the cache refuses what the probe refuses: {refused}");
             }
         }

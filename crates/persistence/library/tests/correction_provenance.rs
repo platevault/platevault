@@ -51,6 +51,10 @@ async fn a_version_38_catalog_takes_the_provenance_columns() {
          decision_revision INTEGER NOT NULL, observation_basis TEXT NOT NULL, \
          created_at TEXT NOT NULL) STRICT; \
          CREATE INDEX corrections_asset ON corrections (asset_id, field, id); \
+         CREATE TABLE night_plans (night TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, \
+         updated_at TEXT NOT NULL) STRICT; \
+         CREATE TABLE night_plan_targets (night TEXT NOT NULL, target_id TEXT NOT NULL, \
+         position INTEGER NOT NULL, PRIMARY KEY (night, target_id)) STRICT; \
          INSERT INTO corrections (correction_id, asset_id, field, value, decision_revision, \
          observation_basis, created_at) VALUES ('c', 'a', 'filter', '\"L\"', 1, '{}', 'x'); \
          ALTER TABLE import_operations DROP COLUMN started_margins; \
@@ -98,7 +102,7 @@ async fn a_version_37_catalog_upgrades_through_38_to_39() {
     .await
     .unwrap();
     conn.close().await.unwrap();
-    assert_eq!(SCHEMA_VERSION, 41, "this chain ends at 41");
+    assert_eq!(SCHEMA_VERSION, 42, "this chain ends at 42");
 
     Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
 

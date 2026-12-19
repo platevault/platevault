@@ -426,3 +426,16 @@ pub async fn import_list(
 pub async fn import_dismiss(library: State<'_, Arc<Library>>, id: Uuid) -> Reply<()> {
     library.import_dismiss(id).await.map_err(fail(Some(id)))
 }
+
+/// Give up an interrupted import whose source never returns: it settles,
+/// its items without an outcome end Interrupted, and its library sessions are
+/// released. Retry resumes it instead.
+///
+/// # Errors
+/// `NotFound` for an unknown import; `InvalidInput` unless the import is
+/// interrupted, or while another call runs it.
+#[tauri::command]
+#[specta::specta]
+pub async fn import_abandon(library: State<'_, Arc<Library>>, id: Uuid) -> Reply<()> {
+    library.import_abandon(id).await.map_err(fail(Some(id)))
+}

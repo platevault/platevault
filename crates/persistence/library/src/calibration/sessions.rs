@@ -1118,6 +1118,44 @@ impl Catalog {
         Ok(())
     }
 
+    /// Name the camera of a master whose records chose different cameras
+    /// (CAL-FR-05, astro_plan-m3ikd): `camera` is appended as a decision of the
+    /// master's digest, so `camera_for` is `Chosen(camera)` again, and the
+    /// sessions waiting for calibration are matched again. No record is edited.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown master; `MasterRefused` with
+    /// `NoCameraConflict` for a master whose records do not conflict, and with
+    /// `CameraOutsideConflict` for a camera they did not choose.
+    pub async fn resolve_master_camera(&self, master_id: Uuid, camera: Uuid) -> Result<()> {
+        write_txn!(self, |conn| {
+            super::adoption::camera::resolve(conn, master_id, camera).await?;
+            calibration_arrived(conn).await?;
+        });
+        Ok(())
+    }
+
+    /// [`Self::resolve_master_camera`], then match the sessions waiting, which
+    /// may now take the master. The decision has committed whatever the
+    /// matching does.
+    ///
+    /// # Errors
+    /// As [`Self::resolve_master_camera`].
+    pub async fn resolve_master_camera_and_match<R, P>(
+        &self,
+        master_id: Uuid,
+        camera: Uuid,
+        rules: &R,
+        probe: P,
+    ) -> Result<((), Result<Vec<Uuid>>)>
+    where
+        R: CalibrationRules + ?Sized,
+        P: SourceProbe,
+    {
+        self.resolve_master_camera(master_id, camera).await?;
+        Ok(((), self.match_pending_calibration(rules, probe).await))
+    }
+
     /// [`Self::hide_master`], then match the sessions it released against the
     /// remaining inputs. The Hide has committed whatever the matching does: a
     /// matching failure comes back beside it and leaves the sessions pending.
@@ -2188,7 +2226,7 @@ async fn session_inputs<R: CalibrationRules + ?Sized>(
     checked: &MasterChecks,
 ) -> Result<Vec<SessionInput>> {
     let mut inputs = Vec::new();
-    for listed in inventory::list_inputs(conn, rules, checked).await? {
+    for listed in Box::pin(inventory::list_inputs(conn, rules, checked)).await? {
         let summary = &listed.summary;
         let missing_master = summary.form == InputForm::Master
             && summary.state.availability == Availability::Missing;

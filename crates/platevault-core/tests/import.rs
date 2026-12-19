@@ -9602,7 +9602,6 @@ async fn redteam_control_a_scan_without_a_hold_matches_new_sessions() {
 /// An Interrupted job whose source never returns holds its receiver for
 /// good: it can't be dismissed, and nothing else releases the hold.
 #[tokio::test]
-#[ignore = "F2, follow-up astro_plan-tb94w: Dismiss refuses an interrupted import (owner's rule 2026-11-02); release needs an explicit abandon operation"]
 async fn redteam_an_interrupted_job_whose_source_is_gone_can_release_its_holds() {
     let fixture = Fixture::new().await;
     let library = &fixture.library;
@@ -9613,7 +9612,19 @@ async fn redteam_an_interrupted_job_whose_source_is_gone_can_release_its_holds()
     let again = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
     assert_eq!(again.state, ImportState::Interrupted, "premise: Retry can't finish it");
     let dismissed = library.import_dismiss(started.id).await;
-    assert!(dismissed.is_ok(), "the user can give the job up: {dismissed:?}");
+    assert!(dismissed.is_err(), "Dismiss still refuses an interrupted import");
+    let blocked = {
+        let (_, calibration) = session_flat(&fixture).await;
+        let at = [(session_id, calibration.generation)];
+        library.catalog().decline_calibration(&at, InputKind::Dark).await
+    };
+    assert!(blocked.is_err(), "premise: the interrupted job still holds the session");
+    let abandoned = library.import_abandon(started.id).await;
+    assert!(abandoned.is_ok(), "the user can give the job up: {abandoned:?}");
+    let settled = library.import_operation(started.id).await.unwrap();
+    assert_eq!(settled.state, ImportState::Settled, "abandon settles the job");
+    let again = library.import_abandon(started.id).await;
+    assert!(again.is_err(), "a settled import can't be abandoned: {again:?}");
     let (_, calibration) = session_flat(&fixture).await;
     let at = [(session_id, calibration.generation)];
     let declined = library.catalog().decline_calibration(&at, InputKind::Dark).await;
@@ -10110,6 +10121,168 @@ async fn assert_not_offered(fixture: &Fixture, light: Uuid, master_id: Uuid) {
         ),
         "{offers:?}"
     );
+}
+
+/// Whether Reassign offers `light` a dark of `master_id`.
+#[cfg(unix)]
+async fn is_offered(fixture: &Fixture, light: Uuid, master_id: Uuid) -> bool {
+    let offers = fixture.library.calibration_candidates(light, InputKind::Dark).await.unwrap();
+    offers.iter().any(
+        |offer| matches!(offer.target.input, InputRef::Master { master_id: id, .. } if id == master_id),
+    )
+}
+
+/// The cameras the listing names for the conflict of `master_id`, by id.
+#[cfg(unix)]
+async fn listed_conflict(fixture: &Fixture, master_id: Uuid) -> BTreeSet<Uuid> {
+    let inputs = fixture.library.calibration_inputs(&InputQuery::default()).await.unwrap();
+    let row = inputs
+        .iter()
+        .find(|input| matches!(input.input, CandidateRef::Master { master_id: id, .. } if id == master_id))
+        .expect("the master is listed");
+    assert!(row.camera_conflict.iter().all(|choice| !choice.name.is_empty()), "{row:?}");
+    row.camera_conflict.iter().map(|choice| choice.camera_id).collect()
+}
+
+/// A third import item of the bytes `sha256` that chose `camera`: a record
+/// made after a decision, beside the two `second_choice` leaves.
+#[cfg(unix)]
+async fn later_choice(fixture: &Fixture, sha256: &str, camera: Uuid) {
+    use sqlx::Connection;
+    let mut conn = raw_catalog(fixture).await;
+    let added = sqlx::query(
+        "INSERT INTO import_items (op_id, seq, source_path, sha256, classification, \
+         user_type, destination_location_id, destination_path, phase, reason, detail, \
+         storage_op_id, storage_seq) \
+         SELECT op_id, seq + 2000, CAST(source_path || x'2e63' AS BLOB), sha256, \
+         classification, user_type, \
+         destination_location_id, destination_path, phase, reason, \
+         json_set(detail, '$.camera.chosen', ?1), storage_op_id, storage_seq \
+         FROM import_items WHERE sha256 = ?2 AND seq < 1000",
+    )
+    .bind(camera.to_string())
+    .bind(sha256)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(added.rows_affected(), 1, "one first import item of these bytes");
+    conn.close().await.unwrap();
+}
+
+/// The user names one of the cameras of a conflict: the decision is a new
+/// row, the listing stops showing the conflict and the master is offered to
+/// the light of that camera. The wrong camera, an unknown master and a
+/// master with no conflict are refused with typed reasons, and no row is
+/// edited.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn naming_a_camera_resolves_the_conflict() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b, master_id) = Box::pin(adopted_master_in_conflict(&fixture, false, false)).await;
+    retire_model(&library, &a).await;
+    light(
+        &fixture.captures.join("lights/light_1.fits"),
+        Some("NGC7000"),
+        "Ha",
+        "2026-10-14T22:00:00",
+    );
+    scan_support::scan_to_end(&library, fixture.captures_id).await;
+    let light = light_sessions(&fixture).await.remove(0).id;
+    assert_eq!(listed_conflict(&fixture, master_id).await, BTreeSet::from([a.id, b.id]));
+    assert!(!is_offered(&fixture, light, master_id).await, "a conflicted master is left out");
+
+    let outside = library.resolve_master_camera(master_id, Uuid::new_v4()).await.unwrap_err();
+    let LibraryError::MasterRefused { refusal, .. } = unscoped(&outside) else {
+        panic!("{outside:?}");
+    };
+    assert_eq!(refusal.reason, MasterRefusalReason::CameraOutsideConflict);
+    let unknown = library.resolve_master_camera(Uuid::new_v4(), b.id).await.unwrap_err();
+    assert!(matches!(unscoped(&unknown), LibraryError::NotFound(_)), "{unknown:?}");
+    assert_eq!(decisions(&fixture).await, 0, "a refusal records nothing");
+    assert!(!is_offered(&fixture, light, master_id).await);
+
+    library.resolve_master_camera(master_id, b.id).await.unwrap();
+    assert_eq!(decisions(&fixture).await, 1);
+    assert!(listed_conflict(&fixture, master_id).await.is_empty());
+    assert!(is_offered(&fixture, light, master_id).await, "the master is matchable again");
+    assert_eq!(stored_camera(&fixture, master_id).await, Some(a.id), "no record was edited");
+
+    let again = library.resolve_master_camera(master_id, b.id).await.unwrap_err();
+    let LibraryError::MasterRefused { refusal, .. } = unscoped(&again) else {
+        panic!("{again:?}");
+    };
+    assert_eq!(refusal.reason, MasterRefusalReason::NoCameraConflict);
+    assert_eq!(decisions(&fixture).await, 1);
+
+    let mut conn = raw_catalog(&fixture).await;
+    let edited = sqlx::query("UPDATE master_camera_decisions SET camera_id = camera_id")
+        .execute(&mut conn)
+        .await;
+    assert!(edited.is_err(), "decisions are append-only");
+    let removed = sqlx::query("DELETE FROM master_camera_decisions").execute(&mut conn).await;
+    assert!(removed.is_err(), "decisions are append-only");
+}
+
+/// A record made after the decision that chooses another camera is a new
+/// disagreement: the conflict shows again, the master is left out again, and
+/// a second decision, appended beside the first, lifts it.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
+#[tokio::test]
+async fn a_record_after_the_decision_conflicts_again() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b, master_id) = Box::pin(adopted_master_in_conflict(&fixture, false, false)).await;
+    retire_model(&library, &a).await;
+    light(
+        &fixture.captures.join("lights/light_1.fits"),
+        Some("NGC7000"),
+        "Ha",
+        "2026-10-14T22:00:00",
+    );
+    scan_support::scan_to_end(&library, fixture.captures_id).await;
+    let light = light_sessions(&fixture).await.remove(0).id;
+    let sha = stored_digest(&fixture, master_id).await;
+    library.resolve_master_camera(master_id, b.id).await.unwrap();
+    assert!(is_offered(&fixture, light, master_id).await);
+
+    later_choice(&fixture, &sha, a.id).await;
+    assert_eq!(listed_conflict(&fixture, master_id).await, BTreeSet::from([a.id, b.id]));
+    assert!(!is_offered(&fixture, light, master_id).await, "left out again");
+
+    library.resolve_master_camera(master_id, b.id).await.unwrap();
+    assert_eq!(decisions(&fixture).await, 2, "the first decision stays");
+    assert!(listed_conflict(&fixture, master_id).await.is_empty());
+    assert!(is_offered(&fixture, light, master_id).await);
+}
+
+/// How many decisions the catalog holds.
+#[cfg(unix)]
+async fn decisions(fixture: &Fixture) -> i64 {
+    use sqlx::Connection;
+    let mut conn = raw_catalog(fixture).await;
+    let count = sqlx::query_scalar("SELECT COUNT(*) FROM master_camera_decisions")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    count
+}
+
+/// The digest of the bytes of `master_id`.
+#[cfg(unix)]
+async fn stored_digest(fixture: &Fixture, master_id: Uuid) -> String {
+    use sqlx::Connection;
+    let mut conn = raw_catalog(fixture).await;
+    let sha = sqlx::query_scalar("SELECT content_sha256 FROM adopted_masters WHERE id = ?1")
+        .bind(master_id.to_string())
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    sha
 }
 
 /// Who chose a camera for the imported bytes.

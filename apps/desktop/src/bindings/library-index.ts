@@ -1578,6 +1578,17 @@ export const commands = {
 	 */
 	calibrationRestoreMaster: (masterId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("calibration_restore_master", { masterId })),
 	/**
+	 *  Name the camera of a master whose records chose different cameras
+	 *  (CAL-FR-05): the choice is recorded as a new decision, never by editing a
+	 *  record, and the master is matchable again.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master; `InvalidInput` with a master refusal
+	 *  (`no_camera_conflict`, `camera_outside_conflict`) for a master whose
+	 *  records do not conflict or a camera they did not choose.
+	 */
+	calibrationResolveMasterCamera: (masterId: string, cameraId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("calibration_resolve_master_camera", { masterId, cameraId })),
+	/**
 	 *  Add an adopted master as a dated version of a library master (CAL-FR-14,
 	 *  CAL-AC-16). No pin moves. Returns the record's versions in capture order.
 	 * 
@@ -1933,6 +1944,16 @@ export const commands = {
 	 *  or interrupted import and one that settled cleanly.
 	 */
 	importDismiss: (id: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("import_dismiss", { id })),
+	/**
+	 *  Give up an interrupted import whose source never returns: it settles,
+	 *  its items without an outcome end Interrupted, and its library sessions are
+	 *  released. Retry resumes it instead.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown import; `InvalidInput` unless the import is
+	 *  interrupted, or while another call runs it.
+	 */
+	importAbandon: (id: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("import_abandon", { id })),
 	/**
 	 *  Merge the sessions holding `seqs` (an item of each) into one before the
 	 *  import starts; only sessions that differ in framing alone merge.
@@ -2316,32 +2337,30 @@ export const commands = {
 	 */
 	planningComputeWindows: (query: WindowQuery_Deserialize) => typedError<WindowSet_Serialize, ErrorResponse>(__TAURI_INVOKE("planning_compute_windows", { query })),
 	/**
-	 *  A night's plan (D-W151): its Targets in schedule order and its revision,
-	 *  which the next write expects. A night with no plan reads empty at
-	 *  revision 0. `night` is the site-local evening date, `YYYY-MM-DD`.
+	 *  The plan (D-W151): its Targets in schedule order and its revision, which
+	 *  the next write expects. An unwritten plan reads empty at revision 0.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` naming `night` when it is not a date.
+	 *  `PersistenceFailure` when the catalog cannot be read.
 	 */
-	planningPlan: (night: string) => typedError<PlanRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("planning_plan", { night })),
+	planningPlan: () => typedError<PlanRecord, ErrorResponse>(__TAURI_INVOKE("planning_plan")),
 	/**
-	 *  Add a saved Target to a night's plan (Add to plan) or remove it (Remove
-	 *  from plan) at the plan's revision. The Target record and its decision
-	 *  revision stay unchanged, and no reminder is enabled.
+	 *  Add a saved Target to the plan (Add to plan) or remove it (Remove from
+	 *  plan) at the plan's revision. The Target record and its decision revision
+	 *  stay unchanged, and no reminder is enabled.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` naming `night` when it is not a date; `NotFound` for an
-	 *  unknown Target; `Conflict` naming the night's plan for a stale revision.
+	 *  `NotFound` for an unknown Target; `Conflict` naming the plan for a stale
+	 *  revision.
 	 */
-	planningSetPlanned: (targetId: string, night: string, planned: boolean, expectedRevision: number) => typedError<PlanRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("planning_set_planned", { targetId, night, planned, expectedRevision })),
+	planningSetPlanned: (targetId: string, planned: boolean, expectedRevision: number) => typedError<PlanRecord, ErrorResponse>(__TAURI_INVOKE("planning_set_planned", { targetId, planned, expectedRevision })),
 	/**
-	 *  Clear a night's plan at its revision; the plan keeps its moved revision.
+	 *  Clear the plan at its revision; the plan keeps its moved revision.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` naming `night` when it is not a date; `Conflict` naming
-	 *  the night's plan for a stale revision.
+	 *  `Conflict` naming the plan for a stale revision.
 	 */
-	planningDeletePlan: (night: string, expectedRevision: number) => typedError<PlanRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("planning_delete_plan", { night, expectedRevision })),
+	planningDeletePlan: (expectedRevision: number) => typedError<PlanRecord, ErrorResponse>(__TAURI_INVOKE("planning_delete_plan", { expectedRevision })),
 	/**
 	 *  Review reminder activation against the default site. Writes nothing.
 	 * 
@@ -4570,6 +4589,12 @@ export type CalibrationInputSummary_Deserialize = {
 	ageDays: number | null,
 	/**  Whether this dark/bias master or candidate exceeds the configured CAL-FR-15 threshold. */
 	old: boolean,
+	/**
+	 *  The cameras the records of an adopted master's bytes chose when they
+	 *  disagree, by name (`camera_for` is Conflict); empty otherwise. The user
+	 *  names one with `calibration_resolve_master_camera`.
+	 */
+	cameraConflict: CameraChoice[],
 };
 
 /**  One listed input: a raw set, an adopted master or a detected candidate. */
@@ -4596,6 +4621,12 @@ export type CalibrationInputSummary_Serialize = {
 	ageDays: number | null,
 	/**  Whether this dark/bias master or candidate exceeds the configured CAL-FR-15 threshold. */
 	old: boolean,
+	/**
+	 *  The cameras the records of an adopted master's bytes chose when they
+	 *  disagree, by name (`camera_for` is Conflict); empty otherwise. The user
+	 *  names one with `calibration_resolve_master_camera`.
+	 */
+	cameraConflict: CameraChoice[],
 };
 
 /**
@@ -4674,6 +4705,13 @@ export type Camera = {
 	sensorWidthPx?: number | null,
 	sensorHeightPx?: number | null,
 	revision: number,
+};
+
+/**  A camera the user can name for a master whose records chose several. */
+export type CameraChoice = {
+	cameraId: string,
+	/**  The camera's alias, else its model. */
+	name: string,
 };
 
 /**  Editable fields for one camera create or update. */
@@ -8453,7 +8491,11 @@ export type MasterRefusalReason =
  */
 "project_closed" | 
 /**  As `ProjectClosed`, for an Archived Project. */
-"project_archived";
+"project_archived" | 
+/**  Resolve of a master whose camera records do not conflict. */
+"no_camera_conflict" | 
+/**  Resolve with a camera the records of the master did not choose. */
+"camera_outside_conflict";
 
 /**  Why an offered input is not pinned automatically. */
 export type MatchCaution = 
@@ -9713,37 +9755,13 @@ export type PlanNight_Serialize = {
 };
 
 /**
- *  A night's plan (D-W151, PLAN-TGT-FR-18): the Targets Add to plan put on
- *  that site-local evening date, in schedule order, under the plan's own
- *  revision. A night with no stored plan reads empty at revision 0, and a
+ *  The plan (D-W151, PLAN-TGT-FR-18): the Targets Add to plan put on it, in
+ *  schedule order, under the plan's own revision. A Target is planned or not,
+ *  whatever the night. An unwritten plan reads empty at revision 0, and a
  *  plan keeps its revision after its last Target leaves. Writing it never
  *  changes a Target record.
  */
-export type PlanRecord = PlanRecord_Serialize | PlanRecord_Deserialize;
-
-/**
- *  A night's plan (D-W151, PLAN-TGT-FR-18): the Targets Add to plan put on
- *  that site-local evening date, in schedule order, under the plan's own
- *  revision. A night with no stored plan reads empty at revision 0, and a
- *  plan keeps its revision after its last Target leaves. Writing it never
- *  changes a Target record.
- */
-export type PlanRecord_Deserialize = {
-	night: string,
-	targets: string[],
-	revision: number,
-	updatedAt: string | null,
-};
-
-/**
- *  A night's plan (D-W151, PLAN-TGT-FR-18): the Targets Add to plan put on
- *  that site-local evening date, in schedule order, under the plan's own
- *  revision. A night with no stored plan reads empty at revision 0, and a
- *  plan keeps its revision after its last Target leaves. Writing it never
- *  changes a Target record.
- */
-export type PlanRecord_Serialize = {
-	night: string,
+export type PlanRecord = {
 	targets: string[],
 	revision: number,
 	updatedAt: string | null,

@@ -166,6 +166,25 @@ impl Library {
         Ok(())
     }
 
+    /// Name the camera of a master whose records chose different cameras
+    /// (CAL-FR-05) and match the sessions waiting, which may take it. A
+    /// matching failure leaves them pending.
+    ///
+    /// # Errors
+    /// See [`persistence_library::Catalog::resolve_master_camera`].
+    pub async fn resolve_master_camera(
+        &self,
+        master_id: Uuid,
+        camera: Uuid,
+    ) -> Result<(), LibraryError> {
+        let ((), matched) = self
+            .catalog()
+            .resolve_master_camera_and_match(master_id, camera, &Rules, InventoryProbe::default())
+            .await?;
+        log_matching(matched);
+        Ok(())
+    }
+
     /// Add an adopted master as a dated version of a library master
     /// (CAL-FR-14, CAL-AC-16). No pin moves: each version was already
     /// matched on its own. Returns the record's versions in capture order.

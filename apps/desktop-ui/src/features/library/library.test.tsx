@@ -1674,6 +1674,30 @@ describe("Home", () => {
     expect(within(section).getAllByRole("button", { name: m.verb_dismiss() })).toHaveLength(4)
   })
 
+  it("abandons an interrupted import from its row menu after a confirm, and offers no Abandon on a failed one", async () => {
+    let imports = [importEntry("STOP", "interrupted", { imported: 1, pending: 3 }), importEntry("FAIL", "failed", { failed: 2 })]
+    const abandoned: unknown[] = []
+    mockHost((command, args) => {
+      if (command === "import_list") return imports
+      if (command === "import_abandon") {
+        abandoned.push((args as { id: string }).id)
+        imports = imports.map((entry) => (entry.id === "STOP" ? { ...entry, state: "failed" } : entry))
+        return null
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/")
+    const section = await screen.findByRole("table", { name: m.home_ingestions() })
+    const row = (await within(section).findByText("/Volumes/STOP")).closest("tr") as HTMLElement
+    await user.click(within(row).getAllByRole("button").at(-1) as HTMLElement)
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.verb_abandon()}`) }))
+    const dialog = await screen.findByRole("alertdialog", { name: m.import_abandon_title() })
+    expect(abandoned).toEqual([])
+    await user.click(within(dialog).getByRole("button", { name: m.verb_abandon() }))
+    await waitFor(() => expect(abandoned).toEqual(["STOP"]))
+    await waitFor(() => expect(within(section).queryByRole("button", { name: m.verb_retry() })).toBeNull())
+  })
+
   it("shows each location's free space with the low-space flag, and unknown, never zero, while offline", async () => {
     mockHost((command) => {
       if (command === "library_list_locations")

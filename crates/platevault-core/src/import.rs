@@ -1139,6 +1139,7 @@ impl Library {
     /// for a Retry, never settled clean; the error the run returns already
     /// says why.
     async fn fail_import(&self, id: Uuid, error: &LibraryError) {
+        let why = format!("stopped on an error: {error}");
         let Ok(record) = self.catalog().import_record(id).await else {
             let _ = self.catalog().set_import_state(id, ImportState::Interrupted).await;
             return;
@@ -1160,6 +1161,40 @@ impl Library {
             let _ = self.catalog().set_import_state(id, ImportState::Interrupted).await;
             return;
         }
+        let _ = self.settle_unfinished(id, &record, &why).await;
+    }
+
+    /// Give up an interrupted import whose source or destination never
+    /// returns: each approved item without an outcome ends `Interrupted` (as
+    /// after an error), the import settles and its library sessions are
+    /// released. It then reads as a failed or partial import, which Dismiss
+    /// can clear. Retry stays the way to resume it; this is the way out.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown import; `InvalidInput` unless the import is
+    /// interrupted, or while another call runs it; `PersistenceFailure` when
+    /// the catalog cannot record it (the import then stays interrupted).
+    pub async fn import_abandon(&self, id: Uuid) -> Result<(), LibraryError> {
+        let _runner = Runner::claim(id)?;
+        let record = self.catalog().import_record(id).await?;
+        if record.state != ImportState::Interrupted {
+            return Err(LibraryError::InvalidInput(
+                "only an interrupted import can be abandoned".into(),
+            ));
+        }
+        self.settle_unfinished(id, &record, "was abandoned").await?;
+        self.after_release(id).await;
+        Ok(())
+    }
+
+    /// Record the typed reason `Interrupted` on every item without an outcome
+    /// and settle the import. `why` completes "the import ...".
+    async fn settle_unfinished(
+        &self,
+        id: Uuid,
+        record: &ImportRecord,
+        why: &str,
+    ) -> Result<(), LibraryError> {
         let open: Vec<ImportItemRecord> = record
             .items
             .iter()
@@ -1174,7 +1209,7 @@ impl Library {
                         } else {
                             ImportItemPhase::Failed
                         };
-                        format!("the import stopped on an error: {error}")
+                        format!("the import {why}")
                     }
                     phase @ (ImportItemPhase::Copied
                     | ImportItemPhase::Moved
@@ -1183,8 +1218,7 @@ impl Library {
                     {
                         next.item.phase = ImportItemPhase::Uncertain;
                         format!(
-                            "the copy landed ({phase:?}), but the import stopped on an error \
-                             before indexing it: {error}"
+                            "the copy landed ({phase:?}), but the import {why} before indexing it"
                         )
                     }
                     _ => return None,
@@ -1193,11 +1227,13 @@ impl Library {
                 Some(next)
             })
             .collect();
-        if !open.is_empty() && self.catalog().record_import_progress(id, &open).await.is_err() {
-            let _ = self.catalog().set_import_state(id, ImportState::Interrupted).await;
-            return;
+        if !open.is_empty() {
+            if let Err(error) = self.catalog().record_import_progress(id, &open).await {
+                let _ = self.catalog().set_import_state(id, ImportState::Interrupted).await;
+                return Err(error);
+            }
         }
-        let _ = self.catalog().set_import_state(id, ImportState::Settled).await;
+        self.catalog().set_import_state(id, ImportState::Settled).await.map(|_| ())
     }
 
     async fn drive_import(
@@ -1490,7 +1526,7 @@ impl Library {
             None => Some("a preview has not run"),
             Some(ImportListState::Running) => Some("a running import can't be dismissed"),
             Some(ImportListState::Interrupted) => {
-                Some("an interrupted import waits for Retry and can't be dismissed")
+                Some("an interrupted import waits for Retry or Abandon and can't be dismissed")
             }
             Some(ImportListState::Settled) => {
                 Some("a cleanly settled import has nothing to dismiss")
