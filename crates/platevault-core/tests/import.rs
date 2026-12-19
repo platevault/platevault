@@ -7457,3 +7457,38 @@ async fn retry_applies_an_accept_of_a_raw_set_indexed_on_an_earlier_pass() {
     );
     assert_eq!(unapplied(&fixture, done.id, "ha_001.fits").await, []);
 }
+
+/// Red team r13 F1: a flat joins the accepted library raw set between the
+/// Accept and Start. Start is a Conflict: the set moved since review.
+#[tokio::test]
+async fn start_conflicts_when_an_accepted_raw_set_gained_a_flat_after_review() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+    index_captures(&fixture).await;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let shown = suggested_flat(&preview.sessions[0]);
+    let f1 = shown.input_id.expect("premise: a library raw set");
+    let accept = Some(ImportCalibrationChoice::Accept);
+    let accepted = library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            seq,
+            InputKind::Flat,
+            accept,
+            Some(&shown),
+        )
+        .await
+        .unwrap();
+    flat(&fixture.captures.join("flats/F1_002.fits"), "Ha", "2026-04-09T21:00:05");
+    index_captures(&fixture).await;
+    assert_eq!(library.catalog().session(f1).await.unwrap().assets.len(), 2, "premise");
+
+    let started = library.start_import(accepted.id, accepted.revision, ImportMode::Copy).await;
+    let started = started.map(|view| view.state);
+    assert!(matches!(started, Err(LibraryError::Conflict { .. })), "{started:?}");
+    assert!(light_sessions(&fixture).await.is_empty(), "nothing was imported");
+}

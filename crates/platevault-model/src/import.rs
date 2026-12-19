@@ -387,6 +387,11 @@ pub struct ImportCalibrationInput {
     #[cfg_attr(feature = "wire", specta(type = Option<String>), schemars(with = "Option<String>"))]
     #[serde(default, with = "crate::iso_date::option")]
     pub captured: Option<Date>,
+    /// The library input's revision the review showed (a raw set's
+    /// grouping revision); `None` for a raw set of this import. Start is a
+    /// `Conflict` once the input moved on, and execution confirms only it.
+    #[serde(default)]
+    pub revision: Option<Revision>,
 }
 
 /// How one kind of a new light session reads in import review (LIB-FR-24).

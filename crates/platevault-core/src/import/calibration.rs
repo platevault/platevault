@@ -237,11 +237,13 @@ fn shown_input(target: &PinTarget, drafts: &HashMap<Uuid, Vec<u32>>) -> ImportCa
             input_id: None,
             items: items.clone(),
             captured: target.captured,
+            revision: None,
         },
         None => ImportCalibrationInput {
             input_id: Some(target.input.id()),
             items: Vec::new(),
             captured: target.captured,
+            revision: Some(target.input.revision()),
         },
     }
 }

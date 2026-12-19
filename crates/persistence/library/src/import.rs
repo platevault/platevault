@@ -805,23 +805,30 @@ async fn freeze_receivers(
             reached.push(session.clone());
         }
         // Each library raw set an Accept reviewed, as it is now: execution
-        // confirms it only while it holds these files.
+        // confirms it only while it holds these files. A raw set whose
+        // grouping moved since the review showed it makes Start a Conflict.
         for choice in &item.item.calibration_choice {
             let accepted = match (&choice.choice, &choice.reviewed) {
-                (ImportCalibrationChoice::Accept, Some(reviewed)) => reviewed.input_id,
+                (ImportCalibrationChoice::Accept, Some(reviewed)) => {
+                    reviewed.input_id.map(|set| (set, reviewed.revision))
+                }
                 _ => None,
             };
-            let Some(set) = accepted else { continue };
+            let Some((set, shown)) = accepted else { continue };
             let grouping: Option<i64> =
                 sqlx::query_scalar("SELECT grouping_revision FROM sessions WHERE id = ?1")
                     .bind(set.to_string())
                     .fetch_optional(&mut *conn)
                     .await?;
             let Some(grouping) = grouping else { continue };
+            let grouping = revision(grouping)?;
+            if shown != Some(grouping) {
+                return Err(conflict(id, record.revision));
+            }
             if reached.iter().all(|frozen| frozen.session_id != set) {
                 reached.push(FrozenSession {
                     session_id: set,
-                    generation: revision(grouping)?,
+                    generation: grouping,
                     members: live_members(conn, set).await?,
                 });
             }
