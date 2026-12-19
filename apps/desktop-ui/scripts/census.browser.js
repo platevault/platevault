@@ -60,8 +60,10 @@ window.__censusResult = (() => {
   // DataTable ownership is the data-datatable mark its table carries, so a minified build counts the same as dev.
   const dataTables = tables.filter((t) => t.hasAttribute("data-datatable"))
   const rawTables = tables.filter((t) => !dataTables.includes(t))
+  // A DataTable of fewer than two rows renders plain headers (nothing to sort), so its headers are outside the P4 sort rule.
+  const sortableTable = (table) => !table?.hasAttribute("data-datatable") || table.querySelectorAll(":scope > tbody > tr[data-row]").length > 1
   const headerCells = [...main.querySelectorAll("thead th")].filter((th) => visible(th) && th.innerText.trim())
-  const dataHeaders = headerCells.filter((th) => !th.hasAttribute("data-column-kind") || th.dataset.columnKind === "data")
+  const dataHeaders = headerCells.filter((th) => (!th.hasAttribute("data-column-kind") || th.dataset.columnKind === "data") && sortableTable(th.closest("table")))
   const sortable = dataHeaders.filter((th) => th.hasAttribute("aria-sort") || th.querySelector("button:not([role=checkbox])"))
 
   const titled = [...main.querySelectorAll("[title]")].filter((el) => visible(el) && el.getAttribute("title").trim())

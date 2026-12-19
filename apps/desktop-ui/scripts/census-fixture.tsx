@@ -23,11 +23,12 @@ function FixtureHead() {
 function CentreCard({ id, shift, table = false, floating = false, text = false, place }: { id: string; shift: number; table?: boolean; floating?: boolean; text?: boolean; place?: "transformed" | "fixed" | "unmarked" }) {
   // Each card marks the empty state's room with data-census-room, a flex:1 box under the list, as the components do.
   // An absolute sibling reaching 4px below the list: out of flow and outside the room, so it takes no room from the empty state.
-  // table makes that sibling the fixture's DataTable, absolute with a 44px header: its thead is out of the room too.
+  // table makes that sibling the fixture's DataTable, absolute with a 44px header and two rows (so its headers sort): its thead is out of the room too.
   // floating makes the empty state itself absolute, filling its room. text puts the list as a bare text line, outside the room.
   // place puts the room under a transformed box, the empty state fixed to the viewport, or the room unmarked.
   const overlay = table
-    ? createElement(DataTable, { style: { position: "absolute", top: 0, left: 0, borderSpacing: 0 } }, createElement(FixtureHead))
+    ? createElement(DataTable, { style: { position: "absolute", top: 0, left: 0, borderSpacing: 0 } }, createElement(FixtureHead),
+        createElement("tbody", null, createElement(Row, null, createElement("td", null, "a")), createElement(Row, null, createElement("td", null, "b"))))
     : createElement("div", { style: { position: "absolute", top: 0, left: 0, width: 12, height: 44 } })
   const shifted = { display: "flex", alignItems: "center", justifyContent: "center", transform: `translateY(${shift}px)` }
   const emptyStyle =
@@ -55,7 +56,34 @@ function CentreCard({ id, shift, table = false, floating = false, text = false, 
   )
 }
 
+function Row({ children, detail }: { children?: React.ReactNode; detail?: boolean }) {
+  return createElement("tr", detail ? null : { "data-row": "" }, children)
+}
+
+// One session row with its detail row holding a file table: neither table has two rows of its own to sort.
+function NestedFixture() {
+  return createElement(
+    "main",
+    { id: "main", "aria-label": "Census fixture" },
+    createElement(DataTable, null,
+      createElement("thead", null, createElement("tr", null, createElement("th", null, "Session"))),
+      createElement("tbody", null,
+        createElement(Row, null, createElement("td", null, "S1")),
+        createElement(Row, { detail: true },
+          createElement("td", null,
+            createElement(DataTable, null,
+              createElement("thead", null, createElement("tr", null, createElement("th", null, "File"))),
+              createElement("tbody", null, createElement(Row, null, createElement("td", null, "f.fit"))),
+            ),
+          ),
+        ),
+      ),
+    ),
+  )
+}
+
 function CensusFixture() {
+  if (location.search === "?nested") return createElement(NestedFixture)
   return createElement(
     "main",
     { id: "main", "aria-label": "Census fixture" },
