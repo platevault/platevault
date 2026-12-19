@@ -26,7 +26,7 @@ use uuid::Uuid;
 use super::settings_activity::{insert_settings_edit, SettingsAttempt, SETTINGS_SUBJECT};
 use super::undo::{Preimage, Undo};
 use super::{
-    conflict, db_revision, from_json, load_location, location_from_row, now, revision, to_json,
+    conflict, db_revision, from_json, load_location, location_from_row, merged_json, now, revision,
     Catalog, Result,
 };
 
@@ -302,38 +302,16 @@ async fn stored_workflow_settings(conn: &mut SqliteConnection) -> Result<Option<
 /// Moon curves moved to the library's planning criteria, D-W175).
 const RETIRED: &[&str] = &["moonAvoidance"];
 
-/// `settings` as the document to store, keeping every key of `stored` this
-/// build does not write (a newer build's), at any depth, except the
-/// [`RETIRED`] ones (063 FR-029 r5).
-/// shortcut: a key this build leaves out when unset (`skip_serializing_if`)
-/// would keep its stored value; no workflow settings field does, so add it
-/// to the written document as `null` before adding such a field. Objects
-/// inside arrays are replaced whole.
+/// `settings` as the document to store over `stored` with the shared
+/// [`keep_unknown`] merge, except the [`RETIRED`] keys (063 FR-029).
 fn merged(stored: Option<&str>, settings: &WorkflowSettings) -> Result<String> {
-    let mut next = serde_json::to_value(settings)
-        .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
-    if let Some(Ok(mut old)) = stored.map(serde_json::from_str::<Value>) {
-        if let Value::Object(old) = &mut old {
-            for key in RETIRED {
-                old.remove(*key);
-            }
-        }
-        keep_unknown(&old, &mut next);
-    }
-    to_json(&next)
-}
-
-fn keep_unknown(old: &Value, next: &mut Value) {
-    if let (Value::Object(old), Value::Object(next)) = (old, next) {
-        for (key, value) in old {
-            match next.get_mut(key) {
-                Some(written) => keep_unknown(value, written),
-                None => {
-                    next.insert(key.clone(), value.clone());
-                }
-            }
+    let mut old = stored.map(serde_json::from_str::<Value>).and_then(std::result::Result::ok);
+    if let Some(Value::Object(old)) = &mut old {
+        for key in RETIRED {
+            old.remove(*key);
         }
     }
+    merged_json(old.map(|old| old.to_string()).as_deref(), settings)
 }
 
 /// [`Catalog::workflow_settings`] in the caller's transaction.

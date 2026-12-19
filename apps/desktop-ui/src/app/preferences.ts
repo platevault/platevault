@@ -103,34 +103,49 @@ function update(next: Partial<Chosen>): void {
 
 /** Store calls, one at a time in the order the changes were made. It never rejects, so one failed step never skips the next. */
 let saving: Promise<void> = Promise.resolve()
-/** Set by the first change, after which the store's boot read no longer applies. */
-let changed = false
 /** Counts this window's changes; a store answer is shown only when no change was made after its request. */
 let edits = 0
 /** The highest store revision this window has had an answer at (063 FR-029). */
-let seen = 0
+let seen = handed?.revision ?? 0
 /** A store answer that was not shown because a later change was made; the next answer is then shown, whatever wrote it. */
 let behind = false
+/** A re-read of the store is queued. */
+let refetching = false
 
 /**
  * Render from the store (063 FR-029): `view` is shown only when its revision is at least the one this window has seen
  * and no change was made in this window after the request `mine` names, so a reply never repaints over a later edit.
  * An ordinary save's own reply is shown only when another writer moved the store in between, or after a skipped answer;
- * otherwise the window already shows what it saved. `keep` is laid over the store's answer: a choice that failed to save
- * still applies in this window.
+ * otherwise the window already shows what it saved. An answer not shown (skipped, or older than one already seen) is
+ * never kept silently: the store is read again behind the queued saves. `keep` is laid over the store's answer: a
+ * choice that failed to save still applies in this window.
  */
 function adopt(view: PreferencesView, mine: number, repaint: boolean, keep: Partial<Chosen> = {}): void {
   const revision = view.revision ?? 0
   const fresh = revision >= seen
   const jumped = revision > seen + 1
   seen = Math.max(seen, revision)
-  if (!repaint && !behind && !jumped) return
+  if (fresh && !repaint && !behind && !jumped) return
   if (fresh && mine === edits) {
     behind = false
     update({ ...chosen(view.preferences), ...keep })
   } else {
     behind = true
+    refetch()
   }
+}
+
+/** Read the store again behind the queued saves, and show it if nothing has been shown since. */
+function refetch(): void {
+  if (refetching || !inShell()) return
+  refetching = true
+  enqueue(async () => {
+    refetching = false
+    if (!behind) return
+    const mine = edits
+    const read = await library.libraryPreferences()
+    if (read.ok) adopt(read.data, mine, true)
+  }, "reading the stored preferences again")
 }
 
 /** Queue `step` behind the store calls before it; a step that throws is logged and the chain goes on. */
@@ -141,7 +156,6 @@ function enqueue(step: () => Promise<void>, what: string): void {
 }
 
 function save(write: () => Promise<ActionResult<PreferencesView>>, what: string, next: Partial<Chosen>): void {
-  changed = true
   edits += 1
   const mine = edits
   if (!inShell()) return
@@ -173,11 +187,11 @@ function change(next: Partial<Chosen>, stored: PreferenceChange): void {
 // The values handed at load are those of the webview's first page: after a
 // reload they can trail the store, so the store's own read follows them up.
 if (inShell()) {
+  const mine = edits
   enqueue(async () => {
     const result = await library.libraryPreferences()
-    if (!result.ok) return
-    seen = Math.max(seen, result.data.revision ?? 0)
-    if (!changed) update(chosen(result.data.preferences))
+    // Shown unless a change was made since; then it counts as skipped and the next answer is shown.
+    if (result.ok) adopt(result.data, mine, true)
   }, "reading the stored preferences")
 }
 
@@ -209,7 +223,6 @@ export function setSingleKeyShortcuts(enabled: boolean): void {
  * `null` when nothing changed or outside the shell; a refused write applies nothing.
  */
 export async function restoreDefaultPreferences(): Promise<ActionResult<UndoToken | null>> {
-  changed = true
   edits += 1
   const mine = edits
   if (!inShell()) {
@@ -233,7 +246,6 @@ export async function restoreDefaultPreferences(): Promise<ActionResult<UndoToke
  * store refuses the Undo as stale. This window then shows what the store holds, restored or not, unless it changed since.
  */
 export async function undoPreferences(token: UndoToken): Promise<ActionResult<PreferencesView | null>> {
-  changed = true
   edits += 1
   const mine = edits
   return new Promise((resolve) => {

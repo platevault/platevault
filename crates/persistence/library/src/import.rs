@@ -26,8 +26,8 @@ use sqlx::{Connection, Row};
 use uuid::Uuid;
 
 use super::{
-    conflict, db_size, from_json, from_text, issues, now, parse_uuid, path_from_key, path_key,
-    revision, to_json, to_text, Catalog, Result,
+    conflict, db_size, from_json, from_text, issues, merged_json, now, parse_uuid, path_from_key,
+    path_key, revision, to_json, to_text, Catalog, Result,
 };
 
 /// The item fields kept in the `detail` column.
@@ -254,13 +254,20 @@ impl Catalog {
             for item in items {
                 insert_item(conn, id, item).await?;
             }
+            // The inputs this build doesn't own keep every stored key (063 FR-029).
+            let (stored_identity, stored_choices): (String, String) = sqlx::query_as(
+                "SELECT source_identity, choices FROM import_operations WHERE id = ?1",
+            )
+            .bind(id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
             sqlx::query(
                 "UPDATE import_operations SET source_identity = ?2, choices = ?3, \
                  split_override = ?5, revision = revision + 1, updated_at = ?4 WHERE id = ?1",
             )
             .bind(id.to_string())
-            .bind(to_json(source_identity)?)
-            .bind(to_json(choices)?)
+            .bind(merged_json(Some(&stored_identity), source_identity)?)
+            .bind(merged_json(Some(&stored_choices), choices)?)
             .bind(now()?)
             .bind(split_override.map(to_json).transpose()?)
             .execute(&mut *conn)

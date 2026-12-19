@@ -109,7 +109,9 @@ describe("preferences", () => {
   it("keeps a change made before the store's read returns", async () => {
     let answer: (value: PreferencesView) => void = () => {}
     const calls = inShell((command) =>
-      command === "library_preferences" ? new Promise<PreferencesView>((resolve) => (answer = resolve)) : view(stored),
+      command === "library_preferences"
+        ? new Promise<PreferencesView>((resolve) => (answer = resolve))
+        : view({ ...stored, theme: { mode: "fixed", theme: "nord" } }),
     )
     const { getPreferences, setTheme } = await load()
 
@@ -232,6 +234,28 @@ describe("preferences", () => {
     await vi.waitFor(() => expect(held.theme).toEqual({ mode: "fixed", theme: "nord" }))
     // The window shows the store after both writes: the later choice, and the defaults Restore set for the rest.
     await vi.waitFor(() => expect(getPreferences()).toMatchObject({ theme: "nord", locale: "en-GB", singleKeyShortcuts: true }))
+  })
+
+  it("a boot read skipped for a local edit is not kept silently: the next store answer shows (r5 finding 1)", async () => {
+    // The page was handed en-GB; another window has since saved pt-BR at revision 5.
+    let held: AppearancePreferences = { ...stored, language: "pt-BR" }
+    let revision = 5
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    inShell(async (command, args) => {
+      if (command === "library_preferences") await gate
+      if (command === "library_change_preference") {
+        const change = (args as { change: { field: string; choice?: AppearancePreferences["theme"] } }).change
+        if (change.field === "theme" && change.choice) held = { ...held, theme: change.choice }
+        revision += 1
+      }
+      return { preferences: { ...held }, fallbacks: [], revision }
+    })
+    window.__PLATEVAULT_PREFERENCES__ = { preferences: { ...stored, language: "en-GB" }, fallbacks: [], revision: 4 }
+    const { getPreferences, setTheme } = await load()
+    setTheme("nord")
+    release()
+    await vi.waitFor(() => expect(getPreferences()).toMatchObject({ theme: "nord", locale: "pt-BR" }))
   })
 
   it("a save whose reply shows another window's write shows the store (r5 rule 4)", async () => {

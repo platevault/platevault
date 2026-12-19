@@ -3080,6 +3080,76 @@ async fn use_settings_and_its_undo_never_fail_after_they_commit() {
     assert_eq!((back.split_limits, back.split_overridden), (limits(10.0, 5.0), true));
 }
 
+/// r5 findings 2 and the late-fault test: Use Settings and its Undo keep
+/// every stored key of the inputs they don't own (the source identity and the
+/// choices), checked on the raw row after each; and neither touches any
+/// catalog after its write commits.
+#[tokio::test]
+async fn use_settings_and_its_undo_keep_unknown_input_and_end_at_the_commit() {
+    use sqlx::Connection;
+    let fixture = Fixture::new().await;
+    spread_night(&fixture.card, 14);
+    let library = &fixture.library;
+    let preview = fixture.preview().await;
+    let own = library
+        .set_import_split_limits(preview.id, preview.revision, Some(limits(10.0, 5.0)))
+        .await
+        .unwrap();
+    let url = format!("sqlite://{}", fixture.temp.path().join("catalog.sqlite").display());
+    let mut raw = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+    sqlx::query(
+        "UPDATE import_operations SET \
+         source_identity = json_set(source_identity, '$.futureField', 'unchanged'), \
+         choices = CASE WHEN json_array_length(choices) > 0 \
+           THEN json_set(choices, '$[0].futureChoice', 1) ELSE choices END \
+         WHERE id = ?1",
+    )
+    .bind(preview.id.to_string())
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    let stored = || async {
+        let mut conn = sqlx::sqlite::SqliteConnection::connect(&url).await.unwrap();
+        let (identity, choices): (String, String) =
+            sqlx::query_as("SELECT source_identity, choices FROM import_operations WHERE id = ?1")
+                .bind(preview.id.to_string())
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+        (
+            serde_json::from_str::<serde_json::Value>(&identity).unwrap(),
+            serde_json::from_str::<serde_json::Value>(&choices).unwrap(),
+        )
+    };
+    let (identity, choices) = stored().await;
+    let has_choice = choices.as_array().is_some_and(|all| !all.is_empty());
+    let kept = |identity: &serde_json::Value, choices: &serde_json::Value| {
+        assert_eq!(identity["futureField"], "unchanged", "{identity}");
+        if has_choice {
+            assert_eq!(choices[0]["futureChoice"], 1, "{choices}");
+        }
+    };
+    kept(&identity, &choices);
+
+    let (token, late) = Box::pin(persistence_library::Catalog::fence_after_commit_for_test(
+        Box::pin(library.use_settings_split(preview.id, own.revision)),
+    ))
+    .await;
+    let token = token.unwrap().unwrap();
+    assert_eq!(late, 0, "Use Settings touched the catalog after its commit");
+    let (identity, choices) = stored().await;
+    kept(&identity, &choices);
+
+    let (undone, late) = Box::pin(persistence_library::Catalog::fence_after_commit_for_test(
+        Box::pin(library.undo(&token)),
+    ))
+    .await;
+    undone.unwrap();
+    assert_eq!(late, 0, "Undo touched the catalog after its commit");
+    let (identity, choices) = stored().await;
+    kept(&identity, &choices);
+}
+
 /// A second import source with `shots` named `{prefix}_{index}.fits`.
 fn card_with(fixture: &Fixture, name: &str, shots: &[Pointed]) -> PathBuf {
     let card = fixture.temp.path().join("share").join(name);

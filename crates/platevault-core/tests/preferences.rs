@@ -104,6 +104,29 @@ fn restore_defaults_resets_every_preference() {
     assert_eq!(PreferenceStore::open(&path).view().preferences, AppearancePreferences::default());
 }
 
+/// r5 finding 3: Restore defaults is a deep merge onto the stored file: a
+/// newer build's member of a structured preference is still there right
+/// after Restore, and after its Undo.
+#[test]
+fn restore_defaults_keeps_unknown_nested_members() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(PREFERENCES_FILE);
+    let seeded = json!({
+        "systemThemes": {"dark": "nord", "light": "solarized-light", "futureSlot": "x"},
+    });
+    fs::write(&path, seeded.to_string()).unwrap();
+    let store = PreferenceStore::open(&path);
+    let reset = store.restore_defaults_undoable().unwrap();
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap()
+    };
+    let restored = read();
+    assert_eq!(restored["systemThemes"]["futureSlot"], "x", "{restored}");
+    assert_eq!(restored["systemThemes"]["dark"], "platevault-dark");
+    store.undo(&reset.undo.unwrap()).unwrap();
+    assert_eq!(read()["systemThemes"], seeded["systemThemes"]);
+}
+
 /// r4 finding 1: Restore defaults keeps every key it rewrote as stored, a
 /// value this build doesn't know and an absent key included, and its Undo
 /// writes them back exactly; a value read as its default is still a change.

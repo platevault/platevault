@@ -187,6 +187,8 @@ impl PreferenceStore {
             return Err(error);
         }
         let mut view = decode(&file);
+        // The fallbacks are those of the session's start (module docs).
+        view.fallbacks.clone_from(&state.view.fallbacks);
         state.file = file;
         state.revision += 1;
         view.revision = state.revision;
@@ -226,7 +228,13 @@ impl PreferenceStore {
         let fields = edit(&mut preferences)?;
         let mut file = state.file.clone();
         for &field in fields {
-            file.insert(field.key().to_owned(), stored_value(preferences, field));
+            // Deep merge onto the stored value (063 FR-029): a newer build's
+            // members of a structured preference stay.
+            let mut value = stored_value(preferences, field);
+            if let Some(old) = file.get(field.key()) {
+                persistence_library::keep_unknown(old, &mut value);
+            }
+            file.insert(field.key().to_owned(), value);
         }
         let version = file.get(VERSION_KEY).and_then(Value::as_u64).unwrap_or(0).max(VERSION);
         file.insert(VERSION_KEY.to_owned(), version.into());

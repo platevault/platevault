@@ -202,6 +202,7 @@ macro_rules! write_txn {
         let $conn: &mut SqliteConnection = &mut txn;
         let value = $body;
         txn.commit().await?;
+        $crate::committed_for_test();
         drop(writer);
         value
     }};
@@ -223,6 +224,7 @@ macro_rules! audited_txn {
         let after = $snapshot(&mut *$conn).await?;
         let row = $crate::settings_audit::record_audited(&mut *$conn, audit, before, after).await?;
         txn.commit().await?;
+        $crate::committed_for_test();
         drop(writer);
         (value, row)
     }};
@@ -318,6 +320,15 @@ pub use calibration::{
 extern crate self as persistence_library;
 #[cfg(feature = "test-counters")]
 mod test_pauses;
+
+/// Marks a commit of [`write_txn!`] or [`audited_txn!`] for the test fence
+/// [`Catalog::fence_after_commit_for_test`]; nothing without `test-counters`.
+#[doc(hidden)]
+#[inline]
+pub fn committed_for_test() {
+    #[cfg(feature = "test-counters")]
+    test_pauses::committed();
+}
 #[cfg(all(test, unix))]
 #[path = "../tests/support/mod.rs"]
 mod test_support;
@@ -876,6 +887,8 @@ impl Catalog {
     }
 
     async fn reader(&self) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>> {
+        #[cfg(feature = "test-counters")]
+        test_pauses::touched();
         Ok(self.readers.acquire().await?)
     }
 
@@ -894,6 +907,8 @@ impl Catalog {
     /// `PersistenceFailure` when the replacement cannot be opened durably; the
     /// unusable writer then stays in place and the next call tries again.
     async fn writer(&self) -> Result<MutexGuard<'_, SqliteConnection>> {
+        #[cfg(feature = "test-counters")]
+        test_pauses::touched();
         let mut writer = self.writer.lock().await;
         if writer.ping().await.is_err() || writer.is_in_transaction() {
             let fresh = connect_writer(&self.writer_options).await?;
@@ -9353,6 +9368,48 @@ fn db_size(value: u64) -> Result<i64> {
 fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<String> {
     serde_json::to_string(value)
         .map_err(|error| LibraryError::PersistenceFailure(format!("encode catalog value: {error}")))
+}
+
+/// The one deep merge every Undo-able settings write and its restore goes
+/// through (063 FR-029): `next` is what this build writes, and every key of
+/// `old`, the stored value, that `next` lacks is kept, at every depth, so a
+/// newer build's fields survive this build's writes. Arrays of the same
+/// length merge element by element; a value of another type, or an array of
+/// another length, is replaced whole.
+/// shortcut: a key this build leaves out when unset (`skip_serializing_if`)
+/// keeps its stored value; write it as `null` before relying on that.
+pub fn keep_unknown(old: &serde_json::Value, next: &mut serde_json::Value) {
+    use serde_json::Value;
+    match (old, next) {
+        (Value::Object(old), Value::Object(next)) => {
+            for (key, value) in old {
+                match next.get_mut(key) {
+                    Some(written) => keep_unknown(value, written),
+                    None => {
+                        next.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (Value::Array(old), Value::Array(next)) if old.len() == next.len() => {
+            for (value, written) in old.iter().zip(next) {
+                keep_unknown(value, written);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `value` encoded over `stored` (the column's recorded JSON, if any) with
+/// [`keep_unknown`]; a `stored` that isn't JSON is replaced.
+fn merged_json<T: Serialize + ?Sized>(stored: Option<&str>, value: &T) -> Result<String> {
+    let mut next = serde_json::to_value(value).map_err(|error| {
+        LibraryError::PersistenceFailure(format!("encode catalog value: {error}"))
+    })?;
+    if let Some(Ok(old)) = stored.map(serde_json::from_str::<serde_json::Value>) {
+        keep_unknown(&old, &mut next);
+    }
+    to_json(&next)
 }
 
 fn from_json<T: DeserializeOwned>(text: &str) -> Result<T> {
