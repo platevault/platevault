@@ -25,7 +25,7 @@ import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { Section } from "@/components/app/page"
 import { ScrollRegion } from "@/components/app/scroll-region"
 import { StatusBadge } from "@/components/app/status"
-import { fileName } from "@/lib/format"
+import { nameText } from "@/lib/path-text"
 import type { Messages } from "@/lib/i18n"
 import { expectedFrom } from "./correct-metadata"
 import { readError } from "./parts"
@@ -86,7 +86,7 @@ export function FrameTypeSuggestions({ sessionId, assets, readOnly = false, onAp
   const [requested, setRequested] = useState(false)
   const [declined, setDeclined] = useState<ReadonlySet<string>>(new Set())
   const result = useQuery({ ...libraryQuery("suggestFrameType", sessionId), enabled: requested })
-  const names = new Map(assets.map((a) => [a.id, fileName(a.relativePath.display)]))
+  const names = new Map(assets.map((a) => [a.id, nameText(a.relativePath)]))
   const rows = result.data?.frames ?? []
   const nameOf = (row: FrameSuggestionRow) => names.get(row.assetId) ?? row.assetId
   // The explicit write: the library measures the chosen frames again and records what it finds, with this confidence.
