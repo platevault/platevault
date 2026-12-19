@@ -553,7 +553,7 @@ impl Library {
     ) -> Result<ScanOperation, LibraryError> {
         let operation =
             self.catalog.begin_content_verify_scan(location_id, relative_scope.clone()).await?;
-        self.supervise_scan(&operation, relative_scope, None).await;
+        self.supervise_scan(&operation, relative_scope, None, false).await;
         Ok(operation)
     }
 

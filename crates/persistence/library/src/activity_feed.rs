@@ -26,8 +26,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
-    duplicate_scan, from_json, from_text, now, parse_uuid, path_from_key, scan_activity_rows, to_json, Catalog,
-    Result, MAX_PAGE,
+    duplicate_scan, from_json, from_text, now, parse_uuid, path_from_key, scan_activity_rows,
+    to_json, Catalog, Result, MAX_PAGE,
 };
 
 /// The running-ids read. `state <> 'settled'` is redundant with `= 'running'`
@@ -316,6 +316,12 @@ async fn page_keys(
             .await?,
             Source::Record,
         )?;
+        add(
+            sqlx::query_as("SELECT id, started_at FROM duplicate_scans")
+                .fetch_all(&mut *conn)
+                .await?,
+            Source::DuplicateScan,
+        )?;
         // One row per archive and Project whose kept View it repointed, keyed
         // by its first repoint: SQLite gives the bare `repointed_at` of the
         // row `MIN` picked.
@@ -332,12 +338,6 @@ async fn page_keys(
             let (storage, project) = (parse_uuid(&storage)?, parse_uuid(&project)?);
             keys.push((stamp, repoint_id(storage, project), Source::Repoint { storage, project }));
         }
-        add(
-            sqlx::query_as("SELECT id, started_at FROM duplicate_scans")
-                .fetch_all(&mut *conn)
-                .await?,
-            Source::DuplicateScan,
-        )?;
     }
     Ok(keys)
 }

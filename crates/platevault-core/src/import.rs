@@ -55,19 +55,19 @@ use crate::inventory;
 use crate::library::{blocking, root_failure, InventoryProbe, Library};
 use crate::naming::{names_no_folder, Rendered};
 use crate::{
-    Availability, CalibrationRules, Camera, DuplicateScanTrigger, CameraChoiceState, CaptureMetadata, CorrectionInput,
-    EntryKind, EvidenceItem, ExpectedAsset, FieldPath, FileIdentity, FramingMargins,
-    ImageTypeEvidence, ImportBlock, ImportCalibrationChoice, ImportCalibrationInput, ImportChoice,
-    ImportDestination, ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord,
-    ImportKindState, ImportListEntry, ImportListState, ImportMode, ImportOperation, ImportRecord,
-    ImportRepinOptIn, ImportRig, ImportSession, ImportSessionTarget, ImportSourceSpec, ImportState,
-    ImportSummary, ImportTargetChoice, InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason,
-    KeptCopy, LibraryError, Location, LocationLifecycle, LocationRole, NamingFrameType,
-    NamingMetadata, NativePath, ObservationFingerprint, Provenance, ReasonCode, RigFilters,
-    SavedSource, SavedSourceView, ScanOperation, ScanState, SettleObservation, SplitLimits,
-    StorageItem, StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState,
-    StorageRef, TargetCandidate, TransferDestination, UnknownFilter, Writability,
-    FRAMING_LABEL_FIELD,
+    Availability, CalibrationRules, Camera, CameraChoiceState, CaptureMetadata, CorrectionInput,
+    DuplicateScanTrigger, EntryKind, EvidenceItem, ExpectedAsset, FieldPath, FileIdentity,
+    FramingMargins, ImageTypeEvidence, ImportBlock, ImportCalibrationChoice,
+    ImportCalibrationInput, ImportChoice, ImportDestination, ImportDraft, ImportDuplicate,
+    ImportItem, ImportItemPhase, ImportItemRecord, ImportKindState, ImportListEntry,
+    ImportListState, ImportMode, ImportOperation, ImportRecord, ImportRepinOptIn, ImportRig,
+    ImportSession, ImportSessionTarget, ImportSourceSpec, ImportState, ImportSummary,
+    ImportTargetChoice, InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason, KeptCopy,
+    LibraryError, Location, LocationLifecycle, LocationRole, NamingFrameType, NamingMetadata,
+    NativePath, ObservationFingerprint, Provenance, ReasonCode, RigFilters, SavedSource,
+    SavedSourceView, ScanOperation, ScanState, SettleObservation, SplitLimits, StorageItem,
+    StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState, StorageRef,
+    TargetCandidate, TransferDestination, UnknownFilter, Writability, FRAMING_LABEL_FIELD,
 };
 use persistence_library::SessionWrite;
 use platevault_model::{
