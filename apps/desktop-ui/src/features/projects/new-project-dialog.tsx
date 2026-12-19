@@ -15,7 +15,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { equipmentQuery } from "@/api/equipment"
 import { failureOf, library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
@@ -32,7 +32,7 @@ import { draftOf, goalInputsOf } from "./goal-draft"
 import { projectWrite } from "./queries"
 import { type Subject, SubjectsField } from "./subjects-field"
 
-/** `onCreated` replaces opening the new Project: the caller continues with the Project it just got, at its revision. */
+/** `onCreated` replaces opening the new Project: the caller continues with the Project it just got, at its revision, and closes the sheet when it is done. */
 export function NewProjectDialog({ open, onOpenChange, initialSubjects = [], initialRigIds = [], onCreated }: { open: boolean; onOpenChange: (open: boolean) => void; initialSubjects?: Subject[]; initialRigIds?: string[]; onCreated?: (id: string, revision: number, name: string) => void }) {
   return open ? <NewProjectForm initialSubjects={initialSubjects} initialRigIds={initialRigIds} onCreated={onCreated} onClose={() => onOpenChange(false)} /> : null
 }
@@ -46,6 +46,8 @@ function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: 
   const [subjects, setSubjects] = useState<Subject[]>(initialSubjects)
   const [rigIds, setRigIds] = useState<string[]>(initialRigIds)
   const [asking, setAsking] = useState(false)
+  // Once Create succeeds the draft is saved, never discarded: closing asks nothing, and a caller with `onCreated` closes the sheet itself.
+  const created = useRef(false)
   const rigs = useQuery(equipmentQuery())
   const rigsFailure = rigs.error ? failureOf(rigs.error) : null
   // One resolved selection feeds the picker, the required-field check and the payload: a rig that is not saved is none of them.
@@ -81,6 +83,7 @@ function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: 
         ),
       )
       if (result.ok) {
+        created.current = true
         if (onCreated) onCreated(result.data.id, result.data.revision, result.data.name)
         else void navigate({ to: "/projects/$projectId", params: { projectId: result.data.id } })
       }
@@ -89,7 +92,7 @@ function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: 
   }
   return (
     <>
-    <FormDialog open onOpenChange={(next) => !next && (dirty ? setAsking(true) : onClose())} title={m.newproject_title()} size="md" confirm={create}>
+    <FormDialog open onOpenChange={(next) => !next && (created.current ? !onCreated && onClose() : dirty ? setAsking(true) : onClose())} title={m.newproject_title()} size="md" confirm={create}>
       <TextField label={m.newproject_field_name()} value={name} onChange={setName} placeholder={m.newproject_name_placeholder()} autoFocus required />
       <SubjectsField subjects={subjects} onChange={setSubjects} />
       {rigs.error ? (

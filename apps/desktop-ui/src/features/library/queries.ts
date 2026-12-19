@@ -163,8 +163,8 @@ export function invalidateLibraryReads(client: QueryClient): Promise<void> {
  */
 export async function homeWrite<T>(client: QueryClient, write: () => Promise<ActionResult<T>>): Promise<ActionResult<T>> {
   const result = await write()
-  // A Start refused on a camera answer means the cameras changed since the review loaded: read it again.
-  const stale = (e: { code: string; field?: unknown }) => e.code === "conflict" || (e.code === "invalid_input" && e.field === "cameraChoice")
+  // A Start refused on a camera answer means the cameras changed since the review loaded: read it again. A source gone offline since the read is read again too.
+  const stale = (e: { code: string; field?: unknown }) => e.code === "conflict" || e.code === "source_unavailable" || (e.code === "invalid_input" && e.field === "cameraChoice")
   if (result.ok || (result.failure.source === "library" && stale(result.failure.error))) await invalidateLibraryReads(client)
   return result
 }

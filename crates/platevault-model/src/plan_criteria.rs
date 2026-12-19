@@ -508,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn one_band_overridden_keeps_the_other_six_librarys_whole_curves() {
+    fn one_band_overridden_keeps_the_whole_library_curves_of_the_other_six() {
         let oiii = MoonAvoidanceCurve { distance_deg: 70.0, width_days: 3.0 };
         let mut project = PlanCriteriaOverride::default();
         project.moon.set(Band::Oiii, Some(oiii));

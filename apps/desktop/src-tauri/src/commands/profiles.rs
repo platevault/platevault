@@ -27,14 +27,16 @@ use super::library::{fail, Reply};
 use super::library_dialogs::reveal;
 use super::native::TauriRevealOpener;
 
-/// Every handoff profile by name.
+/// Every handoff profile by name, the detected applications among them
+/// (PREP-FR-01): the list is complete whichever page reads it first.
 ///
 /// # Errors
-/// `PersistenceFailure` when the catalog cannot be read.
+/// `PersistenceFailure` when the catalog cannot be read or written.
 #[tauri::command]
 #[specta::specta]
 pub async fn prepare_profiles(library: State<'_, Arc<Library>>) -> Reply<Vec<Profile>> {
-    library.catalog().profiles().await.map_err(fail(None))
+    let detected = detect_applications();
+    library.profiles_after_detection(&detected).await.map_err(fail(None))
 }
 
 /// Record a profile with its executable, launch arguments and capability
@@ -103,15 +105,19 @@ pub async fn prepare_profile_check(
     library.profile_check(profile_id).await.map_err(fail(Some(profile_id)))
 }
 
-/// Applications installed in the standard places (PREP-FR-01). Records
-/// nothing; the user adds one as a profile.
+/// Applications installed in the standard places (PREP-FR-01), each recorded
+/// as a profile with no launch arguments unless a profile already covers it.
 ///
 /// # Errors
-/// None at runtime; the lookup reads the file system only.
+/// `PersistenceFailure` when the catalog cannot be written.
 #[tauri::command]
 #[specta::specta]
-pub async fn prepare_profile_detect() -> Reply<Vec<DetectedApplication>> {
-    Ok(detect_applications())
+pub async fn prepare_profile_detect(
+    library: State<'_, Arc<Library>>,
+) -> Reply<Vec<DetectedApplication>> {
+    let detected = detect_applications();
+    library.catalog().record_detected_applications(&detected).await.map_err(fail(None))?;
+    Ok(detected)
 }
 
 /// The desktop launch: the executable with its arguments, detached, so the
@@ -121,7 +127,7 @@ pub(crate) struct ProcessLauncher;
 impl ViewLauncher for ProcessLauncher {
     fn launch(&self, launch: &ViewLaunch) -> Result<(), String> {
         std::fs::create_dir_all(&launch.working).map_err(|error| error.to_string())?;
-        let mut child = std::process::Command::new(&launch.executable)
+        let mut child = std::process::Command::new(launch.executable.as_path())
             .args(&launch.args)
             .current_dir(&launch.working)
             .stdin(std::process::Stdio::null())

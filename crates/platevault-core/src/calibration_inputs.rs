@@ -261,6 +261,7 @@ impl Library {
     /// See [`persistence_library::Catalog::reassign_calibration`].
     pub async fn reassign_calibration_by(
         &self,
+        write: persistence_library::SessionWrite<'_>,
         session_id: Uuid,
         kind: InputKind,
         input: InputRef,
@@ -268,7 +269,8 @@ impl Library {
         decided: persistence_library::DecidedBy,
     ) -> Result<SessionCalibration, LibraryError> {
         self.catalog()
-            .reassign_calibration_by(
+            .reassign_calibration_as(
+                write,
                 session_id,
                 kind,
                 input,

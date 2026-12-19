@@ -63,7 +63,7 @@ pub struct ToolProfileSummary {
     pub id: String,
     /// Display name.
     pub name: String,
-    /// True when `executable_path` is set and non-blank in Settings.
+    /// True when `executable_path` is set and non-empty in Settings.
     pub configured: bool,
     /// True when configured AND the executable currently exists at scan time.
     pub available: bool,

@@ -19,9 +19,10 @@
 //! - An answer of an import still in preview reached no session, so it
 //!   enters no target until its import starts and indexes its frames.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use persistence_library::{CalibrationEntry, DecidedBy};
+use persistence_library::{CalibrationEntry, DecidedBy, Rejoin, SessionWrite};
+use platevault_model::ImportDecisionKind;
 use uuid::Uuid;
 
 use super::ImportCheck;
@@ -30,7 +31,7 @@ use crate::library::{InventoryProbe, Library};
 use crate::{
     DeclineOrigin, ImportAnswer, ImportAnswerOutcome, ImportAnswerRecord, ImportCalibrationChoice,
     ImportItemPhase, ImportOperation, ImportRecord, ImportState, InputKind, InputRef, LibraryError,
-    PinOrigin, PinState,
+    PinOrigin, PinState, Revision,
 };
 
 /// What one entry on a session's kind asks for.
@@ -390,6 +391,46 @@ enum Reconciled {
     Waiting(Option<Uuid>),
 }
 
+/// An import answer's write as that import's frozen decision (#2404): the
+/// library session as review showed it (`members`), and for a pin the input
+/// it reaches with the files a raw set held then.
+struct Frozen {
+    op: Uuid,
+    members: BTreeSet<Uuid>,
+    /// Whether `members`, the answer's own lights, may have rejoined a
+    /// larger library session; a repin's receiver is exactly as frozen.
+    rejoin: Rejoin,
+    pin: Option<(Uuid, Option<BTreeSet<Uuid>>)>,
+}
+
+impl Frozen {
+    fn guard(&self) -> SessionWrite<'_> {
+        match &self.pin {
+            Some((input, files)) => SessionWrite::FrozenPin {
+                op: self.op,
+                members: &self.members,
+                rejoin: self.rejoin,
+                input: *input,
+                files: files.as_ref(),
+            },
+            None => {
+                SessionWrite::Frozen { op: self.op, members: &self.members, rejoin: self.rejoin }
+            }
+        }
+    }
+}
+
+/// The members Start froze of library session `id`, on any of `items`.
+fn frozen_members(record: &ImportRecord, items: &[u32], id: Uuid) -> Option<BTreeSet<Uuid>> {
+    record
+        .items
+        .iter()
+        .filter(|item| items.contains(&item.item.seq))
+        .flat_map(|item| &item.frozen)
+        .find(|frozen| frozen.session_id == id)
+        .map(|frozen| frozen.members.clone())
+}
+
 /// The entries of a session's kind and the import each answer is of.
 struct Kind {
     entries: Vec<Entry>,
@@ -508,6 +549,7 @@ impl Library {
         check: ImportCheck,
     ) -> Result<Reconciled, LibraryError> {
         let mut loaded = BTreeMap::new();
+        let mut conflicts = 0;
         // shortcut: a bounded number of passes (a Conflict reads the session
         // again; a reset is matched once); the next settle point goes on.
         for _ in 0..8 {
@@ -534,43 +576,22 @@ impl Library {
                 }
                 Step::Wait => return Ok(Reconciled::Waiting(imports.get(&target).copied())),
                 Step::Record(outcome) => {
-                    check.writing("applied")?;
-                    self.catalog().record_answer_outcome(target, session_id, outcome, None).await?;
-                    check.stepped("applied");
+                    let of = imports.get(&target).map(|op| (*op, &loaded[op]));
+                    self.record_step(target, session_id, outcome, of, check).await?;
                 }
                 Step::Write(write) => {
                     check.writing("answer")?;
                     let generation = status.generation;
-                    let by = DecidedBy::Answer(target);
-                    let written = match write {
-                        Write::Confirm => self
-                            .catalog()
-                            .confirm_calibration_by(
-                                session_id,
-                                kind,
-                                generation,
-                                InventoryProbe::default(),
-                                by,
-                            )
-                            .await
-                            .map(drop),
-                        Write::Decline => self
-                            .catalog()
-                            .decline_calibration_by(&[(session_id, generation)], kind, by)
-                            .await
-                            .map(drop),
-                        Write::Reset { applies } => self
-                            .catalog()
-                            .reset_calibration_for_answer(
-                                session_id, kind, generation, target, applies,
-                            )
-                            .await
-                            .map(drop),
-                        Write::Repin(input) => self
-                            .reassign_calibration_by(session_id, kind, input, generation, by)
-                            .await
-                            .map(drop),
-                    };
+                    // The write is the import's frozen decision: it reaches
+                    // only the session as review showed it, and only while
+                    // no other import holds it (`SessionWrite`).
+                    let of = imports.get(&target).map(|op| (*op, &loaded[op]));
+                    let retry = retrying == Some(target);
+                    let frozen = self.frozen_for(of, target, &write, retry).await?;
+                    let guard = frozen.as_ref().map_or(SessionWrite::User, Frozen::guard);
+                    let written = self
+                        .write_answer(guard, session_id, kind, generation, target, &write)
+                        .await;
                     match written {
                         Ok(()) => {
                             check.stepped("answer");
@@ -579,23 +600,33 @@ impl Library {
                             }
                         }
                         // The session moved since it was read: read it again.
-                        Err(LibraryError::Conflict { .. }) => {}
+                        // A second refusal in a row is not a race: the session
+                        // is no longer what review showed, or another import
+                        // holds it. It is recorded refused; Retry writes it
+                        // again.
+                        Err(LibraryError::Conflict { .. }) if conflicts == 0 => conflicts += 1,
+                        // Another import holds the session: the answer waits
+                        // for it to settle (#2404 session holds).
+                        Err(LibraryError::Conflict { .. })
+                            if self.held_by_other(session_id, frozen.as_ref()).await? =>
+                        {
+                            return Ok(Reconciled::Waiting(imports.get(&target).copied()));
+                        }
+                        Err(LibraryError::Conflict { .. }) => {
+                            let detail = serde_json::json!({
+                                "code": "conflict",
+                                "reason": "the session is not as review showed it, or another import holds it",
+                            });
+                            let of = imports.get(&target).map(|op| (*op, &loaded[op]));
+                            self.record_refusal(target, session_id, &detail, of, check).await?;
+                        }
                         Err(error) if refused(&error) => {
                             tracing::warn!(%error, session = %session_id, "import answer refused");
                             let detail = serde_json::json!({
                                 "code": error.code(),
                                 "reason": error.to_string(),
                             });
-                            check.writing("applied")?;
-                            self.catalog()
-                                .record_answer_outcome(
-                                    target,
-                                    session_id,
-                                    ImportAnswerOutcome::Refused,
-                                    Some(&detail.to_string()),
-                                )
-                                .await?;
-                            check.stepped("applied");
+                            self.record_refusal(target, session_id, &detail, None, check).await?;
                         }
                         Err(error) => return Err(error),
                     }
@@ -603,6 +634,216 @@ impl Library {
             }
         }
         Ok(Reconciled::Waiting(None))
+    }
+
+    /// [`Self::frozen_of`] for answer `target` of import `of`; a user's
+    /// decision (no import) has none.
+    async fn frozen_for(
+        &self,
+        of: Option<(Uuid, &ImportFacts)>,
+        target: u64,
+        write: &Write,
+        retry: bool,
+    ) -> Result<Option<Frozen>, LibraryError> {
+        match of {
+            Some((op, facts)) => self.frozen_of(op, target, write, facts, retry).await,
+            None => Ok(None),
+        }
+    }
+
+    /// Record `outcome` of answer `target` on `session_id`. A change since
+    /// review decides the session: a Superseded answer is also left
+    /// unapplied on its import's items (#2404).
+    async fn record_step(
+        &self,
+        target: u64,
+        session_id: Uuid,
+        outcome: ImportAnswerOutcome,
+        of: Option<(Uuid, &ImportFacts)>,
+        check: ImportCheck,
+    ) -> Result<(), LibraryError> {
+        check.writing("applied")?;
+        self.catalog().record_answer_outcome(target, session_id, outcome, None).await?;
+        if outcome == ImportAnswerOutcome::Superseded {
+            if let Some((op, facts)) = of {
+                self.record_unapplied(op, target, facts).await?;
+            }
+        }
+        check.stepped("applied");
+        Ok(())
+    }
+
+    /// Whether a job other than `frozen`'s import holds `session_id`; a
+    /// user's write (no `frozen`) is never waiting on one.
+    async fn held_by_other(
+        &self,
+        session_id: Uuid,
+        frozen: Option<&Frozen>,
+    ) -> Result<bool, LibraryError> {
+        match frozen {
+            Some(frozen) => self.catalog().session_held_by_other(session_id, frozen.op).await,
+            None => Ok(false),
+        }
+    }
+
+    /// Write answer `target`'s `write` on `session_id`'s `kind` under `guard`.
+    async fn write_answer(
+        &self,
+        guard: SessionWrite<'_>,
+        session_id: Uuid,
+        kind: InputKind,
+        generation: Revision,
+        target: u64,
+        write: &Write,
+    ) -> Result<(), LibraryError> {
+        let by = DecidedBy::Answer(target);
+        let catalog = self.catalog();
+        match write {
+            Write::Confirm => catalog
+                .confirm_calibration_as(
+                    guard,
+                    session_id,
+                    kind,
+                    generation,
+                    InventoryProbe::default(),
+                    by,
+                )
+                .await
+                .map(drop),
+            Write::Decline => catalog
+                .decline_calibration_as(guard, &[(session_id, generation)], kind, by)
+                .await
+                .map(drop),
+            Write::Reset { applies } => catalog
+                .reset_calibration_for_answer(guard, session_id, kind, generation, target, *applies)
+                .await
+                .map(drop),
+            Write::Repin(input) => self
+                .reassign_calibration_by(guard, session_id, kind, *input, generation, by)
+                .await
+                .map(drop),
+        }
+    }
+
+    /// Record answer `target` refused on `session_id`, once, with `detail`;
+    /// with `unapplied`, also left unapplied on that import's items.
+    async fn record_refusal(
+        &self,
+        target: u64,
+        session_id: Uuid,
+        detail: &serde_json::Value,
+        unapplied: Option<(Uuid, &ImportFacts)>,
+        check: ImportCheck,
+    ) -> Result<(), LibraryError> {
+        check.writing("applied")?;
+        self.catalog()
+            .record_answer_outcome(
+                target,
+                session_id,
+                ImportAnswerOutcome::Refused,
+                Some(&detail.to_string()),
+            )
+            .await?;
+        if let Some((op, facts)) = unapplied {
+            self.record_unapplied(op, target, facts).await?;
+        }
+        check.stepped("applied");
+        Ok(())
+    }
+
+    /// The guard answer `seq` of import `op` writes `write` under: the
+    /// session as its review showed it, held by `op` alone. A calibration
+    /// answer reaches the library session holding exactly its lights; a
+    /// Confirm or a pin names the input review showed and, for a raw set,
+    /// its files. A repin reaches the receiver as Start froze it: one Start
+    /// did not freeze has no members, so the guard refuses it. A calibration
+    /// answer also reaches a session its lights rejoined: while `op` holds
+    /// it, or on the user's `retry` once `op` has settled ([`Rejoin`]).
+    async fn frozen_of(
+        &self,
+        op: Uuid,
+        seq: u64,
+        write: &Write,
+        facts: &ImportFacts,
+        retry: bool,
+    ) -> Result<Option<Frozen>, LibraryError> {
+        let record = self.catalog().import_record(op).await?;
+        let Some(answer) = record.answers.iter().find(|answer| answer.seq == seq) else {
+            return Ok(None);
+        };
+        let rejoin = if retry && record.state == ImportState::Settled {
+            Rejoin::SettledRetry
+        } else {
+            Rejoin::WhileHeld
+        };
+        let frozen = match &answer.answer {
+            ImportAnswer::Calibration { given, .. } => {
+                // Every light the answer is about, indexed: one that never
+                // will be leaves a subset of the reviewed session, which no
+                // session matches.
+                let complete = answer.items.iter().all(|seq| facts.assets.contains_key(seq));
+                let members = if complete { held(&answer.items, facts) } else { BTreeSet::new() };
+                let reviewed = given.as_ref().and_then(|given| given.reviewed.as_ref());
+                let pin = match (write, reviewed) {
+                    (Write::Confirm, Some(input)) => {
+                        if let Some(id) = input.input_id {
+                            Some((id, frozen_members(&record, &answer.items, id)))
+                        } else {
+                            let files = held(&input.items, facts);
+                            input_of(&files, facts).map(|(found, _)| (found.id(), Some(files)))
+                        }
+                    }
+                    (Write::Repin(input), Some(shown)) => {
+                        let files = match shown.input_id {
+                            Some(id) => frozen_members(&record, &answer.items, id),
+                            None => Some(held(&shown.items, facts)),
+                        };
+                        Some((input.id(), files))
+                    }
+                    _ => None,
+                };
+                Frozen { op, members, rejoin, pin }
+            }
+            ImportAnswer::Repin { session_id, .. } => {
+                let members =
+                    frozen_members(&record, &answer.items, *session_id).unwrap_or_default();
+                let pin = match write {
+                    Write::Repin(input) => Some((input.id(), Some(held(&answer.items, facts)))),
+                    _ => None,
+                };
+                Frozen { op, members, rejoin: Rejoin::Exact, pin }
+            }
+        };
+        Ok(Some(frozen))
+    }
+
+    /// Record answer `seq` of import `op` unapplied on the items it is
+    /// about: execution left its session untouched, because the session is
+    /// no longer the one review showed (#2404). A settled import records no
+    /// more progress; its answer outcome alone shows it.
+    async fn record_unapplied(
+        &self,
+        op: Uuid,
+        seq: u64,
+        facts: &ImportFacts,
+    ) -> Result<(), LibraryError> {
+        if !facts.open {
+            return Ok(());
+        }
+        let record = self.catalog().import_record(op).await?;
+        let Some(answer) = record.answers.iter().find(|answer| answer.seq == seq) else {
+            return Ok(());
+        };
+        let decision = match &answer.answer {
+            ImportAnswer::Calibration { kind, .. } => {
+                ImportDecisionKind::Calibration { input: *kind }
+            }
+            ImportAnswer::Repin { session_id, .. } => {
+                ImportDecisionKind::Repin { session_id: *session_id }
+            }
+        };
+        let left = answer.items.iter().map(|item| (*item, decision.clone())).collect();
+        self.record_outcome(op, &HashSet::new(), left).await
     }
 
     /// Record the answers on a settled kind that a later entry outranks, so
@@ -747,7 +988,7 @@ impl Library {
         }
         for ((session_id, kind), imports) in owners {
             let ours = id.is_some_and(|id| imports.contains(&id));
-            match self.reconcile_kind(session_id, kind, None, check).await {
+            match Box::pin(self.reconcile_kind(session_id, kind, None, check)).await {
                 Ok(Reconciled::Settled) => {}
                 Ok(Reconciled::Waiting(of)) => outstanding |= ours && (of.is_none() || of == id),
                 Err(error) => {
@@ -779,7 +1020,8 @@ impl Library {
             return Err(LibraryError::NotFound(format!("answer {seq} of import {id}")));
         }
         for (session_id, kind) in self.catalog().answer_sessions(seq).await? {
-            self.reconcile_kind(session_id, kind, Some(seq), ImportCheck::default()).await?;
+            Box::pin(self.reconcile_kind(session_id, kind, Some(seq), ImportCheck::default()))
+                .await?;
         }
         self.import_operation(id).await
     }
@@ -790,7 +1032,7 @@ mod tests {
     //! The state model: [`plan`] on every (older, newer) pair of answers and
     //! every state a kind can be left in by the older one.
     use super::*;
-    use crate::{PinTarget, Revision};
+    use crate::PinTarget;
 
     fn entry(seq: u64, decision: Decision) -> Entry {
         Entry { seq, decision, applied: false, refused: false, superseded: false, waiting: false }

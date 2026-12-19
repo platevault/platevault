@@ -4,20 +4,21 @@
  * follow the OS live), and the language. Each choice applies at once and
  * persists in PlateVault's per-user settings store (`app/preferences.ts`);
  * a save the store refuses says so in a toast and the choice applies until
- * restart. Restore defaults confirms first and resets the theme, the pair,
+ * restart. Restore defaults runs at once, with Undo, and resets the theme, the pair,
  * the language and the single-key shortcut preference, whose switch sits
  * under Keyboard here as in Settings › Help (LIB-AC-45, J40 S9). The app has one
  * density, so there is no density control.
  */
-import { restoreDefaultPreferences, useMessages, usePreferences } from "@/app/preferences"
+import { restoreDefaultPreferences, undoPreferences, useMessages, usePreferences } from "@/app/preferences"
 import { SingleKeyShortcutsField } from "@/app/shortcuts"
-import { DEFAULT_SYSTEM_THEMES, DEFAULT_THEME, themeInfo } from "@/app/themes"
+import { DEFAULT_SYSTEM_THEMES, DEFAULT_THEME } from "@/app/themes"
 import { ActionButton } from "@/components/app/actions"
+import { undoable } from "@/components/app/reversible"
 import { SettingsRow, SettingsSection } from "@/components/app/settings"
 import { ThemePicker } from "@/components/app/theme-picker"
 import { SettingsPage } from "@/components/templates/settings-page"
 import { DEFAULT_LOCALE } from "@/lib/i18n"
-import { LanguageField, localeName } from "./language-field"
+import { LanguageField } from "./language-field"
 
 export function AppearancePage() {
   const m = useMessages()
@@ -31,17 +32,12 @@ export function AppearancePage() {
         title={m.settings_group_general()}
         actions={
           <ActionButton
-            action={{
-              id: "restore-appearance-defaults",
-              label,
-              unavailable: atDefaults ? { action: label, reason: m.settings_at_defaults(), blockers: [] } : undefined,
-              confirm: {
-                title: m.settings_restore_title(),
-                summary: m.settings_joined({ first: m.shell_theme_named({ name: themeInfo(DEFAULT_THEME).name }), second: m.settings_joined({ first: m.shell_language_named({ name: localeName(DEFAULT_LOCALE) }), second: m.shortcuts_single_key() }) }),
-                confirm: { label },
-              },
-              run: restoreDefaultPreferences,
-            }}
+            action={undoable(
+              { id: "restore-appearance-defaults", label, unavailable: atDefaults ? { action: label, reason: m.settings_at_defaults(), blockers: [] } : undefined },
+              restoreDefaultPreferences,
+              // The store restores every replaced preference in one write, or none once any window saved since.
+              { message: m.appearance_restored_notice(), send: undoPreferences, reread: async () => {} },
+            )}
           />
         }
       >

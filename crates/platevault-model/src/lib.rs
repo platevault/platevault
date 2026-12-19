@@ -81,6 +81,8 @@ mod issues;
 pub use issues::*;
 mod preferences;
 pub use preferences::*;
+mod undo;
+pub use undo::*;
 mod home;
 pub use home::*;
 mod lookup_provider;
@@ -144,12 +146,15 @@ pub(crate) fn require_sha256(field: &str, value: &str) -> Result<(), LibraryErro
 /// The parts of a path relative to a folder `PlateVault` owns, refusing an
 /// empty path, an absolute one and parent traversal as a refusal of `field`,
 /// the path's place on the validated value.
-pub(crate) fn relative_parts(field: &str, path: &NativePath) -> Result<Vec<String>, LibraryError> {
+pub(crate) fn relative_parts(
+    field: &str,
+    path: &NativePath,
+) -> Result<Vec<std::ffi::OsString>, LibraryError> {
     let relative = path.relative_path().map_err(|error| error.within_field(field))?;
-    let parts: Vec<String> = relative
+    let parts: Vec<std::ffi::OsString> = relative
         .components()
         .filter_map(|part| match part {
-            Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            Component::Normal(name) => Some(name.to_owned()),
             _ => None,
         })
         .collect();
@@ -259,13 +264,6 @@ pub enum LibraryError {
     /// is offered there (PREP-AC-03). The response's scope names the folder.
     #[error("links unsupported: {0}")]
     LinksUnsupported(String),
-    /// The profile the Project's View opens in isn't evidenced to leave its
-    /// inputs unchanged (unknown or write-prone input behaviour): Apply in
-    /// Symlinks mode refuses, naming the input-write risk, and Copies is
-    /// offered without switching the mode (PREP-FR-02, PREP-AC-11; D-W81).
-    /// The response's identity names the profile.
-    #[error("input-write risk: {0}")]
-    InputWriteRisk(String),
     #[error("operation canceled")]
     Canceled,
     /// A recorded correction can't reach the application: no isolated
@@ -325,9 +323,6 @@ pub enum LibraryErrorCode {
     CorrectionFormatUnpatchable,
     /// A session the Project holds isn't Ready, so Apply waits.
     SessionNotReady,
-    /// The Project's profile isn't evidenced read-only, so Symlinks is
-    /// refused and Copies offered.
-    InputWriteRisk,
     /// Adoption met `PlateVault`'s own unregistered copy at the destination; a
     /// reviewed Move to Trash for that copy is offered.
     OwnCopy,
@@ -355,7 +350,6 @@ impl LibraryErrorCode {
             Self::CorrectionUnpatchable => "correction_unpatchable",
             Self::CorrectionFormatUnpatchable => "correction_format_unpatchable",
             Self::SessionNotReady => "session_not_ready",
-            Self::InputWriteRisk => "input_write_risk",
             Self::OwnCopy => "own_copy",
         }
     }
@@ -379,7 +373,6 @@ impl LibraryErrorCode {
             | Self::CorrectionUnpatchable
             | Self::CorrectionFormatUnpatchable
             | Self::SessionNotReady
-            | Self::InputWriteRisk
             | Self::OwnCopy => RetryAction::Review,
             Self::UnsupportedFormat | Self::Canceled => RetryAction::None,
         }
@@ -676,7 +669,6 @@ impl LibraryError {
             Self::LinksUnsupported(_) => LibraryErrorCode::LinksUnsupported,
             Self::Canceled => LibraryErrorCode::Canceled,
             Self::SessionNotReady(_) => LibraryErrorCode::SessionNotReady,
-            Self::InputWriteRisk(_) => LibraryErrorCode::InputWriteRisk,
             Self::CorrectionUndeliverable { refusal: PatchRefusal::UnsupportedFormat, .. } => {
                 LibraryErrorCode::CorrectionFormatUnpatchable
             }
@@ -746,10 +738,17 @@ impl LibraryError {
     }
 }
 
+/// The abort message the catalog's session-hold triggers raise when a write
+/// reaches a library session a started import holds and the writing
+/// transaction is not that import's (spec 071, astro_plan-c3vln).
+pub const SESSION_HELD: &str = "session held by an import";
+
 impl From<sqlx::Error> for LibraryError {
     fn from(error: sqlx::Error) -> Self {
         if matches!(error, sqlx::Error::RowNotFound) {
             Self::NotFound("catalog record".into())
+        } else if matches!(&error, sqlx::Error::Database(db) if db.message() == SESSION_HELD) {
+            Self::Conflict { id: uuid::Uuid::nil(), current: 0, successors: Vec::new() }
         } else {
             Self::PersistenceFailure(error.to_string())
         }

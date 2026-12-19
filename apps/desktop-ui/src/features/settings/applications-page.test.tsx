@@ -48,14 +48,18 @@ const SIRIL: DetectedApplication = { name: "Siril", kind: "siril", executable: n
 const PIXINSIGHT: DetectedApplication = { name: "PixInsight", kind: "wbpp", executable: nativePath("/Applications/PixInsight.app") }
 
 /** The settings host plus profile create and detection; `detect` is the detection answer, or "fail". */
-function serve(opts: { detect?: DetectedApplication[] | "fail"; profiles?: Profile[] } = {}) {
+function serve(opts: { detect?: DetectedApplication[] | "fail"; profiles?: Profile[]; detectAfterMs?: number; profilesAfterMs?: number } = {}) {
   const host = settingsHost(catalog(opts.profiles ? { profiles: opts.profiles } : {}))
   const created: ProfileInput[] = []
   mockIPC((command, args) => {
     const a = (args ?? {}) as Record<string, unknown>
     if (command === "prepare_profile_detect") {
       if (opts.detect === "fail") throw refusal("persistence_failure")
+      if (opts.detectAfterMs) return new Promise((resolve) => setTimeout(() => resolve(opts.detect ?? []), opts.detectAfterMs))
       return opts.detect ?? []
+    }
+    if (command === "prepare_profiles" && opts.profilesAfterMs) {
+      return new Promise((resolve) => setTimeout(() => resolve(host.handler(command, args)), opts.profilesAfterMs))
     }
     if (command === "prepare_profile_create") {
       const answer = host.handler(command, args)
@@ -101,6 +105,37 @@ describe("Settings › Applications", () => {
       const dialog = await screen.findByRole("dialog", { name: m.apps_add() })
       expect(within(dialog).getByRole("textbox", { name: m.apps_name() })).toHaveValue("Siril")
       expect(within(dialog).getByRole("textbox", { name: m.apps_col_path() })).toHaveValue("/Applications/Siril.app")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers no Add for an application the profile list already holds when it is read before the detection answers",
+    async () => {
+      // The backend records detected applications before it answers the list, so the list read leads.
+      const siril: Profile = { ...catalog().profiles[0]!, id: "prof-siril", name: "Siril", kind: "siril", executable: SIRIL.executable, args: [] }
+      serve({ detect: [SIRIL], profiles: [siril], detectAfterMs: 150 })
+      renderAt("/settings/applications")
+      await screen.findByRole("table", { name: m.apps_list_title() })
+      const detected = await screen.findByRole("table", { name: m.apps_detected() })
+      const row = within(detected).getByRole("row", { name: /Siril/ })
+      expect(within(row).queryByRole("button")).not.toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers no Add for a detected application while the profile list has not been read",
+    async () => {
+      // Detection answers first; the list that holds the application is still pending.
+      const siril: Profile = { ...catalog().profiles[0]!, id: "prof-siril", name: "Siril", kind: "siril", executable: SIRIL.executable, args: [] }
+      serve({ detect: [SIRIL], profiles: [siril], profilesAfterMs: 400 })
+      renderAt("/settings/applications")
+      const detected = await screen.findByRole("table", { name: m.apps_detected() })
+      const row = within(detected).getByRole("row", { name: /Siril/ })
+      expect(within(row).queryByRole("button")).not.toBeInTheDocument()
+      await screen.findByRole("table", { name: m.apps_list_title() })
+      expect(within(within(await screen.findByRole("table", { name: m.apps_detected() })).getByRole("row", { name: /Siril/ })).queryByRole("button")).not.toBeInTheDocument()
     },
     TEST_MS,
   )
@@ -219,7 +254,10 @@ describe("Settings › Applications", () => {
 
   it("reads the route from the profile's correctionRoute, the field Apply plans by", () => {
     // Record<CorrectionRoute, …> fails typecheck when the wire enum gains a route this page doesn't name.
-    const shown: Record<CorrectionRoute, string> = { patched_copies: m.apps_corrections_copies() }
+    const shown: Record<CorrectionRoute, string> = {
+      patched_copies: m.apps_corrections_copies(),
+      configuration: m.apps_corrections_copies(),
+    }
     const base = catalog().profiles[0]!
     for (const [route, text] of Object.entries(shown) as [CorrectionRoute, string][]) {
       expect(correctionsText(m, { ...base, correctionRoute: route })).toBe(text)
@@ -235,7 +273,7 @@ describe("Settings › Applications", () => {
       expect(within(field).getByRole("button", { name: m.domain_mode_symlink(), pressed: true })).toBeInTheDocument()
       await user.click(within(field).getByRole("button", { name: m.domain_mode_copy() }))
       await waitFor(() => expect(host.state.workflow.settings.viewMode).toBe("copies"))
-      expect(host.sent("workflow_settings_save")).toEqual([expect.objectContaining({ expectedRevision: 5, settings: expect.objectContaining({ viewMode: "copies" }) })])
+      expect(host.sent("workflow_settings_save_undoable")).toEqual([expect.objectContaining({ expectedRevision: 5, settings: expect.objectContaining({ viewMode: "copies" }) })])
       await waitFor(() => expect(within(field).getByRole("button", { name: m.domain_mode_copy(), pressed: true })).toBeInTheDocument())
       // Existing Projects are not touched.
       expect(host.calls.some((c) => c.command.startsWith("project"))).toBe(false)

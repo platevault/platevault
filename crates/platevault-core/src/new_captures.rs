@@ -1967,6 +1967,19 @@ impl Run {
         }
     }
 
+    /// A live event for a known frame is an observation that its bytes may
+    /// have changed (PIX-FR-01): invalidate the identity of each known frame
+    /// an event named below `location`.
+    async fn invalidate_touched(&self, location: Uuid, touched: &HashSet<PathBuf>) {
+        if touched.is_empty() {
+            return;
+        }
+        let paths: Vec<PathBuf> = touched.iter().cloned().collect();
+        if let Err(error) = self.library.catalog().invalidate_content_at(location, &paths).await {
+            tracing::warn!(%error, %location, "watcher could not invalidate known frames");
+        }
+    }
+
     /// Apply the events every live watcher queued since the last tick, then
     /// restart the watchers or read again the catalog paths that wait for no
     /// walk.
@@ -1982,6 +1995,7 @@ impl Run {
             }
         }
         for (id, root_touched, touched) in queued {
+            self.invalidate_touched(id, &touched).await;
             // `recheck` checks the root before any path below it; one that
             // only an event about the root named is checked here.
             if !touched.is_empty() {

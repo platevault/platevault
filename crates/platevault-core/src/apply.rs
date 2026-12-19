@@ -70,8 +70,8 @@ use crate::{
     CorrectedValue, EntryEvidence, EntryPlacement, EntrySource, ErrorResponse, ExpectedTree,
     FileIdentity, ForeignFile, ForeignItem, ForeignItemFailure, ForeignItemState, InputKind,
     ItemReason, LibraryError, ManifestEntry, NativePath, OriginalChange, PinHealth, PreviousItem,
-    PreviousItemReview, Profile, ProfileKind, ReasonCode, Revision, SymlinkCapability,
-    ViewFootprint, ViewManifest, ViewMode, ViewPlanEntry,
+    PreviousItemReview, ProfileKind, ReasonCode, Revision, SymlinkCapability, ViewFootprint,
+    ViewManifest, ViewMode, ViewPlanEntry,
 };
 
 /// What Apply asks while it runs (PREP-FR-09, PREP-FR-18).
@@ -310,7 +310,6 @@ impl Library {
     ///
     /// # Errors
     /// `Conflict` when the Project or the Library moved since the sheet;
-    /// `InputWriteRisk` when the Project's profile isn't evidenced read-only,
     /// `SymlinksUnavailable` when Windows Developer Mode is off and
     /// `LinksUnsupported` when the processing location holds no links, for
     /// a Symlinks View;
@@ -708,9 +707,7 @@ const fn before(phase: ApplyPhase, other: ApplyPhase) -> bool {
     phase.rank() < other.rank()
 }
 
-/// The Apply refusal: `InputWriteRisk` concerning a profile not evidenced
-/// read-only (PREP-AC-11), first because no setting of this machine lifts
-/// it, else `SymlinksUnavailable` when Windows Developer Mode is off
+/// The Apply refusal: `SymlinksUnavailable` when Windows Developer Mode is off
 /// (PREP-FR-15, PREP-AC-08), else `LinksUnsupported` scoped to a
 /// processing location that holds no links (PREP-AC-03), else
 /// `CorrectionUndeliverable` for the first held frame whose correction no
@@ -719,11 +716,6 @@ const fn before(phase: ApplyPhase, other: ApplyPhase) -> bool {
 /// `InvalidInput`, naming every blocker.
 fn refusal(blockers: &[ApplyBlocker]) -> LibraryError {
     let message = blockers.iter().map(ApplyBlocker::describe).collect::<Vec<_>>().join("; ");
-    for blocker in blockers {
-        if let ApplyBlocker::InputWriteRisk { profile_id, .. } = blocker {
-            return LibraryError::InputWriteRisk(message).concerning(*profile_id);
-        }
-    }
     if blockers.contains(&ApplyBlocker::SymlinksUnavailable) {
         return LibraryError::SymlinksUnavailable(message);
     }
@@ -952,9 +944,6 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
             });
         }
     }
-    if inputs.basis.mode == ViewMode::Symlinks {
-        blockers.extend(inputs.profile.as_ref().and_then(input_write_risk));
-    }
     let mut project = None;
     let mut found = Found::default();
     match &inputs.parent {
@@ -1050,7 +1039,10 @@ fn patch_corrections(inputs: &ApplyInputs, plan: &mut Plan, blockers: &mut Vec<A
             .map_or(Ok(()), |path| patched_copy::check(&path, corrected.format, &changes));
         match checked {
             Ok(()) => match route {
-                crate::CorrectionRoute::PatchedCopies => {
+                // shortcut: no configuration delivery is built, so a Configuration
+                // route also plans patched copies; upgrade when an application's
+                // settings can take corrected values.
+                crate::CorrectionRoute::PatchedCopies | crate::CorrectionRoute::Configuration => {
                     entry.placement = EntryPlacement::Copy;
                     entry.patch = Some(HeaderPatch { format: corrected.format, changes });
                 }
@@ -1065,14 +1057,13 @@ fn patch_corrections(inputs: &ApplyInputs, plan: &mut Plan, blockers: &mut Vec<A
     }
 }
 
-/// The route Apply delivers corrected values by: the Project's profile's
-/// `correction_route`, the same field the Applications page shows, or the
-/// default when the Project has no profile.
+/// The route Apply delivers corrected values by: the one the Project's
+/// profile's evidence resolves to, the same resolver behind the route the
+/// Applications page shows, or the default when the Project has no profile.
 fn correction_route(inputs: &ApplyInputs) -> crate::CorrectionRoute {
-    inputs
-        .profile
-        .as_ref()
-        .map_or_else(crate::CorrectionRoute::default, |profile| profile.correction_route)
+    inputs.profile.as_ref().map_or_else(crate::CorrectionRoute::default, |profile| {
+        profile.capability_evidence.delivered_route()
+    })
 }
 
 /// The processing location as a real folder, and the Project folder in it.
@@ -1122,19 +1113,6 @@ fn symlink_blocker(
             })
         }
     }
-}
-
-/// The blocker a Symlinks View meets in the profile the Project's View
-/// opens in: a symlink hands the application the original itself, so a
-/// profile not evidenced to leave its inputs unchanged names the
-/// input-write risk, and the sheet offers Copies without switching the mode
-/// (PREP-FR-02, PREP-AC-11; D04, D-W81).
-fn input_write_risk(profile: &Profile) -> Option<ApplyBlocker> {
-    let evidence = &profile.capability_evidence;
-    (!evidence.inputs_read_only()).then_some(ApplyBlocker::InputWriteRisk {
-        profile_id: profile.id,
-        input_behavior: evidence.input_behavior,
-    })
 }
 
 /// What the Project folder holds that the sheet reports.
@@ -2622,8 +2600,8 @@ fn put_back_leftover(
 mod tests {
     use super::*;
     use crate::{
-        Capability, CapabilityEvidence, CapabilityProof, GroupKeywords, InputBehavior, ProfileKind,
-        ProjectBasis, ProjectLifecycle,
+        Capability, CapabilityEvidence, CapabilityProof, GroupKeywords, InputBehavior, Profile,
+        ProfileKind, ProjectBasis, ProjectLifecycle,
     };
 
     /// PREP-FR-03 (D-W122): one patched copy carrying three corrected fields
@@ -2729,7 +2707,11 @@ mod tests {
             executable: None,
             args: Vec::new(),
             correction_route: crate::CorrectionRoute::default(),
-            capability_evidence: CapabilityEvidence { input_behavior: behavior, proofs },
+            capability_evidence: CapabilityEvidence {
+                input_behavior: behavior,
+                proofs,
+                ..CapabilityEvidence::default()
+            },
             revision: 1,
             created_at: String::new(),
             updated_at: String::new(),
@@ -2743,78 +2725,42 @@ mod tests {
         check(&ApplyInputs { profile, ..inputs(parent, mode) }, os).blockers
     }
 
-    /// PREP-AC-11 for `behavior`: Symlinks is refused naming the input-write
-    /// risk, with the profile and its behaviour for the sheet's Use copies
-    /// offer, and its own stable code concerning the profile. The refusal
-    /// changes neither the mode nor any file.
-    fn assert_input_write_risk_refused(behavior: InputBehavior) {
+    /// PREP-AC-11 (owner ruling, 2026-12-18): the application the user chose
+    /// opens the originals, so no profile's input behaviour, recorded or not,
+    /// refuses either mode.
+    #[test]
+    fn any_profile_takes_either_mode() {
         let temp = tempfile::tempdir().unwrap();
-        let profile = profile(behavior, false);
-        let blockers = blockers_with(temp.path(), ViewMode::Symlinks, Some(profile.clone()));
-        assert_eq!(
-            blockers,
-            [ApplyBlocker::InputWriteRisk { profile_id: profile.id, input_behavior: behavior }]
-        );
-        let error = refusal(&blockers);
-        assert_eq!(error.code().as_str(), "input_write_risk");
-        assert_eq!(error.response(None, None).identity, Some(profile.id));
-        assert!(fs::read_dir(temp.path()).unwrap().next().is_none(), "nothing was built");
-    }
-
-    #[test]
-    fn symlinks_mode_refuses_a_profile_whose_input_behaviour_is_unknown() {
-        assert_input_write_risk_refused(InputBehavior::Unknown);
-    }
-
-    #[test]
-    fn symlinks_mode_refuses_a_write_prone_profile() {
-        assert_input_write_risk_refused(InputBehavior::WriteProne);
-    }
-
-    /// Only read-only input with its recorded proof lets Symlinks through;
-    /// a read-only claim without one is still the risk (D04).
-    #[test]
-    fn symlinks_mode_takes_a_profile_evidenced_read_only() {
-        let temp = tempfile::tempdir().unwrap();
-        let proven = profile(InputBehavior::ReadOnly, true);
-        assert_eq!(blockers_with(temp.path(), ViewMode::Symlinks, Some(proven)), Vec::new());
-        let unproven = profile(InputBehavior::ReadOnly, false);
-        assert_eq!(
-            blockers_with(temp.path(), ViewMode::Symlinks, Some(unproven.clone())),
-            [ApplyBlocker::InputWriteRisk {
-                profile_id: unproven.id,
-                input_behavior: InputBehavior::ReadOnly
-            }]
-        );
-    }
-
-    /// Copies never hands the application an original, so the profile's
-    /// input behaviour doesn't refuse it.
-    #[test]
-    fn copies_mode_takes_a_profile_whose_input_behaviour_is_unknown() {
-        let temp = tempfile::tempdir().unwrap();
-        let unknown = profile(InputBehavior::Unknown, false);
-        assert_eq!(blockers_with(temp.path(), ViewMode::Copies, Some(unknown)), Vec::new());
-    }
-
-    /// PREP-AC-11's precondition is a profile: a Project with none set
-    /// meets no input-write refusal.
-    #[test]
-    fn symlinks_mode_without_a_profile_meets_no_input_write_refusal() {
-        let temp = tempfile::tempdir().unwrap();
+        for behavior in [InputBehavior::Unknown, InputBehavior::WriteProne, InputBehavior::ReadOnly]
+        {
+            for proven in [false, true] {
+                for mode in [ViewMode::Symlinks, ViewMode::Copies] {
+                    let chosen = profile(behavior, proven);
+                    assert_eq!(blockers_with(temp.path(), mode, Some(chosen)), Vec::new());
+                }
+            }
+        }
         assert_eq!(blockers_with(temp.path(), ViewMode::Symlinks, None), Vec::new());
     }
 
-    /// Apply delivers corrections by the Project's profile's
-    /// `correction_route`, the field the Applications page shows, and by
-    /// the default route only when the Project has no profile.
+    /// Apply delivers corrections by the route the Project's profile's
+    /// evidence resolves to, the resolver behind the route the Applications
+    /// page shows, even when the profile claims `Configuration`, which has
+    /// no delivery; with no profile it takes the default route.
     #[test]
     fn apply_takes_the_correction_route_of_the_projects_profile() {
         let temp = tempfile::tempdir().unwrap();
-        let profile = profile(InputBehavior::ReadOnly, true);
+        let mut profile = profile(InputBehavior::ReadOnly, true);
+        profile.capability_evidence.correction_route = crate::CorrectionRoute::Configuration;
+        profile.capability_evidence.proofs.push(CapabilityProof {
+            capability: Capability::Configuration,
+            evidence: "observed".into(),
+        });
+        profile.correction_route = profile.capability_evidence.delivered_route();
         let shown = profile.correction_route;
         let with = ApplyInputs { profile: Some(profile), ..inputs(temp.path(), ViewMode::Copies) };
         assert_eq!(correction_route(&with), shown);
+        assert_eq!(correction_route(&with), crate::CorrectionRoute::PatchedCopies);
         let without = inputs(temp.path(), ViewMode::Copies);
         assert_eq!(correction_route(&without), crate::CorrectionRoute::default());
     }
@@ -2923,17 +2869,11 @@ mod tests {
     }
 
     /// A blocker's wire tag is its refusal's code, so the sheet words the
-    /// symlink and input-write blockers by their `err_library_<code>`
-    /// messages.
+    /// symlink blockers by their `err_library_<code>` messages.
     #[test]
     fn each_symlink_blocker_is_tagged_as_its_refusal_code() {
         let path = NativePath::from_path(Path::new("/Volumes/EXFAT/Processing"));
-        let risk = ApplyBlocker::InputWriteRisk {
-            profile_id: Uuid::new_v4(),
-            input_behavior: InputBehavior::Unknown,
-        };
-        for blocker in
-            [ApplyBlocker::SymlinksUnavailable, ApplyBlocker::LinksUnsupported { path }, risk]
+        for blocker in [ApplyBlocker::SymlinksUnavailable, ApplyBlocker::LinksUnsupported { path }]
         {
             let tag = serde_json::to_value(&blocker).unwrap()["blocker"].clone();
             let code = refusal(std::slice::from_ref(&blocker)).code();

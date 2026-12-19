@@ -16,9 +16,9 @@ use uuid::Uuid;
 
 use crate::{
     Availability, Camera, CameraResolution, CaptureKey, CaptureMetadata, DeclineOrigin,
-    EntryEvidence, FileIdentity, InputKind, ItemReason, LibraryErrorCode, LocationRole,
-    MatchCaution, NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, PinState,
-    Revision, SplitLimits,
+    EntryEvidence, FileIdentity, FramingMargins, InputKind, ItemReason, LibraryErrorCode,
+    LocationRole, MatchCaution, NamingFallback, NamingFrameType, NativePath,
+    ObservationFingerprint, PinState, Revision, SplitLimits,
 };
 
 /// A source folder saved under a name, for Import new.
@@ -162,6 +162,9 @@ pub enum ImportBlock {
     SourceMissing,
     /// A library frame may hold these bytes but could not be hashed to prove it.
     DuplicateUnproven { asset_id: Uuid, detail: String },
+    /// The file was left out and has changed since: left out again or taken
+    /// in, it is answered for the file as it is now.
+    ChangedSinceLeftOut,
 }
 
 /// A light's confirmed rig, named in the preview.
@@ -171,6 +174,11 @@ pub enum ImportBlock {
 pub struct ImportRig {
     pub equipment_id: Uuid,
     pub name: String,
+    /// The rig version the light's night reads, as routing resolved it.
+    /// Start freezes it: matching after Start reads this version, whatever
+    /// versions are added since. `None` on records written before it.
+    #[serde(default)]
+    pub version_id: Option<Uuid>,
 }
 
 /// A FILTER value no filter on the light's confirmed rig matches: the
@@ -307,6 +315,58 @@ pub struct ImportKindChoice {
     pub reviewed: Option<ImportCalibrationInput>,
 }
 
+/// One decision of import review: what it decides about the item it is
+/// recorded on (LIB-FR-24, STO-IMP-FR-03).
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum ImportDecisionKind {
+    /// The frame type the user set (`ImportItem::user_type`).
+    FrameType,
+    /// Leave out (`ImportItem::excluded`).
+    LeaveOut,
+    /// A merge (`ImportItem::framing_label`).
+    Merge,
+    /// The camera of a dark or bias (`ImportItem::camera_choice`).
+    Camera,
+    /// The session's Target (`ImportItem::target_choice`).
+    Target,
+    /// One calibration kind's answer (`ImportItem::calibration_choice`).
+    Calibration { input: InputKind },
+    /// An "Also use for" or "Better for" opt-in (`ImportItem::repin_opt_ins`).
+    Repin { session_id: Uuid },
+}
+
+/// The digest of a decision's exact subject as the user decided it: the
+/// decision's value, its subject's members (seq and content SHA-256 each),
+/// and its rig versions, saved-Target generation or calibration input where
+/// they apply. A decision applies only while its subject still has this
+/// digest; the empty binding of a record from before never applies.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DecisionBinding(String);
+
+impl DecisionBinding {
+    /// The binding of a SHA-256 digest.
+    #[must_use]
+    pub fn from_sha256(digest: &[u8]) -> Self {
+        use std::fmt::Write;
+        let mut hex = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            let _ = write!(hex, "{byte:02x}");
+        }
+        Self(hex)
+    }
+}
+
+/// A decision of import review with the binding it was made with. Every
+/// decision an item holds has one; one without it is never applied.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportDecision {
+    pub kind: ImportDecisionKind,
+    pub binding: DecisionBinding,
+}
+
 /// A library session ticked to repin, with the kind's state the user
 /// reviewed: a change to that state since leaves the session as it is.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -330,6 +390,11 @@ pub struct ImportCalibrationInput {
     #[cfg_attr(feature = "wire", specta(type = Option<String>), schemars(with = "Option<String>"))]
     #[serde(default, with = "crate::iso_date::option")]
     pub captured: Option<Date>,
+    /// The library input's revision the review showed (a raw set's
+    /// grouping revision); `None` for a raw set of this import. Start is a
+    /// `Conflict` once the input moved on, and execution confirms only it.
+    #[serde(default)]
+    pub revision: Option<Revision>,
 }
 
 /// How one kind of a new light session reads in import review (LIB-FR-24).
@@ -597,6 +662,56 @@ pub struct ImportItemRecord {
     /// volume keeps none; such a digest is read again after a loss.
     #[serde(default)]
     pub change_ns: Option<i64>,
+    /// For a frame of a folder added to the import: that folder as the user
+    /// approved it, so Start, transfer and retirement hold it to the same
+    /// identity as the source. `None` for the source's own frames.
+    #[serde(default)]
+    pub added_root: Option<ImportRoot>,
+    /// The binding of each decision the item holds (`ImportItem`'s
+    /// `user_type`, `excluded`, `framing_label`, `camera_choice`,
+    /// `target_choice`, `calibration_choice` and `repin_opt_ins`).
+    #[serde(default)]
+    pub decisions: Vec<ImportDecision>,
+    /// The binding of the light's session as the preview's revision showed
+    /// it: an edit against that revision is refused once the session's
+    /// binding is another, so an answer is never given for lights the user
+    /// did not see.
+    #[serde(default)]
+    pub shown: Option<DecisionBinding>,
+    /// Each library session a repin opt-in of this item reaches, and each
+    /// library raw set an Accept of this item reviewed, as Start froze it:
+    /// the members (and a receiver's calibration generation) the review
+    /// showed. Execution writes the repin or the confirmation only while the
+    /// session and the raw set are as frozen.
+    #[serde(default)]
+    pub frozen: Vec<FrozenSession>,
+    /// Each decision execution did not apply because its library session
+    /// was no longer the one the review showed (its members or generation):
+    /// left untouched, never settled as applied.
+    #[serde(default)]
+    pub unapplied: Vec<ImportDecisionKind>,
+    /// Execution settled this item's decisions: each applied or recorded in
+    /// `unapplied`. An indexed item without it is replayed by Retry.
+    #[serde(default)]
+    pub decided: bool,
+}
+
+/// A library session as an import's Start froze it: the members and the
+/// calibration generation the review showed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrozenSession {
+    pub session_id: Uuid,
+    pub generation: Revision,
+    pub members: std::collections::BTreeSet<Uuid>,
+}
+
+/// A folder an import reads from, with the identity it must still have.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportRoot {
+    pub path: NativePath,
+    pub identity: FileIdentity,
 }
 
 /// How often the folder at an import source path was seen to change
@@ -676,6 +791,12 @@ pub struct ImportRecord {
     /// The import's own centre and rotation limits; `None` splits with the
     /// Settings default (CF2).
     pub split_override: Option<SplitLimits>,
+    /// The margins Start recorded: the Settings default with the import's
+    /// own split limits, as they were when it started (LIB-FR-24). Execution,
+    /// Retry and every later view split with them. `None` while a preview,
+    /// and for an import started before they were recorded.
+    #[serde(default)]
+    pub started_margins: Option<FramingMargins>,
     pub revision: Revision,
     pub items: Vec<ImportItemRecord>,
     /// Every answer the user gave in review, oldest first (LIB-FR-24). The

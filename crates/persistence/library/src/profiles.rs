@@ -7,11 +7,11 @@
 //! Every write is one `BEGIN IMMEDIATE` transaction.
 
 use platevault_model::{
-    Capability, CapabilityEvidence, CorrectionRoute, InputBehavior, LibraryError, Profile,
-    ProfileInput, Revision,
+    Capability, CapabilityEvidence, DetectedApplication, InputBehavior, LibraryError,
+    LibraryErrorCode, Profile, ProfileInput, Revision,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use sqlx::{Connection, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use super::{from_json, from_text, now, parse_uuid, require_revision, revision, to_json, to_text};
@@ -32,20 +32,57 @@ impl Catalog {
             crate::settings_audit::profiles_snapshot,
             |conn| {
                 refuse_duplicate(conn, id, input).await?;
-                sqlx::query(
-                    "INSERT INTO profiles (id, name, kind, executable, args, capability_evidence, \
-                 revision, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7)",
-                )
-                .bind(id.to_string())
-                .bind(input.name.trim())
-                .bind(to_text(&input.kind)?)
-                .bind(input.executable.as_ref().map(to_json).transpose()?)
-                .bind(to_json(&input.args)?)
-                .bind(to_json(&input.capability_evidence)?)
-                .bind(&at)
-                .execute(&mut *conn)
-                .await?;
+                insert_profile(conn, id, input, &at).await?;
                 load_profile(conn, id).await
+            }
+        )
+    }
+
+    /// Record each detected application as a profile with no launch
+    /// arguments (PREP-FR-01), so the profile list holds detected and added
+    /// applications alike. Idempotent: one whose executable already has a
+    /// profile with no arguments, or whose name another profile holds, is
+    /// skipped. Returns the profiles this call added.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be written.
+    pub async fn record_detected_applications(
+        &self,
+        detected: &[DetectedApplication],
+    ) -> Result<Vec<Profile>> {
+        let at = now()?;
+        audited_write!(
+            self,
+            &crate::settings_audit::PROFILES,
+            crate::settings_audit::profiles_snapshot,
+            |conn| {
+                let mut added = Vec::new();
+                for app in detected {
+                    let input = ProfileInput {
+                        name: app.name.clone(),
+                        kind: app.kind,
+                        executable: Some(app.executable.clone()),
+                        args: Vec::new(),
+                        capability_evidence: CapabilityEvidence::default(),
+                    };
+                    let id = Uuid::new_v4();
+                    // A detection that can't be a profile, or that the user's own
+                    // profiles already cover, is not an error.
+                    let skipped = match input.validate() {
+                        Ok(()) => match refuse_duplicate(conn, id, &input).await {
+                            Ok(()) => false,
+                            Err(error) if error.code() == LibraryErrorCode::InvalidInput => true,
+                            Err(error) => return Err(error),
+                        },
+                        Err(_) => true,
+                    };
+                    if skipped {
+                        continue;
+                    }
+                    insert_profile(conn, id, &input, &at).await?;
+                    added.push(load_profile(conn, id).await?);
+                }
+                Ok(added)
             }
         )
     }
@@ -155,6 +192,29 @@ impl Catalog {
     }
 }
 
+/// Insert `input` as profile `id` at revision 1.
+async fn insert_profile(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    input: &ProfileInput,
+    at: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO profiles (id, name, kind, executable, args, capability_evidence, \
+         revision, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7)",
+    )
+    .bind(id.to_string())
+    .bind(input.name.trim())
+    .bind(to_text(&input.kind)?)
+    .bind(input.executable.as_ref().map(to_json).transpose()?)
+    .bind(to_json(&input.args)?)
+    .bind(to_json(&input.capability_evidence)?)
+    .bind(at)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
 /// A name another application has, or the same executable with the same
 /// launch arguments, is refused under its field (PREP-FR-02).
 async fn refuse_duplicate(
@@ -206,14 +266,15 @@ pub async fn load_profile(conn: &mut SqliteConnection, id: Uuid) -> Result<Profi
 
 fn profile_row(row: &SqliteRow) -> Result<Profile> {
     let executable: Option<String> = row.try_get("executable")?;
+    let evidence: CapabilityEvidence = from_json(row.try_get("capability_evidence")?)?;
     Ok(Profile {
         id: parse_uuid(row.try_get("id")?)?,
         name: row.try_get("name")?,
         kind: from_text(row.try_get("kind")?)?,
         executable: executable.as_deref().map(from_json).transpose()?,
         args: from_json(row.try_get("args")?)?,
-        correction_route: CorrectionRoute::default(),
-        capability_evidence: from_json(row.try_get("capability_evidence")?)?,
+        correction_route: evidence.delivered_route(),
+        capability_evidence: evidence,
         revision: revision(row.try_get("revision")?)?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
@@ -246,5 +307,6 @@ fn renewed_for_launch(
     CapabilityEvidence {
         input_behavior: if fresh { input.input_behavior } else { InputBehavior::default() },
         proofs,
+        ..input.clone()
     }
 }

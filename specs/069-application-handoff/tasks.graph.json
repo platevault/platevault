@@ -304,10 +304,10 @@
     {
       "key": "T11",
       "title": "069 T11: Apply sheet refusals, mode details and linked footprint",
-      "description": "Covers: PREP-FR-03, PREP-FR-04, PREP-FR-15, PREP-AC-03, PREP-AC-07, PREP-AC-08, PREP-AC-11, PREP-AC-25.\nFiles: apps/desktop-ui/src/features/projects/apply-sheet.tsx, apps/desktop-ui/src/features/projects/apply-words.ts, apps/desktop-ui/src/features/projects/apply-sheet.refusals.test.tsx.\nFailing-first test: apply-sheet.refusals.test.tsx: Developer Mode off reads \"Can't apply · symlinks need Windows Developer Mode ▸\" with Use copies for this Project; links_unsupported and input_write_risk offer Copies with its footprint; a Symlinks footprint reads 'N linked · N frames copied · X GB' (fails on main).\nPlan: specs/069-application-handoff/plan.md (T11).",
+      "description": "Covers: PREP-FR-03, PREP-FR-04, PREP-FR-15, PREP-AC-03, PREP-AC-07, PREP-AC-08, PREP-AC-11, PREP-AC-25.\nFiles: apps/desktop-ui/src/features/projects/apply-sheet.tsx, apps/desktop-ui/src/features/projects/apply-words.ts, apps/desktop-ui/src/features/projects/apply-sheet.refusals.test.tsx.\nFailing-first test: apply-sheet.refusals.test.tsx: Developer Mode off reads \"Can't apply · symlinks need Windows Developer Mode ▸\" with Use copies for this Project; links_unsupported offers Copies with its footprint; a Symlinks footprint reads 'N linked · N frames copied · X GB' (fails on main).\nPlan: specs/069-application-handoff/plan.md (T11).",
       "parent_id": "astro-plan-mol-917",
       "spec_id": "069-application-handoff",
-      "acceptance_criteria": "The Apply sheet shows each mode's semantics, limits and storage; the Developer Mode refusal uses the spec copy and offers Open Windows settings, Check again and Use copies for this Project (not for Siril); links_unsupported and input_write_risk offer Copies with its footprint and change nothing until chosen; an unsupported capability is named; the Symlinks footprint shows the linked count; a correction pending change has its row; typecheck and tests pass.",
+      "acceptance_criteria": "The Apply sheet shows each mode's semantics, limits and storage; the Developer Mode refusal uses the spec copy and offers Open Windows settings, Check again and Use copies for this Project (not for Siril); links_unsupported offers Copies with its footprint and change nothing until chosen; an unsupported capability is named; the Symlinks footprint shows the linked count; a correction pending change has its row; typecheck and tests pass.",
       "labels": [
         "lane-w1",
         "ui",

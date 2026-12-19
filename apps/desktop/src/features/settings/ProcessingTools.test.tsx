@@ -68,6 +68,87 @@ describe('ProcessingTools — path-edit side effects', () => {
     );
   });
 
+  it('saves the path exactly as typed, a trailing space included (r11)', async () => {
+    mockUpdate.mockResolvedValue({ ...SIRIL, executablePath: '/opt/siril ' });
+    render(<ProcessingTools />);
+
+    const input = await screen.findByLabelText('Executable path for Siril');
+    fireEvent.change(input, { target: { value: '/opt/siril ' } });
+    fireEvent.blur(input);
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+    expect(mockUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'siril', path: '/opt/siril ' }),
+    );
+    expect(mockValidate).toHaveBeenCalledWith('/opt/siril ');
+  });
+
+  it('never writes a field the user did not change (r13)', async () => {
+    render(<ProcessingTools />);
+
+    const input = await screen.findByLabelText('Executable path for Siril');
+    fireEvent.focus(input);
+    fireEvent.blur(input);
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  it('shows a stored path with a line break read-only and never rewrites it (r13)', async () => {
+    const stored = '/opt/odd\nname/siril';
+    mockList.mockResolvedValue({
+      tools: [{ ...SIRIL, executablePath: stored }],
+    });
+    render(<ProcessingTools />);
+
+    const input = await screen.findByLabelText('Executable path for Siril');
+    fireEvent.focus(input);
+    fireEvent.blur(input);
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mockUpdate).not.toHaveBeenCalled();
+    expect(input).toHaveAttribute('readonly');
+    expect(input).toHaveValue(JSON.stringify(stored));
+    expect(screen.getByRole('alert')).toHaveAttribute(
+      'data-code',
+      'tool.path_multiline',
+    );
+  });
+
+  it('clears the saved path when the field is emptied (r12)', async () => {
+    mockUpdate.mockResolvedValue({
+      ...SIRIL,
+      executablePath: null,
+      configured: false,
+    });
+    render(<ProcessingTools />);
+
+    const input = await screen.findByLabelText('Executable path for Siril');
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.blur(input);
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+    expect(mockUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'siril', path: '' }),
+    );
+  });
+
+  it('a toggle leaves the saved path untouched (r12)', async () => {
+    mockUpdate.mockResolvedValue({ ...SIRIL, enabled: true });
+    render(<ProcessingTools />);
+
+    fireEvent.click(
+      await screen.findByRole('checkbox', { name: 'Enable Siril' }),
+    );
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+    expect(mockUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'siril', path: null, enabled: true }),
+    );
+  });
+
   it('surfaces a rejected path save inline instead of an unhandled rejection (#825)', async () => {
     mockUpdate.mockRejectedValue(
       new Error("executable_path for 'siril' must be absolute; got 'x'"),

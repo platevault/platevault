@@ -15,7 +15,7 @@ use platevault_model::{
     Camera, CameraBasis, CameraLink, CameraResolution, ExpectedSession, LibraryError,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use sqlx::{Connection, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use super::versions::load_session_rig_version;

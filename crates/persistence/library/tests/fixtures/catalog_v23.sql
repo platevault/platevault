@@ -2280,4 +2280,3 @@ BEGIN SELECT RAISE(ABORT, 'a repoint record is kept'); END;
 CREATE TRIGGER IF NOT EXISTS view_entry_repoints_kept_delete
 BEFORE DELETE ON view_entry_repoints
 BEGIN SELECT RAISE(ABORT, 'a repoint record is kept'); END;
-

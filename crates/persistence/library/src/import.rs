@@ -9,21 +9,22 @@
 //! approves exactly the items the user saw. Once started, the import's runner
 //! records each item's phase and storage journal item as its transfer advances.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use platevault_model::{
-    camera_choice_state, camera_question, CameraChoiceState, CaptureMetadata, EntryEvidence,
-    ExpectedSession, FileIdentity, ImportAnswer, ImportAnswerOutcome, ImportAnswerRecord,
-    ImportAnswerRefusal, ImportBlock, ImportCameraQuestion, ImportChoice, ImportDraft,
-    ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportMode, ImportRecord,
-    ImportRig, ImportState, ImportTargetChoice, InputKind, InputRef, IssueKind, ItemReason,
-    LibraryError, LibraryErrorCode, LocationRole, NamingFallback, NamingFrameType, NativePath,
-    ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SourceEpoch,
-    SplitLimits, StorageRef, UnknownFilter,
+    camera_choice_state, camera_question, CameraChoiceState, CaptureMetadata, DecisionBinding,
+    EntryEvidence, ExpectedSession, FileIdentity, FramingMargins, FrozenSession, ImportAnswer,
+    ImportAnswerOutcome, ImportAnswerRecord, ImportAnswerRefusal, ImportBlock,
+    ImportCalibrationChoice, ImportCameraQuestion, ImportChoice, ImportDecision,
+    ImportDecisionKind, ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase,
+    ImportItemRecord, ImportMode, ImportRecord, ImportRig, ImportRoot, ImportState,
+    ImportTargetChoice, InputKind, InputRef, IssueKind, ItemReason, LibraryError, LibraryErrorCode,
+    LocationRole, NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, ReasonCode,
+    Revision, SavedSource, SettleObservation, SourceEpoch, SplitLimits, StorageRef, UnknownFilter,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use sqlx::{Connection, Row};
+use sqlx::{Column, Connection, Row, TypeInfo, ValueRef};
 use uuid::Uuid;
 
 use super::{
@@ -31,10 +32,106 @@ use super::{
     revision, to_json, to_text, Catalog, Result,
 };
 
+/// `value` as the column to store over `stored`: the one pass-through writer
+/// ([`crate::patch_stored`]), so every key the write leaves alone, a newer
+/// build's included, keeps its stored bytes.
+fn patched<T: Serialize + ?Sized>(stored: &str, value: &T) -> Result<String> {
+    crate::patch_stored(Some(stored), value, &[])
+}
+
+/// `value` as a nullable column over `stored`: `None` clears it.
+fn patched_opt<T: Serialize>(stored: Option<&str>, value: Option<&T>) -> Result<Option<String>> {
+    value.map(|value| crate::patch_stored(stored, value, &[])).transpose()
+}
+
+/// One SQLite value as stored, for a raw before-image.
+#[derive(Clone, Debug, PartialEq)]
+enum Raw {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+/// A preview's rows as stored, column names with each row's values: what an
+/// Undo writes back exactly (063 FR-029), columns a newer build added included.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RawRows {
+    columns: Vec<String>,
+    rows: Vec<Vec<Raw>>,
+}
+
+impl RawRows {
+    async fn read(conn: &mut SqliteConnection, id: Uuid) -> Result<Self> {
+        let rows = sqlx::query("SELECT * FROM import_items WHERE op_id = ?1 ORDER BY seq")
+            .bind(id.to_string())
+            .fetch_all(&mut *conn)
+            .await?;
+        let mut raw = Self::default();
+        if let Some(first) = rows.first() {
+            raw.columns = first.columns().iter().map(|column| column.name().to_owned()).collect();
+        }
+        for row in &rows {
+            let mut values = Vec::with_capacity(raw.columns.len());
+            for index in 0..raw.columns.len() {
+                let value = row.try_get_raw(index)?;
+                values.push(if value.is_null() {
+                    Raw::Null
+                } else {
+                    match value.type_info().name() {
+                        "INTEGER" => Raw::Integer(row.try_get(index)?),
+                        "REAL" => Raw::Real(row.try_get(index)?),
+                        "BLOB" => Raw::Blob(row.try_get(index)?),
+                        _ => Raw::Text(row.try_get(index)?),
+                    }
+                });
+            }
+            raw.rows.push(values);
+        }
+        Ok(raw)
+    }
+
+    async fn write(&self, conn: &mut SqliteConnection) -> Result<()> {
+        let names = self.columns.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>();
+        let slots = (1..=names.len()).map(|at| format!("?{at}")).collect::<Vec<_>>();
+        let sql = format!(
+            "INSERT INTO import_items ({}) VALUES ({})",
+            names.join(", "),
+            slots.join(", ")
+        );
+        for row in &self.rows {
+            // The names are the table's own, as SQLite reported them.
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.clone()));
+            for value in row {
+                query = match value {
+                    Raw::Null => query.bind(None::<String>),
+                    Raw::Integer(value) => query.bind(*value),
+                    Raw::Real(value) => query.bind(*value),
+                    Raw::Text(value) => query.bind(value.clone()),
+                    Raw::Blob(value) => query.bind(value.clone()),
+                };
+            }
+            query.execute(&mut *conn).await?;
+        }
+        Ok(())
+    }
+}
+
+/// A preview as stored before a [`Catalog::revise_import`]: the raw
+/// `split_override` column and item rows an Undo puts back.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportBefore {
+    pub split_override: Option<String>,
+    pub items: RawRows,
+}
+
 /// The item fields kept in the `detail` column.
+// shortcut: the detail is a flat record of independent item flags; group
+// them when one more lands.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(clippy::struct_excessive_bools)] // stored mirror of independent item flags
 struct StoredDetail {
     relative_path: NativePath,
     size_bytes: u64,
@@ -70,6 +167,18 @@ struct StoredDetail {
     read_epoch: Option<u64>,
     #[serde(default)]
     change_ns: Option<i64>,
+    #[serde(default)]
+    added_root: Option<ImportRoot>,
+    #[serde(default)]
+    decisions: Vec<ImportDecision>,
+    #[serde(default)]
+    shown: Option<DecisionBinding>,
+    #[serde(default)]
+    frozen: Vec<FrozenSession>,
+    #[serde(default)]
+    unapplied: Vec<ImportDecisionKind>,
+    #[serde(default)]
+    decided: bool,
 }
 
 impl Catalog {
@@ -307,15 +416,19 @@ impl Catalog {
         Ok(records)
     }
 
-    /// Replace a preview's source identity, choices and items (a recheck
-    /// observes the source again and may add files). With `read_epoch`, the
-    /// write also needs that availability epoch of the source to be current
-    /// (STO-IMP-FR-06).
+    /// Replace a preview's source identity, choices, split limits and items
+    /// (a recheck observes the source again and may add files). With
+    /// `read_epoch`, the write also needs that availability epoch of the
+    /// source to be current (STO-IMP-FR-06). A column whose value this write
+    /// leaves as it was stays byte for byte; a changed one is merged onto the
+    /// stored JSON ([`crate::keep_unknown`]). Answers the record and the
+    /// preview's raw before-image, which an Undo restores with
+    /// [`Self::restore_import`] (063 FR-029).
     ///
     /// # Errors
     /// `Conflict` for a stale `expected` revision or a moved epoch;
-    /// `InvalidInput` once the import has started or for items not numbered
-    /// `0..n`.
+    /// `InvalidInput` once the import has started, for items not numbered
+    /// `0..n` or for limits out of range.
     #[allow(clippy::too_many_arguments)] // one write of a preview's whole state
     pub async fn revise_import(
         &self,
@@ -326,7 +439,7 @@ impl Catalog {
         choices: &[ImportChoice],
         split_override: Option<&SplitLimits>,
         items: &[ImportItemRecord],
-    ) -> Result<ImportRecord> {
+    ) -> Result<(ImportRecord, ImportBefore)> {
         if let Some(limits) = split_override {
             limits.validate()?;
         }
@@ -340,37 +453,87 @@ impl Catalog {
                 require_epoch(conn, id, current, read_epoch, false).await?;
             }
             if state != ImportState::Previewed {
-                return Err(LibraryError::InvalidInput(
-                    "an import that has started is no longer a preview".into(),
-                ));
+                // A started job is frozen: its decisions change no more.
+                return Err(conflict(id, current));
             }
-            sqlx::query("DELETE FROM import_items WHERE op_id = ?1")
+            let before_items = RawRows::read(conn, id).await?;
+            append_answer_changes(conn, id, items).await?;
+            // Surviving items are updated in place, so the columns this build
+            // doesn't name keep their values; only removed items are deleted.
+            let last = items.last().map_or(-1, |item| i64::from(item.item.seq));
+            sqlx::query("DELETE FROM import_items WHERE op_id = ?1 AND seq > ?2")
                 .bind(id.to_string())
+                .bind(last)
                 .execute(&mut *conn)
                 .await?;
             for item in items {
-                insert_item(conn, id, item).await?;
+                write_item(conn, id, item).await?;
             }
+            let (stored_identity, stored_choices, stored_split): (String, String, Option<String>) =
+                sqlx::query_as(
+                    "SELECT source_identity, choices, split_override FROM import_operations \
+                     WHERE id = ?1",
+                )
+                .bind(id.to_string())
+                .fetch_one(&mut *conn)
+                .await?;
+            let identity = patched(&stored_identity, source_identity)?;
+            let chosen = patched(&stored_choices, &choices)?;
+            let split = patched_opt(stored_split.as_deref(), split_override)?;
             sqlx::query(
                 "UPDATE import_operations SET source_identity = ?2, choices = ?3, \
                  split_override = ?5, revision = revision + 1, updated_at = ?4 WHERE id = ?1",
             )
             .bind(id.to_string())
-            .bind(to_json(source_identity)?)
-            .bind(to_json(choices)?)
+            .bind(identity)
+            .bind(chosen)
             .bind(now()?)
-            .bind(split_override.map(to_json).transpose()?)
+            .bind(split)
             .execute(&mut *conn)
             .await?;
-            load_import(conn, id).await?
+            let before = ImportBefore { split_override: stored_split, items: before_items };
+            (load_import(conn, id).await?, before)
         });
         Ok(record)
     }
 
-    /// Start a previewed import: record its mode and approve exactly its
-    /// Ready items, which become Pending. Nothing on disk changes. Every Ready
-    /// item's evidence must have been read under `read_epoch`, the source's
-    /// current availability epoch, with the source there (STO-IMP-FR-06).
+    /// Undo of a [`Self::revise_import`]: write `before`, the raw
+    /// `split_override` column and item rows it answered, back exactly, while
+    /// the preview is still at `after`; the revision it leaves (063 FR-029).
+    ///
+    /// # Errors
+    /// `Conflict` for a stale `after`; `InvalidInput` once the import has started.
+    pub async fn restore_import(
+        &self,
+        id: Uuid,
+        after: Revision,
+        before: &ImportBefore,
+    ) -> Result<Revision> {
+        Ok(write_txn!(self, |conn| {
+            require_preview(conn, id, after).await?;
+            sqlx::query("DELETE FROM import_items WHERE op_id = ?1")
+                .bind(id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            before.items.write(conn).await?;
+            sqlx::query(
+                "UPDATE import_operations SET split_override = ?2, revision = revision + 1, \
+                 updated_at = ?3 WHERE id = ?1",
+            )
+            .bind(id.to_string())
+            .bind(before.split_override.as_deref())
+            .bind(now()?)
+            .execute(&mut *conn)
+            .await?;
+            after + 1
+        }))
+    }
+
+    /// Start a previewed import: record its mode and the framing `margins` it
+    /// splits with from now on, and approve exactly its Ready items, which
+    /// become Pending. Nothing on disk changes. Every Ready item's evidence
+    /// must have been read under `read_epoch`, the source's current
+    /// availability epoch, with the source there (STO-IMP-FR-06).
     ///
     /// # Errors
     /// `Conflict` for a stale `expected` revision, a moved epoch or a Ready
@@ -383,14 +546,17 @@ impl Catalog {
         expected: Revision,
         read_epoch: u64,
         mode: ImportMode,
+        margins: &FramingMargins,
+        frozen: &[FrozenSession],
     ) -> Result<ImportRecord> {
+        margins.validate()?;
         let record = write_txn!(self, |conn| {
             let (state, current) = operation_head(conn, id).await?;
             if current != expected {
                 return Err(conflict(id, current));
             }
             if state != ImportState::Previewed {
-                return Err(LibraryError::InvalidInput("this import has already started".into()));
+                return Err(conflict(id, current));
             }
             require_epoch(conn, id, current, read_epoch, true).await?;
             let unread: i64 = sqlx::query_scalar(
@@ -405,6 +571,7 @@ impl Catalog {
                 return Err(conflict(id, current));
             }
             settle_cameras(conn, id).await?;
+            freeze_receivers(conn, id, frozen).await?;
             let approved = sqlx::query(
                 "UPDATE import_items SET phase = 'pending' WHERE op_id = ?1 AND phase = 'ready'",
             )
@@ -416,12 +583,13 @@ impl Catalog {
                 return Err(LibraryError::InvalidInput("no item is ready to import".into()));
             }
             sqlx::query(
-                "UPDATE import_operations SET mode = ?2, state = 'running', \
+                "UPDATE import_operations SET mode = ?2, state = 'running', started_margins = ?4, \
                  revision = revision + 1, updated_at = ?3 WHERE id = ?1",
             )
             .bind(id.to_string())
             .bind(to_text(&mode)?)
             .bind(now()?)
+            .bind(to_json(margins)?)
             .execute(&mut *conn)
             .await?;
             load_import(conn, id).await?
@@ -553,7 +721,10 @@ impl Catalog {
     /// Live frames of active locations that hold, or may hold, these bytes: a
     /// frame whose recorded digest is `sha256`, and an unhashed frame of the
     /// same size and observed DATE-OBS (identical bytes share both), each with
-    /// its recorded digest. Missing frames are left out.
+    /// its proven current digest: the durable identity's, with no rehash owed
+    /// (PIX-FR-01). A recorded digest is history, never proof: a frame whose
+    /// identity was invalidated since reads `None` and must be hashed. Missing
+    /// frames are left out.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog.
@@ -565,12 +736,16 @@ impl Catalog {
     ) -> Result<Vec<(Uuid, Option<String>)>> {
         let mut conn = self.reader().await?;
         let rows = sqlx::query(
-            "SELECT a.id, a.content_sha256 FROM live_assets a \
+            "SELECT a.id, CASE WHEN a.verification_pending <> 0 THEN NULL \
+             WHEN i.asset_id IS NULL THEN a.content_sha256 ELSE i.current_digest END AS proven \
+             FROM live_assets a \
              JOIN locations l ON l.id = a.location_id \
+             LEFT JOIN asset_identity i ON i.asset_id = a.id \
              WHERE l.lifecycle = 'active' AND a.availability <> 'missing' \
-             AND (a.content_sha256 = ?1 OR (a.content_sha256 IS NULL AND a.size_bytes = ?2 \
+             AND (a.content_sha256 = ?1 OR i.current_digest = ?1 \
+             OR ((a.content_sha256 IS NULL OR proven IS NULL) AND a.size_bytes = ?2 \
              AND json_extract(a.observed, '$.dateObs') IS ?3)) \
-             ORDER BY a.content_sha256 IS NULL, a.id",
+             ORDER BY proven IS NULL, a.id",
         )
         .bind(sha256)
         .bind(db_size(size_bytes)?)
@@ -578,9 +753,7 @@ impl Catalog {
         .fetch_all(&mut *conn)
         .await?;
         rows.iter()
-            .map(|row| {
-                Ok((parse_uuid(&row.try_get::<String, _>("id")?)?, row.try_get("content_sha256")?))
-            })
+            .map(|row| Ok((parse_uuid(&row.try_get::<String, _>("id")?)?, row.try_get("proven")?)))
             .collect()
     }
 
@@ -641,67 +814,6 @@ impl Catalog {
             Ok((parse_uuid(&row.try_get::<String, _>("id")?)?, fingerprint.identity))
         })
         .transpose()
-    }
-
-    /// Append one answer the user gave in review of preview `id` at
-    /// `expected` (LIB-FR-24), and move the preview's revision. The answer is
-    /// synced to disk before this returns, so an acknowledged answer outlives
-    /// a crash or a power loss. Nothing else is written; when the write
-    /// fails, no answer is added and the earlier ones stand.
-    ///
-    /// # Errors
-    /// `Conflict` at another revision; `InvalidInput` once the import started;
-    /// `PersistenceFailure` when the write fails.
-    pub async fn record_import_answer(
-        &self,
-        id: Uuid,
-        expected: Revision,
-        items: &[u32],
-        answer: &ImportAnswer,
-    ) -> Result<ImportRecord> {
-        let mut writer = self.writer().await?;
-        // The pool writes at `synchronous = NORMAL`; an answer is a user
-        // decision, so its commit syncs the WAL (constitution §V tier 1).
-        sqlx::query("PRAGMA synchronous = FULL").execute(&mut *writer).await?;
-        let written = async {
-            let mut txn = writer.begin_with("BEGIN IMMEDIATE").await?;
-            let (state, current) = operation_head(&mut txn, id).await?;
-            if current != expected {
-                return Err(conflict(id, current));
-            }
-            if state != ImportState::Previewed {
-                return Err(LibraryError::InvalidInput(
-                    "an import that has started is no longer a preview".into(),
-                ));
-            }
-            let at = now()?;
-            sqlx::query(
-                "INSERT INTO import_answers (op_id, items, answer, recorded_at) \
-                 VALUES (?1, ?2, ?3, ?4)",
-            )
-            .bind(id.to_string())
-            .bind(to_json(items)?)
-            .bind(to_json(answer)?)
-            .bind(&at)
-            .execute(&mut *txn)
-            .await?;
-            sqlx::query(
-                "UPDATE import_operations SET revision = revision + 1, updated_at = ?2 \
-                 WHERE id = ?1",
-            )
-            .bind(id.to_string())
-            .bind(&at)
-            .execute(&mut *txn)
-            .await?;
-            let record = load_import(&mut txn, id).await?;
-            txn.commit().await?;
-            Ok(record)
-        }
-        .await;
-        // A writer left at FULL only syncs more often.
-        let _ = sqlx::query("PRAGMA synchronous = NORMAL").execute(&mut *writer).await;
-        drop(writer);
-        written
     }
 
     /// Record what became of answer `answer_seq` on `session_id`. Each
@@ -932,6 +1044,16 @@ impl Catalog {
             .transpose()
     }
 
+    /// Whether an import other than `op` holds `session_id` now
+    /// (`session_holds`): a frozen write of `op` waits for it to settle.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn session_held_by_other(&self, session_id: Uuid, op: Uuid) -> Result<bool> {
+        let mut conn = self.reader().await?;
+        held_by_other_than(&mut conn, session_id, op).await
+    }
+
     /// The current sessions holding any of these frames, as a Target
     /// confirmation expects them: the sessions an import's lights formed.
     ///
@@ -960,6 +1082,333 @@ impl Catalog {
             })
             .collect()
     }
+}
+
+/// Who writes a library session's decisions (its calibration kinds and its
+/// Target or equipment confirmation).
+#[derive(Clone, Copy, Debug)]
+pub enum SessionWrite<'a> {
+    /// The user, from the library: refused while an import job holds the
+    /// session.
+    User,
+    /// Import `op`'s worker applying its frozen decision: only to the
+    /// session with exactly these members, the ones the review showed. The
+    /// write's transaction owns `op`'s held sessions ([`own`]). `rejoin`
+    /// says whether a session holding more than `members` may be reached
+    /// ([`Rejoin`]).
+    Frozen { op: Uuid, members: &'a BTreeSet<Uuid>, rejoin: Rejoin },
+    /// [`Self::Frozen`] confirming or pinning input `input`: the write
+    /// reaches only that input, and a raw set must hold exactly the
+    /// calibration `files` the review showed, checked in the same
+    /// transaction. `files` is `None` for a master, which has no members.
+    FrozenPin {
+        op: Uuid,
+        members: &'a BTreeSet<Uuid>,
+        rejoin: Rejoin,
+        input: Uuid,
+        files: Option<&'a BTreeSet<Uuid>>,
+    },
+}
+
+/// Whether a frozen write may reach a library session holding more than
+/// its `members`: the import's own lights, which may have rejoined it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Rejoin {
+    /// Only the session with exactly `members` (a repin's receiver, a
+    /// Target filing).
+    Exact,
+    /// Also a session whose live members include all of `members`, every
+    /// other one a frame another import indexed, while the writing import
+    /// holds it: the hold, taken when its lights landed, keeps every other
+    /// writer out. A scan-indexed extra refuses (fails closed).
+    WhileHeld,
+    /// [`Self::WhileHeld`], or the user's Retry of an answer of a settled
+    /// import, which holds nothing: the same members rule, without the hold.
+    /// Another job holding the session still refuses it.
+    SettledRetry,
+}
+
+/// Whether the session a frozen write reaches is the one its review showed:
+/// exactly `members`, or as `rejoin` allows.
+async fn members_hold(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    op: Uuid,
+    members: &BTreeSet<Uuid>,
+    rejoin: Rejoin,
+) -> Result<bool> {
+    let live = live_members(conn, session_id).await?;
+    if live == *members {
+        return Ok(true);
+    }
+    if rejoin == Rejoin::Exact || members.is_empty() || !live.is_superset(members) {
+        return Ok(false);
+    }
+    // Every extra member is a frame an import indexed (another import's, or
+    // this import's own frames another answer is about): a light a scan
+    // indexed (after Start, say) is one no review showed, so it refuses.
+    for extra in live.difference(members) {
+        let imported: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM import_items \
+             WHERE json_extract(detail, '$.indexedAsset') = ?1 LIMIT 1",
+        )
+        .bind(extra.to_string())
+        .fetch_optional(&mut *conn)
+        .await?;
+        if imported.is_none() {
+            return Ok(false);
+        }
+    }
+    if rejoin == Rejoin::SettledRetry {
+        return Ok(true);
+    }
+    let held: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM session_holds WHERE session_id = ?1 AND op_id = ?2")
+            .bind(session_id.to_string())
+            .bind(op.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
+    Ok(held.is_some())
+}
+
+impl SessionWrite<'_> {
+    /// The input a frozen write may confirm or pin, if it names one.
+    #[must_use]
+    pub const fn input(&self) -> Option<Uuid> {
+        match self {
+            Self::FrozenPin { input, .. } => Some(*input),
+            Self::User | Self::Frozen { .. } => None,
+        }
+    }
+}
+
+/// The guard a write of a library session's decisions passes, in the write's
+/// transaction. One rule for every writer: the write is refused (`Conflict`,
+/// changing nothing) while any job other than the writer holds the session
+/// (`session_holds`, one row per holding job), and a frozen write also when
+/// the session or its input no longer is what the review showed. The
+/// storage triggers on every decision table refuse the same writes on their
+/// own; this names the session in the `Conflict`.
+pub async fn guard_session_write(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    write: SessionWrite<'_>,
+) -> Result<()> {
+    let current: i64 = sqlx::query_scalar("SELECT grouping_revision FROM sessions WHERE id = ?1")
+        .bind(session_id.to_string())
+        .fetch_optional(&mut *conn)
+        .await?
+        .unwrap_or(0);
+    let refused = || LibraryError::Conflict {
+        id: session_id,
+        current: u64::try_from(current).unwrap_or_default(),
+        successors: Vec::new(),
+    };
+    match write {
+        SessionWrite::Frozen { op, members, rejoin } => {
+            if !members_hold(conn, session_id, op, members, rejoin).await? {
+                return Err(refused());
+            }
+            own(conn, op).await?;
+        }
+        SessionWrite::FrozenPin { op, members, rejoin, input, files } => {
+            if !members_hold(conn, session_id, op, members, rejoin).await? {
+                return Err(refused());
+            }
+            if let Some(files) = files {
+                if live_members(conn, input).await? != *files {
+                    return Err(refused());
+                }
+            }
+            own(conn, op).await?;
+        }
+        SessionWrite::User => {}
+    }
+    if held_by_another(conn, session_id).await? {
+        return Err(refused());
+    }
+    Ok(())
+}
+
+/// Whether a job other than `op` holds `session_id`.
+async fn held_by_other_than(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    op: Uuid,
+) -> Result<bool> {
+    let held: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM session_holds WHERE session_id = ?1 AND op_id <> ?2")
+            .bind(session_id.to_string())
+            .bind(op.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
+    Ok(held.is_some())
+}
+
+/// Whether a job other than the current transaction's worker holds
+/// `session_id` (any job, outside a worker): the hold triggers refuse its
+/// decision writes.
+pub async fn held_by_another(conn: &mut SqliteConnection, session_id: Uuid) -> Result<bool> {
+    let held: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM session_holds WHERE session_id = ?1 \
+         AND op_id IS NOT (SELECT op_id FROM session_hold_owner WHERE id = 1)",
+    )
+    .bind(session_id.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(held.is_some())
+}
+
+/// Make the current transaction import `op`'s worker: the hold triggers let
+/// it write the sessions `op` holds. Only that worker calls it; `write_txn!`
+/// clears it before every commit ([`disown`]).
+pub async fn own(conn: &mut SqliteConnection, op: Uuid) -> Result<()> {
+    sqlx::query("INSERT OR REPLACE INTO session_hold_owner (id, op_id) VALUES (1, ?1)")
+        .bind(op.to_string())
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// End the current transaction's ownership ([`own`]): the end of every
+/// `write_txn!`, before its commit.
+pub async fn disown(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query("DELETE FROM session_hold_owner").execute(&mut *conn).await?;
+    Ok(())
+}
+
+/// [`disown`], then commit and answer `value`: the end of every `write_txn!`.
+pub async fn disown_and_commit<T>(mut txn: crate::WriteTxn<'_>, value: T) -> Result<T> {
+    disown(txn.conn()).await?;
+    txn.commit_with(value).await
+}
+
+/// Opening the catalog turns every Running import Interrupted: no worker of
+/// this process runs it yet, so its owner is gone. Its holds stay, and
+/// Retry resumes it. A stray worker ownership is cleared. Returns the
+/// imports it turned, so the library can index what they landed.
+pub async fn recover_imports(conn: &mut SqliteConnection) -> Result<Vec<Uuid>> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "UPDATE import_operations SET state = 'interrupted', updated_at = ?1 \
+         WHERE state = 'running' RETURNING id",
+    )
+    .bind(now()?)
+    .fetch_all(&mut *conn)
+    .await?;
+    disown(conn).await?;
+    ids.iter().map(|id| parse_uuid(id)).collect()
+}
+
+/// Hold, in the transaction that makes them visible, the library sessions a
+/// started import's landed lights are in: one row per holding job, so two
+/// jobs whose lights land in one session both hold it until each settles.
+/// Run where a regroup publishes membership (a scan's batch and its finish,
+/// a correction).
+pub async fn publish_holds(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO session_holds (session_id, op_id) \
+         SELECT DISTINCT a.session_id, i.op_id FROM import_operations o \
+         JOIN import_items i ON i.op_id = o.id \
+         JOIN assets a ON a.location_id = i.destination_location_id \
+             AND a.path_key = i.destination_path \
+         WHERE o.state IN ('running', 'interrupted') \
+             AND json_extract(i.detail, '$.landed') = 1 AND a.session_id IS NOT NULL",
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// The frames a session holds now.
+async fn live_members(conn: &mut SqliteConnection, session_id: Uuid) -> Result<BTreeSet<Uuid>> {
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM live_assets WHERE session_id = ?1")
+        .bind(session_id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
+    ids.iter().map(|id| parse_uuid(id)).collect()
+}
+
+/// Freeze, in Start's transaction, each library session a repin opt-in
+/// reaches: `frozen` holds what the checked token showed, and each must
+/// still be the session now (its members and calibration generation) or
+/// Start is `Conflict`. An opt-in with no frozen session is `Conflict` too.
+async fn freeze_receivers(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    frozen: &[FrozenSession],
+) -> Result<()> {
+    for session in frozen {
+        let generation: Option<i64> =
+            sqlx::query_scalar("SELECT generation FROM session_calibration WHERE session_id = ?1")
+                .bind(session.session_id.to_string())
+                .fetch_optional(&mut *conn)
+                .await?;
+        let same_generation =
+            generation.and_then(|g| u64::try_from(g).ok()) == Some(session.generation);
+        if !same_generation || live_members(conn, session.session_id).await? != session.members {
+            let (_, current) = operation_head(conn, id).await?;
+            return Err(conflict(id, current));
+        }
+        // A receiver another job holds is that job's until it settles: Start
+        // cannot freeze a decision it may never apply.
+        if held_by_other_than(conn, session.session_id, id).await? {
+            let (_, current) = operation_head(conn, id).await?;
+            return Err(conflict(id, current));
+        }
+        sqlx::query("INSERT OR IGNORE INTO session_holds (session_id, op_id) VALUES (?1, ?2)")
+            .bind(session.session_id.to_string())
+            .bind(id.to_string())
+            .execute(&mut *conn)
+            .await?;
+    }
+    let record = load_import(conn, id).await?;
+    for mut item in record.items {
+        if item.item.excluded {
+            continue;
+        }
+        let mut reached = Vec::new();
+        for opt in &item.item.repin_opt_ins {
+            let Some(session) = frozen.iter().find(|s| s.session_id == opt.session_id) else {
+                return Err(conflict(id, record.revision));
+            };
+            reached.push(session.clone());
+        }
+        // Each library raw set an Accept reviewed, as it is now: execution
+        // confirms it only while it holds these files. A raw set whose
+        // grouping moved since the review showed it makes Start a Conflict.
+        for choice in &item.item.calibration_choice {
+            let accepted = match (&choice.choice, &choice.reviewed) {
+                (ImportCalibrationChoice::Accept, Some(reviewed)) => {
+                    reviewed.input_id.map(|set| (set, reviewed.revision))
+                }
+                _ => None,
+            };
+            let Some((set, shown)) = accepted else { continue };
+            let grouping: Option<i64> =
+                sqlx::query_scalar("SELECT grouping_revision FROM sessions WHERE id = ?1")
+                    .bind(set.to_string())
+                    .fetch_optional(&mut *conn)
+                    .await?;
+            let Some(grouping) = grouping else { continue };
+            let grouping = revision(grouping)?;
+            if shown != Some(grouping) {
+                return Err(conflict(id, record.revision));
+            }
+            if reached.iter().all(|frozen| frozen.session_id != set) {
+                reached.push(FrozenSession {
+                    session_id: set,
+                    generation: grouping,
+                    members: live_members(conn, set).await?,
+                });
+            }
+        }
+        if reached.is_empty() {
+            continue;
+        }
+        item.frozen = reached;
+        update_item(conn, id, &item).await?;
+    }
+    Ok(())
 }
 
 fn check_sequence(items: &[ImportItemRecord]) -> Result<()> {
@@ -1185,6 +1634,72 @@ pub async fn record_decided(
             Ok(())
         }
     }
+}
+
+/// Append to the answer log the calibration and repin answers a revision of
+/// the preview's items makes (LIB-FR-24): each question whose answer on some
+/// items differs from the one the log gives them, as one answer about those
+/// items. The log stays the one record of answers, so a decision #2404's
+/// bindings take back is an answer with none. Run in the revision's
+/// transaction, before the items are written.
+async fn append_answer_changes(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    items: &[ImportItemRecord],
+) -> Result<()> {
+    let stored = load_import(conn, id).await?;
+    let mut changes: Vec<(ImportAnswer, Vec<u32>)> = Vec::new();
+    let mut change = |answer: ImportAnswer, seq: u32| match changes
+        .iter_mut()
+        .find(|(known, _)| *known == answer)
+    {
+        Some((_, seqs)) => seqs.push(seq),
+        None => changes.push((answer, vec![seq])),
+    };
+    for record in items {
+        let item = &record.item;
+        let old = stored.items.iter().find(|old| old.item.seq == item.seq).map(|old| &old.item);
+        let old_choices = old.map_or(&[][..], |old| old.calibration_choice.as_slice());
+        let mut kinds: Vec<InputKind> = Vec::new();
+        for choice in old_choices.iter().chain(&item.calibration_choice) {
+            if !kinds.contains(&choice.kind) {
+                kinds.push(choice.kind);
+            }
+        }
+        for kind in kinds {
+            let was = old_choices.iter().find(|choice| choice.kind == kind);
+            let now = item.calibration_choice.iter().find(|choice| choice.kind == kind);
+            if was != now {
+                change(ImportAnswer::Calibration { kind, given: now.cloned() }, item.seq);
+            }
+        }
+        let old_ticks = old.map_or(&[][..], |old| old.repin_opt_ins.as_slice());
+        let mut sessions: Vec<Uuid> =
+            old_ticks.iter().chain(&item.repin_opt_ins).map(|opt| opt.session_id).collect();
+        sessions.sort_unstable();
+        sessions.dedup();
+        for session_id in sessions {
+            let was = old_ticks.iter().find(|opt| opt.session_id == session_id);
+            let now = item.repin_opt_ins.iter().find(|opt| opt.session_id == session_id);
+            if was != now {
+                change(ImportAnswer::Repin { session_id, given: now.cloned() }, item.seq);
+            }
+        }
+    }
+    let at = now()?;
+    for (answer, seqs) in changes {
+        sqlx::query(
+            "INSERT INTO import_answers (op_id, items, answer, recorded_at) \
+             VALUES (?1, ?2, ?3, ?4)",
+        )
+        .bind(id.to_string())
+        .bind(to_json(&seqs)?)
+        .bind(to_json(&answer)?)
+        .bind(&at)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
 }
 
 /// Set `item`'s answers as the latest answer about it to each question says.
@@ -1413,11 +1928,104 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         indexed_asset: record.indexed_asset,
         read_epoch: record.read_epoch,
         change_ns: record.change_ns,
+        added_root: record.added_root.clone(),
+        decisions: record.decisions.clone(),
+        shown: record.shown.clone(),
+        frozen: record.frozen.clone(),
+        unapplied: record.unapplied.clone(),
+        decided: record.decided,
     }
 }
 
 fn frame_type_text(frame_type: Option<NamingFrameType>) -> Option<&'static str> {
     frame_type.map(NamingFrameType::as_str)
+}
+
+// The stored `reason` and `detail` of item `seq`, when its row holds `source`.
+async fn stored_item(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    item: &ImportItemRecord,
+) -> Result<Option<(bool, Option<String>, String)>> {
+    let row: Option<(Vec<u8>, Option<String>, String)> = sqlx::query_as(
+        "SELECT source_path, reason, detail FROM import_items WHERE op_id = ?1 AND seq = ?2",
+    )
+    .bind(id.to_string())
+    .bind(i64::from(item.item.seq))
+    .fetch_optional(&mut *conn)
+    .await?;
+    let source = path_key(&item.item.source_path);
+    Ok(row.map(|(path, reason, detail)| (path == source, reason, detail)))
+}
+
+// Write a preview item: in place over the stored row of the same file, so
+// every column this build doesn't name keeps its value (063 FR-029); a
+// row of another file is replaced.
+async fn write_item(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    record: &ImportItemRecord,
+) -> Result<()> {
+    match stored_item(conn, id, record).await? {
+        Some((true, reason, detail)) => {
+            set_item(conn, id, record, reason.as_deref(), &detail, true).await
+        }
+        Some((false, ..)) => {
+            sqlx::query("DELETE FROM import_items WHERE op_id = ?1 AND seq = ?2")
+                .bind(id.to_string())
+                .bind(i64::from(record.item.seq))
+                .execute(&mut *conn)
+                .await?;
+            insert_item(conn, id, record).await
+        }
+        None => insert_item(conn, id, record).await,
+    }
+}
+
+// Update the named columns of a stored item row, `reason` and `detail`
+// patched over the stored text; `all` also sets the preview's columns.
+async fn set_item(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    record: &ImportItemRecord,
+    reason: Option<&str>,
+    detail: &str,
+    all: bool,
+) -> Result<()> {
+    let item = &record.item;
+    let reason = patched_opt(reason, item.reason.as_ref())?;
+    let detail = patched(detail, &detail_of(record))?;
+    let sql = if all {
+        "UPDATE import_items SET phase = ?3, reason = ?4, detail = ?5, storage_op_id = ?6, \
+         storage_seq = ?7, sha256 = ?9, classification = ?10, user_type = ?11, \
+         destination_location_id = ?12, destination_path = ?13 \
+         WHERE op_id = ?1 AND seq = ?2 AND source_path = ?8"
+    } else {
+        "UPDATE import_items SET phase = ?3, reason = ?4, detail = ?5, storage_op_id = ?6, \
+         storage_seq = ?7 WHERE op_id = ?1 AND seq = ?2 AND source_path = ?8"
+    };
+    let mut query = sqlx::query(sql)
+        .bind(id.to_string())
+        .bind(i64::from(item.seq))
+        .bind(to_text(&item.phase)?)
+        .bind(reason)
+        .bind(detail)
+        .bind(record.storage.map(|storage| storage.operation_id.to_string()))
+        .bind(record.storage.map(|storage| i64::from(storage.seq)))
+        .bind(path_key(&item.source_path));
+    if all {
+        query = query
+            .bind(item.sha256.as_deref())
+            .bind(frame_type_text(item.classification))
+            .bind(frame_type_text(item.user_type))
+            .bind(item.destination_location_id.map(|location| location.to_string()))
+            .bind(item.destination_path.as_ref().map(path_key));
+    }
+    let updated = query.execute(&mut *conn).await?.rows_affected();
+    if updated == 0 {
+        return Err(LibraryError::NotFound(format!("import {id} item {}", item.seq)));
+    }
+    Ok(())
 }
 
 async fn insert_item(
@@ -1426,6 +2034,8 @@ async fn insert_item(
     record: &ImportItemRecord,
 ) -> Result<()> {
     let item = &record.item;
+    let reason = item.reason.as_ref().map(to_json).transpose()?;
+    let detail = to_json(&detail_of(record))?;
     sqlx::query(
         "INSERT INTO import_items (op_id, seq, source_path, sha256, classification, user_type, \
          destination_location_id, destination_path, phase, reason, detail, storage_op_id, \
@@ -1440,12 +2050,26 @@ async fn insert_item(
     .bind(item.destination_location_id.map(|location| location.to_string()))
     .bind(item.destination_path.as_ref().map(path_key))
     .bind(to_text(&item.phase)?)
-    .bind(item.reason.as_ref().map(to_json).transpose()?)
-    .bind(to_json(&detail_of(record))?)
+    .bind(reason)
+    .bind(detail)
     .bind(record.storage.map(|storage| storage.operation_id.to_string()))
     .bind(record.storage.map(|storage| i64::from(storage.seq)))
     .execute(&mut *conn)
     .await?;
+    Ok(())
+}
+
+/// Refuse unless `id` is a preview at `expected`.
+async fn require_preview(conn: &mut SqliteConnection, id: Uuid, expected: Revision) -> Result<()> {
+    let (state, current) = operation_head(conn, id).await?;
+    if current != expected {
+        return Err(conflict(id, current));
+    }
+    if state != ImportState::Previewed {
+        return Err(LibraryError::InvalidInput(
+            "an import that has started is no longer a preview".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -1454,26 +2078,11 @@ async fn update_item(
     id: Uuid,
     record: &ImportItemRecord,
 ) -> Result<()> {
-    let item = &record.item;
-    let updated = sqlx::query(
-        "UPDATE import_items SET phase = ?3, reason = ?4, detail = ?5, storage_op_id = ?6, \
-         storage_seq = ?7 WHERE op_id = ?1 AND seq = ?2 AND source_path = ?8",
-    )
-    .bind(id.to_string())
-    .bind(i64::from(item.seq))
-    .bind(to_text(&item.phase)?)
-    .bind(item.reason.as_ref().map(to_json).transpose()?)
-    .bind(to_json(&detail_of(record))?)
-    .bind(record.storage.map(|storage| storage.operation_id.to_string()))
-    .bind(record.storage.map(|storage| i64::from(storage.seq)))
-    .bind(path_key(&item.source_path))
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
-    if updated == 0 {
-        return Err(LibraryError::NotFound(format!("import {id} item {}", item.seq)));
-    }
-    Ok(())
+    // Progress patches the stored columns as a preview edit does (063 FR-029).
+    let Some((true, reason, detail)) = stored_item(conn, id, record).await? else {
+        return Err(LibraryError::NotFound(format!("import {id} item {}", record.item.seq)));
+    };
+    set_item(conn, id, record, reason.as_deref(), &detail, false).await
 }
 
 // One import read in its own read transaction, so a commit between its row
@@ -1494,6 +2103,18 @@ where
     Ok(record)
 }
 
+/// Version 40 to 41: each import records the framing margins Start split
+/// it with. An import started earlier keeps none and splits as it did.
+///
+/// # Errors
+/// The catalog's write errors.
+pub async fn upgrade_from_40(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query("ALTER TABLE import_operations ADD COLUMN started_margins TEXT")
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 // Reads on the caller's transaction.
 async fn load_import(conn: &mut SqliteConnection, id: Uuid) -> Result<ImportRecord> {
     read_import(conn, id, || async {}).await
@@ -1511,7 +2132,8 @@ where
 {
     let row = sqlx::query(
         "SELECT source_id, source_path, source_identity, mode, state, choices, split_override, \
-         revision, created_at, updated_at, settled_at FROM import_operations WHERE id = ?1",
+         started_margins, revision, created_at, updated_at, settled_at FROM import_operations \
+         WHERE id = ?1",
     )
     .bind(id.to_string())
     .fetch_optional(&mut *conn)
@@ -1552,6 +2174,11 @@ where
         choices: from_json(&row.try_get::<String, _>("choices")?)?,
         split_override: row
             .try_get::<Option<String>, _>("split_override")?
+            .as_deref()
+            .map(from_json)
+            .transpose()?,
+        started_margins: row
+            .try_get::<Option<String>, _>("started_margins")?
             .as_deref()
             .map(from_json)
             .transpose()?,
@@ -1642,6 +2269,12 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
         indexed_asset: detail.indexed_asset,
         read_epoch: detail.read_epoch,
         change_ns: detail.change_ns,
+        added_root: detail.added_root,
+        decisions: detail.decisions,
+        shown: detail.shown,
+        frozen: detail.frozen,
+        unapplied: detail.unapplied,
+        decided: detail.decided,
     })
 }
 

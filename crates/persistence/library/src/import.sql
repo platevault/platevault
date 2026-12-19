@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS import_operations (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     settled_at TEXT,
+    -- The framing margins Start recorded (JSON of the model's FramingMargins):
+    -- the run, Retry and every later view split with them. NULL in a preview.
+    started_margins TEXT,
     CHECK ((state = 'previewed') = (mode IS NULL))
 ) STRICT;
 
@@ -269,3 +272,104 @@ INSERT INTO import_answers (op_id, items, answer, recorded_at)
             AND a.items = json_array(i.seq)
             AND a.answer = json_object('type', 'repin',
                 'sessionId', json_extract(r.value, '$.sessionId'), 'given', json(r.value)));
+-- The library sessions a started import holds (spec 071, astro_plan-c3vln):
+-- each repin receiver Start froze, and each session its landed lights form,
+-- recorded in the transaction that makes the session visible. A hold is a
+-- job's, one row per (session, job): two jobs whose lights land in one
+-- session each hold it, and it is free only once the last of them settles.
+CREATE TABLE IF NOT EXISTS session_holds (
+    session_id TEXT NOT NULL,
+    op_id TEXT NOT NULL REFERENCES import_operations (id),
+    PRIMARY KEY (session_id, op_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS session_holds_op ON session_holds (op_id);
+
+-- The import whose worker writes in the current transaction: set by that
+-- worker only, and cleared before every commit.
+CREATE TABLE IF NOT EXISTS session_hold_owner (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    op_id TEXT NOT NULL
+) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS session_holds_released
+AFTER UPDATE OF state ON import_operations WHEN NEW.state = 'settled'
+BEGIN
+    DELETE FROM session_holds WHERE op_id = NEW.id;
+END;
+
+-- Every table holding a decision a frozen import applies refuses a write on a
+-- held session unless no other job holds it and the transaction is the worker
+-- of the job that does: calibration kinds (pins, suggestions, Nos, defaults),
+-- associations (Target and rig), the recorded camera and the recorded rig
+-- version. Names and notes are not decisions and are not held.
+CREATE TRIGGER IF NOT EXISTS session_calibration_kinds_held_insert
+BEFORE INSERT ON session_calibration_kinds
+WHEN EXISTS (SELECT 1 FROM session_holds h WHERE h.session_id = NEW.session_id
+    AND h.op_id IS NOT (SELECT op_id FROM session_hold_owner WHERE id = 1))
+BEGIN SELECT RAISE(ABORT, 'session held by an import'); END;
+
+CREATE TRIGGER IF NOT EXISTS session_calibration_kinds_held_update
+BEFORE UPDATE ON session_calibration_kinds
+WHEN EXISTS (SELECT 1 FROM session_holds h WHERE h.session_id IN (OLD.session_id, NEW.session_id)
+    AND h.op_id IS NOT (SELECT op_id FROM session_hold_owner WHERE id = 1))
+BEGIN SELECT RAISE(ABORT, 'session held by an import'); END;
+
+CREATE TRIGGER IF NOT EXISTS session_calibration_kinds_held_delete
+BEFORE DELETE ON session_calibration_kinds
+WHEN EXISTS (SELECT 1 FROM session_holds h WHERE h.session_id = OLD.session_id
+    AND h.op_id IS NOT (SELECT op_id FROM session_hold_owner WHERE id = 1))
+BEGIN SELECT RAISE(ABORT, 'session held by an import'); END;
+
+CREATE TRIGGER IF NOT EXISTS associations_held_insert
+BEFORE INSERT ON associations
+WHEN EXISTS (SELECT 1 FROM session_holds h WHERE h.session_id = NEW.session_id
+    AND h.op_id IS NOT (SELECT op_id FROM session_hold_owner WHERE id = 1))
+BEGIN SELECT RAISE(ABORT, 'session held by an import'); END;
+
+CREATE TRIGGER IF NOT EXISTS associations_held_update
+BEFORE UPDATE ON associations
+WHEN EXISTS (SELECT 1 FROM session_holds h WHERE h.session_id IN (OLD.session_id, NEW.session_id)
+    AND h.op_id IS NOT (SELECT op_id FROM session_hold_owner WHERE id = 1))
+BEGIN SELECT RAISE(ABORT, 'session held by an import'); END;
+
+CREATE TRIGGER IF NOT EXISTS associations_held_delete
+BEFORE DELETE ON associations
+WHEN EXISTS (SELECT 1 FROM session_holds h WHERE h.session_id = OLD.session_id
+    AND h.op_id IS NOT (SELECT op_id FROM session_hold_owner WHERE id = 1))
+BEGIN SELECT RAISE(ABORT, 'session held by an import'); END;
+
+CREATE TRIGGER IF NOT EXISTS session_cameras_held_insert
+BEFORE INSERT ON session_cameras
+WHEN EXISTS (SELECT 1 FROM session_holds h WHERE h.session_id = NEW.session_id
+    AND h.op_id IS NOT (SELECT op_id FROM session_hold_owner WHERE id = 1))
+BEGIN SELECT RAISE(ABORT, 'session held by an import'); END;
+
+CREATE TRIGGER IF NOT EXISTS session_cameras_held_update
+BEFORE UPDATE ON session_cameras
+WHEN EXISTS (SELECT 1 FROM session_holds h WHERE h.session_id IN (OLD.session_id, NEW.session_id)
+    AND h.op_id IS NOT (SELECT op_id FROM session_hold_owner WHERE id = 1))
+BEGIN SELECT RAISE(ABORT, 'session held by an import'); END;
+
+CREATE TRIGGER IF NOT EXISTS session_cameras_held_delete
+BEFORE DELETE ON session_cameras
+WHEN EXISTS (SELECT 1 FROM session_holds h WHERE h.session_id = OLD.session_id
+    AND h.op_id IS NOT (SELECT op_id FROM session_hold_owner WHERE id = 1))
+BEGIN SELECT RAISE(ABORT, 'session held by an import'); END;
+
+CREATE TRIGGER IF NOT EXISTS session_rig_versions_held_insert
+BEFORE INSERT ON session_rig_versions
+WHEN EXISTS (SELECT 1 FROM session_holds h WHERE h.session_id = NEW.session_id
+    AND h.op_id IS NOT (SELECT op_id FROM session_hold_owner WHERE id = 1))
+BEGIN SELECT RAISE(ABORT, 'session held by an import'); END;
+
+CREATE TRIGGER IF NOT EXISTS session_rig_versions_held_update
+BEFORE UPDATE ON session_rig_versions
+WHEN EXISTS (SELECT 1 FROM session_holds h WHERE h.session_id IN (OLD.session_id, NEW.session_id)
+    AND h.op_id IS NOT (SELECT op_id FROM session_hold_owner WHERE id = 1))
+BEGIN SELECT RAISE(ABORT, 'session held by an import'); END;
+
+CREATE TRIGGER IF NOT EXISTS session_rig_versions_held_delete
+BEFORE DELETE ON session_rig_versions
+WHEN EXISTS (SELECT 1 FROM session_holds h WHERE h.session_id = OLD.session_id
+    AND h.op_id IS NOT (SELECT op_id FROM session_hold_owner WHERE id = 1))
+BEGIN SELECT RAISE(ABORT, 'session held by an import'); END;

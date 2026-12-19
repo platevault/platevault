@@ -90,9 +90,11 @@ describe("stale reasons (VSEL-FR-21)", () => {
     const changedTime = performance.now() - start
     expect(replaced).toMatchObject([{ reason: "members", part: "entries", from: 10_000, to: 10_000 }])
     expect((replaced[0] as Extract<StaleReason, { reason: "members" }>).came).toHaveLength(5_000)
-    // The quadratic scan took 2.8 to 3.0 s at this size; the Set pass takes a few milliseconds.
-    expect(unchanged).toBeLessThan(100)
-    expect(changedTime).toBeLessThan(100)
+    // The quadratic scan took 2.8 to 3.0 s at this size; the Set pass takes a few milliseconds. The
+    // budget sits well below the quadratic time and well above a loaded worker's pauses: under a
+    // full parallel run, 100 ms failed on a busy host with the Set pass unchanged (PR #2428 r7).
+    expect(unchanged).toBeLessThan(1_000)
+    expect(changedTime).toBeLessThan(1_000)
   })
 })
 
@@ -278,7 +280,6 @@ describe("stale labels tell different blockers apart (#2396 r4)", () => {
       project_folder_occupied: () => ({ blocker: "project_folder_occupied", path: at() }),
       symlinks_unavailable: () => ({ blocker: "symlinks_unavailable" }),
       links_unsupported: () => ({ blocker: "links_unsupported", path: at() }),
-      input_write_risk: () => ({ blocker: "input_write_risk", profileId: pick(["pf-1", "pf-2"]), inputBehavior: pick(["read_only", "write_prone", "unknown"] as const) }),
       original_offline: () => ({ blocker: "original_offline", path: at(), locationId: pick(["loc-1", "loc-2"]) }),
       original_changed: () => ({ blocker: "original_changed", path: at(), change: pick(["changed", "unreadable", "trashed", "retired"] as const) }),
       pin_drift: () => ({ blocker: "pin_drift", sessionId: pick(ids), kind: pick(["bias", "dark", "flat"] as const), path: random() < 0.3 ? null : at(), health: pick(["intact", "changed", "missing"] as const) }),

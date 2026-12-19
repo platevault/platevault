@@ -69,12 +69,17 @@ pub struct NewGroup {
 /// (`target_id`). The add re-reads the session's current Target in its
 /// transaction and refuses another with `StalePrefill`: a Target edit
 /// (D-W124) need not change the basis, so `expected` cannot catch it.
+/// `decision_revision` is the session's decision revision the user saw: a
+/// decision since the preview (a Target confirmation, say) refuses the whole
+/// add with `Conflict`, because the basis does not move with decisions
+/// (PRJ-FR-08).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionAdd {
     pub session_id: Uuid,
     pub group_id: Uuid,
     pub placement: SessionPlacement,
     pub expected: Option<AdmissionBasis>,
+    pub decision_revision: Revision,
     pub target_id: Uuid,
 }
 
@@ -103,13 +108,16 @@ impl Catalog {
     ///
     /// # Errors
     /// `Conflict` for a stale Project revision, a superseded session (with
-    /// its successors) or a basis other than `expected`; `StalePrefill` for
+    /// its successors), a session whose decision revision is not the add's
+    /// `decision_revision` or a basis other than `expected`; `StalePrefill` for
     /// a session whose current Target is not its add's `target_id`, which
     /// refuses the whole batch; `NotFound` for an
     /// unknown Project, group or session; `InvalidInput` for a Project that
     /// isn't open, a session listed twice or already held, a capture or copy
     /// another held session holds, a group no add uses or a name another
-    /// group has, and every admission blocker.
+    /// group has, and every admission blocker; `SourceUnavailable` for a
+    /// session that is not available (offline, missing, unreadable), which
+    /// refuses the whole batch.
     pub async fn add_project_sessions(
         &self,
         id: Uuid,
@@ -916,6 +924,18 @@ pub async fn add_members(
             "new group {} gets no session",
             group.name.as_str()
         )));
+    }
+    // Every add is validated before any write: a decision that moved since
+    // the preview and a session now on another Target are typed errors here,
+    // never masked by an insert error or left to roll back.
+    session_filters::require_current_decisions(conn, adds).await?;
+    for add in adds {
+        session_filters::require_current_target(conn, add.session_id, add.target_id).await?;
+    }
+    // An offline (or missing, unreadable) session cannot join: one leaves the
+    // whole batch and the Project revision unchanged.
+    for add in adds {
+        crate::require_available_session(conn, add.session_id).await?;
     }
     for group in groups {
         insert_group(conn, project, group).await?;
@@ -2468,6 +2488,7 @@ pub fn suggestion_of(
             grouping_revision: admission.intake.grouping_revision,
             calibration_generation: admission.calibration.generation,
         },
+        decision_revision: admission.intake.decision_revision,
         blockers: admission.blockers.clone(),
     }
 }

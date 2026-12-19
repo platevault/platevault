@@ -52,6 +52,9 @@ impl fmt::Display for SessionReadiness {
 pub struct SessionIntake {
     pub session_id: Uuid,
     pub grouping_revision: Revision,
+    /// The session's decision revision: a Target, rig or quality decision moves
+    /// it without moving the basis, so an add names it (PRJ-FR-08).
+    pub decision_revision: Revision,
     /// A regroup replaced the session; its successors are current.
     pub superseded: bool,
     /// The session's Target counts as confirmed: the user confirmed it or it

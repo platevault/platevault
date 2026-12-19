@@ -81,6 +81,8 @@ pub struct Library {
     references: tokio::sync::RwLock<Vec<Arc<dyn AssetReferences>>>,
     pub(crate) planning: Mutex<crate::observing_plans::PlanningRuntime>,
     frame_review: FrameReview,
+    /// The issued Undo entries (063 FR-029).
+    undo: crate::undo::Journal,
     /// Test-only: the next N assessments are refused as if a concurrent writer
     /// had committed between the session read and the record.
     /// Test-only counters for patched-copy entry-check I/O boundaries.
@@ -275,6 +277,7 @@ impl Library {
             planning,
             references: tokio::sync::RwLock::new(vec![projects, calibration, views]),
             frame_review,
+            undo: crate::undo::Journal::default(),
             #[cfg(test)]
             patched_entry_header_reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -295,6 +298,10 @@ impl Library {
     #[must_use]
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    pub(crate) fn undo_journal(&self) -> &crate::undo::Journal {
+        &self.undo
     }
 
     /// The catalog, shared, for work that must outlive its caller.
@@ -855,9 +862,22 @@ impl Library {
         corrections: &[CorrectionInput],
         margins: &FramingMargins,
     ) -> Result<CorrectionPreview, LibraryError> {
+        self.preview_correction_owned(None, expected, corrections, margins).await
+    }
+
+    /// [`Self::preview_correction_within`] by import `owner`'s worker.
+    pub(crate) async fn preview_correction_owned(
+        &self,
+        owner: Option<Uuid>,
+        expected: &[ExpectedAsset],
+        corrections: &[CorrectionInput],
+        margins: &FramingMargins,
+    ) -> Result<CorrectionPreview, LibraryError> {
         let refusals = self.refuse_undeliverable(expected, corrections, None).await?;
-        let preview =
-            self.catalog.preview_correction(expected, corrections, Intake(margins)).await?;
+        let preview = self
+            .catalog
+            .preview_correction_as(owner, expected, corrections, Intake(margins))
+            .await?;
         self.patched_entry_refusals.lock().await.insert(
             preview.id,
             PatchedEntryRefusalBasis {
@@ -895,6 +915,17 @@ impl Library {
         expected: &[crate::ExpectedAsset],
         margins: &FramingMargins,
     ) -> Result<ConfirmedCorrection, LibraryError> {
+        self.confirm_correction_owned(None, preview_id, expected, margins).await
+    }
+
+    /// [`Self::confirm_correction_within`] by import `owner`'s worker.
+    pub(crate) async fn confirm_correction_owned(
+        &self,
+        owner: Option<Uuid>,
+        preview_id: Uuid,
+        expected: &[crate::ExpectedAsset],
+        margins: &FramingMargins,
+    ) -> Result<ConfirmedCorrection, LibraryError> {
         let preview = self.catalog.correction_preview(preview_id).await?;
         let cached = self.patched_entry_refusals.lock().await.remove(&preview_id);
         let cached = cached.filter(|basis| {
@@ -914,8 +945,10 @@ impl Library {
                 })
         });
         self.refuse_undeliverable(expected, &preview.corrections, cached).await?;
-        let outcome =
-            self.catalog.confirm_correction(preview_id, expected, Intake(margins)).await?;
+        let outcome = self
+            .catalog
+            .confirm_correction_as(owner, preview_id, expected, Intake(margins))
+            .await?;
         let association_refresh = match self.refresh_sessions(&outcome).await {
             Ok(()) => None,
             Err(error) => Some(error.response(Some(preview_id), None)),
@@ -1020,7 +1053,10 @@ impl Library {
         failure.map_or(Ok(()), Err)
     }
 
-    async fn refresh_target_suggestions(&self, location_id: Uuid) -> Result<(), LibraryError> {
+    pub(crate) async fn refresh_target_suggestions(
+        &self,
+        location_id: Uuid,
+    ) -> Result<(), LibraryError> {
         let saved = self.saved_targets_at().await?;
         let mut offset = 0_u32;
         loop {
@@ -1040,9 +1076,13 @@ impl Library {
             for id in ids {
                 match self.refresh_session_suggestion(id, saved.0, &saved.1).await {
                     // Still conflicting after every re-read: the session is marked for
-                    // review instead of keeping an assessment nobody recorded.
+                    // review instead of keeping an assessment nobody recorded. A
+                    // session an import holds is left to the refresh after it settles.
                     Err(LibraryError::Conflict { .. }) => {
-                        self.catalog.mark_assessment_conflict(id).await?;
+                        match self.catalog.mark_assessment_conflict(id).await {
+                            Err(LibraryError::Conflict { .. }) => {}
+                            other => drop(other?),
+                        }
                     }
                     other => other?,
                 }

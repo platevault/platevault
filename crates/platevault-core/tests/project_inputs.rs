@@ -47,7 +47,19 @@ async fn add_to(
     let mut adds = Vec::new();
     for id in sessions {
         let target_id = world.library.catalog().session_current_target(*id).await.unwrap().unwrap();
-        adds.push(SessionToAdd { session_id: *id, expected: None, target_id });
+        adds.push(SessionToAdd {
+            session_id: *id,
+            expected: None,
+            decision_revision: world
+                .catalog()
+                .session(*id)
+                .await
+                .unwrap()
+                .summary
+                .session
+                .decision_revision,
+            target_id,
+        });
     }
     world.library.add_project_sessions(project, revision, &adds, None).await
 }
@@ -328,6 +340,14 @@ async fn a_stale_basis_or_revision_is_a_conflict() {
     let adds = [SessionToAdd {
         session_id: session.id,
         expected: Some(stale),
+        decision_revision: world
+            .catalog()
+            .session(session.id)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: world
             .library
             .catalog()
@@ -342,6 +362,14 @@ async fn a_stale_basis_or_revision_is_a_conflict() {
     let adds = [SessionToAdd {
         session_id: session.id,
         expected: None,
+        decision_revision: world
+            .catalog()
+            .session(session.id)
+            .await
+            .unwrap()
+            .summary
+            .session
+            .decision_revision,
         target_id: world
             .library
             .catalog()
@@ -454,6 +482,7 @@ fn to_place(
         optics,
         framing,
         expected: None,
+        decision_revision: 0,
         target_id: Uuid::nil(),
     }
 }
@@ -1224,7 +1253,8 @@ async fn edits_never_touch_the_view_and_read_as_pending_changes_by_source() {
         .await
         .unwrap();
     world.pin(ha.id, "dark", &PinState::Declined { origin: DeclineOrigin::User }).await;
-    world.catalog().reopen_session_review(ha.id).await.unwrap();
+    let grouping = world.catalog().session(ha.id).await.unwrap().summary.session.grouping_revision;
+    world.catalog().reopen_session_review(ha.id, grouping).await.unwrap();
 
     let all = world.catalog().project_pending_changes(world.project).await.unwrap();
     let library: Vec<&PendingChange> =
@@ -1526,7 +1556,8 @@ async fn discard_refuses_what_it_cannot_restore_and_writes_nothing() {
         .unwrap();
     let error = discard(&world, state.revision - 1).await;
     assert!(matches!(error, Err(LibraryError::Conflict { .. })), "{error:?}");
-    world.catalog().reopen_session_review(ha.id).await.unwrap();
+    let grouping = world.catalog().session(ha.id).await.unwrap().summary.session.grouping_revision;
+    world.catalog().reopen_session_review(ha.id, grouping).await.unwrap();
     let error = discard(&world, state.revision).await.unwrap_err();
     assert!(refusal(&error).contains("needs its review finished"), "{error}");
     assert_eq!(desired(&world).await, state, "a refusal writes nothing");

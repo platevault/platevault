@@ -54,7 +54,7 @@ function librarySession() {
 function admission(ready: boolean) {
   const unresolved = { state: "unresolved" }
   return {
-    intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed: true, rigId: "rig-1", reviewFinished: ready, unreviewedFrames: 0, changedFrames: 0 },
+    intake: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 1, superseded: false, targetConfirmed: true, rigId: "rig-1", reviewFinished: ready, unreviewedFrames: 0, changedFrames: 0 },
     calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
     health: { bias: "intact", dark: "intact", flat: "intact" },
     blockers: ready ? [] : [{ blocker: "not_ready", readiness: "needs_review" }],
@@ -76,7 +76,7 @@ function install(initiallyReady: boolean) {
     if (command === "pix_reopen_review") {
       review.calls.push({ command, args: (payload ?? {}) as Record<string, unknown> })
       ready = false
-      return null
+      return { id: "00000000-0000-4000-8000-000000000005", store: "library", entity: `session-review/${SESSION_ID}`, afterVersion: 1 }
     }
     if (command === "pix_finish_review") {
       const done = review.handle(command, payload)
@@ -112,7 +112,7 @@ describe("Reopen review on a Ready session", () => {
     })
     expect(commandsSent(review, "pix_session_review_mark")).toEqual([])
     fireEvent.click(await screen.findByRole("button", { name: "Reopen review" }))
-    await waitFor(() => expect(commandsSent(review, "pix_reopen_review").map((c) => c.args)).toEqual([{ sessionId: SESSION_ID }]), { timeout: TEST_MS })
+    await waitFor(() => expect(commandsSent(review, "pix_reopen_review").map((c) => c.args)).toEqual([{ sessionId: SESSION_ID, expectedGroupingRevision: 4 }]), { timeout: TEST_MS })
     // The library now reads the session as needing review: the offer is gone.
     await waitFor(() => expect(screen.queryByRole("button", { name: "Reopen review" })).toBeNull(), { timeout: TEST_MS })
     press("u")

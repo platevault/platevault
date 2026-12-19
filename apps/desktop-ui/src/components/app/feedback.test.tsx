@@ -53,9 +53,9 @@ describe("useSaveState", () => {
   })
 
   it("keeps a refused write Not saved with no Retry", async () => {
-    render(<Section write={() => libraryFailure("input_write_risk", "none")} />)
+    render(<Section write={() => libraryFailure("session_not_ready", "none")} />)
     await userEvent.click(screen.getByRole("button", { name: "Change" }))
-    expect(screen.getByText(m.action_failure_input_write_risk())).toBeInTheDocument()
+    expect(screen.getByText(m.action_failure_session_not_ready())).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: m.verb_retry() })).not.toBeInTheDocument()
   })
 })

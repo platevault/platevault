@@ -715,6 +715,8 @@ pub struct ProjectSuggestion {
     pub target_id: Uuid,
     pub rig_id: Uuid,
     pub basis: AdmissionBasis,
+    /// The session's decision revision when suggested; an add names it.
+    pub decision_revision: Revision,
     pub blockers: Vec<AdmissionBlocker>,
 }
 

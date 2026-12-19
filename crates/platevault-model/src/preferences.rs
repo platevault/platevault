@@ -273,6 +273,12 @@ pub struct PreferenceFallback {
 pub struct PreferencesView {
     pub preferences: AppearancePreferences,
     pub fallbacks: Vec<PreferenceFallback>,
+    /// The store's revision this view is at (063 FR-029): every save from any
+    /// window moves it, so a window applies a reply only when it is at least
+    /// the revision it already shows. Absent (0) for a view read at start.
+    #[serde(default)]
+    #[cfg_attr(feature = "wire", specta(optional))]
+    pub revision: u64,
 }
 
 #[cfg(test)]

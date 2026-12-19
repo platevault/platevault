@@ -20,6 +20,8 @@ fs_pathsafe = { path = "../../fs/pathsafe" }
 # spec 042 (T203): first-wins dedup of discovery results by tool id
 # (replaces the hand-rolled `HashSet`-insert filter).
 itertools = { workspace = true }
+# Discovery logs the candidates it skips (a path that is not valid UTF-8).
+tracing = { workspace = true }
 
 [dev-dependencies]
 # Containment fixtures build platform-absolute roots via `test_support`, which the

@@ -52,7 +52,8 @@ export function useMeasurement(sessionId: string) {
   const [startedFor, setStarted] = useState<{ sessionId: string; operationId: string } | null>(null)
   const started = startedFor?.sessionId === sessionId ? startedFor.operationId : null
   // The library runs one measurement at a time and a run names no session: the Running newest run is this session's
-  // only while the host reads one of its frames Pending, which it does for a frame that run holds and has not settled.
+  // only while the host reads one of its frames Pending, which it does only for a frame that run's queue holds and has
+  // not settled. A frame awaiting its rehash reads Verifying, never Pending, so it claims no run (PIX-AC-10).
   // Both reads must come from this visit: the cache keeps the list across visits, and a Pending row from an earlier
   // run would claim whatever run is going now.
   // shortcut: a joined run whose frames here have all settled is not recovered; store the operation id per session if
@@ -109,11 +110,53 @@ export function sessionReviewQuery(sessionId: string, names: NameTemplate = name
   return libraryQuery("pixSessionReviewList", sessionId, "all", null, names)
 }
 
-/** The list, with names read by the remembered Name preset. */
+/**
+ * The list, with names read by the remembered Name preset; read again while frames await their rehash.
+ * Review opening on the session is an observation of its frames (PIX-AC-10): sent once per visit, never by a
+ * listing or a poll. The list is read only once the open has committed, and only a read after it is shown, so a
+ * list cached from an earlier visit, or read before a refused open, never presents its values (PIX-FR-01).
+ */
 export function useSessionReview(sessionId: string) {
   const { namePreset } = useReviewPrefs()
-  return useQuery(sessionReviewQuery(sessionId, nameTemplate(namePreset)))
+  const client = useQueryClient()
+  // Shared by the visit's observers, which mount together; each new visit opens again, a cached open never counts.
+  // Its key is outside the library's, so no library-wide invalidation sends a second open in one visit. A list read
+  // still in flight is canceled first, and the list waits for the open, so every list read shown began after it.
+  const open = useQuery({
+    queryKey: ["reviewOpen", sessionId] as const,
+    queryFn: async () => {
+      await client.cancelQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) })
+      return data(library.pixOpenSessionReview(sessionId))
+    },
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+    refetchOnMount: "always",
+  })
+  const opened = open.isSuccess && !open.isFetching
+  const list = useQuery({
+    ...sessionReviewQuery(sessionId, nameTemplate(namePreset)),
+    enabled: opened,
+    // A listing writes nothing, so this poll only reads; a rehash that cannot finish (a locked or offline file) stays Verifying.
+    refetchInterval: (query) => (query.state.data?.frames.some((f) => f.state.state === "verifying") ? VERIFY_POLL_MS : false),
+  })
+  useEffect(() => {
+    // Only a read after this visit's open is shown: the open makes any earlier list stale.
+    if (opened) void client.invalidateQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) })
+  }, [client, opened, open.dataUpdatedAt, sessionId])
+  const committed = opened && list.isSuccess && list.dataUpdatedAt >= open.dataUpdatedAt
+  const error = open.error ?? (committed ? null : list.error)
+  return {
+    data: committed ? list.data : undefined,
+    error,
+    isPending: !committed && error === null,
+    status: committed ? ("success" as const) : error ? ("error" as const) : ("pending" as const),
+    isFetchedAfterMount: committed && list.isFetchedAfterMount,
+    refetch: () => (open.isError ? open.refetch() : list.refetch()),
+  }
 }
+
+const VERIFY_POLL_MS = 2000
 
 /**
  * One thumbnail state per frame under the view's display stretch; read only while a thumbnail view shows.
