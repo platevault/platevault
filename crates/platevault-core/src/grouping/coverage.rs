@@ -33,13 +33,19 @@
 //!   than its error bound; certified at or above it (within the bound) only
 //!   when the area is also proven positive, more than the bound above zero;
 //!   a zero-area contact at a threshold inside the bound is unknown.
-//! - **Anything else** (a sky angle missing on either side, a corner behind
+//! - **Unsolved frames** (a sky angle missing on either side) on one rig
+//!   field are Certified when their centres lie within
+//!   [`certain_separation`], a proof that holds at any sky angle; beyond it
+//!   they stay Unknown. Hiding an angle then keeps a proven pair Certified
+//!   and turns a measured one Unknown, so it never joins two frames.
+//! - **Anything else** (a corner behind
 //!   the midpoint's horizon, a degenerate field) is unknown. ROTATANG alone
 //!   is not an orientation on the sky (the rig's offset and parity are not
 //!   recorded).
 //!
-//! shortcut: no lower bound is kept for a pair missing a sky angle, so such a
-//! pair never joins; add one only with a proof on the sphere, not the plane.
+//! shortcut: the only lower bound for a pair missing a sky angle is the
+//! angle-free one of [`certain_separation`] (about 55% at most on a 4:3
+//! field); a stronger one needs a proof on the sphere, not the plane.
 
 use target_match::skymath as sky;
 use targeting::matching::PANEL_OVERLAP_TOLERANCE_PERCENT;
@@ -49,7 +55,9 @@ use crate::{FieldOfView, FramingEvidence};
 /// The coverage verdict of two framings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Coverage {
-    /// Measured to reach the threshold: `percent` is the measured coverage.
+    /// Measured to reach the threshold: `percent` is the measured coverage,
+    /// or, when a sky angle is missing, the coverage proven at any angle (a
+    /// lower bound of the true one).
     Certified { percent: f64 },
     /// Measured below the threshold, or proven not to overlap at all.
     Rejected,
@@ -88,7 +96,18 @@ pub fn coverage_certified(
     }
     let (Some(left_angle), Some(right_angle)) = (a.framing.sky_angle_deg, b.framing.sky_angle_deg)
     else {
-        return Coverage::Unknown;
+        // An unsolved frame (no sky angle) is Certified only by the proof
+        // that holds at any angle: both on one rig field and closer than
+        // `certain_separation`; its percent is that proven lower bound.
+        let separation = sky::separation(left, right).degrees().to_radians();
+        let proven = a
+            .rig_field
+            .filter(|_| a.rig_field == b.rig_field)
+            .filter(|&field| {
+                certain_separation(field, threshold_percent).is_some_and(|c| separation <= c)
+            })
+            .and_then(|field| angle_free_percent(field, separation));
+        return proven.map_or(Coverage::Unknown, |percent| Coverage::Certified { percent });
     };
     let Some(percent) = measured_percent(
         (unit(left), first, left_angle.to_radians()),
@@ -156,14 +175,9 @@ pub(super) fn field_cap(field: FieldOfView) -> Option<f64> {
 /// add a rotation-aware bound only with the same proof on the sphere.
 pub(super) fn certain_separation(field: FieldOfView, threshold_percent: f64) -> Option<f64> {
     let (x, y) = half_sides(field)?;
-    if x.hypot(y).atan() > 0.5 {
-        return None;
-    }
     let inner = x.min(y).atan();
-    let polygon = corners(unit_at(0.0, 0.0), (x, y), 0.0)?;
-    let smaller = solid_angle(&polygon) * (1.0 + 1e-9);
     let need = threshold_percent.max(0.0) + 1e-3;
-    let share = |s: f64| 100.0 * std::f64::consts::TAU * (1.0 - (inner - s / 2.0).cos()) / smaller;
+    let share = |s: f64| angle_free_percent(field, s).unwrap_or(f64::NAN);
     let widest = share(0.0);
     if widest.is_nan() || widest < need {
         return None;
@@ -180,6 +194,21 @@ pub(super) fn certain_separation(field: FieldOfView, threshold_percent: f64) -> 
         }
     }
     Some(low * (1.0 - 1e-6) - 1e-9).filter(|s| *s > 0.0)
+}
+
+/// The share of `field` that two framings on it whose centres lie
+/// `separation` radians apart are proven to cover at any sky angle (the
+/// bound of [`certain_separation`]), shortened past rounding; `None` for a
+/// field with no bound.
+fn angle_free_percent(field: FieldOfView, separation: f64) -> Option<f64> {
+    let (x, y) = half_sides(field)?;
+    if x.hypot(y).atan() > 0.5 {
+        return None;
+    }
+    let inner = x.min(y).atan();
+    let smaller = solid_angle(&corners(unit_at(0.0, 0.0), (x, y), 0.0)?) * (1.0 + 1e-9);
+    let radius = (inner - separation / 2.0).max(0.0);
+    Some(100.0 * std::f64::consts::TAU * (1.0 - radius.cos()) / smaller)
 }
 
 fn unit_at(ra: f64, dec: f64) -> Vec3 {
