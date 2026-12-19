@@ -68,6 +68,21 @@ describe('ProcessingTools — path-edit side effects', () => {
     );
   });
 
+  it('saves the path exactly as typed, a trailing space included (r11)', async () => {
+    mockUpdate.mockResolvedValue({ ...SIRIL, executablePath: '/opt/siril ' });
+    render(<ProcessingTools />);
+
+    const input = await screen.findByLabelText('Executable path for Siril');
+    fireEvent.change(input, { target: { value: '/opt/siril ' } });
+    fireEvent.blur(input);
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+    expect(mockUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'siril', path: '/opt/siril ' }),
+    );
+    expect(mockValidate).toHaveBeenCalledWith('/opt/siril ');
+  });
+
   it('surfaces a rejected path save inline instead of an unhandled rejection (#825)', async () => {
     mockUpdate.mockRejectedValue(
       new Error("executable_path for 'siril' must be absolute; got 'x'"),

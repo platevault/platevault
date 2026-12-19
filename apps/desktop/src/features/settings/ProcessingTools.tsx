@@ -242,14 +242,14 @@ export function ProcessingTools() {
                   }))
                 }
                 onBlur={(e) => {
-                  const val = e.target.value.trim();
+                  const val = e.target.value;
                   if (val !== (tool.executablePath ?? '')) {
                     void saveToolPath(tool.id, val);
                   }
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
-                    const val = (e.target as HTMLInputElement).value.trim();
+                    const val = (e.target as HTMLInputElement).value;
                     void saveToolPath(tool.id, val);
                   }
                 }}

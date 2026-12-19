@@ -65,12 +65,20 @@ fn spotlight_discover() -> Vec<DiscoveryResult> {
         if !out.status.success() {
             continue;
         }
-        // First hit per tool is enough.
-        if let Some(path) = bundle_executables(&out.stdout, exe).into_iter().find(|p| p.exists()) {
+        // First usable hit per tool: filter before choosing, so an unusable
+        // first hit does not hide a later valid installation.
+        if let Some(path) = first_usable_bundle(&out.stdout, exe) {
             results.push(DiscoveryResult { tool_id: tool_id.to_owned(), available: true, path });
         }
     }
     results
+}
+
+/// The first bundle executable in `mdfind -0` output that [`usable`] accepts.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn first_usable_bundle(stdout: &[u8], exe: &str) -> Option<PathBuf> {
+    bundle_executables(stdout, exe).into_iter().find(|p| usable(p))
 }
 
 /// The executable inside each `.app` bundle of `mdfind -0` output: paths
@@ -212,7 +220,7 @@ fn resolve_executable(cmd: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     // Bound to a local because the borrowing iterator, as a tail expression, would be
     // dropped after `path_var` rather than before it.
-    let found = absolute_path_dirs(&path_var).map(|dir| dir.join(cmd)).find(|c| c.exists());
+    let found = absolute_path_dirs(&path_var).map(|dir| dir.join(cmd)).find(|c| usable(c));
     found
 }
 
@@ -420,25 +428,39 @@ fn dedup_by_tool(items: Vec<DiscoveryResult>) -> Vec<DiscoveryResult> {
     // spec 042 (T203): `unique_by` keeps the first occurrence of each key, which
     // is identical to the prior `HashSet`-insert filter (first match wins).
     //
-    // A candidate whose path is not valid UTF-8 is skipped before dedup, so a
-    // later text path for the same tool still wins: discovery results go to
-    // configuration as text, and a lossy spelling would name another file.
+    // A candidate [`usable_text`] rejects (not valid UTF-8, not absolute) is
+    // skipped before dedup, so a later usable path for the same tool still
+    // wins: discovery results go to configuration as text, and a lossy
+    // spelling would name another file.
     use itertools::Itertools as _;
     items
         .into_iter()
         .filter(|r| {
-            let text = r.path.to_str().is_some();
-            if !text {
+            let ok = usable_text(&r.path);
+            if !ok {
                 tracing::warn!(
                     tool_id = %r.tool_id,
                     path = %r.path.display(),
-                    "discovery skipped a candidate whose path is not valid UTF-8"
+                    "discovery skipped a candidate that is not a usable executable path"
                 );
             }
-            text
+            ok
         })
         .unique_by(|r| r.tool_id.clone())
         .collect()
+}
+
+/// A path configuration can hold: text that [`crate::validate_executable`]
+/// accepts unaltered. Every producer has already checked existence.
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos", test))]
+fn usable_text(path: &Path) -> bool {
+    path.to_str().is_some_and(|text| crate::validate_executable(text).is_ok())
+}
+
+/// A discovery candidate worth choosing: [`usable_text`], and it exists.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn usable(path: &Path) -> bool {
+    usable_text(path) && path.exists()
 }
 
 /// `rels` under the home directory, joined natively: a home that is not valid
@@ -566,5 +588,27 @@ mod tests {
         let kept = dedup_by_tool(vec![found(&odd), found(&text)]);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].path, text);
+    }
+
+    /// r11 finding 3: a non-UTF-8 first Spotlight hit does not hide a valid
+    /// second installation in the same `mdfind -0` result.
+    #[cfg(unix)]
+    #[test]
+    fn spotlight_skips_a_non_text_first_hit_and_keeps_the_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().as_os_str().as_encoded_bytes().to_vec();
+        let odd_app = [root.as_slice(), b"/Ast\xffro.app"].concat();
+        let good_app = [root.as_slice(), b"/Siril.app"].concat();
+        for app in [&odd_app, &good_app] {
+            use std::os::unix::ffi::OsStrExt as _;
+            let exe = Path::new(std::ffi::OsStr::from_bytes(app)).join("Contents/MacOS");
+            std::fs::create_dir_all(&exe).unwrap();
+            std::fs::write(exe.join("Siril"), b"").unwrap();
+        }
+        let out = [odd_app.as_slice(), b"\0", good_app.as_slice(), b"\0"].concat();
+
+        let picked = first_usable_bundle(&out, "Siril").expect("second bundle is usable");
+
+        assert_eq!(picked, dir.path().join("Siril.app/Contents/MacOS/Siril"));
     }
 }

@@ -19,8 +19,11 @@
 
 pub mod args;
 pub mod discover;
+pub mod executable;
 pub mod launch;
 pub mod seed;
+
+pub use executable::{validate_executable, ExecutablePath, ExecutablePathError};
 
 // ── ToolProfile ───────────────────────────────────────────────────────────────
 

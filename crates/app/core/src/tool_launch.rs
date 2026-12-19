@@ -54,10 +54,20 @@ use workflow_profiles::{
     launch::{
         path_text, pid_is_alive, verify_cwd_containment, LaunchError, ProcessSpawner, SpawnRequest,
     },
-    seed,
+    seed, validate_executable, ExecutablePath, ExecutablePathError,
 };
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+/// `(configured, available)` for a saved executable path, read unaltered:
+/// configured when any text is saved, available when that text passes the
+/// executable-path rule and names an existing file.
+fn path_state(saved: Option<&str>) -> (bool, bool) {
+    let text = saved.unwrap_or_default();
+    let configured = !text.is_empty();
+    let available = validate_executable(text).is_ok_and(|p| p.as_path().exists());
+    (configured, available)
+}
 
 /// Settings key for `tools.<tool_id>.executable_path`.
 fn key_executable_path(tool_id: &str) -> String {
@@ -217,7 +227,7 @@ fn error_response(code: &str, message: String) -> ToolLaunchResponse {
 struct ResolvedToolConfig {
     project: persistence_plans::repositories::projects::ProjectRow,
     profile: workflow_profiles::ToolProfile,
-    executable_path: String,
+    executable_path: ExecutablePath,
 }
 
 /// Load project and validate tool configuration (profile exists, enabled, path set).
@@ -253,13 +263,22 @@ async fn resolve_tool_config(
         ));
     }
 
-    let executable_path = read_string_setting(pool, &key_executable_path(&req.tool_id)).await;
-    let Some(executable_path) = executable_path.filter(|s| !s.trim().is_empty()) else {
-        signal_tool_unconfigured_block(pool, bus, &req.project_id, &req.tool_id).await;
-        return Err(error_response(
-            "tool.not_configured",
-            format!("No executable path configured for tool '{}'", req.tool_id),
-        ));
+    // The saved path goes through the one executable-path rule, unaltered: a
+    // relative path would leave the OS, not the setting, to pick the program.
+    let saved = read_string_setting(pool, &key_executable_path(&req.tool_id)).await;
+    let executable_path = match validate_executable(saved.as_deref().unwrap_or_default()) {
+        Ok(path) => path,
+        Err(ExecutablePathError::Empty) => {
+            signal_tool_unconfigured_block(pool, bus, &req.project_id, &req.tool_id).await;
+            return Err(error_response(
+                "tool.not_configured",
+                format!("No executable path configured for tool '{}'", req.tool_id),
+            ));
+        }
+        Err(e @ ExecutablePathError::NotAbsolute) => {
+            signal_tool_unconfigured_block(pool, bus, &req.project_id, &req.tool_id).await;
+            return Err(error_response(e.code(), format!("{e} for tool '{}'", req.tool_id)));
+        }
     };
 
     Ok(ResolvedToolConfig { project, profile, executable_path })
@@ -327,7 +346,7 @@ async fn spawn_and_record(
     bus: &EventBus,
     spawner: &dyn ProcessSpawner,
     req: &ToolLaunchRequest,
-    executable_path: &str,
+    executable_path: &ExecutablePath,
     argv: Vec<std::ffi::OsString>,
     args_hash: String,
     working_dir: &std::path::Path,
@@ -335,7 +354,7 @@ async fn spawn_and_record(
     bundle_id: Option<String>,
 ) -> Result<ToolLaunchResponse, String> {
     let spawn_req = SpawnRequest {
-        executable: std::path::PathBuf::from(executable_path),
+        executable: executable_path.as_path().to_path_buf(),
         args: argv,
         working_dir: working_dir.to_path_buf(),
         bundle_id,
@@ -499,7 +518,7 @@ pub async fn launch(
         Ok(argv) => argv,
         Err(e) => return Ok(error_response("args.operand_not_absolute", e)),
     };
-    let args_hash = compute_args_hash(&config.executable_path, &argv);
+    let args_hash = compute_args_hash(config.executable_path.as_str(), &argv);
 
     // bundle_id from Settings (override) or seeded default
     let bundle_id_key = format!("tools.{}.bundle_id", req.tool_id);
@@ -533,9 +552,7 @@ pub async fn list_profiles(pool: &SqlitePool) -> Result<ToolProfileListResponse,
     let mut tools = Vec::new();
     for profile in seed::all() {
         let executable_path = read_string_setting(pool, &key_executable_path(profile.id)).await;
-        let configured = executable_path.as_deref().is_some_and(|p| !p.trim().is_empty());
-        let available = configured
-            && executable_path.as_deref().is_some_and(|p| std::path::Path::new(p).exists());
+        let (configured, available) = path_state(executable_path.as_deref());
         let enabled = read_bool_setting(pool, &key_enabled(profile.id), true).await;
         let auto_detected = read_bool_setting(pool, &key_auto_detected(profile.id), false).await;
         let watch_extensions = read_watch_extensions(pool, profile.id).await;
@@ -566,21 +583,18 @@ pub async fn update_tool(
     req: UpdateProcessingTool,
 ) -> Result<ToolProfileSummary, String> {
     if let Some(ref path) = req.path {
-        let path_str = path.trim();
-        // Validate: absolute path required.
-        if !path_str.is_empty() && !std::path::Path::new(path_str).is_absolute() {
-            return Err(format!(
-                "executable_path for '{}' must be absolute; got '{}'",
-                req.id, path_str
-            ));
-        }
-        settings_repo::set_raw(
-            pool,
-            &key_executable_path(&req.id),
-            &serde_json::Value::String(path_str.to_owned()),
-        )
-        .await
-        .map_err(|e| format!("{e}"))?;
+        // The user's exact text: empty clears the setting; anything else must
+        // pass the one executable-path rule and is stored unaltered.
+        let value = if path.is_empty() {
+            serde_json::Value::Null
+        } else {
+            let path = validate_executable(path)
+                .map_err(|e| format!("{}: {e} for '{}'; got {path:?}", e.code(), req.id))?;
+            serde_json::Value::String(path.as_str().to_owned())
+        };
+        settings_repo::set_raw(pool, &key_executable_path(&req.id), &value)
+            .await
+            .map_err(|e| format!("{e}"))?;
         // User-saved path clears auto_detected flag.
         settings_repo::set_raw(pool, &key_auto_detected(&req.id), &serde_json::Value::Bool(false))
             .await
@@ -611,9 +625,7 @@ pub async fn update_tool(
 
     // Return updated summary
     let executable_path = read_string_setting(pool, &key_executable_path(&req.id)).await;
-    let configured = executable_path.as_deref().is_some_and(|p| !p.trim().is_empty());
-    let available =
-        configured && executable_path.as_deref().is_some_and(|p| std::path::Path::new(p).exists());
+    let (configured, available) = path_state(executable_path.as_deref());
     let auto_detected = read_bool_setting(pool, &key_auto_detected(&req.id), false).await;
     let name = seed::find(&req.id).map_or_else(|| req.id.clone(), |p| p.name.to_owned());
     let supports_open_folder = seed::find(&req.id).is_some_and(|p| p.supports_open_folder);
@@ -734,14 +746,89 @@ mod tests {
         .unwrap();
     }
 
+    /// Saves `path` platform-absolute (via [`abs`]), as a user's valid save would.
     async fn set_tool_path(db: &Database, tool_id: &str, path: &str) {
+        set_raw_tool_path(db, tool_id, &abs(path)).await;
+    }
+
+    /// Saves `text` exactly, bypassing every write-side check: an existing
+    /// setting from before the executable-path rule.
+    async fn set_raw_tool_path(db: &Database, tool_id: &str, text: &str) {
         settings_repo::set_raw(
             db.pool(),
             &format!("tools.{tool_id}.executable_path"),
-            &serde_json::Value::String(path.to_owned()),
+            &serde_json::Value::String(text.to_owned()),
         )
         .await
         .unwrap();
+    }
+
+    /// r11 finding 2: a relative path already saved in settings never reaches
+    /// the spawner; the launch is refused with a typed error.
+    #[tokio::test]
+    async fn launch_refuses_a_saved_relative_path_without_spawning() {
+        for text in ["relative-tool", "   "] {
+            let db = setup_db().await;
+            let project_id = make_project(&db).await;
+            let bus = make_bus(db.pool().clone());
+            let spawner = FakeSpawner::ok();
+            insert_root(&db, &abs("/mnt/library")).await;
+            set_raw_tool_path(&db, "pixinsight", text).await;
+            let req =
+                ToolLaunchRequest { project_id, tool_id: "pixinsight".to_owned(), force: false };
+
+            let resp = launch(db.pool(), &bus, &spawner, req).await.unwrap();
+
+            assert_eq!(resp.status, ToolLaunchStatus::Error);
+            assert_eq!(resp.error.unwrap().code, "tool.path_not_absolute", "{text:?}");
+            assert_eq!(spawner.drain().len(), 0, "{text:?} must not reach the spawner");
+        }
+    }
+
+    /// r11 finding 1: the tool editor stores the selected path byte for byte,
+    /// a trailing space included, and reads back the same file. Unix only:
+    /// Windows itself drops a trailing space from a file name.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn update_tool_keeps_a_trailing_space_in_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let spaced = dir.path().join("siril ");
+        std::fs::write(&spaced, b"").unwrap();
+        let selected = spaced.to_str().unwrap().to_owned();
+        let db = setup_db().await;
+
+        let summary = update_tool(
+            db.pool(),
+            UpdateProcessingTool {
+                id: "siril".to_owned(),
+                path: Some(selected.clone()),
+                enabled: true,
+                watch_extensions: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(summary.executable_path.as_deref(), Some(selected.as_str()));
+        assert!(summary.available, "the stored path names the selected file");
+    }
+
+    /// The tool editor refuses relative text and clears on empty text.
+    #[tokio::test]
+    async fn update_tool_refuses_relative_and_clears_on_empty() {
+        let db = setup_db().await;
+        let save = |path: &str| UpdateProcessingTool {
+            id: "siril".to_owned(),
+            path: Some(path.to_owned()),
+            enabled: true,
+            watch_extensions: None,
+        };
+        let err = update_tool(db.pool(), save(" /usr/bin/siril")).await.unwrap_err();
+        assert!(err.starts_with("tool.path_not_absolute"), "{err}");
+        update_tool(db.pool(), save(&abs("/usr/bin/siril"))).await.unwrap();
+        let cleared = update_tool(db.pool(), save("")).await.unwrap();
+        assert_eq!(cleared.executable_path, None);
+        assert!(!cleared.configured);
     }
 
     fn make_bus(pool: sqlx::SqlitePool) -> EventBus {
@@ -846,7 +933,7 @@ mod tests {
         assert!(resp.launch_id.is_some());
         let calls = spawner.drain();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].executable, std::path::Path::new("/usr/bin/pixinsight"));
+        assert_eq!(calls[0].executable, std::path::PathBuf::from(abs("/usr/bin/pixinsight")));
     }
 
     /// r11: the working directory is checked and spawned as the same native
@@ -1082,7 +1169,7 @@ mod tests {
         let resp = list_profiles(db.pool()).await.unwrap();
         let siril = resp.tools.iter().find(|t| t.id == "siril").unwrap();
         assert!(siril.configured);
-        assert_eq!(siril.executable_path.as_deref(), Some("/usr/bin/siril"));
+        assert_eq!(siril.executable_path, Some(abs("/usr/bin/siril")));
     }
 
     #[tokio::test]

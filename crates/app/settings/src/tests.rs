@@ -741,6 +741,21 @@ fn validate_value_accepts(#[case] key: &str, #[case] value: Value) {
     assert!(validate_value(key, &value).is_ok(), "expected {key}={value} to be accepted");
 }
 
+/// r11 finding 2: a generic settings write of a tool executable path goes
+/// through the one executable-path rule: relative or empty text is refused,
+/// an absolute path is kept byte for byte (a trailing space included).
+#[test]
+fn tool_executable_path_writes_follow_the_executable_rule() {
+    let key = "tools.siril.executable_path";
+    let abs = if cfg!(windows) { r"C:\Tools\siril " } else { "/opt/siril " };
+    assert!(validate_value(key, &json!(abs)).is_ok());
+    assert!(validate_value(key, &Value::Null).is_ok());
+    for bad in ["relative-tool", "", "   "] {
+        let err = validate_value(key, &json!(bad)).expect_err("relative or empty is refused");
+        assert_eq!(err.code, ErrorCode::ValueInvalid, "{bad:?}");
+    }
+}
+
 /// Cases that must FAIL validation with `ErrorCode::ValueInvalid`.
 #[rstest]
 #[case("hashOnScan", serde_json::json!("nope"))] // not an allowed variant
