@@ -164,8 +164,9 @@ on:
   # dorny/paths-filter v4 diffs `merge_group.base_sha..head_sha` for this event,
   # so path gating scopes to the queued changes.
   #
-  # Neither a pull_request nor a queue entry runs a journey: the required gate
-  # reports at once. The smoke subset runs in the heavy tier (`suite: smoke`),
+  # A queue entry, and a pull_request without the `ci:heavy` label, runs no
+  # journey: the required gate reports at once. The smoke subset runs in the
+  # heavy tier (`suite: smoke`, or a `ci:heavy` PR),
   # the full matrix in the release suite. Every job `if:` below therefore names
   # its events or suites positively instead of testing `!= 'pull_request'`,
   # which would silently have put queue entries on the full-matrix side.
@@ -193,7 +194,9 @@ on:
         default: release
 
 concurrency:
-  group: e2e-${{ github.workflow }}-${{ github.ref }}
+  # A smoke call from heavy.yml gets a group of its own run: nightly.yml lets
+  # dispatches overlap, and a shared group would cancel one of their smoke runs.
+  group: e2e-${{ github.workflow }}-${{ inputs.suite == 'smoke' && github.run_id || github.ref }}
   # A newer run on the same branch or tag replaces the older one, but never on
   # main (#1208): each push's builders must finish to save their caches, and
   # with merges seconds apart a cancelling group would let none finish.
@@ -278,7 +281,8 @@ jobs:
       # candidate) has no base commit to diff against.
       - uses: dorny/paths-filter@v4
         id: filter
-        if: inputs.suite == ''
+        # A `ci:heavy` PR runs the smoke suite whatever changed.
+        if: inputs.suite == '' && !contains(github.event.pull_request.labels.*.name, 'ci:heavy')
         with:
           filters: |
             # Deliberately NOT '.github/workflows/**': editing ci.yml or
@@ -325,8 +329,8 @@ jobs:
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "e2e changes: run=$run"
-      # Which chains run. PRs and queue entries pass no suite and run no
-      # journey. The macOS chain runs in the release suite (not
+      # Which chains run. Queue entries, and PRs without `ci:heavy`, pass no
+      # suite and run no journey. The macOS chain runs in the release suite (not
       # blocking, see the header and issue #489) or alone for `macos`.
       - id: suite
         shell: bash

@@ -96,9 +96,9 @@ platform-specific change.
   merge queue when the smoke subset is not due.
 - The Windows journeys run in a release candidate's release suite, and on a
   dispatch of `e2e.yml` with `suite: release`.
-- The macOS journeys run in a release candidate without blocking it, and on a
-  dispatch with `suite: release` or `suite: macos`. They do not block until
-  issue #489 is fixed upstream.
+- The macOS journeys run in a release candidate and in a `suite: release`
+  dispatch without blocking either, until issue #489 is fixed upstream. A
+  `suite: macos` dispatch runs them alone, and a failed shard fails it.
 
 ### Heavy tier
 
