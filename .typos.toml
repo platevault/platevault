@@ -24,6 +24,9 @@ extend-exclude = [
     "apps/desktop-ui/messages/pt-BR.json",
     # Historical review evidence embeds generated bead and review-thread IDs.
     "docs/reviews/evidence/2026-10-02/ledger-recovery-comparison.json",
+    # Captured UI evidence: truncated labels ("Indexin…") and minified probe scripts.
+    "docs/reviews/evidence/2026-12-09-j40-s3/",
+    "docs/reviews/2026-12-09-j40-s3-contrast-audit.md",
 ]
 
 [default.extend-words]
@@ -69,6 +72,21 @@ fo = "fo"
 uncatalogued = "uncatalogued"
 # Portuguese label asserted by a pt-BR review test ("Alternar altura da tabela").
 Alternar = "Alternar"
+# Bead id prefix (astro-plan-wre19.*, astro_plan-wht8p, astro_plan-2iy9q).
+wre = "wre"
+wht = "wht"
+iy = "iy"
+# English: look-alikes.
+alikes = "alikes"
+# Variable for table header cells.
+ths = "ths"
+# Portuguese copy quoted in a pt-BR journey run ("Informe uma altitude").
+Informe = "Informe"
+# NASA/IPAC Extragalactic Database, lower case in identifiers (sesame_ned_only).
+ned = "ned"
+# Astronomy: precession of coordinates.
+precessed = "precessed"
+Precess = "Precess"
 [default.extend-identifiers]
 # Proper name for macOS 11's version variable.
 big_sur = "big_sur"

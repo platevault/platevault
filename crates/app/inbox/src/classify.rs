@@ -6207,7 +6207,7 @@ mod tests {
     /// answers with that child's own counts and writes no folder totals into
     /// it; the cached answer is the same.
     #[tokio::test]
-    async fn child_rescan_keeps_the_childs_own_counts() {
+    async fn child_rescan_keeps_the_child_session_own_counts() {
         let db = test_db().await;
         let sg = "sg-own-counts";
         let tmp = tempfile::tempdir().unwrap();

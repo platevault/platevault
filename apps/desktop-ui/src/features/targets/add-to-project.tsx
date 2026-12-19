@@ -3,29 +3,36 @@
  * open Project and any of this Target's sessions (Select all picks every
  * available one), the library says what each addition adds
  * (`project_preview_session_addition`), and Add commits exactly those
- * additions (`project_add_session`), one after another, each on this page's
- * Target: the first at the revision the preview read, each next one at the
- * revision the last one returned. A preview on another Target, a session
- * that moved since the coverage read, blocks Add and refreshes the reads.
- * A stale Project or session is refused as `conflict`: every library read
- * refreshes, the dialog stays open with the choice, and the previews read
- * again.
+ * additions in one `project_add_sessions` call, all or none, at the Project
+ * revision and each session's decision revision its preview row carried.
  *
- * With no session picked, Add subject adds the Target alone as a Project
+ * The selection is the model's (`add-selection`): the set of sessions the
+ * user chose, which no read and no change of Project narrows or widens. A
+ * chosen session that is no longer available (offline, gone from the
+ * coverage, its preview on another Target) stays chosen and marked, and
+ * blocks Add and Retry until the user changes the selection. Previews that
+ * carry different Project revisions are read again once per mismatch, with
+ * Refresh after that. A stale Project or session is refused as `conflict`
+ * with nothing written: every library read refreshes, and Retry sends the
+ * chosen set at the revisions of the refreshed previews.
+ *
+ * With no session chosen, Add subject adds the Target alone as a Project
  * subject (`project_set_subjects`), and no session joins the Project.
  *
  * Features never import each other (I6), so this is the Targets area's own
  * dialog over the same commands Library's session Add to Project uses.
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useEffect } from "react"
-import { type ActionResult, library, type ProjectAdded, type ProjectAddition, type ProjectSummary, type TargetCoverage } from "@/api/ipc"
+import { useEffect, useRef } from "react"
+import { type ActionResult, library, type ProjectAddition, type ProjectDesired, type ProjectSummary, type TargetCoverage } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
+import { ActionButton } from "@/components/app/actions"
 import { KeyValueList } from "@/components/app/data"
 import { ChoiceListField, SelectField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { ActionError, toast } from "@/components/app/feedback"
+import { type SelectionRead, useAddModel, useAddState } from "@/components/domain/add-selection"
 import { sessionLabel } from "@/components/domain/session-label"
 import type { Messages } from "@/lib/i18n"
 import { coverageSessions } from "./coverage"
@@ -38,38 +45,28 @@ export const openProjectsQuery = () => libraryQuery("projectList", null, false, 
 export const openProjects = (projects: readonly ProjectSummary[] | null | undefined) => (projects ?? []).filter((p) => p.lifecycle === "open")
 
 /**
- * Commit the previewed additions in order, each at the Project revision the
- * last one returned, and stop at the first refusal. Then, on any success or a
- * `conflict`, refresh every library read: the Target's row, Projects and the previews.
+ * Commit the previewed additions in one call, each session on this page's
+ * Target at the decision revision its preview carried, and nothing when any
+ * is refused. Then, on success or a `conflict`, refresh every library read:
+ * the Target's row, Projects and the previews.
  */
 async function addAll(
   client: ReturnType<typeof useQueryClient>,
   targetId: string,
-  additions: readonly ProjectAddition[],
-  saved: (sessionIds: string[]) => void,
-): Promise<ActionResult<ProjectAdded[]>> {
-  const done: ProjectAdded[] = []
-  let revision = additions[0]?.projectRevision ?? 0
-  let failed: ActionResult<ProjectAdded[]> | undefined
-  // The page's Target is a subject once an earlier addition in this batch made it one.
-  let subject = false
-  for (const addition of additions) {
-    // Each write names the page's Target: the library refuses a session now on another.
-    const result = await library.projectAddSession(addition.session, addition.projectId, revision, targetId, addition.addsSubject && !subject)
-    if (!result.ok) {
-      failed = result
-      break
-    }
-    done.push(result.data)
-    subject = true
-    revision = result.data.project.revision
-  }
-  const conflict = failed !== undefined && !failed.ok && failed.failure.source === "library" && failed.failure.error.code === "conflict"
-  // Each saved session is remembered, so a retry sends only the rest.
-  if (failed) saved(additions.slice(0, done.length).map((a) => a.session.sessionId))
-  if (done.length > 0 || conflict) await client.invalidateQueries({ queryKey: ["library"] })
-  return failed ?? { ok: true, data: done }
+  [first, ...rest]: readonly [ProjectAddition, ...ProjectAddition[]],
+): Promise<ActionResult<ProjectDesired>> {
+  const result = await library.projectAddSessions(
+    first.projectId,
+    first.projectRevision,
+    [first, ...rest].map((a) => ({ sessionId: a.session.sessionId, expected: null, decisionRevision: a.session.decisionRevision, targetId })),
+    null,
+  )
+  const conflict = !result.ok && result.failure.source === "library" && (result.failure.error.code === "conflict" || result.failure.error.code === "source_unavailable")
+  if (result.ok || conflict) await client.invalidateQueries({ queryKey: ["library"] })
+  return result
 }
+
+const previewQuery = (sessionId: string, projectId: string) => libraryQuery("projectPreviewSessionAddition", sessionId, projectId)
 
 export function AddToProjectDialog({
   projects,
@@ -85,53 +82,85 @@ export function AddToProjectDialog({
 }) {
   const m = useMessages()
   const client = useQueryClient()
-  const { values, set } = useDialogForm<{ projectId: string; sessionIds: string[] | null; saved: string[] }>(open, () => ({ projectId: "", sessionIds: null, saved: [] }))
+  const { values, set } = useDialogForm<{ projectId: string }>(open, () => ({ projectId: "" }))
   const projectId = values.projectId || projects[0]?.id || ""
+  const project = projects.find((p) => p.id === projectId)
+  // The chosen sessions, each with the name it had when chosen, are the model's: a chosen session that leaves the coverage stays listed by it.
+  const { model, dispatch } = useAddModel(open)
+  // Any change of Project, chosen or the default moving, keeps the selection and re-arms its re-read.
+  useEffect(() => dispatch({ type: "destination" }), [projectId, dispatch])
   const choices = useSessionChoices(m, coverage, open)
   const sessions = choices.state === "ready" ? choices.options : []
-  const offered = sessions.filter((s) => !s.disabled && !values.saved.includes(s.value))
-  // No session starts picked: Add subject adds the Target alone.
-  const chosen = values.sessionIds ?? []
-  const picked = offered.filter((s) => chosen.includes(s.value))
-  const previews = useQueries({
-    queries: picked.map((s) => ({ ...libraryQuery("projectPreviewSessionAddition", s.value, projectId), enabled: open && projectId !== "" })),
-  })
-  const subjectOnly = picked.length === 0
-  const record = useQuery({ ...libraryQuery("projectGet", projectId), enabled: open && projectId !== "" && subjectOnly })
+  const chosenIds = model.chosen.map((c) => c.id)
+  const listed = new Map(sessions.map((s) => [s.value, s]))
+  // Only a listed, available session is previewed; any other chosen one is unavailable without a read.
+  const previewed = chosenIds.filter((id) => listed.get(id)?.disabled === false)
+  const previews = useQueries({ queries: previewed.map((id) => ({ ...previewQuery(id, projectId), enabled: open && projectId !== "" })) })
+  const previewOf = new Map(previewed.map((id, i) => [id, previews[i]!]))
   const targetId = coverage.data?.targetId
+  const readOf = (id: string): SelectionRead => {
+    if (choices.state === "failed") return "failed"
+    if (choices.state !== "ready" || targetId === undefined) return "reading"
+    const preview = previewOf.get(id)
+    if (!preview) return { available: false, revision: 0 }
+    // A failed re-read keeps its old data: never count it as read.
+    if (preview.isFetching) return "reading"
+    if (preview.error) return "failed"
+    if (!preview.data) return "reading"
+    return { available: preview.data.targetId === targetId, revision: preview.data.projectRevision }
+  }
+  const rereadAll = () => previewed.forEach((id) => void client.refetchQueries({ queryKey: previewQuery(id, projectId).queryKey }))
+  const { state, latest } = useAddState(model, dispatch, { destination: project !== undefined && targetId !== undefined, readOf }, rereadAll)
+  const subjectOnly = state.state === "selecting"
+  const record = useQuery({ ...libraryQuery("projectGet", projectId), enabled: open && projectId !== "" && subjectOnly })
   const isSubject = record.data?.subjects.some((s) => s.targetId === targetId) ?? false
-  const additions = previews.flatMap((p) => (p.data ? [p.data] : []))
   const previewError = previews.find((p) => p.error)?.error
-  // A preview on another Target means a session moved since coverage was read.
-  const moved = targetId !== undefined && additions.some((a) => a.targetId !== targetId)
-  // Refresh the coverage so the moved session leaves the choices.
+  // A preview on another Target means a session moved since coverage was read: refresh the coverage, the selection stays.
+  const moved = targetId !== undefined && previews.some((p) => p.data && p.data.targetId !== targetId)
   useEffect(() => {
     if (moved) void client.invalidateQueries({ queryKey: ["library"] })
   }, [moved, client])
-  const ready = subjectOnly ? !!record.data && !!targetId && !isSubject : additions.length === picked.length && !moved && targetId !== undefined
-  const project = projects.find((p) => p.id === projectId)
-  const label = subjectOnly ? m.store_label_add_subject() : picked.length > 1 ? m.target_add_sessions({ count: picked.length }) : m.session_add_session()
+  const unavailableIds = new Set(state.state === "blocked" && state.reason === "unavailable" ? state.ids : [])
+  const ready = subjectOnly ? !!record.data && !!targetId && !isSubject && !!project : state.state === "ready"
+  const busy = state.state === "submitting" || state.state === "done"
+  // What the submit checks again when it starts: the latest render's reads and destination, never the ones of the render it came from.
+  const now = useRef({ project, targetId, previewOf, chosen: model.chosen, record: record.data })
+  now.current = { project, targetId, previewOf, chosen: model.chosen, record: record.data }
+  const count = chosenIds.length
+  const label = subjectOnly ? m.store_label_add_subject() : count > 1 ? m.target_add_sessions({ count }) : m.session_add_session()
+  const offered = sessions.filter((s) => !s.disabled)
+  const offlineOnly = [...unavailableIds].every((id) => listed.get(id)?.disabled === true)
   const reason =
     choices.state === "failed"
       ? readFailure(m, choices.error)
       : choices.state === "reading"
         ? m.home_reading()
-        : sessions.length === 0
-          ? m.target_no_sessions()
-          : offered.length === 0
-            ? m.target_no_available_session()
-            : subjectOnly
-              ? record.error
-                ? readFailure(m, record.error)
-                : isSubject
-                  ? m.target_select_session()
-                  : m.home_reading()
-              : previewError
-                ? readFailure(m, previewError)
-                : moved
-                  ? m.target_session_moved()
-                  : m.home_reading()
-  const unavailable = !ready || !project ? { action: m.actions_blocked({ action: label }), reason, blockers: [] } : undefined
+        : !project
+          ? m.target_no_open_project()
+          : unavailableIds.size > 0
+            ? offlineOnly
+              ? m.target_no_available_session()
+              : m.target_session_moved()
+            : sessions.length === 0
+              ? m.target_no_sessions()
+              : offered.length === 0 && subjectOnly
+                ? m.target_no_available_session()
+                : subjectOnly
+                  ? record.error
+                    ? readFailure(m, record.error)
+                    : isSubject
+                      ? m.target_select_session()
+                      : m.home_reading()
+                  : previewError
+                    ? readFailure(m, previewError)
+                    : m.home_reading()
+  const unavailable = !ready && !busy ? { action: m.actions_blocked({ action: label }), reason, blockers: [] } : undefined
+  // Every chosen session stays a row the user can clear; an unavailable one is marked.
+  const marked = (id: string, name: string) => (unavailableIds.has(id) && listed.get(id)?.disabled !== true ? `${name} · ${m.coverage_unavailable()}` : name)
+  const options = [
+    ...sessions.map((s) => (chosenIds.includes(s.value) ? { ...s, label: marked(s.value, s.label), disabled: false } : s)),
+    ...model.chosen.filter((c) => !listed.has(c.id)).map((c) => ({ value: c.id, label: marked(c.id, c.label), disabled: false })),
+  ]
   return (
     <FormDialog
       open={open}
@@ -143,46 +172,51 @@ export function AddToProjectDialog({
         kind: "primary",
         unavailable,
         run: async () => {
-          if (!ready || !project || targetId === undefined) return
-          if (subjectOnly) {
-            const subjects = [...(record.data?.subjects ?? []).map((s) => ({ targetId: s.targetId, name: s.name })), { targetId }]
-            const done = await library.projectSetSubjects(project.id, record.data!.revision, subjects)
+          const { project, targetId, previewOf, chosen, record } = now.current
+          if (!project || targetId === undefined) return
+          if (latest.current.state === "selecting") {
+            if (!record || record.subjects.some((s) => s.targetId === targetId)) return
+            const subjects = [...record.subjects.map((s) => ({ targetId: s.targetId, name: s.name })), { targetId }]
+            const done = await library.projectSetSubjects(project.id, record.revision, subjects)
             await client.invalidateQueries({ queryKey: ["library"] })
             if (done.ok) toast({ message: m.target_subject_added({ project: project.name }) })
             return done
           }
-          const result = await addAll(client, targetId, additions, (ids) => set({ saved: [...values.saved, ...ids] }))
+          // Submit only from Ready, checked again here on the latest reads: every chosen session available at one revision, the Project and Target present.
+          if (latest.current.state !== "ready") return
+          const [first, ...rest] = chosen.map((c) => previewOf.get(c.id)!.data!)
+          if (!first) return
+          dispatch({ type: "submit" })
+          const result = await addAll(client, targetId, [first, ...rest])
+          dispatch({ type: "submitted", ok: result.ok })
           if (result.ok) {
-            const total = values.saved.length + picked.length
             toast({
-              message:
-                total > 1
-                  ? m.sessions_added_to_project({ count: total, project: project.name })
-                  : m.session_added_to_project({ session: picked[0]?.label ?? "", project: project.name }),
+              message: chosen.length > 1 ? m.sessions_added_to_project({ count: chosen.length, project: project.name }) : m.session_added_to_project({ session: chosen[0]?.label ?? "", project: project.name }),
             })
           }
           return result
         },
       }}
     >
-      <SelectField label={m.nav_projects()} value={projectId} options={projects.map((p) => ({ value: p.id, label: p.name }))} onChange={(next) => set(next === projectId ? { projectId: next } : { projectId: next, saved: [], sessionIds: null })} />
+      <SelectField
+        label={m.nav_projects()}
+        value={projectId}
+        options={projects.map((p) => ({ value: p.id, label: p.name }))}
+        onChange={(next) => {
+          // Another Project keeps the chosen sessions: their previews read again for it.
+          set({ projectId: next })
+        }}
+      />
       <ChoiceListField
         label={m.nav_sessions()}
-        value={picked.map((s) => s.value)}
-        options={sessions}
+        value={chosenIds}
+        options={options}
         selectAll={m.menu_select_all()}
-        onChange={(next) => set({ sessionIds: next })}
+        onChange={(next) => dispatch({ type: "choose", chosen: next.map((id) => ({ id, label: model.chosen.find((c) => c.id === id)?.label ?? listed.get(id)?.label ?? id })) })}
       />
-      {values.saved.length > 0 ? (
-        <p role="status">
-          {m.target_sessions_partial({
-            added: sessions.filter((s) => values.saved.includes(s.value)).map((s) => s.label).join(", "),
-            remaining: picked.map((s) => s.label).join(", "),
-          })}
-        </p>
-      ) : null}
       {choices.state === "failed" ? <ActionError message={readFailure(m, choices.error)} onRetry={choices.retry} /> : null}
-      {ready ? <KeyValueList items={subjectOnly ? [{ label: m.home_adds(), value: m.home_adds_target_subject() }] : additionItems(m, additions)} /> : null}
+      {state.state === "blocked" && (state.reason === "mixed" || state.reason === "failed") ? <ActionButton action={{ id: "refresh-previews", label: m.target_refresh_previews(), run: rereadAll }} /> : null}
+      {ready ? <KeyValueList items={subjectOnly ? [{ label: m.home_adds(), value: m.home_adds_target_subject() }] : additionItems(m, chosenIds.map((id) => previewOf.get(id)!.data!))} /> : null}
     </FormDialog>
   )
 }

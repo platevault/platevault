@@ -86,8 +86,9 @@ function renderTarget(path = "/targets/t-m31") {
     createRoute({ getParentRoute: () => appWindow, path: "/targets", component: TargetsPage }),
     createRoute({ getParentRoute: () => appWindow, path: "/targets/$targetId", component: TargetPage }),
   ]
-  render(<AppRoot router={createShellRouter(history, pages)} client={createQueryClient()} />)
-  return { history }
+  const client = createQueryClient()
+  render(<AppRoot router={createShellRouter(history, pages)} client={client} />)
+  return { history, client }
 }
 
 /** Export calendar… sits in the Target menu: the header takes three standard actions. */
@@ -814,13 +815,13 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
 
   /** The dialog's session checkboxes, in order, and the group they sit in. */
   const sessionBoxes = (dialog: HTMLElement) => within(within(dialog).getByRole("group", { name: m.nav_sessions() })).getAllByRole("checkbox")
-  /** project_add_session answers with the Project at its next revision, as the library does. */
+  /** project_add_sessions answers with the Project at its next revision, as the library does. */
   const added = () => {
     let revision = 4
     return (args: Record<string, unknown>) => {
       expect(args.expectedRevision).toBe(revision)
       revision += 1
-      return { project: { ...OPEN, revision }, addition: {} }
+      return { ...OPEN, revision }
     }
   }
 
@@ -962,7 +963,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
         library_session: librarySession,
         project_list: () => [OPEN],
         project_preview_session_addition: preview,
-        project_add_session: added(),
+        project_add_sessions: added(),
       })
       renderTarget()
       const dialog = await openAdd(user)
@@ -978,14 +979,19 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       const add = within(dialog).getByRole("button", { name: m.session_add_session() })
       await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
       await user.click(add)
-      await waitFor(() => expect(lib.sent("project_add_session")).toHaveLength(1))
-      expect(lib.sent("project_add_session")[0]?.args).toEqual({ session: { sessionId: "s-ha-3", groupingRevision: 2, decisionRevision: 9 }, projectId: "p1", expectedRevision: 4, targetId: "t-m31", addsSubject: false })
+      await waitFor(() => expect(lib.sent("project_add_sessions")).toHaveLength(1))
+      expect(lib.sent("project_add_sessions")[0]?.args).toEqual({
+        projectId: "p1",
+        expectedRevision: 4,
+        sessions: [{ sessionId: "s-ha-3", expected: null, decisionRevision: 9, targetId: "t-m31" }],
+        groupId: null,
+      })
     },
     TEST_MS,
   )
 
   it(
-    "adds every session Select all picks, one after another at each new Project revision",
+    "adds every session Select all picks in one call at the Project revision, each at the decision revision its preview carried",
     async () => {
       const user = userEvent.setup()
       const lib = host({
@@ -994,7 +1000,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
         library_session: librarySession,
         project_list: () => [OPEN],
         project_preview_session_addition: preview,
-        project_add_session: added(),
+        project_add_sessions: added(),
       })
       renderTarget()
       const dialog = await openAdd(user)
@@ -1008,12 +1014,14 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       // Three sessions on one rig name the rig they add once.
       expect(within(dialog).getAllByText(m.session_adds_rig({ name: "RedCat" }))).toHaveLength(1)
       await user.click(add)
-      await waitFor(() => expect(lib.sent("project_add_session")).toHaveLength(3))
-      expect(lib.sent("project_add_session").map((c) => [c.args.session, c.args.expectedRevision])).toEqual([
-        [{ sessionId: "s-ha", groupingRevision: 2, decisionRevision: 9 }, 4],
-        [{ sessionId: "s-ha-2", groupingRevision: 2, decisionRevision: 9 }, 5],
-        [{ sessionId: "s-ha-3", groupingRevision: 2, decisionRevision: 9 }, 6],
-      ])
+      await waitFor(() => expect(lib.sent("project_add_sessions")).toHaveLength(1))
+      expect(lib.sent("project_add_sessions")[0]?.args).toEqual({
+        projectId: "p1",
+        expectedRevision: 4,
+        sessions: ["s-ha", "s-ha-2", "s-ha-3"].map((sessionId) => ({ sessionId, expected: null, decisionRevision: 9, targetId: "t-m31" })),
+        groupId: null,
+      })
+      expect(lib.sent("project_add_session")).toEqual([])
     },
     TEST_MS,
   )
@@ -1029,7 +1037,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
         project_list: () => [OPEN],
         // The coverage still lists s-ha on M 31; the session now resolves to NGC 7000.
         project_preview_session_addition: (args: Record<string, unknown>) => ({ ...preview(args), targetId: "t-ngc7000", addsSubject: true }),
-        project_add_session: added(),
+        project_add_sessions: added(),
       })
       renderTarget()
       const dialog = await openAdd(user)
@@ -1041,101 +1049,386 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       await waitFor(() => expect(add).toHaveAccessibleDescription(expect.stringContaining(m.target_session_moved())))
       expect(add).toHaveAttribute("aria-disabled", "true")
       await user.click(add)
-      expect(lib.sent("project_add_session")).toEqual([])
+      expect(lib.sent("project_add_sessions")).toEqual([])
     },
     TEST_MS,
   )
 
   it(
-    "keeps saved sessions per project: A saved to P1, then P2 gets A, B and C and the toast says three",
+    "adds all three picked sessions in one call to the chosen Project, and the toast says three",
     async () => {
       const user = userEvent.setup()
-      let refuseB = true
       const P2 = { ...OPEN, id: "p2", name: "Other Project" }
       const lib = host({
         targets_get: detail,
         library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }, { sessionId: "s-ha-3" }),
         library_session: librarySession,
         project_list: () => [OPEN, P2],
-        project_preview_session_addition: (args: Record<string, unknown>) => preview(args),
-        project_add_session: (args: Record<string, unknown>) => {
-          const id = (args.session as { sessionId: string }).sessionId
-          if (id === "s-ha-2" && refuseB) {
-            refuseB = false
-            return refuse("conflict", "review")
-          }
-          return { project: OPEN, addition: {} }
-        },
+        project_preview_session_addition: (args: Record<string, unknown>) => ({ ...preview(args), projectId: args.projectId }),
+        project_add_sessions: () => ({}),
       })
       renderTarget()
       const dialog = await openAdd(user)
       await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
-      await user.click(sessionBoxes(dialog)[0]!)
-      await user.click(within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 3 }) }))
-      await within(dialog).findByRole("status")
       const trigger = within(dialog).getByRole("combobox", { name: m.nav_projects() })
       trigger.focus()
       await user.keyboard("{ArrowDown}")
       await user.click(await screen.findByRole("option", { name: "Other Project" }))
-      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
-      // A new project starts with nothing picked (the saved list is cleared): pick all three.
-      expect(sessionBoxes(dialog)[1]).not.toBeChecked()
-      await user.click(sessionBoxes(dialog)[1]!)
-      await user.click(sessionBoxes(dialog)[2]!)
-      await user.click(sessionBoxes(dialog)[3]!)
-      const before = lib.sent("project_add_session").length
-      expect(trigger).toHaveTextContent("Other Project")
-      const retry = await within(dialog).findByRole("button", { name: m.verb_retry() })
-      await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled", "true"))
-      await user.click(retry)
-      await waitFor(() => expect(lib.sent("project_add_session")).toHaveLength(before + 3))
-      const toProject2 = lib.sent("project_add_session").slice(before)
-      expect(toProject2.map((c) => (c.args.session as { sessionId: string }).sessionId)).toEqual(["s-ha", "s-ha-2", "s-ha-3"])
+      await user.click(sessionBoxes(dialog)[0]!)
+      const add = within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 3 }) })
+      await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(add)
+      await waitFor(() => expect(lib.sent("project_add_sessions")).toHaveLength(1))
+      expect(lib.sent("project_add_sessions")[0]!.args).toMatchObject({ projectId: "p2" })
       expect(await screen.findByText(m.sessions_added_to_project({ count: 3, project: "Other Project" }))).toBeInTheDocument()
     },
     TEST_MS,
   )
 
   it(
-    "retries only the sessions that did not save: A saves, B conflicts, the retry sends B and C",
+    "refused for one session, nothing is saved: Retry re-reads the previews and sends all three at their new revisions",
     async () => {
       const user = userEvent.setup()
-      let revision = 4
-      let refuseB = true
+      let projectRevision = 4
+      let decision = 9
+      let refuseOnce = true
       const lib = host({
         targets_get: detail,
         library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }, { sessionId: "s-ha-3" }),
         library_session: librarySession,
-        project_list: () => [{ ...OPEN, revision }],
-        project_preview_session_addition: (args: Record<string, unknown>) => ({ ...preview(args), projectRevision: revision }),
-        project_add_session: (args: Record<string, unknown>) => {
-          const id = (args.session as { sessionId: string }).sessionId
-          if (id === "s-ha-2" && refuseB) {
-            refuseB = false
+        project_list: () => [{ ...OPEN, revision: projectRevision }],
+        project_preview_session_addition: (args: Record<string, unknown>) => {
+          const read = preview(args)
+          return { ...read, projectRevision, session: { ...read.session, decisionRevision: args.sessionId === "s-ha-2" ? decision : 9 } }
+        },
+        project_add_sessions: () => {
+          if (refuseOnce) {
+            refuseOnce = false
+            // A decision made on B since the previews: the library refuses the whole add.
+            projectRevision = 5
+            decision = 10
             return refuse("conflict", "review")
           }
-          expect(args.expectedRevision).toBe(revision)
-          revision += 1
-          return { project: { ...OPEN, revision }, addition: {} }
+          return {}
         },
       })
       renderTarget()
       const dialog = await openAdd(user)
       await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
       await user.click(sessionBoxes(dialog)[0]!)
-      await user.click(within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 3 }) }))
-      const note = await within(dialog).findByRole("status")
-      expect(note).toHaveTextContent(m.target_sessions_partial({ added: night("2026-09-12", "Ha · 300 s"), remaining: `${night("2026-09-18", "Ha · 300 s")}, ${night("2026-09-18", "Ha · 120 s")}` }))
+      const add = within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 3 }) })
+      await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(add)
+      await waitFor(() => expect(lib.sent("project_add_sessions")).toHaveLength(1))
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(m.action_failure_conflict())
+      expect(within(dialog).queryByRole("status")).toBeNull()
       const retry = await within(dialog).findByRole("button", { name: m.verb_retry() })
       await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled", "true"))
+      await waitFor(() => expect(lib.sent("project_preview_session_addition").filter((c) => c.args.sessionId === "s-ha-2").length).toBeGreaterThan(1))
       await user.click(retry)
-      await waitFor(() => expect(lib.sent("project_add_session")).toHaveLength(4))
-      expect(lib.sent("project_add_session").map((c) => [(c.args.session as { sessionId: string }).sessionId, c.args.expectedRevision])).toEqual([
-        ["s-ha", 4],
-        ["s-ha-2", 5],
-        ["s-ha-2", 5],
-        ["s-ha-3", 6],
-      ])
+      await waitFor(() => expect(lib.sent("project_add_sessions")).toHaveLength(2))
+      const [first, second] = lib.sent("project_add_sessions").map((c) => c.args as { expectedRevision: number; sessions: { sessionId: string; decisionRevision: number }[] })
+      expect([first!.expectedRevision, first!.sessions.map((s) => [s.sessionId, s.decisionRevision])]).toEqual([4, [["s-ha", 9], ["s-ha-2", 9], ["s-ha-3", 9]]])
+      expect([second!.expectedRevision, second!.sessions.map((s) => [s.sessionId, s.decisionRevision])]).toEqual([5, [["s-ha", 9], ["s-ha-2", 10], ["s-ha-3", 9]]])
+      expect(lib.sent("project_add_session")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it.each([
+    { name: "two of three remain", remaining: [{}, { sessionId: "s-ha-2" }] },
+    { name: "none remain", remaining: [] },
+  ])(
+    "r3 probe 1 ($name): Retry after a conflict never narrows the chosen set, and stays blocked until the user changes it",
+    async ({ remaining }) => {
+      const user = userEvent.setup()
+      let contributions: Record<string, unknown>[] = [{}, { sessionId: "s-ha-2" }, { sessionId: "s-ha-3" }]
+      let refuseOnce = true
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: () => ({ ...coverage(), contributions: contributions.map(contribution) }),
+        library_session: librarySession,
+        project_list: () => [OPEN],
+        project_get: record([]),
+        project_set_subjects: () => ({ ...OPEN, revision: 5 }),
+        project_preview_session_addition: preview,
+        project_add_sessions: () => {
+          if (refuseOnce) {
+            refuseOnce = false
+            contributions = remaining
+            return refuse("conflict", "review")
+          }
+          return {}
+        },
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
+      await user.click(sessionBoxes(dialog)[0]!)
+      const add = within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 3 }) })
+      await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(add)
+      await waitFor(() => expect(lib.sent("project_add_sessions")).toHaveLength(1))
+      // The refreshed coverage no longer lists s-ha-3 (or any): every chosen session stays checked, the missing ones marked.
+      const gone = night("2026-09-18", `Ha · 120 s · ${m.coverage_unavailable()}`)
+      expect(await within(dialog).findByRole("checkbox", { name: gone })).toBeChecked()
+      const retry = within(dialog).getByRole("button", { name: m.verb_retry() })
+      await waitFor(() => expect(retry).toHaveAccessibleDescription(expect.stringContaining(m.target_session_moved())))
+      expect(retry).toHaveAttribute("aria-disabled", "true")
+      await user.click(retry)
+      expect(lib.sent("project_add_sessions")).toHaveLength(1)
+      expect(lib.sent("project_set_subjects")).toEqual([])
+      // Only the user's change unblocks it: clearing the missing session sends exactly what is still chosen.
+      await user.click(within(dialog).getByRole("checkbox", { name: gone }))
+      if (remaining.length === 0) return
+      expect(within(dialog).queryByRole("checkbox", { name: gone })).toBeNull()
+      const two = within(dialog).getByRole("button", { name: m.verb_retry() })
+      await waitFor(() => expect(two).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(two)
+      await waitFor(() => expect(lib.sent("project_add_sessions")).toHaveLength(2))
+      expect((lib.sent("project_add_sessions")[1]!.args as { sessions: { sessionId: string }[] }).sessions.map((s) => s.sessionId)).toEqual(["s-ha", "s-ha-2"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "r3 probe 1: a chosen session that goes offline stays chosen and blocks Add until the user clears it",
+    async () => {
+      const user = userEvent.setup()
+      let offline = false
+      let refuseOnce = true
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: () => ({ ...coverage(), contributions: [{}, { sessionId: "s-ha-2", availability: offline ? "offline" : "available" }].map(contribution) }),
+        library_session: librarySession,
+        project_list: () => [OPEN],
+        project_preview_session_addition: preview,
+        project_add_sessions: () => {
+          if (refuseOnce) {
+            refuseOnce = false
+            offline = true
+            return refuse("conflict", "review")
+          }
+          return {}
+        },
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(3))
+      await user.click(sessionBoxes(dialog)[0]!)
+      const first = within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 2 }) })
+      await waitFor(() => expect(first).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(first)
+      await waitFor(() => expect(lib.sent("project_add_sessions")).toHaveLength(1))
+      const marked = await within(dialog).findByRole("checkbox", { name: night("2026-09-18", `Ha · 300 s · ${m.status_offline()}`) })
+      expect(marked).toBeChecked()
+      const add = within(dialog).getByRole("button", { name: m.verb_retry() })
+      await waitFor(() => expect(add).toHaveAttribute("aria-disabled", "true"))
+      await user.click(add)
+      expect(lib.sent("project_add_sessions")).toHaveLength(1)
+      await user.click(marked)
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: m.verb_retry() })).not.toHaveAttribute("aria-disabled", "true"))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "r3 probe 2: previews at mixed Project revisions are read again once, and Add sends the one revision they then agree on",
+    async () => {
+      const user = userEvent.setup()
+      let reads = 0
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }, { sessionId: "s-ha-3" }),
+        library_session: librarySession,
+        project_list: () => [{ ...OPEN, revision: 5 }],
+        // The first preview read answers revision 4, every later one 5; nothing else changes.
+        project_preview_session_addition: (args: Record<string, unknown>) => ({ ...preview(args), projectRevision: reads++ === 0 ? 4 : 5 }),
+        project_add_sessions: () => ({}),
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
+      await user.click(sessionBoxes(dialog)[0]!)
+      const add = within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 3 }) })
+      await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+      expect(lib.sent("project_preview_session_addition").length).toBeGreaterThan(3)
+      await user.click(add)
+      await waitFor(() => expect(lib.sent("project_add_sessions")).toHaveLength(1))
+      expect(lib.sent("project_add_sessions")[0]!.args).toMatchObject({ expectedRevision: 5 })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "r4 probe 3: switching the Project keeps the three chosen sessions, and Add sends them to the new one",
+    async () => {
+      const user = userEvent.setup()
+      const P2 = { ...OPEN, id: "p2", name: "Other Project" }
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }, { sessionId: "s-ha-3" }),
+        library_session: librarySession,
+        project_list: () => [OPEN, P2],
+        project_preview_session_addition: (args: Record<string, unknown>) => ({ ...preview(args), projectId: args.projectId }),
+        project_add_sessions: () => ({}),
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
+      await user.click(sessionBoxes(dialog)[0]!)
+      await waitFor(() => expect(sessionBoxes(dialog).slice(1).filter((b) => b.getAttribute("aria-checked") === "true")).toHaveLength(3))
+      const trigger = within(dialog).getByRole("combobox", { name: m.nav_projects() })
+      trigger.focus()
+      await user.keyboard("{ArrowDown}")
+      await user.click(await screen.findByRole("option", { name: "Other Project" }))
+      expect(sessionBoxes(dialog).slice(1).filter((b) => b.getAttribute("aria-checked") === "true")).toHaveLength(3)
+      const add = within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 3 }) })
+      await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(add)
+      await waitFor(() => expect(lib.sent("project_add_sessions")).toHaveLength(1))
+      expect(lib.sent("project_add_sessions")[0]!.args).toMatchObject({ projectId: "p2" })
+      expect((lib.sent("project_add_sessions")[0]!.args.sessions as unknown[]).length).toBe(3)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "r4 probe 4: a second mixed-revision event after a settled, consistent read is read again too, and Add sends the revision they agree on",
+    async () => {
+      const user = userEvent.setup()
+      // Each "event" answers the first preview of the batch one revision behind the rest; every read after it agrees.
+      let revision = 5
+      let behind = 1
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }, { sessionId: "s-ha-3" }),
+        library_session: librarySession,
+        project_list: () => [{ ...OPEN, revision }],
+        project_preview_session_addition: (args: Record<string, unknown>) => {
+          const lag = behind > 0 && args.sessionId === "s-ha"
+          if (lag) behind -= 1
+          return { ...preview(args), projectRevision: lag ? revision - 1 : revision }
+        },
+        project_add_sessions: () => ({}),
+      })
+      const { client } = renderTarget()
+      const dialog = await openAdd(user)
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
+      await user.click(sessionBoxes(dialog)[0]!)
+      const add = within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 3 }) })
+      await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+      const first = lib.sent("project_preview_session_addition").length
+      expect(first).toBe(6)
+      // Second event: the Project moves on, and the next read of s-ha lags again.
+      revision = 6
+      behind = 1
+      await client.invalidateQueries({ queryKey: ["library"] })
+      await waitFor(() => expect(lib.sent("project_preview_session_addition").length).toBe(first + 6))
+      // The button is replaced while it is unavailable: read it again.
+      const again = () => within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 3 }) })
+      await waitFor(() => expect(again()).not.toHaveAttribute("aria-disabled", "true"))
+      await new Promise((r) => setTimeout(r, 200))
+      expect(lib.sent("project_preview_session_addition").length).toBe(first + 6)
+      await user.click(again())
+      await waitFor(() => expect(lib.sent("project_add_sessions")).toHaveLength(1))
+      expect(lib.sent("project_add_sessions")[0]!.args).toMatchObject({ expectedRevision: 6 })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "r3 probe 2: previews that stay mixed keep Add blocked, are read again once per change, and Refresh reads them again",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }),
+        library_session: librarySession,
+        project_list: () => [OPEN],
+        project_preview_session_addition: (args: Record<string, unknown>) => ({ ...preview(args), projectRevision: args.sessionId === "s-ha" ? 4 : 5 }),
+        project_add_sessions: () => ({}),
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(3))
+      await user.click(sessionBoxes(dialog)[0]!)
+      const refresh = await within(dialog).findByRole("button", { name: m.target_refresh_previews() })
+      const count = () => lib.sent("project_preview_session_addition").length
+      await waitFor(() => expect(count()).toBe(4))
+      await new Promise((r) => setTimeout(r, 200))
+      expect(count()).toBe(4)
+      const add = within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 2 }) })
+      expect(add).toHaveAttribute("aria-disabled", "true")
+      expect(sessionBoxes(dialog).slice(1).every((b) => b.getAttribute("aria-checked") === "true")).toBe(true)
+      await user.click(refresh)
+      await waitFor(() => expect(count()).toBe(6))
+      await user.click(add)
+      expect(lib.sent("project_add_sessions")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "break-it A: Retry stays blocked when a preview's re-read fails after a conflict, and never sends its old data",
+    async () => {
+      const user = userEvent.setup()
+      let refuseOnce = true
+      let failS2 = false
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }),
+        library_session: librarySession,
+        project_list: () => [OPEN],
+        project_preview_session_addition: (args: Record<string, unknown>) => (failS2 && args.sessionId === "s-ha-2" ? refuse("persistence_failure") : preview(args)),
+        project_add_sessions: () => {
+          if (refuseOnce) {
+            refuseOnce = false
+            failS2 = true
+            return refuse("conflict", "review")
+          }
+          return {}
+        },
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(3))
+      await user.click(sessionBoxes(dialog)[0]!)
+      const add = within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 2 }) })
+      await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(add)
+      await waitFor(() => expect(lib.sent("project_add_sessions")).toHaveLength(1))
+      await within(dialog).findByRole("button", { name: m.target_refresh_previews() })
+      const retry = within(dialog).getByRole("button", { name: m.verb_retry() })
+      expect(retry).toHaveAttribute("aria-disabled", "true")
+      await user.click(retry)
+      expect(lib.sent("project_add_sessions")).toHaveLength(1)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "break-it B: revisions that change on every read are re-read at most three times, not without bound",
+    async () => {
+      const user = userEvent.setup()
+      let n = 0
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }),
+        library_session: librarySession,
+        project_list: () => [OPEN],
+        project_preview_session_addition: (args: Record<string, unknown>) => ({ ...preview(args), projectRevision: args.sessionId === "s-ha-2" ? 5 + n++ : 4 }),
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(3))
+      await user.click(sessionBoxes(dialog)[0]!)
+      await within(dialog).findByRole("button", { name: m.target_refresh_previews() })
+      const count = () => lib.sent("project_preview_session_addition").length
+      // Two first reads, then three re-reads of both: each disagreement is new, so the cap is what stops it.
+      await waitFor(() => expect(count()).toBe(8))
+      await new Promise((r) => setTimeout(r, 500))
+      expect(count()).toBe(8)
     },
     TEST_MS,
   )
@@ -1152,7 +1445,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
         project_list: () => [{ ...OPEN, subjects: ["North America"] }],
         project_get: record([other]),
         project_set_subjects: () => ({ ...OPEN, revision: 5 }),
-        project_add_session: added(),
+        project_add_sessions: added(),
       })
       renderTarget()
       const dialog = await openAdd(user)
@@ -1169,7 +1462,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
         expectedRevision: 4,
         subjects: [{ targetId: "t-ngc7000", name: "North America" }, { targetId: "t-m31" }],
       })
-      expect(lib.sent("project_add_session")).toHaveLength(0)
+      expect(lib.sent("project_add_sessions")).toHaveLength(0)
       expect(lib.sent("project_preview_session_addition")).toHaveLength(0)
       expect(await screen.findByText(m.target_subject_added({ project: "NGC 7000 HOO" }))).toBeInTheDocument()
     },

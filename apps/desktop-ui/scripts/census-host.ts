@@ -145,7 +145,7 @@ const WINDOWS: WindowSet_Serialize = {
 /** The Session's admission: Target and rig confirmed, so its page opens on review. */
 const unresolved = { state: "unresolved" } as const
 const ADMISSION: SessionAdmission_Serialize = {
-  intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed: true, rigId: "rig-1", reviewFinished: false, unreviewedFrames: 6, changedFrames: 0 },
+  intake: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 1, superseded: false, targetConfirmed: true, rigId: "rig-1", reviewFinished: false, unreviewedFrames: 6, changedFrames: 0 },
   calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
   health: { bias: "intact", dark: "intact", flat: "intact" },
   offline: [],

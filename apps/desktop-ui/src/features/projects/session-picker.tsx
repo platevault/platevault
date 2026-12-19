@@ -39,7 +39,7 @@ import { EXPANDED_FACETS, integrationS, MISSING_OBJECT, type PickerFilters, type
 import { locationsQuery } from "./queries"
 
 /** What an add sends for a session: the Target the user saw and the basis the row was read at. */
-export type PickerAdd = Pick<ProjectSuggestion, "sessionId" | "targetId" | "basis">
+export type PickerAdd = Pick<ProjectSuggestion, "sessionId" | "targetId" | "basis" | "decisionRevision">
 
 export interface SessionPickerProps {
   projectId: string

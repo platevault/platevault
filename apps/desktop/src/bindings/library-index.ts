@@ -9300,6 +9300,8 @@ export type PickerRow = {
 	/**  An add puts the rig on the Project's rigs (VSEL-AC-18). */
 	addsRig: boolean,
 	basis: AdmissionBasis,
+	/**  The session's decision revision when read; an add names it. */
+	decisionRevision: number,
 	/**  What keeps it from being added for now, such as calibration not settled. */
 	blockers: AdmissionBlocker[],
 	fov: PickerFov | null,
@@ -10632,6 +10634,8 @@ export type ProjectSuggestion = {
 	targetId: string,
 	rigId: string,
 	basis: AdmissionBasis,
+	/**  The session's decision revision when suggested; an add names it. */
+	decisionRevision: number,
 	blockers: AdmissionBlocker[],
 };
 
@@ -12237,6 +12241,11 @@ export type SessionGroup = "none" | "night" | "rig";
 export type SessionIntake = {
 	sessionId: string,
 	groupingRevision: number,
+	/**
+	 *  The session's decision revision: a Target, rig or quality decision moves
+	 *  it without moving the basis, so an add names it (PRJ-FR-08).
+	 */
+	decisionRevision: number,
 	/**  A regroup replaced the session; its successors are current. */
 	superseded: boolean,
 	/**
@@ -12385,11 +12394,14 @@ export type SessionSummary = {
 /**
  *  One session to add, at the admission basis the user saw (`None` takes
  *  the current one), on the Target the user saw it on: the add refuses it
- *  with `StalePrefill` when the session's current Target is another.
+ *  with `StalePrefill` when the session's current Target is another. The
+ *  add refuses the whole batch with `Conflict` when a decision has changed a
+ *  session since `decision_revision` was read (PRJ-FR-08).
  */
 export type SessionToAdd = {
 	sessionId: string,
 	expected?: AdmissionBasis | null,
+	decisionRevision: number,
 	targetId: string,
 };
 
