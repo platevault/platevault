@@ -162,7 +162,7 @@ function inputs(): ProjectInputs_Serialize {
       revision: 4,
       lifecycle: "open",
       settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
-      groups: [{ id: G1, rigId: "rig-redcat", name: "RedCat · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
+      groups: [{ id: G1, rigId: "rig-redcat", name: "RedCat · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0, subjectIds: [] }],
       sessions: [],
       captures: [],
     },

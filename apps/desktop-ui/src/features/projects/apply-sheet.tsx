@@ -21,7 +21,7 @@ import type { ApplyPreview_Serialize, CorrectedValue_Serialize, ForeignFile_Seri
 import { data, library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
-import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
+import { labelOf, nightOf, useSessionSummaries } from "@/components/domain/session-label"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Blocker, Column } from "@/components/app/contracts"
@@ -38,13 +38,39 @@ import { formatBytes, formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { beginApply } from "./apply-run"
 import { gateReducer, type Gate, openGate } from "./apply-gate"
-import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeText, fieldText, pendingGroupName, sourceText } from "./apply-words"
+import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeText, fieldText, pendingGroupName, plannedFrames, sourceText, staleDiff, type StaleReason, staleSessions, staleText } from "./apply-words"
 import { applyPreviewQuery, inputsQuery, missingInputs, type ProjectHeader, projectWrite } from "./queries"
+import { PreviousTable } from "./previous-panel"
 import { footprintText, modeText, pathText } from "./words"
+import { componentsKey, pathComponents, pathKey } from "@/lib/native-path"
 
 /** The sheet's two reads differ in what Apply would do. */
 function sameBasis(a: ApplyPreview_Serialize, b: ApplyPreview_Serialize): boolean {
   return a.basisDigest === b.basisDigest && a.desiredRevision === b.desiredRevision
+}
+
+/** Whether two reads of one basis name the same kept files as missing. */
+function sameMissing(a: ApplyPreview_Serialize, b: ApplyPreview_Serialize): boolean {
+  const before = (a.keptMissing ?? []).map(pathText)
+  const after = (b.keptMissing ?? []).map(pathText)
+  return before.length === after.length && before.every((p, i) => p === after[i])
+}
+
+/**
+ * The stale reasons of one pair of reads (VSEL-FR-21), worked out in an effect after the sheet commits, never during render:
+ * a newly stale sheet shows with Apply disabled before the comparison runs. The diff runs once per pair of read snapshots
+ * (react-query keeps a read's identity when its data is unchanged); null until it has run for this pair.
+ */
+function useStaleReasons(reviewed: ApplyPreview_Serialize | null, latest: ApplyPreview_Serialize | null): StaleReason[] | null {
+  const [done, setDone] = useState<{ reviewed: ApplyPreview_Serialize; latest: ApplyPreview_Serialize; reasons: StaleReason[] } | null>(null)
+  // The pair last compared: the diff runs in the effect itself (a state updater could run during render) and once per pair.
+  const last = useRef<typeof done>(null)
+  useEffect(() => {
+    if (!reviewed || !latest || (last.current?.reviewed === reviewed && last.current.latest === latest)) return
+    last.current = { reviewed, latest, reasons: staleDiff(reviewed, latest) }
+    setDone(last.current)
+  }, [reviewed, latest])
+  return done && done.reviewed === reviewed && done.latest === latest ? done.reasons : null
 }
 
 /**
@@ -115,8 +141,13 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   // The reviewed basis is the first read that finished after the sheet opened; a cached one never stands in for it.
   // A failed read keeps the last good data, so only a successful read counts.
   if (!reviewed && preview.status === "success" && !preview.isFetching) setReviewed(preview.data)
+  // A kept file that went missing leaves the basis digest as it was: the same basis read again shows its missing paths at once (they need no second confirmation).
+  if (reviewed && preview.status === "success" && !preview.isFetching && sameBasis(reviewed, preview.data) && !sameMissing(reviewed, preview.data)) setReviewed(preview.data)
   const shown = reviewed
   const stale = reviewed !== null && preview.data !== undefined && !sameBasis(reviewed, preview.data)
+  // Stale is a constant-time check, so Apply is disabled on the render that sees the new read; the reasons follow once the sheet has committed.
+  const reasons = useStaleReasons(stale ? reviewed : null, stale ? (preview.data ?? null) : null)
+  const reasonSessions = useSessionSummaries(reasons ? staleSessions(reasons) : [])
   // Like the preview, the change list counts only when read after the sheet opened (or after Show latest).
   const { gate, read: readChanges } = useChangeGate(header.id)
   const changes = changeReview(m, gate, reviewed)
@@ -147,7 +178,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
     run: async () => {
       if (!reviewed) return
       setStartFailure(null)
-      const chosen = reviewed.foreign.filter((f) => ticked.includes(pathText(f.path)))
+      const chosen = reviewed.foreign.filter((f) => ticked.includes(pathKey(f.path)))
       const result = await beginApply(
         client,
         {
@@ -175,6 +206,14 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
     const [next] = await Promise.all([preview.refetch(), readChanges()])
     adopt(next)
   }
+  // A leftover decision moves the leftovers and the blockers but not the plan's basis: the same basis read again replaces the reviewed one, keeping the ticks; any other read waits behind Show latest changes.
+  const rereadLeftovers = async () => {
+    const next = await preview.refetch()
+    if (next.status !== "success" || !next.data) return
+    const latest = next.data
+    setReviewed((current) => (current && sameBasis(current, latest) ? latest : current))
+    setTicked((current) => current.filter((path) => latest.foreign.some((f) => pathKey(f.path) === path)))
+  }
   // Retry takes Apply's own path: the dialog's commit settles a run and closes the sheet unless the start failed retryably again.
   const retrying = useRef(false)
   const retry = async () => {
@@ -198,6 +237,13 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
     }} title={m.common_apply_named({ name: header.name })} size="lg" confirm={apply}>
       {stale ? (
         <Notice tone="warning" title={m.view_sheet_stale()}>
+          {reasons ? (
+            <ul>
+              {reasons.map((reason) => staleText(m, reason, (id) => labelOf(m, reasonSessions, id), (id) => nightOf(reasonSessions, id))).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          ) : null}
           <ActionButton
             action={{
               id: "show-latest",
@@ -226,7 +272,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
         />
       ) : null}
       {!shown && !error ? <TableSkeleton rows={4} columns={2} label={m.view_tree_loading()} /> : null}
-      {shown ? <SheetBody header={header} preview={shown} blockers={blockers} ticked={ticked} onTick={setTicked} changes={changes} onRefresh={refresh} /> : null}
+      {shown ? <SheetBody header={header} preview={shown} blockers={blockers} ticked={ticked} onTick={setTicked} changes={changes} onRefresh={refresh} onReviewed={rereadLeftovers} /> : null}
     </FormDialog>
   )
 }
@@ -313,6 +359,7 @@ function SheetBody({
   onTick,
   changes,
   onRefresh,
+  onReviewed,
 }: {
   header: ProjectHeader
   preview: ApplyPreview_Serialize
@@ -321,6 +368,7 @@ function SheetBody({
   onTick: (ids: string[]) => void
   changes: ChangeReview
   onRefresh: () => Promise<void>
+  onReviewed: () => Promise<void>
 }) {
   const m = useMessages()
   const follow = useFollowLink()
@@ -334,8 +382,16 @@ function SheetBody({
     { id: "file", header: m.dialog_col_file(), cell: (f) => pathText(f.path), sortValue: (f) => pathText(f.path), rowHeader: true, truncate: true },
   ]
   const footprint = preview.footprint
+  // Files already reviewed are not asked about again (STO-FR-10): only the pending ones are listed.
+  const unreviewed = preview.leftovers.filter((l) => l.review === "pending")
+  const keptMissing = preview.keptMissing ?? []
   return (
     <>
+      {unreviewed.length > 0 ? (
+        <Section title={m.project_previous_title()}>
+          <PreviousTable projectId={header.id} items={unreviewed} after={onReviewed} />
+        </Section>
+      ) : null}
       {blockers.length > 0 ? (
         <Section title={m.apply_sheet_blockers({ count: blockers.length })}>
           <BoxTable
@@ -358,10 +414,15 @@ function SheetBody({
           { label: m.view_entries(), value: formatCount(preview.entries.length) },
           { label: m.view_footprint(), value: footprintText(m, footprint) },
           ...(preview.mode === "copies" ? spaceItems(m, preview) : []),
-          ...(preview.leftovers.length > 0 ? [{ label: m.project_previous_title(), value: m.apply_refused_previous({ count: preview.leftovers.length }) }] : []),
+          ...(unreviewed.length > 0 ? [{ label: m.project_previous_title(), value: m.apply_refused_previous({ count: unreviewed.length }) }] : []),
         ]}
       />
       <ChangesSection review={changes} first={first} plan={preview} onRefresh={onRefresh} />
+      {keptMissing.length > 0 ? (
+        <Section title={m.apply_sheet_kept_missing()}>
+          <BoxTable label={m.apply_sheet_kept_missing()} rows={keptMissing} columns={[{ id: "file", header: m.dialog_col_file(), cell: pathText, sortValue: pathText, rowHeader: true, truncate: true }]} getRowId={pathText} />
+        </Section>
+      ) : null}
       <CorrectedSection values={preview.corrected ?? []} />
       {preview.changedCopies.length > 0 ? (
         <Section title={m.view_changed_copies()}>
@@ -374,13 +435,13 @@ function SheetBody({
             label={m.project_apply_unplaced()}
             rows={preview.foreign}
             columns={foreignColumns}
-            getRowId={(f) => pathText(f.path)}
+            getRowId={(f) => pathKey(f.path)}
             selection={{ selected: ticked, onChange: onTick, rowLabel: (f) => pathText(f.path) }}
           />
         </Section>
       ) : null}
       <Section title={m.view_new_view()}>
-        <ViewFolderTree tree={folderTree(preview.entries, preview)} mode={preview.mode === "symlinks" ? "symlink" : "copy"} label={m.view_tree_of({ name: header.name })} />
+        <ViewFolderTree tree={folderTree(preview.entries)} mode={preview.mode === "symlinks" ? "symlink" : "copy"} label={m.view_tree_of({ name: header.name })} />
       </Section>
     </>
   )
@@ -397,7 +458,8 @@ function SheetBody({
 function ChangesSection({ review, first, plan, onRefresh }: { review: ChangeReview; first: boolean; plan: ApplyPreview_Serialize; onRefresh: () => Promise<void> }) {
   const m = useMessages()
   const ready = review.state === "ready" ? review.inputs : null
-  const rows = ready ? (first ? selectionRows(m, ready, plan) : ready.pending.map((change) => ({ text: (n: Words, g: Words) => changeText(m, change, n, g), session: changeSession(change), source: sourceText(m, changeSource(change)) }))) : []
+  const frames = ready ? plannedFrames(ready.desired.captures, plan.entries) : undefined
+  const rows = ready ? (first ? selectionRows(m, ready, plan) : ready.pending.map((change) => ({ text: (n: Words, g: Words) => changeText(m, change, n, g, frames), session: changeSession(change), source: sourceText(m, changeSource(change)) }))) : []
   const sessions = useSessionSummaries(rows.flatMap((r) => r.session ?? []))
   if (review.state === "loading") return <TableSkeleton rows={2} columns={2} label={m.view_changes_loading()} />
   if (review.state === "unread")
@@ -496,25 +558,18 @@ function spaceItems(m: Messages, preview: ApplyPreview_Serialize) {
   ]
 }
 
-/** The entries' paths under `View/`: an absolute entry path is cut at the Project folder's `View/`. */
-function relativeParts(entry: ViewPlanEntry, preview: ApplyPreview_Serialize): string[] {
-  const parts = entry.path.display.split(/[\\/]/).filter((p) => p !== "")
-  const root = preview.projectFolder ? preview.projectFolder.display.split(/[\\/]/).filter((p) => p !== "") : []
-  const inside = root.length > 0 && root.every((p, i) => parts[i] === p) ? parts.slice(root.length) : parts
-  return inside[0] === "View" ? inside.slice(1) : inside
-}
-
-/** The new View as folders, each counting the entries directly inside and their bytes (links count 0 B). */
-export function folderTree(entries: readonly ViewPlanEntry[], preview: ApplyPreview_Serialize): ViewFolderNode {
+/** The new View as folders, each counting the entries directly inside and their bytes (links count 0 B). A folder's `path` is its components' lossless key. Each entry's path is already relative to `View/` (`ViewPlanEntry`), so every component is a real folder or file name. */
+export function folderTree(entries: readonly ViewPlanEntry[]): ViewFolderNode {
   const root: ViewFolderNode = { name: "View", path: "", entries: 0, bytes: 0, children: [] }
   for (const entry of entries) {
-    const parts = relativeParts(entry, preview)
+    const parts = pathComponents(entry.path)
     let node = root
-    for (const name of parts.slice(0, -1)) {
-      const path = node.path === "" ? name : `${node.path}/${name}`
+    for (const part of parts.slice(0, -1)) {
+      const key = componentsKey(part)
+      const path = node.path === "" ? key : `${node.path}/${key}`
       let child = node.children.find((c) => c.path === path)
       if (!child) {
-        child = { name, path, entries: 0, bytes: 0, children: [] }
+        child = { name: pathText(part), path, entries: 0, bytes: 0, children: [] }
         node.children.push(child)
       }
       node = child

@@ -291,6 +291,12 @@ interface DataTableBaseProps<T> {
   /** A controlled sort (null: unsorted): the host keeps it and gets each header click through `onSortChange`. */
   sort?: TableSort | null
   onSortChange?: (sort: TableSort) => void
+  /**
+   * The host's source orders the rows (and their groups): the table keeps the order it is given and
+   * `sort` only marks the header. For a list read page by page, where a client sort or grouping would
+   * reorder one page and not the whole.
+   */
+  ordered?: boolean
   /** Shown instead of the body when there are no rows. */
   empty?: ReactNode
   loading?: boolean
@@ -396,6 +402,7 @@ export function DataTable<T>({
   initialSort,
   sort: controlledSort,
   onSortChange,
+  ordered = false,
   empty,
   loading,
   error,
@@ -554,7 +561,7 @@ export function DataTable<T>({
     slot.current?.querySelector<HTMLElement>(SLOT_FOCUSABLE)?.focus()
   }, [batchShown])
 
-  const sorted = useMemo(() => sortRows(rows, allColumns, sort), [rows, allColumns, sort])
+  const sorted = useMemo(() => (ordered ? rows : sortRows(rows, allColumns, sort)), [ordered, rows, allColumns, sort])
 
   // One body per group (keeping the sort inside each), or one body for all rows.
   const bodies = useMemo(() => {
@@ -564,10 +571,9 @@ export function DataTable<T>({
       const key = groups.key(row)
       byKey.set(key, [...(byKey.get(key) ?? []), row])
     }
-    return [...byKey.keys()]
-      .sort(groups.compare ?? ((a, b) => a.localeCompare(b)))
-      .map((key) => ({ key, rows: byKey.get(key)! }))
-  }, [sorted, groups])
+    const keys = [...byKey.keys()]
+    return (ordered ? keys : keys.sort(groups.compare ?? ((a, b) => a.localeCompare(b)))).map((key) => ({ key, rows: byKey.get(key)! }))
+  }, [sorted, groups, ordered])
 
   // P-KBD1: a table whose rows act is one Tab stop, on its current row: the row focused last while the
   // open row stays the same, else the open row, else the first.
@@ -990,7 +996,7 @@ export function DataTable<T>({
             </TableHead>
           ) : null}
           {columns.map((column, columnIndex) => {
-            const sortable = !column.static && column.sortValue !== undefined
+            const sortable = !column.static && column.sortValue !== undefined && sorted.length > 1
             const active = sortable && sort?.columnId === column.id
             const ariaSort = active ? (sort.direction === "asc" ? "ascending" : "descending") : sortable ? "none" : undefined
             return (
@@ -1046,7 +1052,8 @@ export function DataTable<T>({
         <TableBody>
           <TableRow kind="state">
             <td colSpan={columnCount} className="px-4 py-1.5">
-              <div className={stateFit}>{empty ?? <p className="text-sm text-muted-foreground">{m.table_no_rows()}</p>}</div>
+              {/* This block wrapper is the empty state's room for the rendered census (data-census-room); a table cell is not a measurable room. */}
+              <div data-census-room="" className={stateFit}>{empty ?? <p className="text-sm text-muted-foreground">{m.table_no_rows()}</p>}</div>
             </td>
           </TableRow>
         </TableBody>

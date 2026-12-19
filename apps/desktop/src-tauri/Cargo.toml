@@ -113,6 +113,8 @@ gtk = "0.18"
 # it, through the Windows removal notices of the dedicated FFI crate.
 [target.'cfg(windows)'.dependencies]
 platevault_eject_windows = { path = "../../../crates/platevault-eject-windows" }
+# astro_plan-0l2j1: the folder picker that keeps an unpaired-surrogate name.
+platevault_picker_windows = { path = "../../../crates/platevault-picker-windows" }
 # astro_plan-y03ah: the read-only Developer Mode status.
 winreg = "0.56.0"
 

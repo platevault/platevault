@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { describe, expect, it } from "vitest"
-import { handle, misses } from "./census-host"
+import { handle, misses, SESSION_ID, TRASHED_PAGE_SIZE } from "./census-host"
 
 describe("census mock host", () => {
   it("records an unanswered pix_ command as a miss before it rejects", async () => {
@@ -23,6 +23,25 @@ describe("census mock host", () => {
   it("answers rig_filters_get with the seeded Rig, as the binding requires", async () => {
     const rig = (await Promise.resolve(handle("rig_filters_get", { equipmentId: "rig-1" }))) as { equipment: { id: string } } | null
     expect(rig?.equipment.id).toBe("rig-1")
+  })
+
+  it("answers project_plan_criteria with an effective override revision of 0 for an unsaved override", async () => {
+    const read = (await Promise.resolve(handle("project_plan_criteria", {}))) as { revision: number; effective: { overrideRevision: number | null } }
+    expect(read.revision).toBe(0)
+    expect(read.effective.overrideRevision).toBe(read.revision)
+  })
+
+  it("answers library_trashed_assets in two pages on the keyset cursor, and none for another session", () => {
+    type Page = { rows: { asset: { id: string } }[]; next: string | null }
+    const first = handle("library_trashed_assets", { sessionId: SESSION_ID, after: null, limit: 500 }) as Page
+    expect(first.rows).toHaveLength(TRASHED_PAGE_SIZE)
+    expect(first.next).toBe(first.rows.at(-1)!.asset.id)
+    const second = handle("library_trashed_assets", { sessionId: SESSION_ID, after: first.next, limit: 500 }) as Page
+    expect(second.rows.length).toBeGreaterThan(0)
+    expect(second.rows.map((r) => r.asset.id)).not.toContain(first.rows[0]!.asset.id)
+    expect(second.next).toBeNull()
+    expect(handle("library_trashed_assets", { sessionId: "other", after: null, limit: 500 })).toEqual({ rows: [], next: null })
+    expect(misses.has("library_trashed_assets")).toBe(false)
   })
 
   it("refuses rig_filters_get for unknown equipment, as the real host does", () => {

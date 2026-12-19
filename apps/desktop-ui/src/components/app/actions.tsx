@@ -550,7 +550,7 @@ function ActionItem({ action: declared, runner }: { action: Action; runner: Acti
       disabled={unavailable !== undefined}
       label={label}
       aria-label={label}
-      aria-describedby={unavailable ? reasonId : undefined}
+      aria-describedby={unavailable ? reasonId : action.hint ? reasonId : undefined}
       data-action={action.id}
       // The base item sets pointer-events:none while disabled, which also stops the hover that opens the reason tooltip.
       className={unavailable ? "data-disabled:pointer-events-auto data-disabled:opacity-100" : undefined}
@@ -560,20 +560,20 @@ function ActionItem({ action: declared, runner }: { action: Action; runner: Acti
     >
       {Icon ? <Icon aria-hidden="true" className={unavailable ? "opacity-50" : undefined} /> : null}
       <span className={unavailable ? "flex-1 opacity-50" : "flex-1"}>{label}</span>
-      {unavailable ? (
+      {unavailable || action.hint ? (
         <span id={reasonId} className="sr-only">
-          {unavailable.reason}
+          {unavailable ? unavailable.reason : action.hint}
         </span>
       ) : null}
       {action.shortcut ? <DropdownMenuShortcut className={unavailable ? "opacity-50" : undefined}>{action.shortcut}</DropdownMenuShortcut> : null}
     </DropdownMenuItem>
   )
-  if (!unavailable) return item
-  // The reason shows on hover and focus only, like a header button's; the sr-only copy keeps it described.
+  if (!unavailable && !action.hint) return item
+  // The reason (or the hint of an available item) shows on hover and focus only, like a header button's; the sr-only copy keeps it described.
   return (
     <Tooltip>
       <TooltipTrigger render={item} />
-      <TooltipContent side="left">{unavailable.reason}</TooltipContent>
+      <TooltipContent side="left">{unavailable ? unavailable.reason : action.hint}</TooltipContent>
     </Tooltip>
   )
 }

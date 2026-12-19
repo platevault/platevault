@@ -22,6 +22,7 @@ const messages = JSON.parse(readFileSync(path.join(root, "messages/en-GB.json"),
 export const PRODUCTION_ROUTES = [
   "/",
   "/sessions",
+  "/sessions?filter=trashed",
   "/sessions/8f0c5e2a-3d1b-4c7e-9a6f-1b2c3d4e5f60",
   "/sessions/8f0c5e2a-3d1b-4c7e-9a6f-1b2c3d4e5f60/duplicates",
   "/projects",
@@ -35,6 +36,9 @@ export const PRODUCTION_ROUTES = [
 
 const routes = process.env.PV_CENSUS_ROUTES?.split(",").filter(Boolean) ?? PRODUCTION_ROUTES
 const fixtureOnly = process.env.PV_CENSUS_FIXTURE_ONLY === "1"
+/** The fixture page, and the same page showing a one-row table with a one-row table nested in its detail row. */
+const FIXTURE_ROUTES = ["/fixture", "/fixture?nested"]
+const isFixture = (route) => FIXTURE_ROUTES.includes(route)
 const appOrigin = process.env.PV_CENSUS_URL ?? "http://127.0.0.1:5180"
 const viewports = baseline.viewports
 /** Home's sections in their default order (PRJ-FR-17). */
@@ -132,13 +136,16 @@ export function checkHomeRow(route, viewport, result, order = HOME_ORDER) {
 // state in the middle of the room under its headers; a table's wrapper ends with the table, so a
 // populated card paints its own spare height; every header is one height and each row's titles share a line.
 export function checkHomeCards(route, viewport, result, order = HOME_ORDER) {
-  if (route !== "/" || !HOME_TWO_COLUMNS.includes(viewport)) return []
+  if (route !== "/") return []
   const cards = result?.cards ?? []
+  // Fail closed at every viewport: an empty state the census cannot measure is a violation, whatever the layout.
+  const violations = cards.flatMap((card) => card.emptyOffsets.filter((offset) => typeof offset !== "number").map((offset) => `home: ${card.id} empty state is unmeasured (${offset?.unmeasured ?? "no reading"})`))
+  if (!HOME_TWO_COLUMNS.includes(viewport)) return violations
   if (cards.length === 0) return [`home: no cards measured at ${viewport}`]
-  const violations = []
   for (const card of cards) {
     if (card.emptyOffsets.length > 0 && card.surfaceGap > 1) violations.push(`home: ${card.id} ends ${card.surfaceGap}px of bare card under its last full-width surface`)
-    for (const offset of card.emptyOffsets) if (offset > 2) violations.push(`home: ${card.id} empty state sits ${offset}px off centre`)
+    // The raw offset meets the budget; rounding is for the message only.
+    for (const offset of card.emptyOffsets) if (typeof offset === "number" && Math.abs(offset) > 2) violations.push(`home: ${card.id} empty state sits ${round(Math.abs(offset))}px off centre`)
     for (const gap of card.tableGaps ?? []) if (gap > 1) violations.push(`home: ${card.id} table background runs ${gap}px past its rows`)
   }
   const headers = [...new Set(cards.map((card) => card.header))]
@@ -162,9 +169,16 @@ export const TARGET_ROWS = [
 // Target detail at two-column widths: each pair of TARGET_ROWS sits side by side with tops and
 // bottoms within 1 px, and no table's background runs past its rows. Required, like Home's rows.
 export function checkTargetRows(route, viewport, result) {
-  if (!route.startsWith("/targets/") || !HOME_TWO_COLUMNS.includes(viewport)) return []
+  if (!route.startsWith("/targets/")) return []
   const cards = result?.cards ?? []
+  // Fail closed at every viewport; the raw distance meets the budget, rounded only for the message.
   const violations = []
+  for (const card of cards)
+    for (const centre of card.emptyCenters ?? []) {
+      if (typeof centre?.dx !== "number" || typeof centre?.dy !== "number") violations.push(`target: ${card.id} empty state is unmeasured (${centre?.unmeasured ?? "no reading"})`)
+      else if (Math.abs(centre.dx) > 2 || Math.abs(centre.dy) > 2) violations.push(`target: ${card.id} empty state is ${round(Math.abs(centre.dx))}px ${centre.dx < 0 ? "left" : "right"} and ${round(Math.abs(centre.dy))}px ${centre.dy < 0 ? "up" : "down"} from centre`)
+    }
+  if (!HOME_TWO_COLUMNS.includes(viewport)) return violations
   for (const ids of TARGET_ROWS) {
     const pair = ids.map((id) => cards.find((card) => card.id === id))
     if (pair.some((card) => !card)) {
@@ -179,13 +193,28 @@ export function checkTargetRows(route, viewport, result) {
     }
   }
   for (const card of cards) for (const gap of card.tableGaps ?? []) if (gap > 1) violations.push(`target: ${card.id} table background runs ${gap}px past its rows`)
-  for (const card of cards)
-    for (const { dx, dy } of card.emptyCenters ?? []) if (dx > 2 || dy > 2) violations.push(`target: ${card.id} empty state is ${dx}px off centre across and ${dy}px down`)
   return violations
 }
 
 export function checkHost(misses) {
   return misses.map((command) => `host has no answer for ${command}; add one to scripts/census-host.ts`)
+}
+
+/**
+ * The fixture's cards prove the centre measure against each card's marked room: one empty state centred, and
+ * four 4px down, beside an out-of-flow sibling, beside an out-of-flow table header, itself out of flow, and under
+ * a bare text line outside its room. Each displaced one must read 4px, so the home rule (over 2px) fails it.
+ * Three more must read unmeasured, never a number: a room under a transformed box, a fixed empty state, and a
+ * card with no marked room.
+ */
+const FIXTURE_CENTRES = { "fixture-centred": 0, "fixture-displaced": 4, "fixture-table-header": 4, "fixture-floating": 4, "fixture-text": 4, "fixture-transformed": "unmeasured", "fixture-fixed": "unmeasured", "fixture-unmarked": "unmeasured" }
+const round = (n) => Math.round(n * 100) / 100
+export function checkFixtureCentre(result) {
+  return Object.entries(FIXTURE_CENTRES).flatMap(([id, want]) => {
+    const offsets = result?.cards?.find((card) => card.id === id)?.emptyOffsets ?? []
+    const read = offsets.length === 1 && (want === "unmeasured" ? typeof offsets[0]?.unmeasured === "string" : Math.abs(offsets[0] - want) <= 0.5)
+    return read ? [] : [`fixture ${id} reads ${JSON.stringify(offsets)} expected [${JSON.stringify(want)}]`]
+  })
 }
 
 /** The fixture's known contents prove the census script still counts what it claims. */
@@ -200,7 +229,7 @@ export function checkFixture(result, expected) {
  * or a page that could not read its records from the library host.
  */
 export function checkRoute(requested, result, title, mainText = "") {
-  if (!result || requested === "/fixture") return []
+  if (!result || isFixture(requested)) return []
   const failures = []
   if (result.route !== requested) failures.push(`measured route ${result.route} instead of ${requested}`)
   if (!result.h1) failures.push("page has no h1")
@@ -256,6 +285,24 @@ function hostMisses(page) {
   return page.evaluate(async () => [...(await import("/scripts/census-host.ts")).misses].sort())
 }
 
+/** The page whose first row the census expands: Trashed frames are a second read (`library_trashed_assets`), so the host must answer it. */
+const TRASHED_ROUTE = "/sessions?filter=trashed"
+
+/** Expands the first Trashed session, reads both pages of its frames, and returns what did not show. */
+async function expandTrashed(page) {
+  const timeout = Number(process.env.PV_CENSUS_WAIT_MS ?? 5000)
+  try {
+    await page.locator('#main tr button[aria-expanded="false"]:not([aria-haspopup])').first().click({ timeout })
+    await page.getByText("M42_Ha_300s_0002.fits").waitFor({ timeout })
+    // The table's own More button, not the row menus' (aria-haspopup).
+    await page.getByRole("button", { name: messages.common_more, exact: true }).and(page.locator(":not([aria-haspopup])")).click({ timeout })
+    await page.getByText("M42_Ha_300s_0003.fits").waitFor({ timeout })
+    return []
+  } catch (error) {
+    return [`Trashed frames did not expand to both pages: ${error instanceof Error ? error.message.split("\n")[0] : error}`]
+  }
+}
+
 /** Waits until the page has an h1 and no Loading text; false when it never settles. */
 async function waitForRecords(page) {
   try {
@@ -289,22 +336,24 @@ async function measure(page, route, label, rules, variant) {
   if (route === "/fixture" && process.env.PV_CENSUS_FIXTURE_THROW === "1") {
     await page.addInitScript(() => { throw new Error("intentional census fixture error") })
   }
-  if (route !== "/fixture") {
+  if (!isFixture(route)) {
     // The host's records are for the night of 2026-10-29 at Backyard; a fixed clock keeps "tonight" on it.
     await page.clock.setFixedTime(CENSUS_NOW)
     if (variant) await page.addInitScript((value) => { window.__PV_CENSUS_HOME__ = value }, variant.value)
     if (variant?.order) await page.addInitScript(([key, order]) => localStorage.setItem(key, JSON.stringify(order)), [`platevault.home-order:${CENSUS_LIBRARY}`, variant.order])
     await page.addInitScript(installMockHost)
   }
-  const url = route === "/fixture" ? `${appOrigin}/scripts/census-fixture.html` : `${appOrigin}/#${route}`
+  const url = isFixture(route) ? `${appOrigin}/scripts/census-fixture.html${route.slice("/fixture".length)}` : `${appOrigin}/#${route}`
   await page.goto(url, { waitUntil: "networkidle" })
   await page.waitForSelector("#main", { timeout: Number(process.env.PV_CENSUS_WAIT_MS ?? 5000) })
-  const settled = route === "/fixture" || (await waitForRecords(page))
+  const settled = isFixture(route) || (await waitForRecords(page))
+  const expanded = settled && route === TRASHED_ROUTE ? await expandTrashed(page) : []
   const result = await injectCensus(page)
-  const misses = route === "/fixture" ? [] : await hostMisses(page)
-  const mainText = route === "/fixture" ? "" : await page.locator("#main").innerText()
+  const misses = isFixture(route) ? [] : await hostMisses(page)
+  const mainText = isFixture(route) ? "" : await page.locator("#main").innerText()
   const violations = [
     ...(settled ? [] : ["page still loading its records"]),
+    ...expanded,
     ...checkHost(misses),
     ...checkRoute(route, result, await page.title(), mainText),
     ...checkBudget(result, rules, errors),
@@ -344,7 +393,7 @@ async function runCensus() {
   const browser = await chromium.launch({ headless: true })
   const failures = []
   try {
-    const selectedRoutes = fixtureOnly ? ["/fixture"] : routes
+    const selectedRoutes = fixtureOnly ? FIXTURE_ROUTES : routes
     const cases = selectedRoutes.flatMap((route) => [{ route }, ...(route === "/" ? HOME_VARIANTS.map((variant) => ({ route, variant })) : [])])
     for (const { route, variant } of cases) {
       const rules = ruleForRoute(route)
@@ -363,7 +412,7 @@ async function runCensus() {
         try {
           const page = await context.newPage()
           const { result, violations } = await measure(page, route, viewport.name, rules, variant)
-          const fixtureMiscounts = route === "/fixture" ? checkFixture(result, baseline.fixture.expected) : []
+          const fixtureMiscounts = isFixture(route) ? [...checkFixture(result, route === "/fixture" ? baseline.fixture.expected : baseline.fixtureNested.expected), ...(route === "/fixture" ? checkFixtureCentre(result) : [])] : []
           failures.push(...[...violations, ...fixtureMiscounts].map((failure) => `${name} at ${viewport.name}: ${failure}`))
         } finally {
           await context.close()

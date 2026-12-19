@@ -15,7 +15,7 @@ const G1 = "g1"
 const S1 = "s1"
 const S2 = "s2"
 const RAW = "raw-flats"
-const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [], display })
+const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
 
 function inputs(): ProjectInputs_Serialize {
   const member = (sessionId: string) => ({ sessionId, groupId: G1, placement: "framing" as const, targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z" })
@@ -25,7 +25,7 @@ function inputs(): ProjectInputs_Serialize {
       revision: 1,
       lifecycle: "open",
       settings: { mode: "symlinks", keywords: null, profileId: null, parent: null },
-      groups: [{ id: G1, rigId: "r", name: "RedCat 51 / ASI2600MM", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
+      groups: [{ id: G1, rigId: "r", name: "RedCat 51 / ASI2600MM", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0, subjectIds: ["t"] }],
       sessions: [member(S1), member(S2)],
       captures: [
         { captureKey: "c1", sessionId: S1, copies: [], inclusion: { state: "included", basis: "default" }, qualityWhenAdded: "unknown" },
@@ -97,6 +97,11 @@ describe("diagramGroups", () => {
     expect(say(m, dark!.source!)).toBe(m.calibrate_master_dated({ date: formatDate("2026-09-16T21:00:00Z"), revision: 2 }))
     expect(bias!.choice).toEqual({ state: "none", by: "camera-default" })
     expect(bias!.source).toBeNull()
+  })
+
+  it("keeps every folder of a relative entry: a filter folder named View is not the View root", () => {
+    const groups = diagramGroups(inputs(), preview([light("c1", "NIGHT_2026-09-18/Lights/View/a.fits")]), new Map([[S1, admission(S1)]]), words)
+    expect(groups[0]!.nights.map((n) => [n.folder, n.lights.map((l) => [l.sessionId, l.frames])])).toEqual([["NIGHT_2026-09-18", [[S1, 1]]]])
   })
 
   it("reads a session whose pins are not read yet as waiting, never as pinned", () => {

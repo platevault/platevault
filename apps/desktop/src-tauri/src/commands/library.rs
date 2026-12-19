@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use contracts_core::captures::NewCaptures;
 use persistence_library::{
-    CorrectionPreview, LocationFailure, SessionFilter, SessionQuery, SessionSummary, TrashedAsset,
+    CorrectionPreview, LocationFailure, SessionFilter, SessionQuery, SessionSummary, TrashedPage,
     TrashedQuery,
 };
 use platevault_core::library::{ConfirmedCorrection, InventoryProbe, Library, LibrarySession};
@@ -223,21 +223,24 @@ pub async fn library_list_sessions(
         .map_err(fail(location_id))
 }
 
-/// The Sessions "Trashed" filter's frames, newest trash first: each kept record
-/// with its last-observed metadata and the operation that trashed it (LIB-FR-18).
+/// One page of a session's Trashed frames, newest trash first, from one
+/// snapshot: each kept record with its last-observed metadata and the
+/// operation that trashed it (LIB-FR-18, LIB-AC-19). `after` is the page
+/// before's `next` cursor; `limit` is capped at the library's page cap.
 ///
 /// # Errors
-/// `PersistenceFailure` when the catalog cannot be read.
+/// `InvalidInput` for an unknown cursor; `PersistenceFailure` when the catalog
+/// cannot be read.
 #[tauri::command]
 #[specta::specta]
 pub async fn library_trashed_assets(
     library: State<'_, Arc<Library>>,
-    session_id: Option<Uuid>,
-    offset: u32,
+    session_id: Uuid,
+    after: Option<String>,
     limit: u32,
-) -> Reply<Vec<TrashedAsset>> {
-    let query = TrashedQuery { session_id, offset, limit };
-    library.catalog().trashed_assets(&query).await.map_err(fail(session_id))
+) -> Reply<TrashedPage> {
+    let query = TrashedQuery { session_id: Some(session_id), after, limit };
+    library.catalog().trashed_assets(&query).await.map_err(fail(Some(session_id)))
 }
 
 /// Session assets, observed/effective metadata, associations, lineage and
@@ -768,7 +771,8 @@ pub async fn library_unread_scopes(
 
 /// Durable Activity in one common status vocabulary, newest first: scans, measurement
 /// runs, Imports, transfers, refusals and failed saves, read in one snapshot. A
-/// location filter lists that location's scans only.
+/// location filter lists that location's scans only; a Project filter lists the
+/// rows that name that Project as their subject, cut before the page is taken.
 ///
 /// # Errors
 /// `PersistenceFailure` when the catalog cannot be read.
@@ -779,12 +783,18 @@ pub async fn activity_list_operations(
     location_id: Option<Uuid>,
     offset: u32,
     limit: u32,
+    project_id: Option<Uuid>,
 ) -> Reply<Vec<ActivityOperation>> {
-    library
-        .catalog()
-        .activity_operations(location_id, offset, limit)
-        .await
-        .map_err(fail(location_id))
+    let catalog = library.catalog();
+    match project_id {
+        Some(project) => catalog
+            .activity_project_operations(project, offset, limit)
+            .await
+            .map_err(fail(Some(project))),
+        None => {
+            catalog.activity_operations(location_id, offset, limit).await.map_err(fail(location_id))
+        }
+    }
 }
 
 /// The transfers and archive moves running now, newest first: the cheap read
