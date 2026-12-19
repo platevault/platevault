@@ -332,7 +332,9 @@ fn a_scan_of_four_thousand_frames_at_one_pointing_regroups_inside_its_bound() {
     let elapsed = started.elapsed();
     eprintln!("4000 frames at one pointing, 63 regroups: {elapsed:?}");
     assert_eq!(last, vec![(0..4000u128).collect::<Vec<_>>()], "one session of the whole night");
-    assert!(elapsed.as_secs_f64() < 10.0, "63 regroups of 4000 frames took {elapsed:?}");
+    // 1 s in release, 10 to 13 s in a debug build under a parallel test load;
+    // the quadratic regroup needed minutes even in release.
+    assert!(elapsed.as_secs_f64() < 60.0, "63 regroups of 4000 frames took {elapsed:?}");
 }
 
 /// The same night dithered over most of a field, so some pairs fall outside
