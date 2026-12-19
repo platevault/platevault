@@ -172,7 +172,15 @@ export function TonightGoals({ tonight, follow, onSetCriteria }: { tonight: Toni
         const w = g.window
         if (!w) return <UnknownValue label="–" />
         const range = siteTimeRange(w.startUtc, w.endUtc, w.timeZone)
-        return w.peakAltitudeDeg === null ? range : m.home_window_peak({ range, altitude: formatCount(Math.round(w.peakAltitudeDeg)) })
+        const times = w.peakAltitudeDeg === null ? range : m.home_window_peak({ range, altitude: formatCount(Math.round(w.peakAltitudeDeg)) })
+        if (g.moonSeparationDeg === null) return times
+        return (
+          <>
+            {times}
+            <br />
+            <span>{m.plan_moon_away({ separation: Math.round(g.moonSeparationDeg) })}</span>
+          </>
+        )
       },
     },
   ]
