@@ -317,6 +317,27 @@ pub enum ProjectRoot {
     Unrelated,
 }
 
+/// Whether a Project folder of the layout exists yet (PREP-AC-01).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum LayoutState {
+    /// Apply makes it.
+    New,
+    /// It is there already.
+    Present,
+}
+
+/// One folder of the Project layout, below the Project folder (PREP-FR-06).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct LayoutFolder {
+    /// Relative to the Project folder: `View`, `Processing/Siril`, `Output`.
+    pub path: NativePath,
+    pub state: LayoutState,
+}
+
 /// The Apply sheet's backend part, read-only.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -335,6 +356,10 @@ pub struct ApplyPreview {
     /// (PREP-FR-06); absent with no folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_root: Option<ProjectRoot>,
+    /// `View/`, `Processing/<Tool>/` and `Output/`, each new or present
+    /// (PREP-AC-01); absent with no folder or no application.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layout: Vec<LayoutFolder>,
     pub mode: ViewMode,
     /// The new View as a folder tree, in path order.
     pub entries: Vec<ViewPlanEntry>,
