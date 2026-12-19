@@ -206,7 +206,7 @@ const ANSWERS: LibraryAnswers = {
       copies: ["loc-1", "loc-2"].map((locationId) => ({ sha256: `sha-${name}`, assetId: `${name}-${locationId}`, locationId, relativePath: path(`M 33/${name}.fits`), sizeBytes: 52_000_000, availability: "available" as const })),
     })) satisfies DuplicateCandidate[],
   project_list: () => [PROJECT],
-  project_get: () => ({ id: PROJECT_ID, name: PROJECT.name, notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [], goalTemplateId: null, planCriteria: EFFECTIVE }) satisfies Project,
+  project_get: () => ({ id: PROJECT_ID, name: PROJECT.name, notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [], goalTemplateId: null, balanceBandPercent: 10, planCriteria: EFFECTIVE }) satisfies Project,
   project_rows: () => [{ ...PROJECT, work: null }],
   project_inputs: () => INPUTS,
   project_holding_session: () => [],

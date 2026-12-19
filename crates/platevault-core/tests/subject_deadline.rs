@@ -233,6 +233,7 @@ async fn a_season_window_comes_from_visibility_and_none_all_year() {
     assert_eq!(library.season_window(polar).await.unwrap(), None, "visible all year");
 
     let template = GoalTemplateInput {
+        balance_band_percent: None,
         id: None,
         name: "In season".into(),
         goals: vec![GoalSpec::Integration {

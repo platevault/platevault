@@ -35,6 +35,11 @@ CREATE TABLE IF NOT EXISTS projects (
     -- no template.
     goal_template_id TEXT,
     goal_template_goals TEXT,
+    -- The mosaic panel balance band, +/- N % of the panels' mean (PRJ-FR-24);
+    -- copied from the template on create and apply. Pre-release: no version
+    -- bump, folded into v1 by the schema collapse.
+    balance_band_percent INTEGER NOT NULL DEFAULT 10
+        CHECK (balance_band_percent BETWEEN 0 AND 100),
     CHECK ((lifecycle = 'open') = (closed_at IS NULL)),
     CHECK ((group_keyword IS NULL) = (panel_keyword IS NULL))
 ) STRICT;
@@ -98,7 +103,10 @@ CREATE TABLE IF NOT EXISTS goal_templates (
     goals TEXT NOT NULL,
     revision INTEGER NOT NULL CHECK (revision > 0),
     updated_at TEXT NOT NULL,
-    deadline TEXT
+    deadline TEXT,
+    -- The panel balance band this template carries (PRJ-FR-12, PRJ-FR-24).
+    balance_band_percent INTEGER NOT NULL DEFAULT 10
+        CHECK (balance_band_percent BETWEEN 0 AND 100)
 ) STRICT;
 
 -- The goals of a removed subject, kept hidden (D-W128, PRJ-FR-02): each

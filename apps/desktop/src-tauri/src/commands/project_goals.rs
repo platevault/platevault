@@ -196,6 +196,26 @@ pub async fn project_set_subject_deadline(
         .map_err(fail(Some(project_id)))
 }
 
+/// Set the Project's mosaic panel balance band, percent (PRJ-FR-24).
+///
+/// # Errors
+/// `Conflict` for a stale revision; `NotFound` for an unknown Project;
+/// `InvalidInput` for a band over 100.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_set_balance_band(
+    library: State<'_, Arc<Library>>,
+    project_id: Uuid,
+    expected_revision: Revision,
+    percent: u8,
+) -> Reply<Project> {
+    library
+        .catalog()
+        .set_project_balance_band(project_id, expected_revision, percent)
+        .await
+        .map_err(fail(Some(project_id)))
+}
+
 /// The Target's season window from tonight at the default site, which the
 /// subject editor pre-fills; `None` for a Target never visible or visible all
 /// year (PRJ-FR-23).
@@ -292,9 +312,10 @@ pub async fn goal_template_save(
     name: String,
     goals: Vec<GoalSpec>,
     deadline: Option<DeadlineRule>,
+    balance_band_percent: Option<u8>,
     expected_revision: Option<Revision>,
 ) -> Reply<GoalTemplate> {
-    let input = GoalTemplateInput { id, name, goals, deadline };
+    let input = GoalTemplateInput { id, name, goals, deadline, balance_band_percent };
     library.catalog().save_goal_template(&input, expected_revision).await.map_err(fail(id))
 }
 

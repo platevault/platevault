@@ -444,6 +444,27 @@ pub struct GoalTemplateInput {
     /// The deadline applying the template sets on the subject (PRJ-FR-23).
     #[serde(default)]
     pub deadline: Option<DeadlineRule>,
+    /// The panel balance band the template carries, percent; `None` is the
+    /// default (PRJ-FR-12, PRJ-FR-24).
+    #[serde(default)]
+    pub balance_band_percent: Option<u8>,
+}
+
+/// The default panel balance band: each panel within +/-10 % of the mean.
+pub const DEFAULT_BALANCE_BAND_PERCENT: u8 = 10;
+
+/// Refuse a balance band over 100 %.
+///
+/// # Errors
+/// `InvalidInput` naming `balanceBandPercent`.
+pub fn validate_balance_band(percent: u8) -> Result<(), LibraryError> {
+    if percent > 100 {
+        return Err(LibraryError::invalid_field(
+            "balanceBandPercent",
+            "the balance band is at most 100 %",
+        ));
+    }
+    Ok(())
 }
 
 impl GoalTemplateInput {
@@ -552,6 +573,8 @@ pub struct Project {
     /// source: its overrides over the library default (D-W175).
     #[cfg_attr(feature = "wire", specta(type = crate::plan_criteria_ts::Effective))]
     pub plan_criteria: crate::EffectivePlanCriteria,
+    /// The mosaic panel balance band, percent (PRJ-FR-24).
+    pub balance_band_percent: u8,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -608,6 +631,8 @@ pub struct GoalTemplate {
     /// The deadline applying it sets on the subject; `None` leaves the
     /// subject's own (PRJ-FR-23).
     pub deadline: Option<DeadlineRule>,
+    /// The panel balance band applying it copies to the Project, percent.
+    pub balance_band_percent: u8,
 }
 
 // ---------------------------------------------------------------------------
@@ -730,6 +755,36 @@ pub enum ProjectWarning {
         light_exposures: Vec<String>,
         dark_exposures: Vec<String>,
     },
+    /// A channel's counted amount differs between mosaic panels by more than
+    /// the band from the panels' mean (PRJ-FR-24). Never blocks completion;
+    /// it stays once the goals are met (PRJ-AC-13). `panels` lists every
+    /// panel group with a goal in the channel, in goal order.
+    PanelBalance {
+        subject_id: Uuid,
+        channel: Option<String>,
+        unit: BalanceUnit,
+        band_percent: u8,
+        panels: Vec<PanelAmount>,
+    },
+}
+
+/// What a panel balance counts: seconds for integration goals, frames for
+/// frame-count goals.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum BalanceUnit {
+    Seconds,
+    Frames,
+}
+
+/// One panel group's counted amount, whole seconds or frames per the unit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PanelAmount {
+    pub group_id: Uuid,
+    pub amount: u64,
 }
 
 /// A Project's goal progress, in goal order, and its warnings at its revision.
@@ -792,6 +847,7 @@ pub fn builtin_goal_templates() -> Vec<GoalTemplate> {
         revision: 1,
         goals,
         deadline: None,
+        balance_band_percent: DEFAULT_BALANCE_BAND_PERCENT,
     };
     vec![
         template(
