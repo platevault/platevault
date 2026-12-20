@@ -8628,5 +8628,6 @@
   "calibration_own_copy_trash_summary": "{path} ({size}) goes to the OS Trash. Adoption then runs again.",
   "calibration_own_copy_trash_stayed": "The copy stayed where it was",
   "calibration_adopt_review_first": "Review the master first",
-  "calibration_adopt_location": "Add to"
+  "calibration_adopt_location": "Add to",
+  "calibration_versions_empty": "No versions recorded"
 }

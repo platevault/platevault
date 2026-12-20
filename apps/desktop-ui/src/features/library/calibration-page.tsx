@@ -50,6 +50,7 @@ import { nameText, pathText } from "@/lib/path-text"
 import { type Messages, msg, verbatim } from "@/lib/i18n"
 import { ImportMastersDialog } from "./calibration-import-masters"
 import { RawSetsPage } from "./calibration-raw-sets"
+import { MasterVersions } from "./master-versions"
 import { CandidatesPage } from "./calibration-adopt"
 import { readError } from "./parts"
 import { admissionQuery, allHiddenMastersQuery, allMastersQuery, allSessionsQuery, homeWrite, invalidateLibraryReads } from "./queries"
@@ -389,6 +390,7 @@ function MasterDetail({ master, names, usage }: { master: Master; names: Readonl
           { label: m.calibration_used_by(), value: usedBy.length ? usedBy.map((row) => row.label).join(", ") : "–" },
         ]}
       />
+      <MasterVersions masterId={masterId(master)} />
       <Section title={m.calibration_assign_to_session()}>
       <BoxTable
         label={m.calibration_assign_to_session()}
