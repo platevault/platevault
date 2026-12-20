@@ -6528,6 +6528,7 @@
   "wrapup_cleanup_link": "Link",
   "wrapup_cleanup_link_unproven": "Original sem registro; o link fica",
   "wrapup_cleanup_previous": "Em View (previous)",
+  "wrapup_cleanup_inspect": "Inspecionar arquivos",
   "wrapup_cleanup_view_title": "Limpar a View",
   "wrapup_col_detail": "Detalhe",
   "wrapup_group_line": [

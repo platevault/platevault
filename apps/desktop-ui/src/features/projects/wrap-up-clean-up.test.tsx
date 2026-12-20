@@ -253,8 +253,8 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     renderAt(URL_)
     const dialog = await openWrapUp(user)
     await screen.findByText("View/Ha/Light_002.fits")
-    const view = within(dialog).getByRole("table", { name: `${m.project_tab_view()} · ${m.wrapup_items({ count: 2 })}` })
-    const previous = within(dialog).getByRole("table", { name: `${m.project_previous_title()} · ${m.wrapup_items({ count: 1 })}` })
+    const view = within(dialog).getByRole("table", { name: m.dialog_group({ label: m.project_tab_view(), count: 2, size: formatBytes(4096) }) })
+    const previous = within(dialog).getByRole("table", { name: m.dialog_group({ label: m.project_previous_title(), count: 1, size: formatBytes(8) }) })
     expect(within(view).getByText("View/Ha/Light_004.fits")).toBeInTheDocument()
     expect(within(previous).getByText("View (previous)/notes.txt")).toBeInTheDocument()
     const line = (label: string, count: number, bytes: number) => m.dialog_group({ label, count, size: formatBytes(bytes) })
@@ -269,13 +269,32 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     expect(within(dialog).getByText(m.wrapup_cleanup_original_path({ path: "/Astro/Captures/Light_004.fits" }))).toBeInTheDocument()
   })
 
+  it("Inspect files reveals each group's own folder, the View through the Project and View (previous) under its folder", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({
+      project_apply_preview: () => ({ projectFolder: path("/Astro/Processing/NGC 7000") }),
+      project_view_reveal: () => "target",
+      project_clean_up_review: () => review([free, leftover]),
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_002.fits")
+    const inspect = await within(dialog).findAllByRole("button", { name: m.wrapup_cleanup_inspect() })
+    expect(inspect).toHaveLength(2)
+    await user.click(inspect[0]!)
+    await waitFor(() => expect(sent("project_view_reveal")).toHaveLength(1))
+    await user.click(inspect[1]!)
+    await waitFor(() => expect(sent("library_reveal")).toHaveLength(1))
+    expect(sent("library_reveal")[0]!.args.path).toEqual(path("/Astro/Processing/NGC 7000/View (previous)"))
+  })
+
   it("ticks each group on its own: selecting all of the View leaves View (previous) alone", async () => {
     const user = userEvent.setup()
     const { sent } = host({ project_clean_up_review: () => review([free, link, leftover]) })
     renderAt(URL_)
     const dialog = await openWrapUp(user)
     await screen.findByText("View/Ha/Light_002.fits")
-    const view = within(dialog).getByRole("table", { name: `${m.project_tab_view()} · ${m.wrapup_items({ count: 2 })}` })
+    const view = within(dialog).getByRole("table", { name: m.dialog_group({ label: m.project_tab_view(), count: 2, size: formatBytes(4096) }) })
     await user.click(within(view).getByRole("checkbox", { name: m.table_select_all({ count: 2 }) }))
     expect(within(dialog).getByRole("checkbox", { name: m.table_select_row({ name: "View/Ha/Light_004.fits" }) })).toBeChecked()
     const notes = m.wrapup_cleanup_row_label({ path: "View (previous)/notes.txt", detail: m.wrapup_cleanup_original_missing() })
@@ -437,7 +456,7 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     await screen.findByText("View/Ha/Light_010.fits")
     const blockedBox = () => within(rowOf("View/Ha/Light_010.fits")).getByRole("checkbox")
     expect(blockedBox()).toHaveAttribute("aria-disabled", "true")
-    const view = within(dialog).getByRole("table", { name: `${m.project_tab_view()} · ${m.wrapup_items({ count: 2 })}` })
+    const view = within(dialog).getByRole("table", { name: m.dialog_group({ label: m.project_tab_view(), count: 2, size: formatBytes(4096) }) })
     // The one offered row starts ticked, so the first click clears it and the second selects every selectable row.
     const all = within(view).getByRole("checkbox", { name: m.table_select_all({ count: 1 }) })
     await user.click(all)
