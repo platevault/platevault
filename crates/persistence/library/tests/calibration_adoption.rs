@@ -221,7 +221,8 @@ async fn adoption_copies_verifies_and_registers_the_master_with_provenance() {
         .review_adoption(&master_source(&lib).await, &destination, &rules, DiskProbe)
         .await
         .unwrap();
-    let operation = lib.catalog.adopt_master(review.id, review.revision, DiskProbe).await.unwrap();
+    let operation =
+        Box::pin(lib.catalog.adopt_master(review.id, review.revision, DiskProbe)).await.unwrap();
 
     assert_eq!(
         (operation.state, operation.phase),
@@ -263,7 +264,9 @@ async fn adoption_copies_verifies_and_registers_the_master_with_provenance() {
     assert_eq!(listed.provenance.as_ref(), Some(&master.provenance));
     assert!(candidates(&lib).await.is_empty(), "the adopted source is no longer a candidate");
 
-    let retry = lib.catalog.adopt_master(review.id, review.revision, DiskProbe).await.unwrap_err();
+    let retry = Box::pin(lib.catalog.adopt_master(review.id, review.revision, DiskProbe))
+        .await
+        .unwrap_err();
     assert_eq!(kind(&retry), "conflict", "the adopted review moved on: {retry}");
 
     let operations = lib.catalog.list_adoptions(None, 0, 0).await.unwrap();
@@ -308,9 +311,7 @@ async fn calibration_master_rows_report_age_from_capture_date_and_current_thresh
         )
         .await
         .unwrap();
-    let master = lib
-        .catalog
-        .adopt_master(review.id, review.revision, DiskProbe)
+    let master = Box::pin(lib.catalog.adopt_master(review.id, review.revision, DiskProbe))
         .await
         .unwrap()
         .master
@@ -367,9 +368,7 @@ async fn a_master_record_is_old_by_its_newest_version_on_every_row() {
             )
             .await
             .unwrap();
-        let master = lib
-            .catalog
-            .adopt_master(review.id, review.revision, DiskProbe)
+        let master = Box::pin(lib.catalog.adopt_master(review.id, review.revision, DiskProbe))
             .await
             .unwrap()
             .master
@@ -446,7 +445,8 @@ async fn a_source_changed_after_review_fails_before_install_and_removes_the_temp
     std::fs::write(lib.results_root.join(MASTER), b"re-stacked after review").unwrap();
     let before = sources(lib.fx.temp.path());
 
-    let operation = lib.catalog.adopt_master(review.id, review.revision, DiskProbe).await.unwrap();
+    let operation =
+        Box::pin(lib.catalog.adopt_master(review.id, review.revision, DiskProbe)).await.unwrap();
     assert_eq!(
         (operation.state, operation.phase),
         (AdoptionState::Failed, AdoptionPhase::TempCreated)
@@ -484,7 +484,9 @@ async fn adoption_refuses_existing_destination_file() {
     std::fs::write(&occupant, b"someone else's master").unwrap();
     let before = sources(lib.fx.temp.path());
 
-    let error = lib.catalog.adopt_master(review.id, review.revision, DiskProbe).await.unwrap_err();
+    let error = Box::pin(lib.catalog.adopt_master(review.id, review.revision, DiskProbe))
+        .await
+        .unwrap_err();
     assert_eq!(kind(&error), "identity_conflict", "{error}");
     assert_eq!(
         error.response(None, None).scope,
@@ -500,12 +502,15 @@ async fn adoption_refuses_existing_destination_file() {
         vec![CandidateRef::Candidate { asset_id: generated.id }],
         "the generated source remains a candidate"
     );
-    let again = lib.catalog.adopt_master(review.id, review.revision, DiskProbe).await.unwrap_err();
+    let again = Box::pin(lib.catalog.adopt_master(review.id, review.revision, DiskProbe))
+        .await
+        .unwrap_err();
     assert_eq!(kind(&again), "identity_conflict", "the path stays refused: {again}");
 
     let free = into(&lib.calibration, "masters/master_flat_Ha_2.fit");
     let review = lib.catalog.review_adoption(&source, &free, &rules, DiskProbe).await.unwrap();
-    let operation = lib.catalog.adopt_master(review.id, review.revision, DiskProbe).await.unwrap();
+    let operation =
+        Box::pin(lib.catalog.adopt_master(review.id, review.revision, DiskProbe)).await.unwrap();
     assert_eq!(
         (operation.state, operation.phase),
         (AdoptionState::Completed, AdoptionPhase::Registered),
@@ -569,7 +574,8 @@ async fn an_adopted_master_changed_in_place_reads_drifted_until_its_bytes_return
         )
         .await
         .unwrap();
-    let operation = catalog.adopt_master(review.id, review.revision, DiskProbe).await.unwrap();
+    let operation =
+        Box::pin(catalog.adopt_master(review.id, review.revision, DiskProbe)).await.unwrap();
     let master = operation.master.expect("the adoption completed");
     let copy = calibration_root.join("masters/master_flat_Ha.fit");
     scan_frames(
@@ -678,7 +684,8 @@ async fn adopted_flat() -> Adopted {
         )
         .await
         .unwrap();
-    let operation = catalog.adopt_master(review.id, review.revision, DiskProbe).await.unwrap();
+    let operation =
+        Box::pin(catalog.adopt_master(review.id, review.revision, DiskProbe)).await.unwrap();
     let master = operation.master.expect("the adoption completed");
     let copy = calibration_root.join(COPY);
     Adopted { fx, catalog, calibration, calibration_root, master, flat, copy }

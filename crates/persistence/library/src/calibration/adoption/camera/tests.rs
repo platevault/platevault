@@ -150,6 +150,7 @@ fn a_master_with_no_chosen_camera_stores_none_and_only_for_its_file() {
         asset_id: None,
         location_id: None,
         offer: None,
+        import: None,
         relative_path: platevault_model::NativePath::from_path(Path::new("m.fits")),
         fingerprint: platevault_model::ObservationFingerprint {
             identity: identity(true, 1),

@@ -477,6 +477,64 @@ pub async fn library_pick_file(app: AppHandle) -> Result<Option<NativePath>, Err
     }
 }
 
+/// File filters of the Import masters picker (CAL-FR-13): FITS and XISF, with
+/// every file one switch away. macOS drops the filters (see
+/// [`OUTPUT_PICKER_FILTERS`]).
+pub(crate) const MASTER_PICKER_FILTERS: [(&str, &[&str]); 3] = [
+    ("FITS and XISF", &["fit", "fits", "fts", "xisf"]),
+    ("FITS", &["fit", "fits", "fts"]),
+    ("XISF", &["xisf"]),
+];
+
+/// Pick several master files at once with the native dialog (CAL-FR-13). An
+/// empty list is a cancel. The picker writes and imports nothing.
+///
+/// # Errors
+/// `SourceUnavailable` when the picker could not run; `InvalidInput` when it
+/// answered something other than local paths.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_import_masters_pick(
+    app: AppHandle,
+) -> Result<Vec<NativePath>, ErrorResponse> {
+    #[cfg(target_os = "linux")]
+    {
+        let chosen = gtk_picker::pick_files(&app, "Import masters", &MASTER_PICKER_FILTERS).await;
+        chosen
+            .map(|paths| {
+                paths.unwrap_or_default().iter().map(|path| NativePath::from_path(path)).collect()
+            })
+            .map_err(fail(None))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut dialog = app.dialog().file();
+        if !cfg!(target_os = "macos") {
+            for &(name, extensions) in &MASTER_PICKER_FILTERS {
+                dialog = dialog.add_filter(name, extensions);
+            }
+        }
+        let chosen =
+            tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_files()).await;
+        let chosen = chosen.map_err(|error| {
+            fail(None)(LibraryError::SourceUnavailable(format!(
+                "the picker was interrupted: {error}"
+            )))
+        })?;
+        chosen
+            .unwrap_or_default()
+            .into_iter()
+            .map(|path| {
+                path.into_path().map(|path| NativePath::from_path(&path)).map_err(|error| {
+                    fail(None)(LibraryError::InvalidInput(format!(
+                        "the picker answered no local path: {error}"
+                    )))
+                })
+            })
+            .collect()
+    }
+}
+
 /// File filters of the Copy to Output picker (RES-AC-25): the first is the one
 /// selected on open, the last leaves every file available.
 ///
@@ -687,6 +745,71 @@ mod gtk_picker {
         dialog.connect_response(move |dialog, response| {
             if let Some((_, sender)) = held.borrow_mut().take() {
                 let _ = sender.send(chosen(response, dialog.file()));
+            }
+        });
+        dialog.show();
+    }
+
+    /// Show a multi-select Open picker on the GTK main thread; every chosen
+    /// path, or `None` only when the user canceled.
+    pub(super) async fn pick_files(
+        app: &tauri::AppHandle,
+        title: &'static str,
+        filters: &'static [(&'static str, &'static [&'static str])],
+    ) -> Result<Option<Vec<PathBuf>>, LibraryError> {
+        let (sender, answer) = oneshot::channel();
+        app.run_on_main_thread(move || show_files(title, filters, sender)).map_err(|error| {
+            LibraryError::SourceUnavailable(format!("the picker could not open: {error}"))
+        })?;
+        answer
+            .await
+            .map_err(|_| LibraryError::SourceUnavailable("the picker was interrupted".into()))?
+    }
+
+    fn show_files(
+        title: &'static str,
+        filters: &'static [(&'static str, &'static [&'static str])],
+        sender: oneshot::Sender<Result<Option<Vec<PathBuf>>, LibraryError>>,
+    ) {
+        let dialog = FileChooserNative::new(
+            Some(title),
+            None::<&gtk::Window>,
+            FileChooserAction::Open,
+            None,
+            None,
+        );
+        dialog.set_modal(true);
+        dialog.set_select_multiple(true);
+        for &(name, extensions) in filters {
+            let filter = FileFilter::new();
+            filter.set_name(Some(name));
+            for &extension in extensions {
+                filter.add_pattern(&if extension == "*" {
+                    "*".into()
+                } else {
+                    format!("*.{extension}")
+                });
+            }
+            dialog.add_filter(filter);
+        }
+        let held = Rc::new(RefCell::new(Some((dialog.clone(), sender))));
+        dialog.connect_response(move |dialog, response| {
+            if let Some((_, sender)) = held.borrow_mut().take() {
+                let answer = if response == ResponseType::Accept {
+                    dialog
+                        .files()
+                        .into_iter()
+                        .map(|file| file.path())
+                        .collect::<Option<Vec<_>>>()
+                        .filter(|paths| !paths.is_empty())
+                        .map(Some)
+                        .ok_or_else(|| {
+                            LibraryError::InvalidInput("the picker answered no local path".into())
+                        })
+                } else {
+                    Ok(None)
+                };
+                let _ = sender.send(answer);
             }
         });
         dialog.show();
