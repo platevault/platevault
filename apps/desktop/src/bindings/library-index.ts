@@ -5673,6 +5673,19 @@ export type CustodyKind = "candidate_master" | "adopted_master" | "generated_sou
 /**  The dark and bias age window in days from capture time (CAL-FR-21). */
 export type DarkBiasRules = {
 	windowDays: number,
+	/**
+	 *  How far a dark's or bias's SET-TEMPERATURE may be from the lights',
+	 *  in °C. Unset, the default, is an exact match: the decision record sets
+	 *  no tolerance and D13 forbids guessing one, so a value is the owner's
+	 *  to choose (CAL-FR-21).
+	 */
+	temperatureToleranceC?: number | null,
+	/**
+	 *  A measured-temperature difference (CCD-TEMP) over this many °C makes
+	 *  the match a suggestion with a caution. Unset, the default, never
+	 *  cautions on drift (CAL-FR-24).
+	 */
+	driftWarningC?: number | null,
 };
 
 /**  How dark the sky must be: the Sun below -6, -12 or -18 degrees. */
@@ -8858,6 +8871,11 @@ export type MatchCaution =
 { caution: "outside_window"; days: number; window: number } | 
 /**  A capture date is unknown on either side. */
 { caution: "age_unknown" } | 
+/**
+ *  The measured temperature differs by more than the drift warning, in
+ *  canonical decimal °C (CAL-FR-24).
+ */
+{ caution: "temperature_drift"; degrees: string } | 
 /**
  *  The rotation differs by more than the fine angle and no more than the
  *  offered one, in canonical decimal degrees.

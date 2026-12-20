@@ -7364,6 +7364,7 @@
   ],
   "calibration_caution_age_unknown": "Data de captura desconhecida",
   "calibration_caution_rotation": "A rotação difere em {degrees}°",
+  "calibration_caution_temperature_drift": "A temperatura medida difere em {degrees} °C",
   "calibration_caution_unavailable": "Um arquivo não pode ser lido agora",
   "calibration_caution_tie": "Outra fonte tem a mesma classificação",
   "calibration_better_match": "Há uma correspondência melhor",
