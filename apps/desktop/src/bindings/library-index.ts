@@ -4372,12 +4372,6 @@ export type BandState = {
 	clearMinutes: number,
 };
 
-/**  The span of a row's best window. */
-export type BestWindow = {
-	startUtc: string,
-	endUtc: string,
-};
-
 /**
  *  One capture of the basis, included or excluded, with its copy bases and
  *  the Project's own choice the build saw. `included` is that choice
@@ -4493,6 +4487,21 @@ export type BasisSession_Serialize = {
 	targetId: string,
 	captures: BasisCapture_Serialize[],
 	calibration: SettledCalibration_Serialize,
+};
+
+/**  The span of a row's best window. */
+export type BestWindow = BestWindow_Serialize | BestWindow_Deserialize;
+
+/**  The span of a row's best window. */
+export type BestWindow_Deserialize = {
+	startUtc: string,
+	endUtc: string,
+};
+
+/**  The span of a row's best window. */
+export type BestWindow_Serialize = {
+	startUtc: string,
+	endUtc: string,
 };
 
 /**
@@ -13611,7 +13620,7 @@ export type TargetRow_Deserialize = {
 	 *  band whose minutes are Img time (PLAN-TGT-AC-24). Absent with no
 	 *  clear minute or when `unknownReason` is set.
 	 */
-	bestWindow: BestWindow | null,
+	bestWindow: BestWindow_Deserialize | null,
 	/**
 	 *  Whether the Target is above the site's obstruction floor during the
 	 *  night's darkness, whatever the criteria's minimum altitude and
@@ -13663,7 +13672,7 @@ export type TargetRow_Serialize = {
 	 *  band whose minutes are Img time (PLAN-TGT-AC-24). Absent with no
 	 *  clear minute or when `unknownReason` is set.
 	 */
-	bestWindow: BestWindow | null,
+	bestWindow: BestWindow_Serialize | null,
 	/**
 	 *  Whether the Target is above the site's obstruction floor during the
 	 *  night's darkness, whatever the criteria's minimum altitude and
