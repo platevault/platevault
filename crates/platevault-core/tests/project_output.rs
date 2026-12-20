@@ -1822,7 +1822,8 @@ async fn an_own_copy_left_by_source_drift_is_trashed_after_review_then_adoption_
         source: dark.clone(),
         fired: std::sync::atomic::AtomicBool::new(false),
     };
-    let failed = world.library.catalog().adopt_master(review.id, review.revision, probe).await;
+    let failed =
+        Box::pin(world.library.catalog().adopt_master(review.id, review.revision, probe)).await;
     let failed = failed.unwrap();
     assert_eq!(failed.state, AdoptionState::Failed, "{failed:#?}");
     assert!(failed.master.is_none() && copy.exists(), "the copy stays, unregistered");
@@ -1901,8 +1902,9 @@ async fn an_own_copy_trash_review_refuses_a_file_that_replaced_the_copy() {
         source: dark,
         fired: std::sync::atomic::AtomicBool::new(false),
     };
-    let failed =
-        world.library.catalog().adopt_master(review.id, review.revision, probe).await.unwrap();
+    let failed = Box::pin(world.library.catalog().adopt_master(review.id, review.revision, probe))
+        .await
+        .unwrap();
     fs::remove_file(&copy).unwrap();
     write(&copy, b"someone else's file");
 

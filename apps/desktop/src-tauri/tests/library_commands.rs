@@ -92,6 +92,7 @@ impl Shell {
                 desktop_shell::commands::project_goals::project_rows,
                 desktop_shell::commands::project_goals::project_apply_goal_template,
                 desktop_shell::commands::project_goals::project_set_subject_deadline,
+                desktop_shell::commands::project_goals::project_set_balance_band,
                 desktop_shell::commands::project_goals::target_season_window,
                 desktop_shell::commands::project_inputs::project_inputs,
                 desktop_shell::commands::project_inputs::project_add_sessions,

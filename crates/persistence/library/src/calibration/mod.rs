@@ -39,16 +39,14 @@ use super::{
     path_from_key, revision, Catalog, Result, MAX_PAGE,
 };
 
-pub use adoption::{
-    recover_adoptions, upgrade_from_37, ImportRead, OfferRead, OwnCopyBasis, OwnCopyTrashAttempt,
-};
+pub use adoption::{recover_adoptions, ImportRead, OfferRead, OwnCopyBasis, OwnCopyTrashAttempt};
 pub use import_match::{ImportMatch, ImportVerdict};
 pub use process::StoredMaster;
 pub use sessions::camera_conflict;
 pub use sessions::{
     calibration_arrived, calibration_queue, master_adopted, read_observations, rig_recorded,
-    session_ingested, session_needs, sessions_needs, upgrade_from_39, CalibrationPreview,
-    DraftInput, DraftKind, DraftLight, HeldLight, ProjectDarkBasis, Receiver, Receiving,
+    session_ingested, session_needs, sessions_needs, CalibrationPreview, DraftInput, DraftKind,
+    DraftLight, HeldLight, ProjectDarkBasis, Receiver, Receiving,
 };
 
 // ---------------------------------------------------------------------------

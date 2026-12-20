@@ -73,7 +73,7 @@ const NewProjectStub: NewProjectSheet = ({ open, onOpenChange, onCreated }) => {
       <button
         type="button"
         onClick={() =>
-          void library.projectCreate("Cygnus", null, [], [], []).then((result) => {
+          void library.projectCreate("Cygnus", null, [], [], [], null).then((result) => {
             if (!result.ok) return
             onCreated(result.data.id, result.data.revision, result.data.name)
             void client.invalidateQueries()

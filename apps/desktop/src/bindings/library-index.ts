@@ -455,9 +455,10 @@ export const commands = {
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for invalid fields or goal scope; `NotFound` for an unsaved
-	 *  Target, unknown equipment or a goal naming a Target or panel not listed.
+	 *  Target, unknown equipment, unknown goal template or a goal naming a Target or
+	 *  panel not listed.
 	 */
-	projectCreate: (name: string, notes: string | null, subjects: SubjectInput[], rigIds: string[], goals: GoalInput[]) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_create", { name, notes, subjects, rigIds, goals })),
+	projectCreate: (name: string, notes: string | null, subjects: SubjectInput[], rigIds: string[], goals: GoalInput[], goalTemplateId: string | null) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_create", { name, notes, subjects, rigIds, goals, goalTemplateId })),
 	/**
 	 *  Read a Project, including its subjects, rigs, goals and current lifecycle.
 	 * 
@@ -530,6 +531,14 @@ export const commands = {
 /**  The season the Target is visible in, from one night to another. */
 ({ kind: "season"; from: string; to: string }) & { night?: never } | null) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_set_subject_deadline", { projectId, expectedRevision, targetId, deadline })),
 	/**
+	 *  Set the Project's mosaic panel balance band, percent (PRJ-FR-24).
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision; `NotFound` for an unknown Project;
+	 *  `InvalidInput` for a band over 100.
+	 */
+	projectSetBalanceBand: (projectId: string, expectedRevision: number, percent: number) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_set_balance_band", { projectId, expectedRevision, percent })),
+	/**
 	 *  The Target's season window from tonight at the default site, which the
 	 *  subject editor pre-fills; `None` for a Target never visible or visible all
 	 *  year (PRJ-FR-23).
@@ -586,7 +595,7 @@ export const commands = {
 	 *  `InvalidInput` for invalid fields or a built-in id; `NotFound` for an
 	 *  unknown id; `Conflict` for a stale revision.
 	 */
-	goalTemplateSave: (id: string | null, name: string, goals: GoalSpec[], deadline: { kind: "finish_by"; night: string } | ({ kind: "season" }) & { night?: never } | null, expectedRevision: number | null) => typedError<GoalTemplate_Serialize, ErrorResponse>(__TAURI_INVOKE("goal_template_save", { id, name, goals, deadline, expectedRevision })),
+	goalTemplateSave: (id: string | null, name: string, goals: GoalSpec[], deadline: { kind: "finish_by"; night: string } | ({ kind: "season" }) & { night?: never } | null, balanceBandPercent: number | null, expectedRevision: number | null) => typedError<GoalTemplate_Serialize, ErrorResponse>(__TAURI_INVOKE("goal_template_save", { id, name, goals, deadline, balanceBandPercent, expectedRevision })),
 	/**
 	 *  Delete a user template; Projects keep the values copied from it.
 	 * 
@@ -2945,6 +2954,8 @@ export const commands = {
 };
 
 /* Constants */
+export const ACTIVITY_CHANGED_EVENT = "library_activity_changed" as const;
+
 export const ACTIVITY_RECORDED_EVENT = "activity_recorded" as const;
 
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
@@ -3004,7 +3015,9 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
  */
 "view_repoint" | 
 /**  A settings save that committed a changed value. */
-"settings_edit";
+"settings_edit" | 
+/**  The library-wide duplicate scan after an index or an Import (LIB-AC-43). */
+"duplicate_scan";
 
 /**
  *  The sessions a confirmed regroup replaced, the sessions that stand in for
@@ -3040,6 +3053,7 @@ export type ActivityOperation = {
 	lineage: ActivityLineage | null,
 	change: ActivityChange | null,
 	actor: ActivityActor | null,
+	duplicates?: DuplicateScanOutcome | null,
 };
 
 /**  A refusal or failed save to record. `operation` names what was attempted. */
@@ -3458,6 +3472,16 @@ export type ApplyPreview_Deserialize = {
 	basisDigest: string,
 	/**  `<Processing location>/<Project>/`, once a location is chosen. */
 	projectFolder: NativePathWire | null,
+	/**
+	 *  Whether that folder is new, the Project's own or unrelated
+	 *  (PREP-FR-06); absent with no folder.
+	 */
+	projectRoot?: ProjectRoot | null,
+	/**
+	 *  `View/`, `Processing/<Tool>/` and `Output/`, each new or present
+	 *  (PREP-AC-01); absent with no folder or no application.
+	 */
+	layout?: LayoutFolder[],
 	mode: ViewMode,
 	/**  The new View as a folder tree, in path order. */
 	entries: ViewPlanEntry[],
@@ -3524,6 +3548,16 @@ export type ApplyPreview_Serialize = {
 	basisDigest: string,
 	/**  `<Processing location>/<Project>/`, once a location is chosen. */
 	projectFolder: NativePathWire | null,
+	/**
+	 *  Whether that folder is new, the Project's own or unrelated
+	 *  (PREP-FR-06); absent with no folder.
+	 */
+	projectRoot?: ProjectRoot | null,
+	/**
+	 *  `View/`, `Processing/<Tool>/` and `Output/`, each new or present
+	 *  (PREP-AC-01); absent with no folder or no application.
+	 */
+	layout?: LayoutFolder[],
 	mode: ViewMode,
 	/**  The new View as a folder tree, in path order. */
 	entries: ViewPlanEntry[],
@@ -4170,6 +4204,12 @@ export type Availability = "available" | "offline" | "missing" | "unreadable" | 
  *  total excludes it. The catalog's `live_assets` view leaves these rows out.
  */
 "trashed";
+
+/**
+ *  What a panel balance counts: seconds for integration goals, frames for
+ *  frame-count goals.
+ */
+export type BalanceUnit = "seconds" | "frames";
 
 /**  A band a filter passes, in the order the Targets Filters strip lists them. */
 export type Band = "L" | "R" | "G" | "B" | "Ha" | "SII" | "OIII";
@@ -4981,6 +5021,18 @@ export type ChannelIntegration = {
 	frames: number,
 };
 
+/**
+ *  One channel of a subject: the integration its goals ask for beside what
+ *  counts, so the UI can set the counted ratio next to the goal-implied one
+ *  (PRJ-FR-03). Integration goals only, summed over the subject's panels.
+ */
+export type ChannelRatio = {
+	channel: string | null,
+	goalSeconds: number,
+	/**  "In project" time over the same goals. */
+	countedSeconds: number | null,
+};
+
 /**  A calibration file's kind and whether it is a raw frame or a master. */
 export type Classification = {
 	kind: InputKind,
@@ -5750,6 +5802,15 @@ export type DuplicateRequest = {
 	goals: boolean,
 	notes: boolean,
 	settings: boolean,
+};
+
+/**
+ *  What a duplicate scan found over registered library locations (LIB-AC-43):
+ *  the extra copies of contents held more than once, and their size.
+ */
+export type DuplicateScanOutcome = {
+	copies: number,
+	bytes: number,
 };
 
 /**  The criteria a read used, with the source of each field. */
@@ -6598,6 +6659,14 @@ export type GoalProgress = {
 	 *  measurement it needs is missing; they count toward no goal.
 	 */
 	unknownForBar: number,
+	/**
+	 *  Held, counting frames whose median FWHM is over one of the goal's
+	 *  FWHM bars while every Usable bar admits them: the "+N h below bar"
+	 *  (PRJ-FR-03, PRJ-AC-07). Frames lacking the measurement are in
+	 *  `unknown_for_bar`, never here. Snapshots written before this field
+	 *  read it empty.
+	 */
+	belowBar?: GoalTally,
 };
 
 /**  What an unmet goal still needs in project. */
@@ -6642,6 +6711,8 @@ export type GoalTemplate_Deserialize = {
 	 *  subject's own (PRJ-FR-23).
 	 */
 	deadline: DeadlineRule_Deserialize | null,
+	/**  The panel balance band applying it copies to the Project, percent. */
+	balanceBandPercent: number,
 };
 
 /**  A built-in or user goal template. Applying it copies its values. */
@@ -6656,6 +6727,8 @@ export type GoalTemplate_Serialize = {
 	 *  subject's own (PRJ-FR-23).
 	 */
 	deadline: DeadlineRule_Serialize | null,
+	/**  The panel balance band applying it copies to the Project, percent. */
+	balanceBandPercent: number,
 };
 
 /**
@@ -8176,6 +8249,13 @@ export type Language =
 /**  Portuguese (Brazil). */
 "pt-BR";
 
+/**  One folder of the Project layout, below the Project folder (PREP-FR-06). */
+export type LayoutFolder = {
+	/**  Relative to the Project folder: `View`, `Processing/Siril`, `Output`. */
+	path: NativePathWire,
+	state: LayoutState,
+};
+
 /**
  *  One marker of a capture layout that recognition found on a device; the
  *  device's "How it was recognised" note names each one.
@@ -8221,6 +8301,13 @@ export type LayoutRecognition = {
 	 */
 	matched: LayoutMarker[],
 };
+
+/**  Whether a Project folder of the layout exists yet (PREP-AC-01). */
+export type LayoutState = 
+/**  Apply makes it. */
+"new" | 
+/**  It is there already. */
+"present";
 
 /**
  *  One ticked item: a rejected frame's or an extra copy's
@@ -9409,6 +9496,12 @@ export type OwnCopyTrashReview = {
 	sha256: string,
 	support: TrashSupport,
 	digest: string,
+};
+
+/**  One panel group's counted amount, whole seconds or frames per the unit. */
+export type PanelAmount = {
+	groupId: string,
+	amount: number,
 };
 
 /**  A mosaic panel group, by its framing, with its own goals' gaps. */
@@ -10829,6 +10922,8 @@ export type ProjectProgress_Deserialize = {
 	revision: number,
 	goals: GoalProgress[],
 	warnings: ProjectWarning[],
+	/**  One rollup per subject with goals, in goal order. */
+	subjects?: SubjectProgress[],
 	/**
 	 *  Each subject with a deadline, in subject order, seen from tonight at
 	 *  the default site (PRJ-FR-23).
@@ -10842,12 +10937,27 @@ export type ProjectProgress_Serialize = {
 	revision: number,
 	goals: GoalProgress[],
 	warnings: ProjectWarning[],
+	/**  One rollup per subject with goals, in goal order. */
+	subjects: SubjectProgress[],
 	/**
 	 *  Each subject with a deadline, in subject order, seen from tonight at
 	 *  the default site (PRJ-FR-23).
 	 */
 	deadlines: SubjectDeadlineProgress_Serialize[],
 };
+
+/**
+ *  What the folder at the Project's path is to the Project (PREP-FR-06,
+ *  PREP-AC-02). Only a folder an Apply of this Project made is its own: an
+ *  empty folder, or one holding only Project folder names, is never adopted.
+ */
+export type ProjectRoot = 
+/**  Nothing is there; Apply makes it. */
+"new" | 
+/**  An Apply of this Project made it. */
+"owned" | 
+/**  Something else is there; Apply asks for another name or location. */
+"unrelated";
 
 /**
  *  One row of the Projects list (PRJ-FR-32): the Project's summary and, for
@@ -10998,7 +11108,14 @@ export type ProjectWarning =
  *  removed or re-pointed (PRJ-FR-02). Exposures are canonical decimal
  *  seconds, ascending.
  */
-{ kind: "exposure_mismatch"; targetId: string; subjectId: string | null; rigId: string; channel: string | null; lightExposures: string[]; darkExposures: string[] };
+{ kind: "exposure_mismatch"; targetId: string; subjectId: string | null; rigId: string; channel: string | null; lightExposures: string[]; darkExposures: string[] } | 
+/**
+ *  A channel's counted amount differs between mosaic panels by more than
+ *  the band from the panels' mean (PRJ-FR-24). Never blocks completion;
+ *  it stays once the goals are met (PRJ-AC-13). `panels` lists every
+ *  panel group with a goal in the channel, in goal order.
+ */
+{ kind: "panel_balance"; subjectId: string; channel: string | null; unit: BalanceUnit; bandPercent: number; panels: PanelAmount[] };
 
 /**  An open Project's pending changes and Next action. */
 export type ProjectWork = {
@@ -11029,10 +11146,17 @@ export type Project_Deserialize = {
 	/**  In order. */
 	goals: ProjectGoal[],
 	/**
+	 *  The goal template its goals were copied from at creation, if any: a
+	 *  subject added later with no goals gets that template's goals (PRJ-AC-50).
+	 */
+	goalTemplateId: string | null,
+	/**
 	 *  The planning criteria this Project plans under, with each field's
 	 *  source: its overrides over the library default (D-W175).
 	 */
 	planCriteria: EffectivePlanCriteria,
+	/**  The mosaic panel balance band, percent (PRJ-FR-24). */
+	balanceBandPercent: number,
 };
 
 /**
@@ -11057,10 +11181,17 @@ export type Project_Serialize = {
 	/**  In order. */
 	goals: ProjectGoal[],
 	/**
+	 *  The goal template its goals were copied from at creation, if any: a
+	 *  subject added later with no goals gets that template's goals (PRJ-AC-50).
+	 */
+	goalTemplateId: string | null,
+	/**
 	 *  The planning criteria this Project plans under, with each field's
 	 *  source: its overrides over the library default (D-W175).
 	 */
 	planCriteria: EffectivePlanCriteria,
+	/**  The mosaic panel balance band, percent (PRJ-FR-24). */
+	balanceBandPercent: number,
 };
 
 export type Provenance = { source: "seed"; dataset: string } | { source: "user" } | { source: "provider"; name: string; id: string | null } | { source: "observed"; fields: string[] } | { source: "inferred"; rule: string };
@@ -13075,6 +13206,16 @@ export type SubjectPlanning_Deserialize = {
 export type SubjectPlanning_Serialize = {
 	windows: WindowSet_Serialize | null,
 } & SubjectGaps;
+
+/**  A subject's rollup over its goals (PRJ-FR-03, PRJ-AC-13). */
+export type SubjectProgress = {
+	subjectId: string,
+	/**  Every goal of the subject, in every panel group, is met. */
+	complete: boolean,
+	/**  The panel group furthest from its goals; `None` without panel goals. */
+	weakestGroup: string | null,
+	channels: ChannelRatio[],
+};
 
 export type SubscriptionState = 
 /**  Activated with granted permission; the only state that schedules. */

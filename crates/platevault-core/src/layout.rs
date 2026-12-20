@@ -259,6 +259,18 @@ pub fn segment(label: &str, raw: &str) -> Result<String, LibraryError> {
     })
 }
 
+/// The folder below `Processing/` that an application works in (PREP-FR-07):
+/// Siril's is `Siril`, every other one is named for its profile.
+// shortcut: a profile name that is no folder name falls back to
+// `Application`; upgrade when profiles are validated as folder names.
+#[must_use]
+pub fn tool_folder(kind: crate::ProfileKind, profile_name: &str) -> String {
+    if kind == crate::ProfileKind::Siril {
+        return crate::apply::siril::SIRIL_FOLDER.to_owned();
+    }
+    segment("application", profile_name).unwrap_or_else(|_| "Application".to_owned())
+}
+
 /// Whether `path` is `folder` or lies below it, compared by components.
 #[must_use]
 pub fn inside(path: &Path, folder: &Path) -> bool {

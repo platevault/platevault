@@ -206,12 +206,12 @@ const ANSWERS: LibraryAnswers = {
       copies: ["loc-1", "loc-2"].map((locationId) => ({ sha256: `sha-${name}`, assetId: `${name}-${locationId}`, locationId, relativePath: path(`M 33/${name}.fits`), sizeBytes: 52_000_000, availability: "available" as const })),
     })) satisfies DuplicateCandidate[],
   project_list: () => [PROJECT],
-  project_get: () => ({ id: PROJECT_ID, name: PROJECT.name, notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [], planCriteria: EFFECTIVE }) satisfies Project,
+  project_get: () => ({ id: PROJECT_ID, name: PROJECT.name, notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [], goalTemplateId: null, balanceBandPercent: 10, planCriteria: EFFECTIVE }) satisfies Project,
   project_rows: () => [{ ...PROJECT, work: null }],
   project_inputs: () => INPUTS,
   project_holding_session: () => [],
   project_plan_criteria: () => ({ projectId: PROJECT_ID, override: { minAltitudeDeg: null, darkness: null, moon: {}, minDurationMinutes: null }, revision: 0, effective: { ...EFFECTIVE, projectId: PROJECT_ID, overrideRevision: 0 } }) satisfies ProjectPlanCriteria,
-  project_progress: () => ({ projectId: PROJECT_ID, revision: 4, goals: [], warnings: [], deadlines: [] }),
+  project_progress: () => ({ projectId: PROJECT_ID, revision: 4, goals: [], subjects: [], warnings: [], deadlines: [] }),
   // Wrap up… in the Project menu (D-W180): an open Project at its first step.
   project_wrap_up_status: () => ({ projectId: PROJECT_ID, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up", transitions: [] }) satisfies WrapUpStatus,
   // Its first step's review: one copy in the View, ticked.

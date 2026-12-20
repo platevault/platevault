@@ -4,8 +4,7 @@
 //! Library default and Project override planning criteria (D-W175,
 //! `specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md`).
 //!
-//! The library row is seeded when a catalog is created, and when a version
-//! 30 catalog is upgraded ([`upgrade_from_30`]): from Home's recorded
+//! The library row is seeded when a catalog is created: from Home's recorded
 //! criteria and the workflow settings' Moon curves where they hold valid
 //! values, field by field, else from [`PlanCriteriaValues::SEED`]. A
 //! Project's override row is replaced whole on every save and kept when a
@@ -25,12 +24,6 @@ use super::{Catalog, Result};
 
 /// The identity a Conflict on the library criteria names (contract v2).
 pub const LIBRARY_CRITERIA_ID: Uuid = Uuid::from_u128(0x7a3c_51e0_0072_5000_8000_0000_0000_0004);
-
-/// The oldest schema version a catalog is upgraded from (D-W175): main's
-/// version before the plan criteria tables, 30 since the equipment records
-/// took it. Older and unknown versions are refused (D-W115), version 29
-/// included: it has no step to 30.
-pub const UPGRADE_FROM: i64 = 30;
 
 /// Every band, in `Band` order, with its `MoonAvoidance` key.
 const BANDS: [(Band, &str); 7] = [
@@ -185,31 +178,6 @@ impl Catalog {
         });
         Ok(saved)
     }
-}
-
-/// Upgrade a version 30 catalog to version 31 in the schema transaction,
-/// before the current DDL runs: create the criteria tables, give
-/// `observing_sites` its obstruction floor (0 for every existing site), seed
-/// the library row from Home's criteria, and keep Home's row as
-/// `home_criteria_retired`, read by nothing. Reminder subscriptions are not
-/// touched. The caller records the new version.
-///
-/// # Errors
-/// `PersistenceFailure` for an unreadable catalog.
-pub async fn upgrade_from_30(conn: &mut SqliteConnection) -> Result<()> {
-    sqlx::raw_sql(include_str!("plan_criteria.sql")).execute(&mut *conn).await?;
-    sqlx::query(
-        "ALTER TABLE observing_sites ADD COLUMN obstruction_floor_deg REAL NOT NULL DEFAULT 0 \
-         CHECK (obstruction_floor_deg >= 0 AND obstruction_floor_deg < 90)",
-    )
-    .execute(&mut *conn)
-    .await?;
-    let home = stored_json(conn, "SELECT criteria FROM home_criteria WHERE id = 1").await?;
-    seed_library(conn, home.as_ref()).await?;
-    sqlx::query("ALTER TABLE home_criteria RENAME TO home_criteria_retired")
-        .execute(&mut *conn)
-        .await?;
-    Ok(())
 }
 
 /// Seed the library row when the catalog has none, in the schema

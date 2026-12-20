@@ -354,7 +354,7 @@ async fn trashed_frames_are_never_listed() {
 /// A catalog recorded at another schema version is refused before any module's
 /// DDL runs, so no adoption table is created in it.
 #[tokio::test]
-async fn a_catalog_recorded_at_an_older_schema_version_gets_no_adoption_tables() {
+async fn a_catalog_recorded_at_another_schema_version_gets_no_adoption_tables() {
     const ADOPTION_TABLES: &str =
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'adopt%'";
     let fx = Fixture::new();
@@ -364,8 +364,8 @@ async fn a_catalog_recorded_at_an_older_schema_version_gets_no_adoption_tables()
         sqlx::query_scalar(ADOPTION_TABLES).fetch_all(&mut conn).await.unwrap();
     assert_eq!(tables.len(), 4, "{tables:?}");
     // The older shape: every library table and no adoption table, at a
-    // version before the oldest one a catalog is upgraded from.
-    let older = persistence_library::UPGRADE_FROM - 1;
+    // version this build does not read.
+    let older = persistence_library::SCHEMA_VERSION + 1;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP TABLE adoption_operations; DROP TABLE adopted_master_versions; \
          DROP TABLE adopted_masters; DROP TABLE adoption_reviews; \
@@ -378,9 +378,11 @@ async fn a_catalog_recorded_at_an_older_schema_version_gets_no_adoption_tables()
 
     let error = Catalog::open(&fx.db).await.err().expect("an older catalog is refused");
     assert_eq!(kind(&error), "invalid_input");
-    assert_eq!(
-        error.to_string(),
-        format!("invalid input: unsupported catalog schema version {older}")
+    assert!(
+        error
+            .to_string()
+            .starts_with(&format!("invalid input: unsupported catalog schema version {older}: ")),
+        "{error}"
     );
     let mut conn = raw(&fx.db).await;
     let tables: Vec<String> =

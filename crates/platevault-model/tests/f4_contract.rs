@@ -244,6 +244,7 @@ fn journal(phase: ApplyPhase) -> ApplyJournal {
             view: None,
             building: None,
             previous: None,
+            root_owned: true,
         },
         stop: None,
     }

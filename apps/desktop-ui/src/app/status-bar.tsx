@@ -30,7 +30,7 @@ import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-quer
 import { Bell, CircleAlert, CircleCheck, HardDrive } from "lucide-react"
 import { type RefObject, useEffect, useRef, useState } from "react"
 import { useRefreshOnEvent } from "@/api/events"
-import { type ActivityOperation, type IssuePage, type IssueSeverity, type IssueView, type Issue as LibraryIssue, library, SCAN_PROGRESS_EVENT, type ScanOperation, type ScanProgressEvent } from "@/api/ipc"
+import { type ActivityOperation, type IssuePage, type IssueSeverity, type IssueView, type Issue as LibraryIssue, library, ACTIVITY_CHANGED_EVENT, SCAN_PROGRESS_EVENT, type ScanOperation, type ScanProgressEvent } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import type { StepLink } from "@/components/app/contracts"
 import { toast } from "@/components/app/feedback"
@@ -73,7 +73,7 @@ const LOCATIONS_QUERY = libraryQuery("libraryListLocations")
 const SCANS_QUERY = libraryQuery("libraryListOperations", null, 0, RECENT_SCANS)
 /** The transfers and archives running now: a bounded read of running rows only, read again every 3 s while the bar shows it (no event announces them). */
 const RUNNING_QUERY = { ...libraryQuery("activityRunningOperations"), refetchInterval: 3000 }
-const isArchive = (op: ActivityOperation) => op.status === "running" && (op.kind === "project_archive" || op.kind === "transfer")
+const isArchive = (op: ActivityOperation) => op.status === "running" && (op.kind === "project_archive" || op.kind === "transfer" || op.kind === "duplicate_scan")
 
 const SEVERITY_ORDER: readonly IssueSeverity[] = ["danger", "warning", "info"]
 
@@ -179,6 +179,8 @@ function listedRunning(client: QueryClient, operationId: string): boolean {
 /** One refresher per status read, for the window's lifetime (see the module comment). */
 export function useStatusRefresh(): void {
   const client = useQueryClient()
+  useRefreshOnEvent(ACTIVITY_CHANGED_EVENT, libraryKey("activityRunningOperations"))
+  useRefreshOnEvent(ACTIVITY_CHANGED_EVENT, libraryKey("libraryIssues"))
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryIssues"), settled)
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListLocations"), settled)
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryLocationFootprints"), settled)
@@ -283,7 +285,7 @@ function RunningScans({ running, inline, nameOf, group }: { running: ScanOperati
 /** One running archive: its name and a pulse, opening Activity; it has no Cancel (Stop belongs to Close). */
 function ArchiveItem({ op, expanded = false }: { op: ActivityOperation; expanded?: boolean }) {
   const m = useMessages()
-  const title = op.kind === "transfer" ? m.activity_transfer() : m.op_archive_title({ name: op.subject?.label ?? "–" })
+  const title = op.kind === "transfer" ? m.activity_transfer() : op.kind === "duplicate_scan" ? m.storage_scan() : m.op_archive_title({ name: op.subject?.label ?? "–" })
   return <StatusOperation id={op.id} title={title} href="/activity" value={null} word="" expanded={expanded} />
 }
 

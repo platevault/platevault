@@ -225,3 +225,48 @@ async fn an_unconfirmed_session_is_offered_only_when_its_pointing_is_in_one_foot
     let listed: Vec<Uuid> = picker.rows.iter().map(|row| row.session_id).collect();
     assert_eq!(listed, vec![inside.id], "{} and {} hold no Target", outside.id, gain.id);
 }
+
+/// PRJ-FR-31, PLAN-EQ-FR-05 (PR #2440 r2 probe 3): the match share is the
+/// coverage placement joined on, measured on the rig's field (the world's
+/// `RedCat` 51: about 5.4° × 3.6°), never on the 0.01° field the headers recorded,
+/// which would read about 89 %.
+#[tokio::test]
+async fn the_match_share_is_the_certified_coverage_on_the_rig_field() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+    world.catalog().remove_project_group(world.project, revision, world.group).await.unwrap();
+    let held = world.admissible(HA[0]).await;
+    let offered = world.admissible(OIII[0]).await;
+    let framing = |dec_deg: f64| SessionFraming {
+        ordinal: 1,
+        anchor_asset_id: Uuid::new_v4(),
+        ra_deg: 314.8,
+        dec_deg,
+        rotator_deg: Some(10.0),
+        sky_angle_deg: Some(0.0),
+        field: Some(FieldOfView { width_deg: 0.01, height_deg: 0.01 }),
+        label: None,
+        split_limits: SplitLimits::default(),
+    };
+    for (session, dec_deg) in [(&held, 44.33), (&offered, 44.3311)] {
+        world
+            .sql(
+                "UPDATE sessions SET framing = ?2 WHERE id = ?1",
+                &[&session.id.to_string(), &serde_json::to_string(&framing(dec_deg)).unwrap()],
+            )
+            .await;
+    }
+    let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+    let target_id = world.catalog().session_current_target(held.id).await.unwrap().unwrap();
+    let decision_revision =
+        world.catalog().session(held.id).await.unwrap().summary.session.decision_revision;
+    let add = [SessionToAdd { session_id: held.id, expected: None, decision_revision, target_id }];
+    world.library.add_project_sessions(world.project, revision, &add, None).await.unwrap();
+
+    let picker = world.library.project_session_picker(world.project).await.unwrap();
+
+    let row = picker.rows.iter().find(|row| row.session_id == offered.id).unwrap();
+    assert!(row.joins.group_id.is_some(), "it joins the held session's group");
+    let share = row.overlap_percent.expect("a certified share");
+    assert!(share > 99.9, "{share}");
+}

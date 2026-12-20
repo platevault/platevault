@@ -6,11 +6,6 @@
 -- why it did not happen (a refusal or failed save, with the command that
 -- repeats it) or what a committed settings edit changed (its value before and
 -- after, as JSON text). A save that left the value as it was has no row.
--- A catalog made before `settings_edit` existed is rebuilt on open
--- (`activity_records_upgrade`), keeping its rows and carrying in each edit an
--- older `settings_edits` table held. A table made before `actor` existed is
--- rebuilt the same way, each row recorded as the user's: every writer was a
--- command the user ran.
 
 CREATE TABLE IF NOT EXISTS activity_records (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,

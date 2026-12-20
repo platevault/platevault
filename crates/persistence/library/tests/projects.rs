@@ -664,6 +664,7 @@ async fn hoo_template_copies_goals_editable_and_rig_independent() {
 
     // A user template: applying copies it, and editing it later changes no Project.
     let mine = GoalTemplateInput {
+        balance_band_percent: None,
         id: None,
         name: "My Ha".into(),
         goals: vec![GoalSpec::Integration {
@@ -681,6 +682,7 @@ async fn hoo_template_copies_goals_editable_and_rig_independent() {
     let other =
         catalog.apply_goal_template(other.id, 1, saved.id, 1, ngc, None, None).await.unwrap();
     let changed = GoalTemplateInput {
+        balance_band_percent: None,
         id: Some(saved.id),
         goals: vec![GoalSpec::Integration {
             channel: Some("Ha".into()),
@@ -1104,6 +1106,7 @@ async fn project_write_changes_no_file_quality_or_membership() {
         catalog.apply_goal_template(project.id, 5, hoo_template, 1, ngc, None, None).await.unwrap();
     assert_eq!(project.revision, 6, "each write adds exactly one revision");
     let template = GoalTemplateInput {
+        balance_band_percent: None,
         id: None,
         name: "Mine".into(),
         goals: vec![GoalSpec::FrameCount {
@@ -1343,6 +1346,7 @@ async fn applying_a_template_copies_its_deadline_rule() {
     }];
     let night = date!(2026 - 12 - 01);
     let by_input = GoalTemplateInput {
+        balance_band_percent: None,
         id: None,
         name: "By December".into(),
         goals: goals.clone(),
@@ -1351,6 +1355,7 @@ async fn applying_a_template_copies_its_deadline_rule() {
     let by = catalog.save_goal_template(&by_input, None).await.unwrap();
     assert_eq!(by.deadline, Some(DeadlineRule::FinishBy { night }));
     let season = GoalTemplateInput {
+        balance_band_percent: None,
         id: None,
         name: "In season".into(),
         goals,
@@ -1409,4 +1414,192 @@ async fn applying_a_template_copies_its_deadline_rule() {
 
 async fn builtin(catalog: &Catalog, name: &str) -> Uuid {
     catalog.goal_templates().await.unwrap().into_iter().find(|t| t.name == name).unwrap().id
+}
+
+/// PRJ-FR-02, PRJ-AC-50: a Project made from the HOO template remembers it. A
+/// subject removed while it has no goals comes back with the template's goals,
+/// and a Project made with no template gives it none; the template's later
+/// edit changes neither.
+#[tokio::test]
+async fn a_subject_removed_with_no_goals_comes_back_with_the_templates_goals() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let template = builtin(catalog, "HOO").await;
+    let ngc = &world.ngc7000;
+
+    let project = catalog.create_project_from_template(&hoo(&world), Some(template)).await.unwrap();
+    assert_eq!(project.goal_template_id, Some(template));
+    assert!(project.goals.is_empty(), "creating applies none: the input's goals are the goals");
+
+    let project = catalog.set_project_subjects(project.id, project.revision, &[]).await.unwrap();
+    let project =
+        catalog.set_project_subjects(project.id, project.revision, &[subject(ngc)]).await.unwrap();
+    assert_eq!(
+        integration_goals(&project),
+        vec![(Some("Ha".into()), 36_000), (Some("OIII".into()), 36_000)]
+    );
+    assert_eq!(project.goal_template_id, Some(template));
+
+    // Its own goals, edited, hide and return as they were, not the template's.
+    let edited = vec![integration(ngc, None, "Ha", 7_200)];
+    let project = catalog.set_project_goals(project.id, project.revision, &edited).await.unwrap();
+    let project = catalog.set_project_subjects(project.id, project.revision, &[]).await.unwrap();
+    let project =
+        catalog.set_project_subjects(project.id, project.revision, &[subject(ngc)]).await.unwrap();
+    assert_eq!(integration_goals(&project), vec![(Some("Ha".into()), 7_200)]);
+
+    // No template, no goals.
+    let bare = catalog.create_project(&hoo(&world)).await.unwrap();
+    assert_eq!(bare.goal_template_id, None);
+    let bare = catalog.set_project_subjects(bare.id, bare.revision, &[]).await.unwrap();
+    let bare = catalog.set_project_subjects(bare.id, bare.revision, &[subject(ngc)]).await.unwrap();
+    assert_eq!(bare.goals, vec![]);
+
+    // A duplicate keeps the template.
+    let copy = catalog.duplicate_project(&duplicate_request(project.id, false)).await.unwrap();
+    assert_eq!(copy.goal_template_id, Some(template));
+    world.catalog.close().await.unwrap();
+}
+
+/// PRJ-AC-50, review r1: a duplicate gets goals only when "Goals" is ticked; the
+/// template's goals never leak in while its subjects are copied.
+#[tokio::test]
+async fn a_duplicate_gets_goals_only_when_goals_is_ticked() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let template = builtin(catalog, "HOO").await;
+    let project = catalog.create_project_from_template(&hoo(&world), Some(template)).await.unwrap();
+    assert_eq!(project.goals, vec![]);
+
+    let without = catalog.duplicate_project(&duplicate_request(project.id, false)).await.unwrap();
+    assert_eq!(without.goals, vec![], "goals off: none, not the template's");
+    assert_eq!(without.goal_template_id, Some(template));
+
+    // Source goals are edited to Ha 2h; goals on copies exactly those.
+    let edited = vec![integration(&world.ngc7000, None, "Ha", 7_200)];
+    let project = catalog.set_project_goals(project.id, project.revision, &edited).await.unwrap();
+    let mut request = duplicate_request(project.id, false);
+    request.goals = true;
+    let with = catalog.duplicate_project(&request).await.unwrap();
+    assert_eq!(integration_goals(&with), vec![(Some("Ha".into()), 7_200)]);
+
+    // The copy still remembers the template.
+    let with = catalog.set_project_subjects(with.id, with.revision, &[]).await.unwrap();
+    let with = catalog
+        .set_project_subjects(with.id, with.revision, &[subject(&world.ngc7000)])
+        .await
+        .unwrap();
+    // Its own goals come back from hiding, not the template's.
+    assert_eq!(integration_goals(&with), vec![(Some("Ha".into()), 7_200)]);
+    world.catalog.close().await.unwrap();
+}
+
+/// PRJ-AC-50: a panel goal hidden with its subject is dropped for good once its
+/// group is removed: a group made again under the same name brings nothing back.
+#[tokio::test]
+async fn a_hidden_panel_goal_whose_group_is_removed_never_returns() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let ngc = &world.ngc7000;
+    let project = catalog.create_project(&hoo(&world)).await.unwrap();
+    let group = |name: &str| NewGroup {
+        id: Uuid::new_v4(),
+        rig_id: world.redcat.id,
+        name: GroupName::new(name).unwrap(),
+        origin: GroupOrigin::User,
+        optics: OpticsSignature::new(None, None, Some(250.0), None).unwrap(),
+        framing: None,
+    };
+    let first = group("Panel 1");
+    let desired = catalog.create_project_group(project.id, 1, &first, &[]).await.unwrap();
+    let name = GroupName::new("Panel 1").unwrap();
+    let desired = catalog
+        .set_project_group_panel(project.id, desired.revision, first.id, true, Some(&name))
+        .await
+        .unwrap();
+    let goals = vec![integration(ngc, Some(first.id), "Ha", 3_600)];
+    let project = catalog.set_project_goals(project.id, desired.revision, &goals).await.unwrap();
+    let project = catalog.set_project_subjects(project.id, project.revision, &[]).await.unwrap();
+    let desired =
+        catalog.remove_project_group(project.id, project.revision, first.id).await.unwrap();
+    let again = group("Panel 1");
+    let desired =
+        catalog.create_project_group(project.id, desired.revision, &again, &[]).await.unwrap();
+    let desired = catalog
+        .set_project_group_panel(project.id, desired.revision, again.id, true, Some(&name))
+        .await
+        .unwrap();
+    let project =
+        catalog.set_project_subjects(project.id, desired.revision, &[subject(ngc)]).await.unwrap();
+    assert!(project.goals.is_empty(), "{:#?}", project.goals);
+    world.catalog.close().await.unwrap();
+}
+
+/// PRJ-FR-24, PRJ-FR-12: a fresh catalog has the balance band columns and
+/// reads the default 10; a template carries its band, creating a Project from
+/// it and applying it copy it, a set persists across a restart, and a band
+/// over 100 is refused.
+#[tokio::test]
+async fn the_panel_balance_band_persists_and_templates_carry_it() {
+    let mut world = world().await;
+    let mut conn =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&world.fx.db))
+            .await
+            .unwrap();
+    for sql in [
+        "SELECT count(*) FROM pragma_table_info('projects') WHERE name = 'balance_band_percent'",
+        "SELECT count(*) FROM pragma_table_info('goal_templates') \
+         WHERE name = 'balance_band_percent'",
+    ] {
+        let count: i64 = sqlx::query_scalar(sql).fetch_one(&mut conn).await.unwrap();
+        assert_eq!(count, 1, "{sql}: the column exists on a fresh database");
+    }
+    drop(conn);
+
+    let catalog = &world.catalog;
+    let project = catalog.create_project(&hoo(&world)).await.unwrap();
+    assert_eq!(project.balance_band_percent, 10, "the default band");
+    let templates = catalog.goal_templates().await.unwrap();
+    assert!(templates.iter().all(|template| template.balance_band_percent == 10));
+
+    let goals = vec![GoalSpec::Integration {
+        channel: Some("Ha".into()),
+        goal_seconds: 3_600,
+        quality_bars: Vec::new(),
+    }];
+    let input = GoalTemplateInput {
+        balance_band_percent: Some(25),
+        id: None,
+        name: "Wide".into(),
+        goals,
+        deadline: None,
+    };
+    let wide = catalog.save_goal_template(&input, None).await.unwrap();
+    assert_eq!(wide.balance_band_percent, 25);
+    let over = GoalTemplateInput { balance_band_percent: Some(101), ..input };
+    assert_eq!(kind(&catalog.save_goal_template(&over, None).await.unwrap_err()), "invalid_input");
+
+    let ngc = world.ngc7000.candidate.id;
+    let applied = catalog
+        .apply_goal_template(project.id, project.revision, wide.id, wide.revision, ngc, None, None)
+        .await
+        .unwrap();
+    assert_eq!(applied.balance_band_percent, 25, "apply copies the template's band");
+    let created = catalog.create_project_from_template(&hoo(&world), Some(wide.id)).await.unwrap();
+    assert_eq!(created.balance_band_percent, 25, "create from a template copies it");
+
+    let set = catalog.set_project_balance_band(project.id, applied.revision, 5).await.unwrap();
+    assert_eq!((set.balance_band_percent, set.revision), (5, applied.revision + 1));
+    let with_goals =
+        platevault_model::DuplicateRequest { goals: true, ..duplicate_request(project.id, false) };
+    assert_eq!(catalog.duplicate_project(&with_goals).await.unwrap().balance_band_percent, 5);
+    let without = catalog.duplicate_project(&duplicate_request(project.id, false)).await.unwrap();
+    assert_eq!(without.balance_band_percent, 10, "no Goals, the default band");
+    let refused = catalog.set_project_balance_band(project.id, set.revision, 101).await;
+    assert_eq!(kind(&refused.unwrap_err()), "invalid_input");
+
+    world.catalog.close().await.unwrap();
+    world.catalog = Catalog::open(&world.fx.db).await.unwrap();
+    assert_eq!(world.catalog.project(project.id).await.unwrap().balance_band_percent, 5);
+    assert_eq!(world.catalog.project_balance_band(project.id).await.unwrap(), 5);
 }

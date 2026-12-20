@@ -375,7 +375,8 @@ fn framing_at(anchor: Uuid, ra_deg: f64, dec_deg: f64, ordinal: u32) -> SessionF
         ra_deg,
         dec_deg,
         rotator_deg: Some(10.0),
-        sky_angle_deg: None,
+        // A measured sky angle: without one coverage is unknown and never joins.
+        sky_angle_deg: Some(10.0),
         field: Some(FieldOfView { width_deg: 3.0, height_deg: 2.0 }),
         label: None,
         split_limits: SplitLimits::default(),
@@ -455,9 +456,14 @@ fn galaxy(designation: &str, aliases: &[&str], ra_deg: f64, dec_deg: f64) -> Tar
 /// pointed at (`ra_deg`, 44.31) with the same filter, exposure and gain as
 /// every other: only the pointing tells two of them apart.
 fn intake_light(path: &Path, minute: u32, ra_deg: f64) {
+    intake_light_at(path, minute, ra_deg, None);
+}
+
+/// [`intake_light`], with the sky angle `OBJCTROT` records when given.
+fn intake_light_at(path: &Path, minute: u32, ra_deg: f64, sky_angle_deg: Option<f64>) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let (hour, minute) = (19 + minute / 60, minute % 60);
-    let cards = [
+    let mut cards = vec![
         ("IMAGETYP", "'LIGHT'".to_owned()),
         ("FILTER", "'Ha'".to_owned()),
         ("EXPTIME", "300".to_owned()),
@@ -474,6 +480,9 @@ fn intake_light(path: &Path, minute: u32, ra_deg: f64) {
         ("DEC", "44.310000000".to_owned()),
         ("ROTATANG", "12.400".to_owned()),
     ];
+    if let Some(angle) = sky_angle_deg {
+        cards.push(("OBJCTROT", format!("{angle:.3}")));
+    }
     let cards: Vec<(&str, &str)> =
         cards.iter().map(|(key, value)| (*key, value.as_str())).collect();
     support::fits(path, &cards).unwrap();
@@ -580,6 +589,230 @@ async fn intake_split_sessions_join_their_framing_groups_whole() {
         moved.captures
     );
     assert_eq!(moved.groups.len(), 1, "the emptied framing group went");
+}
+
+/// PR #2440 r3 finding 3 (PRJ-FR-31, PLAN-EQ-FR-05): intake knows no rig, so
+/// two lights 0.86′ apart, inside the 5′ and 5° limits, form one session.
+/// Confirming a rig whose 0.52′ field they do not share splits them without
+/// a rescan; a rig whose field covers both, or whose field is unknown, keeps
+/// them together.
+#[tokio::test]
+async fn confirming_a_rig_splits_frames_its_field_does_not_cover() {
+    for (name, focal_mm, sensor_px, split) in [
+        ("narrow", Some(5000.0), Some(200), true),
+        ("wide", Some(250.0), Some(6248), false),
+        ("unknown field", Some(5000.0), None, false),
+    ] {
+        let world = open_world().await;
+        let root = world.temp.path().join("Captures-rig");
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        let location = world
+            .library
+            .register_location(
+                NativePath::from_path(&root),
+                "Captures-rig".into(),
+                LocationRole::Captures,
+            )
+            .await
+            .unwrap();
+        let (first, second) = ("2026-10-12/Ha_001.fits", "2026-10-12/Ha_002.fits");
+        intake_light_at(&root.join(first), 0, 314.68, Some(12.4));
+        intake_light_at(&root.join(second), 5, 314.70, Some(12.4));
+        let scanned = scan_support::scan_to_end(&world.library, location.id).await;
+        assert_eq!(scanned.state, ScanState::Completed, "{scanned:#?}");
+        let session_of = |path: &'static str| world.session_of(&location, path);
+        let intake = session_of(first).await;
+        assert_eq!(intake.id, session_of(second).await.id, "{name}: intake joins them");
+
+        let rig = world
+            .catalog()
+            .save_equipment(
+                &Equipment {
+                    id: Uuid::new_v4(),
+                    name: format!("Rig {name}"),
+                    camera: None,
+                    telescope: None,
+                    focal_length_mm: focal_mm,
+                    pixel_size_um: Some(3.76),
+                    sensor_width_px: sensor_px,
+                    sensor_height_px: sensor_px,
+                    color_kind: None,
+                    decision_revision: 0,
+                    state: AssociationState::Confirmed,
+                    provenance: Provenance::User,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let expected = ExpectedSession {
+            session_id: intake.id,
+            grouping_revision: intake.grouping_revision,
+            decision_revision: intake.decision_revision,
+        };
+        world.library.confirm_equipment(&[expected], rig.id).await.unwrap();
+
+        let (after_first, after_second) = (session_of(first).await, session_of(second).await);
+        assert_eq!(after_first.id != after_second.id, split, "{name}");
+        if split {
+            assert_eq!(after_first.asset_ids.len(), 1, "{name}: {after_first:#?}");
+            assert_eq!(after_second.asset_ids.len(), 1, "{name}: {after_second:#?}");
+            for session in [&after_first, &after_second] {
+                let detail = world.catalog().session(session.id).await.unwrap();
+                let equipment = detail
+                    .associations
+                    .iter()
+                    .find(|association| association.kind == AssociationKind::Equipment)
+                    .expect("the successor keeps the confirmed rig");
+                assert_eq!(equipment.subject_id, Some(rig.id), "{name}");
+                assert_eq!(equipment.state, AssociationState::Confirmed, "{name}");
+            }
+        } else {
+            assert_eq!(after_first.id, intake.id, "{name}: the session stands");
+        }
+    }
+}
+
+/// PR #2440 r4 finding 2: once the narrow rig has split the two lights, a
+/// third at RA 314.74°, 1.72′ from the second and outside both fields, is
+/// scanned in: it joins neither confirmed session.
+#[tokio::test]
+async fn r4_probe_2_a_later_scan_keeps_a_disjoint_frame_out_of_a_rig_session() {
+    let world = open_world().await;
+    let root = world.temp.path().join("Captures-rig");
+    fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
+    let location = world
+        .library
+        .register_location(
+            NativePath::from_path(&root),
+            "Captures-rig".into(),
+            LocationRole::Captures,
+        )
+        .await
+        .unwrap();
+    let (first, second, third) =
+        ("2026-10-12/Ha_001.fits", "2026-10-12/Ha_002.fits", "2026-10-12/Ha_003.fits");
+    intake_light_at(&root.join(first), 0, 314.68, Some(12.4));
+    intake_light_at(&root.join(second), 5, 314.70, Some(12.4));
+    let scanned = scan_support::scan_to_end(&world.library, location.id).await;
+    assert_eq!(scanned.state, ScanState::Completed, "{scanned:#?}");
+    let session_of = |path: &'static str| world.session_of(&location, path);
+    let intake = session_of(first).await;
+    let rig = world
+        .catalog()
+        .save_equipment(
+            &Equipment {
+                id: Uuid::new_v4(),
+                name: "Rig narrow".into(),
+                camera: None,
+                telescope: None,
+                focal_length_mm: Some(5000.0),
+                pixel_size_um: Some(3.76),
+                sensor_width_px: Some(200),
+                sensor_height_px: Some(200),
+                color_kind: None,
+                decision_revision: 0,
+                state: AssociationState::Confirmed,
+                provenance: Provenance::User,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let expected = ExpectedSession {
+        session_id: intake.id,
+        grouping_revision: intake.grouping_revision,
+        decision_revision: intake.decision_revision,
+    };
+    world.library.confirm_equipment(&[expected], rig.id).await.unwrap();
+    assert_ne!(session_of(first).await.id, session_of(second).await.id, "the rig splits them");
+
+    intake_light_at(&root.join(third), 10, 314.74, Some(12.4));
+    let scanned = scan_support::scan_to_end(&world.library, location.id).await;
+    assert_eq!(scanned.state, ScanState::Completed, "{scanned:#?}");
+    let (second_session, third_session) = (session_of(second).await, session_of(third).await);
+    assert_ne!(second_session.id, third_session.id, "{second_session:#?} {third_session:#?}");
+    assert_eq!(second_session.asset_ids.len(), 1, "{second_session:#?}");
+    assert_eq!(third_session.asset_ids.len(), 1, "{third_session:#?}");
+
+    // Every member rewritten (new bytes, same pointing), with two new frames
+    // in the same scan: no session stands, the old frames keep their rig's
+    // field, and the new ones take it from them, so every split holds.
+    intake_light_at(&root.join(first), 1, 314.68, Some(12.4));
+    intake_light_at(&root.join(second), 6, 314.70, Some(12.4));
+    intake_light_at(&root.join(third), 11, 314.74, Some(12.4));
+    let (fourth, fifth) = ("2026-10-12/Ha_004.fits", "2026-10-12/Ha_005.fits");
+    intake_light_at(&root.join(fourth), 15, 314.76, Some(12.4));
+    intake_light_at(&root.join(fifth), 20, 314.78, Some(12.4));
+    let scanned = scan_support::scan_to_end(&world.library, location.id).await;
+    assert_eq!(scanned.state, ScanState::Completed, "{scanned:#?}");
+    for path in [first, second, third, fourth, fifth] {
+        let session = session_of(path).await;
+        assert_eq!(session.asset_ids.len(), 1, "{path} after a full rescan: {session:#?}");
+    }
+}
+
+/// A scan of one location groups a frame against a confirmed rig session of
+/// the same capture key at another location on that rig's field: a pair the
+/// rig rejects stays apart.
+#[tokio::test]
+async fn a_scan_keeps_a_rejected_frame_out_of_a_rig_session_at_another_location() {
+    let world = open_world().await;
+    let mut locations = Vec::new();
+    for name in ["Captures-m", "Captures-l"] {
+        let root = world.temp.path().join(name);
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        let location = world
+            .library
+            .register_location(NativePath::from_path(&root), name.into(), LocationRole::Captures)
+            .await
+            .unwrap();
+        locations.push((root, location));
+    }
+    let (path, other) = ("2026-10-12/Ha_001.fits", "2026-10-12/Ha_002.fits");
+    intake_light_at(&locations[0].0.join(path), 0, 314.68, Some(12.4));
+    let scanned = scan_support::scan_to_end(&world.library, locations[0].1.id).await;
+    assert_eq!(scanned.state, ScanState::Completed, "{scanned:#?}");
+    let first = world.session_of(&locations[0].1, path).await;
+    let rig = world
+        .catalog()
+        .save_equipment(
+            &Equipment {
+                id: Uuid::new_v4(),
+                name: "Rig narrow".into(),
+                camera: None,
+                telescope: None,
+                focal_length_mm: Some(5000.0),
+                pixel_size_um: Some(3.76),
+                sensor_width_px: Some(200),
+                sensor_height_px: Some(200),
+                color_kind: None,
+                decision_revision: 0,
+                state: AssociationState::Confirmed,
+                provenance: Provenance::User,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let expected = ExpectedSession {
+        session_id: first.id,
+        grouping_revision: first.grouping_revision,
+        decision_revision: first.decision_revision,
+    };
+    world.library.confirm_equipment(&[expected], rig.id).await.unwrap();
+
+    intake_light_at(&locations[1].0.join(other), 5, 314.70, Some(12.4));
+    let scanned = scan_support::scan_to_end(&world.library, locations[1].1.id).await;
+    assert_eq!(scanned.state, ScanState::Completed, "{scanned:#?}");
+    let (a, b) = (
+        world.session_of(&locations[0].1, path).await,
+        world.session_of(&locations[1].1, other).await,
+    );
+    assert_ne!(a.id, b.id, "{a:#?} {b:#?}");
 }
 
 // ── PRJ-AC-12 ────────────────────────────────────────────────────────────────

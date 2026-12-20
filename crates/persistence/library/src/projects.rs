@@ -12,15 +12,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use platevault_model::{
-    builtin_goal_templates, validate_goals, validate_project_name, validate_rigs,
-    validate_subjects, ApplicableQuality, Asset, AssetReference, Availability, CaptureInclusion,
-    CaptureMetadata, ColorKind, DeadlineRule, DuplicateRequest, EntrySource, ExclusionBasis,
-    GoalIdentity, GoalInput, GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput,
-    HoldingProject, InclusionBasis, LibraryError, MeasurementMethod, MeasurementOutcome,
-    MeasurementRecord, MetricId, MetricState, MetricValue, Microseconds, Project, ProjectCandidate,
-    ProjectDesired, ProjectGoal, ProjectInput, ProjectQuery, ProjectSubject, ProjectSuggestion,
-    ProjectSummary, ProjectViewSettings, QualityCriterion, RecordValidity, ReferenceEntry,
-    ReferenceKind, Revision, SubjectDeadline, SubjectInput, Units,
+    builtin_goal_templates, validate_balance_band, validate_goals, validate_project_name,
+    validate_rigs, validate_subjects, ApplicableQuality, Asset, AssetReference, Availability,
+    CaptureInclusion, CaptureMetadata, ColorKind, DeadlineRule, DuplicateRequest, EntrySource,
+    ExclusionBasis, GoalIdentity, GoalInput, GoalProgress, GoalSpec, GoalTally, GoalTemplate,
+    GoalTemplateInput, HoldingProject, InclusionBasis, LibraryError, MeasurementMethod,
+    MeasurementOutcome, MeasurementRecord, MetricId, MetricState, MetricValue, Microseconds,
+    Project, ProjectCandidate, ProjectDesired, ProjectGoal, ProjectInput, ProjectQuery,
+    ProjectSubject, ProjectSuggestion, ProjectSummary, ProjectViewSettings, QualityCriterion,
+    RecordValidity, ReferenceEntry, ReferenceKind, Revision, SubjectDeadline, SubjectInput, Units,
+    DEFAULT_BALANCE_BAND_PERCENT,
 };
 
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -46,8 +47,23 @@ impl Catalog {
     /// Target, unknown equipment, or a goal naming a Target or panel the input
     /// does not list.
     pub async fn create_project(&self, input: &ProjectInput) -> Result<Project> {
+        self.create_project_from_template(input, None).await
+    }
+
+    /// [`Self::create_project`] recording the goal template the goals were
+    /// copied from: the Project keeps the template's id and goals as they are
+    /// now, and a subject added later with no goals of its own gets them
+    /// (PRJ-FR-02, PRJ-AC-50). `None` records no template.
+    ///
+    /// # Errors
+    /// As [`Self::create_project`]; `NotFound` for an unknown template.
+    pub async fn create_project_from_template(
+        &self,
+        input: &ProjectInput,
+        template_id: Option<Uuid>,
+    ) -> Result<Project> {
         let project = write_txn!(self, |conn| {
-            let id = insert_project(conn, input).await?;
+            let id = insert_project_from_template(conn, input, template_id).await?;
             load_project(conn, id).await?
         });
         Ok(project)
@@ -180,10 +196,49 @@ impl Catalog {
         Ok(project)
     }
 
+    /// Set the Project's panel balance band, percent (PRJ-FR-24).
+    ///
+    /// # Errors
+    /// `Conflict` for a stale revision; `NotFound` for an unknown Project;
+    /// `InvalidInput` for a band over 100.
+    pub async fn set_project_balance_band(
+        &self,
+        id: Uuid,
+        expected: Revision,
+        percent: u8,
+    ) -> Result<Project> {
+        validate_balance_band(percent)?;
+        let project = write_txn!(self, |conn| {
+            let next = next_project_revision(conn, id, expected).await?;
+            sqlx::query("UPDATE projects SET balance_band_percent = ?2 WHERE id = ?1")
+                .bind(id.to_string())
+                .bind(i64::from(percent))
+                .execute(&mut *conn)
+                .await?;
+            commit_revision(conn, id, next).await?;
+            load_project(conn, id).await?
+        });
+        Ok(project)
+    }
+
+    /// The Project's panel balance band, percent.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown Project.
+    pub async fn project_balance_band(&self, id: Uuid) -> Result<u8> {
+        let mut conn = self.reader().await?;
+        let row = sqlx::query("SELECT balance_band_percent FROM projects WHERE id = ?1")
+            .bind(id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or_else(|| LibraryError::NotFound(format!("project {id}")))?;
+        band_from_row(&row)
+    }
+
     /// Copy a built-in or user template's values into the goals of one
     /// subject: of the mosaic panel group `group_id`, or the subject's own
     /// goals when `None`. A copied value replaces the same goal's value and
-    /// adds the others; the Project keeps no link to the template. Templates
+    /// adds the others; it does not change the template the Project was created from. Templates
     /// are never filtered by rig. A template's deadline rule sets the
     /// subject's deadline (PRJ-FR-23): its "Finish by" night, or for a season
     /// rule `season`, the Target's season window the caller read; `None` there
@@ -221,6 +276,11 @@ impl Catalog {
                 }
                 Some(DeadlineRule::Season) => write_deadline(conn, subject, season).await?,
             }
+            sqlx::query("UPDATE projects SET balance_band_percent = ?2 WHERE id = ?1")
+                .bind(id.to_string())
+                .bind(i64::from(template.balance_band_percent))
+                .execute(&mut *conn)
+                .await?;
             let mut goals = goal_inputs(conn, id).await?;
             for goal in &template.goals {
                 let item = GoalInput { target_id, group_id, goal: goal.normalized() };
@@ -376,7 +436,8 @@ impl Catalog {
     pub async fn goal_templates(&self) -> Result<Vec<GoalTemplate>> {
         let mut conn = self.reader().await?;
         let rows = sqlx::query(
-            "SELECT id, name, goals, revision, deadline FROM goal_templates ORDER BY name, id",
+            "SELECT id, name, goals, revision, deadline, balance_band_percent \
+             FROM goal_templates ORDER BY name, id",
         )
         .fetch_all(&mut *conn)
         .await?;
@@ -399,6 +460,8 @@ impl Catalog {
         expected: Option<Revision>,
     ) -> Result<GoalTemplate> {
         input.validate()?;
+        let band = input.balance_band_percent.unwrap_or(DEFAULT_BALANCE_BAND_PERCENT);
+        validate_balance_band(band)?;
         let id = input.id.unwrap_or_else(Uuid::new_v4);
         require_user_template(id)?;
         let goals: Vec<GoalSpec> = input.goals.iter().map(GoalSpec::normalized).collect();
@@ -417,10 +480,12 @@ impl Catalog {
                     (Some(_), current) => next_revision(id, current, expected, "goal template")?,
                 };
                 sqlx::query(
-                    "INSERT INTO goal_templates (id, name, goals, revision, updated_at, deadline) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (id) DO UPDATE SET \
+                    "INSERT INTO goal_templates (id, name, goals, revision, updated_at, deadline, \
+                 balance_band_percent) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                 ON CONFLICT (id) DO UPDATE SET \
                  name = excluded.name, goals = excluded.goals, revision = excluded.revision, \
-                 updated_at = excluded.updated_at, deadline = excluded.deadline",
+                 updated_at = excluded.updated_at, deadline = excluded.deadline, \
+                 balance_band_percent = excluded.balance_band_percent",
                 )
                 .bind(id.to_string())
                 .bind(input.name.trim())
@@ -428,6 +493,7 @@ impl Catalog {
                 .bind(db_revision(next)?)
                 .bind(now()?)
                 .bind(input.deadline.as_ref().map(to_json).transpose()?)
+                .bind(i64::from(band))
                 .execute(&mut *conn)
                 .await?;
                 load_template(conn, id).await?
@@ -493,6 +559,19 @@ fn not_a_subject(project: Uuid, target: Uuid) -> LibraryError {
 /// # Errors
 /// As [`Catalog::create_project`].
 pub async fn insert_project(conn: &mut SqliteConnection, input: &ProjectInput) -> Result<Uuid> {
+    insert_project_from_template(conn, input, None).await
+}
+
+/// [`insert_project`] recording `template_id`'s goals on the Project, after its
+/// subjects and goals are written so that creating applies none of them.
+///
+/// # Errors
+/// As [`insert_project`]; `NotFound` for an unknown template.
+pub async fn insert_project_from_template(
+    conn: &mut SqliteConnection,
+    input: &ProjectInput,
+    template_id: Option<Uuid>,
+) -> Result<Uuid> {
     input.validate()?;
     let id = Uuid::new_v4();
     let at = now()?;
@@ -512,6 +591,19 @@ pub async fn insert_project(conn: &mut SqliteConnection, input: &ProjectInput) -
     write_subjects(conn, id, &input.subjects).await?;
     write_rigs(conn, id, &input.rig_ids).await?;
     write_goals(conn, id, &input.goals).await?;
+    if let Some(template_id) = template_id {
+        let template = load_template(conn, template_id).await?;
+        sqlx::query(
+            "UPDATE projects SET goal_template_id = ?2, goal_template_goals = ?3, \
+             balance_band_percent = ?4 WHERE id = ?1",
+        )
+        .bind(id.to_string())
+        .bind(template_id.to_string())
+        .bind(to_json(&template.goals)?)
+        .bind(i64::from(template.balance_band_percent))
+        .execute(&mut *conn)
+        .await?;
+    }
     Ok(id)
 }
 
@@ -598,6 +690,43 @@ async fn write_subjects(
     Ok(())
 }
 
+/// Give `target`'s subject, just added to `project`, the goals
+/// of the template the Project was created from, when it has no goals after
+/// its hidden ones came back (PRJ-AC-50), from either way a subject is added. A Project made with no template, or
+/// a subject that has goals, gets none.
+async fn give_template_goals(
+    conn: &mut SqliteConnection,
+    project: Uuid,
+    target: Uuid,
+) -> Result<()> {
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT goal_template_goals FROM projects WHERE id = ?1")
+            .bind(project.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+    let Some(stored) = stored else { return Ok(()) };
+    let has_goals: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM project_goals g JOIN project_subjects s ON s.id = g.subject_id \
+         WHERE s.project_id = ?1 AND s.target_id = ?2)",
+    )
+    .bind(project.to_string())
+    .bind(target.to_string())
+    .fetch_one(&mut *conn)
+    .await?;
+    if has_goals {
+        return Ok(());
+    }
+    let template_goals: Vec<GoalSpec> = from_json(&stored)?;
+    let mut goals = goal_inputs(conn, project).await?;
+    goals.extend(template_goals.iter().map(|goal| GoalInput {
+        target_id: target,
+        group_id: None,
+        goal: goal.normalized(),
+    }));
+    validate_goals(&goals)?;
+    write_goals(conn, project, &goals).await
+}
+
 /// Move the goals of `subject`, the subject of `target`, into the Project's
 /// hidden goals with their ids (D-W128): no read counts or shows them.
 async fn hide_goals(conn: &mut SqliteConnection, subject: Uuid, target: Uuid) -> Result<()> {
@@ -653,7 +782,7 @@ pub async fn restore_hidden_goals(
         .bind(target.to_string())
         .execute(&mut *conn)
         .await?;
-    Ok(())
+    give_template_goals(conn, project, target).await
 }
 
 /// Replace the rig list in order. A group on a removed rig stays with its
@@ -793,12 +922,14 @@ async fn load_template(conn: &mut SqliteConnection, id: Uuid) -> Result<GoalTemp
     if let Some(builtin) = builtin_goal_templates().into_iter().find(|template| template.id == id) {
         return Ok(builtin);
     }
-    let row =
-        sqlx::query("SELECT id, name, goals, revision, deadline FROM goal_templates WHERE id = ?1")
-            .bind(id.to_string())
-            .fetch_optional(&mut *conn)
-            .await?
-            .ok_or_else(|| LibraryError::NotFound(format!("goal template {id}")))?;
+    let row = sqlx::query(
+        "SELECT id, name, goals, revision, deadline, balance_band_percent \
+         FROM goal_templates WHERE id = ?1",
+    )
+    .bind(id.to_string())
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| LibraryError::NotFound(format!("goal template {id}")))?;
     template_from_row(&row)
 }
 
@@ -810,7 +941,14 @@ fn template_from_row(row: &SqliteRow) -> Result<GoalTemplate> {
         revision: revision(row.try_get("revision")?)?,
         goals: from_json(&row.try_get::<String, _>("goals")?)?,
         deadline: optional_json(row)?,
+        balance_band_percent: band_from_row(row)?,
     })
+}
+
+/// The row's `balance_band_percent`.
+fn band_from_row(row: &SqliteRow) -> Result<u8> {
+    u8::try_from(row.try_get::<i64, _>("balance_band_percent")?)
+        .map_err(|_| LibraryError::PersistenceFailure("balance band out of range".into()))
 }
 
 /// The row's `deadline` JSON, absent when NULL.
@@ -841,18 +979,6 @@ async fn copy_subjects(conn: &mut SqliteConnection, project: Uuid, source: &Proj
         if let Some(&copy) = copies.get(&subject.target_id) {
             write_deadline(conn, copy, subject.deadline).await?;
         }
-    }
-    Ok(())
-}
-
-/// Version 36 to 37: add the subject deadline and the goal template's
-/// deadline rule (PRJ-FR-23), both unset.
-pub async fn upgrade_from_36(conn: &mut SqliteConnection) -> Result<()> {
-    for statement in [
-        "ALTER TABLE project_subjects ADD COLUMN deadline TEXT",
-        "ALTER TABLE goal_templates ADD COLUMN deadline TEXT",
-    ] {
-        sqlx::query(statement).execute(&mut *conn).await?;
     }
     Ok(())
 }
@@ -974,8 +1100,8 @@ pub async fn project_ids_in(
 
 pub async fn load_project(conn: &mut SqliteConnection, id: Uuid) -> Result<Project> {
     let row = sqlx::query(
-        "SELECT name, notes, lifecycle, closed_at, revision, created_at, updated_at FROM projects \
-         WHERE id = ?1",
+        "SELECT name, notes, lifecycle, closed_at, revision, created_at, updated_at, \
+         goal_template_id, balance_band_percent FROM projects WHERE id = ?1",
     )
     .bind(id.to_string())
     .fetch_optional(&mut *conn)
@@ -999,7 +1125,12 @@ pub async fn load_project(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
         subjects: load_subjects(conn, id).await?,
         rig_ids: rig_ids.iter().map(|rig| parse_uuid(rig)).collect::<Result<_>>()?,
         goals: goal_rows(conn, id).await?.into_iter().map(|row| row.goal).collect(),
+        goal_template_id: row
+            .try_get::<Option<String>, _>("goal_template_id")?
+            .map(|template| parse_uuid(&template))
+            .transpose()?,
         plan_criteria: crate::plan_criteria::read_project_for_display(conn, id).await?.effective,
+        balance_band_percent: band_from_row(&row)?,
     })
 }
 
@@ -1501,6 +1632,7 @@ fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgress {
         met: false,
         quality_bars,
         unknown_for_bar: 0,
+        below_bar: GoalTally::default(),
     };
     let channel = goal.goal.channel();
     for frame in frames {
@@ -1526,12 +1658,29 @@ fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgress {
         }
         match admits(&progress.quality_bars, frame) {
             Some(true) => progress.in_project.count(frame.light, frame.exposure),
-            Some(false) => {}
+            Some(false) => {
+                if over_fwhm_bar(&progress.quality_bars, frame) {
+                    progress.below_bar.count(frame.light, frame.exposure);
+                }
+            }
             None => progress.unknown_for_bar += 1,
         }
     }
     progress.met = goal.goal.met_by(&progress.in_project);
     progress
+}
+
+/// Whether a FWHM bar refuses `frame` on a measured value while every Usable
+/// bar admits it, so a frame that is Unusable anyway is not "below bar".
+fn over_fwhm_bar(bars: &[QualityCriterion], frame: &Frame) -> bool {
+    let usable = bars.iter().all(|bar| {
+        *bar != QualityCriterion::UsableOnly || frame.quality == ApplicableQuality::Usable
+    });
+    usable
+        && bars.iter().any(|bar| {
+            matches!(bar, QualityCriterion::MaxFwhmMedian { max_arcsec }
+                if frame.fwhm_arcsec.is_some_and(|value| value > *max_arcsec))
+        })
 }
 
 /// Whether every bar admits `frame`; `None` when none refuses it and one cannot
@@ -1612,6 +1761,7 @@ impl Catalog {
                 }
                 write_goals(conn, id, &goals).await?;
             }
+            copy_goal_template(conn, id, request.project_id).await?;
             load_project(conn, id).await?
         });
         Ok(project)
@@ -1629,14 +1779,36 @@ async fn insert_duplicate_row(
     let at = now()?;
     let (defaults, _) = crate::workflow_settings::read_workflow_settings(conn).await?;
     sqlx::query(
-        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at, view_mode) \
-         VALUES (?1, ?2, ?3, 1, ?4, ?4, ?5)",
+        "INSERT INTO projects \
+         (id, name, notes, revision, created_at, updated_at, view_mode, balance_band_percent) \
+         VALUES (?1, ?2, ?3, 1, ?4, ?4, ?5, ?6)",
     )
     .bind(id.to_string())
     .bind(request.name.trim())
     .bind(if request.notes { notes(source.notes.as_deref()) } else { None })
     .bind(&at)
     .bind(to_text(&defaults.view_mode)?)
+    // The band belongs to the goals: kept with "Goals", else the default.
+    .bind(i64::from(if request.goals {
+        source.balance_band_percent
+    } else {
+        DEFAULT_BALANCE_BAND_PERCENT
+    }))
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// The copy keeps the template its goals came from. Called after the copy's
+/// subjects and goals are written, so re-adding them never hands out the
+/// template goals (a duplicate without "Goals" stays goal-free).
+async fn copy_goal_template(conn: &mut SqliteConnection, id: Uuid, source: Uuid) -> Result<()> {
+    sqlx::query(
+        "UPDATE projects SET (goal_template_id, goal_template_goals) = \
+         (SELECT goal_template_id, goal_template_goals FROM projects WHERE id = ?2) WHERE id = ?1",
+    )
+    .bind(id.to_string())
+    .bind(source.to_string())
     .execute(&mut *conn)
     .await?;
     Ok(())

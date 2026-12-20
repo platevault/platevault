@@ -23,7 +23,7 @@ use platevault_pixels::{Container, PixelError};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::grouping::Intake;
+use crate::grouping::OnRigs;
 use crate::library::{blocking, ConfirmedCorrection, Library};
 use crate::{Asset, Availability, CorrectionInput, ExpectedAsset, ImageTypeEvidence, LibraryError};
 
@@ -620,6 +620,7 @@ pub async fn apply_for_session(
     }
     library.refuse_undeliverable(expected, &corrections, None).await?;
     let margins = library.framing_margins().await?;
+    let fields = library.rig_fields().await?;
     let outcome = library
         .catalog()
         .apply_suggested_corrections(
@@ -627,7 +628,7 @@ pub async fn apply_for_session(
             expected,
             &corrections,
             &confidence,
-            Intake(&margins),
+            OnRigs { margins: &margins, fields: &fields, memo: None },
         )
         .await?;
     let association_refresh = match library.refresh_sessions(&outcome).await {

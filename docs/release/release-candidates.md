@@ -19,7 +19,7 @@ Release-please still owns versions and the changelog. It keeps an open release P
 2. The workflow reads X.Y.Z from the release PR's branch (`release-please--branches--main`), picks the next N and creates the tag with the release app's token.
 3. The tag push starts **Release candidate** (`release-candidate.yml`) at the tagged commit. It:
    - posts a pending `release/rc` commit status on the commit;
-   - runs the release suites: the full journey matrix on Ubuntu (4 shards) and Windows (3 shards), the window runtime checks on Windows at 1920x1080 and on Linux X11, the macOS journeys, Rust coverage, and the Windows and macOS Layer-1 suites with the release-script tests (`platform-tests.yml`; `ci.yml` runs Linux only, so a candidate is the first run on those platforms);
+   - runs the release suites: the full journey matrix on Ubuntu (4 shards) and Windows (3 shards), the window runtime checks on Windows at 1920x1080 and on Linux X11, the macOS journeys, Rust coverage, the Windows and macOS Layer-1 suites with the release-script tests (`platform-tests.yml`; `ci.yml` runs Linux only, so a candidate is the first run on those platforms), and the heavy tier (`heavy.yml`: mock-mode Playwright, the perf baseline, the MCP bridge tests and the release `desktop_shell` check), which the merge queue does not run;
    - creates a GitHub prerelease for the tag and builds the installers on it with `build-installers.yml`, the same workflow a release uses, stamped with the candidate's version X.Y.Z-rc.N (see [Candidate versions](#candidate-versions));
    - uploads the release's updater bundles and signatures; after every release suite and installer build succeeds, a separate job verifies their trusted-comment versions against X.Y.Z-rc.N before publishing the entry in the newest stable release's `latest.json`;
    - posts `release/rc` as success only when every suite and the installer build passed, and as failure otherwise.
@@ -76,8 +76,11 @@ Each run looks for a merged release PR still labelled `autorelease: pending`, an
 
 |Suite|PRs and merge queue|Push to main|Release candidate|Manual dispatch|
 |---|---|---|---|---|
-|L1+L2 tests (ci.yml), mock-mode Playwright, cargo-deny, perf baseline|yes|yes|no (already ran on main)|no|
-|Real-UI smoke subset (3 journeys, Ubuntu)|yes, required|builds only, to keep caches warm|no|no|
+|L1+L2 tests (ci.yml)|yes (Rust and vitest tests in the queue only)|yes|no (already ran on main)|no|
+|Heavy tier (`heavy.yml`): mock-mode Playwright, perf baseline, MCP bridge tests, release `desktop_shell` check|only on a PR with the `ci:heavy` label|no|yes, required by the verdict|`nightly.yml`, nightly when main moved, and on any dispatch|
+|Supply-chain audit (ci.yml `supply-chain-audit`: cargo-deny, dependency review, osv-scanner and zizmor)|yes, required as `Supply chain (cargo-deny)`|no|no|`nightly.yml` runs the full audit nightly|
+|CodeQL|no|no|no|`nightly.yml`, nightly|
+|Real-UI smoke subset (3 journeys, Ubuntu)|only on a PR with the `ci:heavy` label; the required gate passes without it|builds only, to keep caches warm|no (the full matrix covers it)|`nightly.yml`, or `e2e.yml` with `suite: smoke`|
 |Full journey matrix, Ubuntu + Windows|no|no|yes|`e2e.yml`, `suite: release`|
 |Window runtime checks, Windows + Linux X11|no|no|yes|`suite: release` or `window-runtime`|
 |macOS journeys|no|no|yes, not blocking|`suite: release` or `macos`|

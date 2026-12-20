@@ -1,4 +1,5 @@
 name: Release Gate
+# Stays local: the inline Release Gate scope (kept by the #2432 trims) behind the required Release Gate context.
 
 # Single-verdict release verification gate.
 #

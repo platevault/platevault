@@ -848,11 +848,16 @@ async fn fwhm_bar_in_arcseconds_converts_through_each_frames_pixel_scale() {
         "no FOCALLEN, a failed and an unmeasured frame read unknown"
     );
     assert_eq!(row.captured, frames(8), "every held frame is captured, whatever the bar");
+    assert_eq!(
+        row.below_bar.frames, 2,
+        "the 2.6″ frames are below bar; unmeasured ones are unknown, not below"
+    );
 
     // Another method version's record is not valid evidence.
     let other = MeasurementMethod::new("platevault.stars", 2);
     let stale = world.catalog.project_progress_basis(project.id, &other).await.unwrap();
     assert_eq!((goal(&stale, "Ha").in_project.frames, goal(&stale, "Ha").unknown_for_bar), (0, 8));
+    assert_eq!(goal(&stale, "Ha").below_bar.frames, 0);
     world.catalog.close().await.unwrap();
 }
 

@@ -1,0 +1,88 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# Nightly and on demand: the heavy tier, the full supply-chain audit and
+# CodeQL. CodeQL runs here because the shared codeql.yml refuses other events.
+# The supply-chain SARIF goes to code scanning. No ruleset waits for this
+# workflow; its failures show on the nightly run.
+#
+# The heavy tier (heavy.yml: mock-mode Playwright, the perf baseline, the MCP
+# bridge tests, the release desktop_shell check and the Real-UI smoke subset)
+# runs on the schedule when main has a commit since the last green scheduled
+# run (`since`), and on every dispatch. Dispatch this workflow on a branch to
+# run the heavy tier there. The audits run every night, because a new
+# advisory needs no commit. When the heavy tier fails, the step summary of
+# `since` lists the commits since the last green nightly: find the culprit in
+# that range, then fix or revert it.
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # off the hour, UTC
+  workflow_dispatch:
+
+permissions: {}
+
+# Scheduled runs queue behind each other. Each dispatch gets its own group, so
+# a later dispatch never replaces a pending one.
+concurrency:
+  group: ${{ github.event_name == 'schedule' && 'nightly' || format('nightly-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  since:
+    name: Commits since the last green nightly
+    permissions:
+      contents: read
+      actions: read
+    uses: srobroek/ci-workflows/.github/workflows/nightly-since.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+
+  # Routing is best-effort: heavy.yml takes a `runs-on` input, and this call
+  # passes none, so its jobs run on ubuntu-latest. An empty `changed` (the
+  # check itself failed) runs the tier.
+  heavy:
+    needs: since
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.since.outputs.changed != 'false') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/heavy.yml
+
+  # Full audit of every lockfile, so a new advisory against an unchanged
+  # lockfile shows up. Same report-only list as ci.yml `supply-chain-audit`:
+  # cargo-deny fails the run, osv-scanner and zizmor report to code scanning.
+  supply-chain:
+    name: Supply chain (full)
+    permissions:
+      contents: read
+    uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+    with:
+      mode: full
+      report-only: osv-scanner zizmor
+      sarif: true
+      cache: true
+
+  # CodeQL advanced setup, one leg per language, build mode none. The
+  # categories (/language:<lang>) match the former codeql.yml, so existing
+  # code-scanning alerts carry over.
+  codeql:
+    name: CodeQL
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    uses: srobroek/ci-workflows/.github/workflows/codeql.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+    with:
+      languages: '["actions", "javascript-typescript", "python", "rust"]'
+      cache: true
+
+  sarif-upload:
+    name: Upload supply-chain SARIF
+    needs: supply-chain
+    if: ${{ !cancelled() && needs.supply-chain.outputs.sarif == 'true' }}
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    uses: srobroek/ci-workflows/.github/workflows/sarif-upload.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+    with:
+      artifact-name: sarif-supply-chain
+      category-prefix: supply-chain

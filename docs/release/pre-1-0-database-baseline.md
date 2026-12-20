@@ -16,12 +16,11 @@ Do not ship a release validation result from a database that was upgraded from
 a pre-baseline development file. Run the fresh-database first-run checks after
 the reset.
 
-## Baseline migration contract
+## Baseline contract
 
-The version 1 baseline shipped in the v0.7.0 release candidates and is frozen.
-Later schema changes are additive migrations (`0002` and later). Release
-validation covers the fresh-database path and the upgrade from each earlier
-version, starting with a database a release candidate created.
+Until the first release, version 1 is edited in place and nothing upgrades an
+older database. Freezing version 1 and adding upgrade tests is part of release
+preparation.
 
 See
 [`docs/development/database-baseline-and-migrations.md`](../development/database-baseline-and-migrations.md).

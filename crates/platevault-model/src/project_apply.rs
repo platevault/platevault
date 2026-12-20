@@ -208,7 +208,7 @@ impl ApplyBlocker {
                 format!("the processing location {} is unavailable: {detail}", path.display())
             }
             Self::ProjectFolderOccupied { path } => format!(
-                "{} already holds files PlateVault didn't place; choose another name or location",
+                "{} is a folder this Project's Apply didn't make; choose another name or location",
                 path.display()
             ),
             Self::SymlinksUnavailable => {
@@ -302,6 +302,42 @@ pub struct ForeignFile {
     pub evidence: EntryEvidence,
 }
 
+/// What the folder at the Project's path is to the Project (PREP-FR-06,
+/// PREP-AC-02). Only a folder an Apply of this Project made is its own: an
+/// empty folder, or one holding only Project folder names, is never adopted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ProjectRoot {
+    /// Nothing is there; Apply makes it.
+    New,
+    /// An Apply of this Project made it.
+    Owned,
+    /// Something else is there; Apply asks for another name or location.
+    Unrelated,
+}
+
+/// Whether a Project folder of the layout exists yet (PREP-AC-01).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum LayoutState {
+    /// Apply makes it.
+    New,
+    /// It is there already.
+    Present,
+}
+
+/// One folder of the Project layout, below the Project folder (PREP-FR-06).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct LayoutFolder {
+    /// Relative to the Project folder: `View`, `Processing/Siril`, `Output`.
+    pub path: NativePath,
+    pub state: LayoutState,
+}
+
 /// The Apply sheet's backend part, read-only.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -316,6 +352,14 @@ pub struct ApplyPreview {
     pub basis_digest: String,
     /// `<Processing location>/<Project>/`, once a location is chosen.
     pub project_folder: Option<NativePath>,
+    /// Whether that folder is new, the Project's own or unrelated
+    /// (PREP-FR-06); absent with no folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_root: Option<ProjectRoot>,
+    /// `View/`, `Processing/<Tool>/` and `Output/`, each new or present
+    /// (PREP-AC-01); absent with no folder or no application.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layout: Vec<LayoutFolder>,
     pub mode: ViewMode,
     /// The new View as a folder tree, in path order.
     pub entries: Vec<ViewPlanEntry>,

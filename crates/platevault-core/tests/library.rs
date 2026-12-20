@@ -16,8 +16,6 @@ use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::targets::TargetQuery;
 use platevault_core::*;
 use scan_support::{scan_to_end, ScanWatch, PATIENCE};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
-use sqlx::Connection;
 use uuid::Uuid;
 
 #[tokio::test]
@@ -1834,48 +1832,6 @@ async fn every_target_reader_follows_the_current_association_not_the_stored_row(
     assert!(marks.sessions.contains(&m32.id) && !marks.sessions.contains(&m31.id));
     assert_eq!(candidate_sessions(on_m31.id).await, Vec::<Uuid>::new());
     assert_eq!(candidate_sessions(on_m32.id).await, [session]);
-}
-
-/// D-W124: a version 32 catalog's saved Targets have no stored extent after
-/// the upgrade (`upgrade_from_32`). Admission reads the bundled seed's extent
-/// for them, as the scan does, so a scan's sole match admits.
-#[tokio::test]
-async fn an_upgraded_target_without_a_stored_extent_admits_on_the_seed_extent() {
-    let temp = tempfile::tempdir().unwrap();
-    let db = temp.path().join("library.sqlite");
-    let options = SqliteConnectOptions::new().filename(&db).create_if_missing(true);
-    let mut raw = SqliteConnection::connect_with(&options).await.unwrap();
-    sqlx::raw_sql(include_str!("../../persistence/library/tests/fixtures/catalog_v32.sql"))
-        .execute(&mut raw)
-        .await
-        .unwrap();
-    let root = temp.path().join("captures");
-    std::fs::create_dir(&root).unwrap();
-    support::fits(&root.join("light.fits"), &pointed_fields("10.907", "41.26875", true)).unwrap();
-    let library = Library::open(&db, None).await.unwrap();
-    keep_m31(&library).await;
-    let m31 = seed_target(&library, "M31").await;
-    // What the upgrade leaves on a Target saved before version 33.
-    sqlx::raw_sql(
-        "UPDATE targets SET size_major_arcmin = NULL, size_minor_arcmin = NULL, \
-         size_pa_deg = NULL; \
-         UPDATE catalog_meta SET value = value + 1 WHERE key = 'target_generation'",
-    )
-    .execute(&mut raw)
-    .await
-    .unwrap();
-    raw.close().await.unwrap();
-    let location = library
-        .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
-        .await
-        .unwrap();
-    assert_eq!(scan_to_end(&library, location.id).await.state, ScanState::Completed);
-    let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
-    let session = sessions[0].session.id;
-    let stored = library.catalog().session(session).await.unwrap();
-    assert_eq!(stored_target(&stored), (AssociationState::Suggested, Some(m31.id)), "the scan");
-    let intake = library.catalog().session_admission(session).await.unwrap().intake;
-    assert!(intake.target_confirmed, "admission reads the same seed extent");
 }
 
 /// D-W124: with both M 31 and M 32 holding the lights, the session needs a

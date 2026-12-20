@@ -12,8 +12,9 @@ use uuid::Uuid;
 
 use crate::library::Library;
 use crate::{
-    Band, ColorKind, Equipment, FieldOfView, FilterRecordEdit, FilterRemoval, LibraryError,
-    Revision, Rig, RigFilter, RigFilterValues, RigFilters, RigHiddenFilter,
+    Band, Camera, ColorKind, Equipment, FieldOfView, FilterRecordEdit, FilterRemoval, LibraryError,
+    OpticsSignature, Reducer, Revision, Rig, RigFilter, RigFilterValues, RigFilters,
+    RigHiddenFilter,
 };
 
 /// Bands a rig captures: R, G and B without a filter on an OSC camera, plus
@@ -33,14 +34,42 @@ pub fn rig_bands(color_kind: Option<ColorKind>, filters: &[RigFilter]) -> Vec<Ba
 /// focal length; `None` when any of them is unknown.
 #[must_use]
 pub fn field_of_view(equipment: &Equipment) -> Option<FieldOfView> {
-    let focal_mm = equipment.focal_length_mm?;
-    let pixel_mm = equipment.pixel_size_um? / 1000.0;
+    Some(sensor_field(
+        equipment.focal_length_mm?,
+        equipment.pixel_size_um?,
+        (equipment.sensor_width_px?, equipment.sensor_height_px?),
+    ))
+}
+
+/// Field of view of a rig version's optics (PLAN-EQ-FR-05, PRJ-FR-31): the
+/// camera's sensor size and pixel size at the effective focal length, the
+/// telescope's as the version saved it times the factor of the reducer it
+/// selects. `None` when any of them is unknown, including a reducer the
+/// version names that is not among `reducer`.
+#[must_use]
+pub fn rig_field_of_view(
+    optics: &OpticsSignature,
+    camera: Option<&Camera>,
+    reducer: Option<&Reducer>,
+) -> Option<FieldOfView> {
+    let telescope_mm: f64 = optics.focal_length_mm.as_deref()?.parse().ok()?;
+    let factor = match optics.reducer_id {
+        None => 1.0,
+        Some(id) => reducer.filter(|reducer| reducer.id == id)?.factor,
+    };
+    let camera = camera?;
+    Some(sensor_field(
+        telescope_mm * factor,
+        camera.pixel_size_um?,
+        (camera.sensor_width_px?, camera.sensor_height_px?),
+    ))
+}
+
+fn sensor_field(focal_mm: f64, pixel_um: f64, sensor_px: (u32, u32)) -> FieldOfView {
+    let pitch_mm = pixel_um / 1000.0;
     let angle =
-        |pixels: u32| (f64::from(pixels) * pixel_mm / (2.0 * focal_mm)).atan().to_degrees() * 2.0;
-    Some(FieldOfView {
-        width_deg: angle(equipment.sensor_width_px?),
-        height_deg: angle(equipment.sensor_height_px?),
-    })
+        |pixels: u32| (f64::from(pixels) * pitch_mm / (2.0 * focal_mm)).atan().to_degrees() * 2.0;
+    FieldOfView { width_deg: angle(sensor_px.0), height_deg: angle(sensor_px.1) }
 }
 
 fn rig(equipment: Equipment, filters: RigFilters) -> Rig {

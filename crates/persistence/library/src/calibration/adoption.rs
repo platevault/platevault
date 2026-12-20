@@ -1688,34 +1688,6 @@ pub async fn recover_adoptions(conn: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
-/// Upgrade a version 37 catalog: reviews get `spent_at`, unset, so every
-/// review in flight (open, with no operation, or a running, interrupted or
-/// otherwise failed one) can still be confirmed or resumed. The one
-/// exception is conservative: version 37 recorded a source drift as an
-/// ordinary `identity_conflict` failure with `retry: review`, so an open
-/// review with any failed `identity_conflict` operation is spent, at that
-/// failure's time. An interruption or a registration write failure
-/// (`persistence_failure`) stays retryable. `own_copy_trash_attempts` is
-/// created by the schema that runs after the upgrade.
-///
-/// # Errors
-/// A persistence failure.
-pub async fn upgrade_from_37(conn: &mut SqliteConnection) -> Result<()> {
-    sqlx::query("ALTER TABLE adoption_reviews ADD COLUMN spent_at TEXT")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query(
-        "UPDATE adoption_reviews SET spent_at = (\
-             SELECT max(o.finished_at) FROM adoption_operations o \
-             WHERE o.review_id = adoption_reviews.id AND o.state = 'failed' \
-             AND json_extract(o.error, '$.code') = 'identity_conflict') \
-         WHERE state = 'open'",
-    )
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
-}
-
 /// Whether the review is spent (CAL-AC-09).
 async fn review_spent(conn: &mut SqliteConnection, id: Uuid) -> Result<bool> {
     let spent: Option<Option<String>> =
@@ -2204,7 +2176,8 @@ mod tests {
             .await
             .unwrap();
         set_hook(Hook::CorruptInstalled);
-        let operation = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        let operation =
+            Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap();
 
         let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
         assert_eq!(
@@ -2220,7 +2193,9 @@ mod tests {
         assert_eq!(masters(&lib.catalog).await, 0, "nothing is registered");
 
         let corrupted = std::fs::read(&copy).unwrap();
-        let retry = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let retry = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(retry.code(), LibraryErrorCode::IdentityConflict, "{retry}");
         assert!(retry.to_string().contains("no longer hashes"), "{retry}");
         assert_eq!(std::fs::read(&copy).unwrap(), corrupted, "the retry replaced nothing");
@@ -2239,8 +2214,9 @@ mod tests {
             .await
             .unwrap();
         set_hook(Hook::InterruptAfterInstalled);
-        let stopped =
-            lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let stopped = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe))
+            .await
+            .unwrap_err();
         assert!(matches!(stopped, LibraryError::Canceled), "{stopped}");
 
         let lib = reopen(lib).await;
@@ -2252,7 +2228,8 @@ mod tests {
             interrupted[0].installed.clone().expect("the installed identity is recorded");
         assert!(interrupted[0].finished_at.is_some());
 
-        let operation = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        let operation =
+            Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap();
         assert_eq!(
             (operation.state, operation.phase),
             (AdoptionState::Completed, AdoptionPhase::Registered)
@@ -2280,7 +2257,7 @@ mod tests {
             .await
             .unwrap();
         set_hook(Hook::InterruptAfterInstalled);
-        lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap_err();
         let lib = reopen(lib).await;
         let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
         let bytes = std::fs::read(&copy).unwrap();
@@ -2290,7 +2267,9 @@ mod tests {
         std::fs::remove_file(&copy).unwrap();
         std::fs::write(&copy, &bytes).unwrap();
 
-        let error = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let error = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), LibraryErrorCode::IdentityConflict, "{error}");
         assert_eq!(error.response(None, None).scope, Some(NativePath::from_path(&copy)));
         assert_eq!(std::fs::read(&copy).unwrap(), bytes, "the other file is left as it was");
@@ -2310,7 +2289,9 @@ mod tests {
             .unwrap();
         assert!(!handled(&lib.catalog, &sha).await, "never handled before the adoption");
         set_hook(Hook::FullBeforeRegister);
-        let error = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let error = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), LibraryErrorCode::PersistenceFailure, "{error}");
 
         let lib = reopen(lib).await;
@@ -2325,7 +2306,8 @@ mod tests {
         // would record them failed: no handling record and no master row.
         assert!(!handled(&lib.catalog, &sha).await, "no handling record without its row");
 
-        let retried = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        let retried =
+            Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap();
         assert_eq!(
             retried.state,
             AdoptionState::Completed,
@@ -2351,7 +2333,8 @@ mod tests {
             .await
             .unwrap();
         set_hook(Hook::ChangeSourceBeforeRegister);
-        let operation = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        let operation =
+            Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap();
         assert_eq!(
             (operation.state, operation.phase),
             (AdoptionState::Failed, AdoptionPhase::Verified),
@@ -2372,8 +2355,9 @@ mod tests {
             "no copy is offered for reuse"
         );
 
-        let retried =
-            lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let retried = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(
             retried.code(),
             LibraryErrorCode::Conflict,
@@ -2400,7 +2384,8 @@ mod tests {
             .await
             .unwrap();
         set_hook(Hook::ChangeSourceBeforeRegister);
-        let failed = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        let failed =
+            Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap();
         assert_eq!(failed.state, AdoptionState::Failed, "{failed:?}");
         std::fs::write(&source_path, &original).unwrap();
         std::fs::File::options()
@@ -2411,7 +2396,9 @@ mod tests {
             .unwrap();
 
         let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
-        let retry = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let retry = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(retry.code(), LibraryErrorCode::Conflict, "{retry}");
         assert_eq!(retry.response(None, None).scope, Some(NativePath::from_path(&copy)));
         assert_eq!(masters(&lib.catalog).await, 0, "nothing is registered");
@@ -2439,7 +2426,8 @@ mod tests {
             .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
             .await
             .unwrap();
-        let adopted = lib.catalog.adopt_master(fresh.id, fresh.revision, Probe).await.unwrap();
+        let adopted =
+            Box::pin(lib.catalog.adopt_master(fresh.id, fresh.revision, Probe)).await.unwrap();
         assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:?}");
         assert_eq!(masters(&lib.catalog).await, 1);
         assert_eq!(sha_of(&copy), sha_of(&source_path));
@@ -2465,12 +2453,14 @@ mod tests {
             .await
             .unwrap();
         set_hook(Hook::ChangeSourceBeforeRegister);
-        let failed = lib.catalog.adopt_master(first.id, first.revision, Probe).await.unwrap();
+        let failed =
+            Box::pin(lib.catalog.adopt_master(first.id, first.revision, Probe)).await.unwrap();
         let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
         let bytes = std::fs::read(&copy).unwrap();
 
-        let refused =
-            lib.catalog.adopt_master(second.id, second.revision, Probe).await.unwrap_err();
+        let refused = Box::pin(lib.catalog.adopt_master(second.id, second.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(refused.code(), LibraryErrorCode::OwnCopy, "{refused}");
         assert_eq!(refused.response(None, None).identity, Some(failed.id));
         assert_eq!(std::fs::read(&copy).unwrap(), bytes, "the copy is never overwritten");
@@ -2478,7 +2468,9 @@ mod tests {
 
         std::fs::remove_file(&copy).unwrap();
         std::fs::write(&copy, b"someone else's master").unwrap();
-        let other = lib.catalog.adopt_master(second.id, second.revision, Probe).await.unwrap_err();
+        let other = Box::pin(lib.catalog.adopt_master(second.id, second.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(other.code(), LibraryErrorCode::IdentityConflict, "{other}");
         assert_eq!(std::fs::read(&copy).unwrap(), b"someone else's master");
     }
@@ -2506,7 +2498,7 @@ mod tests {
             .await
             .unwrap();
         set_hook(Hook::InterruptAfterInstalled);
-        lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap_err();
         let lib = reopen(lib).await;
         let operation =
             lib.catalog.list_adoptions(Some(AdoptionState::Interrupted), 0, 0).await.unwrap();
@@ -2542,7 +2534,8 @@ mod tests {
         hold(&gate, &mut late).await;
 
         set_hook(Hook::ChangeSourceBeforeRegister);
-        let drifted = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        let drifted =
+            Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap();
         assert_eq!(drifted.state, AdoptionState::Failed, "{drifted:?}");
 
         gate.release.notify_one();
@@ -2567,7 +2560,8 @@ mod tests {
         let (lib, review, _) = Box::pin(interrupted(lib)).await;
 
         set_hook(Hook::ChangeSourceBeforeRegister);
-        let resumed = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        let resumed =
+            Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap();
         assert_eq!(resumed.state, AdoptionState::Failed, "the resume ran, then drift: {resumed:?}");
         assert!(resumed.temporary.is_none(), "it resumed the installed copy");
 
@@ -2579,7 +2573,9 @@ mod tests {
             .unwrap()
             .set_modified(modified)
             .unwrap();
-        let retry = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let retry = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(retry.code(), LibraryErrorCode::Conflict, "{retry}");
         assert_eq!(lib.catalog.list_adoptions(None, 0, 0).await.unwrap().len(), 2);
         assert_eq!(masters(&lib.catalog).await, 0);
@@ -2596,7 +2592,9 @@ mod tests {
         let (attempt, basis) = lib.catalog.begin_own_copy_trash(operation).await.unwrap();
         assert_eq!(basis.operation_id, operation);
 
-        let resume = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap_err();
+        let resume = Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe))
+            .await
+            .unwrap_err();
         assert_eq!(resume.code(), LibraryErrorCode::Conflict, "{resume}");
         assert_eq!(lib.catalog.list_adoptions(None, 0, 0).await.unwrap().len(), 1);
         let second = lib.catalog.begin_own_copy_trash(operation).await.unwrap_err();
@@ -2610,7 +2608,8 @@ mod tests {
         assert_eq!(reason_code(attempts[1].outcome.as_ref()), Some(ReasonCode::Protected));
         assert!(attempts.iter().all(|attempt| attempt.finished_at.is_some()));
 
-        let adopted = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        let adopted =
+            Box::pin(lib.catalog.adopt_master(review.id, review.revision, Probe)).await.unwrap();
         assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:?}");
         assert!(adopted.temporary.is_some(), "copied afresh, not resumed");
         assert_eq!(sha_of(&copy), review.source.sha256, "the registered file exists");

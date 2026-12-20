@@ -1,3 +1,4 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
 name: Docs
 
 # Builds the docs site (apps/docs) from docs/manual. The build fails on a
@@ -7,6 +8,8 @@ name: Docs
 #   gh-pages branch of platevault/platevault.github.io, which GitHub Pages
 #   serves at https://platevault.github.io/. The push uses DOCS_DEPLOY_KEY,
 #   a write deploy key on that repository.
+# The build stays local: it runs the manual-copy test and the link-checked
+# pnpm build of one workspace package, which no shared recipe covers.
 
 permissions:
   contents: read
@@ -59,6 +62,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The publish step is the shared docs-publish block: it replaces the target
+  # branch with the site (keeping .git and .github), adds .nojekyll, and runs
+  # only on push to main or a manual run in this repository, one at a time.
   publish:
     name: Publish to platevault.github.io
     # Never in a fork: it has no deploy key, and must not try to publish.
@@ -67,25 +73,16 @@ jobs:
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main'
     needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    # One publish at a time; a newer run waits instead of cancelling a push.
-    concurrency:
-      group: docs-publish
-      cancel-in-progress: false
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: docs-site
-          path: site
-      # Replaces the gh-pages branch content with the build and adds a
-      # .nojekyll file (the action's default), so Pages serves _astro/ as is.
-      - uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
-        with:
-          deploy_key: ${{ secrets.DOCS_DEPLOY_KEY }}
-          external_repository: platevault/platevault.github.io
-          publish_branch: gh-pages
-          publish_dir: site
-          user_name: github-actions[bot]
-          user_email: 41898282+github-actions[bot]@users.noreply.github.com
-          full_commit_message: "Publish docs from platevault/platevault@${{ github.sha }}"
+    uses: srobroek/ci-workflows/.github/workflows/docs-publish.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+    # contents: read is the most the block's jobs ask for; its build job is
+    # skipped here (artifact-name), and the push uses the deploy key.
+    permissions:
+      contents: read
+    with:
+      artifact-name: docs-site
+      target-repo: platevault/platevault.github.io
+      target-branch: gh-pages
+      publish-from: platevault/platevault
+      publish-ref: main
+    secrets:
+      deploy-key: ${{ secrets.DOCS_DEPLOY_KEY }}
