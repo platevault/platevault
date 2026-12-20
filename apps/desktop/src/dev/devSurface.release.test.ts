@@ -5,15 +5,17 @@
  * T072 — Release build has NO reachable developer route or commands (FR-031, SC-009).
  *
  * Verifies that when VITE_DEV_TOOLS is not "true":
- * 1. The DEV_TOOLS_ENABLED flag is false.
- * 2. devContractsRoute is null (never added to the route tree).
- * 3. The recorder's setInvokeOverride is never called (no proxy installed).
+ * 1. The dev routes are never added to the route tree.
+ * 2. Clearing the invoke override stops routing commands through it.
+ *
+ * The `wrap(…, false)` identity case lives in `recorder.test.ts`, and the
+ * release bundle is checked by `scripts/check-dev-surface-absent.sh`.
  *
  * This is a static/unit check — the build-time constant is what matters for
  * tree-shaking. We verify the runtime guard here.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
 // This file's dynamic imports (./recorder, @/bindings, @/app/router) are the
 // first touch of those module graphs in an isolated worker, and cold
@@ -26,36 +28,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.setConfig({ testTimeout: 30_000 });
 
 describe('T072: release build dev surface gate', () => {
-  let originalEnv: string;
-
-  beforeEach(() => {
-    const env = import.meta.env as unknown as
-      | Record<string, string>
-      | undefined;
-    originalEnv = env?.VITE_DEV_TOOLS ?? 'false';
-  });
-
-  afterEach(() => {
-    (import.meta.env as unknown as Record<string, string>).VITE_DEV_TOOLS =
-      originalEnv;
-  });
-
-  it('DEV_TOOLS_ENABLED is false when VITE_DEV_TOOLS is not "true"', () => {
-    // The vite.config.ts sets VITE_DEV_TOOLS="false" by default.
-    // In the test environment it is also "false" (no override provided).
-    const devToolsEnv = import.meta.env.VITE_DEV_TOOLS;
-    const devToolsEnabled = devToolsEnv === 'true';
-    expect(devToolsEnabled).toBe(false);
-  });
-
-  it('recorder wrap returns the original dispatch unchanged when devMode=false', async () => {
-    const { wrap } = await import('./recorder');
-    const original = vi.fn().mockResolvedValue({ status: 'ok' });
-    const wrapped = wrap(original, false);
-    // When devMode=false, wrap returns the original function reference
-    expect(wrapped).toBe(original);
-  });
-
   it('setInvokeOverride(null) stops routing generated commands through the override', async () => {
     const { setInvokeOverride } = await import('@/api/ipc');
     const { commands } = await import('@/bindings');
