@@ -9146,5 +9146,29 @@
   "splash_opening_window": "Abrindo a janela da biblioteca",
   "splash_loading_interface": "Carregando a interface",
   "splash_starting_interface": "Desenhando a primeira página",
-  "catalogue_frame_splash": "Tela de abertura"
+  "catalogue_frame_splash": "Tela de abertura",
+  "calibration_import_choose_files": "Escolher arquivos",
+  "calibration_import_choose_other": "Escolher outros arquivos",
+  "calibration_import_intro": "Escolha arquivos master FITS ou XISF. Nada é importado até você confirmar.",
+  "calibration_import_file": "Arquivo",
+  "calibration_import_match": "Correspondência",
+  "calibration_import_new": "Novo",
+  "calibration_import_duplicate": "Duplicado, ignorado",
+  "calibration_import_no_calibration_location": "Adicione antes um local de Calibração em Ajustes. Os masters são copiados para ele.",
+  "calibration_import_into": "Importar para",
+  "calibration_import_confirm": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Importar {count} master",
+        "countPlural=*": "Importar {count} masters"
+      }
+    }
+  ]
 }

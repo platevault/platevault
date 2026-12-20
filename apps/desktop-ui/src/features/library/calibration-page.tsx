@@ -48,6 +48,7 @@ import { formatCount } from "@/lib/format"
 import { nameText } from "@/lib/path-text"
 import { type Messages, msg, verbatim } from "@/lib/i18n"
 import { RawSetsPage } from "./calibration-raw-sets"
+import { ImportMasters } from "./import-masters"
 import { readError } from "./parts"
 import { admissionQuery, allHiddenMastersQuery, allMastersQuery, allSessionsQuery, homeWrite, invalidateLibraryReads } from "./queries"
 import { goneOffer, inputKey, offerChoices } from "./session-calibration"
@@ -105,6 +106,7 @@ export function CalibrationPage() {
   const masters = useQuery(allMastersQuery(client))
   const hiddenMasters = useQuery(allHiddenMastersQuery(client))
   const [view, setView] = useState<"masters" | "hidden" | "raws">("masters")
+  const [importing, setImporting] = useState(false)
   const [refusal, setRefusal] = useState<string | null>(null)
   const [query, setQuery] = useState("")
   const matches = (row: Master) => masterName(row).toLowerCase().includes(query.trim().toLowerCase())
@@ -190,8 +192,10 @@ export function CalibrationPage() {
     { id: "availability", header: m.session_column_availability(), sortValue: (r) => r.state.availability, cell: (r) => <StatusBadge kind="availability" value={availabilityValue(r.state.availability)} /> },
   ]
   return (
+    <>
     <ListPage
       title={m.nav_calibration()}
+      actions={[{ id: "import-masters", label: m.calibration_import_masters(), opensDialog: true, run: () => setImporting(true) }]}
       summary={masters.data ? m.calibration_masters_count({ count: all.length }) : undefined}
       notice={notice}
       views={views}
@@ -224,6 +228,8 @@ export function CalibrationPage() {
           : null
       }
     />
+    <ImportMasters open={importing} onOpenChange={setImporting} names={new Map(all.map((row) => [masterId(row), masterName(row)]))} />
+    </>
   )
 }
 
