@@ -21,11 +21,12 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Eye, FolderPlus, LayoutGrid, Pencil, Plus, Scissors, Trash2 } from "lucide-react"
 import { Fragment, type ReactNode, useRef, useState } from "react"
-import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type ProjectWarning, type SessionSummary, type SubjectProgress } from "@/api/ipc"
+import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type ProjectWarning, type SessionSummary, type SubjectDeadlineProgress, type SubjectProgress } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
+import { nightsLeftText } from "@/components/domain/deadline-fields"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { DataTable } from "@/components/app/data-table"
@@ -138,7 +139,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
   const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, rigKnown, sessionName, sessionSummary, groupName, writes, open: setDialog, liveQuality }
 
   const sections: DetailSection[] = [
-    goalsSection(ctx, progress.data?.goals ?? [], progress.data?.subjects ?? [], subjectName, progressNotes, Boolean(progress.error)),
+    goalsSection(ctx, progress.data?.goals ?? [], progress.data?.subjects ?? [], subjectName, progressNotes, Boolean(progress.error), progress.data?.deadlines ?? []),
     ...(hasPanelMap(groups, inputs.panelOffers) ? [panelsSection(ctx, inputs, progress.data?.warnings ?? [], subjectName)] : []),
     groupsSection(ctx, inputs),
     heldSection(ctx),
@@ -601,7 +602,7 @@ function percent(part: number, whole: number): string {
 }
 
 /** The progress lines above the goal table: one per goal, then one per subject with its weakest panel and channel ratio (PRJ-FR-03, PRJ-AC-07, PRJ-AC-13). */
-export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goals: GoalProgress[], subjects: SubjectProgress[], subjectName: (id: string) => string): ReactNode {
+export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goals: GoalProgress[], subjects: SubjectProgress[], subjectName: (id: string) => string, deadlines: SubjectDeadlineProgress[] = []): ReactNode {
   const { m } = ctx
   if (goals.length === 0) return null
   return (
@@ -626,9 +627,11 @@ export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goal
         const name = subjectName(s.subjectId)
         const goalTotal = s.channels.reduce((sum, c) => sum + c.goalSeconds, 0)
         const countedTotal = s.channels.reduce((sum, c) => sum + (c.countedSeconds ?? 0), 0)
+        const due = deadlines.find((d) => d.subjectId === s.subjectId)
         return (
           <p key={s.subjectId}>
             {s.complete ? m.project_subject_complete({ subject: name }) : m.project_subject_incomplete({ subject: name })}
+            {due ? <> {" · "}{nightsLeftText(m, due)}</> : null}
             {s.weakestGroup ? <> {" · "}{m.project_subject_weakest({ panel: ctx.groupName(s.weakestGroup) })}</> : null}
             {s.channels.length > 1
               ? s.channels.map((c) => (
@@ -645,7 +648,7 @@ export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goal
   )
 }
 
-function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjects: SubjectProgress[], subjectName: (id: string) => string, notes: ReactNode, readFailed: boolean): DetailSection {
+function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjects: SubjectProgress[], subjectName: (id: string) => string, notes: ReactNode, readFailed: boolean, deadlines: SubjectDeadlineProgress[]): DetailSection {
   const { m } = ctx
   const rows = goals.map((g, i) => ({ ...g, id: g.goal.id ?? String(i), line: goalLine(m, g) }))
   const columns: Column<(typeof rows)[number]>[] = [
@@ -679,7 +682,7 @@ function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjects: Subj
     content: (
       <>
         {notes}
-        {readFailed ? null : progressLines(ctx, goals, subjects, subjectName)}
+        {readFailed ? null : progressLines(ctx, goals, subjects, subjectName, deadlines)}
         {readFailed ? null : <BoxTable label={m.project_goals_of({ name: ctx.header.name })} rows={rows} columns={columns} getRowId={(r) => r.id} empty={m.projects_no_goals()} />}
       </>
     ),

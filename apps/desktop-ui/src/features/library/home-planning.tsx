@@ -39,6 +39,7 @@ import { BoxEmpty, BoxTable } from "@/components/app/box"
 import type { Column, StepLink } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { ActionError, EmptyState, Notice, UnknownValue } from "@/components/app/feedback"
+import { nightsLeftText } from "@/components/domain/deadline-fields"
 import { GradeBadges } from "@/components/domain/grade-badges"
 import { type CalendarNight, moonPhrase, NightCalendar } from "@/components/domain/night-calendar"
 import { type MoonTonight, siteTime, siteTimeRange } from "@/components/domain/sky-lines"
@@ -150,7 +151,8 @@ export function TonightGoals({ tonight, follow, onSetCriteria }: { tonight: Toni
       rowHeader: true,
       truncate: true,
       sortValue: (g) => goalName(m, g),
-      cell: (g) => goalName(m, g),
+      // The library ranks a subject with a nearer deadline first; the row says why.
+      cell: (g) => (g.deadline && g.deadline.state !== "passed" ? <>{goalName(m, g)}<br /><span>{nightsLeftText(m, g.deadline)}</span></> : goalName(m, g)),
     },
     {
       id: "grade",
