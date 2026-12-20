@@ -741,6 +741,7 @@
   "home_calendar": "Calendário",
   "home_calendar_label": "5 semanas em {site}",
   "home_no_site_yet": "Nenhum local ainda",
+  "home_no_site_darkness": "Adicione um local para ver a escuridão e a Lua desta noite.",
   "home_import_paused": "Importação pausada · {percent}%",
   "home_importing": [
     {
@@ -8754,6 +8755,8 @@
   "project_reason_write_failed": "Não foi possível gravar lá: nada foi substituído",
   "project_record_failed": "Não foi possível ler os detalhes do Projeto",
   "targets_reason_no_site": "Sem local de planejamento",
+  "targets_add_site_in_settings": "Adicione um local de observação em Configurações",
+  "targets_reason_no_coordinates": "Este alvo não tem coordenadas catalogadas, então a visibilidade não pode ser calculada.",
   "targets_reason_unsupported_frame": "Coordenadas em um referencial não suportado",
   "targets_img_time_zero": "{hours} · {reason}",
   "targets_fit_panels": "{count} painéis",
