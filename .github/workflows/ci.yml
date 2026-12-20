@@ -6,6 +6,11 @@
 # system libraries, Xvfb groups or the check-gates.sh aggregates that ruleset
 # 29349839 requires by name. Pool routing is best-effort: a routed job runs on
 # ubuntu-latest when the pool is busy or unreachable.
+#
+# No fast gate: in the 30 merge groups of 2026-12-19 and 2026-12-20 the slow stage
+# took 10 minutes or more in 11 and a median of 2.9 minutes, so one stage stays
+# (ci-workflows docs/test-tiers.md#stages). Test shards fail fast in the merge
+# queue only.
 name: CI
 
 # Feature 037 — automated real-stack verification on every change.
@@ -508,7 +513,9 @@ jobs:
       && needs.changes.outputs.rust == 'true'
       && needs.changes.outputs.heavy == 'true' }}
     strategy:
-      fail-fast: false
+      # One failed shard already ejects the merge group, so the other shards stop
+      # there. Pull requests and main keep every shard's result.
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         shard: [1, 2, 3]
     # Heavy class, one selector per shard (best-effort; see select-runner-light).
@@ -899,7 +906,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy == 'true'
     strategy:
-      fail-fast: false
+      # One failed shard already ejects the merge group, so the other shards stop
+      # there. Pull requests and main keep every shard's result.
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
@@ -997,7 +1006,9 @@ jobs:
       && needs.changes.outputs.heavy == 'true'
       && needs.changes.outputs.queue_covered != 'true'
     strategy:
-      fail-fast: false
+      # One failed shard already ejects the merge group, so the other shards stop
+      # there. Pull requests and main keep every shard's result.
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
