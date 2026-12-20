@@ -5,9 +5,10 @@ import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import { vanillaExtractPlugin } from "@vanilla-extract/vite-plugin";
 import { resolve } from "path";
+import { paraglideSingleModule } from "../../scripts/vitest-paraglide-single-module.mjs";
 
 export default defineConfig({
-  plugins: [vanillaExtractPlugin(), react()],
+  plugins: [paraglideSingleModule(), vanillaExtractPlugin(), react()],
   resolve: {
     alias: {
       "@": resolve(__dirname, "./src"),

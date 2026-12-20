@@ -127,12 +127,11 @@ describe("frontend foundation contracts", () => {
     expect(document.documentElement.lang).toBe(locale)
   })
 
-  it("runs package ESLint import gates on src modules and boundary controls", async () => {
+  // The whole-tree pass (`eslint --max-warnings 0 src/`) is `pnpm lint:eslint`, which CI's
+  // frontend-lint job runs. This test keeps only what that job cannot show: the real
+  // config has `composition/imports` switched on for boundary controls.
+  it("runs package ESLint import gates on boundary controls with the real config", async () => {
     const eslint = new ESLint({ cwd: PACKAGE_ROOT, overrideConfigFile: path.join(PACKAGE_ROOT, "eslint.config.js") })
-    const results = await eslint.lintFiles(["src/**/*.ts", "src/**/*.tsx"])
-    const treeMessages = results.flatMap((result) => result.messages)
-    expect(treeMessages.filter((message) => message.fatal)).toEqual([])
-    expect(treeMessages.filter((message) => message.ruleId === "composition/imports")).toEqual([])
 
     const lintText = async (source: string, filePath: string) => {
       const [result] = await eslint.lintText(source, { filePath })

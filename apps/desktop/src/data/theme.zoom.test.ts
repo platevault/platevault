@@ -12,6 +12,7 @@
  * Playwright mock mode) without throwing.
  */
 
+import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type IpcOutcome =
@@ -89,8 +90,10 @@ describe('stepZoomIn / stepZoomOut / resetZoom', () => {
     stepZoomIn();
     stepZoomIn();
     expect(getZoomChoice()).toBe(150);
+    const writes = vi.spyOn(localStorage, 'setItem');
     stepZoomIn(); // already at max — no-op, no throw
     expect(getZoomChoice()).toBe(150);
+    expect(writes).not.toHaveBeenCalled(); // and no write-through either
   });
 
   it('steps down through the envelope and clamps at the bottom', async () => {
@@ -99,8 +102,10 @@ describe('stepZoomIn / stepZoomOut / resetZoom', () => {
 
     stepZoomOut();
     expect(getZoomChoice()).toBe(90);
+    const writes = vi.spyOn(localStorage, 'setItem');
     stepZoomOut(); // already at min — no-op
     expect(getZoomChoice()).toBe(90);
+    expect(writes).not.toHaveBeenCalled();
   });
 
   it('resetZoom returns to 100 (Ctrl+0)', async () => {
@@ -112,6 +117,16 @@ describe('stepZoomIn / stepZoomOut / resetZoom', () => {
     expect(getZoomChoice()).toBe(125);
     resetZoom();
     expect(getZoomChoice()).toBe(100);
+  });
+
+  it('resetZoom at 100 writes nothing', async () => {
+    isTauriMock.mockReturnValue(false);
+    const { resetZoom, getZoomChoice } = await import('./theme');
+
+    const writes = vi.spyOn(localStorage, 'setItem');
+    resetZoom();
+    expect(getZoomChoice()).toBe(100);
+    expect(writes).not.toHaveBeenCalled();
   });
 });
 
@@ -153,6 +168,21 @@ describe('setZoomChoice — write-through to the settings DB + engine zoom', () 
     await waitForCall(setZoomMock);
     // The persisted choice survives even though the engine-side call failed.
     expect(localStorage.getItem('pv.zoom')).toBe('150');
+  });
+});
+
+describe('useZoomChoice', () => {
+  beforeEach(resetMocks);
+  afterEach(() => vi.restoreAllMocks());
+
+  it('re-renders subscribers when the zoom changes', async () => {
+    isTauriMock.mockReturnValue(false);
+    const { useZoomChoice, setZoomChoice } = await import('./theme');
+
+    const { result } = renderHook(() => useZoomChoice());
+    expect(result.current[0]).toBe(100);
+    act(() => setZoomChoice(125));
+    expect(result.current[0]).toBe(125);
   });
 });
 

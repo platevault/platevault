@@ -58,6 +58,10 @@ import {
 describe('useAutoSave', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    // RTL's auto-cleanup unmounts the previous test's hook after this
+    // describe's afterEach, and useAutoSave flushes its pending writes on
+    // unmount. Reset here too, so that late call is not counted by the next test.
+    mockUpdateSettings.mockReset();
     mockUpdateSettings.mockResolvedValue({ status: 'ok', data: null });
   });
 

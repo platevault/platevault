@@ -164,7 +164,11 @@ describe("Projects list", { timeout: TEST_MS }, () => {
       expect(await screen.findByText("Cygnus HOO")).toBeInTheDocument()
       expect(screen.getByText(m.projects_col_next_step())).toBeInTheDocument()
       expect(screen.getByText(m.domain_next_apply_changes({ count: 3 }))).toBeInTheDocument()
-      expect(screen.getByText("3")).toBeInTheDocument()
+      // Scope the count to the project's row: the shell's notification bell also
+      // shows "3" when an earlier test in a shuffled run left unread items behind.
+      const row = screen.getByText("Cygnus HOO").closest("tr")
+      if (!row) throw new Error("no row for the Project")
+      expect(within(row).getByText("3")).toBeInTheDocument()
       expect(screen.getByText(m.project_pending_changes())).toBeInTheDocument()
       cleanup()
       clearMocks()

@@ -629,6 +629,37 @@ mod tests {
         assert!(matches!(result, Err(ResolveError::PathTooLong { .. })));
     }
 
+    #[test]
+    fn segment_of_exactly_200_bytes_accepted() {
+        let name: String = "A".repeat(200);
+        let result = resolve_v1(&[tok("t", "target")], &meta(&[("target", &name)])).unwrap();
+        assert_eq!(result.relative_path, name);
+    }
+
+    #[test]
+    fn total_path_of_exactly_200_chars_accepted() {
+        // 100 + '/' + 99 = 200 characters, each segment well under the byte cap.
+        let first: String = "A".repeat(100);
+        let second: String = "B".repeat(99);
+        let pattern = vec![tok("t", "target"), sep("s", "/"), tok("f", "filter")];
+        let result =
+            resolve_v1(&pattern, &meta(&[("target", &first), ("filter", &second)])).unwrap();
+        assert_eq!(result.relative_path.chars().count(), 200);
+    }
+
+    // ── resolve_token_value ────────────────────────────────────────────────
+
+    #[test]
+    fn resolve_token_value_returns_the_sanitized_value_of_a_present_token() {
+        let bundle = meta(&[("camera", "ZWO:ASI2600")]);
+        assert_eq!(resolve_token_value("camera", &bundle).unwrap(), Some("ZWO_ASI2600".to_owned()));
+    }
+
+    #[test]
+    fn resolve_token_value_reports_an_absent_token_as_none() {
+        assert_eq!(resolve_token_value("camera", &meta(&[])).unwrap(), None);
+    }
+
     // ── Date ISO transform pass-through ────────────────────────────────────
 
     #[test]
