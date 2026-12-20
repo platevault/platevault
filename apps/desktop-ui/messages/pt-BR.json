@@ -7071,7 +7071,7 @@
   "catalogue_primitives_input_group_desc": "Campo com ícone à esquerda e botão à direita dentro da borda. ComboboxInput e a paleta de comandos o usam.",
   "catalogue_primitives_kbd_caption": "uma tecla · uma combinação",
   "catalogue_primitives_kbd_desc": "Uma tecla mostra atalhos em menus, dicas e Ajuda. KbdGroup agrupa as teclas de uma combinação.",
-  "catalogue_primitives_list_detail_desc": "Um painel de lista ao lado de um painel de detalhe, como em Configurações: a lista mantém 18rem, e abaixo de 768 px os painéis empilham.",
+  "catalogue_primitives_list_detail_desc": "Um painel de lista ao lado de um painel de detalhe, como em Configurações: a lista mantém 18rem a partir de 1440 px e 12,5rem abaixo disso, e abaixo de 768 px os painéis empilham.",
   "catalogue_primitives_list_detail_label": "Seções",
   "catalogue_primitives_menu_group_by_night": "Agrupar por noite",
   "catalogue_primitives_menu_parts": "todas as partes",

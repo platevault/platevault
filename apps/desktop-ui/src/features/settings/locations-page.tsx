@@ -74,7 +74,7 @@ export function LocationsPage() {
           table={{
             label: m.location_list_title(),
             rows: shown,
-            columns: locationColumns(m, { role: true, space: true, frames: true }),
+            columns: locationColumns(m, { role: true, space: true, frames: true, volume: false }),
             getRowId: (r) => r.state.location.id,
             rowLabel: (r) => r.state.location.name,
             rowActions: actions.rowActions,

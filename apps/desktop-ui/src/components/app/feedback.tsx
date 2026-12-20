@@ -287,14 +287,16 @@ export function useSaveState(): SaveStateHook {
  * or absent. Standard labels: "Unknown", "Not measured", "Position unknown",
  * "FOV unknown", "Not set". A reason follows the label as visible text
  * ("FOV unknown · Equipment not confirmed"), never in a tooltip (§6.2).
+ * `compact` shows the icon alone and keeps the words for screen readers, for
+ * a narrow numeric column whose header already names the value.
  */
-export function UnknownValue({ label, reason }: { label?: string; reason?: string }) {
+export function UnknownValue({ label, reason, compact = false }: { label?: string; reason?: string; compact?: boolean }) {
   const m = useMessages()
   const word = label ?? m.status_unknown()
   return (
     <span className="inline-flex items-center gap-1 text-muted-foreground">
       <CircleHelp aria-hidden="true" className="size-3.5" />
-      {reason ? `${word} · ${reason}` : word}
+      {compact ? <span className="sr-only">{reason ? `${word} · ${reason}` : word}</span> : reason ? `${word} · ${reason}` : word}
     </span>
   )
 }

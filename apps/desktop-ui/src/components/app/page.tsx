@@ -199,12 +199,13 @@ export interface ListDetailProps {
 
 /**
  * List + detail pattern: the list stays visible while the detail changes.
- * From 768 px the list keeps 18rem at every width and the detail takes the
- * rest. Below 768 px the panes stack and scroll with the page (WCAG 1.4.10).
+ * From 1440 px the list keeps 18rem and the detail takes the rest; from 768 px
+ * to 1440 px it keeps 12.5rem, so a Settings table fits the 1280 px window
+ * minimum (Settings > Locations). Below 768 px the panes stack and scroll with the page (WCAG 1.4.10).
  */
 export function ListDetail({ list, detail, className }: ListDetailProps) {
   return (
-    <div className={cn("grid min-h-0 flex-1 grid-cols-[18rem_minmax(0,1fr)] max-md:flex-none max-md:grid-cols-1", className)}>
+    <div className={cn("grid min-h-0 flex-1 grid-cols-[18rem_minmax(0,1fr)] max-[90rem]:grid-cols-[12.5rem_minmax(0,1fr)] max-md:flex-none max-md:grid-cols-1", className)}>
       <div className="min-h-0 overflow-y-auto border-r max-md:border-r-0 max-md:border-b">{list}</div>
       <div className="flex min-h-0 min-w-0 flex-col overflow-y-auto">{detail}</div>
     </div>

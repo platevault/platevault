@@ -6622,7 +6622,7 @@
   "catalogue_primitives_input_group_desc": "An input with a leading icon and trailing button inside its border. ComboboxInput and the command palette use it.",
   "catalogue_primitives_kbd_caption": "one key · a chord",
   "catalogue_primitives_kbd_desc": "A keycap shows shortcuts in menus, tooltips and Help. KbdGroup groups keys in a chord.",
-  "catalogue_primitives_list_detail_desc": "A list pane beside a detail pane, as Settings uses it: the list keeps 18rem, and below 768 px the panes stack.",
+  "catalogue_primitives_list_detail_desc": "A list pane beside a detail pane, as Settings uses it: the list keeps 18rem from 1440 px and 12.5rem below, and below 768 px the panes stack.",
   "catalogue_primitives_list_detail_label": "Sections",
   "catalogue_primitives_menu_group_by_night": "Group by night",
   "catalogue_primitives_menu_parts": "every part",
