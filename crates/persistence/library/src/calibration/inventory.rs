@@ -280,6 +280,7 @@ fn input_copy(asset: &Asset) -> InputCopy {
         relative_path: asset.relative_path.clone(),
         availability: asset.availability,
         fingerprint: asset.fingerprint.clone(),
+        decision_revision: asset.decision_revision,
     }
 }
 

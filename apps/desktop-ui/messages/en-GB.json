@@ -8598,6 +8598,8 @@
   "calibration_import_confirm": "Import {count}",
   "calibration_import_imported": "{count} masters imported",
   "calibration_own_copy_trash_title": "Move PlateVault's copy to the Trash?",
-  "calibration_own_copy_trash_summary": "{path} ({size}) goes to the OS Trash. Then add the master again.",
-  "calibration_own_copy_trash_stayed": "The copy stayed where it was"
+  "calibration_own_copy_trash_summary": "{path} ({size}) goes to the OS Trash. Adoption then runs again.",
+  "calibration_own_copy_trash_stayed": "The copy stayed where it was",
+  "calibration_adopt_review_first": "Review the master first",
+  "calibration_adopt_location": "Add to"
 }

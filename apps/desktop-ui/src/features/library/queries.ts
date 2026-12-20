@@ -86,6 +86,12 @@ export async function readAllPages<T>(page: (offset: number) => Promise<T[]>): P
   }
 }
 
+/** Every detected master candidate (CAL-FR-06), all pages; under `calibrationListInputs`, so an adoption refreshes it. */
+export const allCandidatesQuery = (client: QueryClient) => ({
+  queryKey: ["library", "calibrationListInputs", "all-candidate-pages"] as const,
+  queryFn: () => readAllPages((offset) => client.fetchQuery({ ...libraryQuery("calibrationListInputs", null, "candidate", null, false, offset, SESSION_PAGE), staleTime: 0 })),
+})
+
 /** Every adopted master, all pages; under `calibrationListInputs`, so a library write refreshes it. */
 export const allMastersQuery = (client: QueryClient) => ({
   queryKey: ["library", "calibrationListInputs", "all-master-pages"] as const,
