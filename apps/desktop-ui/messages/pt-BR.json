@@ -9184,6 +9184,8 @@
   "calibration_import_confirm": "Importar {count}",
   "calibration_import_imported": "{count} masters importados",
   "calibration_own_copy_trash_title": "Mover a cópia do PlateVault para a Lixeira?",
-  "calibration_own_copy_trash_summary": "{path} ({size}) vai para a Lixeira do sistema. Depois adicione o master de novo.",
-  "calibration_own_copy_trash_stayed": "A cópia permaneceu onde estava"
+  "calibration_own_copy_trash_summary": "{path} ({size}) vai para a Lixeira do sistema. Depois a adoção roda de novo.",
+  "calibration_own_copy_trash_stayed": "A cópia permaneceu onde estava",
+  "calibration_adopt_review_first": "Revise antes o master",
+  "calibration_adopt_location": "Adicionar a"
 }
