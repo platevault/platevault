@@ -354,6 +354,36 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     expect(sent("project_view_reveal")).toHaveLength(0)
   })
 
+  it("Keep files dismisses the refusal notice and sends nothing: the files stay (STO-FR-05, STO-AC-03)", async () => {
+    const user = userEvent.setup()
+    let current: WrapUpStatus = status
+    const { sent } = host({
+      project_wrap_up_status: () => current,
+      project_trash_review: () => ({ projectId: P, desiredRevision: 4, digest: "t", groups: [], protectedMasters: [] }),
+      project_apply_preview: () => ({ projectFolder: path("/Astro/Processing/NGC 7000") }),
+      project_clean_up_review: () => review([free, { ...leftover, preselected: true }]),
+      project_clean_up: () => {
+        current = { ...status, current: "trash", records: [{ step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" }] }
+        return {
+          record: { step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" },
+          viewRemoved: true,
+          results: [{ path: path("View (previous)/notes.txt"), outcome: { outcome: "kept", reason: { code: "trash_unsupported", detail: "", nowAt: null } } }],
+        }
+      },
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_002.fits")
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    const title = m.wrapup_cleanup_done({ deleted: 0, trashed: 0, kept: 1 })
+    await within(dialog).findByRole("table", { name: title })
+    const before = sent("project_clean_up").length
+    await user.click(within(dialog).getByRole("button", { name: m.wrapup_cleanup_keep_files() }))
+    expect(within(dialog).queryByRole("table", { name: title })).not.toBeInTheDocument()
+    expect(sent("project_clean_up")).toHaveLength(before)
+    expect(sent("library_reveal")).toHaveLength(0)
+  })
+
   it("counts an entry whose place was not proven apart, names where it was last known, and offers no Reveal for it", async () => {
     const user = userEvent.setup()
     const lastKnown = "/Astro/Processing/NGC 7000/View/Ha/Light_002.fits.platevault-trash-7-0/Light_002.fits"

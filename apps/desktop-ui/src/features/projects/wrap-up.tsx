@@ -326,11 +326,14 @@ function keptFolder(project: NativePathWire, entry: NativePathWire): NativePathW
 /** Each processed entry once Clean up ran: its path and what happened to it, kept ones with why (STO-FR-05, J27 S8). */
 function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; projectId: string }) {
   const m = useMessages()
+  // Keep files acknowledges the refusal for this run's report only: the files already stay, nothing is recorded (STO-FR-05, STO-AC-03).
+  const [keptReport, setKeptReport] = useState<CleanUpReport | null>(null)
   // A volume without a Trash keeps its files: Reveal location opens the folder that holds them (STO-FR-05).
   const noTrash = report?.results.find((r) => r.outcome.outcome === "kept" && r.outcome.reason.code === "trash_unsupported")
   const folder = useQuery({ ...applyPreviewQuery(projectId), enabled: noTrash !== undefined }).data?.projectFolder ?? null
-  if (!report || report.results.length === 0) return null
+  if (!report || report.results.length === 0 || keptReport === report) return null
   const reveal: Action | null = noTrash && folder ? { id: "reveal-kept", label: m.ds_reveal_location(), run: () => library.libraryReveal(keptFolder(folder, noTrash.path)) } : null
+  const keep: Action | null = noTrash ? { id: "keep-files", label: m.wrapup_cleanup_keep_files(), run: () => setKeptReport(report) } : null
   // An entry whose place was not proven names where it was last known, in its reason's detail; nothing is revealed for it.
   // An uncertain `trash_failed` is not a refusal: the move may have completed, so it reads as not confirmed.
   const rows = report.results.map((r) => ({
@@ -350,7 +353,7 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
   ]
   const title = cleanUpSummary(m, report)
   return (
-    <Notice tone={report.results.some((r) => r.outcome.outcome === "kept" || r.outcome.outcome === "uncertain") ? "warning" : "info"} title={title} actions={reveal ? <ActionButton action={reveal} /> : undefined}>
+    <Notice tone={report.results.some((r) => r.outcome.outcome === "kept" || r.outcome.outcome === "uncertain") ? "warning" : "info"} title={title} actions={keep ? <><ActionButton action={keep} />{reveal ? <ActionButton action={reveal} /> : null}</> : undefined}>
       <BoxTable label={title} rows={rows} columns={columns} getRowId={(r) => r.path} />
     </Notice>
   )
