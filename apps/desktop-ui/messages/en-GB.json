@@ -8588,5 +8588,6 @@
   "splash_starting_interface": "Drawing the first page",
   "catalogue_frame_splash": "Launch splash",
   "calibration_trash_master_summary": "{count} files go to the OS Trash. {sessions} sessions need calibration again.",
+  "calibration_trash_master_unsupported": "The OS Trash cannot take {count} of these files, so nothing is moved.",
   "calibration_trash_master_partial": "{moved} files moved to the Trash, {left} stayed"
 }
