@@ -41,6 +41,7 @@ import { Section } from "@/components/app/page"
 import { StatusBadge } from "@/components/app/status"
 import { TipText } from "@/components/app/tips"
 import { type CalibrationChoiceRow, type Reviewing, ReviewPick } from "@/components/domain/calibration-choices"
+import { MasterAgeBadge } from "@/components/domain/master-age-badge"
 import { cautionKey } from "@/components/domain/calibration-from-library"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 import { ListPage } from "@/components/templates/list-page"
@@ -237,6 +238,7 @@ export function CalibrationPage() {
     { id: "kind", header: m.calibration_column_kind(), sortValue: (r) => r.kind, cell: (r) => kindLabel(m, r.kind) },
     { id: "camera", header: m.calibration_key_camera(), sortValue: cameraText, cell: (r) => (r.cameraConflict.length ? <TipText text={cameraText(r)} tip={m.calibration_camera_conflict_hint()} /> : cameraText(r) || "–") },
     { id: "frames", header: m.calibration_frames(), align: "right", sortValue: (r) => r.master?.stackCount ?? 0, cell: (r) => (r.master?.stackCount != null ? formatCount(r.master.stackCount) : "–") },
+    { id: "age", header: m.calibration_age(), sortValue: (r) => r.ageDays ?? -1, cell: (r) => (r.old && r.ageDays != null ? <MasterAgeBadge ageDays={r.ageDays} /> : "–") },
     { id: "availability", header: m.session_column_availability(), sortValue: (r) => r.state.availability, cell: (r) => <StatusBadge kind="availability" value={availabilityValue(r.state.availability)} /> },
   ]
   return (

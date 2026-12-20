@@ -301,6 +301,15 @@ describe("Calibration masters", () => {
     expect(await screen.findByRole("row", { name: /old-dark\.fits/ })).toBeInTheDocument()
   })
 
+  it("badges only an old master with its age in days (CAL-AC-17)", async () => {
+    const old = { ...master("m-d", "old-dark.fits", "dark"), ageDays: 120, old: true }
+    const fresh = { ...master("m-b", "new-bias.fits", "bias"), ageDays: 30, old: false }
+    const flat = { ...master("m-f", "flat.fits", "flat"), ageDays: null, old: false }
+    open([], { masters: [old, fresh, flat] }, "/calibration")
+    const row = await screen.findByRole("row", { name: /old-dark/ })
+    expect(within(row).getByText(m.flow_master_old({ n: 120 }))).toBeInTheDocument()
+    expect(screen.getAllByText(/^Old ·/)).toHaveLength(1)
+  })
   it("says Nothing hidden when no master is hidden", async () => {
     open([], {}, "/calibration")
     await userEvent.click(await screen.findByRole("tab", { name: new RegExp(m.calibration_hidden()) }))
