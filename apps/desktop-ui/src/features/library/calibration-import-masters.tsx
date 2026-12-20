@@ -165,7 +165,7 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled, target }: I
   ]
   return (
     <FormDialog
-      title={target ? m.calibration_add_version_title({ master: target.name }) : m.calibration_import_masters()}
+      title={target ? m.store_cal_label_add_version({ master: target.name }) : m.calibration_import_masters()}
       size="lg"
       open={open}
       onOpenChange={(next) => {

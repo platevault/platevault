@@ -6425,7 +6425,6 @@
   "import_review_sessions": "Review sessions",
   "calibration_open_master": "Open master",
   "calibration_add_version": "Add version",
-  "calibration_add_version_title": "Add version to {master}",
   "calibration_add_version_choose_file": "Choose file",
   "calibration_add_version_incompatible": "Not compatible with this master",
   "calibration_add_version_added": "Version added to {master}",
