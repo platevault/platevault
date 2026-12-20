@@ -62,6 +62,13 @@ jobs:
       - uses: ./.github/actions/js-setup
       - name: Release desktop_shell check (release-only code)
         run: cargo check -p desktop_shell --release --locked
+      # EQB-SC-01: the 500 ms budget is for a release build, so the test is
+      # ignored in debug and runs only here. Fail if it did not run.
+      - name: EQB-SC-01 5 000-session browse timing (release)
+        run: |
+          set -o pipefail
+          cargo test -p persistence_library --release --locked five_thousand_sessions_browse_within_500_ms 2>&1 | tee eqb-sc-01.log
+          grep -q '^test .*five_thousand_sessions_browse_within_500_ms \.\.\. ok$' eqb-sc-01.log
       - name: Release context-menu guard probe (header + row)
         run: node --test apps/desktop/src-tauri/tests/context_menu_guard.test.mjs
 
