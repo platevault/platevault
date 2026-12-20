@@ -6039,6 +6039,8 @@
   "project_pending_changes_of": "Pending changes of {name}",
   "project_pin_changed": "{kind} file changed",
   "project_pin_missing": "{kind} file missing",
+  "project_pin_missing_file": "{kind} file missing: {path}",
+  "project_pin_changed_file": "{kind} file changed: {path}",
   "project_pin_unreadable": "PlateVault cannot read the {kind} file now",
   "project_previous_changed": "Changed copy",
   "project_previous_move": "Move into View",

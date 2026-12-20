@@ -6455,6 +6455,8 @@
   "project_pending_changes_of": "Alterações pendentes de {name}",
   "project_pin_changed": "Arquivo de {kind} alterado",
   "project_pin_missing": "Arquivo de {kind} ausente",
+  "project_pin_missing_file": "Arquivo de {kind} ausente: {path}",
+  "project_pin_changed_file": "Arquivo de {kind} alterado: {path}",
   "project_pin_unreadable": "O PlateVault não consegue ler o arquivo {kind} agora",
   "project_previous_changed": "Cópia alterada",
   "project_previous_move": "Mover para a View",
