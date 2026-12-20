@@ -27,9 +27,27 @@ const KNOWN_IMPORTS = new Set([
 ])
 const TOP_LEVEL_NAME = /^(?:export )?(?:const|let|function|var|class) (\w+)/
 
-// True when a source holds nothing but whitespace and comments.
-function isCommentOnly(source) {
-  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").trim() === ""
+const EXPORT_STAR = /^export \* from '\.\/([^']+)'\s*$/
+
+// Reads the barrel strictly. Every line must be blank, a closed comment, or one
+// `export * from './x.js'` on its own line. Paraglide writes no final newline, so
+// the last line is read like any other, but when it is unrecognised it is
+// assumed cut. Returns the listed files, or:
+//   null         the barrel looks cut (empty, only comments, an unclosed comment,
+//                or a cut last line): wait and look again;
+//   unsupported  any other content (for example locale modules with imports).
+function parseBarrel(source) {
+  const listed = []
+  const lines = source.split("\n")
+  for (const [index, line] of lines.entries()) {
+    const text = line.trim()
+    const star = EXPORT_STAR.exec(text)
+    if (star) listed.push(star[1])
+    else if (text === "" || text.startsWith("//") || /^\/\*.*\*\/$/.test(text) || /^\*/.test(text)) continue
+    else if (text.startsWith("/*") && !text.includes("*/")) return null
+    else return index === lines.length - 1 ? null : { unsupported: true }
+  }
+  return listed.length === 0 ? null : { listed }
 }
 
 // True when the last line of code ends a statement, optionally followed by a
@@ -37,7 +55,9 @@ function isCommentOnly(source) {
 // with the `}` of its export list.
 function endsComplete(text, closesWithBrace) {
   const lines = text.split("\n").map((line) => line.trim())
-  const last = [...lines].reverse().find((line) => line !== "" && !/^(\/\/|\/\*|\*)/.test(line))
+  // Skip blank lines and comments that are closed on their own line. An opened
+  // block comment is not skipped, so a file cut inside one reads as incomplete.
+  const last = [...lines].reverse().find((line) => line !== "" && !/^(\/\/|\/\*.*\*\/$)/.test(line))
   const end = closesWithBrace ? /(;|\})\s*(\/\/.*|\/\*.*\*\/)?$/ : /;\s*(\/\/.*|\/\*.*\*\/)?$/
   return last !== undefined && end.test(last)
 }
@@ -56,13 +76,9 @@ function buildBundle(file, addWatchFile) {
   const dir = dirname(file)
   const before = statSync(file).mtimeMs
   const source = readFileSync(file, "utf8")
-  const listed = [...source.matchAll(/^export \* from '\.\/([^']+)'/gm)].map((match) => match[1])
-  if (listed.length === 0) {
-    // A barrel with only its generated comment header is mid-write: look again.
-    // Any other content is a format this plugin does not handle (for example
-    // locale modules with imports), so leave it to Vite.
-    return isCommentOnly(source) ? null : { unsupported: true }
-  }
+  const barrel = parseBarrel(source)
+  if (barrel === null || barrel.unsupported) return barrel
+  const { listed } = barrel
   const parts = []
   const seen = new Set(BOUND_NAMES)
   for (const name of listed) {
