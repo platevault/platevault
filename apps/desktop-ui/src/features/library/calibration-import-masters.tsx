@@ -25,10 +25,18 @@ import { OwnCopyTrash } from "./calibration-own-copy"
 import { readError } from "./parts"
 import { homeWrite, locationsQuery } from "./queries"
 
-const importable = (row: MasterImportRow) => row.status.status === "new" || row.status.status === "new_version"
+/** The master an Add version dialog adds to (CAL-FR-14): only a file matching it as a New version can be added. */
+export interface VersionTarget {
+  id: string
+  name: string
+}
+
+const importable = (row: MasterImportRow, target?: VersionTarget) =>
+  target ? row.status.status === "new_version" && row.status.masterId === target.id : row.status.status === "new" || row.status.status === "new_version"
 const imported = (outcome: MasterImportOutcome) => outcome.outcome === "imported" || outcome.outcome === "imported_version"
 
-function statusText(m: Messages, row: MasterImportRow): string {
+function statusText(m: Messages, row: MasterImportRow, target?: VersionTarget): string {
+  if (target && (row.status.status === "new" || (row.status.status === "new_version" && row.status.masterId !== target.id))) return m.calibration_add_version_incompatible()
   switch (row.status.status) {
     case "new":
       return m.status_new()
@@ -48,9 +56,11 @@ export interface ImportMastersDialogProps {
   onOpenChange: (open: boolean) => void
   /** The words for what the import did, shown on the page once the dialog closes. */
   onSettled: (summary: string) => void
+  /** Add version…: one file is previewed against this master and added to it as a version. */
+  target?: VersionTarget
 }
 
-export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMastersDialogProps) {
+export function ImportMastersDialog({ open, onOpenChange, onSettled, target }: ImportMastersDialogProps) {
   const m = useMessages()
   const client = useQueryClient()
   const [picks, setPicks] = useState<MasterImportPick[]>([])
@@ -78,14 +88,15 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMas
   }
   const choose: Action = {
     id: "import-masters-choose",
-    label: m.calibration_import_choose_files(),
+    label: target ? m.calibration_add_version_choose_file() : m.calibration_import_choose_files(),
     opensDialog: true,
     run: async () => {
       const picked = await library.calibrationImportMastersPick()
       if (!picked.ok) return picked
       // An empty list is a cancel.
       if (picked.data.length === 0) return
-      return preview(picked.data.map((path) => ({ path, cameraId: null })), true)
+      // Add version takes one file: one dated version.
+      return preview((target ? picked.data.slice(0, 1) : picked.data).map((path) => ({ path, cameraId: null })), true)
     },
   }
   const reset = () => {
@@ -105,7 +116,7 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMas
       const operationId = outcome.operationId
       return setRefused((all) => all.map((r) => (r === entry ? { ...r, operationId } : r)))
     }
-    onSettled(outcome && imported(outcome) ? m.calibration_import_imported({ count: formatCount(1) }) : m.calibration_import_none_imported())
+    onSettled(outcome && imported(outcome) ? (target ? m.calibration_add_version_added({ master: target.name }) : m.calibration_import_imported({ count: formatCount(1) })) : m.calibration_import_none_imported())
     const rest = refused.filter((r) => r !== entry)
     setRefused(rest)
     if (rest.length === 0) {
@@ -114,9 +125,9 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMas
     }
   }
 
-  const selected = rows.map((row, i) => ({ row, i })).filter(({ row, i }) => importable(row) && !unticked.has(i))
+  const selected = rows.map((row, i) => ({ row, i })).filter(({ row, i }) => importable(row, target) && !unticked.has(i))
   const waitingForCamera = selected.filter(({ row }) => row.chooseCamera.length > 0)
-  const label = m.calibration_import_confirm({ count: formatCount(selected.length) })
+  const label = target ? m.calibration_add_version() : m.calibration_import_confirm({ count: formatCount(selected.length) })
   const blockers = [
     ...(selected.length === 0 ? [{ label: m.calibration_import_select_files() }] : []),
     ...(waitingForCamera.length ? [{ label: m.calibration_import_cameras_needed({ count: waitingForCamera.length }) }] : []),
@@ -133,7 +144,7 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMas
         const done = result.data.filter((r: MasterImportResult) => imported(r.outcome)).length
         // Results follow the order of the picks sent.
         const own = result.data.flatMap((r: MasterImportResult, k: number) => (r.outcome.outcome === "own_copy" ? [{ pick: sent[k]!, operationId: r.outcome.operationId }] : []))
-        onSettled(done === 0 ? m.calibration_import_none_imported() : done === result.data.length ? m.calibration_import_imported({ count: formatCount(done) }) : m.calibration_import_partly({ imported: formatCount(done), refused: formatCount(result.data.length - done) }))
+        onSettled(target && done === 1 ? m.calibration_add_version_added({ master: target.name }) : done === 0 ? m.calibration_import_none_imported() : done === result.data.length ? m.calibration_import_imported({ count: formatCount(done) }) : m.calibration_import_partly({ imported: formatCount(done), refused: formatCount(result.data.length - done) }))
         reset()
         setRefused(own)
         keepOpen.current = own.length > 0
@@ -150,11 +161,11 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMas
     { id: "offset", header: m.domain_criterion_offset(), sortValue: (r) => r.offset ?? -1, cell: (r) => (r.offset === null ? "–" : formatCount(r.offset)) },
     { id: "temperature", header: m.domain_criterion_temperature(), sortValue: (r) => r.setTemperatureC ?? -999, cell: (r) => (r.setTemperatureC === null ? "–" : `${Math.round(r.setTemperatureC)} °C`) },
     { id: "exposure", header: m.calibration_key_exposure(), sortValue: (r) => r.exposureSeconds ?? -1, cell: (r) => (r.exposureSeconds === null ? "–" : formatExposure(r.exposureSeconds)) },
-    { id: "match", header: m.calibration_import_match(), sortValue: (r) => statusText(m, r), cell: (r) => statusText(m, r) },
+    { id: "match", header: m.calibration_import_match(), sortValue: (r) => statusText(m, r, target), cell: (r) => statusText(m, r, target) },
   ]
   return (
     <FormDialog
-      title={m.calibration_import_masters()}
+      title={target ? m.store_cal_label_add_version({ master: target.name }) : m.calibration_import_masters()}
       size="lg"
       open={open}
       onOpenChange={(next) => {
@@ -175,9 +186,9 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMas
           <BoxTable label={m.calibration_import_preview_label()} rows={rows} columns={columns} getRowId={(r) => pathKey(r.path)} rowLabel={(r) => r.fileName} />
           <ChoiceListField
             label={m.calibration_import_files_label()}
-            value={rows.flatMap((r, i) => (importable(r) && !unticked.has(i) ? [String(i)] : []))}
-            options={rows.flatMap((r, i) => (importable(r) ? [{ value: String(i), label: r.fileName }] : []))}
-            onChange={(ticked) => setUnticked(new Set(rows.flatMap((r, i) => (importable(r) && !ticked.includes(String(i)) ? [i] : []))))}
+            value={rows.flatMap((r, i) => (importable(r, target) && !unticked.has(i) ? [String(i)] : []))}
+            options={rows.flatMap((r, i) => (importable(r, target) ? [{ value: String(i), label: r.fileName }] : []))}
+            onChange={(ticked) => setUnticked(new Set(rows.flatMap((r, i) => (importable(r, target) && !ticked.includes(String(i)) ? [i] : []))))}
           />
           {rows.map((r, i) =>
             r.chooseCamera.length ? (

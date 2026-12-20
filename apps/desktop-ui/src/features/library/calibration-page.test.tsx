@@ -83,6 +83,8 @@ interface World {
   onResolve?: () => void
   /** What matching offers the open master to the session, read at each Assign and Confirm. */
   offers?: { current: unknown[] }
+  /** The Import masters preview row Add version reads for the one file it picks. */
+  versionFile?: { status: unknown }
 }
 
 const intake = (dark: unknown) => ({ calibration: { sessionId: SESSION, generation: 7, matchingPending: false, dark, flat: { state: "unresolved" }, bias: { state: "unresolved" } } })
@@ -133,6 +135,14 @@ function open(calls: Record<string, unknown>[], world: World = {}, at = "/calibr
         return { projects: [], sessions: pins.filter((id) => id !== null) }
       })()
     }
+    if (command === "library_list_locations") return [{ location: { id: "loc-cal", name: "Cal", path: path("/cal"), role: "calibration", lifecycle: "active", availability: "available" }, failure: null }]
+    if (command === "calibration_import_masters_pick") return [path("/in/v2.fits"), path("/in/other.fits")]
+    if (command === "calibration_import_masters_preview")
+      return (fields.picks as { path: unknown }[]).map((pick) => ({ path: pick.path, fileName: "v2.fits", kind: "dark", camera: "ASI2600MM", gain: null, offset: null, setTemperatureC: null, exposureSeconds: null, status: world.versionFile?.status, chooseCamera: [] }))
+    if (command === "calibration_import_masters_confirm") {
+      calls.push({ command, ...fields })
+      return [{ path: path("/in/v2.fits"), outcome: { outcome: "imported_version", masterId: "m-v2", of: "m-new" } }]
+    }
     if (command === "library_list_sessions") return page(sessions)
     if (command === "pix_session_intake") return world.admission ? world.admission(fields.sessionId as string) : intake(pinned("m-old"))
     if (command === "calibration_candidates") return world.offers?.current ?? []
@@ -162,6 +172,38 @@ const outside = { caution: "outside_window", days: 31, window: 30 }
 const sessionAt = (i: number) => ({ ...summary, session: { ...summary.session, id: `s-${i}`, key: `night=2026-10-01|filter=F${i}|exposure_s=300` } })
 
 describe("Calibration masters", () => {
+  it("Add version previews one picked file against the open master and adds it as a version, with no Update notice (CAL-AC-16)", async () => {
+    const calls: Record<string, unknown>[] = []
+    open(calls, { versionFile: { status: { status: "new_version", masterId: "m-new" } } })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    await userEvent.click(within(panel).getByRole("button", { name: `${m.calibration_add_version()}…` }))
+    const dialog = await screen.findByRole("dialog")
+    await userEvent.click(within(dialog).getByRole("button", { name: new RegExp(`^${m.calibration_add_version_choose_file()}`) }))
+    expect(await within(dialog).findByText(m.status_new_version())).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole("button", { name: new RegExp(`^${m.calibration_add_version()}`) }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    // One file only, even though the picker returned two; no session is written.
+    expect((calls[0]!.picks as { path: { display: string } }[]).map((p) => p.path.display)).toEqual(["/in/v2.fits"])
+    expect(await screen.findByText(m.calibration_add_version_added({ master: "right-dark.fits" }))).toBeInTheDocument()
+    expect(calls.map((c) => c.command)).toEqual(["calibration_import_masters_confirm"])
+  })
+
+  it("Add version names a file that matches another master or none as not compatible and cannot add it", async () => {
+    for (const status of [{ status: "new" }, { status: "new_version", masterId: "m-old" }]) {
+      const calls: Record<string, unknown>[] = []
+      open(calls, { versionFile: { status } })
+      const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+      await userEvent.click(within(panel).getByRole("button", { name: `${m.calibration_add_version()}…` }))
+      const dialog = await screen.findByRole("dialog")
+      await userEvent.click(within(dialog).getByRole("button", { name: new RegExp(`^${m.calibration_add_version_choose_file()}`) }))
+      expect(await within(dialog).findByText(m.calibration_add_version_incompatible())).toBeInTheDocument()
+      expect(isOff(within(dialog).getByRole("button", { name: new RegExp(`^${m.calibration_add_version()}`) }))).toBe(true)
+      expect(calls).toEqual([])
+      cleanup()
+      clearMocks()
+    }
+  })
+
   it("opens the right master's detail and assigns it over the session's current master", async () => {
     const calls: Record<string, unknown>[] = []
     open(calls, { offers: { current: [offer([])] } })
