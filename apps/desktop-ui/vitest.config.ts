@@ -1,10 +1,13 @@
 import { defineConfig, mergeConfig } from "vitest/config"
 import viteConfig from "./vite.config"
+import { paraglideSingleModule } from "../../scripts/vitest-paraglide-single-module.mjs"
 
 // Keep test resolution, generated messages, and CSS on the same package-local Vite config as the app.
 export default mergeConfig(
   viteConfig,
   defineConfig({
+    // One module for the message catalogue instead of one per message (see the plugin).
+    plugins: [paraglideSingleModule()],
     test: {
       environment: "jsdom",
       // Above the setup's 10 s Testing Library wait, so a find that times out reports its own error.
