@@ -457,8 +457,8 @@ mod tests {
     // ── Property tests ─────────────────────────────────────────────────────
     //
     // Invariants over arbitrary input that the table-driven cases cannot cover
-    // exhaustively. Cases are deterministic: proptest defaults to a fixed RNG
-    // seed unless `PROPTEST_RNG_SEED` is set, so failures reproduce reliably.
+    // exhaustively. Proptest draws a random seed per run unless `PROPTEST_RNG_SEED`
+    // is set (the merge-queue shards in ci.yml set it); a failing run prints its seed.
 
     proptest! {
         // step1: never panics and never leaves a disallowed code point behind.

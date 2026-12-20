@@ -1384,8 +1384,9 @@ async fn cleanup_type_overrides_emits_one_event_then_noop() {
 
 // ── Property tests ─────────────────────────────────────────────────────
 //
-// Invariants over arbitrary input. Proptest uses a deterministic default
-// RNG seed unless `PROPTEST_RNG_SEED` is set, so failures reproduce.
+// Invariants over arbitrary input. Proptest draws a random seed per run
+// unless `PROPTEST_RNG_SEED` is set (the merge-queue shards in ci.yml set it).
+// A failing run prints its seed and counter-example; set the variable to replay.
 
 proptest! {
     // is_valid_key never panics on arbitrary input.
