@@ -5911,6 +5911,14 @@ export type DuplicateScanOutcome = {
 	bytes: number,
 };
 
+/**  A built-in measurement kept for bytes the frame no longer has. */
+export type EarlierMeasurement = {
+	measurementId: string,
+	measuredAt: string,
+	/**  The SHA-256 of the bytes it measured; its basis. */
+	sha256: string | null,
+};
+
 /**  The criteria a read used, with the source of each field. */
 export type EffectivePlanCriteria = {
 	values: PlanCriteriaValues,
@@ -6499,6 +6507,8 @@ export type FrameState_Deserialize = {
 	basis: FrameBasis_Deserialize | null,
 	values: MetricValue[],
 	imported: ImportedValue[],
+	/**  Built-in measurements of other bytes, newest first; history, never current. */
+	earlier: EarlierMeasurement[],
 };
 
 /**  One frame's measurement state with built-in and imported values. */
@@ -6513,6 +6523,8 @@ export type FrameState_Serialize = {
 	basis: FrameBasis_Serialize | null,
 	values: MetricValue[],
 	imported: ImportedValue[],
+	/**  Built-in measurements of other bytes, newest first; history, never current. */
+	earlier: EarlierMeasurement[],
 };
 
 /**  What the pass made of one frame, for the review surface. */

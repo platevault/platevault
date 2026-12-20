@@ -3059,6 +3059,8 @@
   "review_note_method": "Method",
   "review_note_method_value": "{method} v{version}",
   "review_note_measured": "Measured",
+  "review_note_earlier": "Earlier measurement",
+  "review_note_earlier_value": "{time}, earlier bytes {digest}",
   "review_note_source": "Source",
   "review_note_source_built_in": "Built-in measurement",
   "review_note_source_imported": "Imported from SubframeSelector CSV",
