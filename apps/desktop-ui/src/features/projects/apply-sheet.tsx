@@ -38,7 +38,7 @@ import { formatBytes, formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { beginApply } from "./apply-run"
 import { gateReducer, type Gate, openGate } from "./apply-gate"
-import { sheetBlocker, changeSession, changeSource, changesFolderLayout, changeText, fieldText, pendingGroupName, plannedFrames, sourceText, staleDiff, type StaleReason, staleSessions, staleText } from "./apply-words"
+import { CAPABILITY, sheetBlocker, changeSession, changeSource, changesFolderLayout, changeText, fieldText, pendingGroupName, plannedFrames, sourceText, staleDiff, type StaleReason, staleSessions, staleText } from "./apply-words"
 import { applyPreviewQuery, inputsQuery, missingInputs, type ProjectHeader, projectWrite } from "./queries"
 import { CalibrationPlacedSection, reviewItems } from "./apply-review"
 import { PreviousTable } from "./previous-panel"
@@ -274,6 +274,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
           }}
         />
       ) : null}
+      {shown?.mode === "symlinks" && shown.blockers.some(copiesAnswers) ? <CopiesInstead projectId={header.id} footprint={shown.otherModeFootprint} /> : null}
       {!shown && !error ? <TableSkeleton rows={4} columns={2} label={m.view_tree_loading()} /> : null}
       {shown ? <SheetBody header={header} preview={shown} blockers={blockers} ticked={ticked} onTick={setTicked} changes={changes} onRefresh={refresh} onReviewed={rereadLeftovers} /> : null}
     </FormDialog>
@@ -295,18 +296,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
  */
 function DeveloperModeNotice({ projectId, check: Check, onChecked }: { projectId: string; check: ProjectPageProps["developerMode"]; onChecked: () => Promise<unknown> }) {
   const m = useMessages()
-  const client = useQueryClient()
-  const inputs = useQuery(inputsQuery(projectId))
-  const profiles = useQuery(libraryQuery("prepareProfiles"))
-  const desired = inputs.data?.desired
-  const parent = desired?.settings.parent ?? null
-  const profileId = desired?.settings.profileId ?? null
-  // Until the application is known, Use copies is not offered: a Siril Project must never see it.
-  const kind = profileId === null ? "none" : profiles.data?.find((p) => p.id === profileId)?.kind
-  const useCopies: Action | null =
-    desired && kind !== undefined && kind !== "siril"
-      ? { id: "use-copies", label: m.project_use_copies(), run: () => projectWrite(client, () => library.projectSetViewSettings(projectId, desired.revision, { ...desired.settings, mode: "copies" })) }
-      : null
+  const { useCopies, parent } = useCopiesChoice(projectId)
   const checks = useProbes(parent)
   const last = checks.at(-1)
   const checkedAt = last?.submittedAt
@@ -323,7 +313,7 @@ function DeveloperModeNotice({ projectId, check: Check, onChecked }: { projectId
   return (
     <Notice
       tone="warning"
-      title={m.view_developer_mode_off()}
+      title={m.apply_refused_developer_mode_notice()}
       actions={
         <>
           {openSettings ? <ActionButton action={openSettings} /> : null}
@@ -331,11 +321,50 @@ function DeveloperModeNotice({ projectId, check: Check, onChecked }: { projectId
         </>
       }
     >
-      {m.apply_refused_developer_mode()}
+      {m.view_developer_mode_off()}
       {Check ? <Check rows={rows} refusal={{ recheck: onChecked }} /> : null}
     </Notice>
   )
 }
+
+/**
+ * Use copies for this Project (PREP-FR-15): switches this Project's input mode,
+ * a pending change for the next Apply, never the Settings default. Until the
+ * application is known it is not offered: a Siril Project must never see it.
+ */
+function useCopiesChoice(projectId: string): { useCopies: Action | null; siril: boolean; parent: NativePathWire | null } {
+  const m = useMessages()
+  const client = useQueryClient()
+  const inputs = useQuery(inputsQuery(projectId))
+  const profiles = useQuery(libraryQuery("prepareProfiles"))
+  const desired = inputs.data?.desired
+  const profileId = desired?.settings.profileId ?? null
+  const kind = profileId === null ? "none" : profiles.data?.find((p) => p.id === profileId)?.kind
+  const useCopies: Action | null =
+    desired && kind !== undefined && kind !== "siril"
+      ? { id: "use-copies", label: m.project_use_copies(), run: () => projectWrite(client, () => library.projectSetViewSettings(projectId, desired.revision, { ...desired.settings, mode: "copies" })) }
+      : null
+  return { useCopies, siril: kind === "siril", parent: desired?.settings.parent ?? null }
+}
+
+/**
+ * The refusals a Symlinks View can answer with Copies (PREP-AC-08): the
+ * processing location holds no links, or the application may write through
+ * them. Copies is offered with its footprint and changes nothing until
+ * chosen; a Siril Project is asked for another processing location instead.
+ */
+function CopiesInstead({ projectId, footprint }: { projectId: string; footprint: ApplyPreview_Serialize["otherModeFootprint"] }) {
+  const m = useMessages()
+  const { useCopies, siril } = useCopiesChoice(projectId)
+  return (
+    <Notice tone="warning" title={m.apply_refusal_copies_title()} actions={useCopies ? <ActionButton action={useCopies} /> : null}>
+      {siril ? m.apply_refusal_other_location() : m.apply_refusal_copies_body({ footprint: footprintText(m, footprint) })}
+    </Notice>
+  )
+}
+
+/** The blockers a Symlinks View answers with Copies. */
+const copiesAnswers = (b: ApplyPreview_Serialize["blockers"][number]) => b.blocker === "links_unsupported" || (b.blocker === "unsupported_capability" && b.capability === "input")
 
 /** The symlink checks of `folder` (the Developer Mode row's mutation) that finished since the notice opened, oldest first; none for another folder. */
 function useProbes(folder: NativePathWire | null): { submittedAt: number; data: SymlinkCapability | undefined }[] {
@@ -416,12 +445,32 @@ function SheetBody({
           { label: m.view_project_folder(), value: preview.projectFolder ? pathText(preview.projectFolder) : m.apply_refused_no_folder(), mono: preview.projectFolder !== null },
           { label: m.dialog_changes(), value: changeCount },
           { label: m.view_entries(), value: formatCount(preview.entries.length) },
+          { label: m.apply_sheet_mode_details(), value: preview.mode === "symlinks" ? m.apply_mode_details_symlinks() : m.apply_mode_details_copies() },
           { label: m.view_footprint(), value: footprintText(m, footprint) },
-          ...(preview.mode === "copies" ? spaceItems(m, preview) : []),
+          { label: m.apply_sheet_other_mode({ mode: modeText(m, preview.mode === "symlinks" ? "copies" : "symlinks") }), value: footprintText(m, preview.otherModeFootprint) },
+          ...spaceItems(m, preview),
           ...reviewItems(m, preview),
           ...(unreviewed.length > 0 ? [{ label: m.project_previous_title(), value: m.apply_refused_previous({ count: unreviewed.length }) }] : []),
         ]}
       />
+      {(preview.modeIncompatible ?? []).length > 0 ? (
+        <Section title={m.apply_sheet_unlinkable({ n: formatCount((preview.modeIncompatible ?? []).length) })}>
+          <BoxTable
+            label={m.apply_sheet_unlinkable({ n: formatCount((preview.modeIncompatible ?? []).length) })}
+            rows={[...(preview.modeIncompatible ?? [])]}
+            columns={[
+              { id: "file", header: m.dialog_col_file(), cell: (e) => pathText(e.path), sortValue: (e) => pathText(e.path), rowHeader: true, truncate: true },
+              { id: "size", header: m.view_footprint(), cell: (e) => formatBytes(e.sizeBytes), sortValue: (e) => e.sizeBytes },
+            ]}
+            getRowId={(e) => pathKey(e.path)}
+          />
+        </Section>
+      ) : null}
+      {(preview.unsupported ?? []).length > 0 ? (
+        <Notice tone="warning" title={m.apply_sheet_unsupported()}>
+          {(preview.unsupported ?? []).map((c) => CAPABILITY[c](m)).join(" · ")}
+        </Notice>
+      ) : null}
       <ChangesSection review={changes} first={first} plan={preview} onRefresh={onRefresh} />
       <CalibrationPlacedSection placed={preview.calibration ?? []} />
       {keptMissing.length > 0 ? (
@@ -596,10 +645,8 @@ function spaceItems(m: Messages, preview: ApplyPreview_Serialize) {
   const short = free !== null && free < preview.footprint.bytes
   // An unreadable volume leaves the shortfall unknown, never passing.
   const freeText = preview.freeUnreadable ? m.status_unreadable() : free === null ? "–" : short ? `${formatBytes(free)} · ${m.apply_refused_space()}` : formatBytes(free)
-  return [
-    { label: m.apply_sheet_peak_space(), value: formatBytes(peak) },
-    { label: m.run_check_space(), value: freeText },
-  ]
+  // The volume's free space reads in both modes; only Copies holds two Views at the peak.
+  return [...(preview.mode === "copies" ? [{ label: m.apply_sheet_peak_space(), value: formatBytes(peak) }] : []), { label: m.run_check_space(), value: freeText }]
 }
 
 /** The new View as folders, each counting the entries directly inside and their bytes (links count 0 B). A folder's `path` is its components' lossless key. Each entry's path is already relative to `View/` (`ViewPlanEntry`), so every component is a real folder or file name. */
