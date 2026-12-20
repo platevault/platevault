@@ -40,6 +40,7 @@ import { beginApply } from "./apply-run"
 import { gateReducer, type Gate, openGate } from "./apply-gate"
 import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeText, fieldText, pendingGroupName, plannedFrames, sourceText, staleDiff, type StaleReason, staleSessions, staleText } from "./apply-words"
 import { applyPreviewQuery, inputsQuery, missingInputs, type ProjectHeader, projectWrite } from "./queries"
+import { CalibrationPlacedSection, reviewItems } from "./apply-review"
 import { PreviousTable } from "./previous-panel"
 import { footprintText, modeText, pathText } from "./words"
 import { componentsKey, pathComponents, pathKey } from "@/lib/native-path"
@@ -414,10 +415,12 @@ function SheetBody({
           { label: m.view_entries(), value: formatCount(preview.entries.length) },
           { label: m.view_footprint(), value: footprintText(m, footprint) },
           ...(preview.mode === "copies" ? spaceItems(m, preview) : []),
+          ...reviewItems(m, preview),
           ...(unreviewed.length > 0 ? [{ label: m.project_previous_title(), value: m.apply_refused_previous({ count: unreviewed.length }) }] : []),
         ]}
       />
       <ChangesSection review={changes} first={first} plan={preview} onRefresh={onRefresh} />
+      <CalibrationPlacedSection placed={preview.calibration ?? []} />
       {keptMissing.length > 0 ? (
         <Section title={m.apply_sheet_kept_missing()}>
           <BoxTable label={m.apply_sheet_kept_missing()} rows={keptMissing} columns={[{ id: "file", header: m.dialog_col_file(), cell: pathText, sortValue: pathText, rowHeader: true, truncate: true }]} getRowId={pathText} />
