@@ -654,6 +654,82 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
       expect(sent("project_restore_processing_master")[0]!.args).toEqual({ offerId: "o1", expectedSha256: SHA })
     })
 
+    describe("Add to calibration library", () => {
+      const calibrationLocation = { location: { id: "loc-cal", name: "cal place", path: path("/cal"), role: "calibration", lifecycle: "active", availability: "available" }, failure: null }
+      const reviewed = { id: "r1", revision: 3, state: "open", source: { relativePath: path("masterDark.xisf"), fingerprint: null, sha256: SHA }, destination: { locationId: "loc-cal", relativePath: path("masterDark.xisf") } }
+      const completed = { id: "op2", reviewId: "r1", state: "completed", phase: "registered", error: null, masterId: "m1" }
+      const ownCopy = { code: "own_copy", identity: "op1", scope: null, retry: "review", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
+      const open = async (user: ReturnType<typeof userEvent.setup>) => {
+        await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.project_output_adopt()}`) }))
+        const dialog = await screen.findByRole("dialog")
+        await user.click(await within(dialog).findByRole("button", { name: m.verb_review() }))
+        await within(dialog).findByText(m.calibration_adopt_summary({ destination: "masterDark.xisf", sha256: SHA }))
+        return dialog
+      }
+
+      it("reviews the offer by its id and digest, adopts that review, and lists the offer as adopted", async () => {
+        const user = userEvent.setup()
+        let state: "offered" | "adopted" = "offered"
+        const { sent } = host({
+          library_list_locations: () => [calibrationLocation],
+          project_processing_masters_list: () => [listing({ offer: { ...listing().offer, state } })],
+          calibration_review_adoption: () => reviewed,
+          calibration_adopt: () => {
+            state = "adopted"
+            return completed
+          },
+        })
+        renderOutput()
+        const dialog = await open(user)
+        expect(sent("calibration_review_adoption")[0]!.args).toEqual({ source: { offerId: "o1", expectedSha256: SHA }, destination: { locationId: "loc-cal", relativePath: path("masterDark.xisf") } })
+        await user.click(within(dialog).getByRole("button", { name: m.project_output_adopt() }))
+        await waitFor(() => expect(sent("calibration_adopt")[0]!.args).toEqual({ reviewId: "r1", expectedRevision: 3 }))
+        const masters = await screen.findByRole("table", { name: m.project_output_masters() })
+        await waitFor(() => expect(within(masters).getByText(m.status_adopted())).toBeInTheDocument())
+        expect(within(masters).queryByRole("button", { name: new RegExp(`^${m.project_output_adopt()}`) })).toBeNull()
+      })
+
+      it("offers Move to Trash on its own copy, then reviews and adopts again", async () => {
+        const user = userEvent.setup()
+        let adoptions = 0
+        const { sent } = host({
+          library_list_locations: () => [calibrationLocation],
+          project_processing_masters_list: () => [listing()],
+          calibration_review_adoption: () => reviewed,
+          calibration_adopt: () => (++adoptions === 1 ? Promise.reject(ownCopy) : completed),
+          calibration_review_own_copy_trash: () => ({ operationId: "op1", path: path("/cal/masterDark.xisf"), sizeBytes: 2048, sha256: SHA, support: "supported", digest: "d1" }),
+          calibration_trash_own_copy: () => ({ path: path("/cal/masterDark.xisf"), result: { outcome: "moved" } }),
+        })
+        renderOutput()
+        const dialog = await open(user)
+        await user.click(within(dialog).getByRole("button", { name: m.project_output_adopt() }))
+        expect(await within(dialog).findByText(m.calibration_own_copy())).toBeInTheDocument()
+        const trash = await within(dialog).findByRole("button", { name: new RegExp(`^${m.common_move_to_trash()}`) })
+        await waitFor(() => expect(trash).not.toBeDisabled())
+        await user.click(trash)
+        await user.click(screen.getAllByRole("button", { name: m.common_move_to_trash() }).at(-1)!)
+        await waitFor(() => expect(sent("calibration_adopt")).toHaveLength(2))
+        expect(sent("calibration_trash_own_copy")).toHaveLength(1)
+        expect(sent("calibration_review_adoption")).toHaveLength(2)
+      })
+
+      it("is not offered on an adopted master, and is blocked on a closed Project", async () => {
+        host({ project_processing_masters_list: () => [listing({ offer: { ...listing().offer, state: "adopted" } })] })
+        renderOutput()
+        const masters = await screen.findByRole("table", { name: m.project_output_masters() })
+        expect(within(masters).getByText(m.status_adopted())).toBeInTheDocument()
+        expect(within(masters).queryByRole("button", { name: new RegExp(`^${m.project_output_adopt()}`) })).toBeNull()
+        cleanup()
+        host({
+          project_list: () => [{ ...summary, lifecycle: "closed" }],
+          project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, lifecycle: "closed" } }),
+          project_processing_masters_list: () => [listing()],
+        })
+        renderOutput()
+        expect(await screen.findByRole("button", { name: new RegExp(`^${m.project_output_adopt()}`) })).toHaveAttribute("aria-disabled", "true")
+      })
+    })
+
     it.each(["closed", "archived"] as const)("refuses Hide and Offer again on a %s Project, naming why, and writes nothing", async (lifecycle) => {
       const user = userEvent.setup()
       const { sent } = host({

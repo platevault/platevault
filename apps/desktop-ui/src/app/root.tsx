@@ -6,12 +6,18 @@
  */
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { RouterProvider } from "@tanstack/react-router"
+import { AddToLibraryDialog } from "@/features/library/calibration-adopt"
 import type { AppRouter } from "@/routes"
+import { AdoptOfferDialogProvider, type AdoptOfferDialogProps } from "./adopt-offer"
+
+const AdoptOffer = ({ offer, onClose, onSettled }: AdoptOfferDialogProps) => <AddToLibraryDialog target={{ offer }} onClose={onClose} onSettled={onSettled} />
 
 export function AppRoot({ router, client }: { router: AppRouter; client: QueryClient }) {
   return (
     <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
+      <AdoptOfferDialogProvider dialog={AdoptOffer}>
+        <RouterProvider router={router} />
+      </AdoptOfferDialogProvider>
     </QueryClientProvider>
   )
 }

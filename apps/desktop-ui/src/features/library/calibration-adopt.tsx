@@ -7,15 +7,16 @@
  * its reviewed Move to Trash; once the copy has moved, the adoption is
  * reviewed and run again.
  *
- * shortcut: the destination is the candidate's own file name directly under
- * the chosen Calibration location, and only a candidate that is an indexed
- * asset is adopted (a Project's `Processing/` offer has no list in this UI
- * yet); add a destination field and an offers list when either is asked for.
+ * A Project's generated master (an offer in its `Processing/`) opens the same
+ * dialog from the Output step (`AdoptTarget`).
+ *
+ * shortcut: the destination is the master's own file name directly under
+ * the chosen Calibration location; add a destination field when asked for.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { FileSearch } from "lucide-react"
 import { useState } from "react"
-import { type ActionResult, type AdoptionReview_Serialize, type CalibrationInputSummary_Serialize, type LibraryFailure, library, type LocationState } from "@/api/ipc"
+import { type ActionResult, type AdoptionReview_Serialize, type CalibrationInputSummary_Serialize, type LibraryFailure, library, type LocationState, type ProcessingMasterOffer } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Column } from "@/components/app/contracts"
@@ -40,7 +41,12 @@ export function candidateName(row: Candidate): string {
   return (row.origin ? nameText(row.origin.relativePath) : "") || candidateAssetId(row)
 }
 
-export function AddToLibraryDialog({ candidate, onClose, onSettled }: { candidate: Candidate; onClose: () => void; onSettled: (summary: string) => void }) {
+/** What is adopted: a detected candidate, or a generated master a Project offered from its `Processing/` (CAL-FR-06). */
+export type AdoptTarget = { candidate: Candidate; offer?: undefined } | { offer: ProcessingMasterOffer; candidate?: undefined }
+
+const targetName = (target: AdoptTarget) => (target.offer ? nameText(target.offer.path) : candidateName(target.candidate))
+
+export function AddToLibraryDialog({ target, onClose, onSettled }: { target: AdoptTarget; onClose: () => void; onSettled: (summary: string) => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const locations = useQuery(locationsQuery())
@@ -53,7 +59,13 @@ export function AddToLibraryDialog({ candidate, onClose, onSettled }: { candidat
 
   // The candidate is read again for its file's current revision and fingerprint, so the review names what is on disk now.
   const read = async (): Promise<ActionResult<AdoptionReview_Serialize>> => {
-    const detail = await library.calibrationInput(candidate.input)
+    if (target.offer) {
+      // An offer is reviewed by its id and the digest it was offered with; the file name is kept under the chosen location.
+      const name = pathName(target.offer.path)
+      if (!name) return { ok: false, failure: { source: "library", command: "calibrationReviewAdoption", error: CHANGED_ELSEWHERE } }
+      return library.calibrationReviewAdoption({ offerId: target.offer.id, expectedSha256: target.offer.sha256 }, { locationId, relativePath: name })
+    }
+    const detail = await library.calibrationInput(target.candidate.input)
     if (!detail.ok) return detail
     const copy = detail.data.members.flatMap((member) => member.copies).find((c) => c.availability === "available")
     const name = copy ? pathName(copy.relativePath) : null
@@ -75,7 +87,7 @@ export function AddToLibraryDialog({ candidate, onClose, onSettled }: { candidat
       setOwnCopy(ownCopyOperation(failure))
       return { ok: false, failure }
     }
-    onSettled(m.store_saved_added_to_library({ name: candidateName(candidate) }))
+    onSettled(m.store_saved_added_to_library({ name: targetName(target) }))
     onClose()
     return result
   }
@@ -115,7 +127,7 @@ export function AddToLibraryDialog({ candidate, onClose, onSettled }: { candidat
     run: () => adopt(review!),
   }
   return (
-    <FormDialog title={m.project_output_adopt_title({ name: candidateName(candidate) })} size="lg" open onOpenChange={(open) => !open && onClose()} confirm={confirm}>
+    <FormDialog title={m.project_output_adopt_title({ name: targetName(target) })} size="lg" open onOpenChange={(open) => !open && onClose()} confirm={confirm}>
       {calibration.length ? (
         <SelectField
           label={m.calibration_adopt_location()}
@@ -164,7 +176,7 @@ export function CandidatesPage({ views }: { views: PageViews }) {
   ]
   return (
     <>
-      {adding ? <AddToLibraryDialog candidate={adding} onClose={() => setAdding(null)} onSettled={setNotice} /> : null}
+      {adding ? <AddToLibraryDialog target={{ candidate: adding }} onClose={() => setAdding(null)} onSettled={setNotice} /> : null}
       <ListPage
         title={m.nav_calibration()}
         summary={candidates.data ? m.calibration_candidates_count({ count: rows.length }) : undefined}
