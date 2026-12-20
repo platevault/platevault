@@ -323,13 +323,15 @@ jobs:
           UNCLASSIFIED: ${{ steps.filter.outputs.unclassified }}
         run: |
           set -euo pipefail
-          # These four test the CI scripts and ci.yml's own `if:` expressions,
-          # not the app (test-check-gates.sh alone is about 30 s). Run them when
-          # a file they read changed: `justfile`, `scripts/**` or ci.yml, which
-          # is exactly `force_full_shared`. Anything but a clean 'false' (the
-          # filter failed or returned nothing) runs them.
+          # These test the CI scripts and ci.yml's own `if:` expressions, not the
+          # app (test-check-gates.sh alone is about 30 s). The drift test for the
+          # filter lists is cheap and also guards `force_full_shared` itself, so
+          # it always runs. The other three run when a file they read changed:
+          # `justfile`, `scripts/**` or ci.yml, which is `force_full_shared`.
+          # A clean 'false' is the only value that skips them; an empty or
+          # unexpected output runs them.
+          bash scripts/ci/test-decide-lanes.sh
           if [ "$FORCE_FULL_SHARED" != "false" ]; then
-            bash scripts/ci/test-decide-lanes.sh
             bash scripts/ci/test-check-gates.sh
             bash scripts/ci/test-rust-selection.sh
             bash scripts/ci/test-queue-covered.sh
@@ -552,12 +554,16 @@ jobs:
           CHANGED_FILES: ${{ needs.changes.outputs.all_files }}
           SHARD: ${{ matrix.shard }}
           SHARDS: '3'
-          # proptest draws a random seed per run by default, so a failure here
-          # would not replay. A fixed seed makes the queue deterministic; a
-          # random-seed exploration belongs in a nightly run.
-          PROPTEST_RNG_SEED: '20261220'
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          # proptest draws a random seed per run by default. Fix it in the merge
+          # queue so the gate is deterministic. Pushes to main keep a random seed
+          # and so explore new cases; a failure there is saved as a regression
+          # entry that replays (see the proptest-regressions files).
+          if [ "$EVENT" = merge_group ]; then
+            export PROPTEST_RNG_SEED=20261220
+          fi
           args=$(printf '%s' "$CHANGED_FILES" | tr ',' '\n' | bash scripts/ci-affected-crates.sh)
           if [ "$(printf '%s' "$args" | tr -d '[:space:]')" = "ALL" ] || [ -z "$(printf '%s' "$args" | tr -d '[:space:]')" ]; then
             echo "Running the full workspace test suite."
