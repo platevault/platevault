@@ -21,7 +21,12 @@ use persistence_library::{
     Catalog, SessionBrowse, SessionBrowseQuery, SessionDuplicates, SessionFilter, SessionQuery,
     SessionSort, SessionSortColumn, SourceProbe,
 };
-use platevault_model::{LocationRole, ScanBatch, ScanObservation, ScanProgress, ScanState};
+use platevault_model::{
+    DecodedBasis, ImageFormat, InputBasis, LocationRole, MaskCounts, MeasurementMethod,
+    MeasurementOutcome, MeasurementRecord, MetricId, MetricValue, PlaneBasis, Quality,
+    SampleFormat, SaturationBasis, SaturationSource, Scaling, ScanBatch, ScanObservation,
+    ScanProgress, ScanState, Units,
+};
 use support::*;
 use uuid::Uuid;
 
@@ -159,6 +164,119 @@ async fn the_duplicates_filter_lists_sessions_with_extra_hashed_copies() {
     assert_eq!(w.catalog.session(w.s).await.unwrap().summary.duplicates, Some(two));
     assert_eq!(w.catalog.session(w.t).await.unwrap().summary.duplicates, None);
     assert_eq!((tree(&w.fx.root), tree(&w.root2)), before, "reading moves nothing");
+}
+
+/// The listing reads only the copies whose quality can differ from Unreviewed in
+/// full (astro-plan-lywhx). The session detail reads every copy in full, so each
+/// listed summary must equal the detail's, for copies across locations, a decided
+/// frame, and a frame in the second location alone.
+#[tokio::test]
+async fn the_listing_equals_the_session_detail_for_each_session() {
+    let w = world().await;
+    w.hash().await;
+    let all = w.catalog.list_sessions(&SessionQuery::default()).await.unwrap();
+    assert_eq!(all.len(), 2);
+    let assets = w.catalog.location_assets(w.second.id).await.unwrap();
+    let copy = assets.first().expect("a copy in the second location");
+    w.catalog.set_quality(&[expected(copy)], Quality::Usable, DiskProbe).await.unwrap();
+
+    let listed = w.catalog.list_sessions(&SessionQuery::default()).await.unwrap();
+    assert_eq!(listed.len(), 2);
+    for summary in &listed {
+        let detail = w.catalog.session(summary.session.id).await.unwrap().summary;
+        assert_eq!(
+            serde_json::to_value(summary).unwrap(),
+            serde_json::to_value(&detail).unwrap(),
+            "session {}",
+            summary.session.id
+        );
+    }
+    let s = listed.iter().find(|row| row.session.id == w.s).unwrap();
+    assert_eq!(s.quality_counts.usable, 1, "the decided copy speaks for its capture");
+    assert_eq!(s.capture_count, 2);
+    assert_eq!(s.asset_count, 4);
+}
+
+/// The listed row of session `id`, which must equal the session detail's summary.
+async fn assert_listing_equals_detail(w: &World, id: Uuid) -> persistence_library::SessionSummary {
+    let listed = w.catalog.list_sessions(&SessionQuery::default()).await.unwrap();
+    let row = listed.into_iter().find(|row| row.session.id == id).unwrap();
+    let detail = w.catalog.session(id).await.unwrap().summary;
+    assert_eq!(
+        serde_json::to_value(&row).unwrap(),
+        serde_json::to_value(&detail).unwrap(),
+        "session {id}"
+    );
+    row
+}
+
+/// T's one copy is the only copy of its capture, so the listing reaches it
+/// through the decided-assets read alone, never through `copies.len() > 1`.
+/// A decided copy must still speak for its capture.
+#[tokio::test]
+async fn a_decided_single_copy_capture_lists_as_the_detail_does() {
+    let w = world().await;
+    w.hash().await;
+    let only = w.catalog.session(w.t).await.unwrap().assets.remove(0);
+    w.catalog.set_quality(&[expected(&only)], Quality::Usable, DiskProbe).await.unwrap();
+
+    let t = assert_listing_equals_detail(&w, w.t).await;
+    assert_eq!(t.quality_counts.usable, 1, "the decided copy counts without a second copy");
+    assert_eq!(t.capture_count, 1);
+}
+
+/// An undecided single copy that only carries a measurement record is reached
+/// through the `measurement_records` half of the decided read.
+#[tokio::test]
+async fn a_measured_single_copy_capture_lists_as_the_detail_does() {
+    let w = world().await;
+    w.hash().await;
+    let only = w.catalog.session(w.t).await.unwrap().assets.remove(0);
+    let method = MeasurementMethod::new("platevault.stars", 1);
+    let run = w.catalog.begin_measurement_run(&method, &[only.id], 0).await.unwrap();
+    let mut fingerprint = only.fingerprint.clone();
+    fingerprint.content_sha256 = Some(sha_of(&w.fx.root.join(T_FRAME)));
+    let record = MeasurementRecord {
+        id: Uuid::new_v4(),
+        asset_id: only.id,
+        run_id: run.operation_id,
+        method: method.clone(),
+        dequeue_sequence: 1,
+        basis: InputBasis {
+            fingerprint,
+            container: ImageFormat::Fits,
+            decoded: Some(DecodedBasis {
+                plane: PlaneBasis::Mono,
+                plane_count: 1,
+                sample_format: SampleFormat::Int16,
+                scaling: Scaling { zero: 32768.0, scale: 1.0 },
+                blank: None,
+                width: 8,
+                height: 8,
+                saturation: SaturationBasis {
+                    level: Some(65535.0),
+                    source: SaturationSource::TypeMaximum,
+                },
+            }),
+        },
+        outcome: MeasurementOutcome::Measured {
+            metrics: vec![MetricValue::measured(MetricId::FwhmMedian, Units::Px, 2.5, &method)],
+            stars: Vec::new(),
+            masks: MaskCounts::default(),
+            truncated: false,
+        },
+        measured_at: "2026-10-05T10:00:00Z".into(),
+    };
+    let epoch = w.catalog.content_identity(only.id).await.unwrap().epoch;
+    w.catalog.record_measurement_read(run.operation_id, &record, epoch).await.unwrap();
+
+    let t = assert_listing_equals_detail(&w, w.t).await;
+    let s = assert_listing_equals_detail(&w, w.s).await;
+    assert_ne!(
+        serde_json::to_value(t.measurements).unwrap(),
+        serde_json::to_value(s.measurements).unwrap(),
+        "the record alone puts T's measurements in the listing"
+    );
 }
 
 /// LIB-FR-22: a Trashed copy neither counts nor lists. Trashing one of the
