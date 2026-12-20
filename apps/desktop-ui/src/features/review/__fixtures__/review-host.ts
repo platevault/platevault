@@ -62,7 +62,7 @@ export function asset(n: number, quality: Quality): Asset_Serialize {
     readoutMode: null,
     setTemperatureC: -10,
     measuredTemperatureC: -10,
-    dateObs: `2026-10-12T21:${String(n * 5).padStart(2, "0")}:00Z`,
+    dateObs: new Date(Date.UTC(2026, 9, 12, 21, n * 5)).toISOString().replace(".000Z", "Z"),
     dateLocal: null,
     siteLongitudeDeg: null,
     siteLatitudeDeg: null,
