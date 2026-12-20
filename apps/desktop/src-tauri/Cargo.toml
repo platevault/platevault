@@ -96,6 +96,9 @@ futures-util = { workspace = true }
 # through the dedicated FFI crate, never the notification plugin.
 [target.'cfg(target_os = "macos")'.dependencies]
 platevault_notify_macos = { path = "../../../crates/platevault-notify-macos" }
+# The Dock/logout Quit shim adds applicationShouldTerminate: to tao's
+# app delegate (src/macos_quit.rs); same objc2 tao already links.
+objc2 = "0.6"
 
 # Pre-event-loop refusal box for a second instance (same rfd the dialog plugin
 # uses). NSAlert and TaskDialogIndirect take the text as data.

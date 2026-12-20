@@ -102,11 +102,10 @@ const TONIGHT: Tonight_Serialize = {
 }
 const DASHBOARD: HomeDashboard_Serialize = {
   topLine: { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0, duplicates: 0 },
-  actions: ["import", "new_project", "plan_tonight"],
   projects: [],
-  newSessions: { needsTarget: [], notInProject: [], unreviewed: [], readyToAdd: [] },
+  calibrationProcesses: [],
+  newSessions: { needsTarget: [], needsReview: [], notInProject: [], unreviewed: [], readyToAdd: [] },
   tonight: TONIGHT,
-  targetStatus: [],
   runningWork: [],
 }
 

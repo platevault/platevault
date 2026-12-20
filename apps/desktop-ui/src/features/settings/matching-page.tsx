@@ -262,7 +262,7 @@ function MatchingDialog({ record, open, onOpenChange }: { record: WorkflowSettin
         min={0}
         step={1}
         value={values.darkBias.windowDays}
-        onChange={(windowDays) => set({ darkBias: { windowDays: windowDays ?? Number.NaN } }, ["windowDays"])}
+        onChange={(windowDays) => set({ darkBias: { ...values.darkBias, windowDays: windowDays ?? Number.NaN } }, ["windowDays"])}
         error={shown(errors, "windowDays")}
       />
       <SwitchField label={m.settings_keep_raws()} tip={m.settings_keep_raws_tip()} checked={values.calibration.keepRawFrames} onChange={(keepRawFrames) => set({ calibration: { ...values.calibration, keepRawFrames } })} />

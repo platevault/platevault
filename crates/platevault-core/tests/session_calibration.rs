@@ -102,7 +102,11 @@ fn group_by_night(assets: &[Asset]) -> GroupingResult {
     for asset in assets {
         let m = &asset.effective;
         let night = m.date_local.as_deref().map(|date| date.get(..10).unwrap_or(date).to_owned());
-        let key = format!(
+        // A `/same-day/<set>/` folder splits one night into sets, as two
+        // adopted versions of the same day would be.
+        let path = asset.relative_path.display();
+        let split = path.split("/same-day/").nth(1).and_then(|rest| rest.split('/').next());
+        let mut key = format!(
             "capture-v1|type={}|night={}@date-loc-noon|filter={}|exposure_s={}|camera={}",
             m.image_type.as_deref().unwrap_or("?").to_lowercase(),
             night.unwrap_or_default(),
@@ -110,6 +114,9 @@ fn group_by_night(assets: &[Asset]) -> GroupingResult {
             m.exposure_seconds.map(|v| v.to_string()).unwrap_or_default(),
             m.camera.as_deref().unwrap_or("?"),
         );
+        if let Some(set) = split {
+            key = format!("{key}|set={set}");
+        }
         sessions.entry(key).or_default().push(asset.id);
     }
     GroupingResult {
@@ -2412,4 +2419,42 @@ async fn a_partial_trash_failure_keeps_the_record_and_the_pins_of_the_file_left(
     ));
     assert_eq!(pinned_master(&world.flat_of(early.id).await), Some(v1), "its pin stays");
     assert_ne!(pinned_master(&world.flat_of(late.id).await), Some(v2), "the moved file's pin goes");
+}
+
+/// The same frames as [`meta`] with a DATE-OBS (UTC) as well as the local date.
+fn meta_at(image_type: &str, night: &str, date_obs: &str) -> CaptureMetadata {
+    let filter = (image_type == "LIGHT").then_some("Ha");
+    let exposure = if image_type == "LIGHT" || image_type == "DARK" { 300.0 } else { 2.0 };
+    CaptureMetadata { date_obs: Some(date_obs.into()), ..meta(image_type, filter, exposure, night) }
+}
+
+/// Two dark versions captured the same day hours apart: the one closer in
+/// time to the lights pins; before capture time reached the ranker they tied
+/// on the date and only suggested (CAL-FR-21).
+#[tokio::test]
+async fn two_darks_on_the_lights_day_pin_the_one_closer_in_time() {
+    let world = world(false).await;
+    let pair = |set: &str, date_obs: &str| -> Vec<(String, CaptureMetadata)> {
+        (1..=2)
+            .map(|n| {
+                (
+                    format!("darks/same-day/{set}/Dark_300s_00{n}.fits"),
+                    meta_at("DARK", "2026-10-01", date_obs),
+                )
+            })
+            .collect()
+    };
+    let mut darks = pair("am", "2026-10-01T02:00:00");
+    darks.extend(pair("pm", "2026-10-01T18:00:00"));
+    world.ingest(true, &darks).await;
+    let lights: Vec<_> = LIGHTS
+        .iter()
+        .map(|path| ((*path).to_owned(), meta_at("LIGHT", "2026-10-01", "2026-10-01T20:00:00")))
+        .collect();
+    world.ingest(false, &lights).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    let evening = world.raw_set("darks/same-day/pm/Dark_300s_001.fits").await;
+    let dark = world.status().await.calibration.dark;
+    assert_eq!(pinned(&dark).map(|(input, _)| input), Some(evening), "{dark:#?}");
 }

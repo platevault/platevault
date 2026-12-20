@@ -2227,7 +2227,7 @@ async fn trash_raws_needs_confirmation_and_the_revision_the_user_read() {
     let fx = fixture().await;
     let id = registered_dark(&fx, "master_dark_300s.fits", &DARK_MASTER).await;
     let read = fx.library().calibration_raws_retirement(id).await.unwrap();
-    assert!(!read.blockers.is_empty());
+    assert_ne!(read.blockers.len(), 0, "a dark master with raws has a confirmable blocker");
     let refused =
         fx.library().calibration_trash_raws(id, read.revision, false, os_trash(&fx)).await;
     assert!(matches!(refused, Err(LibraryError::InvalidInput(_))), "{refused:?}");

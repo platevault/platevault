@@ -71,6 +71,7 @@ fn light() -> SessionLight {
         session_id: id(1),
         capture: evidence(&metadata("LIGHT", Some("Ha"), 300.0)),
         night: Some(date!(2026 - 10 - 01)),
+        captured_at: None,
         camera: MatchCamera::Known { camera_id: id(400) },
         rig: Some(LightRig { rig_id: id(500), version: Some(only.clone()), versions: vec![only] }),
         rotator_deg: Some(10.0),
@@ -106,6 +107,7 @@ fn raw(n: u128, kind: InputKind, meta: &CaptureMetadata, captured: Date) -> Sess
         kind,
         capture: evidence(meta),
         captured: Some(captured),
+        captured_at: None,
         camera: MatchCamera::Known { camera_id: id(400) },
         rig_version_id: None,
         rotator_deg: vec![Some(10.0), Some(10.0)],
@@ -297,12 +299,95 @@ fn darks_pin_the_closest_version_inside_365_days_and_only_suggest_outside() {
     let closest = matched(InputKind::Dark, &light(), &[newer, after.clone()]);
     assert_eq!(pinned_input(&closest.state()), Some(after.input), "4 days after beats 11 before");
     let narrow = WorkflowSettings {
-        dark_bias: DarkBiasRules { window_days: 3 },
+        dark_bias: DarkBiasRules { window_days: 3, ..DarkBiasRules::default() },
         ..WorkflowSettings::default()
     };
     let outside =
         Rules.match_session(InputKind::Dark, &light(), &[dark(13, date!(2026 - 10 - 05))], &narrow);
     assert!(suggested_input(&outside.state()).is_some(), "after the lights also counts");
+}
+
+fn dark_at(n: u128, set_c: f64, measured_c: Option<f64>) -> SessionInput {
+    let meta = CaptureMetadata {
+        set_temperature_c: Some(set_c),
+        measured_temperature_c: measured_c,
+        ..metadata("DARK", None, 300.0)
+    };
+    raw(n, InputKind::Dark, &meta, date!(2026 - 10 - 01))
+}
+
+fn temperature_rules(tolerance: Option<f64>, drift: Option<f64>) -> WorkflowSettings {
+    WorkflowSettings {
+        dark_bias: DarkBiasRules {
+            temperature_tolerance_c: tolerance,
+            drift_warning_c: drift,
+            ..DarkBiasRules::default()
+        },
+        ..WorkflowSettings::default()
+    }
+}
+
+#[test]
+fn a_dark_pins_inside_the_temperature_tolerance_and_is_not_offered_outside_it() {
+    let near = dark_at(10, -9.0, None);
+    let far = dark_at(11, -5.0, None);
+    let exact_only = temperature_rules(None, None);
+    let found =
+        Rules.match_session(InputKind::Dark, &light(), std::slice::from_ref(&near), &exact_only);
+    assert!(found.offers.is_empty(), "no tolerance is an exact match, as before");
+    let tolerant = temperature_rules(Some(2.0), None);
+    let found = Rules.match_session(InputKind::Dark, &light(), &[near.clone(), far], &tolerant);
+    assert_eq!(found.offers.len(), 1, "5 C apart is outside a 2 C tolerance");
+    assert_eq!(pinned_input(&found.state()), Some(near.input));
+}
+
+#[test]
+fn drift_past_the_warning_makes_the_match_a_suggestion_with_a_caution() {
+    let drifted = dark_at(10, -10.0, Some(-6.5));
+    let lights = SessionLight {
+        capture: evidence(&CaptureMetadata {
+            measured_temperature_c: Some(-10.0),
+            ..metadata("LIGHT", Some("Ha"), 300.0)
+        }),
+        ..light()
+    };
+    let off = Rules.match_session(
+        InputKind::Dark,
+        &lights,
+        std::slice::from_ref(&drifted),
+        &temperature_rules(None, None),
+    );
+    assert!(pinned_input(&off.state()).is_some(), "no warning level never cautions");
+    let warned = temperature_rules(None, Some(3.0));
+    let found = Rules.match_session(InputKind::Dark, &lights, &[drifted], &warned);
+    assert_eq!(
+        found.offers[0].cautions,
+        [MatchCaution::TemperatureDrift { degrees: "3.5".into() }]
+    );
+    assert!(suggested_input(&found.state()).is_some());
+}
+
+#[test]
+fn two_versions_on_one_day_pin_the_one_closer_in_time() {
+    let lights = SessionLight { captured_at: Some(1_000_000 + 20 * 3600), ..light() };
+    let morning =
+        SessionInput { captured_at: Some(1_000_000 + 2 * 3600), ..dark(10, date!(2026 - 10 - 01)) };
+    let evening = SessionInput {
+        captured_at: Some(1_000_000 + 18 * 3600),
+        ..dark(11, date!(2026 - 10 - 01))
+    };
+    let found = matched(InputKind::Dark, &lights, &[morning.clone(), evening.clone()]);
+    assert_eq!(pinned_input(&found.state()), Some(evening.input), "18 h beats 2 h from the lights");
+    let flipped = SessionLight { captured_at: Some(1_000_000), ..light() };
+    let found = matched(InputKind::Dark, &flipped, &[evening, morning.clone()]);
+    assert_eq!(pinned_input(&found.state()), Some(morning.input));
+}
+
+#[test]
+fn settings_stored_before_the_temperature_fields_read_with_defaults() {
+    let rules: DarkBiasRules = serde_json::from_str(r#"{"windowDays":120}"#).unwrap();
+    assert_eq!(rules, DarkBiasRules { window_days: 120, ..DarkBiasRules::default() });
+    assert_eq!(rules.temperature_tolerance_c, None);
 }
 
 #[test]

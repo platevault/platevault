@@ -789,6 +789,7 @@
   "home_column_state": "Estado",
   "home_scan": "Escanear",
   "home_everything_imported": "Tudo foi importado.",
+  "home_add_captures_location": "Adicione um local de Capturas para encontrar novas capturas.",
   "home_ready_for": "Pronta para adicionar a {name}",
   "home_import_to_start": "Nenhuma captura importada ainda",
   "home_nothing_to_sort": "Nada para organizar ou revisar.",
@@ -3259,6 +3260,8 @@
   "review_note_method": "Método",
   "review_note_method_value": "{method} v{version}",
   "review_note_measured": "Medido",
+  "review_note_earlier": "Medição anterior",
+  "review_note_earlier_value": "{time}, bytes anteriores {digest}",
   "review_note_source": "Origem",
   "review_note_source_built_in": "Medição integrada",
   "review_note_source_imported": "Importado de CSV do SubframeSelector",
@@ -5790,9 +5793,9 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "{count} alterações pendentes ainda não foram aplicadas",
-        "count=*, countPlural=one": "{count} alteração pendente ainda não foi aplicada",
-        "count=*, countPlural=*": "{count} alterações pendentes ainda não foram aplicadas"
+        "count=0, countPlural=*": "Aplique ou descarte {count} alterações primeiro",
+        "count=*, countPlural=one": "Aplique ou descarte {count} alteração primeiro",
+        "count=*, countPlural=*": "Aplique ou descarte {count} alterações primeiro"
       }
     }
   ],
@@ -6247,6 +6250,7 @@
   "project_apply_space_two_views": "{size} · espaço para duas Views completas durante a execução",
   "project_apply_unplaced": "Arquivos que o PlateVault não colocou",
   "project_apply_waiting": "Aguardando desde {time} uma ferramenta liberar um arquivo em {path}",
+  "project_apply_waiting_holder": "Aguardando desde {time} {holder} liberar um arquivo em {path}",
   "project_change_application": "Aplicativo alterado",
   "project_change_calibration": "{kind} alterado em {session}",
   "project_change_fix_at_source": "Abrir onde se corrige",
@@ -6473,6 +6477,8 @@
   "project_pending_changes_of": "Alterações pendentes de {name}",
   "project_pin_changed": "Arquivo de {kind} alterado",
   "project_pin_missing": "Arquivo de {kind} ausente",
+  "project_pin_missing_file": "Arquivo de {kind} ausente: {path}",
+  "project_pin_changed_file": "Arquivo de {kind} alterado: {path}",
   "project_pin_unreadable": "O PlateVault não consegue ler o arquivo {kind} agora",
   "project_previous_changed": "Cópia alterada",
   "project_previous_move": "Mover para a View",
@@ -7383,6 +7389,7 @@
   ],
   "calibration_caution_age_unknown": "Data de captura desconhecida",
   "calibration_caution_rotation": "A rotação difere em {degrees}°",
+  "calibration_caution_temperature_drift": "A temperatura medida difere em {degrees} °C",
   "calibration_caution_unavailable": "Um arquivo não pode ser lido agora",
   "calibration_caution_tie": "Outra fonte tem a mesma classificação",
   "calibration_better_match": "Há uma correspondência melhor",

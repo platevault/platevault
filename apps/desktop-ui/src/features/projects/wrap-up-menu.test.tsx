@@ -13,6 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { ArchiveReview, CleanUpReview, NativePathWire, ProjectInputs_Serialize, ProjectSummary, TrashReview, WrapUpStatus } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
+import { formatBytes, formatCount } from "@/lib/format"
 import { m } from "@/lib/i18n"
 import { createShellRouter } from "@/routes"
 import { resetCloseRuns } from "./close-run"
@@ -117,6 +118,7 @@ afterEach(() => {
   clearMocks()
   resetCloseRuns()
   resetArchiveChoices()
+  status = { ...status, blocker: null }
 })
 
 const cleanUpReview: CleanUpReview = {
@@ -508,5 +510,45 @@ describe("History on an archived Project (J13 S12)", { timeout: TEST_MS }, () =>
     await user.click(await screen.findByRole("button", { name: m.activity_history() }))
     await waitFor(() => expect(history.location.pathname).toBe("/activity"))
     expect(history.location.search).toContain(`project=${P}`)
+  })
+})
+
+describe("Wrap up Trash offers and the pending-change gate (PRJ-FR-14, PRJ-FR-15)", { timeout: TEST_MS }, () => {
+  it("offers rejected frames, processing files and duplicate copies with counts and sizes, and shows a refused row's reason", async () => {
+    const user = userEvent.setup()
+    atStep("trash")
+    const offers: TrashReview = {
+      ...trashReview,
+      groups: [
+        { group: "rejected_frames", preselected: true, sizeBytes: 20, items: [{ id: "r", files: [path("/A/r1.fit"), path("/A/r2.fit")], sizeBytes: 20, kept: null }], refused: [{ id: null, path: path("/A/r3.fit"), reason: { ...naming, nowAt: null } }] },
+        { group: "processing_files", preselected: true, sizeBytes: 3000, items: [{ id: "p", files: [path("/p/Processing/a.xisf")], sizeBytes: 3000, kept: null }], refused: [] },
+        { group: "duplicate_copies", preselected: true, sizeBytes: 5, items: [{ id: "d", files: [path("/B/dup.fit")], sizeBytes: 5, kept: path("/A/keep.fit") }], refused: [] },
+      ],
+    }
+    host({ project_trash_review: () => offers })
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
+    const offer = (key: "wrapup_offer_rejected" | "wrapup_offer_processing" | "wrapup_offer_duplicates", count: number, bytes: number) => m[key]({ count, n: formatCount(count), size: formatBytes(bytes) })
+    expect(await within(dialog).findByText(offer("wrapup_offer_rejected", 2, 20))).toBeInTheDocument()
+    expect(within(dialog).getByText(offer("wrapup_offer_processing", 1, 3000))).toBeInTheDocument()
+    expect(within(dialog).getByText(offer("wrapup_offer_duplicates", 1, 5))).toBeInTheDocument()
+    expect(within(dialog).getByText("/A/r3.fit")).toBeInTheDocument()
+    expect(within(dialog).getByText(m.project_reason_write_failed())).toBeInTheDocument()
+  })
+
+  it("holds Wrap up with 'Apply or discard 2 changes first' and a link that opens the View step (PRJ-AC-21)", async () => {
+    const user = userEvent.setup()
+    atStep("clean_up")
+    status = { ...status, blocker: { blocker: "pending_changes", count: 2 } }
+    host({ project_clean_up_review: () => cleanUpReview })
+    const { history } = renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
+    expect(m.flow_wrapup_pending({ count: 2 })).toBe("Apply or discard 2 changes first")
+    const proceed = await within(dialog).findByRole("button", { name: m.stepflow_proceed() })
+    expect(proceed).toHaveAttribute("aria-disabled", "true")
+    await waitFor(() => expect(proceed).toHaveAccessibleDescription(expect.stringContaining("Apply or discard 2 changes first")))
+    await user.hover(proceed)
+    await user.click(await screen.findByRole("link", { name: m.flow_wrapup_apply_or_discard() }))
+    await waitFor(() => expect(history.location.search).toContain("stage=view"))
   })
 })

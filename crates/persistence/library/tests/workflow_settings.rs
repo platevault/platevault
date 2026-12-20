@@ -27,7 +27,11 @@ fn changed() -> WorkflowSettings {
     WorkflowSettings {
         view_mode: ViewMode::Copies,
         flats: FlatRules { window_nights: 3, ..defaults.flats },
-        dark_bias: DarkBiasRules { window_days: 180 },
+        dark_bias: DarkBiasRules {
+            window_days: 180,
+            temperature_tolerance_c: Some(2.5),
+            drift_warning_c: Some(3.0),
+        },
         calibration: CalibrationSettings { keep_raw_frames: true, old_master_after_days: 30 },
         storage: StorageSettings { low_space_percent: 20, default_archive: None },
         ..defaults
