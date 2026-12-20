@@ -19,6 +19,7 @@ import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
 import { formatCount, formatExposure } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { pathKey } from "@/lib/native-path"
 import { readError } from "./parts"
 import { homeWrite, locationsQuery } from "./queries"
 
@@ -136,7 +137,7 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMas
       </div>
       {rows.length ? (
         <>
-          <BoxTable label={m.calibration_import_preview_label()} rows={rows} columns={columns} getRowId={(r) => r.path.display} rowLabel={(r) => r.fileName} />
+          <BoxTable label={m.calibration_import_preview_label()} rows={rows} columns={columns} getRowId={(r) => pathKey(r.path)} rowLabel={(r) => r.fileName} />
           <ChoiceListField
             label={m.calibration_import_files_label()}
             value={rows.flatMap((r, i) => (importable(r) && !unticked.has(i) ? [String(i)] : []))}
@@ -146,7 +147,7 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMas
           {rows.map((r, i) =>
             r.chooseCamera.length ? (
               <SelectField
-                key={r.path.display}
+                key={pathKey(r.path)}
                 label={m.calibration_import_camera_of({ file: r.fileName })}
                 value={picks[i]?.cameraId ?? ""}
                 options={[{ value: "", label: m.calibration_import_choose_camera() }, ...r.chooseCamera.map((c) => ({ value: c.cameraId, label: c.name }))]}
