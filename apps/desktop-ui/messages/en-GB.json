@@ -1438,6 +1438,8 @@
   "project_planner": "Planner",
   "project_no_windows": "No windows",
   "project_no_site": "no observing site",
+  "project_site_conflicting": "More than one place",
+  "project_site_unmatched": "Not a saved site",
   "project_reason_no_site": "No site",
   "project_no_groups": "No groups yet",
   "project_no_pending_changes": "No pending changes",
