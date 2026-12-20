@@ -163,9 +163,20 @@ CREATE INDEX IF NOT EXISTS assets_session ON assets (session_id);
 CREATE INDEX IF NOT EXISTS assets_size_mtime ON assets (location_id, size_bytes, modified_ns);
 -- D16 logical captures: copies by digest, and duplicate candidates by session,
 -- size and known capture start.
-CREATE INDEX IF NOT EXISTS assets_content ON assets (content_sha256);
+-- The extra columns are the copy lookup's filters, so a digest with no copy in
+-- another location is rejected from the index alone (astro-plan-lywhx).
+CREATE INDEX IF NOT EXISTS assets_content
+    ON assets (content_sha256, location_id, session_id, availability);
+-- Covers the Sessions listing (one distinct row per session and image type): it
+-- would otherwise read the whole assets row of every member of every session
+-- (astro-plan-lywhx). The listing names the index, so keep it.
+CREATE INDEX IF NOT EXISTS assets_listing
+    ON assets (id, image_type, location_id, availability);
 CREATE INDEX IF NOT EXISTS assets_session_size_start
     ON assets (session_id, size_bytes, capture_start, location_id);
+-- The decided assets alone, so a read that asks which of many assets carry a
+-- decision does not visit the undecided ones (astro-plan-lywhx).
+CREATE INDEX IF NOT EXISTS assets_decided ON assets (id) WHERE quality <> 'unreviewed';
 CREATE INDEX IF NOT EXISTS assets_pending ON assets (location_id) WHERE verification_pending = 1;
 
 -- Every asset except Trashed ones (LIB-FR-18), with every assets column: the one
