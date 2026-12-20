@@ -660,7 +660,7 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
       const completed = { id: "op2", reviewId: "r1", state: "completed", phase: "registered", error: null, masterId: "m1" }
       const ownCopy = { code: "own_copy", identity: "op1", scope: null, retry: "review", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
       const open = async (user: ReturnType<typeof userEvent.setup>) => {
-        await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.project_output_masters_add()}`) }))
+        await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.project_output_adopt()}`) }))
         const dialog = await screen.findByRole("dialog")
         await user.click(await within(dialog).findByRole("button", { name: m.verb_review() }))
         await within(dialog).findByText(m.calibration_adopt_summary({ destination: "masterDark.xisf", sha256: SHA }))
@@ -686,7 +686,7 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
         await waitFor(() => expect(sent("calibration_adopt")[0]!.args).toEqual({ reviewId: "r1", expectedRevision: 3 }))
         const masters = await screen.findByRole("table", { name: m.project_output_masters() })
         await waitFor(() => expect(within(masters).getByText(m.status_adopted())).toBeInTheDocument())
-        expect(within(masters).queryByRole("button", { name: new RegExp(`^${m.project_output_masters_add()}`) })).toBeNull()
+        expect(within(masters).queryByRole("button", { name: new RegExp(`^${m.project_output_adopt()}`) })).toBeNull()
       })
 
       it("offers Move to Trash on its own copy, then reviews and adopts again", async () => {
@@ -718,7 +718,7 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
         renderOutput()
         const masters = await screen.findByRole("table", { name: m.project_output_masters() })
         expect(within(masters).getByText(m.status_adopted())).toBeInTheDocument()
-        expect(within(masters).queryByRole("button", { name: new RegExp(`^${m.project_output_masters_add()}`) })).toBeNull()
+        expect(within(masters).queryByRole("button", { name: new RegExp(`^${m.project_output_adopt()}`) })).toBeNull()
         cleanup()
         host({
           project_list: () => [{ ...summary, lifecycle: "closed" }],
@@ -726,7 +726,7 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
           project_processing_masters_list: () => [listing()],
         })
         renderOutput()
-        expect(await screen.findByRole("button", { name: new RegExp(`^${m.project_output_masters_add()}`) })).toHaveAttribute("aria-disabled", "true")
+        expect(await screen.findByRole("button", { name: new RegExp(`^${m.project_output_adopt()}`) })).toHaveAttribute("aria-disabled", "true")
       })
     })
 

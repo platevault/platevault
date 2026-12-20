@@ -10,13 +10,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { failureOf, library, type ProcessingMasterOffer, type ProcessingMasterListing, type ProjectSummary } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
+import { useAdoptOfferDialog } from "@/app/adopt-offer"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import type { Column } from "@/components/app/contracts"
 import { ActionError, TableSkeleton } from "@/components/app/feedback"
 import { failureMessage } from "@/components/app/run-result"
-import { AddToLibraryDialog } from "@/features/library/calibration-adopt"
 import { MasterAgeBadge } from "@/components/domain/master-age-badge"
 import { isLocked } from "./queries"
 import { kindText, pathText } from "./words"
@@ -26,6 +26,7 @@ export function OutputMasters({ projectId, lifecycle }: { projectId: string; lif
   const locked = isLocked(lifecycle)
   const m = useMessages()
   const client = useQueryClient()
+  const AdoptDialog = useAdoptOfferDialog()
   const [adding, setAdding] = useState<ProcessingMasterOffer | null>(null)
   const masters = useQuery({ ...libraryQuery("projectProcessingMastersList", projectId), refetchInterval: locked ? false : 1000 })
   if (masters.error) {
@@ -58,7 +59,7 @@ export function OutputMasters({ projectId, lifecycle }: { projectId: string; lif
         const label = r.hidden ? m.project_output_offer_again() : m.project_output_hide_offer()
         // A Closed or Archived Project's offers stay as they were (RES-AC-29): name the reason, write nothing.
         const unavailable = locked ? { action: m.actions_blocked({ action: label }), reason: lifecycle === "closed" ? m.project_closed() : m.status_archived(), blockers: [] } : undefined
-        const addLabel = m.project_output_masters_add()
+        const addLabel = m.project_output_adopt()
         const addUnavailable = locked ? { ...unavailable!, action: m.actions_blocked({ action: addLabel }) } : undefined
         return (
           <>
@@ -71,7 +72,7 @@ export function OutputMasters({ projectId, lifecycle }: { projectId: string; lif
   ]
   return (
     <>
-      {adding ? <AddToLibraryDialog target={{ offer: adding }} onClose={() => setAdding(null)} onSettled={() => void refresh()} /> : null}
+      {adding && AdoptDialog ? <AdoptDialog offer={adding} onClose={() => setAdding(null)} onSettled={() => void refresh()} /> : null}
       <BoxTable label={m.project_output_masters()} rows={masters.data} columns={columns} getRowId={(r) => r.offer.id} empty={m.project_output_masters_empty()} rowLabel={(r) => pathText(r.offer.path)} />
     </>
   )
