@@ -33,7 +33,7 @@ import { EyeOff, SlidersHorizontal } from "lucide-react"
 import { type ActionResult, type CalibrationInputSummary_Serialize, type ErrorResponse, failureOf, type InputKind, type InputRef, library, type MatchOffer_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
-import type { Action, Column, MenuItem } from "@/components/app/contracts"
+import type { Action, Column, FileRow, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { BoxTable } from "@/components/app/box"
 import { EmptyState, type PageNotice } from "@/components/app/feedback"
@@ -45,7 +45,7 @@ import { cautionKey } from "@/components/domain/calibration-from-library"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 import { ListPage } from "@/components/templates/list-page"
 import { formatCount } from "@/lib/format"
-import { nameText } from "@/lib/path-text"
+import { nameText, pathText } from "@/lib/path-text"
 import { type Messages, msg, verbatim } from "@/lib/i18n"
 import { ImportMastersDialog } from "./calibration-import-masters"
 import { RawSetsPage } from "./calibration-raw-sets"
@@ -164,10 +164,22 @@ export function CalibrationPage() {
       const reason = (failure?.source === "library" ? masterRefusalText(m, failure.error.masterRefusal) : null) ?? (trashReview.error ? readError(m, trashReview.error) : m.common_loading())
       return { id: "trash-master", label, run: async () => ({ ok: false, failure: { source: "library", command: "calibrationTrashMasterReview", error: CHANGED_ELSEWHERE } }), unavailable: { action: label, reason, blockers: [] } }
     }
+    // CAL-FR-17: each file with its identity and SHA-256; a file the OS Trash cannot take is flagged and holds the confirmation (OS Trash only, no other route).
+    const unsupported = review.files.filter((file) => file.support.support === "unsupported")
+    const rows: FileRow[] = review.files.map((file) => ({ file: nameText(file.path), from: pathText(file.path), action: "trash", size: file.sizeBytes, sha256: file.sha256, status: file.support.support === "unsupported" ? { label: m.reason_trash_unsupported() } : undefined }))
+    // CAL-AC-20: the sessions the master is pinned on, by name.
+    const names = review.sessions.map((id) => usage.rows.find((row) => row.id === id)?.label ?? id)
+    const summary = [m.calibration_trash_master_summary({ count: formatCount(review.files.length), sessions: formatCount(review.sessions.length) }), names.length ? m.calibration_sessions_need_again({ count: formatCount(names.length), sessions: names.join(", ") }) : ""].filter(Boolean).join(" ")
     return {
       id: "trash-master",
       label,
-      confirm: { title: m.run_trash_title({ name: masterName(master) }), summary: () => m.calibration_trash_master_summary({ count: formatCount(review.files.length), sessions: formatCount(review.sessions.length) }), confirm: { label, kind: "destructive" } },
+      confirm: {
+        title: m.run_trash_title({ name: masterName(master) }),
+        summary,
+        groups: [{ label: m.import_column_files(), rows, defaultOpen: true }],
+        blocked: unsupported.length ? { action: label, reason: m.calibration_trash_master_unsupported({ count: formatCount(unsupported.length) }), blockers: unsupported.map((file) => ({ label: pathText(file.path) })) } : undefined,
+        confirm: { label, kind: "destructive" },
+      },
       run: async (): Promise<ActionResult<unknown>> => {
         const fresh = await client.fetchQuery({ ...libraryQuery("calibrationTrashMasterReview", masterId(master)), staleTime: 0 })
         if (fresh.digest !== review.digest) {
