@@ -42,11 +42,10 @@ const tonight = { site: null, timeZone: null, night: null, criteria: EFFECTIVE, 
 function dashboard(over: Record<string, unknown> = {}): HomeDashboard_Serialize {
   return {
     topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 },
-    actions: ["import", "new_project", "plan_tonight"],
     projects: [],
-    newSessions: { needsTarget: [], notInProject: [], unreviewed: [], readyToAdd: [] },
+    calibrationProcesses: [],
+    newSessions: { needsTarget: [], needsReview: [], notInProject: [], unreviewed: [], readyToAdd: [] },
     tonight,
-    targetStatus: [],
     runningWork: [],
     ...over,
   } as unknown as HomeDashboard_Serialize

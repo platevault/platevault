@@ -3,19 +3,18 @@
 
 //! Home (spec 065 PRJ-FR-17, PRJ-FR-18, PRJ-FR-19, PRJ-FR-32, PRJ-AC-18/19/
 //! 20/22/23, PV-PRJ-SC-05, root FR-020, LIB-AC-09; D-W27, D-W35, D-W39,
-//! D-W48, D-W96, D-W100) on the [`Library`] facade: the top line and the six
-//! sections in order, composed from each feature's own reads. The top line is
-//! the Sessions filters' counts, so it always equals them. Home lists the open
-//! Projects only, each with its pending changes and its Next action, the first
-//! rule of PRJ-FR-18 that applies. Rule 2 names what keeps the Project waiting
+//! D-W48, D-W96, D-W100) on the [`Library`] facade: the top line and the
+//! sections, composed from each feature's own reads. The top line is the
+//! Sessions filters' counts, so it always equals them. Open work lists the
+//! open Projects, each with its pending changes and its Next action, the
+//! first rule of PRJ-FR-18 that applies, and the calibration processes still
+//! open. Pending work lists every session that needs review. Rule 2 names what keeps the Project waiting
 //! on the user, in [`ProjectWait`] order: a suggestion that needs calibration,
 //! the latest Apply ending Failed or Canceled, and leftovers in
 //! `View (previous)/` still waiting for review. The Projects list reads each
 //! open Project's pending changes and Next action the same way, asking rule
 //! 3 for tonight's windows alone. Everything is read from the local catalog:
 //! no account, no network and no image file. Read-only.
-
-use std::collections::BTreeMap;
 
 use persistence_library::{ProgressBasis, SessionFilter, SessionQuery, SessionSummary};
 use serde::{Deserialize, Serialize};
@@ -28,12 +27,11 @@ use crate::subject_deadline::deadline_night;
 use crate::tonight::{Tonight, TonightQuery};
 use crate::ObservingSite;
 use crate::{
-    AdmissionBlocker, ApplyJournal, ApplyOutcome, DeadlineState, GoalProgress, GoalShortfall,
-    HomeAction, HomeProject, ImportState, LibraryError, NextAction, PreviousItemReview, Project,
+    AdmissionBlocker, ApplyJournal, ApplyOutcome, DeadlineState, GoalProgress, HomeProject,
+    ImportState, LibraryError, NextAction, OpenCalibrationProcess, PreviousItemReview, Project,
     ProjectQuery, ProjectRow, ProjectSuggestion, ProjectSummary, ProjectWait, ProjectWork,
     ReadyToAdd, ReviewContext, ReviewFilter, RunState, RunningWork, ScanState, SessionAction,
-    SessionFilterCounts, StorageOperationState, SubjectDeadlineProgress, TargetStatus, UnmetGoal,
-    UnreviewedSession,
+    SessionFilterCounts, StorageOperationState, SubjectDeadlineProgress, UnreviewedSession,
 };
 
 /// Home (PRJ-FR-17, root FR-020): the top line, then its six sections in
@@ -44,18 +42,17 @@ use crate::{
 pub struct HomeDashboard {
     /// "N sessions need a Target · M not in any Project" (PRJ-FR-19).
     pub top_line: SessionFilterCounts,
-    /// 1. Import, New Project and Plan tonight.
-    pub actions: Vec<HomeAction>,
-    /// 2. Open work: the open Projects, those with a subject's deadline open
-    ///    first by the fewest nights left, then by name (PRJ-FR-23, PRJ-FR-32).
+    /// Open work: the open Projects, those with a subject's deadline open
+    /// first by the fewest nights left, then by name (PRJ-FR-23, PRJ-FR-32).
     pub projects: Vec<HomeProject>,
-    /// 3. New sessions needing work.
+    /// Open work: every running, waiting or failed calibration process, with
+    /// its next step in `current` (PRJ-FR-17 section 3).
+    pub calibration_processes: Vec<OpenCalibrationProcess>,
+    /// Pending work: sessions needing work.
     pub new_sessions: NewSessions,
-    /// 4. Tonight at the default site (PLAN-FR-11).
+    /// Tonight at the default site (PLAN-FR-11).
     pub tonight: Tonight,
-    /// 5. Every Target with an unmet goal in an open Project, by designation.
-    pub target_status: Vec<TargetStatus>,
-    /// 6. Running scans, measurement runs, imports, each Project's one
+    /// Running scans, measurement runs, imports, each Project's one
     ///    operation (Apply, Copy to Output or a Wrap up step) and the storage
     ///    operations no Project operation carries, in that order.
     pub running_work: Vec<RunningWork>,
@@ -68,6 +65,9 @@ pub struct HomeDashboard {
 pub struct NewSessions {
     /// The Sessions "Needs a Target" list.
     pub needs_target: Vec<HomeSession>,
+    /// The Sessions "Needs review" list: every session in the intake queue
+    /// (LIB-FR-17), whether or not a Project holds it.
+    pub needs_review: Vec<HomeSession>,
     /// The Sessions "Not in any Project" list.
     pub not_in_project: Vec<HomeSession>,
     /// Candidates of open Projects with Unreviewed frames, by Project.
@@ -182,6 +182,9 @@ impl Library {
                 &[SessionAction::CreateProject, SessionAction::AddToProject],
             )
             .await?;
+        // Every session in the Needs review queue, held by a Project or not.
+        let needs_review = self.home_sessions(SessionFilter::NeedsReview, &[]).await?;
+        let calibration_processes = self.calibration_open_work().await?;
         let mut open = Vec::new();
         let every = self.every_open_project().await?;
         between().await;
@@ -200,13 +203,9 @@ impl Library {
         let mut projects = Vec::new();
         let mut unreviewed = Vec::new();
         let mut ready_to_add = Vec::new();
-        let mut status: BTreeMap<(String, Uuid), Vec<UnmetGoal>> = BTreeMap::new();
         for (summary, reads) in open {
             unreviewed.extend(unreviewed_sessions(&reads));
             ready_to_add.extend(ready_to_add_sessions(&reads));
-            for (target, goal) in unmet_goals(&reads) {
-                status.entry(target).or_default().push(goal);
-            }
             let next = next_action(&reads, |target| tonight.has_window(target));
             let deadlines: Vec<SubjectDeadlineProgress> = reads
                 .project
@@ -232,17 +231,18 @@ impl Library {
         }
         // Stable, so Projects without an open deadline keep their name order.
         projects.sort_by_key(|project| project.nights_left.unwrap_or(u32::MAX));
-        let target_status = status
-            .into_iter()
-            .map(|((designation, target_id), goals)| TargetStatus { target_id, designation, goals })
-            .collect();
         Ok(HomeDashboard {
             top_line,
-            actions: HomeAction::ALL.to_vec(),
             projects,
-            new_sessions: NewSessions { needs_target, not_in_project, unreviewed, ready_to_add },
+            calibration_processes,
+            new_sessions: NewSessions {
+                needs_target,
+                needs_review,
+                not_in_project,
+                unreviewed,
+                ready_to_add,
+            },
             tonight,
-            target_status,
             running_work: self.running_work().await?,
         })
     }
@@ -528,30 +528,6 @@ fn ready_to_add_sessions(reads: &ProjectReads) -> Vec<ReadyToAdd> {
             project_id,
             suggestion: suggestion.clone(),
             actions: vec![SessionAction::OpenSuggestions { project_id }],
-        })
-        .collect()
-}
-
-/// Each unmet goal with what it still needs, keyed by its subject Target's
-/// designation and id.
-fn unmet_goals(reads: &ProjectReads) -> Vec<((String, Uuid), UnmetGoal)> {
-    reads
-        .goals
-        .iter()
-        .filter_map(|progress| {
-            let still_needed = GoalShortfall::of(progress)?;
-            let subject = reads
-                .project
-                .subjects
-                .iter()
-                .find(|subject| subject.id == progress.goal.subject_id)?;
-            let goal = UnmetGoal {
-                project_id: reads.project.id,
-                project_name: reads.project.name.clone(),
-                progress: progress.clone(),
-                still_needed,
-            };
-            Some(((subject.designation.clone(), subject.target_id), goal))
         })
         .collect()
 }
