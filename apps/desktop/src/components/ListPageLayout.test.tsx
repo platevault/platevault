@@ -43,6 +43,19 @@ function resizeWindowTo(width: number) {
 }
 
 describe('ListPageLayout', () => {
+  const originalInnerWidth = window.innerWidth;
+
+  beforeEach(() => {
+    // Clears the in-memory preference cache too — plain localStorage.clear()
+    // would leave the module cache holding another test's dock pins, and the
+    // first test below then fails in any order but file order.
+    resetPreferences();
+  });
+
+  afterEach(() => {
+    resizeWindowTo(originalInnerWidth);
+  });
+
   it('defaults to the bottom dock', () => {
     render(
       <ListPageLayout topBar={<div>bar</div>} detail={<div>detail</div>}>
@@ -365,18 +378,6 @@ describe('ListPageLayout', () => {
   // ── Adaptive dock (spec 054 / #936) ──────────────────────────────────────
 
   describe('adaptive dock', () => {
-    const originalInnerWidth = window.innerWidth;
-
-    beforeEach(() => {
-      // Clears the in-memory preference cache too — plain localStorage.clear()
-      // would leave the module cache holding the previous test's dock pins.
-      resetPreferences();
-    });
-
-    afterEach(() => {
-      resizeWindowTo(originalInnerWidth);
-    });
-
     it('docks to the bottom under the threshold and to the side at/above it', () => {
       resizeWindowTo(1024);
       const { rerender } = render(
@@ -579,16 +580,6 @@ describe('ListPageLayout', () => {
   // already exercise the same hook.
 
   describe('useAdaptiveDock', () => {
-    const originalInnerWidth = window.innerWidth;
-
-    beforeEach(() => {
-      resetPreferences();
-    });
-
-    afterEach(() => {
-      resizeWindowTo(originalInnerWidth);
-    });
-
     it('resolves placement from the threshold when unpinned', () => {
       resizeWindowTo(1024);
       const { result, rerender } = renderHook(() =>

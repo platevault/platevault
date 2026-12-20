@@ -22,7 +22,7 @@
  */
 
 import { render, screen, fireEvent } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RelationProposalList } from '../RelationProposalList';
 import type { Page, RelationProposal } from '../groupsTypes';
@@ -100,6 +100,14 @@ function renderList(
 }
 
 describe('RelationProposalList', () => {
+  // The mock result is shared mutable state: tests 5 and 6 switch loading and
+  // error on and used to leave them on for whichever test ran next.
+  beforeEach(() => {
+    mockQueryResult.data = undefined;
+    mockQueryResult.isLoading = false;
+    mockQueryResult.isError = false;
+  });
+
   it('1. renders empty state when no proposals', () => {
     mockQueryResult.data = makeEmptyPage();
     mockQueryResult.isLoading = false;
