@@ -872,6 +872,11 @@ jobs:
         run: pnpm --filter @astro-plan/desktop build
       - name: Bundle-size budget
         run: pnpm --filter @astro-plan/desktop size
+      # The rebuilt frontend ships through the cutover (astro-plan-qnv6v), so a
+      # change that typechecks but does not bundle must fail here, not at the
+      # switch. The build compiles the message catalogue itself.
+      - name: Desktop UI build
+        run: pnpm --filter @platevault/desktop-ui build
 
   # Scope vitest to the specs that transitively import the changed modules.
   # `vitest related` resolves the real import graph, which is strictly more
