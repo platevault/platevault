@@ -218,7 +218,7 @@ export function unknownReasonText(m: Messages, reason: PlanningUnknownReason): s
     case "no_site":
       return m.targets_reason_no_site()
     case "target_coordinates_unknown":
-      return m.tonight_no_coordinates()
+      return m.targets_reason_no_coordinates()
     case "unsupported_coordinate_frame":
       return m.targets_reason_unsupported_frame()
   }
