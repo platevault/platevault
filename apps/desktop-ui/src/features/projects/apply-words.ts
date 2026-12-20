@@ -235,7 +235,7 @@ const fact = <K extends BlockerField>(field: K, word: Fact<K>["word"]): Fact<K> 
 /** The list unchanged; a blocker field the list leaves out fails typecheck here. */
 const everyField = <const T extends readonly Fact[]>(facts: T & ([Exclude<BlockerField, T[number]["field"]>] extends [never] ? unknown : never)): T => facts
 
-const CAPABILITY: Record<Capability, (m: Messages) => string> = {
+export const CAPABILITY: Record<Capability, (m: Messages) => string> = {
   input: (m) => m.apply_capability_input(),
   layout: (m) => m.apply_capability_layout(),
   configuration: (m) => m.apply_capability_configuration(),
