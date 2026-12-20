@@ -21,7 +21,9 @@ use persistence_library::{
     Catalog, SessionBrowse, SessionBrowseQuery, SessionDuplicates, SessionFilter, SessionQuery,
     SessionSort, SessionSortColumn, SourceProbe,
 };
-use platevault_model::{LocationRole, ScanBatch, ScanObservation, ScanProgress, ScanState};
+use platevault_model::{
+    LocationRole, Quality, ScanBatch, ScanObservation, ScanProgress, ScanState,
+};
 use support::*;
 use uuid::Uuid;
 
@@ -159,6 +161,37 @@ async fn the_duplicates_filter_lists_sessions_with_extra_hashed_copies() {
     assert_eq!(w.catalog.session(w.s).await.unwrap().summary.duplicates, Some(two));
     assert_eq!(w.catalog.session(w.t).await.unwrap().summary.duplicates, None);
     assert_eq!((tree(&w.fx.root), tree(&w.root2)), before, "reading moves nothing");
+}
+
+/// The listing reads only the copies whose quality can differ from Unreviewed in
+/// full (astro-plan-lywhx). The session detail reads every copy in full, so each
+/// listed summary must equal the detail's, for copies across locations, a decided
+/// frame, and a frame in the second location alone.
+#[tokio::test]
+async fn the_listing_equals_the_session_detail_for_each_session() {
+    let w = world().await;
+    w.hash().await;
+    let all = w.catalog.list_sessions(&SessionQuery::default()).await.unwrap();
+    assert_eq!(all.len(), 2);
+    let assets = w.catalog.location_assets(w.second.id).await.unwrap();
+    let copy = assets.first().expect("a copy in the second location");
+    w.catalog.set_quality(&[expected(copy)], Quality::Usable, DiskProbe).await.unwrap();
+
+    let listed = w.catalog.list_sessions(&SessionQuery::default()).await.unwrap();
+    assert_eq!(listed.len(), 2);
+    for summary in &listed {
+        let detail = w.catalog.session(summary.session.id).await.unwrap().summary;
+        assert_eq!(
+            serde_json::to_value(summary).unwrap(),
+            serde_json::to_value(&detail).unwrap(),
+            "session {}",
+            summary.session.id
+        );
+    }
+    let s = listed.iter().find(|row| row.session.id == w.s).unwrap();
+    assert_eq!(s.quality_counts.usable, 1, "the decided copy speaks for its capture");
+    assert_eq!(s.capture_count, 2);
+    assert_eq!(s.asset_count, 4);
 }
 
 /// LIB-FR-22: a Trashed copy neither counts nor lists. Trashing one of the
