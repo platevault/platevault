@@ -20,7 +20,7 @@
 //! On macOS the Dock or app-switcher Quit and a logout (`terminate:`) go
 //! through the same gate: tao implements no `applicationShouldTerminate:`, so
 //! `macos_quit` adds one that answers "later", asks [`QuitGate`], and replies
-//! to AppKit with the UI's answer. A force quit, SIGTERM or a crash still exit
+//! to `AppKit` with the UI's answer. A force quit, SIGTERM or a crash still exit
 //! unasked; the work then reads Interrupted with Retry on the next launch, as
 //! after a confirmed Quit.
 
@@ -226,7 +226,7 @@ enum QuitStep {
 enum QuitOrigin {
     /// The app's own menu, tray or window close: the answer exits or does nothing.
     App,
-    /// The macOS Dock or app-switcher Quit, or a logout: AppKit is waiting on
+    /// The macOS Dock or app-switcher Quit, or a logout: `AppKit` is waiting on
     /// `replyToApplicationShouldTerminate:`, so every answer must be passed on.
     Terminate,
 }
@@ -247,11 +247,12 @@ impl QuitGate {
     /// Exit at once when nothing a Quit would interrupt runs; otherwise
     /// record a request for the UI to answer. `work` is `None` when the
     /// running work is unknown.
+    #[cfg(test)]
     fn request(&self, work: Option<QuitWork>) -> QuitStep {
         self.request_from(work, QuitOrigin::App)
     }
 
-    /// [`Self::request`] for a Quit of the given origin.
+    /// `request` for a Quit of the given origin.
     fn request_from(&self, work: Option<QuitWork>, origin: QuitOrigin) -> QuitStep {
         if work.as_ref().is_some_and(QuitWork::is_empty) {
             return QuitStep::Exit;
@@ -263,11 +264,12 @@ impl QuitGate {
 
     /// Settle a waiting request: Confirm exits, Cancel stays open. `None`
     /// when `request_id` was already answered or never made.
+    #[cfg(test)]
     fn answer(&self, request_id: Uuid, confirmed: bool) -> Option<QuitAnswer> {
         self.settle(request_id, confirmed).map(|(answer, _)| answer)
     }
 
-    /// [`Self::answer`], also naming where the request came from.
+    /// `answer`, also naming where the request came from.
     fn settle(&self, request_id: Uuid, confirmed: bool) -> Option<(QuitAnswer, QuitOrigin)> {
         let origin = self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(&request_id)?;
         Some((if confirmed { QuitAnswer::Exit } else { QuitAnswer::StayOpen }, origin))
@@ -450,7 +452,7 @@ fn request_quit_from(app: &AppHandle<Wry>, origin: QuitOrigin) {
     });
 }
 
-/// Answer AppKit's pending `applicationShouldTerminate:`. Only macOS raises
+/// Answer `AppKit`'s pending `applicationShouldTerminate:`. Only macOS raises
 /// a `Terminate` Quit, so elsewhere this has nothing to answer.
 fn finish_terminate(app: &AppHandle<Wry>, proceed: bool) {
     #[cfg(target_os = "macos")]
@@ -680,7 +682,7 @@ mod tests {
     }
 
     /// A Dock or logout Quit asks exactly as a menu Quit does, and its answer
-    /// names that origin so AppKit gets told to proceed or to stay.
+    /// names that origin so `AppKit` gets told to proceed or to stay.
     #[test]
     fn a_terminate_quit_asks_like_any_quit_and_settles_with_its_origin() {
         let gate = QuitGate::default();
