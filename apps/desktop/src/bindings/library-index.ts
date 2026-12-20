@@ -1729,6 +1729,17 @@ export const commands = {
 	 */
 	calibrationRawsRetirement: (processId: string) => typedError<RawsRetirement, ErrorResponse>(__TAURI_INVOKE("calibration_raws_retirement", { processId })),
 	/**
+	 *  Move the process's raw frames to the OS Trash after the user confirmed
+	 *  what `calibration_raws_retirement` reported at `revision`. Each frame is
+	 *  re-verified before its move; frames that did not move stay and the
+	 *  outcome is `partial`.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale `revision`; `InvalidInput` for a blocker no
+	 *  confirmation clears, a missing confirmation or kept raws.
+	 */
+	calibrationTrashRaws: (processId: string, revision: number, confirm: boolean) => typedError<RawsTrashReport, ErrorResponse>(__TAURI_INVOKE("calibration_trash_raws", { processId, revision, confirm })),
+	/**
 	 *  Suggest a type for each frame of `session_id` from a sampled read of its
 	 *  pixels and its exposure, with the frame's recorded `IMAGETYP` and a flag
 	 *  when a strong measurement contradicts it. Never re-types a frame.
@@ -5674,6 +5685,19 @@ export type CustodyKind = "candidate_master" | "adopted_master" | "generated_sou
 /**  The dark and bias age window in days from capture time (CAL-FR-21). */
 export type DarkBiasRules = {
 	windowDays: number,
+	/**
+	 *  How far a dark's or bias's SET-TEMPERATURE may be from the lights',
+	 *  in °C. Unset, the default, is an exact match: the decision record sets
+	 *  no tolerance and D13 forbids guessing one, so a value is the owner's
+	 *  to choose (CAL-FR-21).
+	 */
+	temperatureToleranceC?: number | null,
+	/**
+	 *  A measured-temperature difference (CCD-TEMP) over this many °C makes
+	 *  the match a suggestion with a caution. Unset, the default, never
+	 *  cautions on drift (CAL-FR-24).
+	 */
+	driftWarningC?: number | null,
 };
 
 /**  How dark the sky must be: the Sun below -6, -12 or -18 degrees. */
@@ -5910,6 +5934,14 @@ export type DuplicateRequest = {
 export type DuplicateScanOutcome = {
 	copies: number,
 	bytes: number,
+};
+
+/**  A built-in measurement kept for bytes the frame no longer has. */
+export type EarlierMeasurement = {
+	measurementId: string,
+	measuredAt: string,
+	/**  The SHA-256 of the bytes it measured; its basis. */
+	sha256: string | null,
 };
 
 /**  The criteria a read used, with the source of each field. */
@@ -6500,6 +6532,8 @@ export type FrameState_Deserialize = {
 	basis: FrameBasis_Deserialize | null,
 	values: MetricValue[],
 	imported: ImportedValue[],
+	/**  Built-in measurements of other bytes, newest first; history, never current. */
+	earlier: EarlierMeasurement[],
 };
 
 /**  One frame's measurement state with built-in and imported values. */
@@ -6514,6 +6548,8 @@ export type FrameState_Serialize = {
 	basis: FrameBasis_Serialize | null,
 	values: MetricValue[],
 	imported: ImportedValue[],
+	/**  Built-in measurements of other bytes, newest first; history, never current. */
+	earlier: EarlierMeasurement[],
 };
 
 /**  What the pass made of one frame, for the review surface. */
@@ -8855,6 +8891,11 @@ export type MatchCaution =
 { caution: "outside_window"; days: number; window: number } | 
 /**  A capture date is unknown on either side. */
 { caution: "age_unknown" } | 
+/**
+ *  The measured temperature differs by more than the drift warning, in
+ *  canonical decimal °C (CAL-FR-24).
+ */
+{ caution: "temperature_drift"; degrees: string } | 
 /**
  *  The rotation differs by more than the fine angle and no more than the
  *  offered one, in canonical decimal degrees.
@@ -11364,8 +11405,9 @@ export type QuitWork = {
 };
 
 /**
- *  What the Raws step did with the raw frames. Both leave every raw frame
- *  in place.
+ *  What the Raws step did with the raw frames. `Kept` and `PendingReview`
+ *  leave every raw frame in place; `Trashed` and `Partial` follow a
+ *  confirmed Trash raws.
  */
 export type RawsOutcome = 
 /**  Left in place: Keep raw calibration frames was on (J36 S8). */
@@ -11374,7 +11416,17 @@ export type RawsOutcome =
  *  Left in place, pending the user's review: the detection evidence
  *  (stack count, kind, criteria) is shown, and nothing moves them.
  */
-"pending_review";
+"pending_review" | 
+/**
+ *  Every raw frame Stack handed over went to the OS Trash, after the
+ *  user confirmed (CAL-FR-27; astro_plan-pq6ad).
+ */
+"trashed" | 
+/**
+ *  A confirmed Trash moved some raw frames and left the rest in place or
+ *  unproven; a later Trash raws retries the rest.
+ */
+"partial";
 
 /**
  *  Whether a process's raw frames may go to the OS Trash: the frames Stack
@@ -11388,6 +11440,25 @@ export type RawsRetirement = {
 	stackCount: number | null,
 	/**  Empty when nothing stands in the way. */
 	blockers: RetirementBlocker[],
+};
+
+/**  A raw frame a confirmed Trash did not move, and why. */
+export type RawsTrashRemaining = {
+	assetId: string,
+	path: NativePathWire,
+	reason: ItemReason,
+};
+
+/**  How a confirmed Trash of a process's raw frames ended. */
+export type RawsTrashReport = {
+	processId: string,
+	/**  The process's revision after the Trash. */
+	revision: number,
+	/**  `Trashed` when none remains, else `Partial`. */
+	outcome: RawsOutcome,
+	/**  Frames the OS Trash holds now, over every attempt. */
+	moved: number,
+	remaining: RawsTrashRemaining[],
 };
 
 /**

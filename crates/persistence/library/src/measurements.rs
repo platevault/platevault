@@ -44,6 +44,8 @@ const IMPORTED_LABEL: &str = "SubframeSelector";
 pub struct FrameRecordBasis {
     pub asset: Asset,
     pub record: Option<MeasurementRecord>,
+    /// The asset's records of other bytes, newest first (PIX-FR-06).
+    pub earlier: Vec<MeasurementRecord>,
     /// The asset's durable content identity the validity was derived from.
     pub identity: ContentIdentity,
     pub validity: RecordValidity,
@@ -84,16 +86,18 @@ impl StoredRecord {
     /// bytes, else the latest. Only the durable identity picks history: equal
     /// size and mtime are no proof of equal bytes.
     fn for_digest(self, current: Option<&str>) -> MeasurementRecord {
-        let Some(sha256) = current else {
-            return self.latest;
-        };
-        if self.latest.basis.sha256() == Some(sha256) {
-            return self.latest;
-        }
-        self.earlier
-            .into_iter()
-            .find(|record| record.basis.sha256() == Some(sha256))
-            .unwrap_or(self.latest)
+        self.split(current).0
+    }
+
+    /// [`Self::for_digest`]'s record and the others, newest first: the
+    /// measurements of other bytes the frame keeps as history (PIX-FR-06).
+    fn split(self, current: Option<&str>) -> (MeasurementRecord, Vec<MeasurementRecord>) {
+        let mut all: Vec<MeasurementRecord> = self.all().collect();
+        let at = current
+            .and_then(|sha256| all.iter().position(|record| record.basis.sha256() == Some(sha256)))
+            .unwrap_or(0);
+        let picked = all.remove(at);
+        (picked, all)
     }
 }
 
@@ -167,7 +171,8 @@ impl Catalog {
         let mut snapshot = conn.begin().await?;
         let loaded = load_assets(&mut snapshot, &ids).await?;
         let mut identities = identities(&mut snapshot, &ids).await?;
-        let mut records = current_records(&mut snapshot, &ids, &identities, &method.name).await?;
+        let mut records =
+            records_with_earlier(&mut snapshot, &ids, &identities, &method.name).await?;
         let queued = queued_assets(&mut snapshot, &ids).await?;
         snapshot.rollback().await?;
         drop(conn);
@@ -179,13 +184,14 @@ impl Catalog {
                 let asset = by_id.remove(id).ok_or_else(|| {
                     LibraryError::InvalidInput(format!("asset {id} is listed twice"))
                 })?;
-                let record = records.remove(id);
+                let (record, earlier) = records.remove(id).unzip();
                 let identity = identities.remove(id).unwrap_or_default();
                 let validity = validity(&asset, &identity, record.as_ref(), method);
                 Ok(FrameRecordBasis {
                     queued: queued.contains(id),
                     asset,
                     record,
+                    earlier: earlier.unwrap_or_default(),
                     identity,
                     validity,
                 })
@@ -1123,6 +1129,20 @@ pub async fn current_records(
     identities: &HashMap<Uuid, ContentIdentity>,
     method_name: &str,
 ) -> Result<HashMap<Uuid, MeasurementRecord>> {
+    Ok(records_with_earlier(conn, ids, identities, method_name)
+        .await?
+        .into_iter()
+        .map(|(id, (record, _))| (id, record))
+        .collect())
+}
+
+/// [`current_records`] with each asset's other records, newest first.
+async fn records_with_earlier(
+    conn: &mut SqliteConnection,
+    ids: &BTreeSet<Uuid>,
+    identities: &HashMap<Uuid, ContentIdentity>,
+    method_name: &str,
+) -> Result<HashMap<Uuid, (MeasurementRecord, Vec<MeasurementRecord>)>> {
     let rows: Vec<String> = sqlx::query_scalar(
         "SELECT record FROM measurement_records WHERE method_name = ?1 \
          AND asset_id IN (SELECT value FROM json_each(?2))",
@@ -1133,8 +1153,12 @@ pub async fn current_records(
     .await?;
     rows.iter()
         .map(|text| {
-            let record = record_for(text, identities)?;
-            Ok((record.asset_id, record))
+            let stored = from_json::<StoredRecord>(text)?;
+            let current = identities
+                .get(&stored.latest.asset_id)
+                .and_then(|identity| identity.current_digest.as_deref());
+            let (record, earlier) = stored.split(current);
+            Ok((record.asset_id, (record, earlier)))
         })
         .collect()
 }

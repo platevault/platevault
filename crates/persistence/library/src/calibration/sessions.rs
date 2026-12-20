@@ -71,6 +71,9 @@ const MATCH_ATTEMPTS: usize = 8;
 const DATE: &[time::format_description::BorrowedFormatItem<'static>] =
     time::macros::format_description!("[year]-[month]-[day]");
 
+const DATE_TIME: &[time::format_description::BorrowedFormatItem<'static>] =
+    time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]");
+
 /// Digests hashed for matching, by asset, with the observation they hashed.
 type Digests = HashMap<Uuid, (String, ObservationFingerprint)>;
 
@@ -2111,6 +2114,19 @@ pub(super) fn header_date(text: Option<&str>) -> Option<Date> {
     Date::parse(text?.get(..10)?, DATE).ok()
 }
 
+/// A header date-time such as DATE-OBS as UTC seconds since the epoch; the
+/// fraction and a zone suffix are dropped. `None` for a date alone.
+// shortcut: a zone-less stamp is read as UTC; upgrade if local-time stamps matter.
+pub(super) fn header_instant(text: Option<&str>) -> Option<i64> {
+    let stamp = time::PrimitiveDateTime::parse(text?.trim().get(..19)?, DATE_TIME).ok()?;
+    Some(stamp.assume_utc().unix_timestamp())
+}
+
+/// The earliest recorded DATE-OBS instant among frames.
+fn earliest_instant<'a>(dates: impl Iterator<Item = Option<&'a str>>) -> Option<i64> {
+    dates.filter_map(header_instant).min()
+}
+
 /// The camera one side names: a confirmed link, a model link while its model
 /// still names one camera, else the one camera of the header model.
 fn match_camera(cameras: &[Camera], link: Option<CameraLink>, model: Option<&str>) -> MatchCamera {
@@ -2191,6 +2207,7 @@ async fn session_light(
         session_id,
         capture,
         night: key_night(&row.session.key),
+        captured_at: earliest_instant(members.iter().map(|a| a.effective.date_obs.as_deref())),
         camera,
         rig,
         rotator_deg,
@@ -2240,6 +2257,7 @@ async fn session_inputs<R: CalibrationRules + ?Sized>(
             kind: summary.kind,
             capture: summary.evidence.clone(),
             captured: side.captured,
+            captured_at: side.captured_at,
             camera: side.camera,
             rig_version_id: side.rig_version_id,
             rotator_deg: side.rotator_deg,
@@ -2298,6 +2316,7 @@ async fn pinned_side(
 /// What an input side adds to its inventory listing.
 struct InputSide {
     captured: Option<Date>,
+    captured_at: Option<i64>,
     camera: MatchCamera,
     rig_version_id: Option<Uuid>,
     rotator_deg: Vec<Option<f64>>,
@@ -2345,6 +2364,7 @@ async fn recorded_raw_set(
         kind: current.kind,
         capture,
         captured: target.captured,
+        captured_at: earliest_instant(assets.iter().map(|a| a.effective.date_obs.as_deref())),
         camera: raw_set_camera(cameras, derived, model.as_deref()),
         rig_version_id: current.rig_version_id,
         rotator_deg: assets.iter().map(|asset| asset.effective.mechanical_rotation_deg).collect(),
@@ -2395,6 +2415,7 @@ async fn raw_set_side(
         .collect();
     Ok(InputSide {
         captured: key_night(&row.session.key),
+        captured_at: earliest_instant(assets.iter().map(|a| a.effective.date_obs.as_deref())),
         camera: raw_set_camera(cameras, derived, model.as_deref()),
         rig_version_id: load_session_rig_version(conn, session_id).await?.map(|version| version.id),
         rotator_deg: assets.iter().map(|asset| asset.effective.mechanical_rotation_deg).collect(),
@@ -2419,6 +2440,7 @@ async fn master_side(
     Ok(InputSide {
         captured: header_date(observed.date_obs.as_deref())
             .or_else(|| header_date(observed.date_local.as_deref())),
+        captured_at: header_instant(observed.date_obs.as_deref()),
         camera: master_camera(conn, master_id, cameras).await?,
         rig_version_id: None,
         rotator_deg: vec![observed.mechanical_rotation_deg],

@@ -4205,3 +4205,46 @@ async fn an_archive_taken_offline_keeps_membership_and_its_duplicate_lists_offli
     assert!(inputs.installed.is_none(), "the duplicate's Apply changed nothing");
     fs::rename(&away, &archive_root).unwrap();
 }
+
+/// PRJ-FR-14, PRJ-AC-21: an open Project with pending changes is held back at
+/// the catalog, not only in the UI: Wrap up's blocker counts them, its reason
+/// reads "Apply or discard N changes first", and Close is refused.
+#[tokio::test]
+async fn pending_changes_block_wrap_up_and_close() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let ha = world.session_of(&world.captures, HA[0]).await;
+    let oiii = world.session_of(&world.captures, OIII[0]).await;
+    let desired = world.catalog().project_desired(world.project).await.unwrap();
+    world
+        .catalog()
+        .remove_project_sessions(world.project, desired.revision, &[ha.id, oiii.id])
+        .await
+        .unwrap();
+    // Discarding the group's removal leaves the two session removals.
+    let group = world
+        .catalog()
+        .project_pending_changes(world.project)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|change| matches!(change, PendingChange::GroupRemoved { .. }))
+        .expect("the emptied group's removal is pending");
+    let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+    world.catalog().discard_project_change(world.project, revision, &group).await.unwrap();
+
+    let status = world.library.wrap_up_status(world.project).await.unwrap();
+    assert_eq!(status.blocker, Some(WrapUpBlocker::PendingChanges { count: 2 }), "{status:#?}");
+    assert_eq!(status.lifecycle, ProjectLifecycle::Open);
+    let trash = bin(&world);
+    let request = CloseRequest {
+        project_id: world.project,
+        desired_revision: status.desired_revision,
+        archive: None,
+    };
+    let refused =
+        world.library.close_project(&request, trash.dyn_trash(), &Unattended).await.unwrap_err();
+    assert_eq!(kind(&refused), "invalid_input", "{refused}");
+    let after = world.library.wrap_up_status(world.project).await.unwrap();
+    assert_eq!(after.lifecycle, ProjectLifecycle::Open, "the Project stays open");
+}

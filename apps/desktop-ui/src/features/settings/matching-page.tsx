@@ -71,6 +71,9 @@ export function thresholdRows(m: Messages, settings: Matching): Threshold[] {
     // (calibration.rs `exact`/`pair`); measured temperature is only shown, the set temperature is checked.
     ...(["darks", "bias"] as const).flatMap((group) => [
       row(group, `${group}-window-days`, m.equipment_matching_window_days(), darkBias.windowDays, m.calibration_unit_days()),
+      // Unset reads "–": an exact set-temperature match, and no drift caution (CAL-FR-21, CAL-FR-24).
+      row(group, `${group}-temp-tolerance`, m.equipment_matching_temp_tolerance(), darkBias.temperatureToleranceC ?? null, m.settings_unit_celsius()),
+      row(group, `${group}-drift-warning`, m.equipment_matching_drift_warning(), darkBias.driftWarningC ?? null, m.settings_unit_celsius()),
       ...(group === "darks" ? [check(group, "exposure", m.domain_criterion_exposure())] : []),
       check(group, "gain", m.domain_criterion_gain()),
       check(group, "offset", m.domain_criterion_offset()),
@@ -103,6 +106,10 @@ function MatchingValues({ record, criteria }: { record: WorkflowSettingsRecord_S
     "window-nights": m.equipment_matching_window_nights_tip(),
     "darks-window-days": m.equipment_matching_window_days_tip(),
     "bias-window-days": m.equipment_matching_window_days_tip(),
+    "darks-temp-tolerance": m.equipment_matching_temp_tolerance_tip(),
+    "bias-temp-tolerance": m.equipment_matching_temp_tolerance_tip(),
+    "darks-drift-warning": m.equipment_matching_drift_warning_tip(),
+    "bias-drift-warning": m.equipment_matching_drift_warning_tip(),
   }
   const withTip = (text: string, tip: string | undefined) => (tip ? <TipText text={text} tip={tip} /> : text)
   const columns: Column<Threshold>[] = [
@@ -174,7 +181,7 @@ export function MatchingPage() {
   )
 }
 
-type Field = "centre" | "rotation" | "overlap" | "panels" | "flatFine" | "flatOffered" | "windowNights" | "windowDays" | "oldAfter"
+type Field = "centre" | "rotation" | "overlap" | "panels" | "flatFine" | "flatOffered" | "windowNights" | "windowDays" | "tempTolerance" | "driftWarning" | "oldAfter"
 
 const atLeast = (value: number | null, min: number) => value === null || (Number.isFinite(value) && value >= min)
 
@@ -193,6 +200,8 @@ function matchingErrors(m: Messages, v: Matching): FieldErrors<Field> {
     flatOffered: atLeast(v.flats.offeredWithinDeg, 0) ? undefined : m.common_enter_number(),
     windowNights: whole(v.flats.windowNights) ? undefined : m.common_enter_number(),
     windowDays: whole(v.darkBias.windowDays) ? undefined : m.common_enter_number(),
+    tempTolerance: atLeast(v.darkBias.temperatureToleranceC ?? null, 0) ? undefined : m.common_enter_number(),
+    driftWarning: atLeast(v.darkBias.driftWarningC ?? null, 0) ? undefined : m.common_enter_number(),
     oldAfter: whole(v.calibration.oldMasterAfterDays) && v.calibration.oldMasterAfterDays > 0 ? undefined : m.common_enter_number(),
   }
 }
@@ -204,6 +213,8 @@ const MATCHING_PATHS: FieldPaths<Field> = {
   panels: "framing.panelOverlapPercent",
   flatFine: "flats.fineWithinDeg",
   flatOffered: "flats.offeredWithinDeg",
+  tempTolerance: "darkBias.temperatureToleranceC",
+  driftWarning: "darkBias.driftWarningC",
   oldAfter: "calibration.oldMasterAfterDays",
 }
 
@@ -262,8 +273,28 @@ function MatchingDialog({ record, open, onOpenChange }: { record: WorkflowSettin
         min={0}
         step={1}
         value={values.darkBias.windowDays}
-        onChange={(windowDays) => set({ darkBias: { windowDays: windowDays ?? Number.NaN } }, ["windowDays"])}
+        onChange={(windowDays) => set({ darkBias: { ...values.darkBias, windowDays: windowDays ?? Number.NaN } }, ["windowDays"])}
         error={shown(errors, "windowDays")}
+      />
+      <NumberField
+        label={m.equipment_matching_temp_tolerance()}
+        tip={m.equipment_matching_temp_tolerance_tip()}
+        unit={m.settings_unit_celsius()}
+        min={0}
+        step={0.5}
+        value={values.darkBias.temperatureToleranceC ?? null}
+        onChange={(temperatureToleranceC) => set({ darkBias: { ...values.darkBias, temperatureToleranceC } }, ["tempTolerance"])}
+        error={shown(errors, "tempTolerance")}
+      />
+      <NumberField
+        label={m.equipment_matching_drift_warning()}
+        tip={m.equipment_matching_drift_warning_tip()}
+        unit={m.settings_unit_celsius()}
+        min={0}
+        step={0.5}
+        value={values.darkBias.driftWarningC ?? null}
+        onChange={(driftWarningC) => set({ darkBias: { ...values.darkBias, driftWarningC } }, ["driftWarning"])}
+        error={shown(errors, "driftWarning")}
       />
       <SwitchField label={m.settings_keep_raws()} tip={m.settings_keep_raws_tip()} checked={values.calibration.keepRawFrames} onChange={(keepRawFrames) => set({ calibration: { ...values.calibration, keepRawFrames } })} />
       <NumberField

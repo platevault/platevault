@@ -37,6 +37,7 @@ import type { Messages } from "@/lib/i18n"
 import { type Keyword, KEYWORD, keywordText } from "@/lib/keywords"
 import { ApplySheet } from "./apply-sheet"
 import { applicationSections, ViewSettingsSummary } from "./view-settings"
+import { ViewWait } from "./view-wait"
 import { type ApplyRun, cancelApply, dismissApply, retryApply, showLatestApply, useApplyRun } from "./apply-run"
 import { stopText } from "./apply-words"
 import { usePendingSection } from "./pending-panel"
@@ -144,7 +145,7 @@ function ApplyRunPanel({ projectId, run, onReview }: { projectId: string; run: A
     return (
       <Notice tone="info" title={canceling ? m.view_apply_canceling() : m.view_apply_running()}>
         {phase ? <p>{phase}</p> : null}
-        {waiting ? <p>{m.project_apply_waiting()}</p> : null}
+        {waiting ? <ViewWait waiting={waiting} /> : null}
         {readFailure ? <p>{`${m.view_apply_status_unread()} ${readFailureMessage(m, readFailure)}`}</p> : null}
         <ActionButton action={cancel} />
       </Notice>
