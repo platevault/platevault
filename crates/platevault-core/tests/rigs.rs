@@ -409,6 +409,40 @@ async fn fov_unknown_when_sensor_or_focal_unknown() {
     assert!(library.rig(no_sensor.id).await.unwrap().field_of_view.is_none());
 }
 
+/// PLAN-EQ-FR-05, AC-15: a rig's field of view follows the reducer its current
+/// version selects, as the library holds the reducer now: a later factor edit
+/// moves the field, and a version without a reducer keeps the bare focal length.
+#[tokio::test]
+async fn the_rig_field_follows_its_versions_reducer_factor() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(temp.path()).await;
+    let catalog = library.catalog();
+    let rig = saved(&library, &redcat()).await;
+    let bare = library.rig(rig.id).await.unwrap().field_of_view.unwrap();
+    let reducer = Reducer { id: Uuid::new_v4(), name: "0.8x".into(), factor: 0.8, revision: 0 };
+    let reducer = catalog.save_reducer(&reducer).await.unwrap();
+    let version = RigVersion {
+        id: Uuid::new_v4(),
+        rig_id: rig.id,
+        valid_from: time::macros::date!(2026 - 10 - 01),
+        optics: OpticsSignature::new(None, None, Some(250.0), Some(reducer.id)).unwrap(),
+        rotator: RotatorPresence::Absent,
+    };
+    catalog.add_rig_version(&version).await.unwrap();
+
+    let reduced = library.rig(rig.id).await.unwrap().field_of_view.unwrap();
+    let at_200 = field_of_view(&Equipment { focal_length_mm: Some(200.0), ..redcat() }).unwrap();
+    assert!((reduced.width_deg - at_200.width_deg).abs() < 1e-9, "250 mm x 0.8 is 200 mm");
+    assert!(reduced.width_deg > bare.width_deg, "a reducer widens the field");
+
+    let edited = Reducer { factor: 0.5, ..reducer };
+    catalog.save_reducer(&edited).await.unwrap();
+    let after = library.rig(rig.id).await.unwrap().field_of_view.unwrap();
+    assert!(after.width_deg > reduced.width_deg, "a later factor edit reaches the field");
+    let listed = library.rigs().await.unwrap();
+    assert_eq!(listed[0].field_of_view, Some(after), "the list reads the same field");
+}
+
 /// PLAN-EQ-AC-08 through the real scan and capture grouping: each session's
 /// night comes from its frames' `DATE-OBS`, and confirming the rig records
 /// the version that night falls in.

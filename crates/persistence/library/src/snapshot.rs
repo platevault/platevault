@@ -26,6 +26,7 @@ use crate::projects::{
     ProgressBasis,
 };
 use crate::rigs::load_rig_filters;
+use crate::rigs::versions::{load_current_optics, CurrentOptics};
 use crate::targets_list::my_target_marks_in;
 use crate::workflow_settings::read_workflow_settings;
 use crate::{load_equipment, load_target, Catalog, Result};
@@ -144,6 +145,14 @@ impl ReadSnapshot {
         let equipment = load_equipment(&mut self.tx, id).await?;
         let filters = load_rig_filters(&mut self.tx, id).await?;
         Ok((equipment, filters))
+    }
+
+    /// As [`Catalog::current_rig_optics`], read in this snapshot.
+    ///
+    /// # Errors
+    /// As [`Catalog::current_rig_optics`].
+    pub async fn current_rig_optics(&mut self, id: Uuid) -> Result<Option<CurrentOptics>> {
+        load_current_optics(&mut self.tx, id).await
     }
 
     /// As [`Catalog::target`].

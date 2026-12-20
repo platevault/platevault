@@ -224,13 +224,11 @@ export function RigDialog({
   const telescopeOptions = [none, ...kept(rig?.equipment.telescope && values.telescopeId === KEPT ? rig.equipment.telescope : null), ...components.telescopes.map((t) => ({ value: t.id, label: t.name }))]
   const reducerOptions = [none, ...components.reducers.map((r) => ({ value: r.id, label: r.name }))]
 
-  /** Picking a telescope or reducer sets the focal length to theirs: the telescope's, times the reducer's factor. */
+  /** Picking a telescope sets the native focal length to its own. The reducer's factor is applied where the field of view is computed (PLAN-EQ-FR-05), so a later factor edit reaches it. */
   function pickOptics(next: { telescopeId?: Pick; reducerId?: Pick }) {
     const telescopeId = next.telescopeId ?? values.telescopeId
-    const reducerId = next.reducerId ?? values.reducerId
     const native = components.telescopes.find((t) => t.id === telescopeId)?.focalLengthMm ?? null
-    const factor = components.reducers.find((r) => r.id === reducerId)?.factor ?? 1
-    set({ ...next, ...(native === null ? {} : { focalLengthMm: Math.round(native * factor * 100) / 100 }) })
+    set({ ...next, ...(native === null ? {} : { focalLengthMm: native }) })
   }
 
   async function saveRig(): Promise<ActionResult<unknown>> {
