@@ -131,7 +131,7 @@ export function ReviewStep({ op, mode, onMode, editable, track = (call) => call(
                 <ActionBar
                   actions={[
                     { id: "camera-recheck", label: m.apps_check_again(), run: recheck },
-                    ...(op.items.some((i) => needsCamera(i) && i.camera!.choices.length === 0) ? [{ id: "camera-add", label: m.equipment_add_camera(), run: () => void navigate({ to: "/equipment" }) }] : []),
+                    ...(op.items.some((i) => needsCamera(i) && i.camera!.choices.length === 0) ? [{ id: "camera-add", label: m.equipment_add_camera(), run: () => void navigate({ to: "/settings/equipment" }) }] : []),
                   ]}
                 />
               ) : undefined
@@ -260,7 +260,7 @@ function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; edit
           key={`${u.equipmentId}:${u.value}`}
           tone="warning"
           title={m.session_unknown_filter({ value: u.value })}
-          actions={<ActionButton action={{ id: "add-unknown-filter", label: m.equipment_add_value_to_rig({ value: u.value, rig: u.rigName }), run: () => void navigate({ to: "/equipment" }) }} />}
+          actions={<ActionButton action={{ id: "add-unknown-filter", label: m.equipment_add_value_to_rig({ value: u.value, rig: u.rigName }), run: () => void navigate({ to: "/settings/equipment" }) }} />}
         />
       ))}
       <DataTable
