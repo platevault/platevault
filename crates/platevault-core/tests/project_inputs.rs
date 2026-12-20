@@ -1880,3 +1880,63 @@ async fn discard_refuses_a_group_whose_telescope_and_reducer_are_gone() {
     assert!(matches!(error, LibraryError::NotFound(_)), "{error:?}");
     assert_eq!(desired(&world).await, before, "a refused Discard writes nothing");
 }
+
+// ── Capture site per session ─────────────────────────────────────────────────
+
+async fn save_site(world: &World, name: &str, latitude_deg: f64, longitude_deg: f64) -> Uuid {
+    let input = SiteInput {
+        name: name.into(),
+        latitude_deg,
+        longitude_deg,
+        elevation_m: None,
+        time_zone: "Europe/Amsterdam".into(),
+        obstruction_floor_deg: None,
+    };
+    world.library.save_site(None, None, &input).await.unwrap().site.id
+}
+
+/// Record the coordinates a frame's header carried, as the scan would have.
+async fn record_site(world: &World, path: &str, latitude: &'static str, longitude: &'static str) {
+    world
+        .sql(
+            "UPDATE assets SET effective = json_set(effective, '$.siteLatitudeDeg', \
+             json(?2), '$.siteLongitudeDeg', json(?3)) WHERE instr(path_key, CAST(?1 AS BLOB)) > 0",
+            &[path, latitude, longitude],
+        )
+        .await;
+}
+
+/// PRJ-AC-04, PRJ-FR-06: each held session reads its own capture site; the
+/// Project has none. No evidence reads unknown and frames that disagree read
+/// conflicting, never a default.
+#[tokio::test]
+async fn each_held_session_reads_its_own_capture_site() {
+    let world = world().await;
+    let backyard = save_site(&world, "Backyard", 52.09, 5.12).await;
+    let dark = save_site(&world, "Dark site", 48.5, 2.0).await;
+    let (ha, oiii, gain0) = (
+        world.admissible(HA[0]).await,
+        world.admissible(OIII[0]).await,
+        world.admissible(HA_GAIN_0).await,
+    );
+    for path in HA {
+        record_site(&world, path, "52.0903", "5.1204").await;
+    }
+    record_site(&world, OIII[0], "48.5", "2.0").await;
+    record_site(&world, OIII[1], "52.09", "5.12").await;
+    let held = add(&world, &[ha.id, oiii.id, gain0.id]).await.unwrap();
+    let site = |id: Uuid| held.sessions.iter().find(|m| m.session_id == id).unwrap().site.clone();
+    assert_eq!(site(ha.id), SessionSite::Site { site_id: backyard, name: "Backyard".into() });
+    assert_eq!(site(oiii.id), SessionSite::Conflicting, "two sites in one session");
+    assert_eq!(site(gain0.id), SessionSite::Unknown, "no coordinates, no default");
+
+    record_site(&world, OIII[1], "48.5", "2.0").await;
+    let held = desired(&world).await;
+    let oiii_site = held.sessions.iter().find(|m| m.session_id == oiii.id).unwrap().site.clone();
+    assert_eq!(oiii_site, SessionSite::Site { site_id: dark, name: "Dark site".into() });
+
+    record_site(&world, HA_GAIN_0, "10.0", "10.0").await;
+    let held = desired(&world).await;
+    let gain0_site = held.sessions.iter().find(|m| m.session_id == gain0.id).unwrap().site.clone();
+    assert_eq!(gain0_site, SessionSite::Unmatched, "recorded, but at no saved site");
+}

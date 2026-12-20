@@ -40,7 +40,7 @@ const INPUTS: ProjectInputs_Serialize = {
     lifecycle: "open",
     settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
     groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0, subjectIds: ["t"] }],
-    sessions: [{ sessionId: S1, groupId: G1, placement: "framing", targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z" }],
+    sessions: [{ sessionId: S1, groupId: G1, placement: "framing", targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z", site: { state: "unknown" as const } }],
     captures: [],
   },
   keywords: { group: "GROUP", panel: "PANEL" },

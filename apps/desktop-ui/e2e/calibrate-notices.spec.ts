@@ -20,7 +20,7 @@ test("Calibrate: the mixed dark versions notice stays inside the Calibration che
           lifecycle: "open",
           settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
           groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
-          sessions: [S1, S2].map((sessionId) => ({ sessionId, groupId: G1, placement: "framing", targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z" })),
+          sessions: [S1, S2].map((sessionId) => ({ sessionId, groupId: G1, placement: "framing", targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z", site: { state: "unknown" as const } })),
           captures: [
             { captureKey: "c1", sessionId: S1, copies: [], inclusion: { state: "included", basis: "default" }, qualityWhenAdded: "unknown" },
             { captureKey: "c2", sessionId: S2, copies: [], inclusion: { state: "included", basis: "default" }, qualityWhenAdded: "unknown" },

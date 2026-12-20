@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import type { ProjectCapture_Serialize, ProjectSessionMember, SessionAdmission_Serialize, SessionDetail_Serialize } from "@/api/ipc"
 import { heldStatus } from "./held-session-status"
 
-const member = { sessionId: "s1", groupId: "g1", placement: "framing", targetId: "t-old", groupingRevision: 3, calibrationGeneration: 1, addedAt: "2026-09-01T00:00:00Z" } as ProjectSessionMember
+const member = { sessionId: "s1", groupId: "g1", placement: "framing", targetId: "t-old", groupingRevision: 3, calibrationGeneration: 1, addedAt: "2026-09-01T00:00:00Z", site: { state: "unknown" as const } } as ProjectSessionMember
 const capture = (key: string, asset: string) => ({ captureKey: key, sessionId: "s1", copies: [{ assetId: asset }], inclusion: { state: "included", basis: "library" }, qualityWhenAdded: "usable" }) as unknown as ProjectCapture_Serialize
 
 function detail(over: { available: string[]; offline: string[]; target?: object }): SessionDetail_Serialize {

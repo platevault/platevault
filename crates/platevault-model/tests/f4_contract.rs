@@ -23,7 +23,7 @@ use platevault_model::{
     PreviousItemReview, ProcessingMasterOffer, ProjectBasis, ProjectCapture, ProjectDesired,
     ProjectGroup, ProjectLifecycle, ProjectOperation, ProjectOperationKind, ProjectOperationState,
     ProjectSessionMember, ProjectViewSettings, RigVersion, RotatorPresence, SessionCalibration,
-    SessionIntake, SessionPlacement, SessionReadiness, SettledPin, TransitionRefusal,
+    SessionIntake, SessionPlacement, SessionReadiness, SessionSite, SettledPin, TransitionRefusal,
     TransitionTrigger, ViewManifest, ViewMode, VolumeIdentity, WorkflowSettings, WrapUpBlocker,
     WrapUpOutcome, WrapUpRecord, WrapUpStep,
 };
@@ -146,6 +146,7 @@ fn member(session: u128, group: u128) -> ProjectSessionMember {
         grouping_revision: 1,
         calibration_generation: 3,
         added_at: "2026-10-16T08:00:00Z".into(),
+        site: SessionSite::Unknown,
     }
 }
 
