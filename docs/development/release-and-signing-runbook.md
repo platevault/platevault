@@ -1,6 +1,6 @@
 # Release & signing runbook
 
-How PlateVault (repo `nightwatch-astro/alm`) cuts a signed, auto-updatable
+How PlateVault (repo `platevault/platevault`) cuts a signed, auto-updatable
 desktop release. Written 2026-07-09 when the pipeline was brought fully online
 and the version baseline was reset from 1.0.0 back to 0.x.
 
@@ -13,7 +13,7 @@ and the version baseline was reset from 1.0.0 back to 0.x.
    `.github/workflows/release-please.yml` builds + **signs** the bundles on all
    three OS and uploads them plus `latest.json`.
 4. The in-app updater (`crates/desktop/services/src/update`; tauri-plugin-updater in 0.5.x/0.6.x installs) polls
-   `https://github.com/nightwatch-astro/alm/releases/latest/download/latest.json`
+   `https://github.com/platevault/platevault/releases/latest/download/latest.json`
    and verify each bundle's `.sig` against the pubkey embedded in
    `apps/desktop/src-tauri/tauri.conf.json`.
 
@@ -80,10 +80,10 @@ and can be deleted.
 ```bash
 # private key — STRIP whitespace: op.exe on WSL injects a stray byte mid-base64
 op.exe item get "minisign key platevault" --fields <key-field-id> --reveal \
-  | tr -d '[:space:]' | gh secret set TAURI_SIGNING_PRIVATE_KEY -R nightwatch-astro/alm
+  | tr -d '[:space:]' | gh secret set TAURI_SIGNING_PRIVATE_KEY -R platevault/platevault
 # password — do NOT strip
 op.exe item get "minisign key platevault" --fields label=password --reveal \
-  | gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD -R nightwatch-astro/alm
+  | gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD -R platevault/platevault
 ```
 
 ### Verify a keypair without shipping a broken updater
@@ -102,18 +102,17 @@ If they don't pair, CI ships `.sig` files the embedded pubkey can't verify — a
 silently-broken updater. Always verify before the first signed release after a
 key change.
 
-## OS code signing — not yet in place
+## OS code signing
 
-Today only the minisign updater signing above exists. There is **no Windows
-Authenticode signing and no macOS notarization** — released bundles trigger
-SmartScreen ("unrecognized publisher") on Windows and a Gatekeeper
-"unidentified developer" refusal on macOS. This is expected until an OS-level
-signing certificate is wired into the release workflow.
-
-Disabled SignPath-style infrastructure for Windows signing is being added on a
-separate branch, `ci/windows-oss-signing`; it is not wired into
-`release-please.yml` yet. Do not assume Windows builds are Authenticode-signed
-until that lands and this section is updated.
+- **macOS:** the release leg signs with a stable self-signed identity
+  (secrets `MACOS_SELF_SIGNED_P12` and `MACOS_SELF_SIGNED_P12_PASSWORD`,
+  variable `MACOS_SIGNING_IDENTITY`). There is no Apple notarization, so
+  Gatekeeper still asks for a one-time approval. See
+  [macOS signing](../release/macos-signing.md).
+- **Windows:** releases are **not** Authenticode-signed, so SmartScreen shows
+  "unrecognized publisher". The SignPath steps in `build-installers.yml` are
+  gated by `vars.ENABLE_WINDOWS_SIGNING` and stay off. SignPath is deferred by
+  owner decision (2026-12-10). See [code signing](code-signing.md).
 
 ## Versioning — pre-1.0 (0.x) policy
 
