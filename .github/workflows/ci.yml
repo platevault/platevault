@@ -323,10 +323,19 @@ jobs:
           UNCLASSIFIED: ${{ steps.filter.outputs.unclassified }}
         run: |
           set -euo pipefail
+          # These test the CI scripts and ci.yml's own `if:` expressions, not the
+          # app (test-check-gates.sh alone is about 30 s). The drift test for the
+          # filter lists is cheap and also guards `force_full_shared` itself, so
+          # it always runs. The other three run when a file they read changed:
+          # `justfile`, `scripts/**` or ci.yml, which is `force_full_shared`.
+          # A clean 'false' is the only value that skips them; an empty or
+          # unexpected output runs them.
           bash scripts/ci/test-decide-lanes.sh
-          bash scripts/ci/test-check-gates.sh
-          bash scripts/ci/test-rust-selection.sh
-          bash scripts/ci/test-queue-covered.sh
+          if [ "$FORCE_FULL_SHARED" != "false" ]; then
+            bash scripts/ci/test-check-gates.sh
+            bash scripts/ci/test-rust-selection.sh
+            bash scripts/ci/test-queue-covered.sh
+          fi
           bash scripts/ci/decide-lanes.sh | tee -a "$GITHUB_OUTPUT"
 
       # This job is the only one with no gate, which is what the guard needs: a
@@ -545,8 +554,16 @@ jobs:
           CHANGED_FILES: ${{ needs.changes.outputs.all_files }}
           SHARD: ${{ matrix.shard }}
           SHARDS: '3'
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          # proptest draws a random seed per run by default. Fix it in the merge
+          # queue so the gate is deterministic. Pushes to main keep a random seed
+          # and so explore new cases; a failure there is saved as a regression
+          # entry that replays (see the proptest-regressions files).
+          if [ "$EVENT" = merge_group ]; then
+            export PROPTEST_RNG_SEED=20261220
+          fi
           args=$(printf '%s' "$CHANGED_FILES" | tr ',' '\n' | bash scripts/ci-affected-crates.sh)
           if [ "$(printf '%s' "$args" | tr -d '[:space:]')" = "ALL" ] || [ -z "$(printf '%s' "$args" | tr -d '[:space:]')" ]; then
             echo "Running the full workspace test suite."
@@ -1238,9 +1255,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
+      - uses: ./.github/actions/js-setup
+      # Script tests that `just test` runs and CI never did. The ESLint baseline
+      # test spawns eslint, so this job installs the JS deps.
+      - name: ESLint baseline ratchet tests
+        run: node scripts/check-eslint-baseline.test.mjs
+      - name: Mock baseline ratchet tests
+        run: node scripts/check-mock-baseline.test.mjs
+      - name: Pre-commit verify tests
+        run: node scripts/precommit-verify.test.mjs
+      - name: Updater manifest assembly tests
+        run: node scripts/assemble-updater-manifest.test.mjs
+      - name: RC provenance tests
+        run: node scripts/release/check-rc-provenance.test.mjs
+      - name: Candidate version stamp tests
+        run: node scripts/release/stamp-candidate-version.test.mjs
       - name: Release publishing tests
         run: node scripts/release/release-publish.test.mjs
       - name: Updater signature verifier tests
