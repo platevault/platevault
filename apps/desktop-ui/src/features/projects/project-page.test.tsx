@@ -15,13 +15,11 @@ import { statusMeta } from "@/components/app/status"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
 import { LOCALES, m } from "@/lib/i18n"
-import { formatDateTime } from "@/lib/format"
 import { createAppRouter, createShellRouter } from "@/routes"
 import { resetApplyRuns, startApply } from "./apply-run"
 import { resetCloseRuns } from "./close-run"
 import { ProjectPage } from "./project-page"
 import { ProjectsPage } from "./projects-page"
-import { pathText } from "./words"
 import { openWrapUp } from "./wrap-up.test-utils"
 import { EFFECTIVE } from "@/test/plan-criteria"
 
@@ -454,7 +452,7 @@ describe("Apply", { timeout: TEST_MS }, () => {
     const { client } = renderAt(`/projects/${P}?stage=view`)
     await screen.findByText(m.project_view_settings())
     act(() => startApply(client, { projectId: P, desiredRevision: 4, basisDigest: "digest-a", ticked: [] }))
-    expect(await screen.findByText(m.project_apply_waiting({ time: formatDateTime(since), path: pathText(view) }))).toBeInTheDocument()
+    expect(await screen.findByText(m.project_apply_waiting())).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: m.verb_cancel() }))
     await waitFor(() => expect(sent("project_apply_cancel")).toHaveLength(1))
     expect(sent("project_apply_cancel")[0]!.args).toEqual({ operationId: OP })
