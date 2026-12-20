@@ -109,7 +109,7 @@ export function HomePage() {
     {
       id: "home-open",
       title: m.home_open_work(),
-      count: data ? data.projects.length + data.calibrationProcesses.length : undefined,
+      count: data?.projects.length,
       flush: data !== null,
       actions: data ? allAction(m, follow, "home-open", data.projects.length, { to: "/projects" }) : [],
       content: dashboardBody((d) => (
@@ -332,7 +332,7 @@ function deadlineText(m: Messages, p: HomeProject): string {
   if (!d) return m.domain_window_none()
   if (d.state === "open") return m.domain_window_nights_left({ count: d.nightsLeft, n: formatCount(d.nightsLeft) })
   if (d.state === "upcoming") return m.domain_window_opens_in({ count: d.opensIn, n: formatCount(d.opensIn) })
-  return m.domain_window_season_over()
+  return d.deadline.kind === "season" ? m.domain_window_season_over() : m.domain_window_finish_by_passed()
 }
 
 function CalibrationProcessesTable({ processes, follow }: { processes: OpenCalibrationProcess[]; follow: Follow }) {
