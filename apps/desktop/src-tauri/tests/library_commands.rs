@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use desktop_shell::commands::library_dialogs::DataDirectory;
-use desktop_shell::commands::project_wrap_up::WrapUpTrash;
+use desktop_shell::commands::project_wrap_up::{CleanUpEvents, WrapUpTrash};
 use platevault_core::custody::trash::{MoveRefused, OsTrash};
 use platevault_core::library::Library;
 use platevault_core::targets::{user_target, ObjectType, TargetQuery, UserTargetInput, ICRS_FRAME};
@@ -181,6 +181,7 @@ impl Shell {
         app.manage(library);
         app.manage(shared_data_directory(dir.path()));
         app.manage(WrapUpTrash::new(Arc::new(NoTrash)));
+        app.manage(CleanUpEvents::emitting(app.handle().clone()));
         support::manage_runs(&app);
         let webview = WebviewWindowBuilder::new(&app, "library", WebviewUrl::default())
             .build()

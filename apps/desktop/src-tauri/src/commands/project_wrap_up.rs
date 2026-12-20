@@ -38,7 +38,8 @@ use platevault_core::{
     CloseRequest, ClosedSnapshot, DuplicateRequest, LibraryError, Project, TrashReport,
     TrashRequest, TrashReview, WrapUpStatus, WrapUpStep,
 };
-use tauri::State;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Runtime, State};
 use uuid::Uuid;
 
 use super::library::{fail, Reply};
@@ -259,6 +260,36 @@ pub async fn project_clean_up_review(
     library.clean_up_review(project_id, trash.get()).await.map_err(fail(Some(project_id)))
 }
 
+/// Tauri event carrying a [`CleanUpProgress`] while `project_clean_up` runs.
+pub const CLEAN_UP_PROGRESS_EVENT: &str = "project_clean_up_progress";
+
+/// The `project_clean_up_progress` event (STO-FR-05): `done` of the `total`
+/// confirmed rows of `projectId` are handled, kept rows included. The first
+/// event has `done` 0; the last has `done` equal to `total`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanUpProgress {
+    pub project_id: Uuid,
+    pub done: u32,
+    pub total: u32,
+}
+
+/// Where the shell's Clean up runs send their progress events.
+pub struct CleanUpEvents(Arc<dyn Fn(&CleanUpProgress) + Send + Sync>);
+
+impl CleanUpEvents {
+    /// Progress events `app` emits as [`CLEAN_UP_PROGRESS_EVENT`]; an event it
+    /// can't deliver is logged, and Clean up goes on.
+    #[must_use]
+    pub fn emitting<R: Runtime>(app: AppHandle<R>) -> Self {
+        Self(Arc::new(move |progress| {
+            if let Err(error) = app.emit(CLEAN_UP_PROGRESS_EVENT, progress) {
+                tracing::error!(project = %progress.project_id, %error, "clean up progress event not delivered");
+            }
+        }))
+    }
+}
+
 /// Clean up the rows the user confirmed (STO-FR-04/05), echoing the
 /// review's revisions and digest: a placed link is deleted, a copy or leftover goes to
 /// the OS Trash, each once it re-verifies, and anything else stays, named.
@@ -272,11 +303,17 @@ pub async fn project_clean_up_review(
 #[tauri::command]
 #[specta::specta]
 pub async fn project_clean_up(
+    events: State<'_, CleanUpEvents>,
     library: State<'_, Arc<Library>>,
     trash: State<'_, WrapUpTrash>,
     request: CleanUpRequest,
 ) -> Reply<CleanUpReport> {
-    library.clean_up(&request, trash.get()).await.map_err(fail(Some(request.project_id)))
+    let project_id = request.project_id;
+    let progress = |done, total| (events.0)(&CleanUpProgress { project_id, done, total });
+    library
+        .clean_up_with_progress(&request, trash.get(), &progress)
+        .await
+        .map_err(fail(Some(project_id)))
 }
 
 /// The Trash step as it opens (PRJ-FR-15, STO-FR-14): its three rows with

@@ -94,11 +94,27 @@ impl Library {
     /// user saw it;
     /// `InvalidInput` for a row the review doesn't offer, while Wrap up
     /// doesn't open or out of order; catalog errors.
-    #[allow(clippy::too_many_lines)]
     pub async fn clean_up(
         &self,
         request: &CleanUpRequest,
         trash: Arc<dyn OsTrash>,
+    ) -> Result<CleanUpReport, LibraryError> {
+        self.clean_up_with_progress(request, trash, &|_, _| {}).await
+    }
+
+    /// [`Self::clean_up`] that calls `progress(done, total)` once the Project
+    /// is reserved, with `done` 0, and again after each confirmed row is
+    /// handled, kept rows included (STO-FR-05). A step with nothing selected
+    /// runs no rows and reports none.
+    ///
+    /// # Errors
+    /// As [`Self::clean_up`].
+    #[allow(clippy::too_many_lines)]
+    pub async fn clean_up_with_progress(
+        &self,
+        request: &CleanUpRequest,
+        trash: Arc<dyn OsTrash>,
+        progress: &(dyn Fn(u32, u32) + Send + Sync),
     ) -> Result<CleanUpReport, LibraryError> {
         let project_id = request.project_id;
         let review = self.clean_up_review(project_id, Arc::clone(&trash)).await?;
@@ -146,6 +162,8 @@ impl Library {
         })?;
         let mut results = Vec::with_capacity(selected.len());
         let mut previous_touched = false;
+        let total = u32::try_from(selected.len()).unwrap_or(u32::MAX);
+        progress(0, total);
         for entry in review.entries.iter().filter(|entry| selected.contains(&entry.path)) {
             let absolute = project.join(entry.path.relative_path()?);
             let outcome = if let Some(refused) =
@@ -193,6 +211,7 @@ impl Library {
                 }
             };
             results.push(CleanUpResult { path: entry.path.clone(), outcome });
+            progress(u32::try_from(results.len()).unwrap_or(u32::MAX), total);
         }
         let removed = match &inputs.installed {
             Some(installed) => {

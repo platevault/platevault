@@ -691,6 +691,67 @@ async fn symlinks_are_deleted_after_their_no_follow_check() {
     assert!(world.light(HA[0]).exists() && world.light(OIII[0]).exists());
 }
 
+/// STO-FR-05, STO-AC-25: Clean up reports `done of total` once at zero and
+/// after every confirmed row, kept rows included, ending at the total. Two
+/// of the Symlinks View's links changed (one replaced by a regular file, one
+/// retargeted): the rest are deleted, the two stay and are named, and nothing
+/// goes to the OS Trash. The View here holds the Apply world's links, fewer
+/// than the 40 of the acceptance example; the count is not special-cased.
+#[tokio::test]
+#[cfg(unix)] // The test retargets with std::os::unix::fs::symlink.
+async fn clean_up_reports_progress_for_every_row_with_two_changed_links_kept() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let trash = bin(&world);
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
+    let total = review.entries.len();
+    assert!(total > 2, "{review:#?}");
+    let replaced = world.folder().join(review.entries[0].path.to_path_buf().unwrap());
+    let retargeted = world.folder().join(review.entries[1].path.to_path_buf().unwrap());
+    let elsewhere = write(&world, "elsewhere.fits");
+    fs::remove_file(&replaced).unwrap();
+    fs::write(&replaced, b"a regular file where a link was").unwrap();
+    fs::remove_file(&retargeted).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &retargeted).unwrap();
+
+    let request = CleanUpRequest {
+        project_id: world.project,
+        desired_revision: review.desired_revision,
+        generation: review.generation,
+        digest: review.digest.clone(),
+        selected: review.entries.iter().map(|entry| entry.path.clone()).collect(),
+    };
+    let seen = Mutex::new(Vec::new());
+    let report = world
+        .library
+        .clean_up_with_progress(&request, trash.dyn_trash(), &|done, of| {
+            seen.lock().unwrap().push((done, of));
+        })
+        .await
+        .unwrap();
+
+    let total = u32::try_from(total).unwrap();
+    let expected: Vec<(u32, u32)> = (0..=total).map(|done| (done, total)).collect();
+    assert_eq!(*seen.lock().unwrap(), expected);
+    let kept: Vec<&NativePath> = report
+        .results
+        .iter()
+        .filter(|result| matches!(result.outcome, CleanUpOutcome::Kept { .. }))
+        .map(|result| &result.path)
+        .collect();
+    assert_eq!(kept, [&review.entries[0].path, &review.entries[1].path]);
+    assert_eq!(
+        report.results.iter().filter(|r| r.outcome == CleanUpOutcome::Deleted).count(),
+        usize::try_from(total).unwrap() - 2
+    );
+    assert_eq!(trash.moved(), Vec::<std::path::PathBuf>::new(), "a link is deleted, not trashed");
+    assert!(replaced.is_file() && fs::symlink_metadata(&retargeted).is_ok());
+}
+
 /// STO-FR-04, J27 S7: review reports Trash support per folder with movable
 /// and blocked counts, and each row the evidence execution re-verifies: a
 /// copy's identity and placed digest, and a link's identity and target.
