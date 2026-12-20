@@ -46,7 +46,7 @@ export function sparkNight(basis: TargetsBasis_Serialize, samples: number): Spar
  * its time is the sample or darkness boundary in the window where the
  * samples, interpolated at the boundaries, peak, so it is as fine as the
  * library's sample spacing. The best window is the row's `bestWindow`, the
- * longest clear window of the band that gives Img time; `null` without one. Null
+ * clear span of the band that gives Img time; `null` without one. Null
  * without samples (planning values unknown) or with one missing, which is
  * how the wire carries a non-finite number.
  */

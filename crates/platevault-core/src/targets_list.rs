@@ -659,7 +659,7 @@ struct GradedNight {
     /// The stored-rule windows' minutes while the Moon is below the horizon:
     /// with no strip band they supply Img time, so Galaxies dark sky reads them.
     rule_moon_down: u32,
-    /// The longest clear window of the band that gives Img time (the first
+    /// The clear span of the band that gives Img time (the first
     /// such band on a tie); none when no band has clear minutes.
     best_window: Option<BestWindow>,
 }
@@ -861,7 +861,7 @@ fn graded_bands(
                     let found = windows(moon)?;
                     let clear = found.iter().map(|w| w.duration_minutes).sum();
                     let split = planning::moon_split_minutes(context, &found);
-                    let window = longest_window(&found);
+                    let window = clear_span(&found);
                     computed.push((key, longest(&found), clear, split, window.clone()));
                     (longest(&found), clear, split, window)
                 }
@@ -872,19 +872,21 @@ fn graded_bands(
     Ok(bands)
 }
 
-/// A strip band's state, its Moon-up and Moon-down minutes and its longest
-/// clear window.
+/// A strip band's state, its Moon-up and Moon-down minutes and its clear span.
 type GradedBand = (BandState, (u32, u32), Option<BestWindow>);
 
-/// The longest of the windows, the earliest on a tie.
-fn longest_window(windows: &[ObservingWindow]) -> Option<BestWindow> {
-    let mut best: Option<&ObservingWindow> = None;
-    for window in windows {
-        if best.is_none_or(|top| window.duration_minutes > top.duration_minutes) {
-            best = Some(window);
-        }
-    }
-    best.map(|w| BestWindow { start_utc: w.start_utc, end_utc: w.end_utc })
+/// From the earliest start to the latest end of the windows: the span that
+/// holds every clear minute of the band. Equals Img time's window when there
+/// is one window; with several it also covers the gaps between them.
+fn clear_span(windows: &[ObservingWindow]) -> Option<BestWindow> {
+    let spans: Vec<_> = windows.iter().map(|w| (w.start_utc, w.end_utc)).collect();
+    span_of(&spans)
+}
+
+fn span_of(spans: &[(OffsetDateTime, OffsetDateTime)]) -> Option<BestWindow> {
+    let start_utc = spans.iter().map(|(start, _)| *start).min()?;
+    let end_utc = spans.iter().map(|(_, end)| *end).max()?;
+    Some(BestWindow { start_utc, end_utc })
 }
 
 /// The window of the band with the most clear minutes: the one Img time takes.
@@ -1123,6 +1125,29 @@ async fn targets_rigs_in(
 mod tests {
     use super::*;
     use crate::BandGrade;
+
+    #[test]
+    fn best_window_is_the_clear_span_of_the_band_with_most_clear_minutes() {
+        use time::macros::datetime;
+        let at = |h: u8| datetime!(2026-10-10 18:00 UTC) + time::Duration::hours(i64::from(h));
+        // Two windows, 1 h at 20:00 and 3 h at 23:00: the span covers both and the gap.
+        let spans = [(at(2), at(3)), (at(5), at(8))];
+        let span = BestWindow { start_utc: at(2), end_utc: at(8) };
+        assert_eq!(span_of(&spans), Some(span.clone()));
+        assert_eq!(span_of(&[]), None);
+
+        let state = |band, clear_minutes| BandState { band, grade: BandGrade::Good, clear_minutes };
+        let window = |from: u8, to: u8| Some(BestWindow { start_utc: at(from), end_utc: at(to) });
+        let bands = [
+            (state(Band::L, 60), (0, 0), window(0, 1)),
+            (state(Band::Ha, 240), (0, 0), Some(span.clone())),
+            (state(Band::Oiii, 240), (0, 0), window(9, 10)),
+            (state(Band::R, 0), (0, 0), window(11, 12)),
+        ];
+        // Ha has the most clear minutes and wins the tie with OIII; R has none.
+        assert_eq!(best_window_of(&bands), Some(span));
+        assert_eq!(best_window_of(&[(state(Band::L, 0), (0, 0), window(0, 1))]), None);
+    }
 
     #[test]
     fn natural_order_compares_digit_runs_by_value() {

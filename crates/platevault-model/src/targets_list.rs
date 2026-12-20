@@ -427,7 +427,7 @@ pub struct TargetRow {
     pub lunar_separation_deg: Option<f64>,
     pub img_time_minutes: Option<u32>,
     pub img_time_zero_reason: Option<ImgTimeZeroReason>,
-    /// The longest clear window of the band with the most clear minutes, the
+    /// The clear span (earliest start to latest end) of the band with the most clear minutes, the
     /// band whose minutes are Img time (PLAN-TGT-AC-24). Absent with no
     /// clear minute or when `unknownReason` is set.
     pub best_window: Option<BestWindow>,

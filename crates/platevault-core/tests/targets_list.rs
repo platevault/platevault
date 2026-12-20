@@ -803,11 +803,12 @@ async fn fixed_windows(
     planning::compute_windows_fixed(&target, &site, query, criteria).unwrap()
 }
 
-/// PLAN-TGT-AC-24: a row's best window is the longest clear window of the
-/// band that gives Img time, so it lies in the night and is no longer than
-/// Img time; a row with no Img time has none.
+/// PLAN-TGT-AC-24: a row's best window is the clear span of the band that
+/// gives Img time, so it lies in the night and holds all of Img time; a row
+/// with no Img time has none. The unit test `best_window_is_the_clear_span...`
+/// in the core crate pins which band and which span.
 #[tokio::test]
-async fn best_window_is_the_img_time_bands_longest_window() {
+async fn best_window_spans_the_img_time_bands_clear_minutes() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
     let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
@@ -824,7 +825,7 @@ async fn best_window_is_the_img_time_bands_longest_window() {
     assert!(window.start_utc < window.end_utc);
     assert!(window.start_utc >= basis.night_start_utc && window.end_utc <= basis.night_end_utc);
     let minutes = u32::try_from((window.end_utc - window.start_utc).whole_minutes()).unwrap();
-    assert!(minutes > 0 && minutes <= up.img_time_minutes.unwrap(), "{minutes}");
+    assert!(minutes >= up.img_time_minutes.unwrap() && minutes > 0, "{minutes}");
     assert_eq!(row(&page, southern).best_window, None);
 }
 

@@ -13607,7 +13607,7 @@ export type TargetRow_Deserialize = {
 	imgTimeMinutes: number | null,
 	imgTimeZeroReason: ImgTimeZeroReason | null,
 	/**
-	 *  The longest clear window of the band with the most clear minutes, the
+	 *  The clear span (earliest start to latest end) of the band with the most clear minutes, the
 	 *  band whose minutes are Img time (PLAN-TGT-AC-24). Absent with no
 	 *  clear minute or when `unknownReason` is set.
 	 */
@@ -13659,7 +13659,7 @@ export type TargetRow_Serialize = {
 	imgTimeMinutes: number | null,
 	imgTimeZeroReason: ImgTimeZeroReason | null,
 	/**
-	 *  The longest clear window of the band with the most clear minutes, the
+	 *  The clear span (earliest start to latest end) of the band with the most clear minutes, the
 	 *  band whose minutes are Img time (PLAN-TGT-AC-24). Absent with no
 	 *  clear minute or when `unknownReason` is set.
 	 */
