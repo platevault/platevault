@@ -132,7 +132,7 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
 }
 
 /** "Add {value}": a new filter on the rig named and matching the value, with the bands the user confirms. */
-function AddUnknownFilterDialog({ rig, value, open, onOpenChange }: { rig: Rig; value: string; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function AddUnknownFilterDialog({ rig, value, open, onOpenChange }: { rig: Rig; value: string; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, refusing } = useDialogForm<{ bands: Band[] }>(open, () => ({ bands: guessBands(value) }))
