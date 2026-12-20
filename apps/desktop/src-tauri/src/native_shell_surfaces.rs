@@ -17,12 +17,14 @@
 //! Confirm ([`library_native_quit_answer`]). Cancel leaves the work running.
 //! [`QuitGate`] owns that decision; the handlers here only carry it out.
 //!
-//! A quit from outside the app's own items exits unasked: the macOS Dock or
-//! app-switcher Quit (`terminate:`, which tao answers without an
-//! `ExitRequested`), signing out, a force quit or a crash. The work then reads
-//! Interrupted with Retry on the next launch, as after a confirmed Quit.
+//! On macOS the Dock or app-switcher Quit and a logout (`terminate:`) go
+//! through the same gate: tao implements no `applicationShouldTerminate:`, so
+//! `macos_quit` adds one that answers "later", asks [`QuitGate`], and replies
+//! to AppKit with the UI's answer. A force quit, SIGTERM or a crash still exit
+//! unasked; the work then reads Interrupted with Retry on the next launch, as
+//! after a confirmed Quit.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use persistence_library::RunningOperations;
@@ -218,6 +220,17 @@ enum QuitStep {
     Ask(NativeQuitRequest),
 }
 
+/// Where a Quit came from, which decides how its answer is carried out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only macOS raises `Terminate`
+enum QuitOrigin {
+    /// The app's own menu, tray or window close: the answer exits or does nothing.
+    App,
+    /// The macOS Dock or app-switcher Quit, or a logout: AppKit is waiting on
+    /// `replyToApplicationShouldTerminate:`, so every answer must be passed on.
+    Terminate,
+}
+
 /// What the UI's answer to a [`NativeQuitRequest`] does.
 #[derive(Debug, PartialEq, Eq)]
 enum QuitAnswer {
@@ -228,26 +241,36 @@ enum QuitAnswer {
 
 /// The D-W157 quit decision and the requests still waiting on the UI.
 #[derive(Default)]
-struct QuitGate(Mutex<HashSet<Uuid>>);
+struct QuitGate(Mutex<HashMap<Uuid, QuitOrigin>>);
 
 impl QuitGate {
     /// Exit at once when nothing a Quit would interrupt runs; otherwise
     /// record a request for the UI to answer. `work` is `None` when the
     /// running work is unknown.
     fn request(&self, work: Option<QuitWork>) -> QuitStep {
+        self.request_from(work, QuitOrigin::App)
+    }
+
+    /// [`Self::request`] for a Quit of the given origin.
+    fn request_from(&self, work: Option<QuitWork>, origin: QuitOrigin) -> QuitStep {
         if work.as_ref().is_some_and(QuitWork::is_empty) {
             return QuitStep::Exit;
         }
         let request_id = Uuid::new_v4();
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(request_id);
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(request_id, origin);
         QuitStep::Ask(NativeQuitRequest { request_id, work })
     }
 
     /// Settle a waiting request: Confirm exits, Cancel stays open. `None`
     /// when `request_id` was already answered or never made.
     fn answer(&self, request_id: Uuid, confirmed: bool) -> Option<QuitAnswer> {
-        let waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(&request_id);
-        waiting.then_some(if confirmed { QuitAnswer::Exit } else { QuitAnswer::StayOpen })
+        self.settle(request_id, confirmed).map(|(answer, _)| answer)
+    }
+
+    /// [`Self::answer`], also naming where the request came from.
+    fn settle(&self, request_id: Uuid, confirmed: bool) -> Option<(QuitAnswer, QuitOrigin)> {
+        let origin = self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(&request_id)?;
+        Some((if confirmed { QuitAnswer::Exit } else { QuitAnswer::StayOpen }, origin))
     }
 }
 
@@ -332,6 +355,8 @@ pub fn install(app: &AppHandle<Wry>) -> Result<(), String> {
     }
     app.manage(NativeItems(items));
     app.manage(QuitGate::default());
+    #[cfg(target_os = "macos")]
+    crate::macos_quit::install(app);
     Ok(())
 }
 
@@ -388,12 +413,25 @@ pub(crate) fn show_window(app: &AppHandle<Wry>) {
 
 /// Exit now, or, while an import, an index or an Apply runs, ask the UI.
 fn request_quit(app: &AppHandle<Wry>) {
+    request_quit_from(app, QuitOrigin::App);
+}
+
+/// [`request_quit`] for a Quit of the given origin. A `Terminate` Quit that
+/// exits, or is cancelled, answers AppKit through [`finish_terminate`].
+pub(crate) fn request_terminate(app: &AppHandle<Wry>) {
+    request_quit_from(app, QuitOrigin::Terminate);
+}
+
+fn request_quit_from(app: &AppHandle<Wry>, origin: QuitOrigin) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let work = running_work(&app).await;
-        let request = match app.state::<QuitGate>().request(work) {
+        let request = match app.state::<QuitGate>().request_from(work, origin) {
             QuitStep::Exit => {
-                app.exit(0);
+                match origin {
+                    QuitOrigin::App => app.exit(0),
+                    QuitOrigin::Terminate => finish_terminate(&app, true),
+                }
                 return;
             }
             QuitStep::Ask(request) => request,
@@ -403,8 +441,21 @@ fn request_quit(app: &AppHandle<Wry>) {
         show_window(&app);
         if let Err(error) = app.emit(NATIVE_QUIT_CONFIRM_EVENT, request) {
             tracing::error!(%error, "the quit confirmation did not reach the UI");
+            // Nobody can answer: keep the app open rather than hang AppKit.
+            if origin == QuitOrigin::Terminate {
+                finish_terminate(&app, false);
+            }
         }
     });
+}
+
+/// Answer AppKit's pending `applicationShouldTerminate:`. Only macOS raises
+/// a `Terminate` Quit, so elsewhere this has nothing to answer.
+fn finish_terminate(app: &AppHandle<Wry>, proceed: bool) {
+    #[cfg(target_os = "macos")]
+    crate::macos_quit::reply(app, proceed);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, proceed);
 }
 
 /// The work a Quit would interrupt, or `None` when the catalog cannot say.
@@ -459,10 +510,12 @@ pub fn library_native_quit_answer(
     request_id: Uuid,
     confirmed: bool,
 ) -> Result<(), ErrorResponse> {
-    let answer = app.try_state::<QuitGate>().and_then(|gate| gate.answer(request_id, confirmed));
+    let answer = app.try_state::<QuitGate>().and_then(|gate| gate.settle(request_id, confirmed));
     match answer {
-        Some(QuitAnswer::Exit) => app.exit(0),
-        Some(QuitAnswer::StayOpen) => {}
+        Some((QuitAnswer::Exit, QuitOrigin::App)) => app.exit(0),
+        Some((QuitAnswer::Exit, QuitOrigin::Terminate)) => finish_terminate(&app, true),
+        Some((QuitAnswer::StayOpen, QuitOrigin::Terminate)) => finish_terminate(&app, false),
+        Some((QuitAnswer::StayOpen, QuitOrigin::App)) => {}
         None => {
             return Err(fail(Some(request_id))(LibraryError::NotFound(format!(
                 "quit request {request_id} is not waiting for an answer"
@@ -479,7 +532,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        catalogue_labels, Label, NativeMenuLabels, QuitAnswer, QuitGate, QuitStep, QuitWork,
+        catalogue_labels, Label, NativeMenuLabels, QuitAnswer, QuitGate, QuitOrigin, QuitStep,
+        QuitWork,
     };
 
     const LABELS: [Label; 13] = [
@@ -622,5 +676,36 @@ mod tests {
         );
         assert_eq!(gate.answer(confirmed.request_id, true), Some(QuitAnswer::Exit));
         assert_eq!(gate.answer(Uuid::new_v4(), true), None, "a request never made answers");
+    }
+
+    /// A Dock or logout Quit asks exactly as a menu Quit does, and its answer
+    /// names that origin so AppKit gets told to proceed or to stay.
+    #[test]
+    fn a_terminate_quit_asks_like_any_quit_and_settles_with_its_origin() {
+        let gate = QuitGate::default();
+        let busy = Some(QuitWork { applies: vec!["Cygnus".to_owned()], ..QuitWork::default() });
+        assert_eq!(
+            gate.request_from(Some(QuitWork::default()), QuitOrigin::Terminate),
+            QuitStep::Exit,
+            "idle exits at once, which replies proceed to AppKit"
+        );
+        let (QuitStep::Ask(cancelled), QuitStep::Ask(confirmed), QuitStep::Ask(menu)) = (
+            gate.request_from(busy.clone(), QuitOrigin::Terminate),
+            gate.request_from(busy.clone(), QuitOrigin::Terminate),
+            gate.request_from(busy, QuitOrigin::App),
+        ) else {
+            panic!("a busy Quit exited");
+        };
+        assert_eq!(cancelled.work, menu.work);
+        assert_eq!(
+            gate.settle(cancelled.request_id, false),
+            Some((QuitAnswer::StayOpen, QuitOrigin::Terminate))
+        );
+        assert_eq!(gate.settle(cancelled.request_id, true), None, "settled twice");
+        assert_eq!(
+            gate.settle(confirmed.request_id, true),
+            Some((QuitAnswer::Exit, QuitOrigin::Terminate))
+        );
+        assert_eq!(gate.settle(menu.request_id, true), Some((QuitAnswer::Exit, QuitOrigin::App)));
     }
 }
