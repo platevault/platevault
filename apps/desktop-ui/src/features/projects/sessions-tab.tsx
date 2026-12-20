@@ -390,6 +390,20 @@ function heldRows(ctx: SectionContext): HeldRow[] {
   })
 }
 
+/** A held session's own capture site (PRJ-AC-04); no evidence reads Unknown, never a default. */
+export function siteText(m: Messages, site: ProjectSessionMember["site"]): string {
+  switch (site.state) {
+    case "site":
+      return site.name
+    case "conflicting":
+      return m.project_site_conflicting()
+    case "unmatched":
+      return m.project_site_unmatched()
+    case "unknown":
+      return m.status_unknown()
+  }
+}
+
 function placementText(m: Messages, member: ProjectSessionMember): string {
   return member.placement === "framing_unknown" ? m.project_framing_unknown() : member.placement === "user" ? m.project_group_kind_group() : m.project_col_framing()
 }
@@ -408,6 +422,7 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
   const columns: Column<HeldRow>[] = [
     { id: "session", header: m.project_col_session(), cell: (r) => r.label, sortValue: (r) => r.label, rowHeader: true, truncate: true },
     { id: "group", header: m.project_col_group(), cell: (r) => ctx.groupName(r.member.groupId), sortValue: (r) => ctx.groupName(r.member.groupId), truncate: true },
+    { id: "site", header: m.session_capture_site(), cell: (r) => siteText(m, r.member.site), sortValue: (r) => siteText(m, r.member.site), truncate: true },
     { id: "placement", header: m.project_col_framing(), cell: (r) => placementText(m, r.member), sortValue: (r) => r.member.placement },
     { id: "frames", header: m.goal_frames(), cell: (r) => (
         <>

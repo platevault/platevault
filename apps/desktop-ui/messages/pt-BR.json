@@ -1545,6 +1545,8 @@
   "project_planner": "Planejador",
   "project_no_windows": "Sem janelas",
   "project_no_site": "nenhum local de observação",
+  "project_site_conflicting": "Vários locais",
+  "project_site_unmatched": "Não é um local salvo",
   "project_reason_no_site": "Sem local",
   "project_no_groups": "Nenhum grupo ainda",
   "project_no_pending_changes": "Nenhuma alteração pendente",

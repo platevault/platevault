@@ -5,9 +5,9 @@
  */
 import { cleanup, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
-import type { GoalProgress, SubjectProgress } from "@/api/ipc"
+import type { GoalProgress, ProjectSessionMember, SubjectProgress } from "@/api/ipc"
 import { m } from "@/lib/i18n"
-import { progressLines } from "./sessions-tab"
+import { progressLines, siteText } from "./sessions-tab"
 
 afterEach(cleanup)
 
@@ -66,5 +66,20 @@ describe("goal progress lines", () => {
     const line = screen.getByText(/NGC 7000: incomplete/)
     expect(line).toHaveTextContent("Ha: 80 % counted · 50 % of goal")
     expect(line).toHaveTextContent("OIII: 20 % counted · 50 % of goal")
+  })
+})
+
+describe("held session capture site (PRJ-AC-04, PRJ-FR-06)", () => {
+  const read = (site: ProjectSessionMember["site"]) => siteText(m, site)
+
+  it("shows each session's own saved site by name", () => {
+    expect(read({ state: "site", siteId: "a", name: "Backyard" })).toBe("Backyard")
+    expect(read({ state: "site", siteId: "b", name: "Dark Sky Farm" })).toBe("Dark Sky Farm")
+  })
+
+  it("reads an unknown site as Unknown and never defaults it", () => {
+    expect(read({ state: "unknown" })).toBe("Unknown")
+    expect(read({ state: "conflicting" })).toBe(m.project_site_conflicting())
+    expect(read({ state: "unmatched" })).toBe(m.project_site_unmatched())
   })
 })
