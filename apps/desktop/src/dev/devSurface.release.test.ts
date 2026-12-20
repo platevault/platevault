@@ -59,7 +59,11 @@ describe('T072: release build dev surface gate', () => {
     // `router` export, not just the env var the gate reads.
     expect(import.meta.env.VITE_DEV_TOOLS).not.toBe('true');
     const { router } = await import('@/app/router');
-    expect(Object.keys(router.routesById)).not.toContain('/dev/contracts');
-    expect(Object.keys(router.routesById)).not.toContain('/dev/settings');
+    // The dev routes hang off the `shell` parent route, so their ids carry
+    // the `/shell` prefix (router.tsx:42, :228-246).
+    const ids = Object.keys(router.routesById);
+    expect(ids).not.toContain('/shell/dev/contracts');
+    expect(ids).not.toContain('/shell/dev/settings');
+    expect(ids.filter((id) => id.includes('/dev/'))).toEqual([]);
   });
 });
