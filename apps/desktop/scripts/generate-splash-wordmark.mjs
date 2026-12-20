@@ -26,7 +26,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { wordmarkPaths, FRAME_COLOR, ACCENT_COLOR } from './lib/wordmark.mjs';
+import { wordmarkPaths } from './lib/wordmark.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const splashPath = join(__dirname, '..', 'splash.html');
@@ -43,8 +43,8 @@ function wordmarkSvg({ plateD, vaultD, width, height }) {
   const h = height.toFixed(2);
   return `${START_MARKER}
         <svg class="pv-wordmark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="PlateVault">
-          <path d="${plateD}" fill="${FRAME_COLOR}"></path>
-          <path d="${vaultD}" fill="${ACCENT_COLOR}"></path>
+          <path d="${plateD}" style="fill: var(--pv-ink)"></path>
+          <path d="${vaultD}" style="fill: var(--pv-accent-text)"></path>
         </svg>
         ${END_MARKER}`;
 }
