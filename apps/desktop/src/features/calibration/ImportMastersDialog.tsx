@@ -359,5 +359,7 @@ function outcomeLabel(
       return m.calibration_import_outcome_not_imported();
     case 'failed':
       return m.calibration_import_outcome_failed({ message: o.message });
+    case 'own_copy':
+      return m.calibration_import_outcome_own_copy();
   }
 }

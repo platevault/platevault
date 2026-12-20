@@ -8677,7 +8677,13 @@ export type MasterImportOutcome =
 /**  Not a master: named and not imported. */
 { outcome: "not_imported"; status: MasterImportStatus } | 
 /**  The copy or the registration failed; the library names why. */
-{ outcome: "failed"; message: string };
+{ outcome: "failed"; message: string } | 
+/**
+ *  Refused: `PlateVault`'s own unregistered copy of an earlier import is at
+ *  the destination (CAL-FR-07). `operation_id` names that adoption, for the
+ *  reviewed Move to Trash; importing the file again then succeeds.
+ */
+{ outcome: "own_copy"; operationId: string };
 
 /**
  *  One picked file, and the camera the user named for it when the rigs hold

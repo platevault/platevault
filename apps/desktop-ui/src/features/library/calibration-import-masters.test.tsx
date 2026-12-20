@@ -100,6 +100,42 @@ describe("Import masters", () => {
     expect(screen.getAllByText("300 s")).toHaveLength(2)
   })
 
+  it("names an own-copy refusal, offers the Trash move, and imports the file again once the copy is gone", async () => {
+    const file = { encoding: "unix-bytes", payload: [...new TextEncoder().encode("/in/a.fits")], display: "/in/a.fits" }
+    const confirms: Record<string, unknown>[] = []
+    mockIPC((command, args) => {
+      const fields = (args ?? {}) as Record<string, unknown>
+      if (command === "plugin:event|listen") return fields.handler
+      if (command === "calibration_list_inputs") return []
+      if (command === "library_list_locations") return [location("calibration")]
+      if (command === "calibration_import_masters_pick") return [file]
+      if (command === "calibration_import_masters_preview") return [{ ...row("a.fits", { status: "new" }), path: file }]
+      if (command === "calibration_import_masters_confirm") {
+        confirms.push(fields)
+        return [{ path: file, outcome: confirms.length === 1 ? { outcome: "own_copy", operationId: "op1" } : { outcome: "imported", masterId: "m1" } }]
+      }
+      if (command === "calibration_review_own_copy_trash") return { operationId: "op1", path: path("/cal/a.fits"), sizeBytes: 2048, sha256: "ab", support: "supported", digest: "d1" }
+      if (command === "calibration_trash_own_copy") return { path: path("/cal/a.fits"), result: { outcome: "moved" } }
+      return null
+    })
+    mount(<CalibrationPage />)
+    await userEvent.click(await screen.findByRole("button", { name: new RegExp(`^${m.calibration_import_masters()}`) }))
+    await userEvent.click(await screen.findByRole("button", { name: new RegExp(`^${m.calibration_import_choose_files()}`) }))
+    await userEvent.click(await screen.findByRole("button", { name: m.calibration_import_confirm({ count: "1" }) }))
+    // The dialog stays open on the refusal and names the file.
+    expect(await screen.findByText(m.calibration_import_own_copy({ file: "a.fits" }))).toBeTruthy()
+    const trash = new RegExp(`^${m.common_move_to_trash()}`)
+    const open = await screen.findByRole("button", { name: trash })
+    await waitFor(() => expect(open.getAttribute("aria-disabled")).toBe("false"))
+    await userEvent.click(open)
+    await userEvent.click(screen.getAllByRole("button", { name: trash }).at(-1)!)
+    // Only the refused file is imported again.
+    await waitFor(() => expect(confirms).toHaveLength(2))
+    expect((confirms[1]!.picks as { path: { display: string } }[]).map((p) => p.path.display)).toEqual(["/in/a.fits"])
+    await waitFor(() => expect(screen.queryByText(m.calibration_import_own_copy({ file: "a.fits" }))).toBeNull())
+    expect(await screen.findByText(m.calibration_import_imported({ count: "1" }))).toBeTruthy()
+  })
+
   it("keeps Import unavailable while a file waits for its camera", async () => {
     mockIPC((command, args) => {
       const fields = (args ?? {}) as Record<string, unknown>

@@ -6089,6 +6089,7 @@
   "calibration_replace_file": "Arquivo master",
   "calibration_import_none_imported": "Nenhum master importado",
   "calibration_import_partly": "{imported} importados · {refused} não importados",
+  "calibration_import_own_copy": "{file}: a cópia do próprio PlateVault já está no destino. Mova-a para a Lixeira e importe de novo.",
   "calibration_import_select_files": "Selecione pelo menos um arquivo",
   "calibration_files_selected": [
     {
