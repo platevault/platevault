@@ -172,6 +172,20 @@ export async function cancelApply(projectId: string): Promise<ActionResult<null>
   if (runs.get(projectId)?.phase === "running") follow(projectId, result.data)
 }
 
+/**
+ * Apply details (PREP-FR-10): show the Project's latest Apply from the library's
+ * durable read, so it reopens after Close and a reload. Returns `"none"` when the
+ * Project was never applied; a run this window already holds is left as it is.
+ */
+export async function showLatestApply(projectId: string): Promise<ActionResult<"shown" | "none">> {
+  if (runs.has(projectId)) return { ok: true, data: "shown" }
+  const result = await library.projectApplyLatest(projectId)
+  if (!result.ok) return result
+  if (result.data === null) return { ok: true, data: "none" }
+  if (!runs.has(projectId)) follow(projectId, result.data)
+  return { ok: true, data: "shown" }
+}
+
 /** Put a settled or stopped run away. */
 export function dismissApply(projectId: string): void {
   const phase = runs.get(projectId)?.phase
