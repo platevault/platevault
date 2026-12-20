@@ -6893,6 +6893,7 @@
   ],
   "calibration_caution_age_unknown": "Capture date unknown",
   "calibration_caution_rotation": "Rotation differs by {degrees}°",
+  "calibration_caution_temperature_drift": "Measured temperature differs by {degrees}°C",
   "calibration_caution_unavailable": "A file can't be read now",
   "calibration_caution_tie": "Another source ranks the same",
   "calibration_better_match": "Better match available",
