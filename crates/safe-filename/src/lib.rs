@@ -458,7 +458,9 @@ mod tests {
     //
     // Invariants over arbitrary input that the table-driven cases cannot cover
     // exhaustively. Proptest draws a random seed per run unless `PROPTEST_RNG_SEED`
-    // is set (the merge-queue shards in ci.yml set it); a failing run prints its seed.
+    // is set (the merge-queue shards in ci.yml set it). A failure prints a
+    // `cc <hex>` regression entry. Copy it into the reported proptest-regressions
+    // file to replay it. The variable takes a decimal u64.
 
     proptest! {
         // step1: never panics and never leaves a disallowed code point behind.
