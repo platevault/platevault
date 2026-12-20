@@ -9076,7 +9076,7 @@
   "equipment_matching_window_nights_tip": "Flats feitos até este número de noites dos lights podem ser combinados. Um flat fora da janela ainda é oferecido, com um aviso de fora da janela.",
   "equipment_matching_window_days_tip": "Darks e bias feitos até este número de dias dos lights podem ser combinados. Um fora da janela ainda é oferecido, com um aviso de fora da janela.",
   "equipment_matching_temp_tolerance_tip": "Quanto a temperatura definida de um dark ou bias pode diferir da dos lights e ainda combinar. Vazio significa que as temperaturas definidas devem ser iguais.",
-  "equipment_matching_drift_warning_tip": "Um dark ou bias cuja temperatura medida do sensor difere da dos lights por mais que isto é oferecido com um aviso. Vazio nunca avisa sobre deriva.",
+  "equipment_matching_drift_warning_tip": "Um dark ou bias cuja temperatura medida do sensor difere da dos lights por mais que isto é oferecido com um aviso. Vazio desativa o aviso de deriva.",
   "settings_keep_raws_tip": "Ligado: os frames brutos de calibração são mantidos depois que os masters são gerados. Desligado: ficam marcados para revisão e nada vai para a Lixeira automaticamente.",
   "settings_old_master_after_tip": "Masters mais antigos que isto são marcados como antigos.",
   "settings_lookup_online_tip": "Desligado: nenhum nome de alvo é enviado a um serviço de busca.",

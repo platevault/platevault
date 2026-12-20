@@ -8516,7 +8516,7 @@
   "equipment_matching_window_nights_tip": "Flats taken within this many nights of the lights can be matched. A flat outside the window is still offered, with an outside-window caution.",
   "equipment_matching_window_days_tip": "Darks and bias taken within this many days of the lights can be matched. One outside the window is still offered, with an outside-window caution.",
   "equipment_matching_temp_tolerance_tip": "How far a dark's or bias's set temperature may differ from the lights' and still match. Empty means the set temperatures must be equal.",
-  "equipment_matching_drift_warning_tip": "A dark or bias whose measured sensor temperature differs from the lights' by more than this is offered with a caution. Empty never cautions on drift.",
+  "equipment_matching_drift_warning_tip": "A dark or bias whose measured sensor temperature differs from the lights' by more than this is offered with a caution. Empty turns the drift caution off.",
   "settings_keep_raws_tip": "On: raw calibration frames are kept after masters are built. Off: they are marked for review and nothing is moved to Trash automatically.",
   "settings_old_master_after_tip": "Masters older than this are flagged as old.",
   "settings_lookup_online_tip": "Off: no Target name is sent to a lookup service.",
