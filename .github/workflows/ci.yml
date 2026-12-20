@@ -323,10 +323,17 @@ jobs:
           UNCLASSIFIED: ${{ steps.filter.outputs.unclassified }}
         run: |
           set -euo pipefail
-          bash scripts/ci/test-decide-lanes.sh
-          bash scripts/ci/test-check-gates.sh
-          bash scripts/ci/test-rust-selection.sh
-          bash scripts/ci/test-queue-covered.sh
+          # These four test the CI scripts and ci.yml's own `if:` expressions,
+          # not the app (test-check-gates.sh alone is about 30 s). Run them when
+          # a file they read changed: `justfile`, `scripts/**` or ci.yml, which
+          # is exactly `force_full_shared`. Anything but a clean 'false' (the
+          # filter failed or returned nothing) runs them.
+          if [ "$FORCE_FULL_SHARED" != "false" ]; then
+            bash scripts/ci/test-decide-lanes.sh
+            bash scripts/ci/test-check-gates.sh
+            bash scripts/ci/test-rust-selection.sh
+            bash scripts/ci/test-queue-covered.sh
+          fi
           bash scripts/ci/decide-lanes.sh | tee -a "$GITHUB_OUTPUT"
 
       # This job is the only one with no gate, which is what the guard needs: a
