@@ -5790,9 +5790,9 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "{count} alterações pendentes ainda não foram aplicadas",
-        "count=*, countPlural=one": "{count} alteração pendente ainda não foi aplicada",
-        "count=*, countPlural=*": "{count} alterações pendentes ainda não foram aplicadas"
+        "count=0, countPlural=*": "Aplique ou descarte {count} alterações primeiro",
+        "count=*, countPlural=one": "Aplique ou descarte {count} alteração primeiro",
+        "count=*, countPlural=*": "Aplique ou descarte {count} alterações primeiro"
       }
     }
   ],

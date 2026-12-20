@@ -5415,8 +5415,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{count} pending change isn't applied yet",
-        "countPlural=*": "{count} pending changes aren't applied yet"
+        "countPlural=one": "Apply or discard {count} change first",
+        "countPlural=*": "Apply or discard {count} changes first"
       }
     }
   ],

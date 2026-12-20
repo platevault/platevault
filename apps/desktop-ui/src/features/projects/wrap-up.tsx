@@ -461,6 +461,13 @@ function groupLabel(m: Messages, group: TrashGroup): string {
   return group === "rejected_frames" ? m.wrapup_offer_rejects() : group === "processing_files" ? m.wrapup_offer_processing_label() : m.wrapup_offer_duplicates_label()
 }
 
+/** "Move N rejected frames to Trash (size)": N counts files, as the rows below list them. */
+function offerText(m: Messages, offer: TrashGroupOffer): string {
+  const count = offer.items.reduce((n, item) => n + item.files.length, 0)
+  const args = { count, n: formatCount(count), size: formatBytes(offer.sizeBytes) }
+  return offer.group === "rejected_frames" ? m.wrapup_offer_rejected(args) : offer.group === "processing_files" ? m.wrapup_offer_processing(args) : m.wrapup_offer_duplicates(args)
+}
+
 function trashRows(m: Messages, group: TrashGroupOffer): FileRow[] {
   return group.items.flatMap((item) =>
     item.files.map((f): FileRow => ({
@@ -504,10 +511,9 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
           return result
         },
       }
+  // Each row is the offer as the spec words it: "Move N rejected frames to Trash (size)" (PRJ-FR-15, PRJ-AC-28).
   const columns: Column<TrashGroupOffer>[] = [
-    { id: "group", header: m.project_col_kind(), cell: (g) => groupLabel(m, g.group), sortValue: (g) => groupLabel(m, g.group), rowHeader: true },
-    { id: "items", header: m.wrapup_col_detail(), cell: (g) => m.wrapup_items({ count: g.items.length }), sortValue: (g) => g.items.length, align: "right" },
-    { id: "size", header: m.dialog_col_size(), cell: (g) => formatBytes(g.sizeBytes), sortValue: (g) => g.sizeBytes, align: "right" },
+    { id: "group", header: m.project_col_kind(), cell: (g) => offerText(m, g), sortValue: (g) => groupLabel(m, g.group), rowHeader: true },
     { id: "refused", header: m.wrapup_refused(), cell: (g) => (g.refused.length > 0 ? m.wrapup_items({ count: g.refused.length }) : "–"), sortValue: (g) => g.refused.length, align: "right" },
   ]
   // What stays: each row's refusals as the review names them; what the Trash move itself left stays on the page.
