@@ -75,10 +75,10 @@ export function planAction(m: Messages, client: QueryClient, targetId: string, p
   }
 }
 
-/** A planning value the library left out, with its reason as visible text. */
-export function Unknown({ reason }: { reason: PlanningUnknownReason | null }) {
+/** A planning value the library left out, with its reason as visible text; `label` replaces the word "Unknown" (a table cell reads "–"). */
+export function Unknown({ reason, label }: { reason: PlanningUnknownReason | null; label?: string }) {
   const m = useMessages()
-  return <UnknownValue reason={reason ? unknownReasonText(m, reason) : undefined} />
+  return <UnknownValue label={label} reason={reason ? unknownReasonText(m, reason) : undefined} />
 }
 
 /** "21:40-02:30 CEST · 4h50 · max 62° · Backyard": one window with its site and zone basis. */

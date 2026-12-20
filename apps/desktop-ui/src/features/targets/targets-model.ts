@@ -48,7 +48,7 @@ export const BUILTIN_PRESETS: readonly BuiltinPreset[] = [
   "mosaic_candidates",
   "fits_nicely",
 ]
-const COLUMNS: readonly TargetsColumn[] = ["designation", "favourite", "type", "max_alt", "lunar", "img_time", "filters", "opposition", "sessions", "captured"]
+const COLUMNS: readonly TargetsColumn[] = ["designation", "favourite", "type", "altitude", "max_alt", "lunar", "img_time", "filters", "fit", "opposition", "sessions", "captured"]
 
 /** The Favourite filter (PLAN-TGT-FR-17): All, Yes or No; `?fav=`. */
 export type FavouriteFilter = "" | "yes" | "no"
@@ -117,7 +117,8 @@ export function sortParam(sort: TargetsSort | null): string | undefined {
 
 /** The sortable columns: the table's column ids are the library's column names. */
 export function sortColumn(id: string): TargetsColumn | null {
-  return oneOf(COLUMNS, id)
+  // Every rig's Fit column sorts by the one best fit, so each asks for the same sort.
+  return oneOf(COLUMNS, id.startsWith("fit:") ? "fit" : id)
 }
 
 /**

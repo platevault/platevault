@@ -163,6 +163,12 @@ describe("Targets list", () => {
       const table = await screen.findByRole("table", { name: m.nav_targets() })
       expect(await within(table).findByText("M 31")).toBeInTheDocument()
       expect(within(table).getByText("2h10")).toBeInTheDocument()
+      // PLAN-TGT-FR-04: Favourite leads, and Lunar and Opposition show by default.
+      const headers = within(table).getAllByRole("columnheader").map((h) => h.textContent ?? "")
+      const at = (name: string) => headers.findIndex((h) => h.includes(name))
+      expect(at(m.targets_favourite())).toBeLessThan(at(m.targets_designation()))
+      expect(at(m.tonight_lunar())).toBeGreaterThan(-1)
+      expect(at(m.tonight_opposition())).toBeGreaterThan(-1)
       const strip = [
         { band: "L", grade: "good" },
         { band: "Ha", grade: "marginal" },
@@ -218,7 +224,7 @@ describe("Targets list", () => {
       expect(await screen.findByText(m.home_no_site_yet())).toBeInTheDocument()
       const table = screen.getByRole("table", { name: m.nav_targets() })
       expect(await within(table).findByText("M 31")).toBeInTheDocument()
-      expect(within(table).getAllByText(`${m.status_unknown()} · ${m.targets_reason_no_site()}`).length).toBeGreaterThan(0)
+      expect(within(table).getAllByText(`– · ${m.targets_reason_no_site()}`).length).toBeGreaterThan(0)
     },
     TEST_MS,
   )
