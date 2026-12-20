@@ -697,6 +697,7 @@
   "home_calendar": "Calendar",
   "home_calendar_label": "5 weeks at {site}",
   "home_no_site_yet": "No site yet",
+  "home_no_site_darkness": "Add a site to see tonight's darkness and Moon.",
   "home_import_paused": "Import paused · {percent}%",
   "home_importing": [
     {
@@ -8186,6 +8187,7 @@
   ],
   "project_frames_title": "Frames of {name}",
   "project_frames_col_frame": "Frame",
+  "project_frames_col_other_copy": "Other copy",
   "project_frames_partial": "Saved: {saved}. Not saved: {remaining}.",
   "project_frame_state_included": "Included",
   "project_frame_state_unusable": "Unusable",
@@ -8196,6 +8198,8 @@
   "project_reason_write_failed": "Couldn't write it there: nothing was replaced",
   "project_record_failed": "The Project's details couldn't be read",
   "targets_reason_no_site": "No planning site",
+  "targets_add_site_in_settings": "Add an observing site in Settings",
+  "targets_reason_no_coordinates": "This target has no catalogued coordinates, so visibility can't be computed.",
   "targets_reason_unsupported_frame": "Coordinates in an unsupported frame",
   "targets_img_time_zero": "{hours} · {reason}",
   "targets_fit_panels": "{count} panels",

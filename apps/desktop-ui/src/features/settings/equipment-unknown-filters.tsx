@@ -90,7 +90,7 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
                 title={m.equipment_unknown_filter({ value: v.value, count: v.sessionIds.length, n: formatCount(v.sessionIds.length) })}
                 actions={
                   <>
-                    <ActionButton action={{ id: "add-unknown-filter", label: m.equipment_add_filter(), kind: "primary", opensDialog: true, run: () => setAdding({ rig: observed.equipmentId, value: v.value }) }} />
+                    <ActionButton action={{ id: "add-unknown-filter", label: m.equipment_add_value_to_rig({ value: v.value, rig: observed.rigName }), kind: "primary", opensDialog: true, run: () => setAdding({ rig: observed.equipmentId, value: v.value }) }} />
                     <ActionButton
                       action={undoable({ id: "hide-unknown-filter", label: m.equipment_not_now() }, () => setHidden(observed.equipmentId, [v.value], true), {
                         message: m.equipment_hidden_notice({ value: v.value }),

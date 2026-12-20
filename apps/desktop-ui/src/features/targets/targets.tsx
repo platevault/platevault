@@ -47,7 +47,7 @@ import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { ListOperationRow, ListPopover, ListRows } from "@/components/app/status-bar"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
-import { ActionError, EmptyState, type PageNotice, TableSkeleton } from "@/components/app/feedback"
+import { ActionError, EmptyState, type PageNotice, TableSkeleton, UnknownValue } from "@/components/app/feedback"
 import type { FacetPatch } from "@/components/app/filter-bar"
 import { NightPicker, SitePicker } from "@/components/app/pickers"
 import { failureMessage } from "@/components/app/run-result"
@@ -595,7 +595,7 @@ function pageNotice(
       actions: <ActionButton action={{ id: "dismiss-preset", label: m.verb_dismiss(), run: input.dismissPreset }} />,
     }
   if (input.page?.planningUnavailable === "no_site")
-    return { tone: "info", title: m.home_no_site_yet(), actions: <ActionButton action={{ id: "add-site", label: m.tonight_add_site(), run: input.onAddSite }} /> }
+    return { tone: "info", title: m.targets_add_site_in_settings(), actions: <ActionButton action={{ id: "add-site", label: m.tonight_add_site(), run: input.onAddSite }} /> }
   if (input.simbadSkipped) return { tone: "offline", title: m.targets_lookup_not_searched() }
   return null
 }
@@ -669,7 +669,7 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
         const fit = v.row.fit.find((f) => f.equipmentId === rig.equipmentId)?.fit
         if (!fit) return "–"
         const words = fitText(m, fit)
-        return words.unknown ? <Unknown reason={null} /> : words.text
+        return words.unknown ? <UnknownValue label="-" reason={words.text} /> : words.text
       },
     })
   }

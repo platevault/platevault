@@ -302,7 +302,7 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
   })
 
   it.each([
-    ["no_site", () => m.home_no_site_yet()],
+    ["no_site", () => m.home_no_site_darkness()],
     ["criteria_unreadable", () => m.home_criteria_unreadable()],
   ] as const)("names the calendar's %s without a second set of buttons", async (reason, title) => {
     renderHome(tonight(), calendar({ nights: [], unavailableReason: reason }))
@@ -315,7 +315,7 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
   it("names the calendar's gap from Tonight's when no default site is set, without reading the calendar", async () => {
     const { asked } = renderHome(tonight({ site: null, timeZone: null, night: null, goals: [], nextGoodNight: null, unavailableReason: "no_site" }))
     const cal = await region(m.home_calendar())
-    expect(await within(cal).findByText(m.home_no_site_yet())).toBeInTheDocument()
+    expect(await within(cal).findByText(m.home_no_site_darkness())).toBeInTheDocument()
     expect(asked).toEqual([])
     // Tonight holds the one way to add the site; the calendar repeats no button.
     expect(within(await region(m.home_tonight())).getByRole("button", { name: m.tonight_add_site() })).toBeInTheDocument()

@@ -215,7 +215,7 @@ describe("Targets list", () => {
           }),
       })
       renderAt("/targets")
-      expect(await screen.findByText(m.home_no_site_yet())).toBeInTheDocument()
+      expect(await screen.findByText(m.targets_add_site_in_settings())).toBeInTheDocument()
       const table = screen.getByRole("table", { name: m.nav_targets() })
       expect(await within(table).findByText("M 31")).toBeInTheDocument()
       expect(within(table).getAllByText(`${m.status_unknown()} · ${m.targets_reason_no_site()}`).length).toBeGreaterThan(0)
