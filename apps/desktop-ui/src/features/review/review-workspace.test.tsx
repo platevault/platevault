@@ -422,6 +422,26 @@ describe.each(["table", "filmstrip", "grid"] as const)("Review hotkeys in the %s
   })
 })
 
+describe.each(["table", "filmstrip", "grid"] as const)("Review long list in the %s (PIX-AC-22)", (view) => {
+  const total = 80
+
+  it("renders only its visible part, while ⌘A selects every frame and stepping reaches the last", { timeout: 60_000 }, async () => {
+    await renderReview({ count: total })
+    await chooseView(view)
+    const shown = listed().length
+    expect(shown).toBeGreaterThan(0)
+    expect(shown).toBeLessThan(total)
+
+    press("a", { mod: true })
+    expect(statusLine()).toContain(m.status_bar_selected({ count: total }))
+
+    // J steps one frame in every view, so the current frame covers the whole list, not the mounted part.
+    for (let n = 1; n < total; n += 1) press("j")
+    await expectCurrent(total)
+    expect(listed().length).toBeLessThan(total)
+  })
+})
+
 describe("Review views share one list (PIX-FR-11, PIX-AC-16)", () => {
   it("keeps focus on the current frame when V cycles away from a focused thumbnail or row", async () => {
     await renderReview()
