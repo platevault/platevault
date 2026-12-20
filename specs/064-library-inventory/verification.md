@@ -1,6 +1,6 @@
 # Library inventory: backend verification
 
-**Backend: all 77 requirements met. UI: 22 are pending-UI.** No requirement is partial or missing. The [specification](spec.md) skips LIB-AC-44. The rendered Library UI is not yet shown running: `astro-plan-4zm11` (the w1 J19 run) is open, so every UI clause stays **pending-UI**, not met. `astro-plan-mol-tih` can close its backend part only. It must not close as a whole until 4zm11 reports.
+**Backend: 75 met, 2 n/a (UI only: LIB-FR-14, LIB-AC-13), 77 in all. UI: 22 are pending-UI.** No requirement is partial or missing. The [specification](spec.md) skips LIB-AC-44. The rendered Library UI is not yet shown running: `astro-plan-4zm11` (the w1 J19 run) is open, so every UI clause stays **pending-UI**, not met. `astro-plan-mol-tih` can close its backend part only. It must not close as a whole until 4zm11 reports.
 
 Reviewed main at `4566bbb7068726930a7d7d23567b9eb3f4ab5132` (2026-12-20). The earlier review, at `45ef61943a5b9582287effa5426d3a8bb371806c`, found 44 verified, 30 partial and 3 missing and filed 16 gap beads. All 16 are closed with merged PRs, listed below. Checkmarks cover backend behavior only. This report makes no UI verdict.
 
@@ -130,4 +130,4 @@ Legacy note: `inventory_session_notes_update` is still registered (`IPC/commands
 
 ## Totals
 
-77 requirements (31 FR, 46 AC). Backend met: 77. Partial: 0. Missing: 0. Pending-UI (22, of which LIB-FR-14 and LIB-AC-13 are wholly UI): LIB-FR-01, 10, 14, 17, 20, 21, 22, 27, 31; LIB-AC-01, 07, 09, 13, 21, 23, 27, 31, 33, 35, 42, 45, 47. Rows marked `[x]` that name a pending-UI clause are backend-met only.
+77 requirements (31 FR, 46 AC). Backend met: 75. Backend n/a (UI only): 2. Partial: 0. Missing: 0. Pending-UI (22, of which LIB-FR-14 and LIB-AC-13 are wholly UI): LIB-FR-01, 10, 14, 17, 20, 21, 22, 27, 31; LIB-AC-01, 07, 09, 13, 21, 23, 27, 31, 33, 35, 42, 45, 47. Rows marked `[x]` that name a pending-UI clause are backend-met only.
