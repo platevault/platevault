@@ -30,15 +30,15 @@ use crate::library::{blocking, InventoryProbe};
 use crate::subframe_csv;
 use crate::{
     reasons, AppliedStretch, Asset, Availability, CfaEvidence, CfaSource, ConfirmedImport,
-    CutoutRequest, DecodedBasis, FrameDetail, FramePreview, FrameStars, FrameState, ImageFormat,
-    ImportBasis, ImportCandidate, ImportFormat, ImportReview, ImportSource, ImportedValue,
-    InputBasis, LibraryError, MaskCounts, MeasurementFailureCode, MeasurementFailureParameters,
-    MeasurementMethod, MeasurementOutcome, MeasurementProgress, MeasurementRecord, MeasurementRun,
-    MetricId, MetricValue, NativePath, ObservationFingerprint, PlaneBasis, PlanePreview,
-    PlaneSummary, PreviewTile, RecordValidity, RegionsRequest, RowMatch, RowResolution, RunIssue,
-    RunState, SampleCategory, SampleFormat, SampleNumber, SampleRequest, SampleValue,
-    SaturationBasis, SaturationSource, Scaling, StarCutouts, StarModel, StarReason, StarRecord,
-    StarState, StarWarning, StoredNumber, Stretch, StretchKind, TileRequest, Units,
+    CutoutRequest, DecodedBasis, EarlierMeasurement, FrameDetail, FramePreview, FrameStars,
+    FrameState, ImageFormat, ImportBasis, ImportCandidate, ImportFormat, ImportReview,
+    ImportSource, ImportedValue, InputBasis, LibraryError, MaskCounts, MeasurementFailureCode,
+    MeasurementFailureParameters, MeasurementMethod, MeasurementOutcome, MeasurementProgress,
+    MeasurementRecord, MeasurementRun, MetricId, MetricValue, NativePath, ObservationFingerprint,
+    PlaneBasis, PlanePreview, PlaneSummary, PreviewTile, RecordValidity, RegionsRequest, RowMatch,
+    RowResolution, RunIssue, RunState, SampleCategory, SampleFormat, SampleNumber, SampleRequest,
+    SampleValue, SaturationBasis, SaturationSource, Scaling, StarCutouts, StarModel, StarReason,
+    StarRecord, StarState, StarWarning, StoredNumber, Stretch, StretchKind, TileRequest, Units,
 };
 
 mod review_list;
@@ -1072,7 +1072,23 @@ fn valid_record(basis: &FrameRecordBasis) -> Option<&MeasurementRecord> {
 }
 
 fn state_of(basis: &FrameRecordBasis, imported: Vec<ImportedValue>) -> FrameState {
-    FrameState::derive(&basis.asset, basis.record.as_ref(), basis.validity, basis.queued, imported)
+    let mut state = FrameState::derive(
+        &basis.asset,
+        basis.record.as_ref(),
+        basis.validity,
+        basis.queued,
+        imported,
+    );
+    state.earlier = basis
+        .earlier
+        .iter()
+        .map(|record| EarlierMeasurement {
+            measurement_id: record.id,
+            measured_at: record.measured_at.clone(),
+            sha256: record.basis.sha256().map(str::to_owned),
+        })
+        .collect();
+    state
 }
 
 fn now() -> Result<String, LibraryError> {

@@ -183,6 +183,8 @@ function MeasurementNote({ frame }: { frame: Frame }) {
   const rows = [
     ...(source?.kind === "built_in" ? [{ label: m.review_note_method(), value: m.review_note_method_value({ method: source.method, version: source.version }) }] : []),
     ...(frame.state.measuredAt ? [{ label: m.review_note_measured(), value: formatDateTime(frame.state.measuredAt) }] : []),
+    // Measurements of other bytes are history, listed apart from the current record (PIX-FR-06).
+    ...frame.state.earlier.map((e) => ({ label: m.review_note_earlier(), value: m.review_note_earlier_value({ time: formatDateTime(e.measuredAt), digest: (e.sha256 ?? "–").slice(0, 12) }) })),
   ]
   return rows.length > 0 ? <NoteMarker label={m.review_col_measurement()} rows={rows} /> : null
 }
@@ -195,7 +197,7 @@ function measurementColumn(m: Messages): Column<Frame> {
     cell: (f) => (
       <>
         {measurementWord(m, f)}
-        {f.state.state === "cached" ? <MeasurementNote frame={f} /> : null}
+        {f.state.state === "cached" || f.state.earlier.length > 0 ? <MeasurementNote frame={f} /> : null}
       </>
     ),
     hideable: true,
