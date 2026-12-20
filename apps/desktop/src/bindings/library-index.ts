@@ -2673,10 +2673,11 @@ export const commands = {
 	 */
 	targetsPresetDelete: (preset: PresetRef, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("targets_preset_delete", { preset, expectedRevision })),
 	/**
-	 *  Home: the top line "N sessions need a Target · M not in any Project",
-	 *  then Actions, the open Projects with goals, pending changes and one Next
-	 *  action, New sessions, Tonight for `tonight` under Home's stored criteria,
-	 *  Target status and Running work.
+	 *  Home: the Sessions filters' counts as the top line, the open Projects
+	 *  with goals, pending changes and one Next action, the open calibration
+	 *  processes with their next step, the sessions needing work (every session
+	 *  needing review included), Tonight for `tonight` under Home's stored
+	 *  criteria and Running work.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for a night outside the supported calendar;
@@ -6767,9 +6768,6 @@ export type GoalProgress = {
 	belowBar?: GoalTally,
 };
 
-/**  What an unmet goal still needs in project. */
-export type GoalShortfall = { kind: "integration"; seconds: number | null } | { kind: "frame_count"; frames: number };
-
 /**
  *  One goal's kind and value. A channel is the frames' effective FILTER text;
  *  `None` is the channel of frames that record no FILTER, as one-shot-colour
@@ -6909,9 +6907,6 @@ export type HoldingProject = {
 	name: string,
 };
 
-/**  Home's first section (PRJ-FR-17 section 1). */
-export type HomeAction = "import" | "new_project" | "plan_tonight";
-
 /**
  *  Home (PRJ-FR-17, root FR-020): the top line, then its six sections in
  *  order.
@@ -6925,21 +6920,22 @@ export type HomeDashboard = HomeDashboard_Serialize | HomeDashboard_Deserialize;
 export type HomeDashboard_Deserialize = {
 	/**  "N sessions need a Target · M not in any Project" (PRJ-FR-19). */
 	topLine: SessionFilterCounts,
-	/**  1. Import, New Project and Plan tonight. */
-	actions: HomeAction[],
 	/**
-	 *  2. Open work: the open Projects, those with a subject's deadline open
-	 *     first by the fewest nights left, then by name (PRJ-FR-23, PRJ-FR-32).
+	 *  Open work: the open Projects, those with a subject's deadline open
+	 *  first by the fewest nights left, then by name (PRJ-FR-23, PRJ-FR-32).
 	 */
 	projects: HomeProject_Deserialize[],
-	/**  3. New sessions needing work. */
-	newSessions: NewSessions,
-	/**  4. Tonight at the default site (PLAN-FR-11). */
-	tonight: Tonight_Deserialize,
-	/**  5. Every Target with an unmet goal in an open Project, by designation. */
-	targetStatus: TargetStatus[],
 	/**
-	 *  6. Running scans, measurement runs, imports, each Project's one
+	 *  Open work: every running, waiting or failed calibration process, with
+	 *  its next step in `current` (PRJ-FR-17 section 3).
+	 */
+	calibrationProcesses: OpenCalibrationProcess[],
+	/**  Pending work: sessions needing work. */
+	newSessions: NewSessions,
+	/**  Tonight at the default site (PLAN-FR-11). */
+	tonight: Tonight_Deserialize,
+	/**
+	 *  Running scans, measurement runs, imports, each Project's one
 	 *     operation (Apply, Copy to Output or a Wrap up step) and the storage
 	 *     operations no Project operation carries, in that order.
 	 */
@@ -6953,21 +6949,22 @@ export type HomeDashboard_Deserialize = {
 export type HomeDashboard_Serialize = {
 	/**  "N sessions need a Target · M not in any Project" (PRJ-FR-19). */
 	topLine: SessionFilterCounts,
-	/**  1. Import, New Project and Plan tonight. */
-	actions: HomeAction[],
 	/**
-	 *  2. Open work: the open Projects, those with a subject's deadline open
-	 *     first by the fewest nights left, then by name (PRJ-FR-23, PRJ-FR-32).
+	 *  Open work: the open Projects, those with a subject's deadline open
+	 *  first by the fewest nights left, then by name (PRJ-FR-23, PRJ-FR-32).
 	 */
 	projects: HomeProject_Serialize[],
-	/**  3. New sessions needing work. */
-	newSessions: NewSessions,
-	/**  4. Tonight at the default site (PLAN-FR-11). */
-	tonight: Tonight_Serialize,
-	/**  5. Every Target with an unmet goal in an open Project, by designation. */
-	targetStatus: TargetStatus[],
 	/**
-	 *  6. Running scans, measurement runs, imports, each Project's one
+	 *  Open work: every running, waiting or failed calibration process, with
+	 *  its next step in `current` (PRJ-FR-17 section 3).
+	 */
+	calibrationProcesses: OpenCalibrationProcess[],
+	/**  Pending work: sessions needing work. */
+	newSessions: NewSessions,
+	/**  Tonight at the default site (PLAN-FR-11). */
+	tonight: Tonight_Serialize,
+	/**
+	 *  Running scans, measurement runs, imports, each Project's one
 	 *     operation (Apply, Copy to Output or a Wrap up step) and the storage
 	 *     operations no Project operation carries, in that order.
 	 */
@@ -9136,6 +9133,11 @@ export type NewCaptures = {
 export type NewSessions = {
 	/**  The Sessions "Needs a Target" list. */
 	needsTarget: HomeSession[],
+	/**
+	 *  The Sessions "Needs review" list: every session in the intake queue
+	 *  (LIB-FR-17), whether or not a Project holds it.
+	 */
+	needsReview: HomeSession[],
 	/**  The Sessions "Not in any Project" list. */
 	notInProject: HomeSession[],
 	/**  Candidates of open Projects with Unreviewed frames, by Project. */
@@ -13597,14 +13599,6 @@ export type TargetSearchHit = {
 	separationDeg: number | null,
 };
 
-/**  A Target's unmet goals across the open Projects (PRJ-FR-17 section 5). */
-export type TargetStatus = {
-	targetId: string,
-	designation: string,
-	/**  By Project name, then goal order. */
-	goals: UnmetGoal[],
-};
-
 /**
  *  What a page's planning values were computed for: the site, the night by
  *  its site-local evening date and its bounds, local noon to the next local
@@ -14414,14 +14408,6 @@ export type UnknownFilter = {
 	equipmentId: string,
 	rigName: string,
 	value: string,
-};
-
-/**  One unmet goal of an open Project and what its channel still needs. */
-export type UnmetGoal = {
-	projectId: string,
-	projectName: string,
-	progress: GoalProgress,
-	stillNeeded: GoalShortfall,
 };
 
 /**

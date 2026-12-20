@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Home's records (spec 065 PRJ-FR-17, PRJ-FR-18, PRJ-FR-19, PRJ-FR-32,
-//! root FR-020, D-W27, D-W35, D-W39, D-W48, D-W96, D-W100): its own actions,
-//! each open Project's row with its pending changes and its one Next action,
-//! the rows of the new-sessions groups, the target status and the running
-//! work. [`ProjectWait`] names what keeps a Project waiting on the user
-//! (PRJ-FR-18 rule 2) and the step it opens at.
+//! root FR-020, D-W27, D-W35, D-W39, D-W48, D-W96, D-W100): each open
+//! Project's row with its pending changes and its one Next action, the rows
+//! of the new-sessions groups and the running work. [`ProjectWait`] names
+//! what keeps a Project waiting on the user (PRJ-FR-18 rule 2) and the step
+//! it opens at.
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -16,21 +16,6 @@ use crate::{
     ProjectSuggestion, ProjectSummary, ReviewContext, ReviewFilter, RunCounters, ScanProgress,
     StorageOperationKind, SubjectDeadlineProgress,
 };
-
-/// Home's first section (PRJ-FR-17 section 1).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
-pub enum HomeAction {
-    Import,
-    NewProject,
-    PlanTonight,
-}
-
-impl HomeAction {
-    /// Import, New Project and Plan tonight, in order.
-    pub const ALL: [Self; 3] = [Self::Import, Self::NewProject, Self::PlanTonight];
-}
 
 /// The Project step a waiting Project opens at (PRJ-FR-18 rule 2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -208,28 +193,6 @@ impl GoalShortfall {
             }),
         }
     }
-}
-
-/// One unmet goal of an open Project and what its channel still needs.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
-pub struct UnmetGoal {
-    pub project_id: Uuid,
-    pub project_name: String,
-    pub progress: GoalProgress,
-    pub still_needed: GoalShortfall,
-}
-
-/// A Target's unmet goals across the open Projects (PRJ-FR-17 section 5).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
-pub struct TargetStatus {
-    pub target_id: Uuid,
-    pub designation: String,
-    /// By Project name, then goal order.
-    pub goals: Vec<UnmetGoal>,
 }
 
 /// One Running operation (PRJ-FR-17 section 4). Each feature's own status
