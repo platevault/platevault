@@ -13716,7 +13716,11 @@ export type TargetsBasis_Serialize = {
 };
 
 /**  A sortable column. */
-export type TargetsColumn = "designation" | "favourite" | "type" | "max_alt" | "lunar" | "img_time" | "filters" | "opposition" | "sessions" | "captured";
+export type TargetsColumn = "designation" | "favourite" | "type" | 
+/**  The peak altitude, as `MaxAlt`. */
+"altitude" | "max_alt" | "lunar" | "img_time" | "filters" | 
+/**  The best coverage of any selected rig's field. */
+"fit" | "opposition" | "sessions" | "captured";
 
 /**
  *  One Targets list page. The Moon and the darkness window appear here once,

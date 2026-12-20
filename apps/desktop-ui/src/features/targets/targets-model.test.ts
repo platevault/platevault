@@ -12,6 +12,7 @@ import {
   presetName,
   presetSearch,
   readState,
+  sortColumn,
   recommendationGrade,
   targetContext,
   targetsQuery,
@@ -62,6 +63,14 @@ describe("the Targets URL", () => {
     expect(parseRigs({ rig: "project" })).toEqual({ kind: "none" })
     expect(parseRigs({ rig: "r1" })).toEqual({ kind: "rig", equipmentId: "r1" })
     expect(parseSort("bogus")).toBeNull()
+  })
+
+  it("sorts Altitude and every rig's Fit column, so every column sorts (PLAN-TGT-FR-04)", () => {
+    expect(parseSort("-altitude")).toEqual({ column: "altitude", descending: true })
+    expect(sortColumn("altitude")).toBe("altitude")
+    expect(sortColumn("fit:rig-1")).toBe("fit")
+    expect(sortColumn("fit:rig-2")).toBe("fit")
+    expect(sortColumn("projects")).toBeNull()
   })
 
   it("saves a preset's Favourite filter, Suitable filters and single rig, and restores them clearing the others", () => {
