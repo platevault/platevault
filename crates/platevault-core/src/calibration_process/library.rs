@@ -6,7 +6,8 @@
 //! reads the folder's settled masters, Import copies the master into the
 //! Calibration location under its naming template without replacing a file,
 //! Register records it (D-W93: no raw inputs), and Raws records that the
-//! session's frames stay in place. No code here moves a raw frame.
+//! session's frames stay in place. Only [`Library::calibration_trash_raws`], after the
+//! user's confirmation, moves a raw frame.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
@@ -21,14 +22,17 @@ use uuid::Uuid;
 
 use super::{LaunchRefusal, ProcessEffects, ProcessStore, StepError, StepFailure};
 use crate::calibration::Rules;
+use crate::custody::trash::{retire, OsTrash, Retirement};
+use crate::custody::{observe_source, same_identity};
 use crate::handoff::{ViewLaunch, ViewLauncher};
 use crate::import::{naming_metadata, read_header, sha256_of};
 use crate::library::{blocking, InventoryProbe, Library};
 use crate::{Availability, CaptureEvidence, CaptureMetadata, EvidenceField};
 use crate::{
-    CalibrationProcess, CalibrationRules, CandidateRef, DetectedMaster, FrozenRaw, ImportCopy,
-    InputForm, InputKind, LibraryError, LocationLifecycle, LocationRole, MasterBasis,
-    NamingFrameType, NativePath, OpenCalibrationProcess, ProcessReason, RawsRetirement,
+    CalibrationProcess, CalibrationRules, CandidateRef, DetectedMaster, EntryKind, FrozenRaw,
+    ImportCopy, InputForm, InputKind, ItemReason, LibraryError, LocationLifecycle, LocationRole,
+    MasterBasis, NamingFrameType, NativePath, OpenCalibrationProcess, ProcessReason, RawMove,
+    RawMoveState, RawsOutcome, RawsRetirement, RawsTrashRemaining, RawsTrashReport, ReasonCode,
     RetirementBlock, RetirementBlocker, StepState, ToolOutput,
 };
 
@@ -223,6 +227,93 @@ impl Library {
         id: Uuid,
     ) -> Result<RawsRetirement, LibraryError> {
         Ok(retirement(&self.catalog().calibration_process(id).await?))
+    }
+
+    /// Move process `id`'s raw frames to the OS Trash after the user
+    /// confirmed (CAL-FR-27, J36 S5-S7; astro_plan-pq6ad). `revision` is the
+    /// one [`Self::calibration_raws_retirement`] read: the process must still
+    /// be at it, so the confirmation covers exactly the blockers the user
+    /// saw. Hard blockers refuse; confirmable ones need `confirm`. Keep raw
+    /// calibration frames refuses, read now.
+    ///
+    /// Every frame's intent is saved first. The mover then runs in one
+    /// revision-checked transaction that holds the catalog writer until each
+    /// frame's outcome is recorded, and each frame is re-verified against
+    /// the bytes Stack froze right before its move. A process that ended
+    /// mid-move reads `Partial` with the unproven frames `Uncertain` after
+    /// the next watch pass; calling this again retries what did not move.
+    ///
+    /// # Errors
+    /// `Conflict` for a stale `revision`; `InvalidInput` for a hard blocker,
+    /// a missing confirmation, kept raws or raws already Trashed, or an
+    /// operation in flight; `NotFound`; a persistence failure.
+    pub async fn calibration_trash_raws(
+        &self,
+        id: Uuid,
+        revision: crate::Revision,
+        confirm: bool,
+        trash: Arc<dyn OsTrash>,
+    ) -> Result<RawsTrashReport, LibraryError> {
+        let _claim = Claim::require(id)?;
+        let mut process = self.catalog().calibration_process(id).await?;
+        if process.revision != revision {
+            return Err(LibraryError::Conflict {
+                id,
+                current: process.revision,
+                successors: Vec::new(),
+            });
+        }
+        if !matches!(process.raws, Some(RawsOutcome::PendingReview | RawsOutcome::Partial)) {
+            return Err(LibraryError::InvalidInput(
+                "the raw frames are kept, not yet reviewed, or already in the Trash".into(),
+            ));
+        }
+        if self.keep_raw_frames().await? {
+            return Err(LibraryError::InvalidInput(
+                "Keep raw calibration frames is on; the raw frames stay".into(),
+            ));
+        }
+        let blockers = retirement(&process).blockers;
+        if blockers.iter().any(|blocker| !blocker.confirmable) {
+            return Err(LibraryError::InvalidInput(
+                "a blocker no confirmation clears stands in the way; the raw frames stay".into(),
+            ));
+        }
+        if !blockers.is_empty() && !confirm {
+            return Err(LibraryError::InvalidInput(
+                "the raw frames need the user's confirmation; they stay".into(),
+            ));
+        }
+        // Intent first: a process that ends in the mover still says which
+        // frames it was moving.
+        let moved: BTreeSet<Uuid> = process
+            .raws_journal
+            .iter()
+            .filter(|entry| entry.state == RawMoveState::Moved)
+            .map(|entry| entry.asset_id)
+            .collect();
+        process.raws_journal = process
+            .raws_frozen
+            .iter()
+            .map(|raw| RawMove {
+                asset_id: raw.asset_id,
+                state: if moved.contains(&raw.asset_id) {
+                    RawMoveState::Moved
+                } else {
+                    RawMoveState::Intent
+                },
+                reason: None,
+            })
+            .collect();
+        process.raws = Some(RawsOutcome::Partial);
+        self.catalog().save_calibration_process(&mut process).await?;
+        let ((), saved) = self
+            .catalog_shared()
+            .calibration_process_guarded(process, move |current| {
+                ((), Some(trash_frames(current, trash.as_ref())))
+            })
+            .await?;
+        Ok(trash_report(&saved))
     }
 
     /// Stack: hand the raws to profile `profile_id` with `output_folder`,
@@ -428,6 +519,9 @@ impl Library {
     ) -> Result<(), LibraryError> {
         // Re-read under the claim: the listing may predate a live write.
         self.reread(process).await?;
+        if reconcile_raws(process) {
+            self.catalog().save_calibration_process(process).await?;
+        }
         let effects = Effects { library: self, host };
         // Every pass repairs the saved step pairs, whichever command left
         // them (Detect now, Retry or a watch): under the claim no operation
@@ -1516,6 +1610,101 @@ fn retirement(process: &CalibrationProcess) -> RawsRetirement {
         stack_count,
         blockers,
     }
+}
+
+/// Move each frame whose journal entry is not Moved to the OS Trash, each
+/// re-verified against the bytes Stack froze immediately before its move,
+/// and return the process with every outcome journaled: `Trashed` once all
+/// frames are Moved, else `Partial`.
+fn trash_frames(current: &CalibrationProcess, trash: &dyn OsTrash) -> CalibrationProcess {
+    let mut next = current.clone();
+    for entry in &mut next.raws_journal {
+        if entry.state == RawMoveState::Moved {
+            continue;
+        }
+        let Some(raw) = current.raws_frozen.iter().find(|raw| raw.asset_id == entry.asset_id)
+        else {
+            continue;
+        };
+        let (state, reason) = match trash_frame(raw, trash) {
+            Ok(()) => (RawMoveState::Moved, None),
+            Err((state, reason)) => (state, Some(reason)),
+        };
+        entry.state = state;
+        entry.reason = reason;
+    }
+    let all_moved = next.raws_journal.iter().all(|entry| entry.state == RawMoveState::Moved);
+    next.raws = Some(if all_moved { RawsOutcome::Trashed } else { RawsOutcome::Partial });
+    next
+}
+
+fn trash_frame(raw: &FrozenRaw, trash: &dyn OsTrash) -> Result<(), (RawMoveState, ItemReason)> {
+    let stayed = |reason| (RawMoveState::Stayed, reason);
+    let unavailable = |error: LibraryError| {
+        stayed(ItemReason::new(ReasonCode::SourceUnavailable, error.to_string()))
+    };
+    let root = raw.root.to_path_buf().map_err(unavailable)?;
+    let path = root.join(raw.relative_path.relative_path().map_err(unavailable)?);
+    let seen = observe_source(&root, &path).map_err(unavailable)?;
+    let ours = seen.kind == EntryKind::File
+        && same_identity(&seen.fingerprint.identity, &raw.fingerprint.identity)
+        && seen.sha256.as_deref() == Some(raw.sha256.as_str());
+    if !ours {
+        return Err(stayed(ItemReason::new(
+            ReasonCode::SourceDrift,
+            format!("{} is no longer the frame Stack handed over", path.display()),
+        )));
+    }
+    match retire(trash, &seen, &[], || Ok(())) {
+        Retirement::Moved => Ok(()),
+        Retirement::Unsupported(reason) | Retirement::Blocked(reason) => Err(stayed(reason)),
+        Retirement::Uncertain(reason) => Err((RawMoveState::Uncertain, reason)),
+    }
+}
+
+fn trash_report(process: &CalibrationProcess) -> RawsTrashReport {
+    let remaining: Vec<RawsTrashRemaining> = process
+        .raws_journal
+        .iter()
+        .filter(|entry| entry.state != RawMoveState::Moved)
+        .filter_map(|entry| {
+            let raw = process.raws_frozen.iter().find(|raw| raw.asset_id == entry.asset_id)?;
+            let path = raw.root.to_path_buf().ok()?.join(raw.relative_path.relative_path().ok()?);
+            let reason = entry.reason.clone().unwrap_or_else(|| {
+                ItemReason::new(ReasonCode::Interrupted, "the move did not finish")
+            });
+            Some(RawsTrashRemaining {
+                asset_id: entry.asset_id,
+                path: NativePath::from_path(&path),
+                reason,
+            })
+        })
+        .collect();
+    RawsTrashReport {
+        process_id: process.id,
+        revision: process.revision,
+        outcome: process.raws.unwrap_or(RawsOutcome::Partial),
+        moved: u32::try_from(process.raws_journal.len() - remaining.len()).unwrap_or(u32::MAX),
+        remaining,
+    }
+}
+
+/// A journaled move that never recorded its outcome: the process ended
+/// between asking the OS Trash and saving what it did, so where the frame is
+/// is unproven. Returns whether anything changed.
+fn reconcile_raws(process: &mut CalibrationProcess) -> bool {
+    let mut changed = false;
+    for entry in &mut process.raws_journal {
+        if entry.state == RawMoveState::Intent {
+            entry.state = RawMoveState::Uncertain;
+            entry.reason = Some(ItemReason::new(
+                ReasonCode::Interrupted,
+                "the library closed while the frame was being moved to the Trash; review it again",
+            ));
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// The one finished master of `kind` directly in `folder`: settled, its
