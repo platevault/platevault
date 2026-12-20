@@ -177,6 +177,35 @@ describe("View step", { timeout: TEST_MS }, () => {
     expect(within(dialog).getByRole("combobox", { name: m.apps_col_application() })).toHaveTextContent(m.project_view_no_application())
   })
 
+  it("saves a changed GROUP keyword with the View settings at the reviewed revision", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ project_set_view_settings: () => inputs(null).desired })
+    renderView()
+    await user.click(await screen.findByRole("button", { name: new RegExp(m.view_edit_settings()) }))
+    const dialog = await screen.findByRole("dialog")
+    const group = await within(dialog).findByRole("textbox", { name: m.naming_keyword_group() })
+    expect(group).toHaveValue("GROUP")
+    await user.clear(group)
+    await user.type(group, "SET")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(sent("project_set_view_settings")).toHaveLength(1))
+    expect(sent("project_set_view_settings")[0]!.args).toMatchObject({ expectedRevision: 4, settings: { keywords: { group: "SET", panel: "PANEL" } } })
+  })
+
+  it("refuses an invalid keyword with the naming rule's message and saves nothing", async () => {
+    const user = userEvent.setup()
+    const { sent } = host()
+    renderView()
+    await user.click(await screen.findByRole("button", { name: new RegExp(m.view_edit_settings()) }))
+    const dialog = await screen.findByRole("dialog")
+    const panel = await within(dialog).findByRole("textbox", { name: m.targets_panel() })
+    await user.clear(panel)
+    await user.type(panel, "bad_name")
+    expect(await within(dialog).findByText(m.settings_keyword_invalid({ name: "bad_name" }))).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    expect(sent("project_set_view_settings")).toHaveLength(0)
+  })
+
   // The library's refusals carry no typed reason: one code covers several causes, so the words claim none.
   it.each([
     ["an unlocated executable", "source_unavailable", PROFILE],

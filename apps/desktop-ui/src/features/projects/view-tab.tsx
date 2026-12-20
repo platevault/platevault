@@ -19,7 +19,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate } from "@tanstack/react-router"
 import { Pencil, X } from "lucide-react"
 import { useState } from "react"
-import { type ApplyReport_Serialize, library, type LibraryFailure, type NativePathWire, type ProjectViewSettings_Serialize, type ViewMode } from "@/api/ipc"
+import { type ApplyReport_Serialize, type GroupKeywords_Serialize, library, type LibraryFailure, type NativePathWire, type ProjectViewSettings_Serialize, type ViewMode } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -27,13 +27,14 @@ import type { Action, Blocker, Column, MenuItem } from "@/components/app/contrac
 import { KeyValueList } from "@/components/app/data"
 import { Notice, toast } from "@/components/app/feedback"
 import { SegmentedField, SelectField, TextField } from "@/components/app/fields"
-import { FormDialog } from "@/components/app/form-dialog"
+import { blockedByErrors, FormDialog } from "@/components/app/form-dialog"
 import { BoxTable } from "@/components/app/box"
 import { Refusal } from "@/components/app/refusal"
 import { failureMessage, readFailureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { formatCount, formatDateTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { type Keyword, KEYWORD, keywordText } from "@/lib/keywords"
 import { ApplySheet } from "./apply-sheet"
 import { applicationSections, ViewSettingsSummary } from "./view-settings"
 import { type ApplyRun, cancelApply, dismissApply, retryApply, useApplyRun } from "./apply-run"
@@ -102,7 +103,7 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
   return (
     <>
       <DetailPage {...chrome} title={header.name} sections={sections} />
-      {desired && editing ? <ViewSettingsDialog projectId={header.id} opened={desired} onClose={() => setEditing(false)} /> : null}
+      {desired && editing ? <ViewSettingsDialog projectId={header.id} opened={desired} keywords={inputs.data?.keywords} onClose={() => setEditing(false)} /> : null}
       {sheetOpen ? <ApplySheet header={header} developerMode={developerMode} onClose={() => setSheet(false)} /> : null}
     </>
   )
@@ -261,7 +262,7 @@ function openRefusal(m: Messages, failure: LibraryFailure, projectId: string, pr
 }
 
 /** Edit View settings…: the application, Symlinks or Copies, and the processing location; each reaches the View on the next Apply. */
-function ViewSettingsDialog({ projectId, opened, onClose }: { projectId: string; opened: { revision: number; settings: ProjectViewSettings_Serialize }; onClose: () => void }) {
+function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectId: string; opened: { revision: number; settings: ProjectViewSettings_Serialize }; keywords: GroupKeywords_Serialize | undefined; onClose: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
   // The draft is of what the dialog opened on: its revision and keywords never follow a re-read underneath it.
@@ -271,6 +272,16 @@ function ViewSettingsDialog({ projectId, opened, onClose }: { projectId: string;
   const [profileId, setProfileId] = useState(settings.profileId ?? "")
   const [parent, setParent] = useState<NativePathWire | null>(settings.parent)
   const [pickFailed, setPickFailed] = useState<string | null>(null)
+  // The keywords the View uses now: this Project's own, else the Settings defaults (PRJ-FR-28).
+  const current = settings.keywords ?? keywords
+  const [group, setGroup] = useState(current?.group ?? "")
+  const [panel, setPanel] = useState(current?.panel ?? "")
+  const keywordError = (kind: Keyword, value: string, other: string) => {
+    const name = value.trim()
+    if (!KEYWORD.test(name)) return m.settings_keyword_invalid({ name: name || "–" })
+    return name.toLowerCase() === other.trim().toLowerCase() ? m.settings_keyword_same({ kind: keywordText(m, kind === "group" ? "panel" : "group"), name }) : undefined
+  }
+  const errors = current ? { group: keywordError("group", group, panel), panel: keywordError("panel", panel, group) } : {}
   const choose = async () => {
     const picked = await library.libraryPickFolder()
     if (!picked.ok) setPickFailed(failureMessage(m, picked.failure))
@@ -283,9 +294,10 @@ function ViewSettingsDialog({ projectId, opened, onClose }: { projectId: string;
     id: "save-view-settings",
     label: m.settings_save(),
     kind: "primary",
+    unavailable: blockedByErrors(m, m.settings_save(), errors),
     run: async () => {
       const result = await projectWrite(client, () =>
-        library.projectSetViewSettings(projectId, revision, { mode, profileId: profileId === "" ? null : profileId, parent, keywords: settings.keywords }),
+        library.projectSetViewSettings(projectId, revision, { mode, profileId: profileId === "" ? null : profileId, parent, keywords: current ? { group: group.trim(), panel: panel.trim() } : settings.keywords }),
       )
       // A stale draft is never sent again on the new revision: the dialog closes on the re-read and says why.
       if (!result.ok && result.failure.source === "library" && result.failure.error.code === "conflict") {
@@ -314,6 +326,12 @@ function ViewSettingsDialog({ projectId, opened, onClose }: { projectId: string;
         error={pickFailed ?? undefined}
         action={<ActionButton action={{ id: "choose", label: m.verb_choose(), opensDialog: true, run: choose }} />}
       />
+      {current ? (
+        <>
+          <TextField label={keywordText(m, "group")} mono value={group} onChange={setGroup} error={errors.group} />
+          <TextField label={keywordText(m, "panel")} mono value={panel} onChange={setPanel} error={errors.panel} />
+        </>
+      ) : null}
     </FormDialog>
   )
 }
