@@ -2,11 +2,13 @@
  * Generated calibration masters found in the Project's `Processing/` (070
  * RES-FR-11, CAL-FR-06, CAL-FR-15), listed apart from Results: they are
  * offers, never Results. Hide declines an offer and Offer again restores it,
- * each against the digest shown. Adding to the library waits for reviewed
- * adoption and is not offered here.
+ * each against the digest shown. Add to calibration library opens the reviewed
+ * adoption dialog of Calibration (CAL-FR-06), with its own-copy refusal and
+ * retry; an adopted offer shows as adopted.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { failureOf, library, type ProcessingMasterListing, type ProjectSummary } from "@/api/ipc"
+import { useState } from "react"
+import { failureOf, library, type ProcessingMasterOffer, type ProcessingMasterListing, type ProjectSummary } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -14,6 +16,7 @@ import { BoxTable } from "@/components/app/box"
 import type { Column } from "@/components/app/contracts"
 import { ActionError, TableSkeleton } from "@/components/app/feedback"
 import { failureMessage } from "@/components/app/run-result"
+import { AddToLibraryDialog } from "@/features/library/calibration-adopt"
 import { MasterAgeBadge } from "@/components/domain/master-age-badge"
 import { isLocked } from "./queries"
 import { kindText, pathText } from "./words"
@@ -23,6 +26,7 @@ export function OutputMasters({ projectId, lifecycle }: { projectId: string; lif
   const locked = isLocked(lifecycle)
   const m = useMessages()
   const client = useQueryClient()
+  const [adding, setAdding] = useState<ProcessingMasterOffer | null>(null)
   const masters = useQuery({ ...libraryQuery("projectProcessingMastersList", projectId), refetchInterval: locked ? false : 1000 })
   if (masters.error) {
     const failure = failureOf(masters.error)
@@ -54,9 +58,21 @@ export function OutputMasters({ projectId, lifecycle }: { projectId: string; lif
         const label = r.hidden ? m.project_output_offer_again() : m.project_output_hide_offer()
         // A Closed or Archived Project's offers stay as they were (RES-AC-29): name the reason, write nothing.
         const unavailable = locked ? { action: m.actions_blocked({ action: label }), reason: lifecycle === "closed" ? m.project_closed() : m.status_archived(), blockers: [] } : undefined
-        return <ActionButton size="xs" action={{ id: `${r.hidden ? "restore" : "hide"}-master`, label, unavailable, run: change(r) }} />
+        const addLabel = m.project_output_masters_add()
+        const addUnavailable = locked ? { ...unavailable!, action: m.actions_blocked({ action: addLabel }) } : undefined
+        return (
+          <>
+            <ActionButton size="xs" action={{ id: "add-master", label: addLabel, opensDialog: true, unavailable: addUnavailable, run: () => setAdding(r.offer) }} />
+            <ActionButton size="xs" action={{ id: `${r.hidden ? "restore" : "hide"}-master`, label, unavailable, run: change(r) }} />
+          </>
+        )
       },
     },
   ]
-  return <BoxTable label={m.project_output_masters()} rows={masters.data} columns={columns} getRowId={(r) => r.offer.id} empty={m.project_output_masters_empty()} rowLabel={(r) => pathText(r.offer.path)} />
+  return (
+    <>
+      {adding ? <AddToLibraryDialog target={{ offer: adding }} onClose={() => setAdding(null)} onSettled={() => void refresh()} /> : null}
+      <BoxTable label={m.project_output_masters()} rows={masters.data} columns={columns} getRowId={(r) => r.offer.id} empty={m.project_output_masters_empty()} rowLabel={(r) => pathText(r.offer.path)} />
+    </>
+  )
 }
