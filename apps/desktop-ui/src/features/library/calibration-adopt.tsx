@@ -84,7 +84,10 @@ export function AddToLibraryDialog({ candidate, onClose, onSettled }: { candidat
     setOwnCopy(null)
     setRetryError(null)
     const fresh = await read()
-    if (!fresh.ok) return setRetryError(failureMessage(m, fresh.failure))
+    if (!fresh.ok) {
+      setOwnCopy(ownCopyOperation(fresh.failure))
+      return setRetryError(failureMessage(m, fresh.failure))
+    }
     setReview(fresh.data)
     const again = await adopt(fresh.data)
     if (!again.ok) setRetryError(failureMessage(m, again.failure))
@@ -99,6 +102,8 @@ export function AddToLibraryDialog({ candidate, onClose, onSettled }: { candidat
       setRetryError(null)
       const result = await read()
       if (result.ok) setReview(result.data)
+      // Review is where a drift-failed adoption finds PlateVault's own copy (CAL-AC-09), so its refusal mounts the Trash move too.
+      else setOwnCopy(ownCopyOperation(result.failure))
       return result
     },
   }

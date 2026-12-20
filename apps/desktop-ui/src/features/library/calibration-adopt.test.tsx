@@ -126,4 +126,50 @@ describe("Add to calibration library", () => {
     await waitFor(() => expect(calls).toEqual(["review", "adopt", "trash", "review", "adopt"]))
     expect(await screen.findByText(m.store_saved_added_to_library({ name: "dark.fits" }))).toBeTruthy()
   })
+
+  it("mounts Move to Trash when the review itself is refused, then re-reviews at a fresh revision and adopts", async () => {
+    const calls: string[] = []
+    const reviewed: Record<string, unknown>[] = []
+    let inputs = 0
+    let reviews = 0
+    mockIPC((command, args) => {
+      const fields = (args ?? {}) as Record<string, unknown>
+      if (command === "plugin:event|listen") return fields.handler
+      if (command === "calibration_list_inputs") return fields.form === "candidate" ? [candidate] : []
+      if (command === "library_list_locations") return [calibrationLocation]
+      if (command === "calibration_input") {
+        // The file's revision moves between the refused review and the retry.
+        const decisionRevision = 7 + inputs++
+        return { ...detail, members: [{ ...detail.members[0], copies: [{ ...detail.members[0]?.copies[0], decisionRevision }] }] }
+      }
+      if (command === "calibration_review_adoption") {
+        calls.push("review")
+        reviewed.push(fields)
+        return ++reviews === 1 ? Promise.reject(ownCopyRefusal) : review("r2")
+      }
+      if (command === "calibration_adopt") {
+        calls.push("adopt")
+        return completed
+      }
+      if (command === "calibration_review_own_copy_trash") return { operationId: "op1", path: path("/cal/dark.fits"), sizeBytes: 2048, sha256: "ab12", support: "supported", digest: "d1" }
+      if (command === "calibration_trash_own_copy") {
+        calls.push("trash")
+        return { path: path("/cal/dark.fits"), result: { outcome: "moved" } }
+      }
+      return null
+    })
+    mount()
+    await userEvent.click(await screen.findByRole("tab", { name: new RegExp(`^${m.calibration_candidates()}`) }))
+    await userEvent.click(await screen.findByRole("button", { name: new RegExp(`^${m.project_output_adopt()}`) }))
+    await userEvent.click(await screen.findByRole("button", { name: m.verb_review() }))
+    expect(await screen.findByText(m.calibration_own_copy())).toBeTruthy()
+    const open = await screen.findByRole("button", { name: new RegExp(`^${m.common_move_to_trash()}`) })
+    await waitFor(() => expect(open.hasAttribute("disabled")).toBe(false))
+    await userEvent.click(open)
+    await userEvent.click(screen.getAllByRole("button", { name: m.common_move_to_trash() }).at(-1)!)
+    await waitFor(() => expect(calls).toEqual(["review", "trash", "review", "adopt"]))
+    expect(reviewed[0]).toMatchObject({ source: { expected: { decisionRevision: 7 } } })
+    expect(reviewed[1]).toMatchObject({ source: { expected: { decisionRevision: 8 } } })
+    expect(await screen.findByText(m.store_saved_added_to_library({ name: "dark.fits" }))).toBeTruthy()
+  })
 })
