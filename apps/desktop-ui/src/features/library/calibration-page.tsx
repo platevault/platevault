@@ -30,10 +30,10 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { EyeOff, SlidersHorizontal } from "lucide-react"
-import { type ActionResult, type CalibrationInputSummary_Serialize, type ErrorResponse, type InputKind, type InputRef, library, type MatchOffer_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
+import { type ActionResult, type CalibrationInputSummary_Serialize, type ErrorResponse, failureOf, type InputKind, type InputRef, library, type MatchOffer_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
-import type { Action, Column, MenuItem } from "@/components/app/contracts"
+import type { Action, Column, FileRow, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { BoxTable } from "@/components/app/box"
 import { EmptyState, type PageNotice } from "@/components/app/feedback"
@@ -45,7 +45,7 @@ import { cautionKey } from "@/components/domain/calibration-from-library"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 import { ListPage } from "@/components/templates/list-page"
 import { formatCount } from "@/lib/format"
-import { nameText } from "@/lib/path-text"
+import { nameText, pathText } from "@/lib/path-text"
 import { type Messages, msg, verbatim } from "@/lib/i18n"
 import { RawSetsPage } from "./calibration-raw-sets"
 import { readError } from "./parts"
@@ -65,7 +65,10 @@ function holdersOf(use: { sessions: string[]; projects: { projectId: string; nam
 /** The terse reason a Hide or Restore was refused by the library, or null when it was not refused. */
 function refusalNotice(m: Messages, result: ActionResult<unknown>): string | null {
   if (result.ok || result.failure.source !== "library") return null
-  const refusal = result.failure.error.masterRefusal
+  return masterRefusalText(m, result.failure.error.masterRefusal)
+}
+
+function masterRefusalText(m: Messages, refusal: ErrorResponse["masterRefusal"]): string | null {
   if (!refusal) return null
   const projects = refusal.projects.join(", ")
   if (refusal.reason === "project_closed") return m.calibration_project_locked({ project: projects, state: m.status_closed() })
@@ -115,6 +118,8 @@ export function CalibrationPage() {
   const rows = (showingHidden ? hidden : all).filter(matches)
   const open = showingHidden ? undefined : rows.find((row) => masterId(row) === search.master)
   const usage = useMasterUsage(open)
+  // shortcut: the review hashes every file, so it is read on open; move it behind the action when the confirmation can load its own summary.
+  const trashReview = useQuery({ ...libraryQuery("calibrationTrashMasterReview", open ? masterId(open) : ""), enabled: open !== undefined, retry: false })
   // A Hide or Restore is never patched into the rows: a success and a refusal both read the lists again, so a row another client already changed shows what the library holds.
   const settle = async <T,>(write: () => Promise<ActionResult<T>>): Promise<ActionResult<T>> => {
     const result = await homeWrite(client, write)
@@ -143,6 +148,44 @@ export function CalibrationPage() {
         if (unseen) return { ok: false, failure: { source: "library", command: "calibrationMasterUse", error: CHANGED_ELSEWHERE } }
         const result = await settle(() => library.calibrationHideMaster(masterId(master)))
         setRefusal(refusalNotice(m, result))
+        return result
+      },
+    }
+  }
+  // Move to Trash (CAL-FR-17): the review (files, SHA-256, pinned sessions) is read while the master is open; Confirm reads it again and writes only when its digest is unchanged.
+  const trashMaster = (master: Master): Action => {
+    const label = m.common_move_to_trash()
+    const review = trashReview.data
+    if (!review) {
+      const failure = failureOf(trashReview.error)
+      const reason = (failure?.source === "library" ? masterRefusalText(m, failure.error.masterRefusal) : null) ?? (trashReview.error ? readError(m, trashReview.error) : m.common_loading())
+      return { id: "trash-master", label, run: async () => ({ ok: false, failure: { source: "library", command: "calibrationTrashMasterReview", error: CHANGED_ELSEWHERE } }), unavailable: { action: label, reason, blockers: [] } }
+    }
+    // CAL-FR-17: each file with its identity and SHA-256; a file the OS Trash cannot take is flagged and holds the confirmation (OS Trash only, no other route).
+    const unsupported = review.files.filter((file) => file.support.support === "unsupported")
+    const rows: FileRow[] = review.files.map((file) => ({ file: nameText(file.path), from: pathText(file.path), action: "trash", size: file.sizeBytes, sha256: file.sha256, status: file.support.support === "unsupported" ? { label: m.reason_trash_unsupported() } : undefined }))
+    // CAL-AC-20: the sessions the master is pinned on, by name.
+    const names = review.sessions.map((id) => usage.rows.find((row) => row.id === id)?.label ?? id)
+    const summary = [m.calibration_trash_master_summary({ count: formatCount(review.files.length), sessions: formatCount(review.sessions.length) }), names.length ? m.calibration_sessions_need_again({ count: formatCount(names.length), sessions: names.join(", ") }) : ""].filter(Boolean).join(" ")
+    return {
+      id: "trash-master",
+      label,
+      confirm: {
+        title: m.run_trash_title({ name: masterName(master) }),
+        summary,
+        groups: [{ label: m.import_column_files(), rows, defaultOpen: true }],
+        blocked: unsupported.length ? { action: label, reason: m.calibration_trash_master_unsupported({ count: formatCount(unsupported.length) }), blockers: unsupported.map((file) => ({ label: pathText(file.path) })) } : undefined,
+        confirm: { label, kind: "destructive" },
+      },
+      run: async (): Promise<ActionResult<unknown>> => {
+        const fresh = await client.fetchQuery({ ...libraryQuery("calibrationTrashMasterReview", masterId(master)), staleTime: 0 })
+        if (fresh.digest !== review.digest) {
+          await invalidateLibraryReads(client)
+          return { ok: false, failure: { source: "library", command: "calibrationTrashMasterReview", error: CHANGED_ELSEWHERE } }
+        }
+        const result = await settle(() => library.calibrationTrashMaster(masterId(master), review.digest))
+        setRefusal(refusalNotice(m, result) ?? (result.ok && result.data.remaining.length ? m.calibration_trash_master_partial({ moved: formatCount(result.data.moved.length), left: formatCount(result.data.remaining.length) }) : null))
+        if (result.ok && !result.data.remaining.length) setMaster(undefined)
         return result
       },
     }
@@ -217,7 +260,7 @@ export function CalibrationPage() {
               dockId: "calibration-masters",
               title: masterName(open),
               status: <StatusBadge kind="availability" value={availabilityValue(open.state.availability)} />,
-              actions: [hide(open)],
+              actions: [hide(open), trashMaster(open)],
               content: <MasterDetail master={open} usage={usage} names={new Map(all.map((row) => [masterId(row), masterName(row)]))} />,
               onClose: () => setMaster(undefined),
             }
