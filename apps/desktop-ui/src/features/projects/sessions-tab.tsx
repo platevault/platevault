@@ -521,7 +521,7 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
 // Suggestions
 // ---------------------------------------------------------------------------
 
-function admissionText(m: Messages, suggestion: ProjectSuggestion): string {
+export function admissionText(m: Messages, suggestion: ProjectSuggestion): string {
   const blocker = suggestion.blockers[0]
   if (!blocker) return m.status_ready()
   switch (blocker.blocker) {
@@ -534,7 +534,8 @@ function admissionText(m: Messages, suggestion: ProjectSuggestion): string {
     case "rig_mismatch":
       return m.project_blocker_rig_mismatch()
     case "calibration_unsettled":
-      return m.project_sessions_need_calibration({ count: 1, n: blocker.kinds.length })
+      // PRJ-FR-09: name the first unsettled kind ("Choose its flats first"), as the picker does.
+      return blocker.kinds[0] === "dark" ? m.domain_join_choose_darks() : blocker.kinds[0] === "bias" ? m.domain_join_choose_bias() : m.domain_join_choose_flats()
   }
 }
 
