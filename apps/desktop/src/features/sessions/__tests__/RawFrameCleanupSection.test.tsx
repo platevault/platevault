@@ -94,6 +94,10 @@ function scanResult(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // clearAllMocks keeps implementations; the generate test installs ones that
+  // call onSuccess, which blew up in the scan test when it ran after it.
+  mockScanMutate.mockReset();
+  mockGenerateMutate.mockReset();
   scanState.data = undefined;
   scanState.isPending = false;
   scanState.isError = false;
