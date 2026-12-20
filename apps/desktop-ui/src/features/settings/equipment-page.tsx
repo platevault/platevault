@@ -27,7 +27,7 @@ import { type Camera, type ColorKind, type FilterRecord, library, type Reducer, 
 import { useMessages } from "@/app/preferences"
 import { ActionMenu } from "@/components/app/actions"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
-import { SwitchField, TextField } from "@/components/app/fields"
+import { NumberField, SelectField, SwitchField, TextField } from "@/components/app/fields"
 import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { SettingsPage } from "@/components/templates/settings-page"
 import { formatDegrees, formatList, numberText } from "@/lib/format"
@@ -216,7 +216,7 @@ export function EquipmentPage() {
   )
 }
 
-const CAMERA_FIELDS = ["model", "alias", "noDarks", "noBias"] as const satisfies readonly (keyof CameraDraft)[]
+const CAMERA_FIELDS = ["model", "alias", "noDarks", "noBias", "colorKind", "pixelSizeUm", "sensorWidthPx", "sensorHeightPx"] as const satisfies readonly (keyof CameraDraft)[]
 
 interface CameraDraft {
   /** A new camera's id, chosen when the dialog opens and sent with every Save, as for a rig; null for an edit. */
@@ -225,8 +225,14 @@ interface CameraDraft {
   alias: string
   noDarks: boolean
   noBias: boolean
+  colorKind: ColorKind | "unknown"
+  pixelSizeUm: number | null
+  sensorWidthPx: number | null
+  sensorHeightPx: number | null
 }
-const CAMERA_PATHS: FieldPaths<keyof CameraDraft> = { model: "model", alias: "alias" }
+const CAMERA_PATHS: FieldPaths<keyof CameraDraft> = { model: "model", alias: "alias", pixelSizeUm: "pixelSizeUm", sensorWidthPx: "sensorWidthPx", sensorHeightPx: "sensorHeightPx" }
+const positive = (value: number | null) => value === null || (Number.isFinite(value) && value > 0)
+const wholePositive = (value: number | null) => value === null || (Number.isInteger(value) && value > 0)
 
 function cameraDraftOf(camera: Camera | null): CameraDraft {
   return {
@@ -235,6 +241,10 @@ function cameraDraftOf(camera: Camera | null): CameraDraft {
     alias: camera?.alias ?? "",
     noDarks: camera?.noDarks ?? false,
     noBias: camera?.noBias ?? false,
+    colorKind: camera?.colorKind ?? "unknown",
+    pixelSizeUm: camera?.pixelSizeUm ?? null,
+    sensorWidthPx: camera?.sensorWidthPx ?? null,
+    sensorHeightPx: camera?.sensorHeightPx ?? null,
   }
 }
 
@@ -243,7 +253,17 @@ function CameraDialog({ camera, gone, open, onOpenChange }: { camera: Camera | n
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<CameraDraft>(open, () => cameraDraftOf(camera))
   const label = m.settings_save()
-  const errors = { model: values.model.trim() ? undefined : m.settings_name_required() }
+  const errors = {
+    model: values.model.trim() ? undefined : m.settings_name_required(),
+    pixelSizeUm: positive(values.pixelSizeUm) ? undefined : m.equipment_error_microns(),
+    sensorWidthPx: wholePositive(values.sensorWidthPx) ? undefined : m.equipment_error_whole_pixels(),
+    sensorHeightPx: wholePositive(values.sensorHeightPx) ? undefined : m.equipment_error_whole_pixels(),
+  }
+  const kinds: { value: CameraDraft["colorKind"]; label: string }[] = [
+    { value: "unknown", label: m.status_not_set() },
+    { value: "mono", label: m.equipment_mono() },
+    { value: "osc", label: m.equipment_osc_colour() },
+  ]
   const held = useHeldSave<CameraDraft, RecordAt, Camera>(() => ({ draft: values, at: { id: camera?.id ?? values.createId, revision: camera?.revision ?? null } }))
   const save = () =>
     settingsWrite(client, () =>
@@ -252,7 +272,7 @@ function CameraDialog({ camera, gone, open, onOpenChange }: { camera: Camera | n
         fields: CAMERA_FIELDS,
         same: sameValue,
         send: (draft, at) => {
-          const input = { id: at.id, model: draft.model.trim(), alias: draft.alias.trim() || null, noDarks: draft.noDarks, noBias: draft.noBias }
+          const input = { id: at.id, model: draft.model.trim(), alias: draft.alias.trim() || null, noDarks: draft.noDarks, noBias: draft.noBias, colorKind: draft.colorKind === "unknown" ? null : draft.colorKind, pixelSizeUm: draft.pixelSizeUm, sensorWidthPx: draft.sensorWidthPx, sensorHeightPx: draft.sensorHeightPx }
           return (id) => library.librarySaveCamera(input, at.revision, id)
         },
         read: async (at, reply) => {
@@ -276,6 +296,10 @@ function CameraDialog({ camera, gone, open, onOpenChange }: { camera: Camera | n
       {gone && camera ? <DeletedElsewhere name={camera.alias ?? camera.model} /> : null}
       <TextField label={m.equipment_camera()} value={values.model} onChange={(model) => set({ model })} error={shown(errors, "model")} autoFocus />
       <TextField label={m.equipment_camera_alias()} value={values.alias} onChange={(alias) => set({ alias })} error={shown(errors, "alias")} />
+      <SelectField<CameraDraft["colorKind"]> label={m.equipment_camera_kind()} value={values.colorKind} options={kinds} onChange={(colorKind) => set({ colorKind })} />
+      <NumberField label={m.equipment_pixel_size()} min={0.1} step={0.01} value={values.pixelSizeUm} onChange={(pixelSizeUm) => set({ pixelSizeUm })} error={shown(errors, "pixelSizeUm")} />
+      <NumberField label={m.equipment_sensor_width()} min={1} step={1} value={values.sensorWidthPx} onChange={(sensorWidthPx) => set({ sensorWidthPx })} error={shown(errors, "sensorWidthPx")} />
+      <NumberField label={m.equipment_sensor_height()} min={1} step={1} value={values.sensorHeightPx} onChange={(sensorHeightPx) => set({ sensorHeightPx })} error={shown(errors, "sensorHeightPx")} />
       <SwitchField label={m.equipment_no_darks()} tip={m.equipment_no_darks_tip()} checked={values.noDarks} onChange={(noDarks) => set({ noDarks })} />
       <SwitchField label={m.equipment_no_bias()} tip={m.equipment_no_bias_tip()} checked={values.noBias} onChange={(noBias) => set({ noBias })} />
     </FormDialog>
