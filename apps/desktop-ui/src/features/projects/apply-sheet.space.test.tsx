@@ -84,16 +84,14 @@ describe("Apply sheet: space for two Views", () => {
     expect(await valueOf(m.run_check_space())).toBe("–")
   })
 
-  it("leaves a Symlinks View without space lines when the read failed", async () => {
+  it("reads an unreadable volume for a Symlinks View too", async () => {
     open(preview({ mode: "symlinks", freeBytes: null, freeUnreadable: true }))
-    await screen.findByText(m.view_footprint(), { selector: "dt" })
-    expect(screen.queryByText(m.run_check_space())).not.toBeInTheDocument()
+    expect(await valueOf(m.run_check_space())).toBe(m.status_unreadable())
   })
 
-  it("shows no space lines for a Symlinks View", async () => {
+  it("shows the free space but no peak for a Symlinks View", async () => {
     open(preview({ mode: "symlinks" }))
-    await screen.findByText(m.view_footprint(), { selector: "dt" })
+    expect(await valueOf(m.run_check_space())).toBe(formatBytes(20 * GB))
     expect(screen.queryByText(m.apply_sheet_peak_space())).not.toBeInTheDocument()
-    expect(screen.queryByText(m.run_check_space())).not.toBeInTheDocument()
   })
 })

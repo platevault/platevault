@@ -69,7 +69,7 @@ function renderReview() {
   })
   const tree = root.addChildren([
     createRoute({ getParentRoute: () => root, path: "/behind", component: () => <h1>behind</h1> }),
-    createRoute({ getParentRoute: () => root, path: "/equipment", component: () => <h1>equipment page</h1> }),
+    createRoute({ getParentRoute: () => root, path: "/settings/equipment", component: () => <h1>equipment page</h1> }),
     importRoute(root, () => behind()),
   ])
   const router = createRouter({ routeTree: tree, history: createMemoryHistory({ initialEntries: ["/behind", "/import?import=imp-1"], initialIndex: 1 }) })

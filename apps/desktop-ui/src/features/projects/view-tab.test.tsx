@@ -9,7 +9,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
-import type { ApplyPreview_Serialize, NativePathWire, PreviousItem_Serialize, Profile, ProjectInputs_Serialize, ProjectSummary } from "@/api/ipc"
+import type { ApplyPreview_Serialize, ApplyReport_Serialize, NativePathWire, PreviousItem_Serialize, Profile, ProjectInputs_Serialize, ProjectSummary } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
@@ -17,7 +17,7 @@ import { m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { resetApplyRuns } from "./apply-run"
 import { applyPreviewQuery, inputsQuery } from "./queries"
-import { kindText, modeText } from "./words"
+import { footprintText, kindText, modeText } from "./words"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
@@ -994,5 +994,92 @@ describe("View (previous) review", { timeout: TEST_MS }, () => {
     await user.click(await screen.findByRole("button", { name: m.actions_for({ name: "View (previous)/a.fits" }) }))
     expect(await screen.findByRole("menuitem", { name: m.project_previous_move() })).toBeInTheDocument()
     expect(screen.queryByRole("menuitem", { name: m.status_keep() })).toBeNull()
+  })
+})
+
+const REPORT: ApplyReport_Serialize = { projectId: P, operationId: "op", generation: 1, outcome: "applied", failures: [], foreign: [], leftovers: [], keptMissing: [], correctedValues: 0, patchedCopies: 0, footprint: { frames: 0, bytes: 0, cloned: 0, linked: 0 }, stop: null }
+const settled = (over: Partial<ApplyReport_Serialize> = {}) => ({ state: "settled" as const, report: { ...REPORT, ...over } })
+
+describe("View tab: unverified View and the last Apply (069 T12)", { timeout: TEST_MS }, () => {
+  it("shows an unverified View with its changed entries and the ones beyond them", async () => {
+    host({ project_inputs: () => inputs(null), project_view_status: () => ({ state: "unverified", drift: { entries: [path("Lights/a.fits"), path("Lights/b.fits")], more: 3 } }) })
+    renderView()
+    expect(await screen.findByText(m.view_unverified())).toBeInTheDocument()
+    expect(screen.getByText(m.view_open_entries_changed({ count: 5, n: "5" }))).toBeInTheDocument()
+    await userEvent.setup().click(screen.getByRole("button", { name: m.view_open_entries_changed({ count: 5, n: "5" }) }))
+    expect(await screen.findByText("Lights/a.fits")).toBeInTheDocument()
+    expect(screen.getByText(m.view_open_changed_more({ n: "3" }))).toBeInTheDocument()
+  })
+
+  it("shows nothing unverified while the View is verified", async () => {
+    host({ project_view_status: () => ({ state: "verified" }) })
+    renderView()
+    await screen.findByText(m.project_view_settings())
+    expect(screen.queryByText(m.view_unverified())).toBeNull()
+  })
+
+  it("opens Apply details from the latest report, and again after Close", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ project_apply_latest: () => settled({ outcome: "failed", stop: { code: "originals_unverified", count: 2 } }) })
+    renderView()
+    for (let round = 1; round <= 2; round++) {
+      await openMore(user)
+      await user.click(await screen.findByRole("menuitem", { name: m.view_apply_details() }))
+      expect(await screen.findByText(m.op_apply_failed())).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: m.verb_close() }))
+      await waitFor(() => expect(screen.queryByText(m.op_apply_failed())).toBeNull())
+      expect(sent("project_apply_latest")).toHaveLength(round)
+    }
+  })
+
+  it("says nothing has been applied when the Project has no Apply", async () => {
+    const user = userEvent.setup()
+    host({ project_apply_latest: () => null })
+    renderView()
+    await openMore(user)
+    await user.click(await screen.findByRole("menuitem", { name: m.view_apply_details() }))
+    expect(await screen.findByText(m.view_apply_details_none())).toBeInTheDocument()
+  })
+
+  it("reports the linked count beside the copies", async () => {
+    const user = userEvent.setup()
+    const footprint = { frames: 18, bytes: 3_400_000_000, cloned: 18, linked: 3 }
+    host({ project_apply_latest: () => settled({ footprint }) })
+    renderView()
+    await openMore(user)
+    await user.click(await screen.findByRole("menuitem", { name: m.view_apply_details() }))
+    const text = footprintText(m, footprint)
+    expect(text.startsWith(m.view_footprint_linked({ count: 3, n: "3" }))).toBe(true)
+    expect(await screen.findByText(text)).toBeInTheDocument()
+  })
+
+  it("lists every blocked input of a Failed report with Retry", async () => {
+    const user = userEvent.setup()
+    const failure = (name: string) => ({ path: path(name), reason: { code: "source_drift" as const, detail: "", nowAt: null } })
+    host({ project_apply_latest: () => settled({ outcome: "failed", failures: [failure("/raw/a.fits"), failure("/raw/b.fits"), failure("/raw/c.fits")] }) })
+    renderView()
+    await openMore(user)
+    await user.click(await screen.findByRole("menuitem", { name: m.view_apply_details() }))
+    for (const name of ["/raw/a.fits", "/raw/b.fits", "/raw/c.fits"]) expect(await screen.findByText(name)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+  })
+
+  it("lists exactly the configured applications in the application dropdown", async () => {
+    const user = userEvent.setup()
+    const other = { ...profile("read_only"), id: "66666666-6666-6666-6666-666666666666", name: "PixInsight", kind: "pixinsight" as const }
+    host({ prepare_profiles: () => [profile("read_only"), other] })
+    renderView()
+    await user.click(await screen.findByRole("button", { name: new RegExp(m.view_edit_settings()) }))
+    const dialog = await screen.findByRole("dialog")
+    await user.click(within(dialog).getByRole("combobox", { name: m.apps_col_application() }))
+    const options = (await screen.findAllByRole("option")).map((o) => o.textContent)
+    expect(options).toEqual([m.project_view_no_application(), "Siril", "PixInsight"])
+  })
+
+  it("names the running operation when Apply is refused because another one runs, and keeps Apply unavailable", async () => {
+    host({ project_apply_preview: () => ({ ...preview, blockers: [{ blocker: "operation_running", operationId: "op-9", kind: "clean_up" }] }) })
+    renderView("stage=view&apply=open")
+    expect(await screen.findByText(m.apply_blocker_operation_running({ operation: m.wrapup_clean_up() }))).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: m.project_apply() })).toHaveAttribute("aria-disabled", "true")
   })
 })

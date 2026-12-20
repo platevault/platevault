@@ -409,4 +409,12 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     expect(await within(t).findByText(m.home_no_unfinished_goals())).toBeInTheDocument()
     expect(within(t).queryByText(m.home_no_gradable_goal())).toBeNull()
   })
+
+  it("lists a subject due soon above an undated one, with its nights left (PRJ-FR-23)", async () => {
+    const due = goal({ ...M31_L, deadline: { deadline: { kind: "finish_by", night: "2026-11-01" }, state: "open", nightsLeft: 3, opensIn: 0 } })
+    renderHome(tonight({ goals: [due, NGC_HA] }))
+    const t = await region(m.home_tonight_at({ site: "Backyard" }))
+    const names = await within(t).findAllByRole("rowheader")
+    expect(names.map((n) => n.textContent)).toEqual([`${goalName(due)}${m.domain_window_nights_left({ count: 3, n: "3" })}`, goalName(NGC_HA)])
+  })
 })
