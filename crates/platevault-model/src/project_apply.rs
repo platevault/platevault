@@ -16,10 +16,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::Capability;
 use crate::{
     ApplyOutcome, ApplyPhase, EntryEvidence, EntryPlacement, EntrySource, ErrorResponse,
-    ForeignItem, InputKind, ItemReason, NativePath, PinHealth, PreviousItem, ProjectLifecycle,
-    ProjectOperationKind, ReasonCode, Revision, SessionReadiness, ViewMode,
+    ForeignItem, InputKind, ItemReason, NativePath, PinHealth, PreviousItem, ProfileKind,
+    ProjectLifecycle, ProjectOperationKind, ReasonCode, Revision, SessionReadiness, ViewMode,
 };
 
 /// One reason Apply can't run now. The sheet lists every one; Apply refuses
@@ -89,6 +90,10 @@ pub enum ApplyBlocker {
         field: String,
         refusal: PatchRefusal,
     },
+    /// The Project's application is recorded as not supporting a capability
+    /// the chosen mode or corrections route needs (PREP-AC-07). One the
+    /// route doesn't need is only named in [`ApplyPreview::unsupported`].
+    UnsupportedCapability { capability: Capability },
     /// An entry in `View/` or `View (previous)/`, or that folder itself,
     /// can't be read, or the folder is a link: the sheet can't account for
     /// it, so Apply refuses before it starts (VSEL-FR-20, STO-FR-05/16).
@@ -267,6 +272,9 @@ impl ApplyBlocker {
                 path.display(),
                 refusal.describe()
             ),
+            Self::UnsupportedCapability { capability } => {
+                format!("the application does not support {capability}, which this Apply needs")
+            }
             Self::ViewUnreadable { path, .. } => {
                 format!("{} can't be read, so Apply can't account for it", path.display())
             }
@@ -338,6 +346,40 @@ pub struct LayoutFolder {
     pub state: LayoutState,
 }
 
+/// The application the View opens in, as the sheet names it (PREP-FR-08).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ApplyApplication {
+    pub name: String,
+    pub kind: ProfileKind,
+}
+
+/// The calibration one group and night takes in the new View (PREP-FR-08):
+/// how many entries of one kind, and whether they are masters.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct CalibrationPlaced {
+    pub group_id: Option<Uuid>,
+    #[cfg_attr(feature = "wire", specta(type = Option<String>), schemars(with = "Option<String>"))]
+    #[serde(default, with = "crate::iso_date::option")]
+    pub night: Option<time::Date>,
+    pub kind: InputKind,
+    pub entries: u64,
+    pub master: bool,
+}
+
+/// An entry the chosen mode can't place as a link, with its size
+/// (PREP-FR-08): in Symlinks mode, the patched copies.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ModeIncompatible {
+    pub path: NativePath,
+    pub size_bytes: u64,
+}
+
 /// The Apply sheet's backend part, read-only.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -361,6 +403,29 @@ pub struct ApplyPreview {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layout: Vec<LayoutFolder>,
     pub mode: ViewMode,
+    /// The application the View opens in; `None` until one is chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub application: Option<ApplyApplication>,
+    /// Captures the Project holds but leaves out of the View (PREP-FR-08).
+    pub excluded_count: u64,
+    /// The calibration each group and night takes, in path order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calibration: Vec<CalibrationPlaced>,
+    /// What Apply places: one operation per entry.
+    pub operation_count: u64,
+    /// The entries the chosen mode can't place as links, with their paths;
+    /// their sum is [`Self::footprint`] in Symlinks mode.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mode_incompatible: Vec<ModeIncompatible>,
+    /// What the View would take in the other mode, for the sheet to offer
+    /// it with its footprint. Read-only: nothing here switches the mode.
+    /// `free_bytes` is the room in both modes, one volume.
+    pub other_mode_footprint: ViewFootprint,
+    /// Capabilities the application is recorded as not supporting. Each the
+    /// chosen mode or route needs is also a blocker; the rest are warnings
+    /// (PREP-AC-07).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported: Vec<Capability>,
     /// The new View as a folder tree, in path order.
     pub entries: Vec<ViewPlanEntry>,
     /// The new View's footprint (PREP-FR-04): what the entries above take.
@@ -599,6 +664,10 @@ pub struct ApplyProgress {
     /// When the Apply reserved the Project (RFC 3339, UTC).
     pub started_at: String,
     pub waiting: Option<ApplyWait>,
+    /// Entries placed in `View (building)/` so far, of `total` (PREP-FR-09).
+    /// Read from the process that runs the Apply: 0 of 0 when none does.
+    pub placed: u64,
+    pub total: u64,
 }
 
 /// The durable state of one Apply (PREP-FR-09): what `project_apply`
@@ -634,6 +703,8 @@ pub struct ViewFootprint {
     pub bytes: u64,
     /// How many of `frames` are copy-on-write clones.
     pub cloned: u64,
+    /// The entries that are symlinks, which take no room (PREP-FR-03).
+    pub linked: u64,
 }
 
 impl ViewFootprint {
@@ -643,6 +714,7 @@ impl ViewFootprint {
         let mut footprint = Self::default();
         for (placement, size_bytes) in entries {
             if placement == EntryPlacement::Symlink {
+                footprint.linked += 1;
                 continue;
             }
             footprint.frames += 1;

@@ -3343,6 +3343,12 @@ export type AppliedStretch = {
 	highlights: number | null,
 };
 
+/**  The application the View opens in, as the sheet names it (PREP-FR-08). */
+export type ApplyApplication = {
+	name: string,
+	kind: ProfileKind,
+};
+
 /**
  *  One reason Apply can't run now. The sheet lists every one; Apply refuses
  *  while any holds and changes nothing. A `detail` is an English diagnostic
@@ -3420,6 +3426,12 @@ export type ApplyBlocker =
  */
 { blocker: "correction_undeliverable"; sessionId: string; path: NativePathWire; field: string; refusal: PatchRefusal } | 
 /**
+ *  The Project's application is recorded as not supporting a capability
+ *  the chosen mode or corrections route needs (PREP-AC-07). One the
+ *  route doesn't need is only named in [`ApplyPreview::unsupported`].
+ */
+{ blocker: "unsupported_capability"; capability: Capability } | 
+/**
  *  An entry in `View/` or `View (previous)/`, or that folder itself,
  *  can't be read, or the folder is a link: the sheet can't account for
  *  it, so Apply refuses before it starts (VSEL-FR-20, STO-FR-05/16).
@@ -3483,6 +3495,31 @@ export type ApplyPreview_Deserialize = {
 	 */
 	layout?: LayoutFolder[],
 	mode: ViewMode,
+	/**  The application the View opens in; `None` until one is chosen. */
+	application?: ApplyApplication | null,
+	/**  Captures the Project holds but leaves out of the View (PREP-FR-08). */
+	excludedCount: number,
+	/**  The calibration each group and night takes, in path order. */
+	calibration?: CalibrationPlaced_Deserialize[],
+	/**  What Apply places: one operation per entry. */
+	operationCount: number,
+	/**
+	 *  The entries the chosen mode can't place as links, with their paths;
+	 *  their sum is [`Self::footprint`] in Symlinks mode.
+	 */
+	modeIncompatible?: ModeIncompatible[],
+	/**
+	 *  What the View would take in the other mode, for the sheet to offer
+	 *  it with its footprint. Read-only: nothing here switches the mode.
+	 *  `free_bytes` is the room in both modes, one volume.
+	 */
+	otherModeFootprint: ViewFootprint,
+	/**
+	 *  Capabilities the application is recorded as not supporting. Each the
+	 *  chosen mode or route needs is also a blocker; the rest are warnings
+	 *  (PREP-AC-07).
+	 */
+	unsupported?: Capability[],
 	/**  The new View as a folder tree, in path order. */
 	entries: ViewPlanEntry[],
 	/**
@@ -3559,6 +3596,31 @@ export type ApplyPreview_Serialize = {
 	 */
 	layout?: LayoutFolder[],
 	mode: ViewMode,
+	/**  The application the View opens in; `None` until one is chosen. */
+	application?: ApplyApplication | null,
+	/**  Captures the Project holds but leaves out of the View (PREP-FR-08). */
+	excludedCount: number,
+	/**  The calibration each group and night takes, in path order. */
+	calibration?: CalibrationPlaced_Serialize[],
+	/**  What Apply places: one operation per entry. */
+	operationCount: number,
+	/**
+	 *  The entries the chosen mode can't place as links, with their paths;
+	 *  their sum is [`Self::footprint`] in Symlinks mode.
+	 */
+	modeIncompatible?: ModeIncompatible[],
+	/**
+	 *  What the View would take in the other mode, for the sheet to offer
+	 *  it with its footprint. Read-only: nothing here switches the mode.
+	 *  `free_bytes` is the room in both modes, one volume.
+	 */
+	otherModeFootprint: ViewFootprint,
+	/**
+	 *  Capabilities the application is recorded as not supporting. Each the
+	 *  chosen mode or route needs is also a blocker; the rest are warnings
+	 *  (PREP-AC-07).
+	 */
+	unsupported?: Capability[],
 	/**  The new View as a folder tree, in path order. */
 	entries: ViewPlanEntry[],
 	/**
@@ -3621,6 +3683,12 @@ export type ApplyProgress = {
 	/**  When the Apply reserved the Project (RFC 3339, UTC). */
 	startedAt: string,
 	waiting: ApplyWait | null,
+	/**
+	 *  Entries placed in `View (building)/` so far, of `total` (PREP-FR-09).
+	 *  Read from the process that runs the Apply: 0 of 0 when none does.
+	 */
+	placed: number,
+	total: number,
 };
 
 /**
@@ -4740,6 +4808,36 @@ export type CalibrationNeed =
 { need: "unsettled"; kind: InputKind } | 
 /**  The pin stays, but its file changed or went missing. */
 { need: "pin_drift"; kind: InputKind; health: PinHealth };
+
+/**
+ *  The calibration one group and night takes in the new View (PREP-FR-08):
+ *  how many entries of one kind, and whether they are masters.
+ */
+export type CalibrationPlaced = CalibrationPlaced_Serialize | CalibrationPlaced_Deserialize;
+
+/**
+ *  The calibration one group and night takes in the new View (PREP-FR-08):
+ *  how many entries of one kind, and whether they are masters.
+ */
+export type CalibrationPlaced_Deserialize = {
+	groupId: string | null,
+	night?: string | null,
+	kind: InputKind,
+	entries: number,
+	master: boolean,
+};
+
+/**
+ *  The calibration one group and night takes in the new View (PREP-FR-08):
+ *  how many entries of one kind, and whether they are masters.
+ */
+export type CalibrationPlaced_Serialize = {
+	groupId: string | null,
+	night: string | null,
+	kind: InputKind,
+	entries: number,
+	master: boolean,
+};
 
 /**  One raw calibration session's process. */
 export type CalibrationProcess = {
@@ -8897,6 +8995,15 @@ export type MetricValue = {
 	state: MetricState,
 	reason: string | null,
 	source: ValueSource,
+};
+
+/**
+ *  An entry the chosen mode can't place as a link, with its size
+ *  (PREP-FR-08): in Symlinks mode, the patched copies.
+ */
+export type ModeIncompatible = {
+	path: NativePathWire,
+	sizeBytes: number,
 };
 
 /**
@@ -14496,6 +14603,8 @@ export type ViewFootprint = {
 	bytes: number,
 	/**  How many of `frames` are copy-on-write clones. */
 	cloned: number,
+	/**  The entries that are symlinks, which take no room (PREP-FR-03). */
+	linked: number,
 };
 
 /**

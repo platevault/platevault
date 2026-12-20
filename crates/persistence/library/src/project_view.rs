@@ -577,6 +577,9 @@ impl Catalog {
             phase: from_text(&row.try_get::<String, _>("phase")?)?,
             started_at: row.try_get("reserved_at")?,
             waiting,
+            // Counted by the process that runs the Apply; nothing is stored.
+            placed: 0,
+            total: 0,
         }))
     }
 

@@ -96,7 +96,12 @@ async fn the_first_apply_builds_the_night_layout_from_symlinks_to_the_originals(
     let preview = world.preview().await;
     assert!(preview.blockers.is_empty(), "{:#?}", preview.blockers);
     assert_eq!(preview.applied_generation, None);
-    assert_eq!(preview.footprint, ViewFootprint::default(), "Linked · 0 B");
+    let linked = u64::try_from(preview.entries.len()).unwrap();
+    assert_eq!(
+        preview.footprint,
+        ViewFootprint { linked, ..ViewFootprint::default() },
+        "Linked · 0 B"
+    );
 
     let report = world.library.apply(&World::request(&preview), &Unattended).await.unwrap();
     assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
@@ -566,7 +571,13 @@ async fn the_sheet_carries_the_installed_views_footprint_and_the_free_bytes() {
         assert!(next.free_bytes.is_some_and(|bytes| bytes > 0), "{mode:?}");
         match mode {
             ViewMode::Copies => assert!(next.installed_footprint.bytes > 0),
-            ViewMode::Symlinks => assert_eq!(next.installed_footprint, ViewFootprint::default()),
+            ViewMode::Symlinks => assert_eq!(
+                next.installed_footprint,
+                ViewFootprint {
+                    linked: u64::try_from(first.entries.len()).unwrap(),
+                    ..Default::default()
+                }
+            ),
         }
     }
 }
@@ -2553,7 +2564,12 @@ async fn a_symlinks_view_holds_patched_copies_of_its_corrected_frames() {
         .sum();
     assert_eq!(
         preview.footprint,
-        ViewFootprint { frames: 2, bytes: corrected_bytes, cloned: 0 },
+        ViewFootprint {
+            frames: 2,
+            bytes: corrected_bytes,
+            cloned: 0,
+            linked: u64::try_from(preview.entries.len() - 2).unwrap()
+        },
         "the footprint counts the patched copies, never as clones"
     );
 
@@ -3037,4 +3053,52 @@ async fn switching_a_session_from_its_master_flat_to_raw_flats_places_the_raw_fl
     placed_nodes.sort_unstable();
     source_nodes.sort_unstable();
     assert_eq!(placed_nodes, source_nodes, "both raw flats, each from its source: {tree:#?}");
+}
+
+/// PREP-FR-03, PREP-FR-08: a Symlinks View with patched copies reports the
+/// linked count beside the copies, the entries that can't be links with
+/// their paths, the operation count, and the footprint of the other mode.
+#[tokio::test]
+async fn the_sheet_reports_the_review_facts_and_the_linked_count() {
+    let world = corrected(ViewMode::Symlinks).await;
+    let preview = world.preview().await;
+    let total = u64::try_from(preview.entries.len()).unwrap();
+    assert_eq!(preview.operation_count, total);
+    assert_eq!(preview.footprint.frames, 2);
+    assert_eq!(preview.footprint.linked, total - 2);
+    assert_eq!(preview.mode_incompatible.len(), 2, "{:#?}", preview.mode_incompatible);
+    assert_eq!(
+        preview.mode_incompatible.iter().map(|entry| entry.size_bytes).sum::<u64>(),
+        preview.footprint.bytes
+    );
+    assert_eq!(preview.other_mode_footprint.frames, total, "Copies makes every entry a file");
+    assert_eq!(preview.other_mode_footprint.linked, 0);
+    assert_eq!(preview.excluded_count, 0);
+    assert!(preview.unsupported.is_empty() && preview.blockers.is_empty(), "{preview:#?}");
+    assert!(preview.calibration.iter().all(|set| set.entries > 0), "{:#?}", preview.calibration);
+    assert_ne!(preview.calibration.len(), 0);
+}
+
+/// PREP-FR-09: Apply reports the entries placed of the entries to place;
+/// started, it reads 0 of the operation count, and it ends at all of them.
+#[tokio::test]
+async fn a_started_apply_reports_placed_of_total_items() {
+    let world = world(ViewMode::Symlinks).await;
+    let preview = world.preview().await;
+    let status =
+        world.library.start_apply(&World::request(&preview), Arc::new(Unattended)).await.unwrap();
+    let ApplyStatus::Running { progress, .. } = &status else { panic!("{status:#?}") };
+    assert_eq!(progress.total, preview.operation_count);
+    let operation = progress.operation_id;
+    let settled = loop {
+        match world.library.apply_status(operation).await.unwrap() {
+            ApplyStatus::Settled { report } => break report,
+            ApplyStatus::Running { progress, .. } => {
+                assert!(progress.placed <= progress.total, "{progress:#?}");
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            other @ ApplyStatus::Stopped { .. } => panic!("{other:#?}"),
+        }
+    };
+    assert_eq!(settled.outcome, Some(ApplyOutcome::Applied), "{settled:#?}");
 }
