@@ -119,6 +119,7 @@ function frame(a: Asset_Serialize, fwhm: number | null): ReviewFrame_Serialize {
           ? []
           : [{ metric: "fwhm_median", label: "FWHM", value: fwhm, units: "px", state: "measured", reason: null, source: { kind: "built_in", method: "psf", version: 1 } }],
       imported: [],
+      earlier: [],
     },
   }
 }

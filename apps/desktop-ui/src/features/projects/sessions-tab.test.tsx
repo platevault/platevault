@@ -5,9 +5,9 @@
  */
 import { cleanup, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
-import type { GoalProgress, ProjectSessionMember, SubjectProgress } from "@/api/ipc"
+import type { GoalProgress, ProjectSessionMember, ProjectSuggestion, SubjectProgress } from "@/api/ipc"
 import { m } from "@/lib/i18n"
-import { progressLines, siteText } from "./sessions-tab"
+import { admissionText, progressLines, siteText } from "./sessions-tab"
 
 afterEach(cleanup)
 
@@ -81,5 +81,22 @@ describe("held session capture site (PRJ-AC-04, PRJ-FR-06)", () => {
     expect(read({ state: "unknown" })).toBe("Unknown")
     expect(read({ state: "conflicting" })).toBe(m.project_site_conflicting())
     expect(read({ state: "unmatched" })).toBe(m.project_site_unmatched())
+  })
+})
+
+describe("suggestion admission text (PRJ-FR-09, PRJ-AC-39)", () => {
+  const suggestion = (blockers: ProjectSuggestion["blockers"]) => ({ sessionId: "s", subjectId: "u", targetId: "t", rigId: "r", basis: { groupingRevision: 1, calibrationGeneration: 1 }, blockers }) as ProjectSuggestion
+  const unsettled = (kind: "flat" | "dark" | "bias") => suggestion([{ blocker: "calibration_unsettled", kinds: [kind] }] as ProjectSuggestion["blockers"])
+
+  it.each([
+    ["flat", "Choose its flats first"],
+    ["dark", "Choose its darks first"],
+    ["bias", "Choose its bias first"],
+  ] as const)("reads %s as its own choose-first line", (kind, text) => {
+    expect(admissionText(m, unsettled(kind))).toBe(text)
+  })
+
+  it("reads Ready once nothing blocks the session", () => {
+    expect(admissionText(m, suggestion([]))).toBe(m.status_ready())
   })
 })

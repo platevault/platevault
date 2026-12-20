@@ -13,6 +13,8 @@ pub mod data_dir;
 pub mod frame_watcher;
 pub mod library_notifier;
 pub mod library_shell;
+#[cfg(target_os = "macos")]
+mod macos_quit;
 #[cfg(feature = "dev-tools")]
 pub mod mcp_bridge_endpoint;
 pub mod native_shell_surfaces;

@@ -77,7 +77,7 @@ export const WORKFLOW: WorkflowSettingsRecord_Serialize = {
   settings: {
     framing: { minOverlapPercent: 80, panelOverlapPercent: [5, 40], maxCentreOffsetArcmin: 5, maxRotationDeg: 2 },
     flats: { fineWithinDeg: 1, offeredWithinDeg: 5, windowNights: 1 },
-    darkBias: { windowDays: 90 },
+    darkBias: { windowDays: 90, temperatureToleranceC: null, driftWarningC: null },
     keywords: { group: "GROUP", panel: "PANEL" },
     viewMode: "symlinks",
     calibration: { keepRawFrames: false, oldMasterAfterDays: 180 },

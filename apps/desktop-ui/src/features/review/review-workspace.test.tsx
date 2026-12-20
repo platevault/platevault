@@ -1585,6 +1585,17 @@ describe("Review measurement (PIX-FR-01, J22 S1-S4)", () => {
     expect(notes[0]).toHaveAccessibleDescription(new RegExp(`${m.review_note_method()}: ${m.review_note_method_value({ method: "psf", version: 1 })}`))
   })
 
+  it("lists measurements of earlier bytes in the note as history, apart from the current record (PIX-FR-06)", async () => {
+    await renderReview({
+      prepare: (h) => {
+        h.frames[0] = { ...h.frames[0]!, state: { ...h.frames[0]!.state, earlier: [{ measurementId: "old", measuredAt: "2026-10-01T08:10:00Z", sha256: "abcdef0123456789" }] } }
+      },
+    })
+    const note = screen.getAllByRole("button", { name: m.tips_note_named({ number: 1, label: m.review_col_measurement() }) })[0]!
+    expect(note).toHaveAccessibleDescription(new RegExp(`${m.review_note_earlier()}: .*abcdef012345`))
+    expect(note).toHaveAccessibleDescription(new RegExp(`${m.review_note_measured()}: `))
+  })
+
   it("puts a note beside each measured value naming its source, method, basis and time (J22 S2)", async () => {
     await renderReview()
     const notes = screen.getAllByRole("button", { name: m.tips_note_named({ number: 1, label: m.measure_metric_fwhm() }) })

@@ -168,9 +168,9 @@ pub struct DetectedMasterView {
 }
 
 /// One raw frame Stack handed over, with the bytes it had then. Process
-/// evidence only, never the master's provenance (D-W93). This process never
-/// moves a raw frame: confirmed retirement is astro-plan-1dhpb's follow-up
-/// ("1dhpb P2: confirmed raw retirement").
+/// evidence only, never the master's provenance (D-W93). Only a confirmed
+/// Trash raws moves one (astro_plan-pq6ad), after re-verifying it against
+/// these bytes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FrozenRaw {
@@ -182,8 +182,9 @@ pub struct FrozenRaw {
     pub sha256: String,
 }
 
-/// What the Raws step did with the raw frames. Both leave every raw frame
-/// in place.
+/// What the Raws step did with the raw frames. `Kept` and `PendingReview`
+/// leave every raw frame in place; `Trashed` and `Partial` follow a
+/// confirmed Trash raws.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -193,6 +194,62 @@ pub enum RawsOutcome {
     /// Left in place, pending the user's review: the detection evidence
     /// (stack count, kind, criteria) is shown, and nothing moves them.
     PendingReview,
+    /// Every raw frame Stack handed over went to the OS Trash, after the
+    /// user confirmed (CAL-FR-27; astro_plan-pq6ad).
+    Trashed,
+    /// A confirmed Trash moved some raw frames and left the rest in place or
+    /// unproven; a later Trash raws retries the rest.
+    Partial,
+}
+
+/// How far one raw frame's move to the OS Trash got, journaled per frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RawMoveState {
+    /// Saved before the move starts. Found on a read, the process ended
+    /// before the outcome was recorded, so where the frame is is unproven.
+    Intent,
+    /// The OS Trash took it.
+    Moved,
+    /// Left in place: a check failed or the OS refused.
+    Stayed,
+    /// The move ran and the result is unproven (see `reason`).
+    Uncertain,
+}
+
+/// One raw frame's journaled move to the OS Trash. Storage only.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawMove {
+    pub asset_id: Uuid,
+    pub state: RawMoveState,
+    #[serde(default)]
+    pub reason: Option<crate::ItemReason>,
+}
+
+/// A raw frame a confirmed Trash did not move, and why.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct RawsTrashRemaining {
+    pub asset_id: Uuid,
+    pub path: NativePath,
+    pub reason: crate::ItemReason,
+}
+
+/// How a confirmed Trash of a process's raw frames ended.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct RawsTrashReport {
+    pub process_id: Uuid,
+    /// The process's revision after the Trash.
+    pub revision: Revision,
+    /// `Trashed` when none remains, else `Partial`.
+    pub outcome: RawsOutcome,
+    /// Frames the OS Trash holds now, over every attempt.
+    pub moved: u32,
+    pub remaining: Vec<RawsTrashRemaining>,
 }
 
 /// Why a process's raw frames cannot go to the OS Trash as they stand
@@ -340,6 +397,10 @@ pub struct CalibrationProcess {
     /// claim it journals, never from the names it finds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_copy: Option<ImportCopy>,
+    /// Each raw frame's move to the OS Trash, saved before the move starts
+    /// (astro_plan-pq6ad). Empty until a confirmed Trash raws.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raws_journal: Vec<RawMove>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -464,6 +525,7 @@ impl CalibrationProcess {
             import_installed: None,
             import_linking: false,
             import_copy: None,
+            raws_journal: Vec::new(),
             created_at: now.to_owned(),
             updated_at: now.to_owned(),
         }

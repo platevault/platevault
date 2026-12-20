@@ -328,6 +328,7 @@ macro_rules! library_commands {
             crate::commands::calibration_process::calibration_cancel_stack,
             crate::commands::calibration_process::calibration_retry,
             crate::commands::calibration_process::calibration_raws_retirement,
+            crate::commands::calibration_process::calibration_trash_raws,
             // frame-type suggestion (053)
             crate::commands::frame_type_suggestion::suggest_frame_type,
             crate::commands::frame_type_suggestion::apply_frame_type_suggestion,

@@ -1,7 +1,7 @@
 import { expect, type Page, test } from "@playwright/test"
 
 // J42 keyboard driver (docs/journeys/J42-keyboard-first-v5, G3): sends only key events after launch and records every pointer event, so SC1 ("0 pointer events") is asserted, not assumed.
-// Covers the steps the shipped app can run against a mocked host: S1, S2, S3 and S8's switch. The Project and Locations steps (S4-S7, S9-S14) need the P1/P6 fixtures and stay with the journey validator.
+// Covers the steps the shipped app can run against a mocked host: S1, S2, S3, S6 and S8's switch. The Project and Locations steps (S4, S5, S7, S9-S14) need the P1/P6 fixtures and stay with the journey validator.
 
 async function launch(page: Page, singleKey = true) {
   await page.addInitScript((single) => {
@@ -18,6 +18,7 @@ async function launch(page: Page, singleKey = true) {
       unregisterCallback() {},
       convertFileSrc: (x: string) => x,
       invoke: async (command: string) => {
+        ;((w.__invoked ??= []) as string[]).push(command)
         if (command === "plugin:event|listen") return 1
         if (command === "library_list_locations") return []
         if (command === "library_list_operations") return []
@@ -128,6 +129,32 @@ test.describe("J42 keyboard-first", () => {
     await page.keyboard.press("Enter")
     await expect(search).toHaveValue("")
     await expect(search).toBeFocused()
+    expect(await pointerEvents(page)).toEqual([])
+  })
+
+  test("S6: Enter on the toolbar's Import opens the sheet, Esc closes it and returns focus to the button", async ({ page }) => {
+    await launch(page)
+    await page.keyboard.press("g")
+    await page.keyboard.press("s")
+    await expect(page).toHaveURL(/\/sessions(\?|$)/)
+    const importButton = page.getByRole("button", { name: /^Import/ }).first()
+    let reached = false
+    for (let i = 0; i < 40 && !reached; i++) {
+      await page.keyboard.press("Tab")
+      reached = await importButton.evaluate((el) => el === document.activeElement)
+    }
+    expect(reached, "Tab reaches Import").toBe(true)
+    await page.keyboard.press("Enter")
+    await expect(page).toHaveURL(/sheet=import/)
+    const sheet = page.getByRole("dialog")
+    await expect(sheet).toBeVisible()
+    expect(await sheet.evaluate((el) => el.contains(document.activeElement))).toBe(true)
+    await page.keyboard.press("Escape")
+    await expect(sheet).toBeHidden()
+    await expect(page).toHaveURL(/\/sessions(\?|$)/)
+    await expect(importButton).toBeFocused()
+    // Negative: opening and closing the sheet starts no import.
+    expect(await page.evaluate(() => ((window as unknown as { __invoked: string[] }).__invoked ?? []).filter((c) => /^library_(start_|apply|import|ingest|run)/.test(c)))).toEqual([])
     expect(await pointerEvents(page)).toEqual([])
   })
 

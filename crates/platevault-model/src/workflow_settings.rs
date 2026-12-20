@@ -175,16 +175,46 @@ impl FlatRules {
 }
 
 /// The dark and bias age window in days from capture time (CAL-FR-21).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct DarkBiasRules {
     pub window_days: u32,
+    /// How far a dark's or bias's SET-TEMPERATURE may be from the lights',
+    /// in °C. Unset, the default, is an exact match: the decision record sets
+    /// no tolerance and D13 forbids guessing one, so a value is the owner's
+    /// to choose (CAL-FR-21).
+    #[serde(default)]
+    pub temperature_tolerance_c: Option<f64>,
+    /// A measured-temperature difference (CCD-TEMP) over this many °C makes
+    /// the match a suggestion with a caution. Unset, the default, never
+    /// cautions on drift (CAL-FR-24).
+    #[serde(default)]
+    pub drift_warning_c: Option<f64>,
 }
 
 impl Default for DarkBiasRules {
     fn default() -> Self {
-        Self { window_days: 365 }
+        Self { window_days: 365, temperature_tolerance_c: None, drift_warning_c: None }
+    }
+}
+
+impl DarkBiasRules {
+    /// # Errors
+    /// `InvalidInput` for a temperature setting that is negative or not finite.
+    pub fn validate(&self) -> Result<(), LibraryError> {
+        for (field, value) in [
+            ("temperatureToleranceC", self.temperature_tolerance_c),
+            ("driftWarningC", self.drift_warning_c),
+        ] {
+            if let Some(value) = value.filter(|value| !value.is_finite() || *value < 0.0) {
+                return Err(LibraryError::invalid_field(
+                    field,
+                    format!("{field} {value} must be 0 or more degrees"),
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -427,6 +457,7 @@ impl WorkflowSettings {
     pub fn validate(&self) -> Result<(), LibraryError> {
         self.framing.validate().map_err(|error| error.within_field("framing"))?;
         self.flats.validate().map_err(|error| error.within_field("flats"))?;
+        self.dark_bias.validate().map_err(|error| error.within_field("darkBias"))?;
         self.keywords.check_recorded().map_err(|error| error.within_field("keywords"))?;
         self.calibration.validate().map_err(|error| error.within_field("calibration"))?;
         self.storage.validate().map_err(|error| error.within_field("storage"))

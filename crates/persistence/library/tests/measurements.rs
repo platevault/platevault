@@ -917,6 +917,11 @@ async fn earlier_records_stay_history_per_content_digest_and_read_valid_when_byt
     assert_eq!(records[0].record.as_ref(), Some(&second));
     assert_eq!(records[0].validity, RecordValidity::Valid);
     assert_eq!(
+        records[0].earlier,
+        vec![first.clone()],
+        "the first bytes' record is listed as earlier"
+    );
+    assert_eq!(
         ix.catalog.measurement(first.id).await.unwrap(),
         first,
         "the earlier record stays as history for the earlier digest"
@@ -934,6 +939,7 @@ async fn earlier_records_stay_history_per_content_digest_and_read_valid_when_byt
     let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
     assert_eq!(records[0].record.as_ref(), Some(&first), "the restored bytes read their record");
     assert_eq!(records[0].validity, RecordValidity::Valid);
+    assert_eq!(records[0].earlier, vec![second.clone()], "the other bytes' record is history");
     assert_eq!(ix.catalog.measurement(second.id).await.unwrap(), second);
 
     // Measuring the same bytes again replaces their record.

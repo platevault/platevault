@@ -3,8 +3,8 @@
 
 //! Calibration process IPC (J36 P-CAL3; PRJ-FR-17 §3): each raw set's Stack
 //! → Detect → Import → Register → Raws, its Retry and Cancel, and Home's
-//! Open work. No command moves a raw frame: they stay in place, pending
-//! review. Replies are [`CalibrationProcessView`], without the stored
+//! Open work. Only `calibration_trash_raws` moves a raw frame, after the
+//! user's confirmation; otherwise they stay in place, pending review. Replies are [`CalibrationProcessView`], without the stored
 //! journal (staging path, digests, identities, frozen raws). Registered only by the isolated rebuilt shell
 //! ([`crate::library_shell`]) under its `calibration` block. The shell's
 //! [`watch`] task resumes processes on start and watches stacking output.
@@ -14,12 +14,16 @@ use std::time::Duration;
 
 use platevault_core::calibration_process::ProcessHost;
 use platevault_core::library::Library;
-use platevault_core::{CalibrationProcessView, NativePath, OpenCalibrationProcess, RawsRetirement};
+use platevault_core::{
+    CalibrationProcessView, NativePath, OpenCalibrationProcess, RawsRetirement, RawsTrashReport,
+    Revision,
+};
 use tauri::State;
 use uuid::Uuid;
 
 use super::library::{fail, Reply};
 use super::profiles::ProcessLauncher;
+use super::project_wrap_up::WrapUpTrash;
 
 /// How often a running watch looks at its output folder.
 const WATCH_INTERVAL: Duration = Duration::from_secs(15);
@@ -139,6 +143,29 @@ pub async fn calibration_raws_retirement(
     process_id: Uuid,
 ) -> Reply<RawsRetirement> {
     library.calibration_raws_retirement(process_id).await.map_err(fail(Some(process_id)))
+}
+
+/// Move the process's raw frames to the OS Trash after the user confirmed
+/// what `calibration_raws_retirement` reported at `revision`. Each frame is
+/// re-verified before its move; frames that did not move stay and the
+/// outcome is `partial`.
+///
+/// # Errors
+/// `Conflict` for a stale `revision`; `InvalidInput` for a blocker no
+/// confirmation clears, a missing confirmation or kept raws.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_trash_raws(
+    library: State<'_, Arc<Library>>,
+    trash: State<'_, WrapUpTrash>,
+    process_id: Uuid,
+    revision: Revision,
+    confirm: bool,
+) -> Reply<RawsTrashReport> {
+    library
+        .calibration_trash_raws(process_id, revision, confirm, trash.get())
+        .await
+        .map_err(fail(Some(process_id)))
 }
 
 /// Retry the failed step; the raws are never handed over again.
