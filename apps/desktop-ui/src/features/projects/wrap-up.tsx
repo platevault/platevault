@@ -43,6 +43,7 @@ import {
   type NativePathWire,
   type ItemReason,
   type CleanUpReport,
+  CLEAN_UP_PROGRESS_EVENT,
   data,
   failureOf,
   type KeptViewLink,
@@ -53,6 +54,7 @@ import {
   type WrapUpStatus,
   type WrapUpStep,
 } from "@/api/ipc"
+import { useLibraryEvent } from "@/api/events"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
@@ -363,6 +365,11 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
   // count only against the check they were made on.
   const [ticked, setTicked] = useState<Ticks | null>(null)
   const [report, setReport] = useState<CleanUpReport | null>(null)
+  // Rows handled so far while Clean up runs (STO-FR-05); null when it is not running.
+  const [running, setRunning] = useState<{ done: number; total: number } | null>(null)
+  useLibraryEvent(CLEAN_UP_PROGRESS_EVENT, (event) => {
+    if (event.projectId === header.id) setRunning({ done: event.done, total: event.total })
+  })
   // Each opening, a remount or a return to the Project included, is its own review session (`clean-up-session.ts`).
   const [opening, setOpening] = useState<number | null>(null)
   const [wasEnabled, setWasEnabled] = useState(false)
@@ -395,6 +402,7 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
         kind: chosen.length > 0 ? "destructive" : undefined,
         run: async () => {
           const result = await projectWrite(client, () => library.projectCleanUp({ projectId: header.id, desiredRevision: review.desiredRevision, generation: review.generation, digest: review.digest, selected: chosen.map((e) => e.path) }))
+          setRunning(null)
           if (result.ok) setReport(result.data)
           return result
         },
@@ -416,6 +424,7 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
   const fields = (
     <>
       {referenced > 0 ? <Notice tone="info" title={m.wrapup_cleanup_referenced_notice({ count: referenced })} /> : null}
+      {running ? <p role="status">{m.wrapup_cleanup_progress({ done: formatCount(running.done), total: formatCount(running.total) })}</p> : null}
       <Reviewed read={{ data: review, error: read.error, fetchStatus: read.fetchStatus, refetch: read.refetch }}>
         {(data) => (
           <>

@@ -1251,6 +1251,7 @@
   "wrapup_files_to_trash": "Files to Trash: {count}",
   "wrapup_files_to_archive": "Files to archive: {count}",
   "wrapup_entries_to_clean": "Entries to clean up: {count}",
+  "wrapup_cleanup_progress": "Cleaning up: {done} of {total}",
   "wrapup_action": "Wrap up",
   "wrapup_reopen": "Reopen",
   "wrapup_reopen_off": "Reopening this Project is off for now.",

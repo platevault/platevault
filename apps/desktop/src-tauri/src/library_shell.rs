@@ -88,7 +88,7 @@ use tauri::{Manager, RunEvent};
 use crate::commands::library as ipc;
 use crate::commands::library_dialogs::DataDirectory;
 use crate::commands::project_apply::ApplyEvents;
-use crate::commands::project_wrap_up::{CloseRuns, WrapUpTrash};
+use crate::commands::project_wrap_up::{CleanUpEvents, CloseRuns, WrapUpTrash};
 use crate::commands::settings_activity::ActivityEvents;
 
 /// Catalog and settings-store directory override, used verbatim. An `e2e`
@@ -502,6 +502,11 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<platevault_core::ImportHashProgress>()
         .constant("NEW_CAPTURES_EVENT", NEW_CAPTURES_EVENT)
         .typ::<contracts_core::captures::NewCaptures>()
+        .constant(
+            "CLEAN_UP_PROGRESS_EVENT",
+            crate::commands::project_wrap_up::CLEAN_UP_PROGRESS_EVENT,
+        )
+        .typ::<crate::commands::project_wrap_up::CleanUpProgress>()
         .constant("APPLY_WAITING_EVENT", crate::commands::project_apply::APPLY_WAITING_EVENT)
         .typ::<crate::commands::project_apply::ApplyWaiting>()
         .constant(
@@ -647,6 +652,7 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     app.manage(devices);
     // Apply's waiting event and Close's Stop (069 PREP-FR-18, 071 STO-FR-08).
     app.manage(ApplyEvents::emitting(app.handle().clone()));
+    app.manage(CleanUpEvents::emitting(app.handle().clone()));
     app.manage(CloseRuns::default());
     app.manage(activity_events);
     // The menu bar and tray; Quit asks first while work runs (D-W157).

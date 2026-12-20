@@ -2974,6 +2974,8 @@ export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 
 export const BOOT_READY_EVENT = "library_boot_ready" as const;
 
+export const CLEAN_UP_PROGRESS_EVENT = "project_clean_up_progress" as const;
+
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
 
 export const IMPORT_HASHING_EVENT = "import_hashing" as const;
@@ -5236,6 +5238,17 @@ export type CleanUpOutcome =
  *  known and claims no current place.
  */
 { outcome: "uncertain"; reason: ItemReason };
+
+/**
+ *  The `project_clean_up_progress` event (STO-FR-05): `done` of the `total`
+ *  confirmed rows of `projectId` are handled, kept rows included. The first
+ *  event has `done` 0; the last has `done` equal to `total`.
+ */
+export type CleanUpProgress = {
+	projectId: string,
+	done: number,
+	total: number,
+};
 
 /**
  *  Another open Project that still references an entry's original: it

@@ -24,6 +24,8 @@ import {
   ACTIVITY_CHANGED_EVENT,
   APPLY_WAITING_EVENT,
   type ApplyWaiting,
+  CLEAN_UP_PROGRESS_EVENT,
+  type CleanUpProgress,
   IMPORT_DEVICES_EVENT,
   IMPORT_HASHING_EVENT,
   type ImportHashProgress,
@@ -59,6 +61,8 @@ export interface LibraryEventPayloads {
   [MEASUREMENT_PROGRESS_EVENT]: MeasurementProgress_Serialize
   [NEW_CAPTURES_EVENT]: NewCaptures
   [APPLY_WAITING_EVENT]: ApplyWaiting
+  /** Clean up has handled `done` of its `total` confirmed rows. */
+  [CLEAN_UP_PROGRESS_EVENT]: CleanUpProgress
   [NATIVE_QUIT_CONFIRM_EVENT]: NativeQuitRequest
   /** The whole removable-device list after each change, as `import_devices_list` returns it. */
   [IMPORT_DEVICES_EVENT]: RemovableDevice[]

@@ -11,7 +11,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
-import type { CleanUpEntry, CleanUpReview, NativePathWire, ProjectInputs_Serialize, ProjectSummary, WrapUpStatus } from "@/api/ipc"
+import { CLEAN_UP_PROGRESS_EVENT, type CleanUpEntry, type CleanUpReport, type CleanUpReview, type NativePathWire, type ProjectInputs_Serialize, type ProjectSummary, type WrapUpStatus } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { m } from "@/lib/i18n"
@@ -83,9 +83,13 @@ type Answer = (args: Record<string, unknown>) => unknown
 
 function host(answers: Record<string, Answer>) {
   const calls: { command: string; args: Record<string, unknown> }[] = []
+  const listeners = new Map<number, string>()
   mockIPC((command, args) => {
     const fields = (args ?? {}) as Record<string, unknown>
-    if (command === "plugin:event|listen") return fields.handler
+    if (command === "plugin:event|listen") {
+      listeners.set(fields.handler as number, fields.event as string)
+      return fields.handler
+    }
     if (command === "plugin:event|unlisten") return null
     calls.push({ command, args: fields })
     const answer = answers[command]
@@ -112,7 +116,14 @@ function host(answers: Record<string, Answer>) {
         return null
     }
   })
-  return { sent: (command: string) => calls.filter((c) => c.command === command) }
+  const internals = (window as unknown as { __TAURI_INTERNALS__: { runCallback(id: number, data: unknown): void } }).__TAURI_INTERNALS__
+  return {
+    sent: (command: string) => calls.filter((c) => c.command === command),
+    /** Delivers `payload` to every listener attached to `event`. */
+    emit(event: string, payload: unknown) {
+      for (const [id, name] of [...listeners]) if (name === event) internals.runCallback(id, { event, id, payload })
+    },
+  }
 }
 
 function renderAt(url: string) {
@@ -589,6 +600,30 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     renderAt(URL_)
     await openCleanUp()
     expect(await screen.findByText(m.wrapup_offer_view_none())).toBeInTheDocument()
+  })
+
+  it("shows how many rows Clean up has handled while it runs, and stops once it settles (STO-FR-05)", async () => {
+    const user = userEvent.setup()
+    let settle: (report: CleanUpReport) => void = () => undefined
+    const { emit } = host({
+      project_clean_up_review: () => review([free, link]),
+      project_clean_up: () => new Promise<CleanUpReport>((resolve) => (settle = resolve)),
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_002.fits")
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    const progress = (done: number, total: number, projectId = P) => act(() => emit(CLEAN_UP_PROGRESS_EVENT, { projectId, done, total }))
+    expect(screen.queryByText(/Cleaning up:/)).toBeNull()
+    progress(0, 1)
+    expect(await screen.findByText(m.wrapup_cleanup_progress({ done: "0", total: "1" }))).toBeInTheDocument()
+    // Another Project's Clean up is not this one's.
+    progress(5, 9, SADR)
+    expect(screen.queryByText(m.wrapup_cleanup_progress({ done: "5", total: "9" }))).toBeNull()
+    progress(1, 1)
+    expect(await screen.findByText(m.wrapup_cleanup_progress({ done: "1", total: "1" }))).toBeInTheDocument()
+    settle({ record: { step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" }, viewRemoved: false, results: [{ path: path("View/Ha/Light_002.fits"), outcome: { outcome: "trashed" } }] })
+    await waitFor(() => expect(screen.queryByText(/Cleaning up:/)).toBeNull())
   })
 
   it("shows loading while the review is on its way, and a failed read with Retry", async () => {
