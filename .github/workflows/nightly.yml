@@ -34,7 +34,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: sjors-agentic/ci-workflows/.github/workflows/nightly-since.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/nightly-since.yml@1c11cfe36d666ee59be64eee613edd1a374e4e91 # PIN-PENDING v1.10.0
 
   # Routing is best-effort: heavy.yml takes a `runs-on` input, and this call
   # passes none, so its jobs run on ubuntu-latest. An empty `changed` (the
@@ -53,7 +53,7 @@ jobs:
     name: Supply chain (full)
     permissions:
       contents: read
-    uses: sjors-agentic/ci-workflows/.github/workflows/supply-chain.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/supply-chain.yml@1c11cfe36d666ee59be64eee613edd1a374e4e91 # PIN-PENDING v1.10.0
     with:
       mode: full
       report-only: osv-scanner zizmor
@@ -69,7 +69,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: sjors-agentic/ci-workflows/.github/workflows/codeql.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/codeql.yml@1c11cfe36d666ee59be64eee613edd1a374e4e91 # PIN-PENDING v1.10.0
     with:
       languages: '["actions", "javascript-typescript", "python", "rust"]'
       cache: true
@@ -82,7 +82,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: sjors-agentic/ci-workflows/.github/workflows/sarif-upload.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/sarif-upload.yml@1c11cfe36d666ee59be64eee613edd1a374e4e91 # PIN-PENDING v1.10.0
     with:
       artifact-name: sarif-supply-chain
       category-prefix: supply-chain

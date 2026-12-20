@@ -6,19 +6,17 @@
 Prints one problem per line and exits 1 when there is any; prints nothing and exits 0
 when the file is clean. Rules:
 
-* a job that reads `needs.select-runner-*.outputs.runs-on` lists that selector in
-  `needs:`, has the `|| '"ubuntu-latest"'` default in its `runs-on:`, and has a status function in its
-  job-level `if:`;
-* a job with a runner selector anywhere upstream has a status function (`!cancelled()`
-  or `always()`) in its job-level `if:`, because Actions skips a job without one when
-  an ancestor failed or was skipped;
-* the five routed jobs named in ROUTED read their selector in `runs-on:`;
-* each matrix job named in HEAVY (the Rust test shards) needs one heavy selector per
-  shard and reads its own shard's selector in `runs-on:`, with the hosted default, and
-  no selector job exists beyond the ones in SELECTOR_EVENTS;
-* each selector's `if:` runs it on every event the routing contract names (merge queue
-  included);
-* `integration` and `ui-e2e-gate` never read or need a selector.
+* the `changes` job carries the route step (`sjors-agentic/ci-workflows/actions/route`)
+  with `continue-on-error: true`, the `pull-requests: read` grant, a `routes` output,
+  and a `routes:` input that names every key in ROUTED and HEAVY;
+* no job reads `needs.changes.outputs.routes` unless it needs `changes`, has a status
+  function in its job-level `if:` and gives its `runs-on:` the
+  `|| '"ubuntu-latest"'` default;
+* the five routed jobs named in ROUTED read their key in `runs-on:`, exactly;
+* the matrix job named in HEAVY (the Rust test shards) reads its own shard's key in
+  `runs-on:`, with the hosted default;
+* no selector job (`select-runner*`) exists any more;
+* `integration` and `ui-e2e-gate` keep `if: always()` and never read a route.
 
 The `if:` is read from the job's own `if:` key (via gate-if-eval.job_conditions), not
 from the job text, so a comment that names `!cancelled()` does not count. Comment
@@ -94,52 +92,36 @@ def needs_of(text):
     return re.findall(r"[A-Za-z0-9_-]+", value) if value else []
 
 
-# What each selector's `if:` must evaluate to per event (a non-draft pull request).
-# Routing applies on every event, the merge queue included. The heavy shards do not
-# run on pull requests at all, so their selectors skip there too (see HEAVY).
-SHARD_SELECTORS = ["select-runner-shard-1", "select-runner-shard-2", "select-runner-shard-3"]
-SELECTOR_EVENTS = {
-    "select-runner-light": {"pull_request": True, "push": True, "merge_group": True},
-    **{sel: {"pull_request": False, "push": True, "merge_group": True} for sel in SHARD_SELECTORS},
-}
+def routes_read(expr):
+    """The route keys a runs-on expression reads: literal ['key'] and the shard format."""
+    return re.findall(r"needs\.changes\.outputs\.routes", expr or "")
 
 
-# The jobs that must run on the pool-or-hosted fallback, and the selector each one reads.
+def route_runs_on(key_expr):
+    return "${{ fromJSON(fromJSON(needs.changes.outputs.routes || '{}')[%s] || '\"ubuntu-latest\"') }}" % key_expr
+
+
+# The jobs that must run on the pool-or-hosted fallback, and the route key each one reads.
 # Dropping one of these back to a literal `runs-on:` would switch its routing off.
 ROUTED = {
-    "rust-guards": "select-runner-light",
-    "contracts-drift": "select-runner-light",
-    "frontend-lint": "select-runner-light",
-    "frontend-typecheck": "select-runner-light",
-    "release-scripts": "select-runner-light",
+    "rust-guards": "light",
+    "contracts-drift": "light",
+    "frontend-lint": "light",
+    "frontend-typecheck": "light",
+    "release-scripts": "light",
 }
 
-# Matrix jobs routed to the heavy class, one selector per shard: the job needs every
-# selector, and its runs-on reads the selector of its own shard, with the hosted
-# default. The shards run the core tests on fake volumes, so they need no
-# /dev/disk/by-uuid; the real_volume_* probes stay hosted (platform-tests.yml,
+# Matrix jobs routed to the heavy class, one key per shard: the job reads the key of its
+# own shard, with the hosted default. The shards run the core tests on fake volumes, so
+# they need no /dev/disk/by-uuid; the real_volume_* probes stay hosted (platform-tests.yml,
 # release-candidate.yml). Move a job to HOSTED to pin it back on ubuntu-latest.
-HEAVY = {"rust-tests": SHARD_SELECTORS}
-SHARD_RUNS_ON = (
-    "${{ fromJSON(needs[format('select-runner-shard-{0}', matrix.shard)].outputs.runs-on"
-    " || '\"ubuntu-latest\"') }}"
-)
+HEAVY = {"rust-tests": ("shard-1", "shard-2", "shard-3")}
+SHARD_RUNS_ON = route_runs_on("format('shard-{0}', matrix.shard)")
 
-# Jobs that must stay on a literal hosted runner and need no selector. Empty today.
+# Jobs that must stay on a literal hosted runner and need no route. Empty today.
 HOSTED = []
 
-
-def eval_selector_if(expr, event):
-    py = expr.strip()
-    if py.startswith("${{") and py.endswith("}}"):
-        py = py[3:-2].strip()
-    py = py.replace("!github.event.pull_request.draft", "True")
-    py = re.sub(r"github\.event_name", repr(event), py)
-    py = py.replace("&&", " and ").replace("||", " or ")
-    py = re.sub(r"(?<![=!<>])!(?!=)", " not ", py)
-    if re.search(r"[A-Za-z_][\w.]*", re.sub(r"'[^']*'|\band\b|\bor\b|\bnot\b|\bTrue\b", "", py)):
-        raise ValueError("unsupported expression: %s" % expr)
-    return bool(eval(py, {"__builtins__": {}}, {}))  # noqa: S307 - input is the repo's own workflow
+ROUTE_ACTION = re.compile(r"uses:\s*sjors-agentic/ci-workflows/actions/route@[0-9a-f]{40}\b")
 
 
 def check(path):
@@ -155,46 +137,62 @@ def check(path):
         conds[job] = strip_comment(expr)
     graph = {name: needs_of(text) for name, text in texts.items()}
 
-    def upstream(name, seen=None):
-        seen = set() if seen is None else seen
-        for dep in graph.get(name, []):
-            if dep not in seen:
-                seen.add(dep)
-                upstream(dep, seen)
-        return seen
-
     def guarded(name):
         return bool(STATUS_FN.search(conds.get(name, "")))
 
     bad = []
+    changes = texts.get("changes")
+    if changes is None:
+        bad.append("changes: job not found in the workflow")
+    else:
+        if not ROUTE_ACTION.search(changes):
+            bad.append("changes has no route step pinned to a 40-hex sjors-agentic/ci-workflows/actions/route")
+        step = re.search(r"(?ms)^      - id: route\n(.*?)(?=^      - |\Z)", changes)
+        step_text = step.group(1) if step else ""
+        if not step:
+            bad.append("changes: the route step has no `id: route`")
+        elif not re.search(r"(?m)^        continue-on-error: true\s*$", step_text):
+            bad.append("changes: the route step lacks continue-on-error: true, so a routing failure would fail the required context")
+        spec = re.search(r"(?m)^          routes: (.*)$", step_text)
+        if step and not spec:
+            bad.append("changes: the route step has no routes: input")
+        elif spec:
+            wanted = set(ROUTED.values()).union(*HEAVY.values())
+            for key in sorted(wanted):
+                if '"%s"' % key not in spec.group(1):
+                    bad.append("changes: the routes: input does not name the key %s" % key)
+        if not re.search(r"(?m)^      pull-requests: read\s*$", changes):
+            bad.append("changes lacks pull-requests: read, so a merge group would stay hosted")
+        if not re.search(r"(?m)^      routes: \$\{\{ steps\.route\.outputs\.routes \}\}\s*$", changes):
+            bad.append("changes does not publish the routes output")
     for name, text in texts.items():
-        for sel in sorted(set(re.findall(r"needs\.(select-runner-[\w-]+)\.outputs\.runs-on", text))):
-            if sel not in graph[name]:
-                bad.append("%s reads %s but does not need it" % (name, sel))
+        if name == "changes":
+            continue
+        if routes_read(job_key(text, "runs-on")) or "outputs.routes" in re.sub(r"(?m)^\s*#.*$", "", text):
+            if "changes" not in graph[name]:
+                bad.append("%s reads a route but does not need changes" % name)
             if not guarded(name):
-                bad.append("%s reads %s without !cancelled() in its if:" % (name, sel))
-            default = re.search(r"needs\.%s\.outputs\.runs-on \|\| '\"([^\"]+)\"'" % sel,
-                                job_key(text, "runs-on") or "")
+                bad.append("%s reads a route without !cancelled() in its if:" % name)
+            default = re.search(r"\|\| '\"([^\"]+)\"'\) \}\}\s*$", job_key(text, "runs-on") or "")
             if not default or default.group(1) != HOSTED_DEFAULT:
-                bad.append("%s runs-on has no %s default for %s" % (name, HOSTED_DEFAULT, sel))
-        if name in ("integration", "ui-e2e-gate") and re.search(r"select-runner", text):
-            bad.append("%s needs a selector job" % name)
-        if any(dep.startswith("select-runner-") for dep in upstream(name)) and not guarded(name):
-            bad.append("%s has a runner selector upstream but no !cancelled() in its if:" % name)
-    for job, sel in ROUTED.items():
+                bad.append("%s runs-on has no %s default for its route" % (name, HOSTED_DEFAULT))
+        if name in ("integration", "ui-e2e-gate"):
+            if re.search(r"outputs\.routes|select-runner", text):
+                bad.append("%s reads a route or needs a selector job" % name)
+            if not re.search(r"\balways\(\)", conds.get(name, "")):
+                bad.append("%s has no always() in its if:, so a skipped need would skip the required context" % name)
+    for job, key in ROUTED.items():
         if job not in texts:
             bad.append("%s: routed job not found in the workflow" % job)
-        elif not re.search(r"needs\.%s\.outputs\.runs-on" % sel, job_key(texts[job], "runs-on") or ""):
-            bad.append("%s runs-on does not read %s" % (job, sel))
-    for job, sels in HEAVY.items():
+            continue
+        want = route_runs_on("'%s'" % key)
+        runs_on = (job_key(texts[job], "runs-on") or "").strip()
+        if runs_on != want:
+            bad.append("%s runs-on is '%s', want %s" % (job, runs_on, want))
+    for job in HEAVY:
         if job not in texts:
             bad.append("%s: heavy job not found in the workflow" % job)
             continue
-        for sel in sels:
-            if sel not in graph[job]:
-                bad.append("%s does not need %s" % (job, sel))
-        if not guarded(job):
-            bad.append("%s reads a shard selector without !cancelled() in its if:" % job)
         runs_on = (job_key(texts[job], "runs-on") or "").strip()
         if runs_on != SHARD_RUNS_ON:
             bad.append("%s runs-on is '%s', want %s" % (job, runs_on, SHARD_RUNS_ON))
@@ -205,23 +203,9 @@ def check(path):
         runs_on = (job_key(texts[job], "runs-on") or "").strip()
         if runs_on != HOSTED_DEFAULT:
             bad.append("%s runs-on is '%s', want the literal %s" % (job, runs_on, HOSTED_DEFAULT))
-        if any(dep.startswith("select-runner") for dep in graph[job]):
-            bad.append("%s needs a runner selector but must stay hosted" % job)
     for name in texts:
-        if name.startswith("select-runner") and name not in SELECTOR_EVENTS:
-            bad.append("%s: unexpected selector job (only %s may exist)" % (name, ", ".join(sorted(SELECTOR_EVENTS))))
-    for sel, want in SELECTOR_EVENTS.items():
-        if sel not in texts:
-            continue
-        for event, expect in want.items():
-            expr = conds.get(sel)
-            try:
-                got = True if expr is None else eval_selector_if(expr, event)
-            except (ValueError, SyntaxError) as exc:
-                bad.append("%s: %s" % (sel, exc))
-                break
-            if got != expect:
-                bad.append("%s if: is %s on %s, want %s" % (sel, got, event, expect))
+        if name.startswith("select-runner"):
+            bad.append("%s: unexpected selector job (routing is the route step in changes)" % name)
     return sorted(set(bad))
 
 

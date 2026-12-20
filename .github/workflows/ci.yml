@@ -1,7 +1,7 @@
 # Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 #
-# Shared blocks from sjors-agentic/ci-workflows: the runner selectors and the
-# supply-chain audit. The other jobs stay local: no shared block runs this
+# Shared blocks from sjors-agentic/ci-workflows: the route step (runner choice,
+# one step in `changes`) and the supply-chain audit. The other jobs stay local: no shared block runs this
 # repository's lane planner (`changes`), ratchets, scoped test selection, Tauri
 # system libraries, Xvfb groups or the check-gates.sh aggregates that ruleset
 # 29349839 requires by name. Pool routing is best-effort: a routed job runs on
@@ -147,7 +147,13 @@ jobs:
       contents: read
       # The `queue` step lists this workflow's merge_group runs.
       actions: read
+      # The route step reads the merge queue for a merge group; without this
+      # scope a merge group stays on ubuntu-latest.
+      pull-requests: read
     outputs:
+      # Runner per routed job, from the route step below (decode twice, see
+      # the routed jobs' `runs-on:`).
+      routes: ${{ steps.route.outputs.routes }}
       rust: ${{ steps.decide.outputs.rust }}
       frontend: ${{ steps.decide.outputs.frontend }}
       frontend_full: ${{ steps.decide.outputs.frontend_full }}
@@ -178,6 +184,39 @@ jobs:
       # failed or unreadable evidence reads as false and runs everything.
       queue_covered: ${{ steps.queue.outputs.covered || 'false' }}
     steps:
+      # gh-runner-pool routing (best-effort), decided in this job so no selector
+      # job queues ahead of the routed jobs. Keys:
+      #   light            frontend-lint, frontend-typecheck, rust-guards,
+      #                    contracts-drift, release-scripts
+      #   shard-1..3       rust-tests shard 1..3 (heavy class)
+      # The shards run only when `heavy` is true (every event but pull_request),
+      # so on a pull request their keys are hosted-heavy, as the old shard
+      # selectors were skipped there. A pooled key goes to the org's self-hosted
+      # x64 pool (pool-x86, or pool-x86-large for heavy) by the shared fixed
+      # split; otherwise it runs on ubuntu-latest. Routing applies to every
+      # event, merge_group and push to main included. Fork pull requests,
+      # Dependabot and pull_request_target always get ubuntu-latest, with no API
+      # call. This is a public repository, so the fallback is never Blacksmith.
+      #
+      # Failure-safe: continue-on-error keeps a failed step from failing this
+      # required context. It leaves `routes` empty, and every routed job reads
+      # `|| '"ubuntu-latest"'`, so they run hosted. A routed job's runner is not
+      # reserved: timeout-minutes bounds the run, not the queue wait. The routed
+      # jobs use no Docker daemon and no service containers; each sets up the
+      # tools it needs. Jobs that need one stay on ubuntu-latest. The shards read
+      # no /dev/disk/by-uuid (core tests run on fake volumes; the real_volume_*
+      # probes are #[ignore]d and run hosted in platform-tests.yml and
+      # release-candidate.yml).
+      - id: route
+        continue-on-error: true
+        uses: sjors-agentic/ci-workflows/actions/route@1c11cfe36d666ee59be64eee613edd1a374e4e91 # PIN-PENDING v1.10.0
+        with:
+          routes: ${{ format('{{"light":"light","shard-1":"{0}","shard-2":"{0}","shard-3":"{0}"}}', github.event_name != 'pull_request' && 'heavy' || 'hosted-heavy') }}
+          pool-off: ${{ vars.POOL_OFF }}
+          pool-force: ${{ vars.POOL_FORCE }}
+          pool-share: ${{ vars.POOL_SHARE }}
+          pool-share-light: ${{ vars.POOL_SHARE_LIGHT }}
+          blacksmith: ${{ vars.BLACKSMITH_ENABLED || 'false' }}
       - uses: actions/checkout@v4
       - id: queue
         if: github.event_name == 'push'
@@ -351,7 +390,6 @@ jobs:
   #   changes -+- rust-guards       fmt, grep ratchets, dev-surface guard
   #            +- clippy            both clippy runs
   #            +- rust-tests (x3)   hash shards, each building its own slice
-  #            +- rust-selection    the whole selection was not empty by accident
   #            +- rust-doctests
   #            +- catalog-xvfb      catalog owner tests under Xvfb
   #            +- generated-drift   just check-generated
@@ -361,7 +399,8 @@ jobs:
   #            +- frontend-tests (x4) vitest shards
   #            +- frontend-workspace-tests  packages and desktop-ui
   #            +- ...
-  #   all of the above -- integration  the required aggregate, see below
+  #   all of the above -- integration  the required aggregate, see below; it
+  #                                    also checks the selection was not empty
   #
   # Every gate that ran before still runs, with the same condition, except the
   # release desktop_shell check, the MCP bridge tests, the perf baseline and
@@ -378,14 +417,14 @@ jobs:
   # closed. Matches `dead-caller-main`.
   rust-guards:
     name: Rust guards (fmt + ratchets)
-    needs: [changes, select-runner-light]
+    needs: changes
     # `scripts` arms the ratchets too: a scripts-only edit that weakens one must
     # run it against itself.
     if: >-
       ${{ !cancelled()
       && needs.changes.result == 'success'
       && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true') }}
-    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(fromJSON(needs.changes.outputs.routes || '{}')['light'] || '"ubuntu-latest"') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -506,7 +545,7 @@ jobs:
   # binary and would put every single-test binary in shard 1 (see e2e.yml).
   rust-tests:
     name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/3)
-    needs: [changes, select-runner-shard-1, select-runner-shard-2, select-runner-shard-3]
+    needs: changes
     if: >-
       ${{ !cancelled()
       && needs.changes.result == 'success'
@@ -518,14 +557,14 @@ jobs:
       fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         shard: [1, 2, 3]
-    # Heavy class, one selector per shard (best-effort; see select-runner-light).
-    # Each shard reads its own selector's output, and falls back to ubuntu-latest
-    # when that selector failed, timed out or was skipped. The core tests run on
+    # Heavy class, one route key per shard (best-effort; see the route step in
+    # `changes`). Each shard reads its own key, and falls back to ubuntu-latest
+    # when the step failed or left the key out. The core tests run on
     # fake volumes, so the pool's containers need no /dev/disk/by-uuid. The
     # pool runs jobs as root, so the test step drops the capabilities that
     # bypass file modes (see the step). If a shard fails there for a
     # volume-identity reason, route it back to ubuntu-latest.
-    runs-on: ${{ fromJSON(needs[format('select-runner-shard-{0}', matrix.shard)].outputs.runs-on || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(fromJSON(needs.changes.outputs.routes || '{}')[format('shard-{0}', matrix.shard)] || '"ubuntu-latest"') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -571,7 +610,7 @@ jobs:
           fi
           # An empty partition is legal, so a shard never fails for having no
           # tests. Whether the WHOLE selection was empty is decided once, by the
-          # `rust-selection` job, from the counts the shards leave behind. (A
+          # `integration` gate, from the counts the shards leave behind. (A
           # `nextest list` count here would build every test binary a second
           # time, 1.3 min per shard.)
           #
@@ -595,43 +634,6 @@ jobs:
           name: rust-count-${{ matrix.shard }}
           path: rust-count.txt
           retention-days: 1
-
-  # Whether the whole selection was empty, decided once from the three shard counts.
-  # An empty partition is normal; an empty selection is not, except for the
-  # documented case: a scoped change whose crate set holds no runnable test, for
-  # example an e2e_tests-only change, since all of that crate's tests are #[ignore]d
-  # for the Layer-2 e2e.yml job. That is announced here, as it was before the
-  # split, and passes. A full-workspace run that selects nothing, or a shard that
-  # reported no count, fails: that is a broken scope or a broken run, never a
-  # quiet pass.
-  rust-selection:
-    name: Rust test selection
-    needs: [changes, rust-tests]
-    # !cancelled() replaces the implicit success() check; the shard result is
-    # tested explicitly, so a failed shard still skips the count check and fails
-    # the gate through rust-tests itself.
-    if: >-
-      ${{ !cancelled()
-      && needs.changes.result == 'success'
-      && needs.rust-tests.result == 'success'
-      && needs.changes.outputs.rust == 'true'
-      && needs.changes.outputs.heavy == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: scripts/ci
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: rust-count-*
-          path: counts
-      - name: Check the selection was not empty by accident
-        shell: bash
-        env:
-          COUNTS_DIR: counts
-          SHARDS: '3'
-        run: bash scripts/ci/check-rust-selection.sh
 
   # nextest does not run doctests; keep them in a dedicated job.
   rust-doctests:
@@ -701,13 +703,13 @@ jobs:
   # frontend-only change does not need.
   contracts-drift:
     name: Contract declaration drift (no Rust)
-    needs: [changes, select-runner-light]
+    needs: changes
     if: >-
       ${{ !cancelled()
       && needs.changes.result == 'success'
       && needs.changes.outputs.rust != 'true'
       && (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.spec_contracts == 'true') }}
-    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(fromJSON(needs.changes.outputs.routes || '{}')['light'] || '"ubuntu-latest"') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -717,98 +719,20 @@ jobs:
       - uses: ./.github/actions/js-setup
       - run: just check-contracts-ts
 
-  # gh-runner-pool routing (best-effort). One selector job picks a runner for
-  # the light class, the jobs that name it in `needs`:
-  #   select-runner-light  frontend-lint, frontend-typecheck, rust-guards,
-  #                        contracts-drift, release-scripts   (min-idle 5)
-  # The heavy class is the three rust-tests shards, one selector each:
-  #   select-runner-shard-1..3  rust-tests shard 1..3   (heavy, min-idle 1)
-  # The shards read no /dev/disk/by-uuid any more: the core tests run on fake
-  # volumes (testing::volumes::FakeVolumes), and the real_volume_* probe tests
-  # are #[ignore]d and run hosted in platform-tests.yml and release-candidate.yml.
-  # A class goes to the org's self-hosted x64 pool (pool-x86, or
-  # pool-x86-large for heavy) only when at
-  # least min-idle runners (the number of jobs in the class) were idle at
-  # selection time; otherwise its jobs run on ubuntu-latest, as before. A
-  # selected idle runner is not reserved: another run can take it between
-  # selection and dispatch, and timeout-minutes bounds the run, not the queue
-  # wait. Routing applies to every event, merge_group and push to main included.
-  # Fork pull requests, Dependabot and pull_request_target always get
-  # ubuntu-latest (the selector's `untrusted` default), with no API call and no key.
-  # This is a public repository, so the fallback is never Blacksmith.
-  #
-  # Failure-safe: the shared selector (sjors-agentic/ci-workflows select-runner.yml)
-  # answers the fallback when its step fails or has no key, the selector jobs are
-  # never in a required gate's `needs`, and every routed job runs under
-  # `!cancelled()` with `|| '"ubuntu-latest"'` as the runs-on default. A selector
-  # that fails, times out or is skipped leaves an empty output, so its jobs run
-  # on ubuntu-latest. Cancelling the run still cancels them.
-  #
-  # Routed jobs run on the pool or on the hosted fallback, so each sets up the
-  # tools it needs. They use no Docker daemon and no service containers. Jobs that
-  # need one stay on ubuntu-latest.
-  select-runner-light:
-    name: Select runner (light)
-    if: ${{ !github.event.pull_request.draft }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
-    permissions: {}
-    with:
-      class: light
-      min-idle: 5 # the five routed jobs above
-    secrets:
-      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
-
-  # One heavy selector per rust-tests shard. The shards run only when `heavy`
-  # is true (every event but pull_request), so the selectors skip on pull
-  # requests too; they test the event directly instead of needing `changes`,
-  # so they run alongside it and add no wait to the shards.
-  select-runner-shard-1:
-    name: Select runner (rust-tests 1/3)
-    if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
-    permissions: {}
-    with:
-      class: heavy
-      min-idle: 1
-    secrets:
-      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
-
-  select-runner-shard-2:
-    name: Select runner (rust-tests 2/3)
-    if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
-    permissions: {}
-    with:
-      class: heavy
-      min-idle: 1
-    secrets:
-      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
-
-  select-runner-shard-3:
-    name: Select runner (rust-tests 3/3)
-    if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
-    permissions: {}
-    with:
-      class: heavy
-      min-idle: 1
-    secrets:
-      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
-
   # Frontend lint gates. Linux-only: Biome, ESLint, stylelint and the token/i18n
   # scripts read `.ts`/`.tsx`/`.css`, all pinned to `eol=lf` in .gitattributes,
   # so no rule can reach a per-OS difference.
   frontend-lint:
     name: Frontend lint
-    needs: [changes, select-runner-light]
+    needs: changes
     if: >-
       ${{ !cancelled()
       && !github.event.pull_request.draft
       && needs.changes.result == 'success'
       && needs.changes.outputs.frontend == 'true' }}
-    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(fromJSON(needs.changes.outputs.routes || '{}')['light'] || '"ubuntu-latest"') }}
     # Pool-routed runs have a shorter bound (observed 5 min).
-    timeout-minutes: ${{ contains(needs.select-runner-light.outputs.runs-on, 'self-hosted') && 10 || 20 }}
+    timeout-minutes: ${{ contains(fromJSON(needs.changes.outputs.routes || '{}')['light'], 'self-hosted') && 10 || 20 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -857,12 +781,12 @@ jobs:
   # diagnostics for this project. Type errors surface before the slow build.
   frontend-typecheck:
     name: Frontend typecheck + build
-    needs: [changes, select-runner-light]
+    needs: changes
     if: >-
       ${{ !cancelled()
       && needs.changes.result == 'success'
       && needs.changes.outputs.frontend == 'true' }}
-    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(fromJSON(needs.changes.outputs.routes || '{}')['light'] || '"ubuntu-latest"') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -1049,7 +973,6 @@ jobs:
       - rust-guards
       - clippy
       - rust-tests
-      - rust-selection
       - rust-doctests
       - catalog-xvfb
       - generated-drift
@@ -1066,7 +989,38 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: scripts/ci
+      # Whether the whole selection was empty, decided once from the three shard
+      # counts. An empty partition is normal; an empty selection is not, except
+      # for the documented case: a scoped change whose crate set holds no
+      # runnable test, for example an e2e_tests-only change, since all of that
+      # crate's tests are #[ignore]d for the Layer-2 e2e.yml job. That is
+      # announced here and passes. A full-workspace run that selects nothing, or
+      # a shard that reported no count, fails: that is a broken scope or a broken
+      # run, never a quiet pass. It runs when the shards passed; a failed or
+      # skipped shard fails the verdict below through `rust-tests` itself.
+      # Keep both conditions in step with the `rust-tests` job's `if:`.
+      - uses: actions/download-artifact@v4
+        if: >-
+          ${{ needs.rust-tests.result == 'success'
+          && needs.changes.outputs.rust == 'true'
+          && needs.changes.outputs.heavy == 'true' }}
+        with:
+          pattern: rust-count-*
+          path: counts
+      - name: Check the selection was not empty by accident
+        if: >-
+          ${{ needs.rust-tests.result == 'success'
+          && needs.changes.outputs.rust == 'true'
+          && needs.changes.outputs.heavy == 'true' }}
+        shell: bash
+        env:
+          COUNTS_DIR: counts
+          SHARDS: '3'
+        run: bash scripts/ci/check-rust-selection.sh
+      # Runs even when the selection check failed, so the verdict lists every
+      # failing job; the job fails either way.
       - name: Every job this change needs succeeded
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           GATE: integration
@@ -1110,7 +1064,7 @@ jobs:
     name: Supply chain audit
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && github.event_name != 'push' }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/supply-chain.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/supply-chain.yml@1c11cfe36d666ee59be64eee613edd1a374e4e91 # PIN-PENDING v1.10.0
     permissions:
       contents: read
     with:
@@ -1225,14 +1179,14 @@ jobs:
   # reads no secret and writes no release.
   release-scripts:
     name: Release scripts (ubuntu-latest)
-    needs: [changes, select-runner-light]
+    needs: changes
     if: >-
       ${{ !cancelled()
       && needs.changes.result == 'success'
       && (needs.changes.outputs.scripts == 'true'
       || contains(needs.changes.outputs.all_files, '.github/workflows/build-installers.yml')
       || contains(needs.changes.outputs.all_files, '.github/workflows/signed-build-check.yml')) }}
-    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(fromJSON(needs.changes.outputs.routes || '{}')['light'] || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
