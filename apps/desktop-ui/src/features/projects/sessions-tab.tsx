@@ -21,7 +21,7 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Eye, FolderPlus, LayoutGrid, Pencil, Plus, Scissors, Trash2 } from "lucide-react"
 import { Fragment, type ReactNode, useRef, useState } from "react"
-import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type SessionSummary, type SubjectProgress } from "@/api/ipc"
+import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type ProjectWarning, type SessionSummary, type SubjectProgress } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
@@ -45,6 +45,7 @@ import { GoalsDialog } from "./goals-dialog"
 import { type FrameChoice, HeldCaptures, overrides, type SetFrameChoices, trashedCaptureKeys } from "./held-captures"
 import { HeldStatusCell } from "./held-status-cell"
 import { usePendingSection } from "./pending-panel"
+import { hasPanelMap, PanelMap } from "./panel-map"
 import { SessionPicker } from "./session-picker"
 import type { PickerAdd } from "./session-picker"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
@@ -122,26 +123,23 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
   const progressNotes = progress.error ? (
     <ActionError message={m.project_goals_read_failed()} onRetry={() => void progress.refetch()} />
   ) : (
-    (progress.data?.warnings ?? []).map((w) =>
-      w.kind === "panel_balance" ? (
-        <Notice
-          key={`balance/${w.subjectId}/${w.channel ?? ""}/${w.unit}`}
-          tone="warning"
-          title={m.project_warning_panel_balance({ subject: subjectName(w.subjectId), channel: w.channel ?? "–", band: w.bandPercent, panels: w.panels.map((p) => `${groupName(p.groupId)} ${w.unit === "seconds" ? formatHours(p.amount) : formatCount(p.amount)}`).join(", ") })}
-        />
-      ) : (
-        <Notice
-          key={`${w.targetId}/${w.rigId}/${w.channel ?? ""}`}
-          tone="warning"
-          title={m.project_warning_exposure_mismatch({ subject: w.subjectId === null ? m.project_unknown_subject() : subjectName(w.subjectId), rig: rigName(w.rigId), channel: w.channel ?? "–", lights: w.lightExposures.join(", "), darks: w.darkExposures.join(", ") })}
-        />
-      ),
+    (progress.data?.warnings ?? []).flatMap((w) =>
+      w.kind === "exposure_mismatch"
+        ? [
+            <Notice
+              key={`${w.targetId}/${w.rigId}/${w.channel ?? ""}`}
+              tone="warning"
+              title={m.project_warning_exposure_mismatch({ subject: w.subjectId === null ? m.project_unknown_subject() : subjectName(w.subjectId), rig: rigName(w.rigId), channel: w.channel ?? "–", lights: w.lightExposures.join(", "), darks: w.darkExposures.join(", ") })}
+            />,
+          ]
+        : [],
     )
   )
   const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, rigKnown, sessionName, sessionSummary, groupName, writes, open: setDialog, liveQuality }
 
   const sections: DetailSection[] = [
     goalsSection(ctx, progress.data?.goals ?? [], progress.data?.subjects ?? [], subjectName, progressNotes, Boolean(progress.error)),
+    ...(hasPanelMap(groups, inputs.panelOffers) ? [panelsSection(ctx, inputs, progress.data?.warnings ?? [], subjectName)] : []),
     groupsSection(ctx, inputs),
     heldSection(ctx),
     pendingSection,
@@ -192,6 +190,10 @@ interface Writes {
    */
   setPanel: (groupId: string, panel: boolean, atRevision?: number, name?: string) => Promise<ActionResult<ProjectDesired_Serialize>>
   removeGroup: (groupId: string) => Promise<ActionResult<unknown>>
+  /** Marks each group as a panel in turn, each write at the revision the last one returned. */
+  markPanels: (groupIds: string[]) => Promise<ActionResult<unknown>>
+  /** Sets the panel balance band, percent, against the Project record's revision. */
+  setBand: (recordRevision: number, percent: number) => Promise<ActionResult<unknown>>
   setFrameChoices: SetFrameChoices
   /** Re-read every Project read, after a write whose answer did not come back. */
   reread: () => Promise<void>
@@ -218,6 +220,19 @@ function useWrites(projectId: string, revision: number): Writes {
     renameGroup: (groupId, name) => write(() => library.projectRenameGroup(projectId, revision, groupId, name)),
     setPanel: (groupId, panel, atRevision, name) => write(() => library.projectSetGroupPanel(projectId, atRevision ?? revision, groupId, panel, name ?? null)),
     removeGroup: (groupId) => write(() => library.projectRemoveGroup(projectId, revision, groupId)),
+    markPanels: (groupIds) =>
+      write(async () => {
+        let result: ActionResult<unknown> = { ok: true, data: null }
+        let at = revision
+        for (const id of groupIds) {
+          const reply = await library.projectSetGroupPanel(projectId, at, id, true, null)
+          if (!reply.ok) return reply
+          at = reply.data.revision
+          result = reply
+        }
+        return result
+      }),
+    setBand: (recordRevision, percent) => write(() => library.projectSetBalanceBand(projectId, recordRevision, percent)),
     // Each write moves the revision on, so the next batch names the one the last write returned.
     // A failure after a saved batch still refreshes the reads, and each saved batch is reported, so it is never sent again.
     setFrameChoices: (batches, onSaved) =>
@@ -275,6 +290,30 @@ function lockedReason(ctx: SectionContext, label: string): Action["unavailable"]
 function framingText(m: Messages, group: ProjectGroup): string {
   if (group.origin === "user") return m.project_group_kind_group()
   return group.framing ? m.project_col_framing() : m.project_framing_unknown()
+}
+
+function panelsSection(ctx: SectionContext, inputs: ProjectInputs_Serialize, warnings: readonly ProjectWarning[], subjectName: (id: string) => string): DetailSection {
+  const { desired, writes, record } = ctx
+  const sessionCounts = new Map<string, number>()
+  for (const s of desired.sessions) sessionCounts.set(s.groupId, (sessionCounts.get(s.groupId) ?? 0) + 1)
+  return {
+    id: "panels",
+    title: ctx.m.project_panels_title(),
+    content: (
+      <PanelMap
+        groups={desired.groups}
+        sessionCounts={sessionCounts}
+        offers={inputs.panelOffers}
+        warnings={warnings}
+        band={record.state === "ready" ? record.project.balanceBandPercent : null}
+        locked={ctx.locked}
+        subjectName={subjectName}
+        groupName={ctx.groupName}
+        markPanels={writes.markPanels}
+        saveBand={(percent) => (record.state === "ready" ? writes.setBand(record.project.revision, percent) : Promise.resolve({ ok: true, data: null }))}
+      />
+    ),
+  }
 }
 
 function groupsSection(ctx: SectionContext, inputs: ProjectInputs_Serialize): DetailSection {

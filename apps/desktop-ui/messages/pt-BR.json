@@ -8597,6 +8597,14 @@
   "project_goals_read_failed": "Não foi possível ler o progresso das metas",
   "project_warning_exposure_mismatch": "Exposição incompatível para {subject} em {rig}, canal {channel}: lights {lights}, darks {darks}",
   "project_warning_panel_balance": "Painéis de {subject} desequilibrados no canal {channel} (faixa ±{band} %): {panels}",
+  "project_panels_title": "Painéis",
+  "project_panel_offer": "{left} e {right} se sobrepõem em {overlap} %: podem ser painéis de um mesmo mosaico",
+  "project_panels_mark_both": "Marcar como painéis",
+  "project_panel_band_title": "Faixa de equilíbrio",
+  "project_panel_band_label": "Faixa ±",
+  "project_panel_band_save": "Salvar faixa",
+  "project_panel_band_invalid": "Informe um número inteiro de 0 a 100",
+  "project_panel_band_unchanged": "A faixa já está salva",
   "project_goal_unknown_for_bar": [
     {
       "declarations": [
