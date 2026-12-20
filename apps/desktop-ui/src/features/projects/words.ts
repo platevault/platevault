@@ -43,10 +43,12 @@ export function reasonText(m: Messages, code: ReasonCode): string {
 }
 
 /** What a settled or previewed Apply holds: frames copied, their bytes and how many were cloned. */
-export function footprintText(m: Messages, footprint: { frames: number; bytes: number; cloned: number }): string {
+export function footprintText(m: Messages, footprint: { frames: number; bytes: number; cloned: number; linked?: number }): string {
   if (footprint.frames === 0) return m.view_footprint_links_only()
   const cloned = footprint.cloned === 0 ? "" : footprint.cloned === footprint.frames ? ` ${m.view_footprint_cloned()}` : ` ${m.view_footprint_some_cloned({ count: footprint.cloned, n: formatCount(footprint.cloned) })}`
-  return `${m.view_footprint_copied({ count: footprint.frames, n: formatCount(footprint.frames) })} · ${formatBytes(footprint.bytes)}${cloned}`
+  // PREP-FR-03: a View holding links beside its copies reads "N linked · N frames copied · X GB".
+  const linked = footprint.linked ? `${m.view_footprint_linked({ count: footprint.linked, n: formatCount(footprint.linked) })} · ` : ""
+  return `${linked}${m.view_footprint_copied({ count: footprint.frames, n: formatCount(footprint.frames) })} · ${formatBytes(footprint.bytes)}${cloned}`
 }
 
 /** Where a running Apply stands, from its durable phase. The wait for a tool names itself, so it has no phase line. */
