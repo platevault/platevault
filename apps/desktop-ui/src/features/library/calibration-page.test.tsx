@@ -68,6 +68,10 @@ interface World {
   beforeRefusal?: () => void
   /** What the library reports as using a master across all its versions; by default the sessions whose admission pins it. */
   use?: (masterId: string) => unknown
+  /** The refusal the Move to Trash review answers with, in place of the review. */
+  trashRefusal?: unknown
+  /** The review's digest; Move to Trash writes it back. */
+  trashDigest?: string
   /** The refusal Resolve answers with, in place of recording the camera. */
   resolveRefusal?: unknown
   /** Runs when Resolve records, as the library would stop reporting the conflict. */
@@ -96,6 +100,14 @@ function open(calls: Record<string, unknown>[], world: World = {}, at = "/calibr
       const row = masters.find((r) => (r as ReturnType<typeof master>).input.masterId === fields.masterId) as ReturnType<typeof master>
       row.state.hidden = command === "calibration_hide_master"
       return command === "calibration_hide_master" ? [] : null
+    }
+    if (command === "calibration_trash_master_review") {
+      if (world.trashRefusal) return Promise.reject(world.trashRefusal)
+      return { masterId: fields.masterId, files: [{ masterId: fields.masterId }], sessions: [SESSION], digest: world.trashDigest ?? "d1" }
+    }
+    if (command === "calibration_trash_master") {
+      calls.push({ command, ...fields })
+      return { masterId: fields.masterId, moved: ["/x"], remaining: [], releasedSessions: [] }
     }
     if (command === "calibration_resolve_master_camera") {
       calls.push({ command, ...fields })
@@ -288,6 +300,27 @@ describe("Calibration masters", () => {
     open([], {}, "/calibration")
     await userEvent.click(await screen.findByRole("tab", { name: new RegExp(m.calibration_hidden()) }))
     expect(await screen.findByText(m.calibration_nothing_hidden())).toBeInTheDocument()
+  })
+
+  it("moves the open master to the Trash after a confirmation, writing the review's digest", async () => {
+    const calls: Record<string, unknown>[] = []
+    open(calls, { trashDigest: "d9" })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    await userEvent.click(await within(panel).findByRole("button", { name: `${m.common_move_to_trash()}…` }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(within(dialog).getByText(m.run_trash_title({ name: "right-dark.fits" }))).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole("button", { name: m.common_move_to_trash() }))
+    await waitFor(() => expect(calls).toEqual([{ command: "calibration_trash_master", masterId: "m-new", digest: "d9" }]))
+  })
+
+  it("keeps Move to Trash off and names the Project that refuses it", async () => {
+    const calls: Record<string, unknown>[] = []
+    const refusal = libraryError("invalid_input", { reason: "used_by_project", master: "m-new", projects: ["NGC 7000"] })
+    open(calls, { trashRefusal: refusal })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    const button = await within(panel).findByRole("button", { name: new RegExp(m.common_move_to_trash()) })
+    await waitFor(() => expect(isOff(button)).toBe(true))
+    expect(calls).toEqual([])
   })
 
   it("names the Projects that refuse a Hide", async () => {
