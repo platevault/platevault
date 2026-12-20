@@ -71,8 +71,15 @@ describe("Settings › Matching", () => {
       }
       const window = m.equipment_matching_window_days()
       const common = [m.domain_criterion_gain(), m.domain_criterion_offset(), m.domain_criterion_binning(), m.settings_matching_check_readout(), m.domain_token_set_temp()]
-      expect(sections[m.calibration_heading_darks()]).toEqual([window, m.domain_criterion_exposure(), ...common])
-      expect(sections[m.calibration_heading_bias()]).toEqual([window, ...common])
+      const temperature = [m.equipment_matching_temp_tolerance(), m.equipment_matching_drift_warning()]
+      expect(sections[m.calibration_heading_darks()]).toEqual([window, ...temperature, m.domain_criterion_exposure(), ...common])
+      expect(sections[m.calibration_heading_bias()]).toEqual([window, ...temperature, ...common])
+      // Unset by default: an exact set-temperature match and no drift caution (CAL-FR-21, CAL-FR-24).
+      for (const setting of temperature) {
+        for (const row of within(table).getAllByRole("row", { name: new RegExp(`^${setting}`) })) {
+          expect(cells(row)).toEqual([setting, "–", m.settings_unit_celsius()])
+        }
+      }
       const darkRows = within(table).getAllByRole("row", { name: new RegExp(window) })
       expect(darkRows.map(cells)).toEqual([[window, "90", m.calibration_unit_days()], [window, "90", m.calibration_unit_days()]])
       // The engine compares these by equal values (calibration.rs `exact`/`pair`), so each reads exact match with no unit.

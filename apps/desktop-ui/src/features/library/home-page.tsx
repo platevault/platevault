@@ -23,6 +23,7 @@ import {
   type HomeDashboard_Serialize,
   type HomeProject,
   type LocationState,
+  type OpenCalibrationProcess,
   library,
   type RunningWork,
   type SessionAction,
@@ -49,6 +50,7 @@ import { HomeCalendar, TonightGoals } from "./home-planning"
 import { jobId, workTitle } from "@/components/domain/running-work"
 import { useHomeArrangement } from "./home-order"
 import { readError } from "./parts"
+import { byDeadline } from "./open-work-sort"
 import { PENDING_KINDS, type PendingKind, pendingWithCalibration, pendingWork, type WorkRow } from "./pending-work"
 import { allSessionsBrowseQuery, dashboardQuery, homeWrite, locationsQuery } from "./queries"
 import { sessionLabel, useSessionObjects, useSessionSummaries } from "@/components/domain/session-label"
@@ -110,7 +112,12 @@ export function HomePage() {
       count: data?.projects.length,
       flush: data !== null,
       actions: data ? allAction(m, follow, "home-open", data.projects.length, { to: "/projects" }) : [],
-      content: dashboardBody((d) => <OpenWorkTable projects={d.projects} follow={follow} />),
+      content: dashboardBody((d) => (
+        <>
+          <OpenWorkTable projects={d.projects} follow={follow} />
+          {d.calibrationProcesses.length > 0 ? <CalibrationProcessesTable processes={d.calibrationProcesses} follow={follow} /> : null}
+        </>
+      )),
     },
   ]
   const aside: DetailSection[] = [
@@ -294,6 +301,7 @@ function OpenWorkTable({ projects, follow }: { projects: HomeProject[]; follow: 
     { id: "stage", header: m.home_column_stage(), sortValue: stageOrder, cell: (p) => <StageCell project={p} /> },
     { id: "goals", header: m.home_column_goals(), sortValue: (p) => { const l = summariseGoals(p.goals).least; return l && l.target > 0 ? l.inProject / l.target : null }, cell: (p) => <GoalsCell project={p} /> },
     { id: "waits", header: m.home_column_waits(), sortValue: (p) => waitsText(m, waitsOf(p.next)), cell: (p) => waitsText(m, waitsOf(p.next)) },
+    { id: "deadline", header: m.targets_deadline(), sortValue: (p) => p.nightsLeft, cell: (p) => deadlineText(m, p) },
     { id: "pending-changes", header: m.project_pending_changes(), align: "right", sortValue: (p) => p.pendingChanges, cell: (p) => formatCount(p.pendingChanges) },
     { id: "next", header: m.home_column_next(), sortValue: (p) => next(p).label, cell: (p) => <ActionButton size="xs" action={{ id: `next-${p.project.id}`, label: next(p).label, run: () => follow(next(p).link) }} /> },
   ]
@@ -301,7 +309,7 @@ function OpenWorkTable({ projects, follow }: { projects: HomeProject[]; follow: 
     <>
       <BoxTable
         label={m.home_open_work()}
-        rows={projects.slice(0, ROWS)}
+        rows={byDeadline(projects).slice(0, ROWS)}
         columns={columns}
         getRowId={(p) => p.project.id}
         rowLabel={(p) => p.project.name}
@@ -316,6 +324,42 @@ function OpenWorkTable({ projects, follow }: { projects: HomeProject[]; follow: 
         empty={<EmptyState icon={FolderPlus} title={m.home_no_projects_in_progress()} action={<ActionButton action={{ id: "new-project", label: m.newproject_open_ellipsis(), opensDialog: true, run: () => follow({ to: "/projects", search: { new: "open" } }) }} />} />}
       />
     </>
+  )
+}
+
+function deadlineText(m: Messages, p: HomeProject): string {
+  const d = p.deadline
+  if (!d) return m.domain_window_none()
+  if (d.state === "open") return m.domain_window_nights_left({ count: d.nightsLeft, n: formatCount(d.nightsLeft) })
+  if (d.state === "upcoming") return m.domain_window_opens_in({ count: d.opensIn, n: formatCount(d.opensIn) })
+  return d.deadline.kind === "season" ? m.domain_window_season_over() : m.domain_window_finish_by_passed()
+}
+
+function CalibrationProcessesTable({ processes, follow }: { processes: OpenCalibrationProcess[]; follow: Follow }) {
+  const m = useMessages()
+  const kind = { bias: m.calibration_kind_bias, dark: m.calibration_kind_dark, flat: m.calibration_kind_flat }
+  const step = { stack: m.calibration_step_stack, detect: m.calibration_step_detect, import: m.calibration_step_import, register: m.calibration_step_register, raws: m.calibration_step_raws }
+  const nextLabel = (p: OpenCalibrationProcess) => (p.current ? step[p.current]() : "")
+  const columns: Column<OpenCalibrationProcess>[] = [
+    { id: "process", header: m.calibration_process(), rowHeader: true, truncate: true, sortValue: (p) => kind[p.kind](), cell: (p) => kind[p.kind]() },
+    { id: "steps", header: m.calibration_steps(), align: "right", sortValue: (p) => p.stepsDone, cell: (p) => `${formatCount(p.stepsDone)}/${formatCount(p.stepsTotal)}` },
+    {
+      id: "next",
+      header: m.home_column_next(),
+      sortValue: nextLabel,
+      cell: (p) => (p.current ? <ActionButton size="xs" action={{ id: `process-${p.processId}`, label: nextLabel(p), run: () => follow(sessionLink(p.sessionId)) }} /> : null),
+    },
+  ]
+  return (
+    <BoxTable
+      label={m.calibration_processes_caption()}
+      rows={processes.slice(0, ROWS)}
+      columns={columns}
+      getRowId={(p) => p.processId}
+      rowLabel={(p) => kind[p.kind]()}
+      onRowClick={(p) => follow(sessionLink(p.sessionId))}
+      empty={null}
+    />
   )
 }
 

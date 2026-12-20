@@ -47,6 +47,7 @@ import { ListPage } from "@/components/templates/list-page"
 import { formatCount } from "@/lib/format"
 import { nameText } from "@/lib/path-text"
 import { type Messages, msg, verbatim } from "@/lib/i18n"
+import { RawSetsPage } from "./calibration-raw-sets"
 import { readError } from "./parts"
 import { admissionQuery, allHiddenMastersQuery, allMastersQuery, allSessionsQuery, homeWrite, invalidateLibraryReads } from "./queries"
 import { goneOffer, inputKey, offerChoices } from "./session-calibration"
@@ -103,7 +104,7 @@ export function CalibrationPage() {
   const client = useQueryClient()
   const masters = useQuery(allMastersQuery(client))
   const hiddenMasters = useQuery(allHiddenMastersQuery(client))
-  const [view, setView] = useState<"masters" | "hidden">("masters")
+  const [view, setView] = useState<"masters" | "hidden" | "raws">("masters")
   const [refusal, setRefusal] = useState<string | null>(null)
   const [query, setQuery] = useState("")
   const matches = (row: Master) => masterName(row).toLowerCase().includes(query.trim().toLowerCase())
@@ -166,6 +167,20 @@ export function CalibrationPage() {
         return result
       },
     }))
+  const views = {
+    label: m.calibration_views(),
+    value: view,
+    onChange: (id: string) => {
+      setView(id === "hidden" ? "hidden" : id === "raws" ? "raws" : "masters")
+      setRefusal(null)
+    },
+    items: [
+      { id: "masters", label: m.calibration_masters(), count: masters.data ? all.length : undefined },
+      { id: "hidden", label: m.calibration_hidden(), count: hiddenMasters.data ? hidden.length : undefined },
+      { id: "raws", label: m.calibration_raw_sets() },
+    ],
+  }
+  if (view === "raws") return <RawSetsPage views={views} />
   const notice: PageNotice | null = refusal ? { tone: "warning", title: refusal } : usage.error ? { tone: "warning", title: readError(m, usage.error) } : null
   const columns: Column<Master>[] = [
     { id: "master", header: m.calibration_master(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: masterName, cell: masterName },
@@ -179,18 +194,7 @@ export function CalibrationPage() {
       title={m.nav_calibration()}
       summary={masters.data ? m.calibration_masters_count({ count: all.length }) : undefined}
       notice={notice}
-      views={{
-        label: m.calibration_views(),
-        value: view,
-        onChange: (id) => {
-          setView(id === "hidden" ? "hidden" : "masters")
-          setRefusal(null)
-        },
-        items: [
-          { id: "masters", label: m.calibration_masters(), count: masters.data ? all.length : undefined },
-          { id: "hidden", label: m.calibration_hidden(), count: hiddenMasters.data ? hidden.length : undefined },
-        ],
-      }}
+      views={views}
       table={{
         label: showingHidden ? m.calibration_hidden_masters() : m.calibration_masters(),
         rows,

@@ -17,7 +17,7 @@ import type { GoalTemplate, LocationState, RigFilter } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale, setSingleKeyShortcuts } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
-import { formatBytes, formatCount, formatList } from "@/lib/format"
+import { formatBytes, formatCount, formatList, numberText } from "@/lib/format"
 import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { WORKFLOW, catalog, location, nativePath, refusal, scan, settingsHost } from "./__fixtures__/settings-host"
@@ -1046,6 +1046,33 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       // The thresholds table shows the saved value with its unit (CAL-FR-24).
       const saved = await screen.findAllByRole("row", { name: new RegExp(m.equipment_matching_window_days()) })
       expect(saved.map((row) => within(row).getAllByRole("cell").map((c) => c.textContent))).toEqual([["120", m.calibration_unit_days()], ["120", m.calibration_unit_days()]])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "saves the dark and bias temperature tolerance and drift warning and lists them under Darks and Bias (CAL-FR-21, CAL-FR-24)",
+    async () => {
+      const host = serve()
+      const first = renderAt("/settings/matching")
+      // Unset reads "–" in both groups.
+      const unset = await screen.findAllByRole("row", { name: new RegExp(m.equipment_matching_temp_tolerance()) })
+      expect(unset.map((row) => within(row).getAllByRole("cell").map((c) => c.textContent))).toEqual([["–", m.settings_unit_celsius()], ["–", m.settings_unit_celsius()]])
+      await first.user.click(await screen.findByRole("button", { name: named(m.settings_edit()) }))
+      const dialog = await screen.findByRole("dialog", { name: m.settings_label_matching() })
+      await first.user.type(within(dialog).getByLabelText(label(m.equipment_matching_temp_tolerance(), m.settings_unit_celsius())), "2.5")
+      await first.user.type(within(dialog).getByLabelText(label(m.equipment_matching_drift_warning(), m.settings_unit_celsius())), "4")
+      await first.user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.workflow.settings.darkBias).toMatchObject({ temperatureToleranceC: 2.5, driftWarningC: 4 })
+
+      cleanup()
+      mockIPC(host.handler)
+      renderAt("/settings/matching")
+      const tolerance = await screen.findAllByRole("row", { name: new RegExp(m.equipment_matching_temp_tolerance()) })
+      expect(tolerance.map((row) => within(row).getAllByRole("cell").map((c) => c.textContent))).toEqual([[numberText(2.5), m.settings_unit_celsius()], [numberText(2.5), m.settings_unit_celsius()]])
+      const drift = await screen.findAllByRole("row", { name: new RegExp(m.equipment_matching_drift_warning()) })
+      expect(drift.map((row) => within(row).getAllByRole("cell").map((c) => c.textContent))).toEqual([["4", m.settings_unit_celsius()], ["4", m.settings_unit_celsius()]])
     },
     TEST_MS,
   )

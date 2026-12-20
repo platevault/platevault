@@ -284,3 +284,61 @@ describe("Home Pending work, Open work and empty states (PRJ-AC-20, PRJ-FR-32, P
     expect(screen.getByText("Add a Captures location to find new captures.")).toBeInTheDocument()
   })
 })
+
+const dueProject = (id: string, name: string, nightsLeft: number | null) => ({
+  ...goalProject(id, name, 0),
+  nightsLeft,
+  deadline: nightsLeft === null ? null : { subjectId: "s", deadline: { kind: "finish_by", night: "2026-12-31" }, state: "open", nightsLeft, opensIn: 0 },
+})
+
+describe("Home Open work deadlines and calibration processes (PRJ-FR-17 section 3, PRJ-FR-23, PRJ-AC-33)", () => {
+  it.each(LOCALES)("shows nights left and ranks a dated Project above an undated one, in %s", async (locale) => {
+    act(() => setLocale(locale))
+    // Sent in the wrong order on purpose: the page sorts, it does not trust arrival order.
+    host((command) => (command === "home_dashboard" ? dashboard({ projects: [dueProject("p0", "Aaa undated", null), dueProject("p2", "Zzz later", 40), dueProject("p1", "Mmm soon", 12)] }) : undefined))
+    renderHome()
+    const open = (await screen.findByRole("heading", { name: m.home_open_work() })).closest("section") as HTMLElement
+    await within(open).findByText("Mmm soon")
+    const names = within(open).getAllByRole("rowheader").map((c) => c.textContent ?? "")
+    expect(names.map((n) => ["Mmm soon", "Zzz later", "Aaa undated"].find((x) => n.includes(x)))).toEqual(["Mmm soon", "Zzz later", "Aaa undated"])
+    const soon = (within(open).getByText("Mmm soon").closest("tr") as HTMLElement).textContent
+    expect(soon).toContain(m.domain_window_nights_left({ count: 12, n: "12" }))
+    expect((within(open).getByText("Aaa undated").closest("tr") as HTMLElement).textContent).toContain(m.domain_window_none())
+  })
+
+  it("names a passed finish-by deadline as such, not as a season over", async () => {
+    const passed = (kind: "finish_by" | "season") => ({
+      ...goalProject(`p-${kind}`, kind === "season" ? "Season row" : "Finish row", 0),
+      deadline: { subjectId: "s", deadline: kind === "season" ? { kind, from: "2026-08-01", to: "2026-09-01" } : { kind, night: "2026-09-01" }, state: "passed", nightsLeft: 0, opensIn: 0 },
+    })
+    host((command) => (command === "home_dashboard" ? dashboard({ projects: [passed("finish_by"), passed("season")] }) : undefined))
+    renderHome()
+    const open = (await screen.findByRole("heading", { name: m.home_open_work() })).closest("section") as HTMLElement
+    const finish = (await within(open).findByText("Finish row")).closest("tr") as HTMLElement
+    expect(finish.textContent).toContain(m.domain_window_finish_by_passed())
+    expect(finish.textContent).not.toContain(m.domain_window_season_over())
+    expect((within(open).getByText("Season row").closest("tr") as HTMLElement).textContent).toContain(m.domain_window_season_over())
+  })
+
+  it("breaks ties by name: equal nights left and undated Projects, sent in reverse name order", async () => {
+    const rows = [dueProject("p6", "Undated B", null), dueProject("p5", "Undated A", null), dueProject("p4", "Tied B", 5), dueProject("p3", "Tied A", 5), dueProject("p2", "Soon", 2)]
+    host((command) => (command === "home_dashboard" ? dashboard({ projects: rows }) : undefined))
+    renderHome()
+    const open = (await screen.findByRole("heading", { name: m.home_open_work() })).closest("section") as HTMLElement
+    await within(open).findByText("Soon")
+    const order = ["Soon", "Tied A", "Tied B", "Undated A", "Undated B"]
+    const names = within(open).getAllByRole("rowheader").map((c) => order.find((x) => (c.textContent ?? "").includes(x)))
+    expect(names).toEqual(order)
+  })
+
+  it("lists a calibration process with its next step, and shows no Unavailable placeholder", async () => {
+    const process = { processId: "pr1", sessionId: "s1", kind: "flat", status: "awaiting_stack", current: "stack", failure: null, stepsDone: 0, stepsTotal: 5, projectIds: [] }
+    host((command) => (command === "home_dashboard" ? dashboard({ calibrationProcesses: [process] }) : undefined))
+    renderHome()
+    const open = (await screen.findByRole("heading", { name: m.home_open_work() })).closest("section") as HTMLElement
+    const row = (await within(open).findByText(m.calibration_kind_flat())).closest("tr") as HTMLElement
+    expect(within(row).getByRole("button", { name: m.calibration_step_stack() })).toBeInTheDocument()
+    expect(within(row).getByText("0/5")).toBeInTheDocument()
+    expect(open.textContent).not.toMatch(/unavailable/i)
+  })
+})
