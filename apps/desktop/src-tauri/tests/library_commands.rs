@@ -805,6 +805,7 @@ impl Shell {
                 asset_id: None,
                 location_id: Some(location),
                 offer: None,
+                import: None,
                 relative_path: relative_path.clone(),
                 fingerprint: fingerprint.clone(),
                 sha256: sha.clone(),

@@ -13,6 +13,7 @@ mod adoption;
 mod contained_write;
 mod custody;
 pub use custody::{pinned_assets, pinned_calibration_kinds};
+mod import_match;
 mod inventory;
 pub use inventory::{MasterChecks, MasterChecksState};
 mod process;
@@ -38,7 +39,8 @@ use super::{
     path_from_key, revision, Catalog, Result, MAX_PAGE,
 };
 
-pub use adoption::{recover_adoptions, OfferRead, OwnCopyBasis, OwnCopyTrashAttempt};
+pub use adoption::{recover_adoptions, ImportRead, OfferRead, OwnCopyBasis, OwnCopyTrashAttempt};
+pub use import_match::{ImportMatch, ImportVerdict};
 pub use process::StoredMaster;
 pub use sessions::camera_conflict;
 pub use sessions::{
