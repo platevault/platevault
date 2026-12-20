@@ -8586,5 +8586,25 @@
   "splash_opening_window": "Opening the library window",
   "splash_loading_interface": "Loading the interface",
   "splash_starting_interface": "Drawing the first page",
-  "catalogue_frame_splash": "Launch splash"
+  "catalogue_frame_splash": "Launch splash",
+  "calibration_trash_master_refused": "Not moved to Trash: used by {projects}",
+  "calibration_trash_master_unsupported": "A file's volume has no OS Trash",
+  "calibration_trash_master_files": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} file goes to the OS Trash",
+        "countPlural=*": "{count} files go to the OS Trash"
+      }
+    }
+  ],
+  "calibration_trash_master_sessions": "Need calibration again: {sessions}",
+  "calibration_trash_master_done": "Moved {name} to the Trash",
+  "calibration_trash_master_partial": "{moved} moved to the Trash, {left} stayed: {reasons}"
 }

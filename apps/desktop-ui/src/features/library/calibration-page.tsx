@@ -48,6 +48,7 @@ import { formatCount } from "@/lib/format"
 import { nameText } from "@/lib/path-text"
 import { type Messages, msg, verbatim } from "@/lib/i18n"
 import { RawSetsPage } from "./calibration-raw-sets"
+import { useMasterTrash } from "./master-trash"
 import { readError } from "./parts"
 import { admissionQuery, allHiddenMastersQuery, allMastersQuery, allSessionsQuery, homeWrite, invalidateLibraryReads } from "./queries"
 import { goneOffer, inputKey, offerChoices } from "./session-calibration"
@@ -125,6 +126,7 @@ export function CalibrationPage() {
     setRefusal(null)
     void navigate({ to: "/calibration", search: id ? { master: id } : {}, replace: true })
   }
+  const trash = useMasterTrash({ masterId: open ? masterId(open) : undefined, name: open ? masterName(open) : "", sessions: new Map(usage.rows.map((r) => [r.id, r.label])), onNotice: setRefusal, onGone: () => setMaster(undefined) })
   const hide = (master: Master): Action => {
     // What this dialog shows, kept from when it opened and replaced by each fresh read; the sessions and Projects the user has seen.
     const shown = { current: usage.holders }
@@ -217,7 +219,7 @@ export function CalibrationPage() {
               dockId: "calibration-masters",
               title: masterName(open),
               status: <StatusBadge kind="availability" value={availabilityValue(open.state.availability)} />,
-              actions: [hide(open)],
+              actions: [hide(open), ...(trash ? [trash] : [])],
               content: <MasterDetail master={open} usage={usage} names={new Map(all.map((row) => [masterId(row), masterName(row)]))} />,
               onClose: () => setMaster(undefined),
             }

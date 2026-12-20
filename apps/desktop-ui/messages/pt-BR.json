@@ -9146,5 +9146,25 @@
   "splash_opening_window": "Abrindo a janela da biblioteca",
   "splash_loading_interface": "Carregando a interface",
   "splash_starting_interface": "Desenhando a primeira página",
-  "catalogue_frame_splash": "Tela de abertura"
+  "catalogue_frame_splash": "Tela de abertura",
+  "calibration_trash_master_refused": "Não movido para a Lixeira: usado por {projects}",
+  "calibration_trash_master_unsupported": "O volume de um arquivo não tem Lixeira do sistema",
+  "calibration_trash_master_files": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} arquivo vai para a Lixeira do sistema",
+        "countPlural=*": "{count} arquivos vão para a Lixeira do sistema"
+      }
+    }
+  ],
+  "calibration_trash_master_sessions": "Precisam de calibração de novo: {sessions}",
+  "calibration_trash_master_done": "{name} movido para a Lixeira",
+  "calibration_trash_master_partial": "{moved} movidos para a Lixeira, {left} ficaram: {reasons}"
 }
