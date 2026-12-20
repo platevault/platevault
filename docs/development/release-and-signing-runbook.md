@@ -104,15 +104,19 @@ key change.
 
 ## OS code signing
 
-- **macOS:** the release leg signs with a stable self-signed identity
-  (secrets `MACOS_SELF_SIGNED_P12` and `MACOS_SELF_SIGNED_P12_PASSWORD`,
-  variable `MACOS_SIGNING_IDENTITY`). There is no Apple notarization, so
-  Gatekeeper still asks for a one-time approval. See
-  [macOS signing](../release/macos-signing.md).
-- **Windows:** releases are **not** Authenticode-signed, so SmartScreen shows
-  "unrecognized publisher". The SignPath steps in `build-installers.yml` are
-  gated by `vars.ENABLE_WINDOWS_SIGNING` and stay off. SignPath is deferred by
-  owner decision (2026-12-10). See [code signing](code-signing.md).
+- **macOS:** while `vars.ENABLE_MACOS_SIGNING` is not `'true'`, the release
+  leg signs with a stable self-signed identity (secrets
+  `MACOS_SELF_SIGNED_P12` and `MACOS_SELF_SIGNED_P12_PASSWORD`, variable
+  `MACOS_SIGNING_IDENTITY`). There is no Apple notarization in that mode, so
+  Gatekeeper still asks for a one-time approval. Developer ID signing and
+  notarization are a separate path, off unless `vars.ENABLE_MACOS_SIGNING` is
+  `'true'`. See [macOS signing](../release/macos-signing.md) and
+  [code signing](code-signing.md).
+- **Windows:** SignPath Foundation is the chosen Authenticode route
+  ([code signing](code-signing.md)). The SignPath steps in
+  `build-installers.yml` run only when `vars.ENABLE_WINDOWS_SIGNING` is
+  `'true'`, and they stay off until SignPath Foundation accepts the project.
+  With the variable unset, the Windows bundles are not Authenticode-signed.
 
 ## Versioning — pre-1.0 (0.x) policy
 
