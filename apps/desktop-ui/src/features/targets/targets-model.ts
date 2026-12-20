@@ -48,7 +48,7 @@ export const BUILTIN_PRESETS: readonly BuiltinPreset[] = [
   "mosaic_candidates",
   "fits_nicely",
 ]
-const COLUMNS: readonly TargetsColumn[] = ["designation", "favourite", "type", "altitude", "max_alt", "lunar", "img_time", "filters", "fit", "opposition", "sessions", "captured"]
+const COLUMNS: readonly TargetsColumn[] = ["designation", "favourite", "type", "altitude", "max_alt", "lunar", "img_time", "filters", "fit", "projects", "opposition", "sessions", "captured"]
 
 /** The Favourite filter (PLAN-TGT-FR-17): All, Yes or No; `?fav=`. */
 export type FavouriteFilter = "" | "yes" | "no"

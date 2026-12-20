@@ -1305,6 +1305,82 @@ async fn favourite_column_sorts_both_ways() {
     }
 }
 
+/// PLAN-TGT-FR-04: Projects sorts by Project name, and a Target with no
+/// Project sorts last either way.
+#[tokio::test]
+async fn projects_column_sorts_by_name_with_none_last() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let m31 = seed(&library, "M 31").await;
+    let ic1396 = seed(&library, "IC 1396").await;
+    let ngc7000 = seed(&library, "NGC 7000").await;
+    for target in [&m31, &ic1396, &ngc7000] {
+        library.catalog().record_seed_target(target).await.unwrap();
+    }
+    library.catalog().set_favourite(m31.id, true).await.unwrap();
+    for (name, target) in [("Zeta", &ic1396), ("Alpha", &ngc7000)] {
+        library
+            .catalog()
+            .create_project(&ProjectInput {
+                name: name.into(),
+                notes: None,
+                subjects: vec![SubjectInput { target_id: target.id, name: None }],
+                rig_ids: vec![rig(&library).await],
+                goals: Vec::new(),
+            })
+            .await
+            .unwrap();
+    }
+    let mut request = query(TargetsShow::MyTargets, None, date!(2026 - 10 - 10));
+    for (descending, expected) in
+        [(false, ["NGC 7000", "IC 1396", "M 31"]), (true, ["IC 1396", "NGC 7000", "M 31"])]
+    {
+        request.sort = Some(TargetsSort { column: TargetsColumn::Projects, descending });
+        let page = library.target_rows(&request).await.unwrap();
+        assert_eq!(designations(&page), expected, "descending={descending}");
+    }
+}
+
+/// A Target with several Projects sorts by its first Project in natural order
+/// (case-insensitive, digit runs by value), the order the column compares with.
+#[tokio::test]
+async fn projects_column_uses_natural_order_for_multi_project_targets() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let mixed = seed(&library, "IC 1396").await;
+    let beta = seed(&library, "NGC 7000").await;
+    let ten_nine = seed(&library, "M 31").await;
+    let five = seed(&library, "NGC 281").await;
+    for target in [&mixed, &beta, &ten_nine, &five] {
+        library.catalog().record_seed_target(target).await.unwrap();
+    }
+    for (name, target) in [
+        ("alpha", &mixed),
+        ("Zeta", &mixed),
+        ("Beta", &beta),
+        ("Project 10", &ten_nine),
+        ("Project 9", &ten_nine),
+        ("Project 5", &five),
+    ] {
+        library
+            .catalog()
+            .create_project(&ProjectInput {
+                name: name.into(),
+                notes: None,
+                subjects: vec![SubjectInput { target_id: target.id, name: None }],
+                rig_ids: vec![rig(&library).await],
+                goals: Vec::new(),
+            })
+            .await
+            .unwrap();
+    }
+    let mut request = query(TargetsShow::MyTargets, None, date!(2026 - 10 - 10));
+    request.sort = Some(TargetsSort { column: TargetsColumn::Projects, descending: false });
+    let page = library.target_rows(&request).await.unwrap();
+    // Byte-wise min would give Beta, Project 10, Project 5, Zeta.
+    assert_eq!(designations(&page), ["IC 1396", "NGC 7000", "NGC 281", "M 31"]);
+}
+
 /// PLAN-TGT-AC-15: with no saved planning site the planning columns read "-"
 /// with "Add an observing site in Settings"; ★, Sessions and search still work,
 /// and the toolbar has no Moon.

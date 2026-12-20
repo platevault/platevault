@@ -69,8 +69,10 @@ describe("the Targets URL", () => {
     expect(parseSort("-altitude")).toEqual({ column: "altitude", descending: true })
     expect(sortColumn("altitude")).toBe("altitude")
     expect(sortColumn("fit:rig-1")).toBe("fit")
+    expect(parseSort("projects")).toEqual({ column: "projects", descending: false })
     expect(sortColumn("fit:rig-2")).toBe("fit")
-    expect(sortColumn("projects")).toBeNull()
+    expect(sortColumn("projects")).toBe("projects")
+    expect(sortColumn("bogus")).toBeNull()
   })
 
   it("saves a preset's Favourite filter, Suitable filters and single rig, and restores them clearing the others", () => {
