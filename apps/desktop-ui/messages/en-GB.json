@@ -8637,5 +8637,6 @@
   "calibration_own_copy_trash_stayed": "The copy stayed where it was",
   "calibration_adopt_review_first": "Review the master first",
   "calibration_adopt_location": "Add to",
-  "calibration_versions_empty": "No versions recorded"
+  "calibration_versions_empty": "No versions recorded",
+  "session_use_filter_record": "Use record {name}"
 }

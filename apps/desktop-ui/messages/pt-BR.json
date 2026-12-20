@@ -9197,5 +9197,6 @@
   "calibration_own_copy_trash_stayed": "A cópia permaneceu onde estava",
   "calibration_adopt_review_first": "Revise antes o master",
   "calibration_adopt_location": "Adicionar a",
-  "calibration_versions_empty": "Nenhuma versão registrada"
+  "calibration_versions_empty": "Nenhuma versão registrada",
+  "session_use_filter_record": "Usar registro {name}"
 }

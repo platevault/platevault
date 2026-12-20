@@ -50,7 +50,7 @@ function stepOf(value: string | undefined): IntakeStep | null {
 }
 
 /** The session page: its detail, or its intake on `?step=`. The router hands it the review body (`SessionIntakeProps`). */
-export function SessionPage({ review }: SessionIntakeProps) {
+export function SessionPage({ review, unknownFilters }: SessionIntakeProps) {
   const m = useMessages()
   const { sessionId = "" } = useParams({ strict: false }) as { sessionId?: string }
   const search = useSearch({ strict: false }) as { step?: string }
@@ -70,7 +70,7 @@ export function SessionPage({ review }: SessionIntakeProps) {
   const step = stepOf(search.step)
   // Keyed by session, so the pickers start from this session's own values.
   if (step) return <SessionIntake key={sessionId} session={session.data} admission={admission.data} viewing={step} review={review} refreshError={refreshError} />
-  return <SessionDetail session={session.data} admission={admission.data} refreshError={refreshError} />
+  return <SessionDetail session={session.data} admission={admission.data} refreshError={refreshError} unknownFilters={unknownFilters} />
 }
 
 /** The successors of a session a regroup replaced: it reads as history, and each write names a current one. */
@@ -91,7 +91,7 @@ export function supersededNotice(m: Messages, session: LibrarySession_Serialize,
   }
 }
 
-function SessionDetail({ session, admission, refreshError }: { session: LibrarySession_Serialize; admission: SessionAdmission_Serialize; refreshError: ReactNode }) {
+function SessionDetail({ session, admission, refreshError, unknownFilters: UnknownFilters }: { session: LibrarySession_Serialize; admission: SessionAdmission_Serialize; refreshError: ReactNode } & Pick<SessionIntakeProps, "unknownFilters">) {
   const m = useMessages()
   const follow = useFollowLink()
   const [correcting, setCorrecting] = useState(false)
@@ -168,6 +168,7 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
               <>
                 {observedOnly ? <Notice tone="warning" title={m.session_observed_notice_title()}>{m.session_observed_notice_detail()}</Notice> : null}
                 <KeyValueList items={intakeItems} columns={2} />
+                {UnknownFilters && intake.rigId && !superseded && !trashed ? <UnknownFilters rigId={intake.rigId} sessionId={summary.session.id} /> : null}
               </>
             ),
           },
