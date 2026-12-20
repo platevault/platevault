@@ -17,7 +17,7 @@ import type { Action, Column } from "@/components/app/contracts"
 import { ChoiceListField, SelectField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
-import { formatCount } from "@/lib/format"
+import { formatCount, formatExposure } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
 import { homeWrite, locationsQuery } from "./queries"
@@ -114,6 +114,10 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMas
     { id: "file", header: m.calibration_master(), rowHeader: true, truncate: true, sortValue: (r) => r.fileName, cell: (r) => r.fileName },
     { id: "kind", header: m.calibration_column_kind(), sortValue: (r) => r.kind ?? "", cell: (r) => (r.kind === "dark" ? m.calibration_kind_dark() : r.kind === "flat" ? m.calibration_kind_flat() : r.kind === "bias" ? m.calibration_kind_bias() : "–") },
     { id: "camera", header: m.calibration_key_camera(), sortValue: (r) => r.camera ?? "", cell: (r) => r.camera ?? "–" },
+    { id: "gain", header: m.domain_criterion_gain(), sortValue: (r) => r.gain ?? -1, cell: (r) => (r.gain === null ? "–" : formatCount(r.gain)) },
+    { id: "offset", header: m.domain_criterion_offset(), sortValue: (r) => r.offset ?? -1, cell: (r) => (r.offset === null ? "–" : formatCount(r.offset)) },
+    { id: "temperature", header: m.domain_criterion_temperature(), sortValue: (r) => r.setTemperatureC ?? -999, cell: (r) => (r.setTemperatureC === null ? "–" : `${Math.round(r.setTemperatureC)} °C`) },
+    { id: "exposure", header: m.calibration_key_exposure(), sortValue: (r) => r.exposureSeconds ?? -1, cell: (r) => (r.exposureSeconds === null ? "–" : formatExposure(r.exposureSeconds)) },
     { id: "match", header: m.calibration_import_match(), sortValue: (r) => statusText(m, r), cell: (r) => statusText(m, r) },
   ]
   return (
@@ -132,7 +136,7 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMas
       </div>
       {rows.length ? (
         <>
-          <BoxTable label={m.calibration_import_preview_label()} rows={rows} columns={columns} getRowId={(r) => r.fileName} rowLabel={(r) => r.fileName} />
+          <BoxTable label={m.calibration_import_preview_label()} rows={rows} columns={columns} getRowId={(r) => r.path.display} rowLabel={(r) => r.fileName} />
           <ChoiceListField
             label={m.calibration_import_files_label()}
             value={rows.flatMap((r, i) => (importable(r) && !unticked.has(i) ? [String(i)] : []))}
@@ -142,7 +146,7 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMas
           {rows.map((r, i) =>
             r.chooseCamera.length ? (
               <SelectField
-                key={r.fileName}
+                key={r.path.display}
                 label={m.calibration_import_camera_of({ file: r.fileName })}
                 value={picks[i]?.cameraId ?? ""}
                 options={[{ value: "", label: m.calibration_import_choose_camera() }, ...r.chooseCamera.map((c) => ({ value: c.cameraId, label: c.name }))]}

@@ -75,6 +75,31 @@ describe("Import masters", () => {
     expect(await screen.findByText(m.calibration_import_imported({ count: "1" }))).toBeTruthy()
   })
 
+  it("shows gain, offset, temperature and exposure per file, and lists same-named files from two folders", async () => {
+    const filled = { ...row("master_dark.xisf", { status: "new" }), gain: 139, offset: 21, setTemperatureC: -10, exposureSeconds: 300 }
+    const other = { ...filled, path: path("/other/master_dark.xisf"), gain: 100, setTemperatureC: -15 }
+    mockIPC((command, args) => {
+      const fields = (args ?? {}) as Record<string, unknown>
+      if (command === "plugin:event|listen") return fields.handler
+      if (command === "calibration_list_inputs") return []
+      if (command === "library_list_locations") return [location("calibration")]
+      if (command === "calibration_import_masters_pick") return [path("/in/master_dark.xisf"), path("/other/master_dark.xisf")]
+      if (command === "calibration_import_masters_preview") return [filled, other]
+      return null
+    })
+    mount(<CalibrationPage />)
+    await userEvent.click(await screen.findByRole("button", { name: new RegExp(`^${m.calibration_import_masters()}`) }))
+    await userEvent.click(await screen.findByRole("button", { name: new RegExp(`^${m.calibration_import_choose_files()}`) }))
+    for (const header of [m.domain_criterion_gain(), m.domain_criterion_offset(), m.domain_criterion_temperature(), m.calibration_key_exposure()]) {
+      expect((await screen.findAllByRole("columnheader", { name: header })).length).toBeGreaterThan(0)
+    }
+    expect(await screen.findByText("139")).toBeTruthy()
+    expect(screen.getAllByText("21")).toHaveLength(2)
+    expect(screen.getByText("-10 °C")).toBeTruthy()
+    expect(screen.getByText("-15 °C")).toBeTruthy()
+    expect(screen.getAllByText("300 s")).toHaveLength(2)
+  })
+
   it("keeps Import unavailable while a file waits for its camera", async () => {
     mockIPC((command, args) => {
       const fields = (args ?? {}) as Record<string, unknown>
