@@ -9172,6 +9172,16 @@
   "splash_starting_interface": "Desenhando a primeira página",
   "catalogue_frame_splash": "Tela de abertura",
   "calibration_trash_master_summary": "{count} arquivos vão para a Lixeira do sistema. {sessions} sessões precisam de calibração de novo.",
+  "calibration_trash_master_partial": "{moved} arquivos enviados à Lixeira, {left} permaneceram",
   "calibration_trash_master_unsupported": "A Lixeira do sistema não aceita {count} destes arquivos, então nada é movido.",
-  "calibration_trash_master_partial": "{moved} arquivos enviados à Lixeira, {left} permaneceram"
+  "calibration_import_choose_files": "Escolher arquivos",
+  "calibration_import_match": "Correspondência",
+  "calibration_import_status_duplicate": "Duplicado de um master",
+  "calibration_import_location": "Importar para",
+  "calibration_import_no_location": "Adicione antes um local de calibração",
+  "calibration_import_confirm": "Importar {count}",
+  "calibration_import_imported": "{count} masters importados",
+  "calibration_own_copy_trash_title": "Mover a cópia do PlateVault para a Lixeira?",
+  "calibration_own_copy_trash_summary": "{path} ({size}) vai para a Lixeira do sistema. Depois adicione o master de novo.",
+  "calibration_own_copy_trash_stayed": "A cópia permaneceu onde estava"
 }

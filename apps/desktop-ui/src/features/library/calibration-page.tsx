@@ -47,6 +47,7 @@ import { ListPage } from "@/components/templates/list-page"
 import { formatCount } from "@/lib/format"
 import { nameText, pathText } from "@/lib/path-text"
 import { type Messages, msg, verbatim } from "@/lib/i18n"
+import { ImportMastersDialog } from "./calibration-import-masters"
 import { RawSetsPage } from "./calibration-raw-sets"
 import { readError } from "./parts"
 import { admissionQuery, allHiddenMastersQuery, allMastersQuery, allSessionsQuery, homeWrite, invalidateLibraryReads } from "./queries"
@@ -109,6 +110,8 @@ export function CalibrationPage() {
   const hiddenMasters = useQuery(allHiddenMastersQuery(client))
   const [view, setView] = useState<"masters" | "hidden" | "raws">("masters")
   const [refusal, setRefusal] = useState<string | null>(null)
+  const [importing, setImporting] = useState(false)
+  const [importNotice, setImportNotice] = useState<string | null>(null)
   const [query, setQuery] = useState("")
   const matches = (row: Master) => masterName(row).toLowerCase().includes(query.trim().toLowerCase())
   const all = (masters.data ?? []).filter((row) => row.input.form === "master")
@@ -224,7 +227,8 @@ export function CalibrationPage() {
     ],
   }
   if (view === "raws") return <RawSetsPage views={views} />
-  const notice: PageNotice | null = refusal ? { tone: "warning", title: refusal } : usage.error ? { tone: "warning", title: readError(m, usage.error) } : null
+  const notice: PageNotice | null = refusal ? { tone: "warning", title: refusal } : usage.error ? { tone: "warning", title: readError(m, usage.error) } : importNotice ? { tone: "info", title: importNotice } : null
+  const importMasters: Action = { id: "import-masters", label: m.calibration_import_masters(), opensDialog: true, run: () => { setImportNotice(null); setImporting(true) } }
   const columns: Column<Master>[] = [
     { id: "master", header: m.calibration_master(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: masterName, cell: masterName },
     { id: "kind", header: m.calibration_column_kind(), sortValue: (r) => r.kind, cell: (r) => kindLabel(m, r.kind) },
@@ -233,9 +237,12 @@ export function CalibrationPage() {
     { id: "availability", header: m.session_column_availability(), sortValue: (r) => r.state.availability, cell: (r) => <StatusBadge kind="availability" value={availabilityValue(r.state.availability)} /> },
   ]
   return (
+    <>
+    <ImportMastersDialog open={importing} onOpenChange={setImporting} onSettled={setImportNotice} />
     <ListPage
       title={m.nav_calibration()}
       summary={masters.data ? m.calibration_masters_count({ count: all.length }) : undefined}
+      actions={[importMasters]}
       notice={notice}
       views={views}
       table={{
@@ -267,6 +274,7 @@ export function CalibrationPage() {
           : null
       }
     />
+    </>
   )
 }
 
