@@ -2169,3 +2169,149 @@ async fn an_unregistered_process_is_not_retirable() {
     assert!(rows.contains(&(RetirementBlock::KindNotInHeader, None, false)), "{rows:?}");
     assert!(rows.contains(&(RetirementBlock::CountUnknown, None, true)), "{rows:?}");
 }
+
+// ── Confirmed raw retirement (astro_plan-pq6ad, CAL-FR-27) ──────────────────
+
+fn os_trash(fx: &Fixture) -> Arc<dyn platevault_core::custody::trash::OsTrash> {
+    Arc::new(platevault_core::custody::trash::SystemTrash::with_data_home(
+        fx.world.temp.path().join("data-home"),
+    ))
+}
+
+/// A registered dark whose count and every matching value are known: nothing
+/// stands in the way of its two raws.
+async fn clear_dark(fx: &Fixture) -> Uuid {
+    fx.world
+        .sql(
+            "UPDATE assets SET effective = json_set(effective, '$.setTemperatureC', -10.0) \
+             WHERE json_extract(effective, '$.imageType') = 'DARK'",
+            &[],
+        )
+        .await;
+    let keywords = dark_master_with(&[], &[("NCOMBINE", "2"), ("SET-TEMP", "-10.0")]);
+    registered_dark(fx, "master_dark_300s.fits", &keywords).await
+}
+
+fn dark_raws(fx: &Fixture) -> &[(PathBuf, Vec<u8>)] {
+    &fx.raws[..apply_support::DARKS.len()]
+}
+
+/// With nothing in the way, Trash raws moves exactly the handed frames, and
+/// the process reads Trashed. A second call is refused.
+#[tokio::test]
+async fn trash_raws_moves_the_handed_frames_and_reads_trashed() {
+    let fx = fixture().await;
+    let id = clear_dark(&fx).await;
+    let read = fx.library().calibration_raws_retirement(id).await.unwrap();
+    assert!(read.blockers.is_empty(), "{:?}", read.blockers);
+    let report =
+        fx.library().calibration_trash_raws(id, read.revision, false, os_trash(&fx)).await.unwrap();
+    assert_eq!(
+        (report.outcome, report.moved, report.remaining.len()),
+        (RawsOutcome::Trashed, 2, 0)
+    );
+    assert!(dark_raws(&fx).iter().all(|(path, _)| !path.exists()), "the darks left their place");
+    let others = &fx.raws[apply_support::DARKS.len()..];
+    assert!(others.iter().all(|(path, _)| path.exists()), "no other raw moved");
+    let stored = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(stored.raws, Some(RawsOutcome::Trashed));
+    let again =
+        fx.library().calibration_trash_raws(id, stored.revision, false, os_trash(&fx)).await;
+    assert!(matches!(again, Err(LibraryError::InvalidInput(_))), "{again:?}");
+}
+
+/// A confirmable blocker needs the user's confirmation, and a read from an
+/// older revision is a conflict: nothing moves either way.
+#[tokio::test]
+async fn trash_raws_needs_confirmation_and_the_revision_the_user_read() {
+    let fx = fixture().await;
+    let id = registered_dark(&fx, "master_dark_300s.fits", &DARK_MASTER).await;
+    let read = fx.library().calibration_raws_retirement(id).await.unwrap();
+    assert_ne!(read.blockers.len(), 0, "a dark master with raws has a confirmable blocker");
+    let refused =
+        fx.library().calibration_trash_raws(id, read.revision, false, os_trash(&fx)).await;
+    assert!(matches!(refused, Err(LibraryError::InvalidInput(_))), "{refused:?}");
+    let stale =
+        fx.library().calibration_trash_raws(id, read.revision + 1, true, os_trash(&fx)).await;
+    assert!(matches!(stale, Err(LibraryError::Conflict { .. })), "{stale:?}");
+    assert!(fx.raws_untouched(), "a refused Trash moves no raw");
+    let report =
+        fx.library().calibration_trash_raws(id, read.revision, true, os_trash(&fx)).await.unwrap();
+    assert_eq!(report.outcome, RawsOutcome::Trashed);
+}
+
+/// Keep raw calibration frames turned on refuses the Trash, and a hard
+/// blocker is never cleared by the confirmation.
+#[tokio::test]
+async fn trash_raws_refuses_kept_raws_and_hard_blockers() {
+    let fx = fixture().await;
+    let id = clear_dark(&fx).await;
+    let revision = fx.library().calibration_raws_retirement(id).await.unwrap().revision;
+    fx.keep_raws().await;
+    let kept = fx.library().calibration_trash_raws(id, revision, true, os_trash(&fx)).await;
+    assert!(matches!(kept, Err(LibraryError::InvalidInput(_))), "{kept:?}");
+    assert!(fx.raws_untouched());
+}
+
+#[tokio::test]
+async fn confirmation_does_not_clear_a_hard_blocker() {
+    let fx = fixture().await;
+    let keywords = dark_master_with(&["IMAGETYP"], &[("NCOMBINE", "2")]);
+    let id = registered_dark(&fx, "masterDark_300s.fits", &keywords).await;
+    let revision = fx.library().calibration_raws_retirement(id).await.unwrap().revision;
+    let refused = fx.library().calibration_trash_raws(id, revision, true, os_trash(&fx)).await;
+    assert!(matches!(refused, Err(LibraryError::InvalidInput(_))), "{refused:?}");
+    assert!(fx.raws_untouched());
+}
+
+/// A frame changed since Stack stays, the other moves, and the process reads
+/// Partial. Once the frame is whole again, a second call moves the rest.
+#[tokio::test]
+async fn a_changed_frame_stays_and_a_retry_moves_the_rest() {
+    let fx = fixture().await;
+    let id = clear_dark(&fx).await;
+    let revision = fx.library().calibration_raws_retirement(id).await.unwrap().revision;
+    let (changed, bytes) = &dark_raws(&fx)[0];
+    fs::write(changed, b"edited since Stack").unwrap();
+    let first =
+        fx.library().calibration_trash_raws(id, revision, false, os_trash(&fx)).await.unwrap();
+    assert_eq!((first.outcome, first.moved, first.remaining.len()), (RawsOutcome::Partial, 1, 1));
+    assert_eq!(first.remaining[0].reason.code, ReasonCode::SourceDrift);
+    assert!(changed.exists(), "the changed frame stays");
+    fs::write(changed, bytes).unwrap();
+    let second = fx
+        .library()
+        .calibration_trash_raws(id, first.revision, false, os_trash(&fx))
+        .await
+        .unwrap();
+    assert_eq!(
+        (second.outcome, second.moved, second.remaining.len()),
+        (RawsOutcome::Trashed, 2, 0)
+    );
+}
+
+/// A journaled intent no outcome followed reads Uncertain after the next
+/// watch pass, and the process stays Partial.
+#[tokio::test]
+async fn an_unrecorded_move_reads_uncertain_after_a_watch_pass() {
+    let fx = fixture().await;
+    let id = clear_dark(&fx).await;
+    let mut process = fx.library().catalog().calibration_process(id).await.unwrap();
+    process.raws = Some(RawsOutcome::Partial);
+    process.raws_journal = process
+        .raws_frozen
+        .iter()
+        .map(|raw| RawMove { asset_id: raw.asset_id, state: RawMoveState::Intent, reason: None })
+        .collect();
+    fx.library().catalog().save_calibration_process(&mut process).await.unwrap();
+    fx.library().calibration_watch(&fx.host, true).await.unwrap();
+    let after = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert!(after.raws_journal.iter().all(|e| e.state == RawMoveState::Uncertain));
+    assert_eq!(after.raws, Some(RawsOutcome::Partial));
+    let retry = fx
+        .library()
+        .calibration_trash_raws(id, after.revision, false, os_trash(&fx))
+        .await
+        .unwrap();
+    assert_eq!(retry.outcome, RawsOutcome::Trashed, "the frames are still in place");
+}
