@@ -34,7 +34,7 @@ use platevault_model::{
     NativePath, OpticsSignature, PendingChange, PickerCandidate, ProjectBasis, ProjectCandidate,
     ProjectCapture, ProjectDesired, ProjectGroup, ProjectLifecycle, ProjectSessionMember,
     ProjectSuggestion, ProjectViewSettings, Revision, SessionAdmission, SessionIntake,
-    SessionLineage, SessionPlacement, SessionReadiness, ViewMode,
+    SessionLineage, SessionPlacement, SessionReadiness, SessionSite, ViewMode,
 };
 
 use serde::{Deserialize, Serialize};
@@ -1472,7 +1472,12 @@ pub async fn read_desired(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
             grouping_revision: revision(member.try_get("grouping_revision")?)?,
             calibration_generation: revision(member.try_get("calibration_generation")?)?,
             added_at: member.try_get("added_at")?,
+            site: SessionSite::Unknown,
         });
+    }
+    let sites = saved_sites(conn).await?;
+    for member in &mut sessions {
+        member.site = session_site(conn, member.session_id, &sites).await?;
     }
     for member in &sessions {
         if let Some(group) = groups.iter_mut().find(|group| group.id == member.group_id) {
@@ -1519,6 +1524,81 @@ fn without_hidden(mut capture: ProjectCapture, hidden: &BTreeSet<Uuid>) -> Optio
     let held = capture.copies.len();
     capture.copies.retain(|copy| !hidden.contains(&copy.asset_id));
     (capture.copies.len() == held || !capture.copies.is_empty()).then_some(capture)
+}
+
+/// How near a frame's recorded coordinates must be to a saved site, in
+/// degrees (about 5 km), to count as taken there.
+const SITE_MATCH_DEG: f64 = 0.05;
+
+async fn saved_sites(conn: &mut SqliteConnection) -> Result<Vec<(Uuid, String, f64, f64)>> {
+    let mut sites = Vec::new();
+    for row in sqlx::query("SELECT id, name, latitude_deg, longitude_deg FROM observing_sites")
+        .fetch_all(&mut *conn)
+        .await?
+    {
+        sites.push((
+            parse_uuid(&row.try_get::<String, _>("id")?)?,
+            row.try_get("name")?,
+            row.try_get("latitude_deg")?,
+            row.try_get("longitude_deg")?,
+        ));
+    }
+    Ok(sites)
+}
+
+/// A session's own capture site from its frames' effective coordinates:
+/// `Unknown` with no frame recording any, `Conflicting` when they name
+/// different places, never a default. shortcut: unmatched coordinates are
+/// told apart at 0.01 degrees (about 1 km) and the nearest saved site within
+/// [`SITE_MATCH_DEG`] wins; revisit if sites closer than that are needed.
+async fn session_site(
+    conn: &mut SqliteConnection,
+    session: Uuid,
+    sites: &[(Uuid, String, f64, f64)],
+) -> Result<SessionSite> {
+    let mut places = BTreeSet::new();
+    for row in sqlx::query(
+        "SELECT DISTINCT json_extract(effective, '$.siteLatitudeDeg') AS lat, \
+         json_extract(effective, '$.siteLongitudeDeg') AS lon FROM assets WHERE session_id = ?1",
+    )
+    .bind(session.to_string())
+    .fetch_all(&mut *conn)
+    .await?
+    {
+        let (Some(lat), Some(lon)) =
+            (row.try_get::<Option<f64>, _>("lat")?, row.try_get::<Option<f64>, _>("lon")?)
+        else {
+            continue;
+        };
+        let near = sites
+            .iter()
+            .filter(|(_, _, site_lat, site_lon)| {
+                (lat - site_lat).abs() <= SITE_MATCH_DEG
+                    && wrapped_degrees(lon - site_lon).abs() <= SITE_MATCH_DEG
+            })
+            .min_by(|a, b| {
+                let gap = |s: &(Uuid, String, f64, f64)| {
+                    (lat - s.2).abs() + wrapped_degrees(lon - s.3).abs()
+                };
+                gap(a).total_cmp(&gap(b))
+            });
+        places.insert(match near {
+            Some((id, name, _, _)) => (Some((*id, name.clone())), String::new()),
+            None => (None, format!("{lat:.2},{lon:.2}")),
+        });
+    }
+    let mut places = places.into_iter();
+    Ok(match (places.next(), places.next()) {
+        (None, _) => SessionSite::Unknown,
+        (Some(_), Some(_)) => SessionSite::Conflicting,
+        (Some((Some((site_id, name)), ..)), None) => SessionSite::Site { site_id, name },
+        (Some((None, ..)), None) => SessionSite::Unmatched,
+    })
+}
+
+/// A longitude difference folded into -180..=180.
+fn wrapped_degrees(difference: f64) -> f64 {
+    (difference + 180.0).rem_euclid(360.0) - 180.0
 }
 
 /// The Project's held captures by session, each with its copies, in

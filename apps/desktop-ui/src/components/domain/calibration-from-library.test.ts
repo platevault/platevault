@@ -18,7 +18,7 @@ const RAW = "raw-flats"
 const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
 
 function inputs(): ProjectInputs_Serialize {
-  const member = (sessionId: string) => ({ sessionId, groupId: G1, placement: "framing" as const, targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z" })
+  const member = (sessionId: string) => ({ sessionId, groupId: G1, placement: "framing" as const, targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z", site: { state: "unknown" as const } })
   return {
     desired: {
       projectId: P,

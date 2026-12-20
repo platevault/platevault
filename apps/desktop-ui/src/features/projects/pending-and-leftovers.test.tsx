@@ -37,7 +37,7 @@ const summary: ProjectSummary = { id: P, name: "Cygnus HOO", lifecycle: "open", 
 const GROUP = "Rig · Framing 1"
 
 function inputs(pending: PendingChange_Serialize[] = [], captures: ProjectInputs_Serialize["desired"]["captures"] = []): ProjectInputs_Serialize {
-  const member = { sessionId: S1, groupId: G1, placement: "framing" as const, targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z" }
+  const member = { sessionId: S1, groupId: G1, placement: "framing" as const, targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z", site: { state: "unknown" as const } }
   return {
     desired: {
       projectId: P,

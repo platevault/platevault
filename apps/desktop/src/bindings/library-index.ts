@@ -11093,6 +11093,11 @@ export type ProjectSessionMember = {
 	groupingRevision: number,
 	calibrationGeneration: number,
 	addedAt: string,
+	/**
+	 *  Where this session was captured. Read-only and derived on every read;
+	 *  the Project has no site of its own (PRJ-FR-06).
+	 */
+	site: SessionSite,
 };
 
 /**  The Project step a waiting Project opens at (PRJ-FR-18 rule 2). */
@@ -12878,6 +12883,20 @@ export type SessionRig = {
 	equipmentId: string,
 	name: string,
 };
+
+/**
+ *  A held session's own capture site, derived from its frames' recorded
+ *  coordinates (PRJ-AC-04). Never a default: no evidence reads `Unknown`.
+ */
+export type SessionSite = 
+/**  No frame of the session records coordinates. */
+{ state: "unknown" } | 
+/**  Frames record coordinates that name different places. */
+{ state: "conflicting" } | 
+/**  The recorded coordinates are at a saved observing site. */
+{ state: "site"; siteId: string; name: string } | 
+/**  Coordinates are recorded but no saved site is near them. */
+{ state: "unmatched" };
 
 /**  A Sessions sort: column and direction. */
 export type SessionSort = {

@@ -453,6 +453,25 @@ pub struct ProjectSessionMember {
     pub grouping_revision: Revision,
     pub calibration_generation: Revision,
     pub added_at: String,
+    /// Where this session was captured. Read-only and derived on every read;
+    /// the Project has no site of its own (PRJ-FR-06).
+    pub site: SessionSite,
+}
+
+/// A held session's own capture site, derived from its frames' recorded
+/// coordinates (PRJ-AC-04). Never a default: no evidence reads `Unknown`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum SessionSite {
+    /// No frame of the session records coordinates.
+    Unknown,
+    /// Frames record coordinates that name different places.
+    Conflicting,
+    /// The recorded coordinates are at a saved observing site.
+    Site { site_id: Uuid, name: String },
+    /// Coordinates are recorded but no saved site is near them.
+    Unmatched,
 }
 
 /// One copy of a held capture with its decision revision and observation

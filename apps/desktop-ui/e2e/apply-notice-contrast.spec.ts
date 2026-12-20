@@ -22,7 +22,7 @@ test("Apply sheet, dark: the Developer Mode notice's buttons meet 4.5:1 text con
           lifecycle: "open",
           settings: { mode: "symlinks", keywords: null, profileId: "55555555-5555-5555-5555-555555555555", parent: path("/p") },
           groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
-          sessions: [S1, S2].map((sessionId) => ({ sessionId, groupId: G1, placement: "framing", targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z" })),
+          sessions: [S1, S2].map((sessionId) => ({ sessionId, groupId: G1, placement: "framing", targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z", site: { state: "unknown" as const } })),
           captures: [
             { captureKey: "c1", sessionId: S1, copies: [], inclusion: { state: "included", basis: "default" }, qualityWhenAdded: "unknown" },
             { captureKey: "c2", sessionId: S2, copies: [], inclusion: { state: "included", basis: "default" }, qualityWhenAdded: "unknown" },
