@@ -183,7 +183,7 @@ describe("Target page", () => {
     async () => {
       host({ targets_get: detail, planning_compute_windows: () => ({ ...WINDOWS, nights: [], unavailableReason: "target_coordinates_unknown" }) })
       renderTarget()
-      expect(await screen.findByText(`${m.status_unknown()} · ${m.tonight_no_coordinates()}`)).toBeInTheDocument()
+      expect(await screen.findByText(`${m.status_unknown()} · ${m.targets_reason_no_coordinates()}`)).toBeInTheDocument()
     },
     TEST_MS,
   )
@@ -383,6 +383,44 @@ describe("Target page", () => {
       await user.click(within(dialog).getByRole("button", { name: m.targets_enable_notifications() }))
       await waitFor(() => expect(lib.sent("planning_enable_reminders")).toHaveLength(1))
       expect(lib.sent("planning_enable_reminders")[0]?.args.reminder).toEqual({ targetId: "t-m31", projectId: null, criteria: EFFECTIVE.values, leadMinutes: 10_080 })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers lead-time presets in the reminder dialog and a preset fills the amount (PLAN-AC-13)",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        targets_get: detail,
+        planning_reminder_lead_time: () => ({ leadMinutes: 2880, revision: 1 }),
+        planning_review_reminders: (args) => ({
+          targetId: "t-m31",
+          designation: "M 31",
+          site: SITE,
+          timeZone: "Europe/Amsterdam",
+          settingsRevision: 5,
+          criteria: { kind: "moon_curves", criteria: EFFECTIVE },
+          leadMinutes: (args.reminder as { leadMinutes: number }).leadMinutes,
+          permission: { state: "granted" },
+          appClosedDelivery: { available: false, reason: "no_installed_scheduler" },
+          subscriptionRevision: null,
+          upcoming: [],
+        }),
+        planning_enable_reminders: () => subscription(),
+      })
+      renderTarget()
+      await user.click(await screen.findByRole("button", { name: `${m.targets_enable_notifications()}…` }))
+      const dialog = await screen.findByRole("dialog")
+      const amount = await within(dialog).findByRole("spinbutton", { name: m.plan_lead_amount() })
+      await waitFor(() => expect(amount).toHaveValue(2))
+      within(dialog).getByRole("combobox", { name: m.plan_reminder_lead() }).focus()
+      await user.keyboard("{ArrowDown}")
+      await user.click(await screen.findByRole("option", { name: m.plan_lead_hours({ count: 6 }) }))
+      await waitFor(() => expect(amount).toHaveValue(6))
+      await user.click(within(dialog).getByRole("button", { name: m.targets_enable_notifications() }))
+      await waitFor(() => expect(lib.sent("planning_enable_reminders")).toHaveLength(1))
+      expect(lib.sent("planning_enable_reminders")[0]?.args.reminder).toMatchObject({ leadMinutes: 360 })
     },
     TEST_MS,
   )

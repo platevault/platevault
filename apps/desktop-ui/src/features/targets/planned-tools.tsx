@@ -65,6 +65,8 @@ const UNIT_MINUTES: Record<LeadUnit, number> = { minutes: 1, hours: 60, days: 14
  */
 const LEAD_MIN = 30
 const LEAD_MAX = 7 * 1440
+/** Presets in minutes, as `LEAD_PRESETS` in settings/reminder-settings.tsx (features cannot import each other); every one is over 30 minutes. */
+const LEAD_PRESETS = [60, 180, 360, 720, 1440, 2880]
 
 /** A lead time in minutes as the form edits it: whole days, else whole hours, else minutes. */
 function leadAmount(minutes: number): { amount: number; unit: LeadUnit } {
@@ -230,6 +232,13 @@ function TargetsRemindersDialog({
       }}
     >
       {noDefaultSite ? <Notice tone="info" title={m.targets_reminders_need_default_site()} actions={<ActionBar actions={[{ id: "manage-sites", label: m.tonight_add_site(), run: onManageSites }]} />} /> : null}
+      <SelectField
+        label={m.plan_reminder_lead()}
+        value={lead !== null && LEAD_PRESETS.includes(lead) ? String(lead) : "custom"}
+        options={[...LEAD_PRESETS.map((p) => ({ value: String(p), label: leadText(m, p) })), { value: "custom", label: m.plan_lead_custom() }]}
+        // Custom keeps the typed amount; a preset fills the amount and unit below.
+        onChange={(choice) => (choice === "custom" ? undefined : set(leadAmount(Number(choice))))}
+      />
       <NumberField
         label={m.plan_lead_amount()}
         min={1}
