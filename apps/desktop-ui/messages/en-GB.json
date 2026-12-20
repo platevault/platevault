@@ -8057,6 +8057,14 @@
   "project_goals_read_failed": "The goal progress couldn't be read",
   "project_warning_exposure_mismatch": "Exposure mismatch for {subject} on {rig}, channel {channel}: lights {lights}, darks {darks}",
   "project_warning_panel_balance": "Panels of {subject} are out of balance in {channel} (band ±{band} %): {panels}",
+  "project_panels_title": "Panels",
+  "project_panel_offer": "{left} and {right} overlap by {overlap} %: they could be panels of one mosaic",
+  "project_panels_mark_both": "Mark both as panels",
+  "project_panel_band_title": "Panel balance",
+  "project_panel_band_label": "Band ±",
+  "project_panel_band_save": "Save band",
+  "project_panel_band_invalid": "Enter a whole number from 0 to 100",
+  "project_panel_band_unchanged": "The band is already saved",
   "project_goal_unknown_for_bar": [
     {
       "declarations": [
