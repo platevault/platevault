@@ -314,24 +314,25 @@ function IndexedCell({ row }: { row: LocationRow }) {
   return <>{m.location_not_indexed_yet()}</>
 }
 
-/** Less cell padding than the table default, so all eight columns and Actions fit the 712 px frame of a 1280 px window without Actions covering a value. */
-const TIGHT = "px-1.5"
+/** Less cell padding than the table default, with the 17rem Settings list (layout.tsx), so the columns and Actions fit the 712 px frame of a 1280 px window without Actions covering a value (e2e/locations-min-width.spec.ts). Frames and Footprint truncate with the full text on hover. */
+const TIGHT = "px-0.5"
 /** Free and Indexed may wrap onto a second line ("Ainda não indexado", the Low space badge), so the table's narrowest width leaves slack before the pinned Actions column. */
-const WRAP = "px-1.5 whitespace-normal"
+const WRAP = "px-0.5 whitespace-normal"
 
-/** Name, Role (with `role`), Path, Volume, State, Frames and Footprint (with `frames`: the frames PlateVault catalogues there and their bytes), Used and Free (with `space`: the volume's used space, and its free space with the Low space badge) and Indexed. */
+/** Name, Role (with `role`), Path, Volume (without `space`), State, Frames and Footprint (with `frames`: the frames PlateVault catalogues there and their bytes), Used and Free (with `space`: the volume's used space, and its free space with the Low space badge) and Indexed. */
 export function locationColumns(m: Messages, { role, space = false, frames = false }: { role: boolean; space?: boolean; frames?: boolean }): Column<LocationRow>[] {
   return [
-    { id: "name", header: m.location_col_name(), rowHeader: true, truncate: true, sortValue: (r) => r.state.location.name, cell: (r) => r.state.location.name },
+    { id: "name", className: TIGHT, header: m.location_col_name(), rowHeader: true, truncate: true, sortValue: (r) => r.state.location.name, cell: (r) => r.state.location.name },
     ...(role ? [{ id: "role", className: TIGHT, header: m.location_role(), sortValue: (r: LocationRow) => ROLES.indexOf(r.state.location.role), cell: (r: LocationRow) => <StatusBadge kind="role" value={r.state.location.role} /> }] : []),
     { id: "path", className: TIGHT, header: m.location_path(), truncate: true, sortValue: (r) => pathText(r.state.location.path), cell: (r) => <PathText path={pathText(r.state.location.path)} truncate /> },
-    { id: "volume", className: WRAP, header: m.location_volume(), sortValue: (r) => r.state.location.volumeKind, cell: (r) => volumeText(m, r.state.location.volumeKind) },
+    // With `space` the page carries Frames, Footprint and Free as well, and Volume would push the table past the 712 px frame of a 1280 px window.
+    ...(space ? [] : [{ id: "volume", className: WRAP, header: m.location_volume(), sortValue: (r: LocationRow) => r.state.location.volumeKind, cell: (r: LocationRow) => volumeText(m, r.state.location.volumeKind) }]),
     { id: "state", className: TIGHT, header: m.location_col_state(), sortValue: (r) => r.state.location.availability, cell: (r) => <AvailabilityBadge availability={r.state.location.lifecycle === "retired" ? "retired" : r.state.location.availability} /> },
     ...(frames
       ? [
           // Unknown until the footprint read answers, never zero.
-          { id: "frames", className: TIGHT, header: m.location_col_frames(), align: "right" as const, sortValue: (r: LocationRow) => r.footprint?.frameCount ?? null, cell: (r: LocationRow) => (r.footprintFailed ? <UnknownValue label={m.location_footprint_not_read()} /> : r.footprint ? formatCount(r.footprint.frameCount) : <UnknownValue />) },
-          { id: "footprint", className: TIGHT, header: m.location_col_footprint(), align: "right" as const, sortValue: (r: LocationRow) => r.footprint?.footprintBytes ?? null, cell: (r: LocationRow) => (r.footprintFailed ? <UnknownValue label={m.location_footprint_not_read()} /> : r.footprint ? formatBytes(r.footprint.footprintBytes) : <UnknownValue />) },
+          { id: "frames", className: TIGHT, truncate: true, header: m.location_col_frames(), align: "right" as const, sortValue: (r: LocationRow) => r.footprint?.frameCount ?? null, cell: (r: LocationRow) => (r.footprintFailed ? <UnknownValue label={m.location_footprint_not_read()} /> : r.footprint ? formatCount(r.footprint.frameCount) : <UnknownValue />) },
+          { id: "footprint", className: TIGHT, truncate: true, header: m.location_col_footprint(), align: "right" as const, sortValue: (r: LocationRow) => r.footprint?.footprintBytes ?? null, cell: (r: LocationRow) => (r.footprintFailed ? <UnknownValue label={m.location_footprint_not_read()} /> : r.footprint ? formatBytes(r.footprint.footprintBytes) : <UnknownValue />) },
         ]
       : []),
     ...(space

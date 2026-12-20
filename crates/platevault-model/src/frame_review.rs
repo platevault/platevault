@@ -644,6 +644,19 @@ pub struct FrameState {
     pub basis: Option<FrameBasis>,
     pub values: Vec<MetricValue>,
     pub imported: Vec<ImportedValue>,
+    /// Built-in measurements of other bytes, newest first; history, never current.
+    pub earlier: Vec<EarlierMeasurement>,
+}
+
+/// A built-in measurement kept for bytes the frame no longer has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct EarlierMeasurement {
+    pub measurement_id: Uuid,
+    pub measured_at: String,
+    /// The SHA-256 of the bytes it measured; its basis.
+    pub sha256: Option<String>,
 }
 
 /// A measurement run's state.
@@ -1379,6 +1392,7 @@ impl FrameState {
             basis: None,
             values: Vec::new(),
             imported,
+            earlier: Vec::new(),
         };
         let valid = record.filter(|_| validity == RecordValidity::Valid);
         if matches!(asset.availability, Availability::Retired | Availability::Trashed) {

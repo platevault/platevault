@@ -418,7 +418,11 @@ fn workflow_defaults_are_the_owner_approved_starting_values() {
                 "panelOverlapPercent": [5.0, 40.0],
             },
             "flats": {"fineWithinDeg": 2.0, "offeredWithinDeg": 5.0, "windowNights": 1},
-            "darkBias": {"windowDays": 365},
+            "darkBias": {
+                "windowDays": 365,
+                "temperatureToleranceC": null,
+                "driftWarningC": null,
+            },
             "keywords": {"group": "GROUP", "panel": "PANEL"},
             "viewMode": "symlinks",
             "calibration": {"keepRawFrames": false, "oldMasterAfterDays": 90},
@@ -433,6 +437,9 @@ fn workflow_defaults_are_the_owner_approved_starting_values() {
     let mut panels = WorkflowSettings::default();
     panels.framing.panel_overlap_percent = (40.0, 5.0);
     assert!(panels.validate().is_err(), "panel overlap is a range");
+    let mut cold = WorkflowSettings::default();
+    cold.dark_bias.temperature_tolerance_c = Some(-1.0);
+    assert!(cold.validate().is_err(), "a temperature tolerance is not negative");
     let mut nan = WorkflowSettings::default();
     nan.framing.split.max_rotation_deg = f64::NAN;
     assert!(nan.validate().is_err());

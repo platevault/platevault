@@ -21,7 +21,7 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Eye, FolderPlus, LayoutGrid, Pencil, Plus, Scissors, Trash2 } from "lucide-react"
 import { Fragment, type ReactNode, useRef, useState } from "react"
-import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type ProjectWarning, type SessionSummary, type SubjectDeadlineProgress, type SubjectProgress } from "@/api/ipc"
+import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type InputKind, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type ProjectWarning, type SessionSummary, type SubjectDeadlineProgress, type SubjectProgress } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
@@ -522,7 +522,19 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
 // Suggestions
 // ---------------------------------------------------------------------------
 
-function admissionText(m: Messages, suggestion: ProjectSuggestion): string {
+function chooseFirst(m: Messages, kind: InputKind | undefined): string {
+  switch (kind) {
+    case "dark":
+      return m.domain_join_choose_darks()
+    case "bias":
+      return m.domain_join_choose_bias()
+    case "flat":
+    case undefined:
+      return m.domain_join_choose_flats()
+  }
+}
+
+export function admissionText(m: Messages, suggestion: ProjectSuggestion): string {
   const blocker = suggestion.blockers[0]
   if (!blocker) return m.status_ready()
   switch (blocker.blocker) {
@@ -535,7 +547,8 @@ function admissionText(m: Messages, suggestion: ProjectSuggestion): string {
     case "rig_mismatch":
       return m.project_blocker_rig_mismatch()
     case "calibration_unsettled":
-      return m.project_sessions_need_calibration({ count: 1, n: blocker.kinds.length })
+      // PRJ-FR-09: the first unsettled kind, as the session picker words it; the row's other kinds show once this one is settled.
+      return chooseFirst(m, blocker.kinds[0])
   }
 }
 

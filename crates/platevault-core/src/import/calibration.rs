@@ -154,6 +154,8 @@ fn incoming_set(
                 kind: *kind,
                 capture: CaptureEvidence::from_metadata(metadata, &BTreeSet::new(), night, None),
                 captured,
+                // shortcut: a draft ranks by date only; upgrade with a DATE-OBS parse here.
+                captured_at: None,
                 camera: MatchCamera::Unlinked,
                 rig_version_id: None,
                 rotator_deg,
@@ -185,6 +187,7 @@ fn draft_light(items: &[ImportItemRecord], formed: &Formed) -> Option<DraftLight
                 None,
             ),
             night: formed.session.night,
+            captured_at: None,
             camera: MatchCamera::Unlinked,
             rig: None,
             rotator_deg: formed.frames.iter().find_map(|frame| frame.mechanical_rotation_deg),

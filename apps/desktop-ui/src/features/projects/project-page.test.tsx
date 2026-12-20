@@ -1316,6 +1316,28 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     expect(await screen.findByRole("button", { name: m.project_add_suggested({ count: 1 }) })).not.toHaveAttribute("aria-disabled", "true")
   })
 
+  it("PRJ-AC-39: a suggestion with unsettled flats reads Choose its flats first and its Add is disabled, then enabled once flats are pinned", async () => {
+    const user = userEvent.setup()
+    const unsettled = { ...suggestion, blockers: [{ blocker: "calibration_unsettled" as const, kinds: ["flat" as const, "dark" as const] }] }
+    let current = unsettled
+    host({ project_inputs: () => ({ ...INPUTS, suggestions: [current] }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    // Two kinds are unsettled; the row names the first only.
+    expect(await screen.findByText(m.domain_join_choose_flats())).toBeInTheDocument()
+    expect(screen.queryByText(m.domain_join_choose_darks())).toBeNull()
+    await user.click((await screen.findAllByRole("button", { name: m.actions_for({ name: "–" }) })).at(-1)!)
+    const add = await screen.findByRole("menuitem", { name: m.verb_add() })
+    expect(add).toHaveAttribute("aria-disabled", "true")
+    expect(add).toHaveAccessibleDescription(expect.stringContaining(m.domain_join_choose_flats()))
+    cleanup()
+    current = { ...suggestion }
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    await user.click((await screen.findAllByRole("button", { name: m.actions_for({ name: "–" }) })).at(-1)!)
+    expect(await screen.findByRole("menuitem", { name: m.verb_add() })).not.toHaveAttribute("aria-disabled", "true")
+  })
+
   it("review-7 probe 1: Add suggested names each suggestion's Target and basis, so the library refuses one that moved", async () => {
     const user = userEvent.setup()
     const { sent } = host({ ...withInputs(), project_add_sessions: () => ({ ...INPUTS.desired }) })
