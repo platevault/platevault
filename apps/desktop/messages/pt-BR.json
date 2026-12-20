@@ -2223,6 +2223,7 @@
   "calibration_import_outcome_camera_needed": "Não importado: nenhuma câmera escolhida",
   "calibration_import_outcome_not_imported": "Não importado: não é um master",
   "calibration_import_outcome_failed": "Falhou: {message}",
+  "calibration_import_outcome_own_copy": "Não importado: a cópia do próprio PlateVault já está no destino",
   "log_entry_navigate_aria": "{level}: {message} — clique para navegar",
   "statusbar_vol_title": "{path}: {free} livre / {total}",
   "filter_sort_dir_aria": "Direção de ordenação: {dir}",

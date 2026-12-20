@@ -94,6 +94,24 @@ pub enum MasterImportOutcome {
     NotImported { status: MasterImportStatus },
     /// The copy or the registration failed; the library names why.
     Failed { message: String },
+    /// Refused: `PlateVault`'s own unregistered copy of an earlier import is at
+    /// the destination (CAL-FR-07). `operation_id` names that adoption, for the
+    /// reviewed Move to Trash; importing the file again then succeeds.
+    OwnCopy { operation_id: Uuid },
+}
+
+impl MasterImportOutcome {
+    /// What a failed import of one file shows: the own-copy refusal keeps the
+    /// operation it names, any other error is its message.
+    fn refused(error: &LibraryError) -> Self {
+        match error {
+            LibraryError::Context { error, .. } => Self::refused(error),
+            LibraryError::OwnCopy { operation_id, .. } => {
+                Self::OwnCopy { operation_id: *operation_id }
+            }
+            other => Self::Failed { message: other.to_string() },
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -290,7 +308,7 @@ impl Library {
             let path = pick.path.clone();
             let outcome = match self.import_one(location_id, &pick).await {
                 Ok(outcome) => outcome,
-                Err(error) => MasterImportOutcome::Failed { message: error.to_string() },
+                Err(error) => MasterImportOutcome::refused(&error),
             };
             results.push(MasterImportResult { path, outcome });
         }
@@ -348,5 +366,26 @@ impl Library {
             }
             None => MasterImportOutcome::Imported { master_id },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_own_copy_refusal_keeps_its_operation_through_the_scope() {
+        let operation_id = Uuid::from_u128(7);
+        let refused = LibraryError::Context {
+            error: Box::new(LibraryError::OwnCopy { operation_id, detail: "x".into() }),
+            scope: None,
+            identity: None,
+        };
+        assert_eq!(
+            MasterImportOutcome::refused(&refused),
+            MasterImportOutcome::OwnCopy { operation_id }
+        );
+        let other = LibraryError::InvalidInput("no".into());
+        assert!(matches!(MasterImportOutcome::refused(&other), MasterImportOutcome::Failed { .. }));
     }
 }

@@ -8,7 +8,7 @@
  * choice re-reads the preview with the same files.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { type ActionResult, library, type LocationState, type MasterImportOutcome, type MasterImportPick, type MasterImportResult, type MasterImportRow } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -20,6 +20,8 @@ import { failureMessage } from "@/components/app/run-result"
 import { formatCount, formatExposure } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { pathKey } from "@/lib/native-path"
+import { nameText } from "@/lib/path-text"
+import { OwnCopyTrash } from "./calibration-own-copy"
 import { readError } from "./parts"
 import { homeWrite, locationsQuery } from "./queries"
 
@@ -56,6 +58,11 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMas
   const [unticked, setUnticked] = useState<ReadonlySet<number>>(new Set())
   const [chosenLocation, setLocation] = useState("")
   const [previewError, setPreviewError] = useState<string | null>(null)
+  // Files the import refused for PlateVault's own copy at the destination (CAL-FR-07): each offers the reviewed Move to Trash, then imports again.
+  const [refused, setRefused] = useState<{ pick: MasterImportPick; operationId: string }[]>([])
+  const [retryError, setRetryError] = useState<string | null>(null)
+  // A confirm closes the dialog; with refusals to answer it stays open.
+  const keepOpen = useRef(false)
   const locations = useQuery({ ...locationsQuery(), enabled: open })
   const calibration = (locations.data ?? []).filter((l: LocationState) => l.location.role === "calibration" && l.location.lifecycle === "active")
   const locationId = calibration.some((l) => l.location.id === chosenLocation) ? chosenLocation : (calibration[0]?.location.id ?? "")
@@ -86,6 +93,25 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMas
     setRows([])
     setUnticked(new Set())
     setPreviewError(null)
+    setRefused([])
+    setRetryError(null)
+  }
+  const retry = async (entry: { pick: MasterImportPick; operationId: string }) => {
+    setRetryError(null)
+    const result = await homeWrite(client, () => library.calibrationImportMastersConfirm(locationId, [entry.pick]))
+    if (!result.ok) return setRetryError(failureMessage(m, result.failure))
+    const outcome = result.data[0]?.outcome
+    if (outcome?.outcome === "own_copy") {
+      const operationId = outcome.operationId
+      return setRefused((all) => all.map((r) => (r === entry ? { ...r, operationId } : r)))
+    }
+    onSettled(outcome && imported(outcome) ? m.calibration_import_imported({ count: formatCount(1) }) : m.calibration_import_none_imported())
+    const rest = refused.filter((r) => r !== entry)
+    setRefused(rest)
+    if (rest.length === 0) {
+      keepOpen.current = false
+      onOpenChange(false)
+    }
   }
 
   const selected = rows.map((row, i) => ({ row, i })).filter(({ row, i }) => importable(row) && !unticked.has(i))
@@ -101,11 +127,16 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMas
     label,
     unavailable: blockers.length ? { action: label, reason: m.calibration_import_select_files(), blockers } : undefined,
     run: async () => {
-      const result = await homeWrite(client, () => library.calibrationImportMastersConfirm(locationId, selected.map(({ i }) => picks[i]!)))
+      const sent = selected.map(({ i }) => picks[i]!)
+      const result = await homeWrite(client, () => library.calibrationImportMastersConfirm(locationId, sent))
       if (result.ok) {
         const done = result.data.filter((r: MasterImportResult) => imported(r.outcome)).length
+        // Results follow the order of the picks sent.
+        const own = result.data.flatMap((r: MasterImportResult, k: number) => (r.outcome.outcome === "own_copy" ? [{ pick: sent[k]!, operationId: r.outcome.operationId }] : []))
         onSettled(done === 0 ? m.calibration_import_none_imported() : done === result.data.length ? m.calibration_import_imported({ count: formatCount(done) }) : m.calibration_import_partly({ imported: formatCount(done), refused: formatCount(result.data.length - done) }))
         reset()
+        setRefused(own)
+        keepOpen.current = own.length > 0
       }
       return result
     },
@@ -127,6 +158,10 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMas
       size="lg"
       open={open}
       onOpenChange={(next) => {
+        if (!next && keepOpen.current) {
+          keepOpen.current = false
+          return
+        }
         if (!next) reset()
         onOpenChange(next)
       }}
@@ -163,6 +198,13 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled }: ImportMas
           ) : null}
         </>
       ) : null}
+      {refused.map((r) => (
+        <div key={`${pathKey(r.pick.path)}:${r.operationId}`}>
+          <p role="alert">{m.calibration_import_own_copy({ file: nameText(r.pick.path) })}</p>
+          <OwnCopyTrash operationId={r.operationId} onTrashed={() => void retry(r)} />
+        </div>
+      ))}
+      {retryError ? <p role="alert">{retryError}</p> : null}
     </FormDialog>
   )
 }

@@ -5703,6 +5703,7 @@
   "calibration_replace_file": "Master file",
   "calibration_import_none_imported": "No master imported",
   "calibration_import_partly": "{imported} imported · {refused} not imported",
+  "calibration_import_own_copy": "{file}: PlateVault's own copy is already at the destination. Move it to the Trash, then import again.",
   "calibration_import_select_files": "Select at least one file",
   "calibration_files_selected": [
     {
