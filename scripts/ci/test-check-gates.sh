@@ -530,6 +530,33 @@ else
   echo "FAIL: rust-tests no longer has the three-shard matrix"
   fail=1
 fi
+# release-scripts runs every script test that `just test` runs and that no other
+# job runs. Dropping one from the job would silently stop testing it in CI.
+release_scripts_job=$(python3 -c '
+import re
+s = open(".github/workflows/ci.yml", encoding="utf-8").read()
+m = re.search(r"^  release-scripts:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", s, re.M | re.S)
+print(m.group(1) if m else "")
+')
+release_scripts_missing=""
+for script_test in \
+  scripts/check-eslint-baseline.test.mjs \
+  scripts/check-mock-baseline.test.mjs \
+  scripts/precommit-verify.test.mjs \
+  scripts/assemble-updater-manifest.test.mjs \
+  scripts/release/check-rc-provenance.test.mjs \
+  scripts/release/stamp-candidate-version.test.mjs \
+  scripts/release/release-publish.test.mjs \
+  scripts/release/verify-updater-signatures.test.mjs \
+  scripts/release/macos-check-app-signature.test.mjs; do
+  grep -qF "run: node $script_test" <<<"$release_scripts_job" || release_scripts_missing="$release_scripts_missing $script_test"
+done
+if [ -z "$release_scripts_missing" ]; then
+  echo "ok   release-scripts runs every script test"
+else
+  echo "FAIL: release-scripts does not run:$release_scripts_missing"
+  fail=1
+fi
 # The integration gate still requires every shard: rust-tests is listed in its
 # `needs` and its result must be success when the Rust lane is active (the cases
 # above: skipped, failed and cancelled all fail the gate).
