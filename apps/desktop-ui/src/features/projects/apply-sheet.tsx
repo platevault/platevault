@@ -462,7 +462,7 @@ function SheetBody({
               { id: "file", header: m.dialog_col_file(), cell: (e) => pathText(e.path), sortValue: (e) => pathText(e.path), rowHeader: true, truncate: true },
               { id: "size", header: m.view_footprint(), cell: (e) => formatBytes(e.sizeBytes), sortValue: (e) => e.sizeBytes },
             ]}
-            getRowId={(e) => pathText(e.path)}
+            getRowId={(e) => pathKey(e.path)}
           />
         </Section>
       ) : null}
