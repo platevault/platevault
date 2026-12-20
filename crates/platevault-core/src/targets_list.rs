@@ -978,7 +978,7 @@ fn key(row: &TargetRow, column: TargetsColumn) -> Option<Key<'_>> {
         TargetsColumn::Designation => Some(Key::Text(&row.target.designation)),
         TargetsColumn::Favourite => Some(Key::Number(f64::from(u8::from(row.favourite)))),
         TargetsColumn::Type => Some(Key::Text(&row.target.object_type)),
-        TargetsColumn::MaxAlt => row.max_altitude_deg.map(Key::Number),
+        TargetsColumn::Altitude | TargetsColumn::MaxAlt => row.max_altitude_deg.map(Key::Number),
         TargetsColumn::Lunar => row.lunar_separation_deg.map(Key::Number),
         TargetsColumn::ImgTime => {
             row.img_time_minutes.map(|minutes| Key::Number(f64::from(minutes)))
@@ -989,12 +989,25 @@ fn key(row: &TargetRow, column: TargetsColumn) -> Option<Key<'_>> {
                     .unwrap_or(u8::MAX),
             ))
         }),
+        TargetsColumn::Fit => best_coverage(&row.fit).map(Key::Number),
         TargetsColumn::Opposition => row.next_opposition.map(Key::Day),
         TargetsColumn::Sessions => Some(Key::Number(f64::from(row.sessions))),
         TargetsColumn::Captured => {
             Some(Key::Number(row.captured.iter().map(|channel| channel.seconds).sum()))
         }
     }
+}
+
+/// The best coverage of any rig whose fit is known: Fit sorts by it.
+fn best_coverage(fits: &[RigFit]) -> Option<f64> {
+    fits.iter()
+        .filter_map(|rig| match rig.fit {
+            Fit::Fits { coverage } | Fit::Panels { coverage, .. } | Fit::Tiny { coverage } => {
+                Some(coverage)
+            }
+            Fit::Unknown { .. } => None,
+        })
+        .max_by(f64::total_cmp)
 }
 
 fn compare_keys(first: &Key<'_>, second: &Key<'_>) -> Ordering {
@@ -1193,6 +1206,22 @@ mod tests {
             (state(Band::Oiii, clear), (0, 0), clear_span(&windows[..2])),
         ];
         assert_eq!(best_window_of(&bands), Some(span));
+    }
+
+    #[test]
+    fn fit_sorts_by_the_best_known_coverage() {
+        let rig = |fit| RigFit { equipment_id: Uuid::nil(), rig_name: String::new(), fit };
+        let unknown = Fit::Unknown { reason: FitUnknownReason::SizeUnknown };
+        assert_eq!(best_coverage(&[rig(unknown), rig(Fit::Tiny { coverage: 0.1 })]), Some(0.1));
+        assert_eq!(
+            best_coverage(&[
+                rig(Fit::Fits { coverage: 0.5 }),
+                rig(Fit::Panels { coverage: 2.0, panels: 4 })
+            ]),
+            Some(2.0)
+        );
+        assert_eq!(best_coverage(&[rig(unknown)]), None);
+        assert_eq!(best_coverage(&[]), None);
     }
 
     #[test]

@@ -1253,6 +1253,7 @@ async fn unknown_sorts_last() {
     assert_eq!(blank.altitude_samples_deg, Vec::<f64>::new());
 
     for column in [
+        TargetsColumn::Altitude,
         TargetsColumn::MaxAlt,
         TargetsColumn::Lunar,
         TargetsColumn::ImgTime,

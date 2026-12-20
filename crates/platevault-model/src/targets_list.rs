@@ -141,10 +141,14 @@ pub enum TargetsColumn {
     Designation,
     Favourite,
     Type,
+    /// The peak altitude, as `MaxAlt`.
+    Altitude,
     MaxAlt,
     Lunar,
     ImgTime,
     Filters,
+    /// The best coverage of any selected rig's field.
+    Fit,
     Opposition,
     Sessions,
     Captured,

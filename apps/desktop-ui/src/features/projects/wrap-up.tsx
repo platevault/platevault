@@ -412,6 +412,7 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
     { id: "size", header: m.dialog_col_size(), cell: (e) => formatBytes(e.sizeBytes), sortValue: (e) => e.sizeBytes, align: "right" },
   ]
   const referenced = review?.entries.filter((e) => e.otherProjects.length > 0).length ?? 0
+  const projectFolder = useQuery({ ...applyPreviewQuery(header.id), enabled: enabled && (review?.entries.some((e) => e.kind.kind === "leftover") ?? false) }).data?.projectFolder ?? null
   const fields = (
     <>
       {referenced > 0 ? <Notice tone="info" title={m.wrapup_cleanup_referenced_notice({ count: referenced })} /> : null}
@@ -423,11 +424,20 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
               const rows = data.entries.filter((e) => entryPlace(e) === place)
               if (rows.length === 0) return null
               const ids = rows.map(entryId)
-              const name = `${place === "previous" ? m.project_previous_title() : m.project_tab_view()} · ${m.wrapup_items({ count: rows.length })}`
+              const name = m.dialog_group({ label: place === "previous" ? m.project_previous_title() : m.project_tab_view(), count: rows.length, size: formatBytes(rows.reduce((sum, e) => sum + e.sizeBytes, 0)) })
+              // Inspect files opens the group's own folder; `View (previous)` sits under the Project folder.
+              const inspect: Action | null =
+                place === "view"
+                  ? { id: "inspect-view", label: m.wrapup_cleanup_inspect(), run: () => library.projectViewReveal(header.id) }
+                  : projectFolder
+                    ? { id: "inspect-previous", label: m.wrapup_cleanup_inspect(), run: () => library.libraryReveal(keptFolder(projectFolder, { ...projectFolder, display: "View (previous)" })) }
+                    : null
               // Each group ticks on its own: its header checkbox selects only its entries (STO-FR-01).
               return (
                 <Fragment key={place}>
-                  <p>{name}</p>
+                  <p>
+                    {name} {inspect ? <ActionButton action={inspect} size="xs" /> : null}
+                  </p>
                   <BoxTable
                     label={name}
                     rows={rows}

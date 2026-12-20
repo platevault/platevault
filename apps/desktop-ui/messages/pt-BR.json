@@ -6528,6 +6528,7 @@
   "wrapup_cleanup_link": "Link",
   "wrapup_cleanup_link_unproven": "Original sem registro; o link fica",
   "wrapup_cleanup_previous": "Em View (previous)",
+  "wrapup_cleanup_inspect": "Inspecionar arquivos",
   "wrapup_cleanup_view_title": "Limpar a View",
   "wrapup_col_detail": "Detalhe",
   "wrapup_group_line": [
@@ -9196,5 +9197,6 @@
   "calibration_own_copy_trash_stayed": "A cópia permaneceu onde estava",
   "calibration_adopt_review_first": "Revise antes o master",
   "calibration_adopt_location": "Adicionar a",
-  "calibration_versions_empty": "Nenhuma versão registrada"
+  "calibration_versions_empty": "Nenhuma versão registrada",
+  "session_use_filter_record": "Usar registro {name}"
 }

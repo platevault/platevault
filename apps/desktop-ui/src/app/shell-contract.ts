@@ -67,4 +67,12 @@ export interface ProjectPageProps {
 /** What the router hands the session intake page. */
 export interface SessionIntakeProps {
   review: ComponentType<SessionReviewProps>
+  /** The session page's unknown FILTER prompt (PLAN-EQ-FR-04), from Settings › Equipment's own dialog; the page shows none without it. */
+  unknownFilters?: ComponentType<SessionUnknownFiltersProps>
+}
+
+/** What the session page passes its unknown FILTER prompt: the session and its confirmed rig. */
+export interface SessionUnknownFiltersProps {
+  rigId: string
+  sessionId: string
 }

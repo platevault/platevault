@@ -41,6 +41,7 @@ import { SessionPage } from "@/features/library/session-page"
 import { SessionsPage } from "@/features/library/sessions-page"
 import { DuplicatesReviewPage } from "@/features/library/duplicates-review"
 import { SessionReview } from "@/features/review/review-workspace"
+import { SessionUnknownFilters } from "@/features/settings/session-unknown-filters"
 import { ProjectPage } from "@/features/projects/project-page"
 import { DeveloperModeCheck } from "@/features/settings/developer-mode"
 import { NewProjectDialog } from "@/features/projects/new-project-dialog"
@@ -164,7 +165,7 @@ function appPages(appWindow: AnyRoute, behind: () => AnyRouter["state"]["resolve
     createRoute({ getParentRoute: () => appWindow, path: "/design-system", component: DesignSystemPage, validateSearch: routeSearch("/design-system") }),
     createRoute({ getParentRoute: () => appWindow, path: "/", component: HomePage, validateSearch: routeSearch("/") }),
     createRoute({ getParentRoute: () => appWindow, path: "/sessions", component: SessionsWithNewProject, validateSearch: routeSearch("/sessions") }),
-    createRoute({ getParentRoute: () => appWindow, path: "/sessions/$sessionId", component: () => <SessionPage review={SessionReview} />, validateSearch: routeSearch("/sessions/$sessionId") }),
+    createRoute({ getParentRoute: () => appWindow, path: "/sessions/$sessionId", component: () => <SessionPage review={SessionReview} unknownFilters={SessionUnknownFilters} />, validateSearch: routeSearch("/sessions/$sessionId") }),
     createRoute({ getParentRoute: () => appWindow, path: "/sessions/$sessionId/duplicates", component: DuplicatesReviewPage, validateSearch: routeSearch("/sessions/$sessionId/duplicates") }),
     importRoute(appWindow, behind),
     createRoute({ getParentRoute: () => appWindow, path: "/projects", component: ProjectsPage, validateSearch: routeSearch("/projects") }),

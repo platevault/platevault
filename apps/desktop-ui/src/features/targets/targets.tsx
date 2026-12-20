@@ -477,7 +477,7 @@ export function TargetsPage() {
     )
   }
 
-  const sort = state.sort ? { columnId: state.sort.column, direction: state.sort.descending ? ("desc" as const) : ("asc" as const) } : null
+  const sort = state.sort ? { columnId: state.sort.column === "fit" && data?.rigs[0] ? `fit:${data.rigs[0].equipmentId}` : state.sort.column, direction: state.sort.descending ? ("desc" as const) : ("asc" as const) } : null
   // A built-in preset states its definition while it is on (PLAN-TGT-FR-09), worded from the catalogue by id.
   const summary = data ? [listSummary(m, data, projectName), state.preset ? presetDefinition(m, state.preset) : null].filter(Boolean).join(" · ") || undefined : undefined
   return (
@@ -633,15 +633,15 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
   const order = (v: RowView) => (state.sort?.descending ? -v.position : v.position)
   const basis = data?.basis ?? null
   const night = basis?.night ?? null
-  const unknown = (row: TargetRow_Serialize) => <Unknown reason={row.unknownReason} />
+  const unknown = (row: TargetRow_Serialize) => <Unknown reason={row.unknownReason} label="–" />
   const columns: Column<RowView>[] = [
-    { id: "designation", header: m.targets_designation(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: order, cell: (v) => designationCell(m, v.row.target.designation, pending === v.row.target.id) },
     {
       id: "favourite",
       header: m.targets_favourite(),
       sortValue: order,
       cell: (v) => favouriteMark(m, v.row.favourite),
     },
+    { id: "designation", header: m.targets_designation(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: order, cell: (v) => designationCell(m, v.row.target.designation, pending === v.row.target.id) },
   ]
   if (state.view === "browse")
     columns.push({
@@ -652,10 +652,10 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
     })
   columns.push(
     { id: "type", header: m.targets_type(), truncate: true, sortValue: order, cell: (v) => v.row.target.objectType },
-    // The library sorts by the peak (Max alt), not by the curve, so Altitude is static.
-    { id: "altitude", header: m.tonight_altitude(), static: true, cell: (v) => altitudeCell(basis, data?.criteria.values.minAltitudeDeg ?? null, darkness, v.row) },
+    // The library sorts Altitude by the peak, as Max alt.
+    { id: "altitude", header: m.tonight_altitude(), sortValue: order, cell: (v) => altitudeCell(basis, data?.criteria.values.minAltitudeDeg ?? null, darkness, v.row) },
     { id: "max_alt", header: m.targets_max_alt(), align: "right", sortValue: order, cell: (v) => (v.row.maxAltitudeDeg === null ? unknown(v.row) : formatDegrees(v.row.maxAltitudeDeg, 0)) },
-    { id: "lunar", header: m.tonight_lunar(), align: "right", hideable: true, defaultHidden: true, sortValue: order, cell: (v) => (v.row.lunarSeparationDeg === null ? unknown(v.row) : formatDegrees(v.row.lunarSeparationDeg, 0)) },
+    { id: "lunar", header: m.tonight_lunar(), align: "right", hideable: true, sortValue: order, cell: (v) => (v.row.lunarSeparationDeg === null ? unknown(v.row) : formatDegrees(v.row.lunarSeparationDeg, 0)) },
     { id: "img_time", header: m.tonight_img_time(), align: "right", sortValue: order, cell: (v) => imgTimeText(m, v.row) ?? unknown(v.row) },
     // shortcut: the badge strip clips at 1280 px so Projects, Sessions and Captured stay in view; wrap or a chip count if clipped grades matter.
     { id: "filters", header: m.domain_suitable_filters(), truncate: true, sortValue: order, cell: (v) => filtersCell(m, v.row, data, curves) },
@@ -664,18 +664,18 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
     columns.push({
       id: `fit:${rig.equipmentId}`,
       header: (data?.rigs.length ?? 0) > 1 ? m.targets_fit_rig({ rig: rig.name }) : m.targets_fit(),
-      static: true,
+      sortValue: order,
       cell: (v) => {
         const fit = v.row.fit.find((f) => f.equipmentId === rig.equipmentId)?.fit
         if (!fit) return "–"
         const words = fitText(m, fit)
-        return words.unknown ? <UnknownValue label="-" reason={words.text} /> : words.text
+        return words.unknown ? <UnknownValue label="–" reason={words.text} /> : words.text
       },
     })
   }
   columns.push(
     { id: "projects", header: m.nav_projects(), truncate: true, hideable: true, static: true, cell: (v) => (v.row.projects.length > 0 ? formatList(v.row.projects.map((p) => p.name)) : "–") },
-    { id: "opposition", header: m.tonight_opposition(), hideable: true, defaultHidden: true, sortValue: order, cell: (v) => (v.row.nextOpposition ? oppositionText(v.row.nextOpposition, night) : unknown(v.row)) },
+    { id: "opposition", header: m.tonight_opposition(), hideable: true, sortValue: order, cell: (v) => (v.row.nextOpposition ? oppositionText(v.row.nextOpposition, night) : unknown(v.row)) },
     { id: "sessions", header: m.nav_sessions(), align: "right", hideable: true, sortValue: order, cell: (v) => (v.row.sessions > 0 ? formatCount(v.row.sessions) : "–") },
     { id: "captured", header: m.coverage_captured(), truncate: true, hideable: true, sortValue: order, cell: (v) => capturedText(m, v.row.captured) ?? "–" },
   )
@@ -684,7 +684,7 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
 
 /** The row's altitude across the page's night from the library's samples, darkness shaded and the criteria's altitude limit dashed; unknown with the row's reason without them. */
 function altitudeCell(basis: TargetsBasis_Serialize | null, limit: number | null, darkness: Darkness, row: TargetRow_Serialize) {
-  const unknown = <Unknown reason={row.unknownReason} />
+  const unknown = <Unknown reason={row.unknownReason} label="–" />
   if (!basis) return unknown
   const grid = sparkNight(basis, row.altitudeSamplesDeg.length)
   const sky = sparkOf(grid, darkness, row)
@@ -694,7 +694,7 @@ function altitudeCell(basis: TargetsBasis_Serialize | null, limit: number | null
 
 /** Why this guidance first, then each band graded for the night and the library's recommendation, which opens its explanation; unknown with the row's reason. The strip clips at its end, so the trigger leads, as an icon that fits the narrowest Filters column at 1280 px. */
 function filtersCell(m: Messages, row: TargetRow_Serialize, data: TargetsPage_Serialize | undefined, curves: PlanMoonAvoidance | null) {
-  if (row.bands.length === 0) return <Unknown reason={row.unknownReason} />
+  if (row.bands.length === 0) return <Unknown reason={row.unknownReason} label="–" />
   return (
     <>
       {curves ? (
