@@ -91,21 +91,12 @@ async fn six_sections_in_order() {
     let json = serde_json::to_string(&home).unwrap();
     in_order(
         &json,
-        &[
-            "topLine",
-            "actions",
-            "projects",
-            "newSessions",
-            "tonight",
-            "targetStatus",
-            "runningWork",
-        ],
+        &["topLine", "projects", "calibrationProcesses", "newSessions", "tonight", "runningWork"],
     );
-    assert_eq!(home.actions, HomeAction::ALL);
     let names: Vec<&str> = home.projects.iter().map(|p| p.project.name.as_str()).collect();
     assert_eq!(names, ["Andromeda", "Summer nebulae"]);
     let groups = serde_json::to_string(&home.new_sessions).unwrap();
-    in_order(&groups, &["needsTarget", "notInProject", "unreviewed", "readyToAdd"]);
+    in_order(&groups, &["needsTarget", "needsReview", "notInProject", "unreviewed", "readyToAdd"]);
     let sessions = &home.new_sessions;
     assert_eq!(sessions.needs_target.len(), 3);
     assert_eq!(sessions.not_in_project.len(), 4);
@@ -120,6 +111,62 @@ async fn six_sections_in_order() {
     assert_eq!(ready.suggestion.session_id, indexed.suggested);
     assert!(ready.suggestion.blockers.is_empty(), "settled, so it can be added");
     assert_eq!(ready.actions, [SessionAction::OpenSuggestions { project_id: indexed.nebulae.id }]);
+}
+
+/// PRJ-FR-17 section 2: Pending work lists every session in the Needs review
+/// queue, whether or not an open Project's candidates include it, and the
+/// list equals the top line's count.
+#[tokio::test]
+async fn pending_work_lists_every_session_needing_review() {
+    let indexed = indexed().await;
+    // A confirmed rig moves a session no Project holds into the queue.
+    let outside = indexed.not_in_project[0];
+    let catalog = indexed.library.catalog();
+    let session = catalog.session(outside).await.unwrap().summary.session;
+    let rig = indexed.nebulae.rig_ids[0];
+    catalog
+        .confirm_equipment(
+            &[ExpectedSession {
+                session_id: session.id,
+                grouping_revision: session.grouping_revision,
+                decision_revision: session.decision_revision,
+            }],
+            rig,
+        )
+        .await
+        .unwrap();
+    let home = dashboard(&indexed.library).await;
+    let queue = indexed
+        .library
+        .catalog()
+        .list_sessions(&SessionQuery {
+            filter: Some(SessionFilter::NeedsReview),
+            ..SessionQuery::default()
+        })
+        .await
+        .unwrap();
+    let listed: Vec<Uuid> =
+        home.new_sessions.needs_review.iter().map(|row| row.session.session.id).collect();
+    assert_eq!(listed.len() as u64, home.top_line.needs_review);
+    assert_eq!(listed, queue.iter().map(|row| row.session.id).collect::<Vec<_>>());
+    assert!(!listed.is_empty(), "the fixture has sessions that need review");
+    assert!(
+        listed.iter().any(|id| home.new_sessions.unreviewed.iter().all(|u| u.session_id != *id)),
+        "a session no open Project's candidates hold is listed too: {listed:?} vs {:?}",
+        home.new_sessions.unreviewed
+    );
+}
+
+/// PRJ-FR-17 section 3, PRJ-AC-18: Open work lists a calibration process
+/// still open, with its next step.
+#[tokio::test]
+async fn open_work_lists_calibration_processes_with_their_next_step() {
+    let world = world(ViewMode::Symlinks).await;
+    let open = world.library.calibration_open_work().await.unwrap();
+    assert!(!open.is_empty(), "each raw calibration set awaits Stack");
+    let home = dashboard(&world.library).await;
+    assert_eq!(home.calibration_processes, open);
+    assert!(home.calibration_processes.iter().all(|row| row.current == Some(ProcessStep::Stack)));
 }
 
 /// PRJ-AC-20, PRJ-FR-19: three sessions with no confirmed Target read "need a
@@ -411,38 +458,23 @@ async fn next_rule3_plan_tonight_when_goal_unmet_and_window() {
     assert_eq!(home.projects[0].next, NextAction::PlanTonight { target_ids: vec![target] });
     let row = row_of(&world.library, &ProjectQuery::default(), world.project).await;
     assert_eq!(row.work, Some(work_of(&home.projects[0])));
-    let [status] = home.target_status.as_slice() else { panic!("{:#?}", home.target_status) };
-    assert_eq!(status.target_id, target);
-    assert_eq!(status.goals[0].still_needed, GoalShortfall::FrameCount { frames: 48 });
 }
 
 /// Where the Apply world's Project counts goals: the goal ids of its
 /// progress, of its Home entry and of Home's Target status (sorted), and the
 /// Targets its Next figure plans tonight.
-async fn counted_goals(world: &World) -> (Vec<Uuid>, Vec<Uuid>, Vec<Uuid>, NextAction) {
+async fn counted_goals(world: &World) -> (Vec<Uuid>, Vec<Uuid>, NextAction) {
     let progress = world.library.project_progress(world.project).await.unwrap();
     let home = home_project(world).await;
     let ids = |goals: &[GoalProgress]| goals.iter().map(|goal| goal.goal.id).collect();
-    let mut unmet: Vec<Uuid> = dashboard(&world.library)
-        .await
-        .target_status
-        .iter()
-        .flat_map(|status| status.goals.iter().map(|unmet| unmet.progress.goal.id))
-        .collect();
-    unmet.sort_unstable();
-    (ids(&progress.goals), ids(&home.goals), unmet, home.next)
+    (ids(&progress.goals), ids(&home.goals), home.next)
 }
 
 /// What [`counted_goals`] reads when exactly `goals` of `project` count and
 /// Next plans `target_ids` tonight.
-fn counting(
-    project: &Project,
-    target_ids: Vec<Uuid>,
-) -> (Vec<Uuid>, Vec<Uuid>, Vec<Uuid>, NextAction) {
+fn counting(project: &Project, target_ids: Vec<Uuid>) -> (Vec<Uuid>, Vec<Uuid>, NextAction) {
     let ids: Vec<Uuid> = project.goals.iter().map(|goal| goal.id).collect();
-    let mut unmet = ids.clone();
-    unmet.sort_unstable();
-    (ids.clone(), ids, unmet, NextAction::PlanTonight { target_ids })
+    (ids.clone(), ids, NextAction::PlanTonight { target_ids })
 }
 
 /// D-W128, PRJ-FR-02/03/18: a removed subject's goals are hidden and count
