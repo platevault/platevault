@@ -54,6 +54,8 @@ interface FrameRow {
   trashed: boolean
   inclusion: CaptureInclusion
   name: string
+  /** The paths of the light's other physical copies (VSEL-AC-15). */
+  others: string[]
   at: string | null
   availability: Availability | null
 }
@@ -77,13 +79,15 @@ export function HeldCaptures({ projectName, sessionId, sessionLabel, captures, h
   })
   const rows: FrameRow[] = captures.map((capture) => {
     const asset = detail?.assets.find((a) => capture.copies.some((c) => c.assetId === a.id))
+    const others = (detail?.assets ?? []).filter((a) => a !== asset && capture.copies.some((c) => c.assetId === a.id)).map((a) => pathText(a.relativePath))
     const choice = pending.find((p) => p.key === capture.captureKey)?.choice ?? saved.get(capture.captureKey)
     const inclusion = choice ? inclusionOf(choice) : capture.inclusion
-    return { capture, inclusion, trashed: gone.has(capture.captureKey), decision: frameDecision({ ...capture, inclusion }, live?.(capture)), name: asset ? pathText(asset.relativePath) : capture.captureKey, at: asset?.effective.dateObs ?? null, availability: asset?.availability ?? null }
+    return { capture, inclusion, trashed: gone.has(capture.captureKey), decision: frameDecision({ ...capture, inclusion }, live?.(capture)), name: asset ? pathText(asset.relativePath) : capture.captureKey, others, at: asset?.effective.dateObs ?? null, availability: asset?.availability ?? null }
   })
   const keyOf = (r: FrameRow) => r.capture.captureKey
   const columns: Column<FrameRow>[] = [
     { id: "frame", header: m.project_frames_col_frame(), cell: (r) => r.name, sortValue: (r) => r.name, rowHeader: true, truncate: true },
+    { id: "other-copy", header: m.project_frames_col_other_copy(), cell: (r) => (r.others.length > 0 ? r.others.join(", ") : "–"), sortValue: (r) => r.others.join(", "), truncate: true },
     { id: "state", header: m.home_column_state(), cell: (r) => (r.trashed ? m.status_trashed() : decisionWord(m, r.decision)), sortValue: (r) => (r.trashed ? "trashed" : r.decision) },
     { id: "availability", header: m.session_column_availability(), cell: (r) => (r.availability ? availabilityBadge(r.availability) : "–"), sortValue: (r) => r.availability ?? "" },
     { id: "observed", header: m.coverage_captured(), cell: (r) => (r.at ? formatDateTime(r.at) : "–"), sortValue: (r) => r.at ?? "" },
