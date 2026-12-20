@@ -30,8 +30,8 @@ function preview(over: Partial<ApplyPreview_Serialize> = {}): ApplyPreview_Seria
     projectFolder: path("/p/Cygnus HOO"),
     mode: "symlinks",
     entries: [],
-    footprint: { frames: 0, bytes: 0, cloned: 0 },
-    installedFootprint: { frames: 0, bytes: 0, cloned: 0 },
+    footprint: { frames: 0, bytes: 0, cloned: 0, linked: 0 },
+    excludedCount: 0, operationCount: 0, otherModeFootprint: { frames: 0, bytes: 0, cloned: 0, linked: 0 }, installedFootprint: { frames: 0, bytes: 0, cloned: 0, linked: 0 },
     freeBytes: null, freeUnreadable: false,
     foreign: [],
     changedCopies: [],
@@ -57,11 +57,11 @@ function inputsAt(revision: number): ProjectInputs_Serialize {
 }
 
 function report(over: Partial<ApplyReport_Serialize> = {}): ApplyReport_Serialize {
-  return { projectId: PROJECT, operationId: "op", generation: 1, outcome: "applied", failures: [], foreign: [], leftovers: [], keptMissing: [], correctedValues: 0, patchedCopies: 0, footprint: { frames: 0, bytes: 0, cloned: 0 }, stop: null, ...over }
+  return { projectId: PROJECT, operationId: "op", generation: 1, outcome: "applied", failures: [], foreign: [], leftovers: [], keptMissing: [], correctedValues: 0, patchedCopies: 0, footprint: { frames: 0, bytes: 0, cloned: 0, linked: 0 }, stop: null, ...over }
 }
 
 const OP = "44444444-4444-4444-4444-444444444444"
-const running: ApplyStatus_Serialize = { state: "running", progress: { operationId: OP, projectId: PROJECT, phase: "reserved", startedAt: "2026-10-31T09:00:00Z", waiting: null }, cancelRequested: false }
+const running: ApplyStatus_Serialize = { state: "running", progress: { operationId: OP, projectId: PROJECT, phase: "reserved", startedAt: "2026-10-31T09:00:00Z", waiting: null, placed: 0, total: 0 }, cancelRequested: false }
 
 afterEach(() => {
   cleanup()

@@ -53,17 +53,17 @@ const INPUTS: ProjectInputs_Serialize = {
 }
 
 function preview(over: Partial<ApplyPreview_Serialize> = {}): ApplyPreview_Serialize {
-  return { projectId: P, desiredRevision: 4, appliedGeneration: null, basisDigest: "digest-a", projectFolder: path("/p/Cygnus HOO"), mode: "symlinks", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, installedFootprint: { frames: 0, bytes: 0, cloned: 0 }, freeBytes: null, freeUnreadable: false, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [], ...over }
+  return { projectId: P, desiredRevision: 4, appliedGeneration: null, basisDigest: "digest-a", projectFolder: path("/p/Cygnus HOO"), mode: "symlinks", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0, linked: 0 }, excludedCount: 0, operationCount: 0, otherModeFootprint: { frames: 0, bytes: 0, cloned: 0, linked: 0 }, installedFootprint: { frames: 0, bytes: 0, cloned: 0, linked: 0 }, freeBytes: null, freeUnreadable: false, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [], ...over }
 }
 
 function report(over: Partial<ApplyReport_Serialize> = {}): ApplyReport_Serialize {
-  return { projectId: P, operationId: "op", generation: 1, outcome: "applied", failures: [], foreign: [], leftovers: [], keptMissing: [], correctedValues: 0, patchedCopies: 0, footprint: { frames: 0, bytes: 0, cloned: 0 }, stop: null, ...over }
+  return { projectId: P, operationId: "op", generation: 1, outcome: "applied", failures: [], foreign: [], leftovers: [], keptMissing: [], correctedValues: 0, patchedCopies: 0, footprint: { frames: 0, bytes: 0, cloned: 0, linked: 0 }, stop: null, ...over }
 }
 
 const OP = "44444444-4444-4444-4444-444444444444"
 
 function progress(over: Partial<ApplyProgress> = {}): ApplyProgress {
-  return { operationId: OP, projectId: P, phase: "building", startedAt: "2026-10-31T09:00:00Z", waiting: null, ...over }
+  return { operationId: OP, projectId: P, phase: "building", startedAt: "2026-10-31T09:00:00Z", waiting: null, placed: 0, total: 0, ...over }
 }
 
 /** `project_apply`'s answer as it starts: Running with the operation id. */
@@ -301,8 +301,8 @@ describe("Apply", { timeout: TEST_MS }, () => {
   })
 
   it.each([
-    ["every entry cloned", { frames: 18, bytes: 3_400_000_000, cloned: 18 }, ` ${m.view_footprint_cloned()}`],
-    ["some entries cloned", { frames: 18, bytes: 3_400_000_000, cloned: 5 }, ` ${m.view_footprint_some_cloned({ count: 5, n: "5" })}`],
+    ["every entry cloned", { frames: 18, bytes: 3_400_000_000, cloned: 18, linked: 0 }, ` ${m.view_footprint_cloned()}`],
+    ["some entries cloned", { frames: 18, bytes: 3_400_000_000, cloned: 5, linked: 0 }, ` ${m.view_footprint_some_cloned({ count: 5, n: "5" })}`],
   ])("reads the settled footprint with clone outcome when %s", async (_case, footprint, suffix) => {
     const user = userEvent.setup()
     host({ project_apply: () => running(), project_apply_status: () => settled({ footprint }) })

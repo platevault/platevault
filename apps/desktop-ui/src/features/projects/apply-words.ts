@@ -4,7 +4,7 @@
  * Library or calibration links to where it is fixed), each way a build
  * stops, and each pending change with its source.
  */
-import type { ApplyBlocker, ApplyPreview_Serialize, ApplyStop, InputKind, NativePathWire, OriginalChange, PatchRefusal, PendingChange_Serialize, PinHealth, ProjectCapture_Serialize, ProjectGroup, ProjectLifecycle, ProjectOperationKind, SessionReadiness, ViewPlanEntry } from "@/api/ipc"
+import type { ApplyBlocker, ApplyPreview_Serialize, ApplyStop, Capability, InputKind, NativePathWire, OriginalChange, PatchRefusal, PendingChange_Serialize, PinHealth, ProjectCapture_Serialize, ProjectGroup, ProjectLifecycle, ProjectOperationKind, SessionReadiness, ViewPlanEntry } from "@/api/ipc"
 import type { Blocker, StepLink } from "@/components/app/contracts"
 import { formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -86,6 +86,8 @@ export function applyBlocker(m: Messages, blocker: ApplyBlocker, sessionName: (i
       return { label: m.apply_blocker_view_unreadable({ path: pathText(blocker.path) }) }
     case "session_not_ready":
       return { label: m.view_blocker_not_ready({ name: sessionName(blocker.sessionId) }), link: sessionLink(blocker.sessionId) }
+    case "unsupported_capability":
+      return { label: m.apply_blocker_unsupported_capability({ capability: CAPABILITY[blocker.capability](m) }) }
   }
 }
 
@@ -233,6 +235,13 @@ const fact = <K extends BlockerField>(field: K, word: Fact<K>["word"]): Fact<K> 
 /** The list unchanged; a blocker field the list leaves out fails typecheck here. */
 const everyField = <const T extends readonly Fact[]>(facts: T & ([Exclude<BlockerField, T[number]["field"]>] extends [never] ? unknown : never)): T => facts
 
+const CAPABILITY: Record<Capability, (m: Messages) => string> = {
+  input: (m) => m.apply_capability_input(),
+  layout: (m) => m.apply_capability_layout(),
+  configuration: (m) => m.apply_capability_configuration(),
+  recognized_output: (m) => m.apply_capability_recognized_output(),
+}
+
 const READINESS: Record<SessionReadiness, (m: Messages) => string> = {
   needs_target: (m) => m.sessions_filter_needs_target(),
   needs_rig: (m) => m.sessions_rig_needs_review(),
@@ -278,6 +287,7 @@ const BLOCKER_FACTS = everyField([
   fact("kinds", (m, kinds) => formatList(kinds.map((k) => kindText(m, k)))),
   fact("field", (m, field) => fieldText(m, field)),
   fact("refusal", (m, refusal) => REFUSAL[refusal](m)),
+  fact("capability", (m, capability) => CAPABILITY[capability](m)),
   fact("reason", (m, reason) => reasonText(m, reason)),
   fact("count", (_, count) => formatCount(count)),
   fact("name", (_, name) => name),

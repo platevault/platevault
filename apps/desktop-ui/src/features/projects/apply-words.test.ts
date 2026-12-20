@@ -12,7 +12,7 @@ import { kindText } from "./words"
 const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
 /** A Unix path whose bytes are no UTF-8: the library's `display` reads U+FFFD for each. */
 const bytes = (...payload: number[]): NativePathWire => ({ encoding: "unix-bytes", payload, display: new TextDecoder().decode(new Uint8Array(payload)) })
-const plan: ApplyPreview_Serialize = { projectId: "p", desiredRevision: 4, appliedGeneration: 1, basisDigest: "a", projectFolder: path("/p"), mode: "copies", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, installedFootprint: { frames: 0, bytes: 0, cloned: 0 }, freeBytes: null, freeUnreadable: false, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [] }
+const plan: ApplyPreview_Serialize = { projectId: "p", desiredRevision: 4, appliedGeneration: 1, basisDigest: "a", projectFolder: path("/p"), mode: "copies", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0, linked: 0 }, excludedCount: 0, operationCount: 0, otherModeFootprint: { frames: 0, bytes: 0, cloned: 0, linked: 0 }, installedFootprint: { frames: 0, bytes: 0, cloned: 0, linked: 0 }, freeBytes: null, freeUnreadable: false, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [] }
 const capture = (captureKey: string, sessionId: string, state: "included" | "excluded") => ({ captureKey, sessionId, copies: [], inclusion: state === "included" ? ({ state, basis: "usable" } as const) : ({ state, basis: "unusable" } as const), qualityWhenAdded: "usable" as const })
 
 const entry = (name: string) => ({ path: path(`/p/View/${name}.fits`), source: { source: "light" as const, captureKey: name, assetId: name }, placement: { kind: "copy" as const }, sizeBytes: 1 })
@@ -300,6 +300,7 @@ describe("stale labels tell different blockers apart (#2396 r4)", () => {
       }),
       view_unreadable: () => ({ blocker: "view_unreadable", path: at(), reason: pick(["trash_failed", "write_failed", "interrupted"] as const) }),
       session_not_ready: () => ({ blocker: "session_not_ready", sessionId: pick(ids), readiness: pick(["needs_target", "needs_rig", "needs_review", "ready"] as const) }),
+      unsupported_capability: () => ({ blocker: "unsupported_capability", capability: pick(["input", "layout", "configuration", "recognized_output"] as const) }),
     }
     const tags = Object.keys(make) as ApplyBlocker["blocker"][]
     const key = (b: ApplyBlocker) => JSON.stringify(b, (k, v: unknown) => (k === "detail" || k === "display" ? undefined : v))

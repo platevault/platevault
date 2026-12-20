@@ -47,7 +47,7 @@ pub(crate) mod siril;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -110,7 +110,7 @@ impl ApplyControl for Unattended {}
 /// this process runs it or said why it stopped, as when `PlateVault` closed
 /// during it.
 enum Ran {
-    Running(Arc<AtomicBool>),
+    Running(Arc<Live>),
     BrokeOff(ErrorResponse),
 }
 
@@ -125,19 +125,37 @@ fn ran() -> MutexGuard<'static, HashMap<Uuid, Ran>> {
     RAN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What a running Apply shares with its status reads: whether Cancel asked,
+/// and the entries placed so far of the entries to place (PREP-FR-09).
+#[derive(Default)]
+struct Live {
+    cancel: AtomicBool,
+    placed: AtomicU64,
+    total: AtomicU64,
+}
+
+impl Live {
+    /// `progress` with the counts this run holds.
+    fn counted(&self, mut progress: ApplyProgress) -> ApplyProgress {
+        progress.placed = self.placed.load(Ordering::Acquire);
+        progress.total = self.total.load(Ordering::Acquire);
+        progress
+    }
+}
+
 /// This process's claim on one Apply, from the commit of its reservation
 /// until its run returns: while held, the Apply reads Running and Cancel
 /// reaches it.
 struct Claim {
     operation_id: Uuid,
-    cancel: Arc<AtomicBool>,
+    live: Arc<Live>,
 }
 
 impl Claim {
     fn take(operation_id: Uuid) -> Self {
-        let cancel = Arc::new(AtomicBool::new(false));
-        ran().insert(operation_id, Ran::Running(Arc::clone(&cancel)));
-        Self { operation_id, cancel }
+        let live = Arc::new(Live::default());
+        ran().insert(operation_id, Ran::Running(Arc::clone(&live)));
+        Self { operation_id, live }
     }
 
     /// The run returned `error`: while its journal stays unsettled, the
@@ -353,6 +371,8 @@ impl Library {
                 phase: started.journal.phase,
                 started_at: std::mem::take(&mut started.reserved_at),
                 waiting: None,
+                placed: 0,
+                total: started.plan.entries.len() as u64,
             },
             cancel_requested: false,
         };
@@ -383,13 +403,15 @@ impl Library {
         // returned, so a claim seen here with an unsettled journal read
         // after it means the run is still going.
         let here = ran().get(&operation_id).map(|ran| match ran {
-            Ran::Running(cancel) => Ok(cancel.load(Ordering::Acquire)),
+            Ran::Running(live) => Ok((live.cancel.load(Ordering::Acquire), Arc::clone(live))),
             Ran::BrokeOff(error) => Err(error.clone()),
         });
         Ok(match self.catalog().apply_record(operation_id).await? {
             ApplyRecord::Settled(report) => ApplyStatus::Settled { report },
             ApplyRecord::Unsettled(progress) => match here {
-                Some(Ok(cancel_requested)) => ApplyStatus::Running { progress, cancel_requested },
+                Some(Ok((cancel_requested, live))) => {
+                    ApplyStatus::Running { progress: live.counted(progress), cancel_requested }
+                }
                 Some(Err(error)) => ApplyStatus::Stopped { progress, error: Some(error) },
                 None => ApplyStatus::Stopped { progress, error: None },
             },
@@ -422,8 +444,8 @@ impl Library {
     /// # Errors
     /// `NotFound` for an unknown Apply; catalog errors.
     pub async fn cancel_apply(&self, operation_id: Uuid) -> Result<ApplyStatus, LibraryError> {
-        if let Some(Ran::Running(cancel)) = ran().get(&operation_id) {
-            cancel.store(true, Ordering::Release);
+        if let Some(Ran::Running(live)) = ran().get(&operation_id) {
+            live.cancel.store(true, Ordering::Release);
         }
         self.apply_status(operation_id).await
     }
@@ -618,7 +640,7 @@ impl Library {
         os: Os,
     ) -> Result<ApplyReport, LibraryError> {
         let Started { claim, journal, project, inputs, plan, ticked, kept_missing, .. } = started;
-        let control = Claimed { control, cancel: &claim.cancel };
+        let control = Claimed { control, cancel: &claim.live.cancel };
         let project_id = journal.project_id;
         let mut run = Run {
             library: self,
@@ -633,6 +655,7 @@ impl Library {
             failures: Vec::new(),
             building_made: false,
             kept_missing,
+            live: Some(Arc::clone(&claim.live)),
         };
         let ended = async {
             // What the reservation left, which the swap reads again (plan §3).
@@ -676,6 +699,7 @@ impl Library {
             failures: Vec::new(),
             building_made: false,
             kept_missing: Vec::new(),
+            live: None,
         };
         match installed {
             Recovered::Installed => {
@@ -801,6 +825,10 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
         .collect();
     let footprint =
         ViewFootprint::of(entries.iter().map(|entry| (entry.placement, entry.size_bytes)));
+    let plan_entries: &[PlanEntry] = checked.plan.as_ref().map_or(&[], |plan| &plan.entries);
+    let other_mode_footprint = other_mode_footprint(inputs.basis.mode, plan_entries, &entries);
+    let mode_incompatible = mode_incompatible(inputs.basis.mode, &entries);
+    let (unsupported, mut blockers) = unsupported_capabilities(inputs);
     let changed_copies = match (&checked.project, &inputs.installed) {
         (Some(project), Some(installed)) => changed_copies(&project.join(VIEW_FOLDER), installed),
         _ => Vec::new(),
@@ -826,6 +854,16 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
             })
             .unwrap_or_default(),
         mode: inputs.basis.mode,
+        application: inputs.profile.as_ref().map(|profile| crate::ApplyApplication {
+            name: profile.name.clone(),
+            kind: profile.kind,
+        }),
+        excluded_count: excluded_count(&inputs.basis),
+        calibration: calibration_placed(plan_entries),
+        operation_count: entries.len() as u64,
+        mode_incompatible,
+        other_mode_footprint,
+        unsupported,
         entries,
         footprint,
         installed_footprint: inputs.installed.as_ref().map(manifest_footprint).unwrap_or_default(),
@@ -844,9 +882,108 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
                 .flat_map(|plan| &plan.entries)
                 .filter_map(|entry| Some((entry.source, entry.patch.as_ref()?.changes.as_slice()))),
         ),
-        blockers: checked.blockers,
+        blockers: {
+            let mut all = checked.blockers;
+            all.append(&mut blockers);
+            all
+        },
         unresolved: checked.unresolved,
     }
+}
+
+/// Captures the Project holds that the View leaves out (PREP-FR-08).
+fn excluded_count(basis: &crate::ProjectBasis) -> u64 {
+    basis
+        .groups
+        .iter()
+        .flat_map(|group| &group.sessions)
+        .flat_map(|session| &session.captures)
+        .filter(|capture| !capture.included)
+        .count() as u64
+}
+
+/// The calibration entries each group and night takes, by kind (PREP-FR-08).
+fn calibration_placed(entries: &[PlanEntry]) -> Vec<crate::CalibrationPlaced> {
+    let mut by_set: BTreeMap<_, (u64, bool)> = BTreeMap::new();
+    for entry in entries {
+        let Some(kind) = entry.source.calibration_kind() else { continue };
+        let master = matches!(entry.source, crate::EntrySource::Master { .. });
+        let slot = by_set.entry((entry.group_id, entry.night, kind)).or_default();
+        slot.0 += 1;
+        slot.1 |= master;
+    }
+    by_set
+        .into_iter()
+        .map(|((group_id, night, kind), (entries, master))| crate::CalibrationPlaced {
+            group_id,
+            night,
+            kind,
+            entries,
+            master,
+        })
+        .collect()
+}
+
+/// The entries of a Symlinks View that are files of their own (patched
+/// copies) and so can't be links; none in Copies mode (PREP-FR-08).
+fn mode_incompatible(mode: ViewMode, entries: &[ViewPlanEntry]) -> Vec<crate::ModeIncompatible> {
+    if mode != ViewMode::Symlinks {
+        return Vec::new();
+    }
+    entries
+        .iter()
+        .filter(|entry| entry.placement != EntryPlacement::Symlink)
+        .map(|entry| crate::ModeIncompatible {
+            path: entry.path.clone(),
+            size_bytes: entry.size_bytes,
+        })
+        .collect()
+}
+
+/// What the View would take in the other mode: Symlinks to Copies makes
+/// every entry a file of its own; Copies to Symlinks leaves only the patched
+/// copies (PREP-FR-08). Clones are not probed for the other mode.
+fn other_mode_footprint(
+    mode: ViewMode,
+    plan: &[PlanEntry],
+    entries: &[ViewPlanEntry],
+) -> ViewFootprint {
+    match mode {
+        ViewMode::Symlinks => {
+            ViewFootprint::of(entries.iter().map(|entry| (EntryPlacement::Copy, entry.size_bytes)))
+        }
+        ViewMode::Copies => ViewFootprint::of(plan.iter().map(|entry| {
+            let placement =
+                if entry.patch.is_some() { EntryPlacement::Copy } else { EntryPlacement::Symlink };
+            (placement, entry.basis.size_bytes)
+        })),
+    }
+}
+
+/// The capabilities the application is recorded as not supporting, and the
+/// blockers among them: only one the corrections route needs blocks Apply
+/// (PREP-AC-07). No mode needs a capability: input behaviour refuses no
+/// mode (PREP-AC-11), so a generic profile keeps a valid Copies route.
+fn unsupported_capabilities(inputs: &ApplyInputs) -> (Vec<crate::Capability>, Vec<ApplyBlocker>) {
+    let Some(profile) = &inputs.profile else { return (Vec::new(), Vec::new()) };
+    let unsupported = profile.capability_evidence.unsupported.clone();
+    let blockers = needed_unsupported(&unsupported, correction_route(inputs));
+    (unsupported, blockers)
+}
+
+/// The unsupported capabilities the corrections `route` needs, as blockers.
+fn needed_unsupported(
+    unsupported: &[crate::Capability],
+    route: crate::CorrectionRoute,
+) -> Vec<ApplyBlocker> {
+    unsupported
+        .iter()
+        .filter(|capability| {
+            **capability == crate::Capability::Configuration
+                && route == crate::CorrectionRoute::Configuration
+        })
+        .map(|capability| ApplyBlocker::UnsupportedCapability { capability: *capability })
+        .collect()
 }
 
 /// Which Copies entries the build makes as copy-on-write clones
@@ -1857,6 +1994,8 @@ struct Run<'a> {
     building_made: bool,
     /// The kept files of `View (previous)/` found gone from disk (D-W137).
     kept_missing: Vec<NativePath>,
+    /// The counts a status read sees; `None` when recovering.
+    live: Option<Arc<Live>>,
 }
 
 impl Run<'_> {
@@ -2098,6 +2237,9 @@ impl Run<'_> {
             return Ok(report);
         }
 
+        if let Some(live) = &self.live {
+            live.total.store(plan.entries.len() as u64, Ordering::Release);
+        }
         for entry in plan.entries {
             if self.control.canceled() {
                 return self.cancel().await;
@@ -2124,6 +2266,9 @@ impl Run<'_> {
                         header_patch: entry.patch.map(|patch| patch.changes).unwrap_or_default(),
                         patched_sha256: made.patched_sha256,
                     });
+                    if let Some(live) = &self.live {
+                        live.placed.fetch_add(1, Ordering::Release);
+                    }
                 }
                 Err(reason) => {
                     self.record(vec![(entry.path, reason)]);
@@ -2903,6 +3048,23 @@ mod tests {
         check(&ApplyInputs { profile, ..inputs(parent, mode) }, os).blockers
     }
 
+    /// PREP-AC-07: an unsupported capability blocks Apply only when the
+    /// corrections route needs it; any other stays a named warning.
+    #[test]
+    fn an_unsupported_capability_blocks_only_when_the_route_needs_it() {
+        use crate::{Capability, CorrectionRoute};
+        let unsupported = [Capability::Configuration, Capability::Layout];
+        assert_eq!(
+            needed_unsupported(&unsupported, CorrectionRoute::Configuration),
+            [ApplyBlocker::UnsupportedCapability { capability: Capability::Configuration }]
+        );
+        assert_eq!(needed_unsupported(&unsupported, CorrectionRoute::PatchedCopies), Vec::new());
+        assert_eq!(
+            needed_unsupported(&[Capability::Layout], CorrectionRoute::Configuration),
+            Vec::new()
+        );
+    }
+
     /// PREP-AC-11 (owner ruling, 2026-12-18): the application the user chose
     /// opens the originals, so no profile's input behaviour, recorded or not,
     /// refuses either mode.
@@ -3078,7 +3240,7 @@ mod tests {
             (EntryPlacement::Clone, 10),
             (EntryPlacement::Copy, 5),
         ]);
-        assert_eq!(footprint, ViewFootprint { frames: 2, bytes: 15, cloned: 1 });
+        assert_eq!(footprint, ViewFootprint { frames: 2, bytes: 15, cloned: 1, linked: 1 });
     }
 
     /// PREP-AC-25: a Copies entry is a clone in the sheet only where its
