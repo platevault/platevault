@@ -148,11 +148,14 @@ CREATE TABLE IF NOT EXISTS assets (
     last_verified_at TEXT,
     last_operation_id TEXT REFERENCES scan_operations (id),
     session_id TEXT REFERENCES sessions (id),
-    -- Derived from the recorded observation; never written directly.
-    content_sha256 TEXT GENERATED ALWAYS AS (json_extract(fingerprint, '$.contentSha256')) VIRTUAL,
+    -- Derived from the recorded observation; never written directly. STORED, so a
+    -- read of a session's frames or the listing of every session reads the value
+    -- instead of parsing each frame's JSON again (astro-plan-ocyuc.10).
+    content_sha256 TEXT GENERATED ALWAYS AS (json_extract(fingerprint, '$.contentSha256')) STORED,
     capture_start TEXT GENERATED ALWAYS AS (
         coalesce(json_extract(effective, '$.dateObs'), json_extract(effective, '$.dateLocal'))
-    ) VIRTUAL,
+    ) STORED,
+    image_type TEXT GENERATED ALWAYS AS (json_extract(effective, '$.imageType')) STORED,
     UNIQUE (location_id, path_key)
 ) STRICT;
 
