@@ -552,6 +552,10 @@ jobs:
           CHANGED_FILES: ${{ needs.changes.outputs.all_files }}
           SHARD: ${{ matrix.shard }}
           SHARDS: '3'
+          # proptest draws a random seed per run by default, so a failure here
+          # would not replay. A fixed seed makes the queue deterministic; a
+          # random-seed exploration belongs in a nightly run.
+          PROPTEST_RNG_SEED: '20261220'
         run: |
           set -euo pipefail
           args=$(printf '%s' "$CHANGED_FILES" | tr ',' '\n' | bash scripts/ci-affected-crates.sh)
