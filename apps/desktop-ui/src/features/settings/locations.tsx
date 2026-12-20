@@ -314,15 +314,15 @@ function IndexedCell({ row }: { row: LocationRow }) {
   return <>{m.location_not_indexed_yet()}</>
 }
 
-/** Less cell padding than the table default, so the columns and Actions fit the 712 px frame of a 1280 px window without Actions covering a value (e2e/locations-min-width.spec.ts). Frames and Footprint truncate with the full text on hover. */
-const TIGHT = "px-1"
+/** Less cell padding than the table default, with the 17rem Settings list (layout.tsx), so the columns and Actions fit the 712 px frame of a 1280 px window without Actions covering a value (e2e/locations-min-width.spec.ts). Frames and Footprint truncate with the full text on hover. */
+const TIGHT = "px-0.5"
 /** Free and Indexed may wrap onto a second line ("Ainda não indexado", the Low space badge), so the table's narrowest width leaves slack before the pinned Actions column. */
-const WRAP = "px-1 whitespace-normal"
+const WRAP = "px-0.5 whitespace-normal"
 
-/** Name, Role (with `role`), Path, Volume (without `space`), State, Frames and Footprint (with `frames`: the frames PlateVault catalogues there and their bytes), Free (with `space`: the volume's free space with the Low space badge) and Indexed. */
+/** Name, Role (with `role`), Path, Volume (without `space`), State, Frames and Footprint (with `frames`: the frames PlateVault catalogues there and their bytes), Used and Free (with `space`: the volume's used space, and its free space with the Low space badge) and Indexed. */
 export function locationColumns(m: Messages, { role, space = false, frames = false }: { role: boolean; space?: boolean; frames?: boolean }): Column<LocationRow>[] {
   return [
-    { id: "name", header: m.location_col_name(), rowHeader: true, truncate: true, sortValue: (r) => r.state.location.name, cell: (r) => r.state.location.name },
+    { id: "name", className: TIGHT, header: m.location_col_name(), rowHeader: true, truncate: true, sortValue: (r) => r.state.location.name, cell: (r) => r.state.location.name },
     ...(role ? [{ id: "role", className: TIGHT, header: m.location_role(), sortValue: (r: LocationRow) => ROLES.indexOf(r.state.location.role), cell: (r: LocationRow) => <StatusBadge kind="role" value={r.state.location.role} /> }] : []),
     { id: "path", className: TIGHT, header: m.location_path(), truncate: true, sortValue: (r) => pathText(r.state.location.path), cell: (r) => <PathText path={pathText(r.state.location.path)} truncate /> },
     // With `space` the page carries Frames, Footprint and Free as well, and Volume would push the table past the 712 px frame of a 1280 px window.
@@ -337,7 +337,8 @@ export function locationColumns(m: Messages, { role, space = false, frames = fal
       : []),
     ...(space
       ? [
-          // Unknown while offline or unprobeable, never zero; the State column says why. Used space is left out: the Free column's Low space badge is the part a location's owner acts on.
+          // Unknown while offline or unprobeable, never zero; the State column says why.
+          { id: "used", className: TIGHT, header: m.location_col_used(), align: "right" as const, sortValue: (r: LocationRow) => r.state.location.usedBytes, cell: (r: LocationRow) => (r.state.location.usedBytes === null ? <UnknownValue /> : formatBytes(r.state.location.usedBytes)) },
           { id: "free", className: WRAP, header: m.location_col_free(), align: "right" as const, sortValue: (r: LocationRow) => r.state.location.freeBytes, cell: (r: LocationRow) => <LocationFreeSpace location={r.state.location} /> },
         ]
       : []),
