@@ -1900,13 +1900,14 @@ impl Members {
 /// Sessions with a member of the read's scope in a Captures location, one row
 /// per distinct effective IMAGETYP of those members, newest night first.
 macro_rules! sessions_in_captures {
-    ($members:literal) => {
+    ($scope:literal, $members:literal) => {
         concat!(
             "SELECT DISTINCT s.id, s.date_basis, s.capture_key, \
              a.image_type AS image_type FROM sessions s \
-             JOIN session_members m ON m.session_id = s.id JOIN ",
-            $members,
-            " a ON a.id = m.asset_id JOIN locations l ON l.id = a.location_id \
+             CROSS JOIN session_members m ON m.session_id = s.id \
+             CROSS JOIN assets a INDEXED BY assets_listing ON a.id = m.asset_id AND ",
+            $scope,
+            " JOIN locations l ON l.id = a.location_id \
              WHERE l.role = 'captures' AND (?1 = 1 OR s.superseded_by IS NULL) \
              AND (?2 IS NULL OR EXISTS (SELECT 1 FROM session_members n JOIN ",
             $members,
@@ -1916,9 +1917,11 @@ macro_rules! sessions_in_captures {
     };
 }
 
-const LIVE_SESSIONS: &str = sessions_in_captures!("live_assets");
-const TRASHED_SESSIONS: &str =
-    sessions_in_captures!("(SELECT * FROM assets WHERE availability = 'trashed')");
+const LIVE_SESSIONS: &str = sessions_in_captures!("a.availability <> 'trashed'", "live_assets");
+const TRASHED_SESSIONS: &str = sessions_in_captures!(
+    "a.availability = 'trashed'",
+    "(SELECT * FROM assets WHERE availability = 'trashed')"
+);
 
 /// Every session Sessions lists for this scope, in list order: light sessions of
 /// Captures locations (LIB-FR-16). A session of known calibration frames (dark,
@@ -7839,9 +7842,10 @@ impl<T: CaptureCopy> CaptureView<T> {
         conn: &mut SqliteConnection,
     ) -> Result<BTreeSet<Uuid>> {
         let decided: Vec<String> = sqlx::query_scalar(
-            "SELECT a.id FROM assets a WHERE a.id IN (SELECT value FROM json_each(?1)) \
-             AND (a.quality <> 'unreviewed' \
-                  OR EXISTS (SELECT 1 FROM measurement_records r WHERE r.asset_id = a.id))",
+            "SELECT a.id FROM assets a INDEXED BY assets_decided \
+             WHERE a.quality <> 'unreviewed' AND a.id IN (SELECT value FROM json_each(?1)) \
+             UNION SELECT r.asset_id FROM measurement_records r \
+             WHERE r.asset_id IN (SELECT value FROM json_each(?1))",
         )
         .bind(json_ids(&self.copy_ids())?)
         .fetch_all(&mut *conn)
