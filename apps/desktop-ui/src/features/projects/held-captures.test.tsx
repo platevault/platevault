@@ -28,7 +28,7 @@ const summary: ProjectSummary = { id: P, name: "NGC 7000 HOO", lifecycle: "open"
 const copy = (id: string) => ({ assetId: id, decisionRevision: 1, fingerprint: {} })
 const capture = (i: number, inclusion: object) => ({ captureKey: `a${i}`, sessionId: "s1", copies: [copy(`a${i}`)], inclusion, qualityWhenAdded: "usable" })
 /** a0 included, a1 left out by the user, a2 included with no live copy, a3 Unusable used by the user. */
-const captures = [capture(0, { state: "included", basis: "usable" }), capture(1, { state: "excluded", basis: "user" }), capture(2, { state: "included", basis: "usable" }), capture(3, { state: "included", basis: "explicit" })]
+const captures = [{ ...capture(0, { state: "included", basis: "usable" }), copies: [copy("a0"), copy("a4")] }, capture(1, { state: "excluded", basis: "user" }), capture(2, { state: "included", basis: "usable" }), capture(3, { state: "included", basis: "explicit" })]
 
 function inputs(over: { lifecycle?: "open" | "closed" | "archived"; heldFrames?: unknown[] } = {}): ProjectInputs_Serialize {
   return {
@@ -57,7 +57,7 @@ const asset = (i: number, availability: string) => ({ id: `a${i}`, availability,
 const detail = (unusable: readonly number[] = [3]) => ({
   detail: {
     summary: { session: { id: "s1", key: "capture-v1|type=light|night=2026-09-18|filter=Ha|exposure_s=300", framing: null, dateBasis: null }, locationIds: ["loc-1"], availability: "offline", lastObservedAt: "2026-10-01T00:00:00Z", assetCount: 3, captureCount: 3, provisional: false, successors: [] },
-    assets: [asset(0, "available"), asset(1, "available"), asset(2, "offline"), asset(3, "available")],
+    assets: [asset(0, "available"), asset(1, "available"), asset(2, "offline"), asset(3, "available"), asset(4, "available")],
     members: [0, 1, 2, 3].map((i) => ({ copies: [`a${i}`], contentSha256: null, applicableQuality: unusable.includes(i) ? "unusable" : "usable", duplicateCandidate: false })),
     associations: [{ sessionId: "s1", kind: "target", subjectId: "t-new", state: "confirmed", evidence: [{ kind: "footprint", overlap: 0.9, qualified: true }], provenance: "user", observationBasis: {}, decisionRevision: 1 }],
     lineage: [],
@@ -167,6 +167,14 @@ describe("held sessions (J25 S2/S2a, J22 S15a)", { timeout: TEST_MS }, () => {
     expect(await screen.findByText(m.project_held_target_changed({ target: "IC 5070" }))).toBeInTheDocument()
     expect(screen.getByText(m.session_evidence_pointing())).toBeInTheDocument()
     expect(screen.getByText(m.status_offline())).toBeInTheDocument()
+  })
+
+  it("names the other physical copy of a frame, and none for a single copy (VSEL-AC-15)", async () => {
+    host()
+    renderSessions()
+    const { dialog } = await openFrames()
+    expect(within(rowOf(dialog, "light_0.fits")).getByText("light_4.fits")).toBeInTheDocument()
+    expect(within(rowOf(dialog, "light_1.fits")).queryByText("light_4.fits")).toBeNull()
   })
 
   it("shows each frame's capture time, not its last observation, under Captured", async () => {
