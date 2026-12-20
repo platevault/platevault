@@ -27,11 +27,19 @@ const KNOWN_IMPORTS = new Set([
 ])
 const TOP_LEVEL_NAME = /^(?:export )?(?:const|let|function|var|class) (\w+)/
 
-// True for a source of blank lines and comments only.
+// True when a source holds nothing but whitespace and comments.
 function isCommentOnly(source) {
-  return source
-    .split("\n")
-    .every((line) => /^\s*(\/\/.*|\/\*.*|\*.*)?$/.test(line))
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").trim() === ""
+}
+
+// True when the last line of code ends a statement, optionally followed by a
+// trailing comment. A direct export must end with `;`. An alias export may end
+// with the `}` of its export list.
+function endsComplete(text, closesWithBrace) {
+  const lines = text.split("\n").map((line) => line.trim())
+  const last = [...lines].reverse().find((line) => line !== "" && !/^(\/\/|\/\*|\*)/.test(line))
+  const end = closesWithBrace ? /(;|\})\s*(\/\/.*|\/\*.*\*\/)?$/ : /;\s*(\/\/.*|\/\*.*\*\/)?$/
+  return last !== undefined && end.test(last)
 }
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
@@ -60,9 +68,11 @@ function buildBundle(file, addWatchFile) {
   for (const name of listed) {
     const path = resolve(dir, name)
     addWatchFile(path)
-    let defined = false
+    let direct = false
+    let aliased = false
     const text = readFileSync(path, "utf8")
     const stem = name.replace(/\.js$/, "")
+    const alias = new RegExp(`^export \\{\\s*${stem} as (?:"[^"]+"|\\w+)\\s*\\};?\\s*(?://.*)?$`)
     for (const body of text.split("\n")) {
       if (body.startsWith("import ")) {
         if (!KNOWN_IMPORTS.has(body.trim())) return { unsupported: true }
@@ -72,16 +82,17 @@ function buildBundle(file, addWatchFile) {
       if (top) {
         if (seen.has(top)) return { unsupported: true }
         seen.add(top)
-        if (top === stem) defined = true
+        if (top === stem && body.startsWith("export ")) direct = true
       }
-      // Paraglide exports a message with a reserved-word name through an alias.
-      if (new RegExp(`^export \\{[^}]*\\bas ${stem}\\b`).test(body)) defined = true
+      // Paraglide exports a message with a reserved-word name through an alias:
+      // the file is `_delete.js`, with a private `_delete` and `export { _delete as "delete" }`.
+      if (alias.test(body)) aliased = true
       parts.push(body)
     }
-    // Each message file defines the export that carries its own name, and a
-    // generated file ends with `;`. A file that fails either is empty or
-    // truncated, so wait for the compile to finish.
-    if (!defined || !text.trimEnd().endsWith(";")) return null
+    // Each message file ends with the export that carries its own name. A file
+    // without it, or cut before the end of that statement, is empty or truncated,
+    // so wait for the compile to finish.
+    if (!(direct || aliased) || !endsComplete(text, !direct)) return null
   }
   if (statSync(file).mtimeMs !== before) return null
   return { code: `${[...KNOWN_IMPORTS].join("\n")}\n${parts.join("\n")}\n` }

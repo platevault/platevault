@@ -54,9 +54,26 @@ describe("paraglideSingleModule", () => {
   })
 
   it("accepts a reserved-word message that Paraglide exports through an alias", async () => {
-    const aliased = `${RUNTIME}\nconst delete_ = () => "delete";\nexport { delete_ as delete };\n`
-    const { barrel } = catalogue({ "delete.js": aliased }, barrelOf("delete"))
-    expect(await load(barrel)).toContain("export { delete_ as delete }")
+    // Paraglide 2.22 writes `_delete.js` with a private `_delete` and no final semicolon.
+    const aliased = `${RUNTIME}\nconst _delete = () => "delete";\nexport { _delete as "delete" }\n`
+    const { barrel } = catalogue({ "_delete.js": aliased }, barrelOf("_delete"))
+    expect(await load(barrel)).toContain('export { _delete as "delete" }')
+  })
+
+  it("waits for an alias export that is cut before its end", async () => {
+    vi.useFakeTimers()
+    const cut = `${RUNTIME}\nconst _delete = () => "delete";\nexport { _delete as`
+    const { dir, barrel } = catalogue({ "_delete.js": cut }, barrelOf("_delete"))
+    const { result } = start(barrel)
+    await vi.advanceTimersByTimeAsync(400)
+    writeFileSync(join(dir, "_delete.js"), `${RUNTIME}\nconst _delete = () => "delete";\nexport { _delete as "delete" };\n`)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(await result).toContain('"delete" }')
+  })
+
+  it("serves a complete message that has a comment after its last semicolon", async () => {
+    const { barrel } = catalogue({ "a.js": `${message("a")}// generated\n` }, `/* header */ ${barrelOf("a")}`)
+    expect(await load(barrel)).toContain("export const a = ")
   })
 
   it("leaves a message that is named like a binding of the inlined module to Vite", async () => {
@@ -76,11 +93,12 @@ describe("paraglideSingleModule", () => {
   })
 
   it("leaves a barrel in another format, such as locale modules, to Vite at once", async () => {
-    const { barrel } = catalogue({}, `${HEADER}import * as en from './en.js'\nexport const m = { en }\n`)
-    // No fake timers: a retry would sleep 200 ms and make this fail the 100 ms bound.
-    const started = Date.now()
-    expect(await load(barrel)).toBeNull()
-    expect(Date.now() - started).toBeLessThan(100)
+    vi.useFakeTimers()
+    const { barrel } = catalogue({}, `/* header */ import * as en from './en.js'\nexport const m = { en }\n`)
+    const { result } = start(barrel)
+    // A retry would have scheduled a sleep before this line.
+    expect(vi.getTimerCount()).toBe(0)
+    expect(await result).toBeNull()
   })
 
   it("ignores files that are not the catalogue barrel", async () => {
@@ -124,7 +142,13 @@ describe("paraglideSingleModule", () => {
       vi.useFakeTimers()
       const { barrel } = catalogue({ "a.js": "" }, barrelOf("a"))
       const { result } = start(barrel)
-      await vi.advanceTimersByTimeAsync(16_000)
+      let settled = false
+      void result.then(() => {
+        settled = true
+      })
+      await vi.advanceTimersByTimeAsync(14_000)
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(2_000)
       expect(await result).toBeNull()
     })
   })
