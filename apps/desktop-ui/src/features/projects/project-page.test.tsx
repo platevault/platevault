@@ -15,7 +15,7 @@ import { statusMeta } from "@/components/app/status"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
 import { LOCALES, m } from "@/lib/i18n"
-import { formatDateTime } from "@/lib/format"
+import { formatDateTime, formatHours } from "@/lib/format"
 import { createAppRouter, createShellRouter } from "@/routes"
 import { resetApplyRuns, startApply } from "./apply-run"
 import { resetCloseRuns } from "./close-run"
@@ -659,6 +659,20 @@ describe("A locked Project", { timeout: TEST_MS }, () => {
     await user.click(within(dialog).getByRole("button", { name: m.project_duplicate() }))
     await waitFor(() => expect(sent("project_duplicate")).toHaveLength(1))
     expect(sent("project_duplicate")[0]!.args.request).toEqual({ projectId: P, name: m.project_duplicate_name({ name: "Cygnus HOO" }), sessions: [S1], goals: true, notes: true, settings: true })
+  })
+})
+
+describe("A locked Project's goals (PRJ-FR-25)", { timeout: TEST_MS }, () => {
+  it.each(["closed", "archived"] as const)("lists the goals the library reports frozen at Close on a %s Project and offers no goal edit", async (lifecycle) => {
+    const tally = { frames: 114, seconds: 34_200, unknownExposureFrames: 0, unknownImageTypeFrames: 0 }
+    const frozen = { goal: { id: "g1", subjectId: "s1", kind: "integration", channel: "Ha", goalSeconds: 36_000 }, inProject: tally, captured: tally, met: false, qualityBars: [], unknownForBar: 0 }
+    host({ project_list: () => [summary(lifecycle)], project_progress: () => ({ projectId: P, revision: 4, goals: [frozen], warnings: [] }) })
+    renderAt(`/projects/${P}`)
+    const table = await screen.findByRole("table", { name: m.project_goals_of({ name: "Cygnus HOO" }) })
+    expect(await within(table).findByText(new RegExp(formatHours(36_000)))).toBeInTheDocument()
+    expect(within(table).getAllByText(formatHours(34_200)).length).toBeGreaterThan(0)
+    expect(within(table).queryByText(m.status_done())).toBeNull()
+    expect(await screen.findByRole("button", { name: `${m.project_goals_edit()}…` })).toHaveAttribute("aria-disabled", "true")
   })
 })
 
@@ -1314,6 +1328,28 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
     await waitFor(() => expect(screen.getByRole("button", { name: `${m.project_apply()}…` })).not.toHaveAttribute("aria-disabled", "true"))
     expect(await screen.findByRole("button", { name: m.project_add_suggested({ count: 1 }) })).not.toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("PRJ-AC-39: a suggestion with unsettled flats reads Choose its flats first and its Add is disabled, then enabled once flats are pinned", async () => {
+    const user = userEvent.setup()
+    const unsettled = { ...suggestion, blockers: [{ blocker: "calibration_unsettled" as const, kinds: ["flat" as const, "dark" as const] }] }
+    let current = unsettled
+    host({ project_inputs: () => ({ ...INPUTS, suggestions: [current] }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    // Two kinds are unsettled; the row names the first only.
+    expect(await screen.findByText(m.domain_join_choose_flats())).toBeInTheDocument()
+    expect(screen.queryByText(m.domain_join_choose_darks())).toBeNull()
+    await user.click((await screen.findAllByRole("button", { name: m.actions_for({ name: "–" }) })).at(-1)!)
+    const add = await screen.findByRole("menuitem", { name: m.verb_add() })
+    expect(add).toHaveAttribute("aria-disabled", "true")
+    expect(add).toHaveAccessibleDescription(expect.stringContaining(m.domain_join_choose_flats()))
+    cleanup()
+    current = { ...suggestion }
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    await user.click((await screen.findAllByRole("button", { name: m.actions_for({ name: "–" }) })).at(-1)!)
+    expect(await screen.findByRole("menuitem", { name: m.verb_add() })).not.toHaveAttribute("aria-disabled", "true")
   })
 
   it("review-7 probe 1: Add suggested names each suggestion's Target and basis, so the library refuses one that moved", async () => {

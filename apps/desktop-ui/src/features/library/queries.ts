@@ -133,8 +133,12 @@ const LIBRARY_READS: readonly LibraryCommand[] = [
   "libraryListOperations",
   "calibrationNeeds",
   "calibrationListInputs",
+  // Raw sets and what stands between each and the OS Trash: a Trash raws moves both.
+  "calibrationProcesses",
+  "calibrationRawsRetirement",
   // Hide's usage read: every version's Projects and pinned sessions, which any calibration write moves.
   "calibrationMasterUse",
+  "calibrationTrashMasterReview",
   // A session's Calibration box: what matching offers each kind, and the inputs ranked above a pin.
   "calibrationCandidates",
   "calibrationBetterMatches",

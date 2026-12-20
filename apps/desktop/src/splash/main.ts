@@ -15,6 +15,12 @@
 
 import { getAllWindows, getCurrentWindow } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
+import '@/styles/tokens.css';
+import { resolveSplashTheme } from './theme';
+
+// Same persisted choice the app paints from; the static data-theme on <html>
+// in splash.html covers the frame before this module runs.
+document.documentElement.setAttribute('data-theme', resolveSplashTheme());
 
 // Duration must match the CSS transition on .pv-card in splash.html.
 export const FADE_MS = 150;

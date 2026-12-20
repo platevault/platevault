@@ -1,103 +1,133 @@
 # Library inventory: backend verification
 
-**Not ready to close.** Backend results: 44 verified, 30 partial and 3 missing. The [specification](spec.md) skips LIB-AC-44. Sixteen priority-2 bugs came from this review. Each one blocks `astro-plan-mol-tih` and carries `Spec: 064-library-inventory`.
+**Backend: 75 met, 2 n/a (UI only: LIB-FR-14, LIB-AC-13), 77 in all. UI: 22 are pending-UI.** No requirement is partial or missing. The [specification](spec.md) skips LIB-AC-44. The rendered Library UI is not yet shown running: `astro-plan-4zm11` (the w1 J19 run) is open, so every UI clause stays **pending-UI**, not met. `astro-plan-mol-tih` can close its backend part only. It must not close as a whole until 4zm11 reports.
 
-Reviewed main at `45ef61943a5b9582287effa5426d3a8bb371806c` for `astro-plan-mol-tih`. The Library rebuild began in `f87cbe791`. The current Project model supersedes its early Project assumptions. Setup follows D-W172 and D-W175, not the superseded criteria form. Checkmarks cover backend behavior only. **UI: w1 (astro-plan-4zm11)** owns every rendered control, route, label and interaction. This report makes no UI verdict.
+Reviewed main at `4566bbb7068726930a7d7d23567b9eb3f4ab5132` (2026-12-20). The earlier review, at `45ef61943a5b9582287effa5426d3a8bb371806c`, found 44 verified, 30 partial and 3 missing and filed 16 gap beads. All 16 are closed with merged PRs, listed below. Checkmarks cover backend behavior only. This report makes no UI verdict.
 
 ## What ran
 
-Rust 1.99.0, Linux aarch64, locked dependencies. Core tests now run on a simulated volume (`test-volumes`, `platevault_core::testing::volumes`), so they need no disk-backed TMPDIR. This run predates that: its first three Apply tests stopped at fixture registration on tmpfs (“volume identity is unqualified”) and passed with TMPDIR on disk-backed XFS. The following runs on XFS passed **433 tests** with no failures or ignored tests. They are targeted runs, not the whole workspace.
+Rust 1.99.0, Linux aarch64, locked dependencies, on main at the commit above. Two targeted runs, no failures:
 
-| Cargo package | Integration test targets (one `--test` per name) | Passed |
-| --- | --- | ---: |
-| platevault_core | `inventory`, `library`, `session_framing`, `apply_held_ready`, `session_calibration`, `import`, `targets`, `library_targets`, `session_matching`, `frame_review_intake`, `project_inputs`, `project_apply`, `retire_views`, `library_cleanup` | 240 |
-| persistence_library | setup_state, plan_criteria, catalog, session_framing, location_inventory, session_filters, session_reviews, trash, network, rig_versions, f4_schema | 147 |
-| platevault_core and persistence_library | preferences, project_progress (both packages), activity_feed | 41 |
-| platevault_model | field_paths | 5 |
+| Run | Scope | Passed | Failed |
+| --- | --- | ---: | ---: |
+| 1 | `persistence_library` (unit and every integration target), `platevault_model` field paths and preferences | 596 | 0 |
+| 2 | `platevault_core` (every integration target, including `duplicate_scan`, `calibration_import`, `wrap_up`, `library_confirmed_target`) | 619 | 0 |
 
-Reproduce from the workspace with `cargo test --locked --no-fail-fast -j 4 -p <package> --test <target>` on any TMPDIR. The real volume probe has its own ignored `real_volume_*` tests (`docs/development/real-volume-tests.md`). Desktop IPC and IT references below are unexecuted: source inspection, not test runs. The host lacked webkit2gtk-4.1 and xvfb-run. Disk, catalog and resolver fixtures do not establish live SMB behavior, live SIMBAD availability or rendered results.
+Run 1 also tried `-p platevault_core --test activity_feed`; that target does not exist in `platevault_core` (the Activity tests live in `persistence_library`). Reproduce with `cargo test --locked --no-fail-fast -j 4 -p <package> --test <target>`. These are targeted runs, not the whole workspace.
 
-Evidence paths are relative to the reviewed commit. C = `crates/platevault-core/tests`. CS = `crates/platevault-core/src`. P = `crates/persistence/library/tests`. PS = `crates/persistence/library/src`. M = `crates/platevault-model/src`. MT = `crates/platevault-model/tests`. IPC = `apps/desktop/src-tauri/src`. IT = `apps/desktop/src-tauri/tests`.
+Not run: desktop IPC tests (`apps/desktop/src-tauri/tests`), UI tests, the ignored `real_volume_*` tests, live SMB and live SIMBAD. Those rows say "source" where they rest on reading code. Fixture tests do not establish rendered results.
+
+Paths: C = `crates/platevault-core/tests`. CS = `crates/platevault-core/src`. P = `crates/persistence/library/tests`. PS = `crates/persistence/library/src`. M = `crates/platevault-model/src`. MT = `crates/platevault-model/tests`. IPC = `apps/desktop/src-tauri/src`. Rows that were verified at the earlier commit and whose test files are unchanged and green in the runs above keep their earlier evidence by file and test; line numbers for `PS/lib.rs` have moved since, so cite tests by name there.
+
+## Gaps closed since the earlier review
+
+| Gap bead | Requirements | PR (merge commit) | Evidence on main (read at the commit above) |
+| --- | --- | --- | --- |
+| kxd8k | FR-01 | #2130 `83c40e79` | `PS/setup.rs:32-47`: Finish returns `InvalidInput` with no active Captures location |
+| 0doqz | FR-05, AC-39 | #2133 `942db948` | `C/library_confirmed_target.rs`: `a_confirmed_off_field_target_keeps_its_footprint_mismatch` |
+| e4fx1 | FR-09, AC-14 | #2138 `a6b19949` | `M/frame_review.rs:1481-1492` (`ChangedContent` filter); `C/frame_review_intake.rs:403` `the_changed_content_filter_selects_only_drifted_frames` |
+| ggdwo | FR-12, AC-37 | #2380 `bca15d3f` | `PS/activity_feed.rs:301,651` read `session_lineage` for corrections |
+| yrz6j (dup of e4bby) | FR-17, FR-20, AC-21 | #2376 `3c66b60e` | `PS/session_filters.rs:333-337` computes the Needs review queue and its count |
+| efr8w | FR-18, AC-19 | #2146 `0baf6faa` | `C/wrap_up.rs:2523` `a_frozen_project_lists_its_trashed_frame_marked_trashed` |
+| g7m9f (dup of 7mer6) | FR-22, AC-24 | #2370 `4efbbe3a` | `P/session_duplicates.rs:136` `the_duplicates_filter_lists_sessions_with_extra_hashed_copies`, `:125` unhashed copies are no duplicates, `:168` trashed copy counts none |
+| cvobn | FR-23, AC-33 | #2199 `e617186e` | `P/f4_schema.rs:594` `a_session_leaves_needs_calibration_when_its_pinned_bytes_return` |
+| 1jxbj, wcxhw | FR-24, FR-25, FR-29, AC-25, AC-26, AC-40, AC-41 | #2236 `dfca16d4` | `PS/calibration/sessions/preview.rs` (new); tests `review_shows_each_new_sessions_calibration_before_anything_is_written`, `a_no_chosen_in_review_is_recorded_on_the_imported_session`, `moving_a_split_slider_keeps_each_sessions_calibration` |
+| n9xrh | FR-26, AC-28 | #2135 `2f3cfcd7` | `PS/calibration/adoption.rs`; tests `a_master_imported_as_one_camera_is_adopted_on_that_camera`, `a_second_import_never_replaces_a_confirmed_camera` |
+| 5nanr (dup of spp3x) | FR-28, AC-38 | #2225 `a6813fee` | `PS/lib.rs:889,5890-5966,6495-6524` carry name and notes with the first frame; `P/session_edit.rs:50,170` |
+| c1jxz | FR-30 | #2127 `a40eb997` | `P/location_inventory.rs`: `blank_display_name_is_refused_as_the_display_name_field` |
+| jxgoa | AC-46 | #2144 `68aaa7f5` | `P/plan_criteria.rs:130-139`: a negative `minAltitudeDeg` through the Library save names the field and stores nothing |
+| sydyp | AC-42 | #2148 `cbba811a` | `C/session_calibration.rs`: `restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned` |
+| 0ero2 | AC-43 | #2456 `a3d810b7` | `C/duplicate_scan.rs` (index and import each start a duplicate scan) |
+
+Legacy note: `inventory_session_notes_update` is still registered (`IPC/commands/inventory.rs:63`). It writes the old `acquisition_session` tables, not the Library Session, so it counts toward no requirement. Removing it is cleanup, not a 064 item.
+
+## Legend
+
+`[x]` means the backend behavior is met. **pending-UI** means a rendered control, route, label or interaction in the row still waits on `astro-plan-4zm11`. A pending-UI row is not met until that run reports.
 
 ## Functional requirements
 
-- [ ] **LIB-FR-01: partial** ([spec:90](spec.md#L90)). Locations retain independent roots and editable names (`P/catalog.rs:1730`, `PS/lib.rs:815`). Finish accepts an empty catalog (`P/setup_state.rs:24`). `astro_plan-kxd8k`. Row columns: UI: w1 (astro-plan-4zm11).
-- [x] **LIB-FR-02: verified** ([spec:91](spec.md#L91)). Registration yields no assets before the scan. Scanning reads real FITS and XISF without changing either digest (`C/library.rs:22`, `C/inventory.rs:451`).
-- [x] **LIB-FR-03: verified** ([spec:92](spec.md#L92)). The worker reports per-file issues and progress (`C/inventory.rs:451`). Each batch commits its regroup (`PS/lib.rs:1062`), and summaries include provisional locations (`PS/lib.rs:6663`).
-- [x] **LIB-FR-04: verified** ([spec:93](spec.md#L93)). `C/inventory.rs:116` separates capture keys without using OBJECT. `C/session_framing.rs:196-380,563` checks anchors, ties and flips. `C/import.rs:1357` checks review against intake.
-- [ ] **LIB-FR-05: partial** ([spec:94](spec.md#L94)). Evidence and explicit confirmation exist (`C/targets.rs:420-514`, `PS/lib.rs:6434`). A different off-field Target can lose the evidence needed for the mismatch. `astro_plan-0doqz`.
-- [x] **LIB-FR-06: verified** ([spec:95](spec.md#L95)). `C/inventory.rs:493,679` distinguishes incomplete scopes from readable siblings. `P/catalog.rs:121` checks that partial and interrupted scans never infer absence.
-- [x] **LIB-FR-07: verified** ([spec:96](spec.md#L96)). `C/library.rs:194,960` exercises scoped retry and unrelated siblings. `P/catalog.rs:340,507` refuses missing or changed byte proof before remapping.
-- [x] **LIB-FR-08: verified** ([spec:97](spec.md#L97)). `C/library.rs:22,398,679,737` checks channel exposure, decision-bounded usable seconds, deduplication, missing copies and conflicting bytes. `P/catalog.rs:2675` binds totals to last verification.
-- [ ] **LIB-FR-09: partial** ([spec:98](spec.md#L98)). Rehash invalidates and restores applicability. Apply waits without a pending change (`C/library.rs:295`, `C/apply_held_ready.rs:259`). The review filter collapses ChangedContent into Unreviewed. `astro_plan-e4fx1`.
-- [x] **LIB-FR-10: verified** ([spec:99](spec.md#L99)). Offline local indexing and search: `C/library.rs:22`, `C/targets.rs:357`. Activity refusals persist in `P/activity_feed.rs:360`. Navigation and section ownership: UI: w1 (astro-plan-4zm11).
-- [x] **LIB-FR-11: verified** ([spec:100](spec.md#L100)). Stale saves return current revision and leave the saved record intact (`P/plan_criteria.rs:619`). Failures and retry identity survive in Activity (`P/activity_feed.rs:360`).
-- [ ] **LIB-FR-12: partial** ([spec:101](spec.md#L101)). `P/catalog.rs:226` preserves observed values and commits lineage with the regroup. `C/apply_held_ready.rs:339` blocks Apply until successors are ready. Activity does not read the lineage. `astro_plan-ggdwo`.
-- [x] **LIB-FR-13: verified** ([spec:102](spec.md#L102)). `C/targets.rs:86,128,318,357` checks local aliases, cones, provider provenance, cache and outage. `C/library_targets.rs:124` checks saved provider records take precedence.
-- [ ] **LIB-FR-14: partial** ([spec:103](spec.md#L103)). `IPC/library_shell.rs:52,965` gates release builds and registers the development bridge. The live index, session query and navigation run: UI: w1 (astro-plan-4zm11). WebKitGTK 4.1 and a display runner were unavailable on w2.
-- [x] **LIB-FR-15: verified** ([spec:104](spec.md#L104)). `P/catalog.rs:1730,1957,2092,2208` covers catalog-only retire, changed availability and new identity. `C/library.rs:1135,1378` checks held sessions, totals, reuse and pin blockers.
-- [x] **LIB-FR-16: verified** ([spec:105](spec.md#L105)). `CS/import.rs:1042,1330-1384` skips known copies and catalogs verified landings. `C/import.rs:1357` compares preview with indexed sessions. `PS/lib.rs:452` limits Sessions to Captures lights.
-- [ ] **LIB-FR-17: partial** ([spec:106](spec.md#L106)). `P/session_filters.rs:312-652` verifies associations, Project membership, prefills and calibration blockers. SessionFilter and its counts omit Needs review. `astro_plan-yrz6j`. Visible rig note: UI: w1 (astro-plan-4zm11).
-- [ ] **LIB-FR-18: partial** ([spec:107](spec.md#L107)). `P/trash.rs:264`, `P/project_progress.rs:377`, `C/library_cleanup.rs:122` cover retained episodes, restored bytes and exclusion. No test shows a Closed or Archived Project listing its held frame with the current Trashed marker. The code path is unconfirmed. `astro_plan-efr8w`.
-- [x] **LIB-FR-19: verified** ([spec:108](spec.md#L108)). `P/network.rs:251,283` simulates unmount/remount, checks Offline rather than Missing and verifies only outstanding hashes resume. This was not a physical SMB mount test.
-- [ ] **LIB-FR-20: partial** ([spec:109](spec.md#L109)). `C/frame_review_intake.rs:138,206` gates Finish and permits reopen. `C/apply_held_ready.rs:155` tests open Project propagation. The session list cannot request the next Needs review row. `astro_plan-yrz6j`. Corrections table: UI: w1 (astro-plan-4zm11).
-- [x] **LIB-FR-21: verified** ([spec:110](spec.md#L110)). `C/preferences.rs:30,68,300` checks per-user persistence, reset and dark/light pairing. `P/location_inventory.rs:29` tests footprints. `IPC/commands/appearance.rs:100` injects stored preferences. Layout, OS theme changes and first paint: UI: w1 (astro-plan-4zm11).
-- [ ] **LIB-FR-22: partial** ([spec:111](spec.md#L111)). `C/library_cleanup.rs:95,122,873` covers read-only duplicate review, same-location copies and confirmed trash. Session summaries lack the required listing and byte total. `astro_plan-g7m9f`. Row badges: UI: w1 (astro-plan-4zm11).
-- [ ] **LIB-FR-23: partial** ([spec:112](spec.md#L112)). `C/session_calibration.rs:330,381,507,547` exercises post-ingest matching, stable pins, generation checks and drift. `C/session_matching.rs:165-351` checks the per-kind ranking. As in LIB-AC-33, no test shows the session leave Needs calibration once the recorded bytes return (`astro_plan-cvobn`).
-- [ ] **LIB-FR-24: partial** ([spec:113](spec.md#L113)). `C/import.rs:1357,1374` checks review framing and merge. Matching runs after filing. ImportSession has no per-kind calibration decision. `astro_plan-1jxbj`.
-- [ ] **LIB-FR-25: partial** ([spec:114](spec.md#L114)). `C/session_calibration.rs:381,614` checks waiting-only matching and reassignment. Import cannot preview recipients or opt No sessions into the incoming set. `astro_plan-wcxhw`.
-- [ ] **LIB-FR-26: partial** ([spec:115](spec.md#L115)). `P/rig_versions.rs:461,652,687` covers version inheritance and catalog camera links. `C/session_calibration.rs:465,484` covers defaults. Import cannot supply the ambiguous model’s camera. `astro_plan-n9xrh`.
-- [x] **LIB-FR-27: verified** ([spec:116](spec.md#L116)). `P/setup_state.rs:18-56` verifies first exit, monotonic state and persistence on reopen. Walk, route and replay: UI: w1 (astro-plan-4zm11).
-- [ ] **LIB-FR-28: missing** ([spec:117](spec.md#L117)). The Library Session record and insert have neither user name nor notes (`M/lib.rs:1346`, `PS/lib.rs:5308`). No edit or first-frame inheritance. The desktop still registers `inventory_session_notes_update` (`IPC/commands/inventory.rs:63`, `crates/app/core/src/inventory.rs:423`). It writes the legacy `acquisition_session` and `calibration_session` tables (`crates/persistence/targets/src/repositories/inventory.rs:471`), not the Library Session, so it does not count. `astro_plan-5nanr`.
-- [ ] **LIB-FR-29: partial** ([spec:118](spec.md#L118)). `C/session_calibration.rs:698,778` checks strictly better offers against recorded pins. Persisted hints do not provide incoming-set opt-ins in import review. `astro_plan-wcxhw`.
-- [ ] **LIB-FR-30: partial** ([spec:119](spec.md#L119)). `MT/field_paths.rs:24-36` checks structured field propagation. The location rename path refuses a blank display name, but the refusal does not name the displayName field. `astro_plan-c1jxz`.
-- [x] **LIB-FR-31: verified** ([spec:120](spec.md#L120)). `P/plan_criteria.rs:60` checks seeded criteria at revision 1. `CS/library.rs:516` starts indexing without planning input. `PS/setup.rs:34` has no criteria gate. Single page and redirects: UI: w1 (astro-plan-4zm11).
+- [x] **LIB-FR-01** ([spec:90](spec.md#L90)). Independent roots and editable names (`P/catalog.rs`); Finish needs an active Captures location (`PS/setup.rs:32-47`, `kxd8k`). **pending-UI**: row columns.
+- [x] **LIB-FR-02** ([spec:91](spec.md#L91)). `C/library.rs`, `C/inventory.rs`: real FITS and XISF scanned, digests unchanged.
+- [x] **LIB-FR-03** ([spec:92](spec.md#L92)). `C/inventory.rs`, `P/catalog.rs`: per-file issues, progress, batch regroup, provisional locations.
+- [x] **LIB-FR-04** ([spec:93](spec.md#L93)). `C/inventory.rs`, `C/session_framing.rs`, `C/import.rs`.
+- [x] **LIB-FR-05** ([spec:94](spec.md#L94)). `C/library_confirmed_target.rs` (`0doqz`), `C/targets.rs`.
+- [x] **LIB-FR-06** ([spec:95](spec.md#L95)). `C/inventory.rs`, `P/catalog.rs`.
+- [x] **LIB-FR-07** ([spec:96](spec.md#L96)). `C/library.rs`, `P/catalog.rs`.
+- [x] **LIB-FR-08** ([spec:97](spec.md#L97)). `C/library.rs`, `P/catalog.rs`.
+- [x] **LIB-FR-09** ([spec:98](spec.md#L98)). Distinct `ChangedContent` filter (`M/frame_review.rs:1481-1492`, `e4fx1`); `C/library.rs`, `C/apply_held_ready.rs`.
+- [x] **LIB-FR-10** ([spec:99](spec.md#L99)). `C/library.rs`, `C/targets.rs`, `P/activity_feed.rs`. **pending-UI**: navigation and section ownership.
+- [x] **LIB-FR-11** ([spec:100](spec.md#L100)). `P/plan_criteria.rs`, `P/activity_feed.rs`.
+- [x] **LIB-FR-12** ([spec:101](spec.md#L101)). Lineage is read by Activity (`PS/activity_feed.rs:301,651`, `ggdwo`); `P/catalog.rs`, `C/apply_held_ready.rs`.
+- [x] **LIB-FR-13** ([spec:102](spec.md#L102)). `C/targets.rs`, `C/library_targets.rs`.
+- [ ] **LIB-FR-14** ([spec:103](spec.md#L103)). **pending-UI.** Only the release guard is in source (`IPC/library_shell.rs`); the live index, session query and navigation run is `astro-plan-4zm11`.
+- [x] **LIB-FR-15** ([spec:104](spec.md#L104)). `P/catalog.rs`, `C/library.rs`.
+- [x] **LIB-FR-16** ([spec:105](spec.md#L105)). `CS/import.rs`, `C/import.rs`.
+- [x] **LIB-FR-17** ([spec:106](spec.md#L106)). Needs review filter and count (`PS/session_filters.rs:333-337`, `yrz6j`); `P/session_filters.rs`. **pending-UI**: rig note.
+- [x] **LIB-FR-18** ([spec:107](spec.md#L107)). `C/wrap_up.rs:2523` (`efr8w`); `P/trash.rs`, `P/project_progress.rs`, `C/library_cleanup.rs`.
+- [x] **LIB-FR-19** ([spec:108](spec.md#L108)). `P/network.rs` (simulated unmount and remount, not a physical SMB mount).
+- [x] **LIB-FR-20** ([spec:109](spec.md#L109)). Next Needs review row from the queue (`yrz6j`); `C/frame_review_intake.rs`, `C/apply_held_ready.rs`. **pending-UI**: corrections table.
+- [x] **LIB-FR-21** ([spec:110](spec.md#L110)). `C/preferences.rs`, `P/location_inventory.rs`. **pending-UI**: layout, OS theme changes, first paint.
+- [x] **LIB-FR-22** ([spec:111](spec.md#L111)). Per-session extra copies, bytes and Duplicates filter (`P/session_duplicates.rs:125-237`, `g7m9f`); `C/library_cleanup.rs`. **pending-UI**: row badges.
+- [x] **LIB-FR-23** ([spec:112](spec.md#L112)). `P/f4_schema.rs:594` (`cvobn`); `C/session_calibration.rs`, `C/session_matching.rs`.
+- [x] **LIB-FR-24** ([spec:113](spec.md#L113)). Per-kind calibration in import review (`PS/calibration/sessions/preview.rs`, `1jxbj`); `C/calibration_import.rs`.
+- [x] **LIB-FR-25** ([spec:114](spec.md#L114)). Recipients previewed and opt-in at import (`wcxhw`); `C/session_calibration.rs`.
+- [x] **LIB-FR-26** ([spec:115](spec.md#L115)). Import asks which camera an ambiguous model used (`n9xrh`); `P/rig_versions.rs`, `C/session_calibration.rs`.
+- [x] **LIB-FR-27** ([spec:116](spec.md#L116)). `P/setup_state.rs`. **pending-UI**: walk, route, replay.
+- [x] **LIB-FR-28** ([spec:117](spec.md#L117)). Name and notes on the Library Session, carried to the first-frame successor (`PS/lib.rs:889,5890-5966,6495-6524`, `5nanr`); `P/session_edit.rs:50,170`.
+- [x] **LIB-FR-29** ([spec:118](spec.md#L118)). `C/session_calibration.rs`, import opt-in (`wcxhw`).
+- [x] **LIB-FR-30** ([spec:119](spec.md#L119)). `MT/field_paths.rs`; blank location name names `displayName` (`P/location_inventory.rs`, `c1jxz`).
+- [x] **LIB-FR-31** ([spec:120](spec.md#L120)). `P/plan_criteria.rs`, `CS/library.rs`, `PS/setup.rs`. **pending-UI**: single page and redirects.
 
 ## Acceptance criteria
 
-- [x] **LIB-AC-01: verified** ([spec:35](spec.md#L35)). Captures alone is sufficient for indexing (`C/library.rs:22`). Leaving setup does not require Calibration or Results (`PS/setup.rs:34`). Optional-row display: UI: w1 (astro-plan-4zm11).
-- [x] **LIB-AC-02: verified** ([spec:36](spec.md#L36)). `C/inventory.rs:451` compares the source inventory. `C/library.rs:22` compares both real source digests after review and reopen.
-- [x] **LIB-AC-03: verified** ([spec:37](spec.md#L37)). `C/inventory.rs:116,245` separates channel/exposure and retains unknowns. `C/targets.rs:454` leaves missing label and coordinates unresolved.
-- [x] **LIB-AC-04: verified** ([spec:38](spec.md#L38)). `C/inventory.rs:493` records the inaccessible subtree and reconciles siblings. `P/catalog.rs:121` checks the stored assets are not Missing.
-- [x] **LIB-AC-05: verified** ([spec:39](spec.md#L39)). `P/catalog.rs:2675` retains last-verified totals. `C/library.rs:194` retains offline observations and `C/project_apply.rs:165` refuses offline originals.
-- [x] **LIB-AC-06: verified** ([spec:40](spec.md#L40)). `PS/lib.rs:1968,6434` changes the association in a catalog transaction. `C/library.rs:122` exercises correction and refresh without rewriting headers.
-- [x] **LIB-AC-07: verified** ([spec:41](spec.md#L41)). `PS/lib.rs:1062,6663` commits provisional batches before terminal status. `C/inventory.rs:493` and `C/library.rs:194` exercise denied siblings and scoped retry. Buttons: UI: w1 (astro-plan-4zm11).
-- [x] **LIB-AC-08: verified** ([spec:42](spec.md#L42)). `P/plan_criteria.rs:619` reads the unchanged record after refusal. `P/activity_feed.rs:360` checks failure and retry metadata. `C/library.rs:22` reopens persisted decisions.
-- [x] **LIB-AC-09: verified** ([spec:43](spec.md#L43)). `C/library.rs:22` opens a local catalog without a provider, indexes fixtures and searches seed targets. Startup and navigation: UI: w1 (astro-plan-4zm11).
-- [x] **LIB-AC-10: verified** ([spec:44](spec.md#L44)). `P/catalog.rs:226` records predecessor/successor and moves stable asset identities. `C/library.rs:577` refreshes every successor. `C/apply_held_ready.rs:339` checks held frames across a re-split.
-- [x] **LIB-AC-11: verified** ([spec:45](spec.md#L45)). `P/catalog.rs:340,507` checks refusal before writes, preservation of identity and quality, and a replaced candidate. The remap retains asset IDs used by Project copy bases (`M/project_inputs.rs:359`).
-- [x] **LIB-AC-12: verified** ([spec:46](spec.md#L46)). `C/targets.rs:318,357` asserts aliases, coordinates and provider identity separately and exercises offline failure. `C/library_targets.rs:124` verifies the saved record in local search.
-- [ ] **LIB-AC-13: partial** ([spec:47](spec.md#L47)). `IT/mcp_bridge_endpoints.rs:231` checks isolation, not this indexing/navigation sequence. `IPC/library_shell.rs:52` guards release. The live desktop bridge run: UI: w1 (astro-plan-4zm11).
-- [ ] **LIB-AC-14: partial** ([spec:48](spec.md#L48)). `C/library.rs:295` verifies usable totals before replacement and after restoration. `C/apply_held_ready.rs:259` verifies Apply blocks. No distinct drift filter. `astro_plan-e4fx1`.
-- [x] **LIB-AC-15: verified** ([spec:49](spec.md#L49)). `C/library.rs:398,737,770,808` checks physical identities, one logical capture, differing digests and refusal to substitute another copy.
-- [x] **LIB-AC-16: verified** ([spec:50](spec.md#L50)). `C/library.rs:1135,1285,1378`, `P/catalog.rs:1957` and `C/retire_views.rs:55` cover retained holdings, pin and availability checks, history and fresh registration.
-- [x] **LIB-AC-17: verified** ([spec:51](spec.md#L51)). `CS/import.rs:1042,1330-1384` indexes only verified landings. `C/import.rs:1357` checks resulting light sessions. Calibration sessions stay out of the default list (`PS/lib.rs:452`).
-- [x] **LIB-AC-18: verified** ([spec:52](spec.md#L52)). `P/session_filters.rs:312,336,378,428,535,612` checks both lists, agreeing evidence, membership transitions, no implicit add and calibration refusal.
-- [ ] **LIB-AC-19: partial** ([spec:53](spec.md#L53)). `P/trash.rs:264` and `P/project_progress.rs:377` exercise put-back and live totals. `PS/lib.rs:1450` selects Trashed rows separately. No test shows the frozen Project’s marked exception. `astro_plan-efr8w`.
-- [x] **LIB-AC-20: verified** ([spec:54](spec.md#L54)). `P/network.rs:251,283` checks progress survives a simulated unmount, no Missing and no repeat hash on remount. `P/network.rs:363` refuses SMB and URL addresses at registration.
-- [ ] **LIB-AC-21: partial** ([spec:55](spec.md#L55)). `C/frame_review_intake.rs:138` exercises marks and Finish. `P/session_reviews.rs:21` checks reopened intake state. The queue needed before and after Finish is absent. `astro_plan-yrz6j`. Confirmation dialog: UI: w1 (astro-plan-4zm11).
-- [x] **LIB-AC-22: verified** ([spec:56](spec.md#L56)). `C/project_inputs.rs:777` checks the pending change source and unchanged View. `C/apply_held_ready.rs:155` reopens a held review, blocks Apply and later permits it.
-- [x] **LIB-AC-23: verified** ([spec:57](spec.md#L57)). `C/preferences.rs:68,300` checks pair reset and validates schemes. `P/location_inventory.rs:29` checks footprint data. Controls, columns, shade, Help and About: UI: w1 (astro-plan-4zm11).
-- [ ] **LIB-AC-24: partial** ([spec:58](spec.md#L58)). Verified review/cleanup in `C/library_cleanup.rs:95,122`. The session list cannot select S or report extra-copy bytes. `astro_plan-g7m9f`.
-- [ ] **LIB-AC-25: partial** ([spec:59](spec.md#L59)). `C/session_matching.rs:165,266` ranks flats and `C/session_calibration.rs:330` matches after ingest. No pre-confirmation per-light pins, suggestions or No decisions. `astro_plan-1jxbj`.
-- [ ] **LIB-AC-26: partial** ([spec:60](spec.md#L60)). `C/session_calibration.rs:381` fills waiting kinds without replacing pins. No incoming-set W/P/N recipient review. `astro_plan-wcxhw`.
-- [x] **LIB-AC-27: verified** ([spec:61](spec.md#L61)). `C/session_calibration.rs:465,484,507` checks camera default No, preservation of a user decision and explicit reassignment. `P/rig_versions.rs:687` checks the camera source. The No darks display: UI: w1 (astro-plan-4zm11).
-- [ ] **LIB-AC-28: partial** ([spec:62](spec.md#L62)). `P/rig_versions.rs:652` confirms a camera by alias on an existing session. The incoming master cannot carry the alias choice. `astro_plan-n9xrh`.
-- [x] **LIB-AC-29: verified** ([spec:63](spec.md#L63)). `P/rig_versions.rs:461` binds sessions to the recorded version despite a backdated edit. `C/session_matching.rs:231` excludes another version’s flats.
-- [x] **LIB-AC-30: verified** ([spec:64](spec.md#L64)). `C/session_calibration.rs:614` reassigns a pin without writing the applied View. `C/project_inputs.rs:777` distinguishes Library reassignment from Project edits and excludes Closed Projects.
-- [x] **LIB-AC-31: verified** ([spec:65](spec.md#L65)). `C/session_framing.rs:196,218,241,563` exercises flip, anchor distance, rotation and return. `C/import.rs:1357,1374` checks preview groups against intake and merged membership. Labels and sliders: UI: w1 (astro-plan-4zm11).
-- [x] **LIB-AC-32: verified** ([spec:66](spec.md#L66)). `C/session_framing.rs:313` splits a single framing by exposure, independent of filter.
-- [ ] **LIB-AC-33: partial** ([spec:67](spec.md#L67)). A changed pinned flat stays the pin and enters the queue (`C/session_calibration.rs:547`). Apply waits on a changed or missing pin until its bytes return or a reassign (`C/project_apply.rs:195`). A settled drifted pin can join (`C/project_inputs.rs:193`, `P/f4_schema.rs:424`). No test shows S leave the Needs calibration queue once the bytes return (`astro_plan-cvobn`). Add to Project control: UI: w1 (astro-plan-4zm11).
-- [x] **LIB-AC-34: verified** ([spec:68](spec.md#L68)). `C/session_framing.rs:282` keeps unpointed frames together. `C/import.rs:1357` compares the review group with intake.
-- [x] **LIB-AC-35: verified** ([spec:69](spec.md#L69)). `P/setup_state.rs:32,47,56` checks one first exit and retained state. Walk order, skip, relaunch and Help replay: UI: w1 (astro-plan-4zm11).
-- [x] **LIB-AC-36: verified** ([spec:70](spec.md#L70)). `C/apply_held_ready.rs:259` replaces reviewed bytes, checks no pending change and blocks Apply until Ready.
-- [ ] **LIB-AC-37: partial** ([spec:71](spec.md#L71)). `C/apply_held_ready.rs:339`, `PS/project_inputs.rs:1005` cover held successors and Apply. Activity omits the correction lineage. `astro_plan-ggdwo`.
-- [ ] **LIB-AC-38: missing** ([spec:72](spec.md#L72)). No stored user name/notes from which to give the first-frame successor its text. `astro_plan-5nanr`.
-- [ ] **LIB-AC-39: partial** ([spec:73](spec.md#L73)). Explicit confirmation succeeds (`PS/lib.rs:6434`). No mismatch evidence for an off-field Target that matched neither alias nor position. `astro_plan-0doqz`.
-- [ ] **LIB-AC-40: partial** ([spec:74](spec.md#L74)). `C/session_calibration.rs:778` compares recorded flat sets without repinning. The incoming set cannot carry a reviewed repin opt-in. `astro_plan-wcxhw`.
-- [ ] **LIB-AC-41: partial** ([spec:75](spec.md#L75)). `C/session_calibration.rs:698` distinguishes a strictly closer dark from a tie. It tests an already cataloged input, not an opt-in at import. `astro_plan-wcxhw`.
-- [ ] **LIB-AC-42: partial** ([spec:76](spec.md#L76)). `IT/calibration_restore_ipc.rs:156` asserts restore and the kept pin and hint, but is unexecuted on w2. Its fixture uses a dark. No test covers the restore and hide flat scenario. `astro_plan-sydyp`. The Better match available label: UI: w1 (astro-plan-4zm11).
-- [x] **LIB-AC-43: verified** ([spec:77](spec.md#L77)). `C/duplicate_scan.rs` checks that a finished index starts a duplicate scan over registered locations: copies in one location are hashed and counted, the unregistered card is not, no file moves, and Activity records the outcome. A settled Import starts one too (`C/import.rs`). Status bar and Activity rows: `reminders-activity.test.tsx`. `astro_plan-0ero2`.
-- [x] **LIB-AC-45: verified** ([spec:78](spec.md#L78)). `C/preferences.rs:30,68` reopens the settings store and checks reset. `IPC/commands/appearance.rs:100` reads it for the initialization script. Live application and first frame: UI: w1 (astro-plan-4zm11).
-- [ ] **LIB-AC-46: partial** ([spec:79](spec.md#L79)). `MT/field_paths.rs:54` refuses -1 on WindowQuery only, naming `criteria.minAltitudeDeg`. `P/plan_criteria.rs:619` checks atomic refusal with moon distance 181. By source inspection, `M/plan_criteria.rs:76` would name minAltitudeDeg on save. No test sends it through a Library command. `astro_plan-jxgoa`.
-- [x] **LIB-AC-47: verified** ([spec:80](spec.md#L80)). `P/plan_criteria.rs:60` checks the seed. Neither scan (`CS/library.rs:516`) nor Finish (`PS/setup.rs:34`) needs criteria. Setup controls and Home routing: UI: w1 (astro-plan-4zm11).
+- [x] **LIB-AC-01** ([spec:35](spec.md#L35)). Captures alone suffices (`C/library.rs`, `PS/setup.rs:32-47`). **pending-UI**: optional-row display.
+- [x] **LIB-AC-02** ([spec:36](spec.md#L36)). `C/inventory.rs`, `C/library.rs`.
+- [x] **LIB-AC-03** ([spec:37](spec.md#L37)). `C/inventory.rs`, `C/targets.rs`.
+- [x] **LIB-AC-04** ([spec:38](spec.md#L38)). `C/inventory.rs`, `P/catalog.rs`.
+- [x] **LIB-AC-05** ([spec:39](spec.md#L39)). `P/catalog.rs`, `C/library.rs`, `C/project_apply.rs`.
+- [x] **LIB-AC-06** ([spec:40](spec.md#L40)). `C/library.rs`, `PS/lib.rs`.
+- [x] **LIB-AC-07** ([spec:41](spec.md#L41)). `C/inventory.rs`, `C/library.rs`. **pending-UI**: buttons.
+- [x] **LIB-AC-08** ([spec:42](spec.md#L42)). `P/plan_criteria.rs`, `P/activity_feed.rs`.
+- [x] **LIB-AC-09** ([spec:43](spec.md#L43)). `C/library.rs`. **pending-UI**: startup and navigation.
+- [x] **LIB-AC-10** ([spec:44](spec.md#L44)). `P/catalog.rs`, `C/library.rs`, `C/apply_held_ready.rs`.
+- [x] **LIB-AC-11** ([spec:45](spec.md#L45)). `P/catalog.rs`, `M/project_inputs.rs`.
+- [x] **LIB-AC-12** ([spec:46](spec.md#L46)). `C/targets.rs`, `C/library_targets.rs`.
+- [ ] **LIB-AC-13** ([spec:47](spec.md#L47)). **pending-UI.** The live desktop bridge run of the indexing and navigation sequence is `astro-plan-4zm11`.
+- [x] **LIB-AC-14** ([spec:48](spec.md#L48)). Drift filter (`e4fx1`); `C/library.rs`, `C/apply_held_ready.rs`.
+- [x] **LIB-AC-15** ([spec:49](spec.md#L49)). `C/library.rs`.
+- [x] **LIB-AC-16** ([spec:50](spec.md#L50)). `C/library.rs`, `P/catalog.rs`, `C/retire_views.rs`.
+- [x] **LIB-AC-17** ([spec:51](spec.md#L51)). `CS/import.rs`, `C/import.rs`.
+- [x] **LIB-AC-18** ([spec:52](spec.md#L52)). `P/session_filters.rs`.
+- [x] **LIB-AC-19** ([spec:53](spec.md#L53)). `C/wrap_up.rs:2523` (`efr8w`); `P/trash.rs`, `P/project_progress.rs`.
+- [x] **LIB-AC-20** ([spec:54](spec.md#L54)). `P/network.rs`.
+- [x] **LIB-AC-21** ([spec:55](spec.md#L55)). Queue before and after Finish (`yrz6j`); `C/frame_review_intake.rs`, `P/session_reviews.rs`. **pending-UI**: confirmation dialog.
+- [x] **LIB-AC-22** ([spec:56](spec.md#L56)). `C/project_inputs.rs`, `C/apply_held_ready.rs`.
+- [x] **LIB-AC-23** ([spec:57](spec.md#L57)). `C/preferences.rs`, `P/location_inventory.rs`. **pending-UI**: controls, columns, shade, Help, About.
+- [x] **LIB-AC-24** ([spec:58](spec.md#L58)). `P/session_duplicates.rs` (`g7m9f`), `C/library_cleanup.rs`.
+- [x] **LIB-AC-25** ([spec:59](spec.md#L59)). Per-light suggestions and No decisions before confirmation (`1jxbj`); `C/session_matching.rs`, `C/calibration_import.rs`.
+- [x] **LIB-AC-26** ([spec:60](spec.md#L60)). Incoming-set recipient review (`wcxhw`); `C/session_calibration.rs`.
+- [x] **LIB-AC-27** ([spec:61](spec.md#L61)). `C/session_calibration.rs`, `P/rig_versions.rs`. **pending-UI**: the No darks display.
+- [x] **LIB-AC-28** ([spec:62](spec.md#L62)). Master imported as one camera is adopted on it (`n9xrh`).
+- [x] **LIB-AC-29** ([spec:63](spec.md#L63)). `P/rig_versions.rs`, `C/session_matching.rs`.
+- [x] **LIB-AC-30** ([spec:64](spec.md#L64)). `C/session_calibration.rs`, `C/project_inputs.rs`.
+- [x] **LIB-AC-31** ([spec:65](spec.md#L65)). `C/session_framing.rs`, `C/import.rs`. **pending-UI**: labels and sliders.
+- [x] **LIB-AC-32** ([spec:66](spec.md#L66)). `C/session_framing.rs`.
+- [x] **LIB-AC-33** ([spec:67](spec.md#L67)). `P/f4_schema.rs:594` (`cvobn`): the session leaves Needs calibration once the pinned bytes return; `:551` a settled drifted pin still joins; `C/project_apply.rs` Apply waits. **pending-UI**: Add to Project control.
+- [x] **LIB-AC-34** ([spec:68](spec.md#L68)). `C/session_framing.rs`, `C/import.rs`.
+- [x] **LIB-AC-35** ([spec:69](spec.md#L69)). `P/setup_state.rs`. **pending-UI**: walk order, skip, relaunch, Help replay.
+- [x] **LIB-AC-36** ([spec:70](spec.md#L70)). `C/apply_held_ready.rs`.
+- [x] **LIB-AC-37** ([spec:71](spec.md#L71)). Correction lineage in Activity (`PS/activity_feed.rs:301,651`, `ggdwo`); `C/apply_held_ready.rs`.
+- [x] **LIB-AC-38** ([spec:72](spec.md#L72)). First-frame successor inherits name and notes (`P/session_edit.rs:170`, `5nanr`).
+- [x] **LIB-AC-39** ([spec:73](spec.md#L73)). `C/library_confirmed_target.rs` (`0doqz`).
+- [x] **LIB-AC-40** ([spec:74](spec.md#L74)). Reviewed repin opt-in at import (`wcxhw`); `C/session_calibration.rs`.
+- [x] **LIB-AC-41** ([spec:75](spec.md#L75)). Strictly closer dark opts in at import (`wcxhw`); `C/session_calibration.rs`.
+- [x] **LIB-AC-42** ([spec:76](spec.md#L76)). `C/session_calibration.rs`: `restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned` (`sydyp`). **pending-UI**: the Better match available label.
+- [x] **LIB-AC-43** ([spec:77](spec.md#L77)). `C/duplicate_scan.rs`, `C/import.rs` (`0ero2`).
+- [x] **LIB-AC-45** ([spec:78](spec.md#L78)). `C/preferences.rs`, `IPC/commands/appearance.rs`. **pending-UI**: live application and first frame.
+- [x] **LIB-AC-46** ([spec:79](spec.md#L79)). `P/plan_criteria.rs:130-139` (`jxgoa`): a Library save with a negative `minAltitudeDeg` names the field and stores nothing.
+- [x] **LIB-AC-47** ([spec:80](spec.md#L80)). `P/plan_criteria.rs`, `CS/library.rs`, `PS/setup.rs`. **pending-UI**: setup controls and Home routing.
+
+## Totals
+
+77 requirements (31 FR, 46 AC). Backend met: 75. Backend n/a (UI only): 2. Partial: 0. Missing: 0. Pending-UI (22, of which LIB-FR-14 and LIB-AC-13 are wholly UI): LIB-FR-01, 10, 14, 17, 20, 21, 22, 27, 31; LIB-AC-01, 07, 09, 13, 21, 23, 27, 31, 33, 35, 42, 45, 47. Rows marked `[x]` that name a pending-UI clause are backend-met only.

@@ -227,3 +227,118 @@ describe("Home links open the list Home counted (review of 840110f7)", () => {
     expect(within(pending).getByText(m.home_pending_group({ group: m.sessions_filter_needs_target(), count: "1" }))).toBeInTheDocument()
   })
 })
+
+const goalProject = (id: string, name: string, pendingChanges: number) => ({
+  project: { id, name, lifecycle: "open", revision: 1, subjects: [], rigCount: 0, goalCount: 0 },
+  goals: [],
+  pendingChanges,
+  next: { kind: "apply_changes", changes: pendingChanges },
+  nightsLeft: null,
+  deadline: null,
+})
+
+describe("Home Pending work, Open work and empty states (PRJ-AC-20, PRJ-FR-32, PRJ-FR-22)", () => {
+  it("lists three sessions needing a Target and two not in a Project, with the row actions and no summary line", async () => {
+    const needsTarget = ["a", "b", "c"].map((id) => ({ session: summary(id), actions: [{ kind: "choose_target" }] }))
+    const notInProject = ["d", "e"].map((id) => ({ session: summary(id), actions: [{ kind: "create_project" }, { kind: "add_to_project" }] }))
+    host((command) => (command === "home_dashboard" ? dashboard({ topLine: { needsTarget: 3, notInAnyProject: 2, needsCalibration: 0 }, newSessions: { needsTarget, notInProject, unreviewed: [], readyToAdd: [] } }) : undefined))
+    const { user } = renderHome()
+    const pending = (await screen.findByRole("heading", { name: m.home_pending_work() })).closest("section") as HTMLElement
+    await waitFor(() => expect(within(pending).getAllByRole("button", { name: m.session_choose_target() })).toHaveLength(3))
+    // Each group names its count, from the library's own top line.
+    expect(within(pending).getByText(m.home_pending_group({ group: m.sessions_filter_needs_target(), count: "3" }))).toBeInTheDocument()
+    expect(within(pending).getByText(m.home_pending_group({ group: m.sessions_filter_not_in_project(), count: "2" }))).toBeInTheDocument()
+    // Create Project is each not-in-a-Project row's primary action; Add to Project is in its row menu.
+    expect(within(pending).getAllByRole("button", { name: m.newproject_create() })).toHaveLength(2)
+    await user.click(pending.querySelectorAll("[data-row-actions]")[3] as HTMLElement)
+    expect(await screen.findByRole("menuitem", { name: new RegExp(`^${m.session_add_to_project()}`) })).toBeInTheDocument()
+    // No summary line: the page title is followed straight by the sections, so no text sits outside a section.
+    const main = pending.parentElement as HTMLElement
+    const outside = [...main.querySelectorAll("p")].filter((p) => !p.closest("section"))
+    expect(outside).toHaveLength(0)
+  })
+
+  it("shows each Open work row's pending-change count", async () => {
+    host((command) => (command === "home_dashboard" ? dashboard({ projects: [goalProject("p1", "Veil", 4)] }) : undefined))
+    renderHome()
+    const open = (await screen.findByRole("heading", { name: m.home_open_work() })).closest("section") as HTMLElement
+    const row = (await within(open).findByText("Veil")).closest("tr") as HTMLElement
+    const cells = within(row).getAllByRole("cell")
+    expect(cells.some((c) => c.textContent === "4")).toBe(true)
+    expect(within(open).getByRole("columnheader", { name: m.project_pending_changes() })).toBeInTheDocument()
+  })
+
+  it("offers Add a Goal over the open Projects when Tonight has no goals", async () => {
+    host((command) => (command === "home_dashboard" ? dashboard({ projects: [goalProject("p1", "Veil", 0)], tonight: { ...tonight, unavailableReason: null, goals: [] } }) : undefined))
+    const { user } = renderHome()
+    expect(await screen.findByText(m.home_no_unfinished_goals())).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.home_add_a_goal() }))
+    expect(await screen.findByRole("menuitem", { name: "Veil" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: m.newproject_open_ellipsis() })).toBeNull()
+  })
+
+  it("reads the PRJ-FR-22 first-run copy in Pending ingestions", async () => {
+    host((command) => (command === "home_dashboard" ? dashboard() : undefined))
+    renderHome()
+    expect(await screen.findByText(m.home_add_captures_location())).toBeInTheDocument()
+    expect(screen.getByText("Add a Captures location to find new captures.")).toBeInTheDocument()
+  })
+})
+
+const dueProject = (id: string, name: string, nightsLeft: number | null) => ({
+  ...goalProject(id, name, 0),
+  nightsLeft,
+  deadline: nightsLeft === null ? null : { subjectId: "s", deadline: { kind: "finish_by", night: "2026-12-31" }, state: "open", nightsLeft, opensIn: 0 },
+})
+
+describe("Home Open work deadlines and calibration processes (PRJ-FR-17 section 3, PRJ-FR-23, PRJ-AC-33)", () => {
+  it.each(LOCALES)("shows nights left and ranks a dated Project above an undated one, in %s", async (locale) => {
+    act(() => setLocale(locale))
+    // Sent in the wrong order on purpose: the page sorts, it does not trust arrival order.
+    host((command) => (command === "home_dashboard" ? dashboard({ projects: [dueProject("p0", "Aaa undated", null), dueProject("p2", "Zzz later", 40), dueProject("p1", "Mmm soon", 12)] }) : undefined))
+    renderHome()
+    const open = (await screen.findByRole("heading", { name: m.home_open_work() })).closest("section") as HTMLElement
+    await within(open).findByText("Mmm soon")
+    const names = within(open).getAllByRole("rowheader").map((c) => c.textContent ?? "")
+    expect(names.map((n) => ["Mmm soon", "Zzz later", "Aaa undated"].find((x) => n.includes(x)))).toEqual(["Mmm soon", "Zzz later", "Aaa undated"])
+    const soon = (within(open).getByText("Mmm soon").closest("tr") as HTMLElement).textContent
+    expect(soon).toContain(m.domain_window_nights_left({ count: 12, n: "12" }))
+    expect((within(open).getByText("Aaa undated").closest("tr") as HTMLElement).textContent).toContain(m.domain_window_none())
+  })
+
+  it("names a passed finish-by deadline as such, not as a season over", async () => {
+    const passed = (kind: "finish_by" | "season") => ({
+      ...goalProject(`p-${kind}`, kind === "season" ? "Season row" : "Finish row", 0),
+      deadline: { subjectId: "s", deadline: kind === "season" ? { kind, from: "2026-08-01", to: "2026-09-01" } : { kind, night: "2026-09-01" }, state: "passed", nightsLeft: 0, opensIn: 0 },
+    })
+    host((command) => (command === "home_dashboard" ? dashboard({ projects: [passed("finish_by"), passed("season")] }) : undefined))
+    renderHome()
+    const open = (await screen.findByRole("heading", { name: m.home_open_work() })).closest("section") as HTMLElement
+    const finish = (await within(open).findByText("Finish row")).closest("tr") as HTMLElement
+    expect(finish.textContent).toContain(m.domain_window_finish_by_passed())
+    expect(finish.textContent).not.toContain(m.domain_window_season_over())
+    expect((within(open).getByText("Season row").closest("tr") as HTMLElement).textContent).toContain(m.domain_window_season_over())
+  })
+
+  it("breaks ties by name: equal nights left and undated Projects, sent in reverse name order", async () => {
+    const rows = [dueProject("p6", "Undated B", null), dueProject("p5", "Undated A", null), dueProject("p4", "Tied B", 5), dueProject("p3", "Tied A", 5), dueProject("p2", "Soon", 2)]
+    host((command) => (command === "home_dashboard" ? dashboard({ projects: rows }) : undefined))
+    renderHome()
+    const open = (await screen.findByRole("heading", { name: m.home_open_work() })).closest("section") as HTMLElement
+    await within(open).findByText("Soon")
+    const order = ["Soon", "Tied A", "Tied B", "Undated A", "Undated B"]
+    const names = within(open).getAllByRole("rowheader").map((c) => order.find((x) => (c.textContent ?? "").includes(x)))
+    expect(names).toEqual(order)
+  })
+
+  it("lists a calibration process with its next step, and shows no Unavailable placeholder", async () => {
+    const process = { processId: "pr1", sessionId: "s1", kind: "flat", status: "awaiting_stack", current: "stack", failure: null, stepsDone: 0, stepsTotal: 5, projectIds: [] }
+    host((command) => (command === "home_dashboard" ? dashboard({ calibrationProcesses: [process] }) : undefined))
+    renderHome()
+    const open = (await screen.findByRole("heading", { name: m.home_open_work() })).closest("section") as HTMLElement
+    const row = (await within(open).findByText(m.calibration_kind_flat())).closest("tr") as HTMLElement
+    expect(within(row).getByRole("button", { name: m.calibration_step_stack() })).toBeInTheDocument()
+    expect(within(row).getByText("0/5")).toBeInTheDocument()
+    expect(open.textContent).not.toMatch(/unavailable/i)
+  })
+})

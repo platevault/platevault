@@ -15,12 +15,12 @@
  * since when, from its durable status) and Cancel; a canceled, failed,
  * stopped or refused Apply is reported as such and never as applied.
  */
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate } from "@tanstack/react-router"
 import { Pencil, X } from "lucide-react"
 import { useState } from "react"
-import { type ApplyReport_Serialize, type GroupKeywords_Serialize, library, type LibraryFailure, type NativePathWire, type ProjectViewSettings_Serialize, type ViewMode } from "@/api/ipc"
-import { libraryQuery } from "@/api/query"
+import { type ApplyReport_Serialize, type GroupKeywords_Serialize, library, type LibraryFailure, type NativePathWire, type ProjectViewSettings_Serialize, type ViewDrift, type ViewMode } from "@/api/ipc"
+import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Blocker, Column, MenuItem } from "@/components/app/contracts"
@@ -32,12 +32,13 @@ import { BoxTable } from "@/components/app/box"
 import { Refusal } from "@/components/app/refusal"
 import { failureMessage, readFailureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
-import { formatCount, formatDateTime } from "@/lib/format"
+import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { type Keyword, KEYWORD, keywordText } from "@/lib/keywords"
 import { ApplySheet } from "./apply-sheet"
 import { applicationSections, ViewSettingsSummary } from "./view-settings"
-import { type ApplyRun, cancelApply, dismissApply, retryApply, useApplyRun } from "./apply-run"
+import { ViewWait } from "./view-wait"
+import { type ApplyRun, cancelApply, dismissApply, retryApply, showLatestApply, useApplyRun } from "./apply-run"
 import { stopText } from "./apply-words"
 import { usePendingSection } from "./pending-panel"
 import { PreviousPanel } from "./previous-panel"
@@ -59,6 +60,10 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
   const [opened, setOpened] = useState<string | null>(null)
   const desired = inputs.data?.desired
   const pendingSection = usePendingSection(header)
+  const client = useQueryClient()
+  // Unverified after a refused Open until the bytes return or a new Apply replaces the View (PREP-FR-10); no applied View reads as an error, which shows nothing.
+  const viewStatus = useQuery(libraryQuery("projectViewStatus", header.id))
+  const unverified = viewStatus.data?.state === "unverified" ? viewStatus.data.drift : null
   const profiles = useQuery(libraryQuery("prepareProfiles"))
   const profile = desired?.settings.profileId ? profiles.data?.find((p) => p.id === desired.settings.profileId) : undefined
   const appName = profile?.name ?? null
@@ -73,9 +78,17 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
       id: "view-settings",
       title: m.project_view_settings(),
       actions: locked ? [] : [{ id: "edit-view-settings", label: m.view_edit_settings(), icon: Pencil, opensDialog: true, run: () => setEditing(true) }],
-      more: viewMore(m, header.id, desired.settings.profileId ?? null, appName, setOpenRefused, setOpened),
+      more: viewMore(m, client, header.id, desired.settings.profileId ?? null, appName, setOpenRefused, setOpened),
       content: (
         <>
+          {unverified ? (
+            <Refusal
+              action={m.view_unverified()}
+              reason={unverified.entries.length === 0 ? m.view_open_entries_changed_unnamed() : driftWords(m, unverified).reason}
+              blockers={driftWords(m, unverified).blockers}
+              listLabel={m.view_open_changed_entries()}
+            />
+          ) : null}
           {openRefused ? (
             <Refusal
               action={openRefused.action}
@@ -132,7 +145,7 @@ function ApplyRunPanel({ projectId, run, onReview }: { projectId: string; run: A
     return (
       <Notice tone="info" title={canceling ? m.view_apply_canceling() : m.view_apply_running()}>
         {phase ? <p>{phase}</p> : null}
-        {waiting ? <p>{m.project_apply_waiting({ time: formatDateTime(waiting.since), path: pathText(waiting.held) })}</p> : null}
+        {waiting ? <ViewWait waiting={waiting} /> : null}
         {readFailure ? <p>{`${m.view_apply_status_unread()} ${readFailureMessage(m, readFailure)}`}</p> : null}
         <ActionButton action={cancel} />
       </Notice>
@@ -214,10 +227,12 @@ function ApplyReportView({ report, dismiss, retry }: { report: ApplyReport_Seria
  * executable or a changed entry, and the refusal shows beside the trigger.
  * Without an application, Open in is unavailable and names why.
  */
-function viewMore(m: Messages, projectId: string, profileId: string | null, appName: string | null, onRefused: (refusal: OpenRefusal | null) => void, onOpened: (name: string | null) => void): MenuItem[] {
+function viewMore(m: Messages, client: QueryClient, projectId: string, profileId: string | null, appName: string | null, onRefused: (refusal: OpenRefusal | null) => void, onOpened: (name: string | null) => void): MenuItem[] {
   const generic = m.project_open_in({ name: m.view_your_tool() })
   const openIn = async (name: string) => {
     const result = await library.projectViewOpen(projectId)
+    // A refused Open records the drift and a later Open that finds the bytes back clears it: read the View's status again.
+    void client.invalidateQueries({ queryKey: libraryKey("projectViewStatus", projectId) })
     const reason = result.ok ? null : openRefusal(m, result.failure, projectId, profileId, name)
     onRefused(reason === null ? null : { action: m.actions_blocked({ action: m.project_open_in({ name }) }), ...reason })
     onOpened(result.ok ? name : null)
@@ -227,7 +242,16 @@ function viewMore(m: Messages, projectId: string, profileId: string | null, appN
   const open: Action = appName
     ? { id: "open-in", label: m.project_open_in({ name: appName }), run: () => openIn(appName) }
     : { id: "open-in", label: generic, unavailable: { action: m.actions_blocked({ action: generic }), reason: m.view_open_no_application(), blockers: [] }, run: () => undefined }
-  return [open, { id: "reveal-view", label: m.view_reveal(), run: () => library.projectViewReveal(projectId) }]
+  const details: MenuItem = {
+    id: "apply-details",
+    label: m.view_apply_details(),
+    run: async () => {
+      const shown = await showLatestApply(projectId)
+      if (!shown.ok) return shown
+      if (shown.data === "none") toast({ message: m.view_apply_details_none() })
+    },
+  }
+  return [open, details, { id: "reveal-view", label: m.view_reveal(), run: () => library.projectViewReveal(projectId) }]
 }
 
 /** An Open in refusal shown beside the View settings: the changed entries, when it names them, are its blockers. */
@@ -255,6 +279,11 @@ function openRefusal(m: Messages, failure: LibraryFailure, projectId: string, pr
   if (code === "source_unavailable" && identity !== null && identity === profileId) return { reason: m.view_open_launch_fails({ name }), blockers: [], locate: name }
   if (code !== "identity_conflict" || identity !== projectId) return null
   if (!drift || drift.entries.length === 0) return { reason: m.view_open_not_confirmed({ name }), blockers: [] }
+  return driftWords(m, drift)
+}
+
+/** The changed View entries in the Project's words: a count, the first few by path and how many more (PREP-FR-10). */
+function driftWords(m: Messages, drift: ViewDrift): { reason: string; blockers: Blocker[] } {
   const count = drift.entries.length + drift.more
   const blockers: Blocker[] = drift.entries.map((entry) => ({ label: pathText(entry) }))
   if (drift.more > 0) blockers.push({ label: m.view_open_changed_more({ n: formatCount(drift.more) }) })

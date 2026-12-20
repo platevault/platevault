@@ -103,6 +103,17 @@ function folderClashText(m: Messages, blocker: Extract<ApplyBlocker, { blocker: 
   }
 }
 
+/**
+ * A blocker as the Apply sheet's own list shows it: a pin-drift row also names the pinned file (VSEL-AC-35).
+ * `applyBlocker` stays file-free because the stale-plan text adds file names itself, only where labels collide.
+ */
+export function sheetBlocker(m: Messages, blocker: ApplyBlocker, sessionName: (id: string) => string, viewLink: StepLink): Blocker {
+  const row = applyBlocker(m, blocker, sessionName, viewLink)
+  if (blocker.blocker !== "pin_drift" || !blocker.path) return row
+  const [kind, path] = [kindText(m, blocker.kind), pathText(blocker.path)]
+  return { ...row, label: blocker.health === "missing" ? m.project_pin_missing_file({ kind, path }) : m.project_pin_changed_file({ kind, path }) }
+}
+
 /** Why a build ended without installing the new View. */
 export function stopText(m: Messages, stop: ApplyStop): string {
   switch (stop.code) {
@@ -235,7 +246,7 @@ const fact = <K extends BlockerField>(field: K, word: Fact<K>["word"]): Fact<K> 
 /** The list unchanged; a blocker field the list leaves out fails typecheck here. */
 const everyField = <const T extends readonly Fact[]>(facts: T & ([Exclude<BlockerField, T[number]["field"]>] extends [never] ? unknown : never)): T => facts
 
-const CAPABILITY: Record<Capability, (m: Messages) => string> = {
+export const CAPABILITY: Record<Capability, (m: Messages) => string> = {
   input: (m) => m.apply_capability_input(),
   layout: (m) => m.apply_capability_layout(),
   configuration: (m) => m.apply_capability_configuration(),

@@ -26,6 +26,7 @@ import type {
   CalendarNight_Serialize,
   GoalGrade_Serialize,
   HomePlanningUnavailable,
+  HomeProject,
   MoonPhase as MoonPhaseName,
   NextGoodNight_Serialize,
   NightMoon_Serialize,
@@ -34,11 +35,12 @@ import type {
   WindowUnavailableReason,
 } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
-import { ActionButton } from "@/components/app/actions"
+import { ActionButton, ActionMenu } from "@/components/app/actions"
 import { BoxEmpty, BoxTable } from "@/components/app/box"
 import type { Column, StepLink } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { ActionError, EmptyState, Notice, UnknownValue } from "@/components/app/feedback"
+import { nightsLeftText } from "@/components/domain/deadline-fields"
 import { GradeBadges } from "@/components/domain/grade-badges"
 import { type CalendarNight, moonPhrase, NightCalendar } from "@/components/domain/night-calendar"
 import { type MoonTonight, siteTime, siteTimeRange } from "@/components/domain/sky-lines"
@@ -128,13 +130,18 @@ function skyList(m: Messages, tonight: Tonight_Serialize) {
 }
 
 /** Tonight's goals, graded by the library (PLAN-FR-11), and when the next good night is. */
-export function TonightGoals({ tonight, follow, onSetCriteria }: { tonight: Tonight_Serialize; follow: Follow; onSetCriteria?: () => void }) {
+export function TonightGoals({ tonight, projects = [], follow, onSetCriteria }: { tonight: Tonight_Serialize; projects?: HomeProject[]; follow: Follow; onSetCriteria?: () => void }) {
   const m = useMessages()
   if (tonight.unavailableReason) return <PlanningUnavailable reason={tonight.unavailableReason} follow={follow} onSetCriteria={onSetCriteria} />
   const sky = skyList(m, tonight)
   if (tonight.goals.length === 0) {
-    // No Project page opens its add-goal dialog from a link yet, so the way in is a new Project, as Open work's.
-    const action = <ActionButton action={{ id: "new-project", label: m.newproject_open_ellipsis(), opensDialog: true, run: () => follow({ to: "/projects", search: { new: "open" } }) }} />
+    // PRJ-FR-22: "Add a Goal" lists the open Projects. shortcut: no Project page opens its add-goal dialog from a link yet, so a pick opens the Project's Sessions step, where each subject adds goals; link the dialog when one exists. With no open Project the way in is a new Project.
+    const action =
+      projects.length > 0 ? (
+        <ActionMenu label={m.home_add_a_goal()} items={projects.map((p) => ({ id: `add-goal-${p.project.id}`, label: p.project.name, run: () => follow({ to: "/projects/$projectId", params: { projectId: p.project.id }, search: { stage: "sessions" } }) }))} />
+      ) : (
+        <ActionButton action={{ id: "new-project", label: m.newproject_open_ellipsis(), opensDialog: true, run: () => follow({ to: "/projects", search: { new: "open" } }) }} />
+      )
     // The sky list sits above; the empty state centres in the room left under it.
     return (
       <BoxEmpty above={sky}>
@@ -150,7 +157,8 @@ export function TonightGoals({ tonight, follow, onSetCriteria }: { tonight: Toni
       rowHeader: true,
       truncate: true,
       sortValue: (g) => goalName(m, g),
-      cell: (g) => goalName(m, g),
+      // The library ranks a subject with a nearer deadline first; the row says why.
+      cell: (g) => (g.deadline && g.deadline.state !== "passed" ? <>{goalName(m, g)}<br /><span>{nightsLeftText(m, g.deadline)}</span></> : goalName(m, g)),
     },
     {
       id: "grade",
