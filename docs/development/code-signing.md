@@ -437,8 +437,10 @@ mechanics. Homebrew's `brew audit --cask`/`brew style` checks run in the tap
 repo's CI and give a baseline packaging-quality signal independent of
 notarization.
 
-`.github/workflows/homebrew-bump.yml` in this repo bumps the cask's
-`version`/`sha256` and opens a PR against the tap repo after each release
-that publishes a macOS `.dmg`, using the same GitHub App identity as
-`release-please.yml` (the app is installed org-wide, so no extra secret is
-needed for the tap repo).
+`.github/workflows/homebrew-bump.yml` in this repo renders the cask from
+`.github/homebrew/platevault.rb.tmpl` with the shared `publish-homebrew`
+action of srobroek/ci-workflows. After each release that publishes a macOS
+`.dmg`, it opens a PR against the tap repo when the tap's file differs. It
+uses the same GitHub App identity as `release-please.yml` (the app is
+installed org-wide, so no extra secret is needed for the tap repo). Edit the
+cask in the template: the next release overwrites the tap's copy.
