@@ -896,7 +896,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       await user.type(alias, "Guide camera")
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
       await waitFor(() => expect(host.sent("library_save_camera")).toEqual([{
-        input: { id: camera?.id, model: "ASI2600MM", alias: "Guide camera", noDarks: false, noBias: false },
+        input: { id: camera?.id, model: "ASI2600MM", alias: "Guide camera", noDarks: false, noBias: false, colorKind: null, pixelSizeUm: null, sensorWidthPx: null, sensorHeightPx: null },
         expectedRevision: 3,
       }]))
       expect(host.state.cameras[0]?.alias).toBe("Guide camera")
@@ -904,9 +904,12 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       await addFromMenu(user, m.equipment_camera())
       const add = await screen.findByRole("dialog")
       await user.type(within(add).getByRole("textbox", { name: m.equipment_camera() }), "ASI533MC")
+      await user.type(within(add).getByRole("spinbutton", { name: m.equipment_pixel_size() }), "3.76")
+      await user.type(within(add).getByRole("spinbutton", { name: m.equipment_sensor_width() }), "3008")
+      await user.type(within(add).getByRole("spinbutton", { name: m.equipment_sensor_height() }), "3008")
       await user.click(within(add).getByRole("button", { name: m.settings_save() }))
       await waitFor(() => expect(host.sent("library_save_camera")).toHaveLength(2))
-      expect(host.sent("library_save_camera")[1]).toMatchObject({ input: { id: expect.any(String), model: "ASI533MC" }, expectedRevision: null })
+      expect(host.sent("library_save_camera")[1]).toMatchObject({ input: { id: expect.any(String), model: "ASI533MC", colorKind: null, pixelSizeUm: 3.76, sensorWidthPx: 3008, sensorHeightPx: 3008 }, expectedRevision: null })
       expect(await screen.findByRole("rowheader", { name: "ASI533MC" })).toBeInTheDocument()
     },
     TEST_MS,
