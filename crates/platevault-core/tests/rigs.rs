@@ -430,15 +430,15 @@ async fn the_rig_field_follows_its_versions_reducer_factor() {
     };
     catalog.add_rig_version(&version).await.unwrap();
 
-    let reduced = library.rig(rig.id).await.unwrap().field_of_view.unwrap();
+    let with_reducer = library.rig(rig.id).await.unwrap().field_of_view.unwrap();
     let at_200 = field_of_view(&Equipment { focal_length_mm: Some(200.0), ..redcat() }).unwrap();
-    assert!((reduced.width_deg - at_200.width_deg).abs() < 1e-9, "250 mm x 0.8 is 200 mm");
-    assert!(reduced.width_deg > bare.width_deg, "a reducer widens the field");
+    assert!((with_reducer.width_deg - at_200.width_deg).abs() < 1e-9, "250 mm x 0.8 is 200 mm");
+    assert!(with_reducer.width_deg > bare.width_deg, "a reducer widens the field");
 
     let edited = Reducer { factor: 0.5, ..reducer };
     catalog.save_reducer(&edited).await.unwrap();
     let after = library.rig(rig.id).await.unwrap().field_of_view.unwrap();
-    assert!(after.width_deg > reduced.width_deg, "a later factor edit reaches the field");
+    assert!(after.width_deg > with_reducer.width_deg, "a later factor edit reaches the field");
     let listed = library.rigs().await.unwrap();
     assert_eq!(listed[0].field_of_view, Some(after), "the list reads the same field");
 }
