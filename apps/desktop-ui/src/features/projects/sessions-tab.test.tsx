@@ -5,7 +5,7 @@
  */
 import { cleanup, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
-import type { GoalProgress, ProjectSuggestion, SubjectProgress } from "@/api/ipc"
+import type { GoalProgress, ProjectSuggestion, SubjectDeadlineProgress, SubjectProgress } from "@/api/ipc"
 import { m } from "@/lib/i18n"
 import { admissionText, progressLines } from "./sessions-tab"
 
@@ -66,6 +66,13 @@ describe("goal progress lines", () => {
     const line = screen.getByText(/NGC 7000: incomplete/)
     expect(line).toHaveTextContent("Ha: 80 % counted · 50 % of goal")
     expect(line).toHaveTextContent("OIII: 20 % counted · 50 % of goal")
+  })
+
+  it("says how many nights are left on a subject's deadline", () => {
+    const subjects: SubjectProgress[] = [{ subjectId: SUBJECT, complete: false, weakestGroup: null, channels: [] }]
+    const deadlines: SubjectDeadlineProgress[] = [{ subjectId: SUBJECT, deadline: { kind: "finish_by", night: "2026-11-30" }, state: "open", nightsLeft: 12, opensIn: 0 }]
+    render(<>{progressLines(ctx, [goal("Ha", 5 * H, 3 * H, 3 * H)], subjects, () => "NGC 7000", deadlines)}</>)
+    expect(screen.getByText(/NGC 7000: incomplete/)).toHaveTextContent(m.domain_window_nights_left({ count: 12, n: "12" }))
   })
 })
 

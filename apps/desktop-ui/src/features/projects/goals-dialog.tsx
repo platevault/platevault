@@ -12,8 +12,12 @@
  * refused: the dialog closes on the re-read and says why, as Subjects and
  * rigs… does. A failed Save keeps the draft.
  * Each goal row carries its own quality bar (PRJ-FR-03, D-W90).
+ * Each subject also has a deadline editor (PRJ-FR-23): none, a Finish-by night,
+ * or the Target's season window, which a Target visible all year does not
+ * offer. Save sends the goals, then each changed deadline, each at the
+ * revision the one before returned.
  */
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { type ActionResult, failureOf, type GoalInput, type GoalSpec, library, type LibraryFailure, type Project } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
@@ -23,6 +27,7 @@ import { ConfirmDialog } from "@/components/app/confirm-dialog"
 import { ActionError, toast } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage, readFailureMessage } from "@/components/app/run-result"
+import { type DeadlineDraft, DeadlineFields, deadlineError, draftOfDeadline, subjectDeadlineOf } from "@/components/domain/deadline-fields"
 import { draftOfSpecs, type GoalDraft, goalKindsError, GoalValuesEditor, specsOf } from "@/components/domain/goal-fields"
 import { specOf } from "./goal-draft"
 import { projectWrite } from "./queries"
@@ -79,6 +84,10 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
   const [drafts, setDrafts] = useState(() => draftsOf(saved))
   const [pending, setPending] = useState<{ scope: Scope; templateId: string; name: string; unsaved: boolean } | null>(null)
   const [applyFailed, setApplyFailed] = useState<{ scope: Scope; templateId: string; failure: LibraryFailure } | null>(null)
+  const [deadlines, setDeadlines] = useState<Record<string, DeadlineDraft>>(() => Object.fromEntries(project.subjects.map((s) => [s.id, draftOfDeadline(s.deadline)])))
+  const [savedDeadlines, setSavedDeadlines] = useState(deadlines)
+  // Each subject's own season window, read once for the Target; none comes back for a Target visible all year.
+  const seasons = useQueries({ queries: project.subjects.map((s) => libraryQuery("targetSeasonWindow", s.targetId)) })
   const templates = useQuery(libraryQuery("goalTemplateList"))
   const templatesFailure = templates.error ? failureOf(templates.error) : null
   const draftOf = (scope: Scope): GoalDraft => drafts[scope.key] ?? { values: [], kept: [] }
@@ -101,6 +110,13 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
       const fresh = savedOf(result.data, [scope])[scope.key] ?? []
       setSaved((was) => ({ ...was, [scope.key]: fresh }))
       setDrafts((was) => ({ ...was, [scope.key]: draftOfSpecs(fresh) }))
+      // Applying copies the template's deadline onto the subject; show what it set.
+      const subject = result.data.subjects.find((s) => s.id === scope.subjectId)
+      const copied = subject ? draftOfDeadline(subject.deadline) : null
+      if (copied && JSON.stringify(copied) !== JSON.stringify(savedDeadlines[scope.subjectId])) {
+        setSavedDeadlines((was) => ({ ...was, [scope.subjectId]: copied }))
+        setDeadlines((was) => ({ ...was, [scope.subjectId]: copied }))
+      }
     }
     return result
   }
@@ -124,7 +140,8 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
     const twice = values.find((v, i) => values.some((w, j) => j < i && w.channel === v.channel && (w.frameCount !== null) === (v.frameCount !== null)))
     return twice ? m.project_goals_duplicate({ channel: twice.channel ?? m.palette_session_no_filter() }) : undefined
   }
-  const goalError = scopes.flatMap((s) => [...draftOf(s).values.map((goal) => goalKindsError(m, goal)), duplicateError(draftOf(s).values)]).find(Boolean)
+  const deadlineProblem = project.subjects.map((s) => deadlineError(m, deadlines[s.id] ?? draftOfDeadline(null), false)).find(Boolean)
+  const goalError = deadlineProblem ?? scopes.flatMap((s) => [...draftOf(s).values.map((goal) => goalKindsError(m, goal)), duplicateError(draftOf(s).values)]).find(Boolean)
   const save: Action = {
     id: "save-goals",
     label,
@@ -132,13 +149,35 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
     unavailable: goalError ? { action: m.actions_blocked({ action: label }), reason: goalError, blockers: [] } : undefined,
     run: async () => {
       const goals: GoalInput[] = scopes.flatMap((s) => specsOf(draftOf(s)).map((spec): GoalInput => ({ targetId: s.targetId, ...(s.groupId ? { groupId: s.groupId } : {}), ...spec })))
-      return closeOnConflict(await projectWrite(client, () => library.projectSetGoals(project.id, revision, goals)))
+      let result = closeOnConflict(await projectWrite(client, () => library.projectSetGoals(project.id, revision, goals)))
+      // Each write names the revision the one before it returned, so a deadline that fails leaves the rest saved and a retry sends only what is left.
+      for (const subject of project.subjects) {
+        const draft = deadlines[subject.id]
+        if (!result.ok || !draft || JSON.stringify(draft) === JSON.stringify(savedDeadlines[subject.id])) continue
+        setRevision(result.data.revision)
+        const at = result.data.revision
+        result = closeOnConflict(await projectWrite(client, () => library.projectSetSubjectDeadline(project.id, at, subject.targetId, subjectDeadlineOf(draft))))
+        if (result.ok) setSavedDeadlines((was) => ({ ...was, [subject.id]: draft }))
+      }
+      if (result.ok) setRevision(result.data.revision)
+      return result
     },
   }
 
   return (
     <>
       <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.project_goals_edit()} size="md" confirm={save}>
+        {project.subjects.map((subject, i) => {
+          const name = subject.name ?? subject.designation
+          const window = seasons[i]?.data
+          const draft = deadlines[subject.id] ?? draftOfDeadline(null)
+          return (
+            <section key={subject.id} aria-label={m.project_deadline_of({ subject: name })}>
+              <h3 className="text-sm font-medium">{m.project_deadline_of({ subject: name })}</h3>
+              <DeadlineFields m={m} draft={draft} season={window?.kind === "season" ? { from: window.from, to: window.to } : null} onChange={(next) => setDeadlines((was) => ({ ...was, [subject.id]: next }))} error={deadlineError(m, draft, false)} />
+            </section>
+          )
+        })}
         {scopes.map((scope) => {
           const draft = draftOf(scope)
           return (
