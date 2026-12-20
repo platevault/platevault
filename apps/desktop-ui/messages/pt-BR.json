@@ -789,6 +789,7 @@
   "home_column_state": "Estado",
   "home_scan": "Escanear",
   "home_everything_imported": "Tudo foi importado.",
+  "home_add_captures_location": "Adicione um local de Capturas para encontrar novas capturas.",
   "home_ready_for": "Pronta para adicionar a {name}",
   "home_import_to_start": "Nenhuma captura importada ainda",
   "home_nothing_to_sort": "Nada para organizar ou revisar.",

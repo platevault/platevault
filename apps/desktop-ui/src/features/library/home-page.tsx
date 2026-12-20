@@ -138,7 +138,7 @@ export function HomePage() {
         ...(editCriteria && data ? [{ id: "home-edit-criteria", label: m.home_edit_criteria(), run: editCriteria }] : []),
         ...(data ? allAction(m, follow, "home-tonight", data.tonight.goals.length, { to: "/targets" }) : []),
       ],
-      content: dashboardBody((d) => <TonightGoals tonight={d.tonight} follow={follow} onSetCriteria={editCriteria} />),
+      content: dashboardBody((d) => <TonightGoals tonight={d.tonight} projects={d.projects} follow={follow} onSetCriteria={editCriteria} />),
     },
     {
       id: "home-calendar",
@@ -294,6 +294,7 @@ function OpenWorkTable({ projects, follow }: { projects: HomeProject[]; follow: 
     { id: "stage", header: m.home_column_stage(), sortValue: stageOrder, cell: (p) => <StageCell project={p} /> },
     { id: "goals", header: m.home_column_goals(), sortValue: (p) => { const l = summariseGoals(p.goals).least; return l && l.target > 0 ? l.inProject / l.target : null }, cell: (p) => <GoalsCell project={p} /> },
     { id: "waits", header: m.home_column_waits(), sortValue: (p) => waitsText(m, waitsOf(p.next)), cell: (p) => waitsText(m, waitsOf(p.next)) },
+    { id: "pending-changes", header: m.project_pending_changes(), align: "right", sortValue: (p) => p.pendingChanges, cell: (p) => formatCount(p.pendingChanges) },
     { id: "next", header: m.home_column_next(), sortValue: (p) => next(p).label, cell: (p) => <ActionButton size="xs" action={{ id: `next-${p.project.id}`, label: next(p).label, run: () => follow(next(p).link) }} /> },
   ]
   return (
