@@ -953,6 +953,9 @@ fn key(row: &TargetRow, column: TargetsColumn) -> Option<Key<'_>> {
             ))
         }),
         TargetsColumn::Fit => best_coverage(&row.fit).map(Key::Number),
+        TargetsColumn::Projects => {
+            row.projects.iter().map(|badge| badge.name.as_str()).min().map(Key::Text)
+        }
         TargetsColumn::Opposition => row.next_opposition.map(Key::Day),
         TargetsColumn::Sessions => Some(Key::Number(f64::from(row.sessions))),
         TargetsColumn::Captured => {

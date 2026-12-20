@@ -13720,7 +13720,9 @@ export type TargetsColumn = "designation" | "favourite" | "type" |
 /**  The peak altitude, as `MaxAlt`. */
 "altitude" | "max_alt" | "lunar" | "img_time" | "filters" | 
 /**  The best coverage of any selected rig's field. */
-"fit" | "opposition" | "sessions" | "captured";
+"fit" | 
+/**  The first Project's name, in name order. */
+"projects" | "opposition" | "sessions" | "captured";
 
 /**
  *  One Targets list page. The Moon and the darkness window appear here once,

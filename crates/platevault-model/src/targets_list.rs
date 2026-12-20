@@ -149,6 +149,8 @@ pub enum TargetsColumn {
     Filters,
     /// The best coverage of any selected rig's field.
     Fit,
+    /// The first Project's name, in name order.
+    Projects,
     Opposition,
     Sessions,
     Captured,

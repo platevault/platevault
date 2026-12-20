@@ -674,7 +674,7 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
     })
   }
   columns.push(
-    { id: "projects", header: m.nav_projects(), truncate: true, hideable: true, static: true, cell: (v) => (v.row.projects.length > 0 ? formatList(v.row.projects.map((p) => p.name)) : "–") },
+    { id: "projects", header: m.nav_projects(), truncate: true, hideable: true, sortValue: order, cell: (v) => (v.row.projects.length > 0 ? formatList(v.row.projects.map((p) => p.name)) : "–") },
     { id: "opposition", header: m.tonight_opposition(), hideable: true, sortValue: order, cell: (v) => (v.row.nextOpposition ? oppositionText(v.row.nextOpposition, night) : unknown(v.row)) },
     { id: "sessions", header: m.nav_sessions(), align: "right", hideable: true, sortValue: order, cell: (v) => (v.row.sessions > 0 ? formatCount(v.row.sessions) : "–") },
     { id: "captured", header: m.coverage_captured(), truncate: true, hideable: true, sortValue: order, cell: (v) => capturedText(m, v.row.captured) ?? "–" },
