@@ -177,7 +177,7 @@ describe("Targets list", () => {
       expect(within(table).getByRole("img", { name: gradeStripLabel(m, strip) })).toBeInTheDocument()
       expect(within(table).getByText(m.targets_recommend_broadband()).closest("[data-pill]")).toHaveAttribute("data-pill", "success")
       // The peak is the library's Max alt; its time is the 22:00 UTC sample, where the samples culminate in darkness.
-      expect(within(table).getByRole("img", { name: m.tonight_spark_peak({ altitude: "71", time: siteTime("2026-10-29T22:00:00.000Z", "Europe/Amsterdam") }) })).toBeInTheDocument()
+      expect(within(table).getByRole("img", { name: m.tonight_spark_window({ altitude: "71", time: siteTime("2026-10-29T22:00:00.000Z", "Europe/Amsterdam").replace(/ \S+$/, ""), window: siteTimeRange("2026-10-29T20:30:00Z", "2026-10-29T22:40:00Z", "Europe/Amsterdam") }) })).toBeInTheDocument()
       // The darkness line: "Dark" beside the window in the site's zone.
       expect(screen.getByText(siteTimeRange(DARKNESS.startUtc, DARKNESS.endUtc, "Europe/Amsterdam")).closest("[data-dark]")).toHaveTextContent(m.plan_dark())
       // The Moon line, beside the criteria field of the same name.

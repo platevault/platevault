@@ -23,10 +23,10 @@ describe("the altitude sparkline's values", () => {
     expect(setting!.peakAt).toBe(DARKNESS.startUtc.replace("Z", ".000Z"))
   })
 
-  it("leaves out the best window it isn't given, and says there is none with no Img time", () => {
+  it("takes the row's best window, and none when the row has none", () => {
     const grid = sparkNight(BASIS, 49)
-    expect(sparkOf(grid, darkness, row(M31))!.best).toBeUndefined()
-    expect(sparkOf(grid, darkness, row(M31, { imgTimeMinutes: 0, imgTimeZeroReason: "altitude" }))!.best).toBeNull()
+    expect(sparkOf(grid, darkness, row(M31))!.best).toEqual({ start: "2026-10-29T20:30:00Z", end: "2026-10-29T22:40:00Z" })
+    expect(sparkOf(grid, darkness, row(M31, { imgTimeMinutes: 0, imgTimeZeroReason: "altitude", bestWindow: null }))!.best).toBeNull()
     expect(sparkOf(grid, null, row(M31))).toMatchObject({ peakDeg: null, peakAt: null })
   })
 

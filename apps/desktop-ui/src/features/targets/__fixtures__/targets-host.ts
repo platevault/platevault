@@ -33,6 +33,7 @@ export function row(target: TargetCandidate, over: Partial<TargetRow_Serialize> 
     lunarSeparationDeg: 88,
     imgTimeMinutes: 130,
     imgTimeZeroReason: null,
+    bestWindow: { startUtc: "2026-10-29T20:30:00Z", endUtc: "2026-10-29T22:40:00Z" },
     bands: [
       { band: "L", grade: "good", clearMinutes: 130 },
       { band: "Ha", grade: "marginal", clearMinutes: 90 },

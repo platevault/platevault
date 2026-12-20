@@ -4489,6 +4489,21 @@ export type BasisSession_Serialize = {
 	calibration: SettledCalibration_Serialize,
 };
 
+/**  The span of a row's best window. */
+export type BestWindow = BestWindow_Serialize | BestWindow_Deserialize;
+
+/**  The span of a row's best window. */
+export type BestWindow_Deserialize = {
+	startUtc: string,
+	endUtc: string,
+};
+
+/**  The span of a row's best window. */
+export type BestWindow_Serialize = {
+	startUtc: string,
+	endUtc: string,
+};
+
 /**
  *  Inputs the ranking places strictly above a session's current pin for one
  *  kind (CAL-FR-25, LIB-FR-29), best first. A tie is not better. A hint only:
@@ -13601,6 +13616,12 @@ export type TargetRow_Deserialize = {
 	imgTimeMinutes: number | null,
 	imgTimeZeroReason: ImgTimeZeroReason | null,
 	/**
+	 *  The clear span (earliest start to latest end) of the band with the most clear minutes, the
+	 *  band whose minutes are Img time (PLAN-TGT-AC-24). Absent with no
+	 *  clear minute or when `unknownReason` is set.
+	 */
+	bestWindow: BestWindow_Deserialize | null,
+	/**
 	 *  Whether the Target is above the site's obstruction floor during the
 	 *  night's darkness, whatever the criteria's minimum altitude and
 	 *  duration: a visible Target can have no usable minute. Absent exactly
@@ -13646,6 +13667,12 @@ export type TargetRow_Serialize = {
 	lunarSeparationDeg: number | null,
 	imgTimeMinutes: number | null,
 	imgTimeZeroReason: ImgTimeZeroReason | null,
+	/**
+	 *  The clear span (earliest start to latest end) of the band with the most clear minutes, the
+	 *  band whose minutes are Img time (PLAN-TGT-AC-24). Absent with no
+	 *  clear minute or when `unknownReason` is set.
+	 */
+	bestWindow: BestWindow_Serialize | null,
 	/**
 	 *  Whether the Target is above the site's obstruction floor during the
 	 *  night's darkness, whatever the criteria's minimum altitude and
