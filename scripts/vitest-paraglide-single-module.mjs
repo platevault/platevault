@@ -17,7 +17,7 @@
 // two Paraglide emits today, or a duplicate top-level name, the plugin returns
 // null and Vite loads the barrel the normal way.
 
-import { readFileSync, statSync } from "node:fs"
+import { readdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 
 const BARREL = /[\\/]paraglide[\\/]messages[\\/]_index\.js$/
@@ -27,38 +27,44 @@ const KNOWN_IMPORTS = new Set([
 ])
 const TOP_LEVEL_NAME = /^(?:export )?(?:const|let|function|var|class) (\w+)/
 
-const EXPORT_STAR = /^export \* from '\.\/([^']+)'\s*$/
+const EXPORT_STAR = /^export \* from '\.\/([^']+)'$/
 
-// Reads the barrel strictly. Every line must be blank, a closed comment, or one
-// `export * from './x.js'` on its own line. Paraglide writes no final newline, so
-// the last line is read like any other, but when it is unrecognised it is
-// assumed cut. Returns the listed files, or:
+// Removes closed block comments. A `/*` that is still left is an unclosed comment.
+const withoutBlockComments = (source) => source.replace(/\/\*[\s\S]*?\*\//g, " ")
+
+// Reads the barrel strictly. After closed comments are removed, every line must be
+// blank, a line comment, or one `export * from './x.js'`. Paraglide writes no
+// final newline, so the last line is read like any other, but when it is
+// unrecognised it is assumed cut. Returns the listed files, or:
 //   null         the barrel looks cut (empty, only comments, an unclosed comment,
 //                or a cut last line): wait and look again;
 //   unsupported  any other content (for example locale modules with imports).
 function parseBarrel(source) {
+  const code = withoutBlockComments(source)
+  if (code.includes("/*")) return null
   const listed = []
-  const lines = source.split("\n")
+  const lines = code.split("\n")
   for (const [index, line] of lines.entries()) {
     const text = line.trim()
     const star = EXPORT_STAR.exec(text)
     if (star) listed.push(star[1])
-    else if (text === "" || text.startsWith("//") || /^\/\*.*\*\/$/.test(text) || /^\*/.test(text)) continue
-    else if (text.startsWith("/*") && !text.includes("*/")) return null
-    else return index === lines.length - 1 ? null : { unsupported: true }
+    else if (text !== "" && !text.startsWith("//")) return index === lines.length - 1 ? null : { unsupported: true }
   }
   return listed.length === 0 ? null : { listed }
 }
 
 // True when the last line of code ends a statement, optionally followed by a
 // trailing comment. A direct export must end with `;`. An alias export may end
-// with the `}` of its export list.
+// with the `}` of its export list. An unclosed block comment is never complete.
 function endsComplete(text, closesWithBrace) {
-  const lines = text.split("\n").map((line) => line.trim())
-  // Skip blank lines and comments that are closed on their own line. An opened
-  // block comment is not skipped, so a file cut inside one reads as incomplete.
-  const last = [...lines].reverse().find((line) => line !== "" && !/^(\/\/|\/\*.*\*\/$)/.test(line))
-  const end = closesWithBrace ? /(;|\})\s*(\/\/.*|\/\*.*\*\/)?$/ : /;\s*(\/\/.*|\/\*.*\*\/)?$/
+  const code = withoutBlockComments(text)
+  if (code.includes("/*")) return false
+  const last = code
+    .split("\n")
+    .map((line) => line.trim())
+    .reverse()
+    .find((line) => line !== "" && !line.startsWith("//"))
+  const end = closesWithBrace ? /(;|\})\s*(\/\/.*)?$/ : /;\s*(\/\/.*)?$/
   return last !== undefined && end.test(last)
 }
 
@@ -79,6 +85,11 @@ function buildBundle(file, addWatchFile) {
   const barrel = parseBarrel(source)
   if (barrel === null || barrel.unsupported) return barrel
   const { listed } = barrel
+  // The directory is an independent manifest: a complete compile leaves exactly
+  // one message file per listed export. A barrel read while it is still being
+  // written lists fewer, so wait.
+  const present = readdirSync(dir).filter((entry) => entry.endsWith(".js") && entry !== "_index.js")
+  if (present.length !== listed.length) return null
   const parts = []
   const seen = new Set(BOUND_NAMES)
   for (const name of listed) {

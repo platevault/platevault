@@ -101,9 +101,14 @@ describe("paraglideSingleModule", () => {
     expect(await result).toBeNull()
   })
 
-  it("leaves a barrel to Vite when a comment shares a line with a re-export", async () => {
-    const { barrel } = catalogue({ "a.js": message("a"), "b.js": message("b") }, `${HEADER}/* h */ export * from './a.js'\nexport * from './b.js'\n`)
-    expect(await load(barrel)).toBeNull()
+  it("lists every re-export when comments share the line with it", async () => {
+    const { barrel } = catalogue(
+      { "a.js": message("a"), "b.js": message("b") },
+      `${HEADER}/* h */ export * from './a.js' /* note */\nexport * from './b.js'\n`,
+    )
+    const code = await load(barrel)
+    expect(code).toContain("export const a = ")
+    expect(code).toContain("export const b = ")
   })
 
   it("ignores files that are not the catalogue barrel", async () => {
@@ -157,12 +162,26 @@ describe("paraglideSingleModule", () => {
 
     it("waits for a message file whose last line opens a comment that is not closed", async () => {
       vi.useFakeTimers()
-      const { dir, barrel } = catalogue({ "a.js": `${message("a")}/* generated` }, barrelOf("a"))
+      const { dir, barrel } = catalogue({ "a.js": `${message("a")}/* generated;` }, barrelOf("a"))
       const { result } = start(barrel)
       await vi.advanceTimersByTimeAsync(400)
       writeFileSync(join(dir, "a.js"), `${message("a")}/* generated */\n`)
       await vi.advanceTimersByTimeAsync(400)
-      expect(await result).toContain("export const a = ")
+      // The closed comment is in the bundle, so the cut file was not served.
+      expect(await result).toContain("/* generated */")
+    })
+
+    it("waits when the barrel lists fewer messages than the directory holds, then serves all", async () => {
+      vi.useFakeTimers()
+      // A write paused right after a complete first line.
+      const { dir, barrel } = catalogue({ "a.js": message("a"), "b.js": message("b") }, `${barrelOf("a")}`)
+      const { result } = start(barrel)
+      await vi.advanceTimersByTimeAsync(600)
+      writeFileSync(join(dir, "_index.js"), `${barrelOf("a", "b")}`)
+      await vi.advanceTimersByTimeAsync(400)
+      const code = await result
+      expect(code).toContain("export const a = ")
+      expect(code).toContain("export const b = ")
     })
 
     it("waits for a barrel that holds only its comment header, then serves it", async () => {
