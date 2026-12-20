@@ -1898,6 +1898,84 @@ async fn a_failed_build_keeps_the_current_view_and_its_building_folder_for_retry
     assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
 }
 
+/// Makes the originals unreadable once the build has begun, after their
+/// snapshots passed, so placing each copy meets a file that was readable.
+#[cfg(unix)]
+struct UnreadableMidBuild(Vec<PathBuf>);
+
+#[cfg(unix)]
+impl ApplyControl for UnreadableMidBuild {
+    fn interrupted(&self, phase: ApplyPhase) -> bool {
+        if phase == ApplyPhase::Building {
+            for path in &self.0 {
+                set_mode(path, 0o000);
+            }
+        }
+        false
+    }
+}
+
+/// PREP-AC-05: three inputs that become unreadable during the build are all
+/// named in the Failed report, `View (building)/` is kept for Retry, and the
+/// current View and the sources are as they were.
+// chmod makes the originals unreadable; Windows files have no mode bits.
+#[cfg(unix)]
+#[tokio::test]
+async fn three_inputs_unreadable_mid_build_are_all_named_and_the_build_is_kept() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let before = World::tree(&world.view());
+    world.bump().await;
+    let preview = world.preview().await;
+    let blocked = vec![world.light(HA[0]), world.light(HA[1]), world.light(OIII[0])];
+    let control = UnreadableMidBuild(blocked.clone());
+    let report = world.library.apply(&World::request(&preview), &control).await.unwrap();
+    for path in &blocked {
+        set_mode(path, 0o644);
+    }
+    assert_eq!(report.outcome, Some(ApplyOutcome::Failed), "{report:#?}");
+    assert_eq!(report.stop, Some(ApplyStop::EntryNotPlaced), "{report:#?}");
+    assert_eq!(report.failures.len(), 3, "{report:#?}");
+    assert!(world.building().exists(), "the build stays for Retry");
+    assert_eq!(World::tree(&world.view()), before, "the current View stays as it was");
+
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+}
+
+/// PREP-AC-05: when the snapshot of three originals fails, all three are
+/// named and `View (building)/` still exists for Retry.
+// chmod makes the originals unreadable; Windows files have no mode bits.
+#[cfg(unix)]
+#[tokio::test]
+async fn three_originals_unreadable_at_the_snapshot_are_named_and_the_build_is_kept() {
+    struct AtStart(Vec<PathBuf>);
+    impl ApplyControl for AtStart {
+        fn interrupted(&self, phase: ApplyPhase) -> bool {
+            if phase == ApplyPhase::Reserved {
+                for path in &self.0 {
+                    set_mode(path, 0o000);
+                }
+            }
+            false
+        }
+    }
+    let world = world(ViewMode::Copies).await;
+    let preview = world.preview().await;
+    let blocked = vec![world.light(HA[0]), world.light(HA[1]), world.light(OIII[0])];
+    let control = AtStart(blocked.clone());
+    let report = world.library.apply(&World::request(&preview), &control).await.unwrap();
+    for path in &blocked {
+        set_mode(path, 0o644);
+    }
+    assert_eq!(report.outcome, Some(ApplyOutcome::Failed), "{report:#?}");
+    assert_eq!(report.stop, Some(ApplyStop::OriginalsUnverified { count: 3 }), "{report:#?}");
+    assert_eq!(report.failures.len(), 3, "{report:#?}");
+    assert!(world.building().exists(), "the build stays for Retry");
+    assert!(!world.view().exists());
+
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+}
+
 // ── Corrected values as isolated patched copies ──────────────────────────────
 
 /// The entry the View places for the light at `relative`.
