@@ -284,3 +284,36 @@ describe("Home Pending work, Open work and empty states (PRJ-AC-20, PRJ-FR-32, P
     expect(screen.getByText("Add a Captures location to find new captures.")).toBeInTheDocument()
   })
 })
+
+const dueProject = (id: string, name: string, nightsLeft: number | null) => ({
+  ...goalProject(id, name, 0),
+  nightsLeft,
+  deadline: nightsLeft === null ? null : { subjectId: "s", deadline: { kind: "finish_by", night: "2026-12-31" }, state: "open", nightsLeft, opensIn: 0 },
+})
+
+describe("Home Open work deadlines and calibration processes (PRJ-FR-17 section 3, PRJ-FR-23, PRJ-AC-33)", () => {
+  it.each(LOCALES)("shows nights left and ranks a dated Project above an undated one, in %s", async (locale) => {
+    act(() => setLocale(locale))
+    // Sent in the wrong order on purpose: the page sorts, it does not trust arrival order.
+    host((command) => (command === "home_dashboard" ? dashboard({ projects: [dueProject("p0", "Aaa undated", null), dueProject("p2", "Zzz later", 40), dueProject("p1", "Mmm soon", 12)] }) : undefined))
+    renderHome()
+    const open = (await screen.findByRole("heading", { name: m.home_open_work() })).closest("section") as HTMLElement
+    await within(open).findByText("Mmm soon")
+    const names = within(open).getAllByRole("rowheader").map((c) => c.textContent ?? "")
+    expect(names.map((n) => ["Mmm soon", "Zzz later", "Aaa undated"].find((x) => n.includes(x)))).toEqual(["Mmm soon", "Zzz later", "Aaa undated"])
+    const soon = (within(open).getByText("Mmm soon").closest("tr") as HTMLElement).textContent
+    expect(soon).toContain(m.domain_window_nights_left({ count: 12, n: "12" }))
+    expect((within(open).getByText("Aaa undated").closest("tr") as HTMLElement).textContent).toContain(m.domain_window_none())
+  })
+
+  it("lists a calibration process with its next step, and shows no Unavailable placeholder", async () => {
+    const process = { processId: "pr1", sessionId: "s1", kind: "flat", status: "awaiting_stack", current: "stack", failure: null, stepsDone: 0, stepsTotal: 5, projectIds: [] }
+    host((command) => (command === "home_dashboard" ? dashboard({ calibrationProcesses: [process] }) : undefined))
+    renderHome()
+    const open = (await screen.findByRole("heading", { name: m.home_open_work() })).closest("section") as HTMLElement
+    const row = (await within(open).findByText(m.calibration_kind_flat())).closest("tr") as HTMLElement
+    expect(within(row).getByRole("button", { name: m.calibration_step_stack() })).toBeInTheDocument()
+    expect(within(row).getByText("0/5")).toBeInTheDocument()
+    expect(open.textContent).not.toMatch(/unavailable/i)
+  })
+})
