@@ -48,7 +48,8 @@ import { ListPage } from "@/components/templates/list-page"
 import { formatCount } from "@/lib/format"
 import { nameText, pathText } from "@/lib/path-text"
 import { type Messages, msg, verbatim } from "@/lib/i18n"
-import { ImportMastersDialog } from "./calibration-import-masters"
+import { ActionButton } from "@/components/app/actions"
+import { ImportMastersDialog, type VersionTarget } from "./calibration-import-masters"
 import { RawSetsPage } from "./calibration-raw-sets"
 import { MasterVersions } from "./master-versions"
 import { CandidatesPage } from "./calibration-adopt"
@@ -114,6 +115,7 @@ export function CalibrationPage() {
   const [view, setView] = useState<"masters" | "hidden" | "raws" | "candidates">("masters")
   const [refusal, setRefusal] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
+  const [versionOf, setVersionOf] = useState<VersionTarget | null>(null)
   const [importNotice, setImportNotice] = useState<string | null>(null)
   const [query, setQuery] = useState("")
   const matches = (row: Master) => masterName(row).toLowerCase().includes(query.trim().toLowerCase())
@@ -234,6 +236,7 @@ export function CalibrationPage() {
   if (view === "candidates") return <CandidatesPage views={views} />
   const notice: PageNotice | null = refusal ? { tone: "warning", title: refusal } : usage.error ? { tone: "warning", title: readError(m, usage.error) } : importNotice ? { tone: "info", title: importNotice } : null
   const importMasters: Action = { id: "import-masters", label: m.calibration_import_masters(), opensDialog: true, run: () => { setImportNotice(null); setImporting(true) } }
+  const addVersion = (master: Master): Action => ({ id: "add-version", label: m.calibration_add_version(), opensDialog: true, run: () => { setImportNotice(null); setVersionOf({ id: masterId(master), name: masterName(master) }) } })
   const columns: Column<Master>[] = [
     { id: "master", header: m.calibration_master(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: masterName, cell: masterName },
     { id: "kind", header: m.calibration_column_kind(), sortValue: (r) => r.kind, cell: (r) => kindLabel(m, r.kind) },
@@ -245,6 +248,7 @@ export function CalibrationPage() {
   return (
     <>
     <ImportMastersDialog open={importing} onOpenChange={setImporting} onSettled={setImportNotice} />
+    <ImportMastersDialog open={versionOf !== null} onOpenChange={(next) => !next && setVersionOf(null)} onSettled={setImportNotice} target={versionOf ?? undefined} />
     <ListPage
       title={m.nav_calibration()}
       summary={masters.data ? m.calibration_masters_count({ count: all.length }) : undefined}
@@ -274,7 +278,7 @@ export function CalibrationPage() {
               title: masterName(open),
               status: <StatusBadge kind="availability" value={availabilityValue(open.state.availability)} />,
               actions: [hide(open), trashMaster(open)],
-              content: <MasterDetail master={open} usage={usage} names={new Map(all.map((row) => [masterId(row), masterName(row)]))} />,
+              content: <MasterDetail master={open} addVersion={addVersion(open)} usage={usage} names={new Map(all.map((row) => [masterId(row), masterName(row)]))} />,
               onClose: () => setMaster(undefined),
             }
           : null
@@ -317,7 +321,7 @@ function useMasterUsage(master: Master | undefined) {
 }
 type MasterUsage = ReturnType<typeof useMasterUsage>
 
-function MasterDetail({ master, names, usage }: { master: Master; names: ReadonlyMap<string, string>; usage: MasterUsage }) {
+function MasterDetail({ master, addVersion, names, usage }: { master: Master; addVersion: Action; names: ReadonlyMap<string, string>; usage: MasterUsage }) {
   const m = useMessages()
   const client = useQueryClient()
   const { sessions, rows, pinOf, usesThis, usedBy } = usage
@@ -391,6 +395,9 @@ function MasterDetail({ master, names, usage }: { master: Master; names: Readonl
         ]}
       />
       <MasterVersions masterId={masterId(master)} />
+      <div>
+        <ActionButton action={addVersion} size="default" />
+      </div>
       <Section title={m.calibration_assign_to_session()}>
       <BoxTable
         label={m.calibration_assign_to_session()}
